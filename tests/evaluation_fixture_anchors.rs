@@ -147,7 +147,7 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 /// Only the packet interval changes across the four loads. Keep the fabric, traffic
 /// matrix, routing, packet size, per-flow byte budget, horizon and seed fixed.
 #[test]
-fn e1_points_differ_only_in_the_inter_packet_interval() {
+fn open_loop_load_sweep_varies_the_packet_interval() {
     const POINTS: [(&str, f64); 4] = [
         ("open_loop_k32_load_10.toml", 0.000_001_232),
         ("open_loop_k32_load_30.toml", 0.000_000_411),
@@ -206,7 +206,7 @@ fn e1_points_differ_only_in_the_inter_packet_interval() {
 
 /// Check disclosed pacing and the independently observed finite-window load.
 #[test]
-fn e1_achieved_offered_load_matches_the_disclosed_values() {
+fn open_loop_achieved_offered_load_matches_the_disclosed_values() {
     for load in [10, 30, 60, 90] {
         let name = format!("open_loop_k32_load_{load}.toml");
         open_loop::check_load(&name, load, 20_000, 1_000);
@@ -217,7 +217,7 @@ fn e1_achieved_offered_load_matches_the_disclosed_values() {
 /// the same static ECMP routes behave after queues have had time to fill.
 #[test]
 #[ignore = "explicit P12 E1 anchor: full 20 us horizon on all four points"]
-fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
+fn open_loop_anchors_are_drop_free_and_identical_across_local_backends() {
     const ANCHORS: [(&str, u64, u64, u128); 4] = [
         (
             "open_loop_k32_load_10.toml",
@@ -274,19 +274,22 @@ fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
 // -------------------------------------------------------------------------------------------
 
 #[test]
-fn e2_is_e1s_fabric_and_matrix_with_only_the_traffic_model_changed() {
-    let e1 = fixture_table("open_loop_k32_load_90.toml");
-    let e2 = fixture_table("tcp_reno_closed_k32.toml");
+fn closed_reno_reuses_open_loop_fabric_and_pairing() {
+    let open_loop_90 = fixture_table("open_loop_k32_load_90.toml");
+    let closed_reno = fixture_table("tcp_reno_closed_k32.toml");
     for key in ["topology", "switch", "link", "routing"] {
-        assert_eq!(e1[key], e2[key], "E2 must share E1's {key}");
+        assert_eq!(
+            open_loop_90[key], closed_reno[key],
+            "E2 must share E1's {key}"
+        );
     }
-    assert_eq!(e2["seed"], e1["seed"]);
+    assert_eq!(closed_reno["seed"], open_loop_90["seed"]);
     assert_eq!(
-        e2["duration"].as_float(),
+        closed_reno["duration"].as_float(),
         Some(0.001_152),
         "E2 needs the standing k=32 closed-loop horizon: 20 us is under two round trips"
     );
-    let flow_set = &e2["flow_set"][0];
+    let flow_set = &closed_reno["flow_set"][0];
     assert_eq!(flow_set["flow_type"].as_str(), Some("TCP"));
     assert_eq!(flow_set["flow_count"].as_integer(), Some(8_192));
     assert_eq!(flow_set["pairing"].as_str(), Some("SwitchOffsetHalf"));
@@ -304,14 +307,14 @@ fn e2_is_e1s_fabric_and_matrix_with_only_the_traffic_model_changed() {
 
 #[test]
 #[ignore = "explicit P12 E2 anchor: 50 us probe horizon, not the fixture's 1.152 ms"]
-fn e2_anchor_is_identical_across_local_backends() {
+fn closed_reno_anchor_is_identical_across_local_backends() {
     let name = "tcp_reno_closed_k32.toml";
     let image = lower(name);
     assert_anchor(
         name,
         identical_across_local_backends(name, &image, Some(50_000)),
-        E2_ANCHOR_BYTES,
-        E2_ANCHOR_FNV,
+        CLOSED_RENO_ANCHOR_BYTES,
+        CLOSED_RENO_ANCHOR_FNV,
     );
 }
 
@@ -320,7 +323,7 @@ fn e2_anchor_is_identical_across_local_backends() {
 // -------------------------------------------------------------------------------------------
 
 #[test]
-fn f_het_carries_three_delay_tiers_a_hundred_fold_apart_in_one_image() {
+fn fat_tree_delay_tiers_span_100_to_10000_ns() {
     let name = "fat_tree_k8_tiered_delays.toml";
     let config = fixture_table(name);
     let tiers = &config["link"]["propagation_tiers"];
@@ -373,7 +376,7 @@ fn f_het_carries_three_delay_tiers_a_hundred_fold_apart_in_one_image() {
 }
 
 #[test]
-fn f_burst_phases_are_byte_terminated_coflows_that_leave_room_for_a_silence() {
+fn byte_terminated_coflows_start_250_us_apart_and_drain() {
     let name = "burst_coflow_phases.toml";
     let config = fixture_table(name);
     assert!(
@@ -414,7 +417,7 @@ fn f_burst_phases_are_byte_terminated_coflows_that_leave_room_for_a_silence() {
 }
 
 #[test]
-fn f_topo_is_a_balanced_dragonfly_no_fat_tree_arithmetic_can_address() {
+fn balanced_dragonfly_uses_non_fat_tree_addressing() {
     let name = "dragonfly_g33.toml";
     let config = fixture_table(name);
     let dragonfly = &config["topology"]["dragonfly"];
@@ -528,19 +531,19 @@ macro_rules! showcase_anchor {
 }
 
 showcase_anchor!(
-    f_het_anchor_is_identical_across_local_backends,
+    tiered_delay_anchor_is_identical_across_local_backends,
     "fat_tree_k8_tiered_delays.toml",
     692_615,
     0xe31a_26ac_20c5_b24b
 );
 showcase_anchor!(
-    f_burst_anchor_is_identical_across_local_backends,
+    coflow_anchor_is_identical_across_local_backends,
     "burst_coflow_phases.toml",
     216_717,
     0xc0d4_21d4_59ae_a53f
 );
 showcase_anchor!(
-    f_topo_anchor_is_identical_across_local_backends,
+    dragonfly_anchor_is_identical_across_local_backends,
     "dragonfly_g33.toml",
     7_343_196,
     0x016f_d8e5_6994_926e
@@ -557,7 +560,7 @@ showcase_anchor!(
 // -------------------------------------------------------------------------------------------
 
 #[test]
-fn e3_is_a_rack_local_dominant_byte_terminated_matrix_on_default_routing() {
+fn rack_local_matrix_uses_byte_limits_and_default_routing() {
     for arm in ["st", "mt"] {
         let name = format!("rack_local_{arm}.toml");
         let config = fixture_table(&name);
@@ -590,7 +593,7 @@ fn e3_is_a_rack_local_dominant_byte_terminated_matrix_on_default_routing() {
 
 /// The re-freeze is only a re-freeze if the flows are the ones the slide preview measured.
 #[test]
-fn e3_generator_reproduces_the_committed_fixtures_byte_for_byte() {
+fn rack_local_generator_reproduces_the_committed_fixtures_byte_for_byte() {
     let directory = std::env::temp_dir().join(format!("days-t21-e3-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary output directory");
     let generator = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -616,14 +619,14 @@ fn e3_generator_reproduces_the_committed_fixtures_byte_for_byte() {
 
 #[test]
 #[ignore = "explicit P12 E3 anchor: full 18 s simulated horizon, ~16.9k flows"]
-fn e3_anchor_is_identical_across_local_backends() {
+fn rack_local_anchor_is_identical_across_local_backends() {
     let name = "rack_local_st.toml";
     let image = lower(name);
     assert_anchor(
         name,
         identical_across_local_backends(name, &image, None),
-        E3_ANCHOR_BYTES,
-        E3_ANCHOR_FNV,
+        RACK_LOCAL_ANCHOR_BYTES,
+        RACK_LOCAL_ANCHOR_FNV,
     );
 }
 
@@ -631,7 +634,7 @@ fn e3_anchor_is_identical_across_local_backends() {
 /// Days ignores these keys, so both inputs must lower to the same image.
 #[test]
 #[ignore = "explicit P12 E3 gate: lowers two 3.8 MB fixtures"]
-fn e3_arms_lower_to_the_same_image() {
+fn rack_local_arms_lower_to_the_same_image() {
     let st = lower("rack_local_st.toml");
     let mt = lower("rack_local_mt.toml");
     assert_eq!(fingerprint(&st), fingerprint(&mt));
@@ -639,7 +642,7 @@ fn e3_arms_lower_to_the_same_image() {
 
 // The closed-loop anchor uses the first 50 us of a 1.152 ms run. The rack-local
 // anchor covers all 18 simulated seconds and checks the full 41,932,800 packets.
-const E2_ANCHOR_BYTES: u64 = 218_993_720;
-const E2_ANCHOR_FNV: u64 = 0x2e8b_31d8_1ccd_20f9;
-const E3_ANCHOR_BYTES: u64 = 50_178_088;
-const E3_ANCHOR_FNV: u64 = 0x803c_69f2_c227_23cc;
+const CLOSED_RENO_ANCHOR_BYTES: u64 = 218_993_720;
+const CLOSED_RENO_ANCHOR_FNV: u64 = 0x2e8b_31d8_1ccd_20f9;
+const RACK_LOCAL_ANCHOR_BYTES: u64 = 50_178_088;
+const RACK_LOCAL_ANCHOR_FNV: u64 = 0x803c_69f2_c227_23cc;

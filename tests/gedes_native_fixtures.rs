@@ -280,7 +280,7 @@ fn identical_across_local_backends(
 }
 
 /// Compare the complete Scalar run with CPU at two and four workers. The separate
-/// `e4_completion_on_metal_matches_the_frozen_scalar_anchor` test requires Metal to
+/// `gedes_native_completion_on_metal_matches_the_frozen_scalar_anchor` test requires Metal to
 /// finish without a capacity retry and match the same frozen fingerprint.
 fn identical_across_cpu_backends(
     name: &str,
@@ -365,7 +365,7 @@ fn the_generator_reproduces_the_committed_fixture() {
 /// Compare each source's peer, byte count and start time with the GeDES table.
 /// An aggregate byte count alone would miss flows assigned the wrong size or start.
 #[test]
-fn every_e4_flow_is_gedes_own_flow() {
+fn every_tcp_flow_matches_native_gedes_input() {
     let gedes = gedes_flow_table();
     assert_eq!(gedes.len(), FLOW_COUNT);
     let fixture = fixture_flows();
@@ -404,7 +404,7 @@ fn every_e4_flow_is_gedes_own_flow() {
 
 /// Pin total payload, segment alignment and the extrema of flow sizes and start times.
 #[test]
-fn e4_workload_totals_are_gedes_totals() {
+fn native_tcp_totals_match_gedes_flow_table() {
     let flows = fixture_flows();
     let total = flows
         .iter()
@@ -444,7 +444,7 @@ fn e4_workload_totals_are_gedes_totals() {
 /// Applying GeDES's switch-major half-offset directly to ordinal-major Days IDs would
 /// pair hosts within one rack while still producing a valid permutation.
 #[test]
-fn e4_endpoints_are_the_switch_offset_half_permutation() {
+fn gedes_native_endpoints_are_the_switch_offset_half_permutation() {
     let (_, attachments) = build_graph(
         fixture_path(FIXTURE)
             .to_str()
@@ -478,7 +478,7 @@ fn e4_endpoints_are_the_switch_offset_half_permutation() {
 
 /// Check the shared fat-tree parameters, ECMP policy, FIFO tail drop and Reno segment size.
 #[test]
-fn e4_fabric_is_gedes_fabric_where_days_can_express_it() {
+fn native_tcp_fabric_matches_supported_gedes_parameters() {
     let config = fixture_table(FIXTURE);
     assert_eq!(config["topology"]["category"].as_str(), Some("FatTree"));
     assert_eq!(config["topology"]["fat_tree"]["k"].as_integer(), Some(FT_K));
@@ -533,15 +533,15 @@ fn e4_fabric_is_gedes_fabric_where_days_can_express_it() {
 /// floor and measured RTTs of 25–36 µs, the affected flows advanced about 39 kB per
 /// timeout. The completion benchmark therefore uses the deeper queues.
 #[test]
-fn e4_keeps_the_family_queue_depth_and_says_why() {
-    let e4 = fixture_table(FIXTURE);
-    let e2 = fixture_table("tcp_reno_closed_k32.toml");
+fn gedes_native_keeps_the_family_queue_depth_and_says_why() {
+    let gedes_native = fixture_table(FIXTURE);
+    let closed_reno = fixture_table("tcp_reno_closed_k32.toml");
     assert_eq!(
-        e4["switch"]["capacity"].as_integer(),
+        gedes_native["switch"]["capacity"].as_integer(),
         Some(SWITCH_CAPACITY_PACKETS)
     );
     assert_eq!(
-        e4["switch"]["capacity"], e2["switch"]["capacity"],
+        gedes_native["switch"]["capacity"], closed_reno["switch"]["capacity"],
         "E4 and E2 must share the family queue depth; the GeDES-depth variant is a separate row"
     );
     assert_ne!(
@@ -551,14 +551,14 @@ fn e4_keeps_the_family_queue_depth_and_says_why() {
     // Check that both fixtures also share switch settings, topology, links and routing.
     for key in ["port_rate", "weights", "discipline", "drop"] {
         assert_eq!(
-            e4["switch"].get(key),
-            e2["switch"].get(key),
+            gedes_native["switch"].get(key),
+            closed_reno["switch"].get(key),
             "E4 and E2 must agree on switch {key}"
         );
     }
-    assert_eq!(e4["topology"], e2["topology"]);
-    assert_eq!(e4["link"], e2["link"]);
-    assert_eq!(e4["routing"], e2["routing"]);
+    assert_eq!(gedes_native["topology"], closed_reno["topology"]);
+    assert_eq!(gedes_native["link"], closed_reno["link"]);
+    assert_eq!(gedes_native["routing"], closed_reno["routing"]);
 }
 
 /// The 4 s horizon must leave room for TCP recovery. The latest flow starts at
@@ -569,7 +569,7 @@ fn e4_keeps_the_family_queue_depth_and_says_why() {
 /// Allow one doubled timeout beyond that measured deadline. A further doubling would
 /// exceed the horizon, leaving an unfinished run for the completion test to detect.
 #[test]
-fn e4_horizon_is_a_non_binding_upper_bound() {
+fn gedes_native_horizon_is_a_non_binding_upper_bound() {
     let config = fixture_table(FIXTURE);
     let duration = config["duration"]
         .as_float()
@@ -616,7 +616,7 @@ fn e4_horizon_is_a_non_binding_upper_bound() {
 
 /// Lowering must preserve the TCP flow count, MSS and total GeDES payload.
 #[test]
-fn e4_lowers_to_gedes_byte_demand() {
+fn gedes_native_lowers_to_gedes_byte_demand() {
     let image = lower(FIXTURE);
     let mut flows = 0_usize;
     let mut demanded = 0_u128;
@@ -648,7 +648,7 @@ fn e4_lowers_to_gedes_byte_demand() {
 /// reported `InvalidScheduledTime` (`legacy/src/schedulers/port.rs:425`) and the run
 /// reported zero packets despite a successful exit status.
 #[test]
-fn arr_dist_does_not_reach_e4s_lowered_image() {
+fn changing_arr_dist_preserves_the_native_gedes_image() {
     let committed = std::fs::read_to_string(fixture_path(FIXTURE)).expect("fixture readable");
     let respelled = committed.replace(
         r#"arr_dist = {type = "Uniform", low = 1.0, high = 1.0}"#,
@@ -688,7 +688,7 @@ fn arr_dist_does_not_reach_e4s_lowered_image() {
 /// must agree with the production Metal plan.
 #[test]
 #[cfg(all(feature = "test", feature = "metal", target_vendor = "apple"))]
-fn e4_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
+fn gedes_native_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
     use days_executor::{MetalConfig, size_metal_plan_for_testing};
 
     /// At `W = 45`, the encoded window allows up to 94 receiver ranges per flow.
@@ -759,7 +759,7 @@ fn e4_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
 /// 284 of 8,192 flows complete at this point, while arrivals were still in progress.
 #[test]
 #[ignore = "explicit P12 E4 PREFIX anchor: 1.152 ms of the 4 s horizon, 8,192 TCP flows on k=32"]
-fn e4_prefix_anchor_is_identical_across_local_backends() {
+fn gedes_native_prefix_anchor_is_identical_across_local_backends() {
     let image = lower(FIXTURE);
     let observed = identical_across_local_backends(FIXTURE, &image, Some(PREFIX_ANCHOR_NS));
     println!(
@@ -769,8 +769,8 @@ fn e4_prefix_anchor_is_identical_across_local_backends() {
     assert_anchor(
         FIXTURE,
         observed,
-        E4_PREFIX_ANCHOR_BYTES,
-        E4_PREFIX_ANCHOR_FNV,
+        GEDES_NATIVE_PREFIX_ANCHOR_BYTES,
+        GEDES_NATIVE_PREFIX_ANCHOR_FNV,
     );
 }
 
@@ -779,7 +779,7 @@ fn e4_prefix_anchor_is_identical_across_local_backends() {
 /// checks the same completion fingerprint with `MetalConfig::default()`.
 #[test]
 #[ignore = "explicit P12 E4 RUN-TO-COMPLETION anchor: full 4 s horizon, 104 GB of payload"]
-fn e4_completion_anchor_is_identical_across_local_backends() {
+fn gedes_native_completion_anchor_matches_scalar_and_cpu() {
     let image = lower(FIXTURE);
     let observed = identical_across_cpu_backends(FIXTURE, &image, None);
     println!(
@@ -789,8 +789,8 @@ fn e4_completion_anchor_is_identical_across_local_backends() {
     assert_anchor(
         FIXTURE,
         observed,
-        E4_COMPLETION_ANCHOR_BYTES,
-        E4_COMPLETION_ANCHOR_FNV,
+        GEDES_NATIVE_COMPLETION_ANCHOR_BYTES,
+        GEDES_NATIVE_COMPLETION_ANCHOR_FNV,
     );
 }
 
@@ -799,7 +799,7 @@ fn e4_completion_anchor_is_identical_across_local_backends() {
 /// pending events. Check the last frontier and round count independently.
 #[test]
 #[ignore = "explicit P12 E4 count gates: full 4 s horizon, 104 GB of payload"]
-fn e4_runs_to_completion_and_drains() {
+fn gedes_native_runs_to_completion_and_drains() {
     let image = lower(FIXTURE);
     // The last `RoundMetrics::frontier_ns` gives the time the fabric drained.
     let run = run_scalar_rounds_with_observations(&image, None, ObservationMode::Summary)
@@ -947,7 +947,7 @@ fn e4_runs_to_completion_and_drains() {
 #[test]
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[ignore = "explicit P12 E4 Metal completion anchor: full 4 s horizon, 104 GB of payload"]
-fn e4_completion_on_metal_matches_the_frozen_scalar_anchor() {
+fn gedes_native_completion_on_metal_matches_the_frozen_scalar_anchor() {
     use days_executor::{MetalConfig, MetalExecutor};
     let image = lower(FIXTURE);
     let executor = MetalExecutor::new().expect("Metal executor must initialize");
@@ -980,8 +980,8 @@ fn e4_completion_on_metal_matches_the_frozen_scalar_anchor() {
     assert_anchor(
         FIXTURE,
         observed,
-        E4_COMPLETION_ANCHOR_BYTES,
-        E4_COMPLETION_ANCHOR_FNV,
+        GEDES_NATIVE_COMPLETION_ANCHOR_BYTES,
+        GEDES_NATIVE_COMPLETION_ANCHOR_FNV,
     );
 }
 
@@ -1000,14 +1000,14 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 // -------------------------------------------------------------------------------------------
 
 /// Fingerprint of the first 1.152 ms for Scalar, CPU and Metal.
-const E4_PREFIX_ANCHOR_BYTES: u64 = 114_896_891;
-const E4_PREFIX_ANCHOR_FNV: u64 = 0x9d85_6e6d_66b0_17ae;
+const GEDES_NATIVE_PREFIX_ANCHOR_BYTES: u64 = 114_896_891;
+const GEDES_NATIVE_PREFIX_ANCHOR_FNV: u64 = 0x9d85_6e6d_66b0_17ae;
 
 /// Completion fingerprint shared by Scalar, CPU (two and four workers) and Metal.
 /// An isolated checkout of the fixture revision produced the same value as the
 /// shared worktree.
-const E4_COMPLETION_ANCHOR_BYTES: u64 = 50_866_719;
-const E4_COMPLETION_ANCHOR_FNV: u64 = 0x64fb_70c3_3345_c10e;
+const GEDES_NATIVE_COMPLETION_ANCHOR_BYTES: u64 = 50_866_719;
+const GEDES_NATIVE_COMPLETION_ANCHOR_FNV: u64 = 0x64fb_70c3_3345_c10e;
 
 // -------------------------------------------------------------------------------------------
 // md5, so the provenance gate does not need a dependency the workspace does not already carry.

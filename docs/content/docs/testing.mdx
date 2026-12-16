@@ -156,7 +156,7 @@ The fast check regenerates the wide TCP flow sets and compares them with the com
 
 ```bash
 cargo test -p days --features test --test tcp_wide_fixtures \
-  e5_generator_reproduces_committed_flow_set_fixtures -- --exact --show-output
+  tcp_wide_generator_reproduces_committed_flow_set_fixtures -- --exact --show-output
 ```
 
 The same test target contains ignored full-run gates: Scalar count and trajectory gates, CPU completion anchors, and a protocol golden-vector gate. Building it with `--features test,metal-test-hooks` adds ignored Metal completion gates. List the exact names before selecting a long run:

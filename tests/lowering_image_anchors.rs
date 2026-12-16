@@ -50,7 +50,7 @@ fn lower_with_trace(scenario: &str, trace_env: &str, trace: &str) -> SimulationI
 }
 
 #[test]
-fn b4_lowers_to_its_frozen_image() {
+fn gpt13b_lowers_to_its_frozen_image() {
     check(
         "b4",
         &aicb::lower("gpt13b-simai.toml"),
@@ -78,7 +78,7 @@ fn the_moe_smoke_lowers_to_its_frozen_image() {
 
 #[test]
 #[ignore = "P18 image pin; set DAYS_AICB_M2S, run in release"]
-fn m2s_lowers_to_its_frozen_image() {
+fn moe_128_gbs64_lowers_to_its_frozen_image() {
     check(
         "m2s",
         &lower_with_trace(

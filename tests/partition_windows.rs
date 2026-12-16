@@ -139,20 +139,20 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 
 #[test]
 #[ignore = "P18 stage 2a release gate"]
-fn b4_window_partitions_equal_scalar() {
+fn gpt13b_window_partitions_equal_scalar() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
 #[test]
 #[ignore = "P18 stage 2a release gate: b4's whole 0.4 s"]
-fn b4_full_partitions_equal_scalar() {
+fn gpt13b_full_partitions_equal_scalar() {
     gate("b4-full", &aicb::lower("gpt13b-simai.toml"), None);
 }
 
 #[test]
 #[ignore = "P18 stage 2a release gate; set DAYS_AICB_M2S"]
-fn m2s_window_partitions_equal_scalar() {
+fn moe_128_gbs64_window_partitions_equal_scalar() {
     let source = std::env::var_os("DAYS_AICB_M2S").expect("DAYS_AICB_M2S names the M2s trace");
     let directory = tempfile::TempDir::new().expect("temp dir");
     for file in ["moe-w128-tp2-ep32-gbs64-simai.toml", "SimAI.conf"] {
