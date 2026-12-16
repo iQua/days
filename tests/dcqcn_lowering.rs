@@ -423,7 +423,7 @@ fn ecn_marking_generates_cnp_and_exact_scalar_cpu_controller_trajectory() {
         .collect::<Vec<_>>();
     let csv = dcqcn_transitions_csv(&diagnostics.mechanism_transitions).unwrap();
     let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("lean/fixtures/days/p10c/dcqcn_executor_trace_accept.csv");
+        .join("lean/fixtures/days/protocols/dcqcn_executor_trace_accept.csv");
     if std::env::var_os("DAYS_UPDATE_DCQCN_TRACE_FIXTURE").is_some() {
         fs::write(&fixture_path, &csv).unwrap();
     }

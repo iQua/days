@@ -7,9 +7,9 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 cd "$lean_dir"
 lake build days_collective_check
 
-# P10C_COLLECTIVE_CHECKER substitutes a drop-in checker (run-p10c-collective-differential.sh).
-checker="${P10C_COLLECTIVE_CHECKER:-$lean_dir/.lake/build/bin/days_collective_check}"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+# DAYS_COLLECTIVE_CHECKER substitutes a drop-in checker (run-days-collective-differential.sh).
+checker="${DAYS_COLLECTIVE_CHECKER:-$lean_dir/.lake/build/bin/days_collective_check}"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 
@@ -44,8 +44,9 @@ for csv in "$fixture_dir"/collective_*_executor_accept.csv; do
   check_case "$(basename "$csv")" "$csv" "$expected_exit" "$expected_output"
 done
 
-# Hand fixtures for the RoCE rules (schema Amendment 4): one accept trace and its reject twins.
-for csv in "$fixture_dir"/collective_*_hand_accept.csv "$fixture_dir"/collective_*_hand_*_reject.csv; do
+# Check both hand-written RoCE accepts and all hand-written rejection cases.
+for csv in "$fixture_dir"/collective_roce_inbound_mtu_accept.csv "$fixture_dir"/collective_*_hand_accept.csv \
+           "$fixture_dir"/collective_*_hand_*_reject.csv "$fixture_dir"/collective_roce_inbound_mtu_*_reject.csv; do
   expected="${csv%.csv}.expected"
   expected_exit="$(sed -n '1s/^exit=//p' "$expected")"
   expected_output="$(sed '1d' "$expected")"
@@ -231,14 +232,13 @@ mutate_case "unknown-stage-kind" "$allgather" \
   'NR == 2 { $column["stage_kind"] = "packet_distribution" }' \
   "line 2: invalid stage kind: 'packet_distribution'" 2
 
-# Review F3: certified segments and completing signals.
-# R2: rows 5 and 6 merged, so node 0's inbound completes at 12 ns with 4 bytes although the 12 ns
-# segment is [0, 3); the replayed frontier is 3 (the 1-byte segment arrives at 13 ns).
+# Merging rows 5 and 6 claims node 0 receives all 4 bytes at 12 ns. The segment at 12 ns
+# covers [0, 3), so the frontier stays at 3 until the last byte arrives at 13 ns.
 mutate_case "inbound-early-completion" "$allgather" \
   'NR == 5 { $column["arrival_bytes"] = 4; $column["after_inbound_complete"] = 1; $column["after_inbound_bytes"] = 4 } NR == 6 { next }' \
   'REJECT: line 5: inbound progress does not match the receiver frontier replayed from the certified segments'
-# R3: row 7's local completion moved from 168 ns to 14 ns, before the answered segment (sent at
-# 0 ns) and its ACK could make the 168 ns unloaded round trip.
+# Moving row 7's local completion from 168 ns to 14 ns leaves too little time for the
+# segment sent at 0 ns and its ACK to make the 168 ns unloaded round trip.
 mutate_case "local-completion-before-ack-return" "$allgather" \
   'NR == 7 { $column["time_ns"] = 14 }' \
   'REJECT: line 7: local completion precedes the earliest return of the completing acknowledgment'
@@ -291,14 +291,13 @@ mutate_case "compute-timer-phase" "$chain" \
 mutate_case "compute-local-predecessor-rank" "$chain" \
   '$column["flow_id"] == 18 { $column["local_predecessors"] = 13; $column["cause_flow_id"] = 13; $column["cause_target_node"] = 1 }' \
   'REJECT: line 41: a local completion'"'"'s cause delivery host disagrees with its kind'
-# Flow 5 (rank 2's ReduceScatter step 2) is delivered to host 0, as the backward stage is; flow 6,
-# the case's first choice, is delivered to another host, which checkInboundDeliveryHosts now refuses
-# first (review L4).
+# Flow 5 (rank 2's ReduceScatter step 2) reaches host 0, like the backward stage.
+# Flow 6 reaches a different host and would fail checkInboundDeliveryHosts first.
 mutate_case "compute-inbound-not-final" "$chain" \
   '$column["flow_id"] == 12 { $column["inbound_predecessors"] = 5; if ($column["cause"] == "inbound_arrival") $column["cause_flow_id"] = 5 }' \
   'REJECT: line 32: compute inbound predecessor is not the previous rank'"'"'s final collective stage'
-# Review F2 (R1b): the optimizer releases 640 ns after backward's release instead of at its
-# 7000 ns timer deadline (22640); the release rows' own deadlines move consistently.
+# Release the optimizer 640 ns after backward starts, before its 7,000 ns timer expires
+# at 22,640 ns. Move the optimizer's own deadlines consistently.
 mutate_case "compute-completion-before-timer" "$chain" \
   'NR >= 41 && NR <= 43 { $column["time_ns"] = 16000; $column["after_next_time_ns"] = 19000 }' \
   'REJECT: line 41: compute local completion does not occur at its predecessor'"'"'s timer deadline'
@@ -306,7 +305,7 @@ mutate_case "compute-group-coverage" "$chain" \
   '$column["flow_id"] == 20 { next }' \
   'REJECT: line 41: incomplete collective progress coverage for collective_id=2: expected 3, found 2'
 
-# RoCE stages (schema Amendment 4). The lossy ring certificate is R3's roce_ring_lossy at
+# RoCE stages (schema Amendment 4). The lossy ring certificate uses roce_ring_lossy at
 # size = 40000 (9bc3c63): Go-back-N drops, NACKs and retransmissions inside stages.
 roce_lossy="$fixture_dir/collective_roce_ring_lossy_executor_accept.csv"
 roce_dag="$fixture_dir/collective_roce_compute_dag_executor_accept.csv"
@@ -361,7 +360,7 @@ mutate_case "compute-after-roce-packet-not-at-psn" "$roce_dag" \
 mutate_case "compute-after-roce-out-of-order-advance" "$roce_dag" \
   'NR == 63 { $column["segment_sequence"] = 1000 }' \
   "REJECT: line 63: inbound progress does not match the receiver's Go-back-N frontier"
-# Schema Amendment 5 (fix round 1, review M1): a compute stage names its RoCE inbound predecessor's
+# Under Amendment 5, a compute stage names its RoCE inbound predecessor's
 # MTU and pacing interval. roce_agc is configs/roce/roce_allgather_compute_lossy.toml with the ring
 # at 40,000 B and the AllGather at 20,000 B: the AllGather's stages are unlogged roots. Flow 27
 # receives flow 24's PSNs 5000-9000 out of order (rows 37-53), then the Go-back-N resend from 0;
@@ -381,7 +380,7 @@ mutate_case "compute-mtu-disagrees-with-logged-predecessor" "$roce_dag" \
 mutate_case "compute-mtu-without-interval" "$roce_dag" \
   '$column["stage_kind"] == "compute" { $column["interval_ns"] = 0 }' \
   'REJECT: line 63: compute stage inbound transport columns must be both zero or both positive (Amendment 5)'
-# P14's chain: the optimizer group follows the backward compute group and has no inbound stage.
+# The optimizer group follows the backward compute group and has no inbound stage.
 mutate_case "compute-transport-without-inbound-predecessor" "$chain" \
   '$column["stage_kind"] == "compute" && $column["inbound_predecessors"] == "" { $column["packet_size_bytes"] = 1000; $column["interval_ns"] = 1000 }' \
   'REJECT: line 41: compute stage without an inbound predecessor carries inbound transport columns'
@@ -391,12 +390,12 @@ mutate_case "roce-stage-coverage" "$roce_lossy" \
 
 # tests/collective_operations.rs regenerates the Scalar traces for collective operations
 # and counted joins in the_certificates_are_scalar_generated.
-channels="$fixture_dir/collective_collops_ring_channels_2_executor_accept.csv"
-a2a_tcp="$fixture_dir/collective_collops_a2a_uniform_tcp_executor_accept.csv"
-a2a_roce="$fixture_dir/collective_collops_a2a_uniform_roce_executor_accept.csv"
-seeded="$fixture_dir/collective_collops_a2a_seeded_roce_executor_accept.csv"
-stream="$fixture_dir/collective_collops_data_stream_executor_accept.csv"
-sendrecv="$fixture_dir/collective_collops_sendrecv_executor_accept.csv"
+channels="$fixture_dir/collective_operations_ring_channels_2_executor_accept.csv"
+a2a_tcp="$fixture_dir/collective_operations_a2a_uniform_tcp_executor_accept.csv"
+a2a_roce="$fixture_dir/collective_operations_a2a_uniform_roce_executor_accept.csv"
+seeded="$fixture_dir/collective_operations_a2a_seeded_roce_executor_accept.csv"
+stream="$fixture_dir/collective_operations_data_stream_executor_accept.csv"
+sendrecv="$fixture_dir/collective_operations_sendrecv_executor_accept.csv"
 # Flow 12 is channel 1's root at rank 0: a UniformFloor message of floor(16003 / 4 / 2) = 2000 B.
 mutate_case "channel-uniform-floor-size" "$channels" \
   '$column["flow_id"] == 12 { $column["chunk_bytes"] = 2001 }' \
@@ -445,7 +444,7 @@ mutate_case "sendrecv-receiver-initial-state" "$sendrecv" \
 # On a rail fabric, same-server messages use stage notifications
 # (tests/collective_rail_operations.rs). LeanGuard checks the sender's lead timer
 # and whole-chunk delivery at the receiver using the declared NVLink delay.
-rail_ring="$fixture_dir/collective_collops_rail_ring_roce_executor_accept.csv"
+rail_ring="$fixture_dir/collective_operations_rail_ring_roce_executor_accept.csv"
 # The first notify delivery is split into two 2,000-byte halves (the second under a fresh event key).
 mutate_case "notify-split-delivery" "$rail_ring" \
   'done == 0 && $column["cause_kind"] == "notify" && $column["cause"] == "inbound_arrival" { done = 1; saved = $0; $column["arrival_bytes"] = 2000; $column["segment_bytes"] = 2000; $column["after_inbound_bytes"] = 2000; $column["after_inbound_complete"] = 0; $column["activated"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; print; $0 = saved; $column["event_origin_sequence"] += 1000; $column["segment_sequence"] = 2000; $column["segment_bytes"] = 2000; $column["arrival_bytes"] = 2000; $column["before_inbound_bytes"] = 2000 }' \
@@ -474,7 +473,7 @@ mutate_case "notify-late-delivery" "$rail_ring" \
 # A notify released by a counted join leaves at the join's completion: notify flow 0 waits for `fwd`
 # (1,000 ns) and `aux` (2,000 ns) and is delivered at 2,134 ns. Claiming a 1,134 ns delay (as if
 # released by `fwd` alone) rejects.
-rail_join="$fixture_dir/collective_collops_rail_a2a_after_join_executor_accept.csv"
+rail_join="$fixture_dir/collective_operations_rail_a2a_after_join_executor_accept.csv"
 mutate_case "notify-join-release" "$rail_join" \
   '$column["flow_id"] == 0 { $column["duration_ns"] = 1134 }' \
   'REJECT: line 146: stage notify delivery does not name its release and delay'
@@ -482,7 +481,7 @@ mutate_case "notify-join-release" "$rail_join" \
 # An ungated root notify is not logged: it starts with its collective at the collective's initial
 # delay (2,000 ns here). Notify flow 0 (rank 0 -> 1) is delivered at 2,134 ns; it is moved 1 ns early,
 # and notify flow 26 (rank 3 -> 1) 1 ns late.
-rail_ungated="$fixture_dir/collective_collops_rail_a2a_ungated_executor_accept.csv"
+rail_ungated="$fixture_dir/collective_operations_rail_a2a_ungated_executor_accept.csv"
 mutate_case "ungated-notify-early-delivery" "$rail_ungated" \
   '$column["cause"] == "inbound_arrival" && $column["cause_flow_id"] == 0 { $column["time_ns"] = 2133 }' \
   'REJECT: line 26: stage notify delivery does not occur at its origin plus its delay'
@@ -506,7 +505,7 @@ mutate_case "notify-cause-collective" "$rail_ring" \
   '$column["cause_flow_id"] == 0 && $column["cause_kind"] == "notify" { $column["cause_collective_id"] = 7 }' \
   'REJECT: line 10: stage notify cause names another collective'
 
-# Review N2 (fix round 3): every row a notify causes names one collective. Notify flow 0's delivery
+# Every row a notify causes names one collective. Notify flow 0's delivery
 # row is relabelled to collective 1, then to 99 (none), while its sender's timer row keeps 0.
 mutate_case "ungated-notify-relabelled-delivery" "$rail_ungated" \
   '$column["cause"] == "inbound_arrival" && $column["cause_flow_id"] == 0 { $column["cause_collective_id"] = 1 }' \
@@ -518,71 +517,68 @@ mutate_case "ungated-notify-relabelled-to-none" "$rail_ungated" \
 # An entry stage waits for its predecessors on the same host, even across groups.
 # In dp-after-ep, tail at host 5 (flow 22) follows post at host 5 (flow 21).
 # Flow 19 has the same timer deadline but belongs to host 1.
-hostafter_dp="$fixture_dir/collective_hostafter_dp_after_ep_executor_accept.csv"
-mutate_case "hostafter-compute-predecessor-on-another-host" "$hostafter_dp" \
+host_dependencies_dp="$fixture_dir/collective_host_dependencies_dp_after_ep_executor_accept.csv"
+mutate_case "hostafter-compute-predecessor-on-another-host" "$host_dependencies_dp" \
   '$column["flow_id"] == 22 { $column["local_predecessors"] = 19; $column["cause_flow_id"] = 19; $column["cause_target_node"] = 1 }' \
   'REJECT: line 57: a local completion'"'"'s cause delivery host disagrees with its kind'
 # In rail-dp-after-ep-a2a, the DP ring's root at host 4 (flow 1) follows EP instance 1's all-to-all
 # there (its sends 16, 17, 18 and receipts 21, 23, 25) and the weight gradient (39); dropping send
 # 18 from the join (and its completion row) leaves instance 1's completion at host 4 partial.
-hostafter_rail="$fixture_dir/collective_hostafter_rail_dp_after_ep_a2a_executor_accept.csv"
-mutate_case "hostafter-join-missing-cross-family-pair" "$hostafter_rail" \
+host_dependencies_rail="$fixture_dir/collective_host_dependencies_rail_dp_after_ep_a2a_executor_accept.csv"
+mutate_case "hostafter-join-missing-cross-family-pair" "$host_dependencies_rail" \
   '$column["flow_id"] == 1 { if ($column["cause_flow_id"] == 18 && $column["cause"] == "local_completion") next; $column["local_predecessors"] = "16;17;39"; $column["local_required"] = 3; if ($column["cause_flow_id"] == 17 && $column["cause"] == "local_completion") { $column["after_local_complete"] = 1 } if ($column["before_local_completed"] == 4) $column["before_local_completed"] = 3; if ($column["after_local_completed"] == 4) $column["after_local_completed"] = 3 }' \
   'REJECT: line 3: a stage does not wait for its predecessor collective'"'"'s whole completion at its rank'
 
-# Review L4 (hostafter lane): a flow has one target host. In sendrecv-across-stages the message
-# (flow 0, host 1 -> host 2) is stage 1's inbound predecessor at host 2 (flow 7). The reviewer's
-# forgery has stage 1's rank at host 3 (flow 8) claim the message too, with copied arrival rows;
-# the second has stage 0's next compute at host 0 (flow 3) claim it.
-hostafter_sendrecv="$fixture_dir/collective_hostafter_sendrecv_across_stages_executor_accept.csv"
-mutate_case "sendrecv-message-claimed-at-another-host" "$hostafter_sendrecv" \
+# A flow has one target host. Flow 0 sends a message from host 1 to host 2, where it is
+# an inbound predecessor of stage 1 (flow 7). Copy its arrival rows so that stage 1 on
+# host 3 (flow 8) or stage 0's next compute on host 0 (flow 3) also claims it.
+host_dependencies_sendrecv="$fixture_dir/collective_host_dependencies_sendrecv_across_stages_executor_accept.csv"
+mutate_case "sendrecv-message-claimed-at-another-host" "$host_dependencies_sendrecv" \
   'NR == 2 { ps = $column["packet_size_bytes"]; iv = $column["interval_ns"] } $column["flow_id"] == 8 && $column["cause"] == "local_completion" { $column["inbound_predecessors"] = 0; $column["inbound_predecessor_bytes"] = 9000; $column["after_inbound_complete"] = 0; $column["before_inbound_complete"] = 0; $column["activated"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; $column["packet_size_bytes"] = ps; $column["interval_ns"] = iv; print; next } $column["flow_id"] == 7 && $column["cause"] == "inbound_arrival" { print; $column["node_id"] = 3; $column["flow_id"] = 8; $column["rank"] = 1; $column["local_predecessors"] = 6; $column["ordinal"] = $column["ordinal"] + 1; $column["before_local_complete"] = 1; $column["after_local_complete"] = 1; $column["target_node"] = 3; $column["cause_target_node"] = 3; print; next }' \
   'REJECT: line 8: a row'"'"'s cause delivery host is not its cause'"'"'s recorded host'
-mutate_case "sendrecv-message-claimed-by-another-group" "$hostafter_sendrecv" \
+mutate_case "sendrecv-message-claimed-by-another-group" "$host_dependencies_sendrecv" \
   'NR == 2 { ps = $column["packet_size_bytes"]; iv = $column["interval_ns"] } $column["flow_id"] == 3 && $column["cause"] == "local_completion" { $column["inbound_predecessors"] = 0; $column["inbound_predecessor_bytes"] = 9000; $column["after_inbound_complete"] = 0; $column["before_inbound_complete"] = 0; $column["activated"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; $column["packet_size_bytes"] = ps; $column["interval_ns"] = iv; print; next } $column["flow_id"] == 7 && $column["cause"] == "inbound_arrival" { print; $column["node_id"] = 0; $column["flow_id"] = 3; $column["rank"] = 0; $column["collective_id"] = 1; $column["local_predecessors"] = 1; $column["ordinal"] = $column["ordinal"] + 1; $column["before_local_complete"] = 1; $column["after_local_complete"] = 1; $column["target_node"] = 0; $column["cause_target_node"] = 0; print; next }' \
   'REJECT: line 8: a row'"'"'s cause delivery host is not its cause'"'"'s recorded host'
 
-# Review M1 (sendrecv-cert fix round 1, the reviewer's F1 and F1b): the message's only claim moves
-# from host 2's stage (flow 7, which then waits for stage 1 alone) to host 3's (flow 8), its
-# arrival rows moved, not copied; F1b also rewrites the arrival rows' event origin to host 3. Every
-# claim agrees, so only the message's recorded delivery host (`target_node`, 2) refutes them.
-mutate_case "sendrecv-message-moved-to-another-host" "$hostafter_sendrecv" \
+# Move the only claim and its arrival rows from host 2 (flow 7, now waiting only for
+# stage 1) to host 3 (flow 8). The second mutation also moves the event origin to host 3.
+# All claims agree with each other but conflict with the message's recorded target, host 2.
+mutate_case "sendrecv-message-moved-to-another-host" "$host_dependencies_sendrecv" \
   '$column["flow_id"] == 7 && $column["cause"] == "local_completion" { ps = $column["packet_size_bytes"]; iv = $column["interval_ns"]; $column["inbound_predecessors"] = ""; $column["inbound_predecessor_bytes"] = 0; $column["before_inbound_complete"] = 1; $column["activated"] = 1; $column["after_inbound_complete"] = 1; $column["after_status"] = "scheduled"; $column["after_next_time_ns"] = $column["time_ns"] + $column["duration_ns"]; $column["packet_size_bytes"] = 0; $column["interval_ns"] = 0 } $column["flow_id"] == 8 && $column["cause"] == "local_completion" { $column["inbound_predecessors"] = 0; $column["inbound_predecessor_bytes"] = 9000; $column["before_inbound_complete"] = 0; $column["activated"] = 0; $column["after_inbound_complete"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; $column["packet_size_bytes"] = ps; $column["interval_ns"] = iv } $column["flow_id"] == 7 && $column["cause"] == "inbound_arrival" { $column["node_id"] = 3; $column["flow_id"] = 8; $column["rank"] = 1; $column["local_predecessors"] = 6; $column["target_node"] = 3; $column["cause_target_node"] = 3 }' \
   'REJECT: line 7: a row'"'"'s cause delivery host is not its cause'"'"'s recorded host'
-mutate_case "sendrecv-message-moved-with-its-origin" "$hostafter_sendrecv" \
+mutate_case "sendrecv-message-moved-with-its-origin" "$host_dependencies_sendrecv" \
   '$column["flow_id"] == 7 && $column["cause"] == "local_completion" { ps = $column["packet_size_bytes"]; iv = $column["interval_ns"]; $column["inbound_predecessors"] = ""; $column["inbound_predecessor_bytes"] = 0; $column["before_inbound_complete"] = 1; $column["activated"] = 1; $column["after_inbound_complete"] = 1; $column["after_status"] = "scheduled"; $column["after_next_time_ns"] = $column["time_ns"] + $column["duration_ns"]; $column["packet_size_bytes"] = 0; $column["interval_ns"] = 0 } $column["flow_id"] == 8 && $column["cause"] == "local_completion" { $column["inbound_predecessors"] = 0; $column["inbound_predecessor_bytes"] = 9000; $column["before_inbound_complete"] = 0; $column["activated"] = 0; $column["after_inbound_complete"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; $column["packet_size_bytes"] = ps; $column["interval_ns"] = iv } $column["flow_id"] == 7 && $column["cause"] == "inbound_arrival" { $column["node_id"] = 3; $column["flow_id"] = 8; $column["rank"] = 1; $column["local_predecessors"] = 6; $column["target_node"] = 3; $column["cause_target_node"] = 3 } $column["flow_id"] == 8 && $column["cause"] == "inbound_arrival" { $column["event_origin_node"] = 3 }' \
   'REJECT: line 7: a row'"'"'s cause delivery host is not its cause'"'"'s recorded host'
 
 # An unlogged predecessor (an ungated root) records no delivery host; every stage naming it still
 # runs on one host. In rail-a2a-ungated, host 1's compute (flow 57) names pair 31 (delivered to
 # host 0, whose compute names it too) instead of its own pair 32 of the same size.
-rail_ungated_a2a="$fixture_dir/collective_collops_rail_a2a_ungated_executor_accept.csv"
+rail_ungated_a2a="$fixture_dir/collective_operations_rail_a2a_ungated_executor_accept.csv"
 mutate_case "unlogged-pair-claimed-at-two-hosts" "$rail_ungated_a2a" \
   '$column["flow_id"] == 57 { $column["inbound_predecessors"] = "0;20;26;31;38;44;50"; if ($column["cause_flow_id"] == 32) $column["cause_flow_id"] = 31 }' \
   'REJECT: line 81: the rows a cause produces name different delivery hosts'
 
-# Fix round 2 (re-review M1, the reviewer's F3 and F4): ungated predecessors log no row, so only
-# the rows they cause record their delivery host (`cause_target_node`). F3: an ungated Send/Recv's
-# only claim moves from host 2's stage (flow 3) to host 3's (flow 4), as in F1. F4: in
-# rail-a2a-ungated, hosts 0 and 1 swap their claims on ungated pairs 31 and 32.
-hostafter_sendrecv_ungated="$fixture_dir/collective_hostafter_sendrecv_ungated_executor_accept.csv"
-mutate_case "ungated-sendrecv-message-moved-to-another-host" "$hostafter_sendrecv_ungated" \
+# Ungated predecessors log no rows. The rows they cause record their delivery host
+# in `cause_target_node`. Move an ungated Send/Recv's only claim from host 2 (flow 3)
+# to host 3 (flow 4). In the rail all-to-all, swap hosts 0 and 1's claims on pairs 31 and 32.
+host_dependencies_sendrecv_ungated="$fixture_dir/collective_host_dependencies_sendrecv_ungated_executor_accept.csv"
+mutate_case "ungated-sendrecv-message-moved-to-another-host" "$host_dependencies_sendrecv_ungated" \
   '$column["flow_id"] == 3 && $column["cause"] == "local_completion" { ps = $column["packet_size_bytes"]; iv = $column["interval_ns"]; $column["inbound_predecessors"] = ""; $column["inbound_predecessor_bytes"] = 0; $column["before_inbound_complete"] = 1; $column["activated"] = 1; $column["after_inbound_complete"] = 1; $column["after_status"] = "scheduled"; $column["after_next_time_ns"] = $column["time_ns"] + $column["duration_ns"]; $column["packet_size_bytes"] = 0; $column["interval_ns"] = 0 } $column["flow_id"] == 4 && $column["cause"] == "local_completion" { $column["inbound_predecessors"] = 0; $column["inbound_predecessor_bytes"] = 9000; $column["before_inbound_complete"] = 0; $column["activated"] = 0; $column["after_inbound_complete"] = 0; $column["after_status"] = "blocked"; $column["after_next_time_ns"] = 0; $column["packet_size_bytes"] = ps; $column["interval_ns"] = iv } $column["flow_id"] == 3 && $column["cause"] == "inbound_arrival" { $column["node_id"] = 3; $column["flow_id"] = 4; $column["rank"] = 1; $column["local_predecessors"] = 2; $column["target_node"] = 3 }' \
   'REJECT: line 4: an inbound arrival is not at its cause'"'"'s delivery host'
 mutate_case "ungated-pairs-swapped-between-hosts" "$rail_ungated_a2a" \
   '$column["flow_id"] == 56 { $column["inbound_predecessors"] = "13;19;25;32;37;43;49"; if ($column["cause_flow_id"] == 31) $column["cause_flow_id"] = 32 } $column["flow_id"] == 57 { $column["inbound_predecessors"] = "0;20;26;31;38;44;50"; if ($column["cause_flow_id"] == 32) $column["cause_flow_id"] = 31 }' \
   'REJECT: line 292: the rows a cause produces name different delivery hosts'
-# F4 with the swapped claims' arrival rows also naming the new hosts as the pairs' delivery hosts:
-# the pairs' senders' completions (the rows the ACKs cause there) still record the true ones.
+# Even if the swapped arrival rows name the new hosts, the senders' completion rows
+# triggered by the ACKs still record the original delivery hosts.
 mutate_case "ungated-pairs-swapped-with-their-recorded-hosts" "$rail_ungated_a2a" \
   '$column["flow_id"] == 56 { $column["inbound_predecessors"] = "13;19;25;32;37;43;49"; if ($column["cause_flow_id"] == 31) { $column["cause_flow_id"] = 32; $column["cause_target_node"] = 0 } } $column["flow_id"] == 57 { $column["inbound_predecessors"] = "0;20;26;31;38;44;50"; if ($column["cause_flow_id"] == 32) { $column["cause_flow_id"] = 31; $column["cause_target_node"] = 1 } }' \
   'REJECT: line 292: the rows a cause produces name different delivery hosts'
-# Review L1: the target-rank and kind rules. T1: a ring stage (flow 4, rank 1, delivering to host
-# 2) records host 0. F7: the Send/Recv message records its own sender's host.
+# The ring stage (flow 4, rank 1) targets host 2 but records host 0.
+# The Send/Recv message records its own sender's host.
 mutate_case "ring-stage-retargeted" "$allreduce" \
   '$column["flow_id"] == 4 { $column["target_node"] = 0 }' \
   'REJECT: line 2: a stage'"'"'s delivery host is not its target rank'"'"'s host'
-mutate_case "sendrecv-message-targets-its-sender" "$hostafter_sendrecv" \
+mutate_case "sendrecv-message-targets-its-sender" "$host_dependencies_sendrecv" \
   '$column["flow_id"] == 0 { $column["target_node"] = 1 }' \
   'REJECT: line 5: a stage'"'"'s delivery host disagrees with its kind'
 
@@ -590,19 +586,19 @@ mutate_case "sendrecv-message-targets-its-sender" "$hostafter_sendrecv" \
 # In the slow-gate case, rank 1's compute (flow 5) follows fwd and slow at that host
 # and a message from rank 3. The last arrival alone cannot release the compute.
 # Isolated rank 0 waits only for fwd on host 0 (flow 9). Flow 10 belongs to host 1.
-zero_row_slow_gate="$fixture_dir/collective_collops_a2a_zero_row_slow_gate_roce_executor_accept.csv"
+zero_row_slow_gate="$fixture_dir/collective_operations_a2a_zero_row_slow_gate_roce_executor_accept.csv"
 mutate_case "zero-send-rank-released-before-its-gate" "$zero_row_slow_gate" \
   'NR == 19 { next } NR == 17 { $column["activated"] = 1; $column["after_status"] = "scheduled"; $column["after_next_time_ns"] = $column["time_ns"] + 1000 }' \
   'REJECT: line 17: collective activated bit disagrees with prerequisite state'
-isolated_rank="$fixture_dir/collective_collops_a2a_seeded_isolated_rank_roce_executor_accept.csv"
+isolated_rank="$fixture_dir/collective_operations_a2a_seeded_isolated_rank_roce_executor_accept.csv"
 mutate_case "isolated-rank-gate-from-another-host" "$isolated_rank" \
   'NR == 2 { $column["local_predecessors"] = 10; $column["cause_flow_id"] = 10 }' \
   'REJECT: line 3: the rows a cause produces name different delivery hosts'
 
-# Fix round 1 (review M1): in the diamond, rank 1's `expert` (flow 33) reaches the ring `ar` along
-# both zero-send all-to-alls and requires `ar`'s 2,000 B once (3,400 B in all); claiming the
-# requirement the double count gave (5,400 B) leaves its inbound never complete.
-zero_row_diamond="$fixture_dir/collective_collops_a2a_zero_row_diamond_executor_accept.csv"
+# In the diamond, rank 1's `expert` (flow 33) reaches the ring `ar` along both zero-send
+# all-to-alls. It needs `ar`'s 2,000 B once (3,400 B total). Counting them twice makes the
+# 5,400 B inbound requirement impossible to meet.
+zero_row_diamond="$fixture_dir/collective_operations_a2a_zero_row_diamond_executor_accept.csv"
 mutate_case "zero-send-release-counted-twice" "$zero_row_diamond" \
   '$column["flow_id"] == 33 { $column["inbound_predecessor_bytes"] = 5400 }' \
   'REJECT: line 180: after inbound completion flag disagrees with the delivered total'

@@ -93,11 +93,11 @@ fn hand_authored_ecmp_manifests_match_exported_manifests() {
     for (config, hand_authored_path) in [
         (
             "configs/benchmarks/evaluation/tcp_loss_k4.toml",
-            "lean/fixtures/days/p10c/ecmp_fattree_e5_k4_hand_authored.manifest.csv",
+            "lean/fixtures/days/protocols/ecmp_fattree_tcp_loss_k4_hand_authored.manifest.csv",
         ),
         (
             "configs/rail/rail_mini_roce.toml",
-            "lean/fixtures/days/p10c/ecmp_rail_mini_roce_hand_authored.manifest.csv",
+            "lean/fixtures/days/protocols/ecmp_rail_mini_roce_hand_authored.manifest.csv",
         ),
     ] {
         let (_image, manifest) = compile_config_with_ecmp_manifest(scenario_path(config))
@@ -961,11 +961,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let reno_fifo_csv = fifo_transitions_csv(&reno_res, &reno_image).unwrap();
     assert_fixture(
         &reno_td_csv,
-        "p10c/taildrop_tcp_reno_compiled_executor_accept.csv",
+        "protocols/taildrop_tcp_reno_compiled_executor_accept.csv",
     );
     assert_fixture(
         &reno_fifo_csv,
-        "p10c/taildrop_tcp_reno_compiled_executor_accept.fifo.csv",
+        "protocols/taildrop_tcp_reno_compiled_executor_accept.fifo.csv",
     );
 
     // 2. FIFO + PFC: active class 3, disabled class 0, PFC bypass, cross-checked against PFC + FIFO.
@@ -980,15 +980,15 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let pfc_fifo_csv = fifo_transitions_csv(&pfc_res, &pfc_image).unwrap();
     assert_fixture(
         &pfc_td_csv,
-        "p10c/taildrop_fifo_pfc_compiled_executor_accept.csv",
+        "protocols/taildrop_fifo_pfc_compiled_executor_accept.csv",
     );
     assert_fixture(
         &pfc_pfc_csv,
-        "p10c/taildrop_fifo_pfc_compiled_executor_accept.pfc.csv",
+        "protocols/taildrop_fifo_pfc_compiled_executor_accept.pfc.csv",
     );
     assert_fixture(
         &pfc_fifo_csv,
-        "p10c/taildrop_fifo_pfc_compiled_executor_accept.fifo.csv",
+        "protocols/taildrop_fifo_pfc_compiled_executor_accept.fifo.csv",
     );
 
     // 3. Plain TailDrop on RoCE (ECN removed from roce_gbn_lossy geometry).
@@ -1013,11 +1013,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let roce_fifo_csv = fifo_transitions_csv(&roce_res, &roce_image).unwrap();
     assert_fixture(
         &roce_td_csv,
-        "p10c/taildrop_roce_compiled_executor_accept.csv",
+        "protocols/taildrop_roce_compiled_executor_accept.csv",
     );
     assert_fixture(
         &roce_fifo_csv,
-        "p10c/taildrop_roce_compiled_executor_accept.fifo.csv",
+        "protocols/taildrop_roce_compiled_executor_accept.fifo.csv",
     );
 
     // 4. Lowered ECN ramp byte-cap branch.
@@ -1043,11 +1043,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let ecn_fifo_csv = fifo_transitions_csv(&ecn_res, &ecn_image).unwrap();
     assert_fixture(
         &ecn_td_csv,
-        "p10c/taildrop_ecn_bytecap_compiled_executor_accept.csv",
+        "protocols/taildrop_ecn_bytecap_compiled_executor_accept.csv",
     );
     assert_fixture(
         &ecn_fifo_csv,
-        "p10c/taildrop_ecn_bytecap_compiled_executor_accept.fifo.csv",
+        "protocols/taildrop_ecn_bytecap_compiled_executor_accept.fifo.csv",
     );
 
     // 5. Focused PFC ingress exact-fit then overflow drop while packet slots remain.
@@ -1075,15 +1075,15 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let ingress_fifo_csv = fifo_transitions_csv(&ingress_res, &ingress_img).unwrap();
     assert_fixture(
         &ingress_td_csv,
-        "p10c/taildrop_pfc_ingress_overflow_executor_accept.csv",
+        "protocols/taildrop_pfc_ingress_overflow_executor_accept.csv",
     );
     assert_fixture(
         &ingress_pfc_csv,
-        "p10c/taildrop_pfc_ingress_overflow_executor_accept.pfc.csv",
+        "protocols/taildrop_pfc_ingress_overflow_executor_accept.pfc.csv",
     );
     assert_fixture(
         &ingress_fifo_csv,
-        "p10c/taildrop_pfc_ingress_overflow_executor_accept.fifo.csv",
+        "protocols/taildrop_pfc_ingress_overflow_executor_accept.fifo.csv",
     );
 
     // 6. From-zero u64 byte-sum overflow drop while packet slots remain.
@@ -1097,11 +1097,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let ovf_fifo_csv = fifo_transitions_csv(&ovf_res, &ovf_img).unwrap();
     assert_fixture(
         &ovf_td_csv,
-        "p10c/taildrop_byte_overflow_executor_accept.csv",
+        "protocols/taildrop_byte_overflow_executor_accept.csv",
     );
     assert_fixture(
         &ovf_fifo_csv,
-        "p10c/taildrop_byte_overflow_executor_accept.fifo.csv",
+        "protocols/taildrop_byte_overflow_executor_accept.fifo.csv",
     );
 
     // 7. Unlimited capacity (C = 0) admits >10 simultaneous waiting packets without drops.
@@ -1116,11 +1116,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     let unlim_fifo_csv = fifo_transitions_csv(&unlim_res, &unlim_img).unwrap();
     assert_fixture(
         &unlim_td_csv,
-        "p10c/taildrop_unlimited_capacity_executor_accept.csv",
+        "protocols/taildrop_unlimited_capacity_executor_accept.csv",
     );
     assert_fixture(
         &unlim_fifo_csv,
-        "p10c/taildrop_unlimited_capacity_executor_accept.fifo.csv",
+        "protocols/taildrop_unlimited_capacity_executor_accept.fifo.csv",
     );
 
     // 8. Compiled single-ToR incast where every TailDrop drop arrives directly on a host link.
@@ -1162,11 +1162,11 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     );
     assert_fixture(
         &tor_td_csv,
-        "p10c/taildrop_tor_incast_compiled_executor_accept.csv",
+        "protocols/taildrop_tor_incast_compiled_executor_accept.csv",
     );
     assert_fixture(
         &tor_fifo_csv,
-        "p10c/taildrop_tor_incast_compiled_executor_accept.fifo.csv",
+        "protocols/taildrop_tor_incast_compiled_executor_accept.fifo.csv",
     );
     // Dropping a host-link packet's departure from `RunResult::departures` must make
     // `fifo_transitions_csv` refuse to fabricate its `external_drop` witness.
@@ -1217,11 +1217,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&e5_cap, &e5_res).unwrap(),
-        "p10c/ecmp_fattree_e5_k4_compiled_executor_accept.csv",
+        "protocols/ecmp_fattree_tcp_loss_k4_compiled_executor_accept.csv",
     );
     assert_fixture(
         &e5_manifest.to_csv(),
-        "p10c/ecmp_fattree_e5_k4_compiled_executor_accept.manifest.csv",
+        "protocols/ecmp_fattree_tcp_loss_k4_compiled_executor_accept.manifest.csv",
     );
 
     // 2. FatTreeEcmp: ecmp_fattree_short.toml (same-edge, same-pod, cross-pod explicit flows).
@@ -1263,11 +1263,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&ft_short_cap, &ft_short_res).unwrap(),
-        "p10c/ecmp_fattree_short_compiled_executor_accept.csv",
+        "protocols/ecmp_fattree_short_compiled_executor_accept.csv",
     );
     assert_fixture(
         &ft_short_manifest.to_csv(),
-        "p10c/ecmp_fattree_short_compiled_executor_accept.manifest.csv",
+        "protocols/ecmp_fattree_short_compiled_executor_accept.manifest.csv",
     );
 
     // At 1 ns each transmission start has two pending events and none has completed.
@@ -1288,11 +1288,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&ft_1ns_cap, &ft_1ns_res).unwrap(),
-        "p10c/ecmp_fattree_short_1ns_prefix_executor_accept.csv",
+        "protocols/ecmp_fattree_short_1ns_prefix_executor_accept.csv",
     );
     assert_fixture(
         &ft_short_manifest.to_csv(),
-        "p10c/ecmp_fattree_short_1ns_prefix_executor_accept.manifest.csv",
+        "protocols/ecmp_fattree_short_1ns_prefix_executor_accept.manifest.csv",
     );
 
     // Both DCQCN and RoCE-DCQCN use a 2 Gbps initial rate and a 100 Gbps maximum.
@@ -1344,11 +1344,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&ft_dcqcn_cap, &ft_dcqcn_res).unwrap(),
-        "p10c/ecmp_fattree_dcqcn_compiled_executor_accept.csv",
+        "protocols/ecmp_fattree_dcqcn_compiled_executor_accept.csv",
     );
     assert_fixture(
         &ft_dcqcn_manifest_csv,
-        "p10c/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv",
+        "protocols/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv",
     );
 
     // 3. SimAiEcmp: rail_mini_roce.toml (8-GPU Spectrum-X, RingAllReduce RoCE).
@@ -1386,11 +1386,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&rail_cap, &rail_res).unwrap(),
-        "p10c/ecmp_rail_mini_roce_compiled_executor_accept.csv",
+        "protocols/ecmp_rail_mini_roce_compiled_executor_accept.csv",
     );
     assert_fixture(
         &rail_manifest.to_csv(),
-        "p10c/ecmp_rail_mini_roce_compiled_executor_accept.manifest.csv",
+        "protocols/ecmp_rail_mini_roce_compiled_executor_accept.manifest.csv",
     );
 
     // Also capture a prefix horizon of rail_mini_roce to verify pending_event boundary witness.
@@ -1409,11 +1409,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&rail_pfx_cap, &rail_pfx_res).unwrap(),
-        "p10c/ecmp_rail_mini_roce_prefix_executor_accept.csv",
+        "protocols/ecmp_rail_mini_roce_prefix_executor_accept.csv",
     );
     assert_fixture(
         &rail_manifest.to_csv(),
-        "p10c/ecmp_rail_mini_roce_prefix_executor_accept.manifest.csv",
+        "protocols/ecmp_rail_mini_roce_prefix_executor_accept.manifest.csv",
     );
 
     // 4. SimAiEcmp: ecmp_rail_multi.toml (same-ASW pair + 4 duplicate flows spreading across PSWs).
@@ -1444,11 +1444,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     );
     assert_fixture(
         &ecmp_transitions_csv(&rm_cap, &rm_res).unwrap(),
-        "p10c/ecmp_rail_multi_compiled_executor_accept.csv",
+        "protocols/ecmp_rail_multi_compiled_executor_accept.csv",
     );
     assert_fixture(
         &rm_manifest.to_csv(),
-        "p10c/ecmp_rail_multi_compiled_executor_accept.manifest.csv",
+        "protocols/ecmp_rail_multi_compiled_executor_accept.manifest.csv",
     );
 }
 
@@ -1457,7 +1457,7 @@ fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
     // Lean execution belongs to `.github/workflows/leanguard.yml` and the Mac merge gate
     // (`lg-taildrop`), because default Rust CI shards do not install `lake`. Here the Rust
     // suite pins script presence, CI wiring, and non-empty accept/reject `.expected` pairs.
-    let script = repo_root().join("lean/scripts/run-p10c-taildrop-campaign.sh");
+    let script = repo_root().join("lean/scripts/run-days-taildrop-campaign.sh");
     assert!(
         script.exists(),
         "missing TailDrop campaign script: {}",
@@ -1466,14 +1466,14 @@ fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/leanguard.yml"))
         .expect("read leanguard.yml");
     assert!(
-        workflow.contains("bash lean/scripts/run-p10c-taildrop-campaign.sh"),
-        "leanguard.yml must run run-p10c-taildrop-campaign.sh"
+        workflow.contains("bash lean/scripts/run-days-taildrop-campaign.sh"),
+        "leanguard.yml must run run-days-taildrop-campaign.sh"
     );
 
-    let fixture_dir = repo_root().join("lean/fixtures/days/p10c");
+    let fixture_dir = repo_root().join("lean/fixtures/days/protocols");
     let mut accepted = 0_usize;
     let mut rejected = 0_usize;
-    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/p10c") {
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/protocols") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         if !name.starts_with("taildrop_")
@@ -1517,7 +1517,7 @@ fn ecmp_campaign_script_and_fixtures_are_wired_in_ci() {
     // (`lg-ecmp`), because default Rust CI shards do not install `lake`. Here the Rust suite
     // pins script presence, CI wiring, and non-empty accept/reject `.manifest.csv` + `.expected`
     // pairs.
-    let script = repo_root().join("lean/scripts/run-p10c-ecmp-campaign.sh");
+    let script = repo_root().join("lean/scripts/run-days-ecmp-campaign.sh");
     assert!(
         script.exists(),
         "missing ECMP campaign script: {}",
@@ -1526,14 +1526,14 @@ fn ecmp_campaign_script_and_fixtures_are_wired_in_ci() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/leanguard.yml"))
         .expect("read leanguard.yml");
     assert!(
-        workflow.contains("bash lean/scripts/run-p10c-ecmp-campaign.sh"),
-        "leanguard.yml must run run-p10c-ecmp-campaign.sh"
+        workflow.contains("bash lean/scripts/run-days-ecmp-campaign.sh"),
+        "leanguard.yml must run run-days-ecmp-campaign.sh"
     );
 
-    let fixture_dir = repo_root().join("lean/fixtures/days/p10c");
+    let fixture_dir = repo_root().join("lean/fixtures/days/protocols");
     let mut accepted = 0_usize;
     let mut rejected = 0_usize;
-    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/p10c") {
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/protocols") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         if !name.starts_with("ecmp_") || !name.ends_with(".csv") || name.ends_with(".manifest.csv")

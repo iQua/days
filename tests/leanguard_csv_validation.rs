@@ -19,7 +19,7 @@ fn checker(binary: &str) -> Command {
 }
 
 fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
-    let dir = Path::new("lean/fixtures/days/p10c");
+    let dir = Path::new("lean/fixtures/days/protocols");
     let run = |args: &[&str], csv: String| {
         checker(binary)
             .current_dir(dir)
@@ -93,7 +93,8 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
 
 #[test]
 fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
-    let csv = fs::read_to_string("lean/fixtures/days/p10c/aqm_mark_mutation_reject.csv").unwrap();
+    let csv =
+        fs::read_to_string("lean/fixtures/days/protocols/aqm_mark_mutation_reject.csv").unwrap();
     let (header, data) = csv.split_once('\n').unwrap();
     // The second column supplies a valid mark, concealing the original zero.
     let rows: String = data
@@ -144,7 +145,7 @@ fn standalone_schemas() {
             "days_collective_check",
             "collective_compute_chain_executor_accept.csv",
         ),
-        ("days_dcqcn_check", "dcqcn_t26_ticks_accept.csv"),
+        ("days_dcqcn_check", "dcqcn_single_flow_ticks_accept.csv"),
     ] {
         check(binary, &[path], &[]);
     }
@@ -215,9 +216,10 @@ fn mechanism_schemas() {
 fn transport_and_companion_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let collective = dir.path().join("collective.csv");
-    let header =
-        fs::read_to_string("lean/fixtures/days/p10c/collective_compute_chain_executor_accept.csv")
-            .unwrap();
+    let header = fs::read_to_string(
+        "lean/fixtures/days/protocols/collective_compute_chain_executor_accept.csv",
+    )
+    .unwrap();
     fs::write(&collective, header.lines().next().unwrap()).unwrap();
     let collective = collective.to_str().unwrap();
     let cnp = dir.path().join("cnp.csv");
@@ -300,7 +302,10 @@ fn witness_schema_and_unknown_mechanism_exit_two_on_parse_errors() {
         .stderr(starts_with("REJECT:").not());
 
     checker(MECHANISMS)
-        .args(["unknown", "lean/fixtures/days/p10c/drr_executor_accept.csv"])
+        .args([
+            "unknown",
+            "lean/fixtures/days/protocols/drr_executor_accept.csv",
+        ])
         .assert()
         .code(2)
         .stderr(contains("invalid mechanism: unknown").and(starts_with("REJECT:").not()));

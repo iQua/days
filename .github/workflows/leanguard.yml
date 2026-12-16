@@ -51,22 +51,22 @@ jobs:
         run: bash lean/scripts/audit-days-executor-axioms.sh
 
       - name: Run Days collective progress checks
-        run: bash lean/scripts/run-p10c-collective-campaign.sh
+        run: bash lean/scripts/run-days-collective-campaign.sh
 
       - name: Run Days exact-integer DCQCN checks
-        run: bash lean/scripts/run-p10c-dcqcn-campaign.sh
+        run: bash lean/scripts/run-days-dcqcn-campaign.sh
 
       - name: Run Days RoCE queue-pair checks
-        run: bash lean/scripts/run-p10c-roce-campaign.sh
+        run: bash lean/scripts/run-days-roce-campaign.sh
 
       - name: Run Days switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ, FIFO)
-        run: bash lean/scripts/run-p10c-mechanism-campaign.sh
+        run: bash lean/scripts/run-days-mechanism-campaign.sh
 
       - name: Run Days TailDrop admission and drop checks
-        run: bash lean/scripts/run-p10c-taildrop-campaign.sh
+        run: bash lean/scripts/run-days-taildrop-campaign.sh
 
       - name: Run Days ECMP path selection checks (FatTreeEcmp and SimAiEcmp)
-        run: bash lean/scripts/run-p10c-ecmp-campaign.sh
+        run: bash lean/scripts/run-days-ecmp-campaign.sh
 
       - name: Run SP checks
         run: bash lean/scripts/run-sp-campaign.sh
@@ -75,13 +75,13 @@ jobs:
         run: bash lean/scripts/run-tcp-campaign.sh lean/fixtures/days/tcp "$RUNNER_TEMP/tcp-campaign"
 
       - name: Run Days collective differential test (keyed checker against the list-scan reference)
-        run: bash lean/scripts/run-p10c-collective-differential.sh
+        run: bash lean/scripts/run-days-collective-differential.sh
 
       - name: Run Days collective cost budget (heartbeats across a size step)
-        run: bash lean/scripts/run-p10c-collective-budget.sh
+        run: bash lean/scripts/run-days-collective-budget.sh
 
       - name: Run Days AQM differential test (keyed continuity against the list-scan reference)
-        run: bash lean/scripts/run-p10c-aqm-differential.sh
+        run: bash lean/scripts/run-days-aqm-differential.sh
 
       - name: Run AQM fixture checks
         run: bash lean/scripts/run-aqm-fixtures.sh

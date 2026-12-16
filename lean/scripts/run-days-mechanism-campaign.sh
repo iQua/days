@@ -8,7 +8,7 @@ cd "$lean_dir"
 lake build days_mechanisms_check
 
 checker="$lean_dir/.lake/build/bin/days_mechanisms_check"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 

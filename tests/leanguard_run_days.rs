@@ -383,7 +383,7 @@ fn days_mechanisms_rate_check_only_accepts_and_rejects_mutation() {
     fs::create_dir_all(&log_path).unwrap();
     let rate_path = log_path.join("rate_events.csv");
     fs::copy(
-        repo_path("lean/fixtures/days/p10c/rate_executor_accept.csv"),
+        repo_path("lean/fixtures/days/protocols/rate_executor_accept.csv"),
         &rate_path,
     )
     .unwrap();

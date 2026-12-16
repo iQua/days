@@ -3,13 +3,13 @@
 # the same scenario at two sizes. The heartbeat ratio must stay within twice the row
 # ratio, and each input must meet the per-row cap.
 #
-# Scalar fixtures in lean/fixtures/days/p10c/budget/ from revision 26dc1d1:
+# Scalar fixtures in lean/fixtures/days/protocols/budget/ from revision 26dc1d1:
 # - collective_roce_ring_lossy_150000.csv uses configs/roce/roce_ring_lossy.toml at
 #   150,000 B (1,073 rows). The 40,000 B run has 225 rows.
 # - collective_ring_allreduce_lossy_100000.csv uses lossy_ring_config() from
 #   tests/collective_certificates.rs at 100,000 B and duration 60.0 (1,027 rows).
 #   The 20,000 B run has 220 rows.
-# - collective_collops_a2a_uniform_roce_40000.csv uses two RoCE all-to-alls with
+# - collective_operations_a2a_uniform_roce_40000.csv uses two RoCE all-to-alls with
 #   compute joins from tests/collective_operations.rs at 40,000 B (528 rows).
 #   The 8,000 B run has 144 rows.
 set -euo pipefail
@@ -21,7 +21,7 @@ cd "$lean_dir"
 lake build days_collective_diff
 
 diff_checker="$lean_dir/.lake/build/bin/days_collective_diff"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 max_ratio_percent=200
 max_per_row=200
 
@@ -45,6 +45,6 @@ echo "== TCP lossy ring"
   "$fixture_dir/budget/collective_ring_allreduce_lossy_100000.csv" || status=1
 echo "== RoCE all-to-all joins"
 "$diff_checker" budget "$max_ratio_percent" "$max_per_row" \
-  "$fixture_dir/collective_collops_a2a_uniform_roce_executor_accept.csv" \
-  "$fixture_dir/budget/collective_collops_a2a_uniform_roce_40000.csv" || status=1
+  "$fixture_dir/collective_operations_a2a_uniform_roce_executor_accept.csv" \
+  "$fixture_dir/budget/collective_operations_a2a_uniform_roce_40000.csv" || status=1
 exit "$status"

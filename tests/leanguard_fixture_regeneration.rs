@@ -18,7 +18,7 @@ fn root() -> PathBuf {
 }
 
 fn fixture_path(name: &str) -> PathBuf {
-    root().join("lean/fixtures/days/p10c").join(name)
+    root().join("lean/fixtures/days/protocols").join(name)
 }
 
 fn compile_with_edits(rel_config: &str, edits: &[(&str, &str)]) -> SimulationImage {
@@ -277,7 +277,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
         check_fixture(case.name, &csv, &mut failures);
     }
 
-    // run-p10c-collective-campaign.sh mutates specific lines of the two fixtures
+    // run-days-collective-campaign.sh mutates specific lines of the two fixtures
     // generated with packet-based `drop = "ECN_THRESHOLD"`. Keep those files intact.
     // The current configs use `ecn_capacity_bytes = 8_000`, so compare the headers
     // and pin the regenerated rows, byte counts and hashes separately.
@@ -346,7 +346,7 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
             None,
         ),
         (
-            "dcqcn_t26_ticks_accept.csv",
+            "dcqcn_single_flow_ticks_accept.csv",
             "configs/dcqcn/dcqcn_single_flow.toml",
             None,
         ),
@@ -389,7 +389,7 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
     // 4 CNP join pairs (8 CSVs), all byte-for-byte.
     const JOINS: &[(&str, &str, Option<u64>)] = &[
         (
-            "dcqcn_cnp_join_t26_accept",
+            "dcqcn_cnp_join_single_flow_accept",
             "configs/dcqcn/dcqcn_single_flow.toml",
             None,
         ),

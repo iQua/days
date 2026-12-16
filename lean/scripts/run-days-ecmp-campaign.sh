@@ -8,7 +8,7 @@ cd "$lean_dir"
 lake build days_mechanisms_check
 
 checker="$lean_dir/.lake/build/bin/days_mechanisms_check"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 accepted=0
@@ -56,7 +56,7 @@ for csv in "$fixture_dir"/ecmp_*.csv; do
 done
 
 for pair in \
-  "ecmp_fattree_e5_k4_compiled_executor_accept.csv:ecmp_fattree_e5_k4_hand_authored.manifest.csv" \
+  "ecmp_fattree_tcp_loss_k4_compiled_executor_accept.csv:ecmp_fattree_tcp_loss_k4_hand_authored.manifest.csv" \
   "ecmp_rail_mini_roce_compiled_executor_accept.csv:ecmp_rail_mini_roce_hand_authored.manifest.csv"; do
   csv="$fixture_dir/${pair%%:*}"
   manifest="$fixture_dir/${pair#*:}"

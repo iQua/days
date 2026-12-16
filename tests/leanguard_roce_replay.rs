@@ -8,7 +8,7 @@ fn trace(stem: &str, edits: &[(&str, &str, &str)], accepted: bool) {
     let mut checker = Command::new("lean/.lake/build/bin/days_roce_check");
     checker.arg("trace");
     for log in ["sender", "receiver", "dcqcn", "pfc", "collective"] {
-        let original = Path::new("lean/fixtures/days/p10c").join(format!("{stem}.{log}.csv"));
+        let original = Path::new("lean/fixtures/days/protocols").join(format!("{stem}.{log}.csv"));
         if log == "collective" && !original.exists() {
             continue;
         }
@@ -41,8 +41,9 @@ const TWIN: &str = "roce_pending_timeout_twin";
 fn receiver_event_bounds_pending_timers_even_without_an_explicit_stop() {
     trace(TWIN, &[], true);
     // Only the original tick remains. By the receiver event at 3200 the RTO at 2500 was due.
-    let sender = include_str!("../lean/fixtures/days/p10c/roce_pending_timeout_twin.sender.csv");
-    let dcqcn = include_str!("../lean/fixtures/days/p10c/roce_pending_timeout_twin.dcqcn.csv");
+    let sender =
+        include_str!("../lean/fixtures/days/protocols/roce_pending_timeout_twin.sender.csv");
+    let dcqcn = include_str!("../lean/fixtures/days/protocols/roce_pending_timeout_twin.dcqcn.csv");
     trace(
         TWIN,
         &[

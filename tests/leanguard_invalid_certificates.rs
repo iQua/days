@@ -10,7 +10,7 @@ const MECH: &str = "days_mechanisms_check";
 const COLLECTIVE: &str = "days_collective_check";
 
 fn fixture(name: &str) -> String {
-    fs::read_to_string(Path::new("lean/fixtures/days/p10c").join(name)).unwrap()
+    fs::read_to_string(Path::new("lean/fixtures/days/protocols").join(name)).unwrap()
 }
 
 fn reject(binary: &str, args: &[&str], csv: String) {
@@ -18,7 +18,7 @@ fn reject(binary: &str, args: &[&str], csv: String) {
         .join("lean/.lake/build/bin")
         .join(binary);
     let result = Command::new(path)
-        .current_dir("lean/fixtures/days/p10c")
+        .current_dir("lean/fixtures/days/protocols")
         .args(args)
         .write_stdin(csv)
         .output()
@@ -163,7 +163,7 @@ fn tcp_new_ack_cannot_run_in_the_service_selection_phase() {
 
 #[test]
 fn dcqcn_flow_cannot_restart_after_freeze_on_another_node() {
-    let mut csv = fixture("dcqcn_cnp_join_t26_accept.dcqcn.csv");
+    let mut csv = fixture("dcqcn_cnp_join_single_flow_accept.dcqcn.csv");
     let restart = csv
         .lines()
         .nth(1)
@@ -172,17 +172,26 @@ fn dcqcn_flow_cannot_restart_after_freeze_on_another_node() {
     csv.push_str(&restart);
     reject(
         "days_dcqcn_check",
-        &["trace", "/dev/stdin", "dcqcn_cnp_join_t26_accept.cnp.csv"],
+        &[
+            "trace",
+            "/dev/stdin",
+            "dcqcn_cnp_join_single_flow_accept.cnp.csv",
+        ],
         csv,
     );
 }
 
 #[test]
 fn one_cnp_payload_must_not_arrive_twice() {
-    let csv = fixture("dcqcn_cnp_join_t26_accept.cnp.csv").replace("10858,0,7", "10858,0,1");
+    let csv =
+        fixture("dcqcn_cnp_join_single_flow_accept.cnp.csv").replace("10858,0,7", "10858,0,1");
     reject(
         "days_dcqcn_check",
-        &["trace", "dcqcn_cnp_join_t26_accept.dcqcn.csv", "/dev/stdin"],
+        &[
+            "trace",
+            "dcqcn_cnp_join_single_flow_accept.dcqcn.csv",
+            "/dev/stdin",
+        ],
         csv,
     );
 }
@@ -190,14 +199,18 @@ fn one_cnp_payload_must_not_arrive_twice() {
 #[test]
 fn unreliable_dcqcn_must_account_for_the_tick_between_two_grid_points() {
     // The pacer must tick every 1000 ns, even when the controller is idle at 2000 ns.
-    let csv = fixture("dcqcn_cnp_join_t26_accept.dcqcn.csv")
+    let csv = fixture("dcqcn_cnp_join_single_flow_accept.dcqcn.csv")
         .lines()
         .filter(|row| !row.starts_with("2000,1,0,5,0,0,tick,"))
         .collect::<Vec<_>>()
         .join("\n");
     reject(
         "days_dcqcn_check",
-        &["trace", "/dev/stdin", "dcqcn_cnp_join_t26_accept.cnp.csv"],
+        &[
+            "trace",
+            "/dev/stdin",
+            "dcqcn_cnp_join_single_flow_accept.cnp.csv",
+        ],
         csv,
     );
 }
@@ -281,21 +294,21 @@ fn roce_stage_completion_requires_an_existing_sender_and_ack() {
 #[test]
 fn collective_join_must_credit_each_local_predecessor_once() {
     // Stage 8 requires flows 0 and 4. Two credits from flow 0 cannot release it.
-    let csv = fixture("collective_collops_join_two_computes_executor_accept.csv")
+    let csv = fixture("collective_operations_join_two_computes_executor_accept.csv")
         .replace("8,local_completion,4,", "8,local_completion,0,");
     reject(COLLECTIVE, &["/dev/stdin"], csv);
 }
 
 #[test]
 fn one_event_cannot_credit_two_different_hosts() {
-    let csv = fixture("collective_collops_join_two_computes_executor_accept.csv")
+    let csv = fixture("collective_operations_join_two_computes_executor_accept.csv")
         .replace("3000,1,1,0,0,1,9,", "3000,1,0,0,1,1,9,");
     reject(COLLECTIVE, &["/dev/stdin"], csv);
 }
 
 #[test]
 fn multichannel_ring_must_not_send_owner_zero_for_every_rank() {
-    let csv = fixture("collective_collops_ring_channels_2_executor_accept.csv")
+    let csv = fixture("collective_operations_ring_channels_2_executor_accept.csv")
         .lines()
         .map(|row| {
             let mut fields: Vec<_> = row.split(',').collect();
@@ -311,7 +324,7 @@ fn multichannel_ring_must_not_send_owner_zero_for_every_rank() {
 
 #[test]
 fn seeded_collective_total_must_equal_tokens_times_topk_times_bytes_per_copy() {
-    let csv = fixture("collective_collops_a2a_seeded_isolated_rank_roce_executor_accept.csv")
+    let csv = fixture("collective_operations_a2a_seeded_isolated_rank_roce_executor_accept.csv")
         .replace("all_to_all,4,1400,", "all_to_all,4,1399,");
     reject(COLLECTIVE, &["/dev/stdin"], csv);
 }
@@ -320,7 +333,7 @@ fn seeded_collective_total_must_equal_tokens_times_topk_times_bytes_per_copy() {
 fn one_roce_predecessor_cannot_switch_to_tcp_to_fill_a_hole() {
     // Use the campaign's rejected Go-back-N trace. Only relabel the two arrivals
     // that would allow TCP to credit buffered bytes, leaving the first arrival RoCE.
-    let csv = fixture("collective_roce_f2_hand_hole_fill_reject.csv")
+    let csv = fixture("collective_roce_inbound_mtu_hole_fill_reject.csv")
         .lines()
         .enumerate()
         .map(|(i, row)| {

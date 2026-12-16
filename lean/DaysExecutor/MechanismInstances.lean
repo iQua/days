@@ -5,7 +5,7 @@ import DaysExecutor.TimerWitness
 namespace DaysExecutor
 
 /-!
-Supported-abstraction obligations for the P10c mechanism vocabulary.
+Supported-abstraction obligations for the Days mechanism vocabulary.
 
 These statements intentionally cover only facts represented by the frozen executor model: canonical
 event placement, role support, packet mark/control typing, and conservative conflict coverage. The
@@ -82,7 +82,7 @@ namespace DeliveryProbe
 /-!
 Direct child-contract checks using the times and origin sequences from
 `pfc_compiled_executor_accept.csv:24,31,70–71` and
-`collective_collops_rail_a2a_ungated_executor_accept.csv:2,26`. LPs are renumbered for this
+`collective_operations_rail_a2a_ungated_executor_accept.csv:2,26`. LPs are renumbered for this
 five-node fixture. LPs 3 and 4 are sibling ports. Both monitor link 1, and LP 4 owns its
 reverse link. Only the state and result projections read by these contracts are exercised.
 -/

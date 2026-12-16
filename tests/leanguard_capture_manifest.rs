@@ -76,7 +76,7 @@ fn ecmp_exports_keep_their_existing_input_bytes() {
         let (image, inputs) = compile_config_with_witnesses(&path).unwrap();
         assert_eq!(image, compile_config(&path).unwrap());
         let expected = std::fs::read_to_string(format!(
-            "lean/fixtures/days/p10c/{name}_compiled_executor_accept.manifest.csv"
+            "lean/fixtures/days/protocols/{name}_compiled_executor_accept.manifest.csv"
         ))
         .unwrap();
         assert_eq!(inputs.routing.to_csv(), expected);

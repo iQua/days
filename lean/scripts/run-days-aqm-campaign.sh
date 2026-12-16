@@ -7,9 +7,9 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 cd "$lean_dir"
 lake build days_aqm_check
 
-# P10C_AQM_CHECKER substitutes a drop-in checker (run-p10c-aqm-differential.sh).
-checker="${P10C_AQM_CHECKER:-$lean_dir/.lake/build/bin/days_aqm_check}"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+# DAYS_AQM_CHECKER substitutes a drop-in checker (run-days-aqm-differential.sh).
+checker="${DAYS_AQM_CHECKER:-$lean_dir/.lake/build/bin/days_aqm_check}"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 
@@ -38,7 +38,7 @@ done
 
 echo "Days executor AQM campaign checks: $checked"
 
-if [[ -z "${P10C_AQM_CHECKER:-}" ]]; then
+if [[ -z "${DAYS_AQM_CHECKER:-}" ]]; then
   cov_tmp="$(mktemp -d)"
   trap 'rm -rf "$cov_tmp"' EXIT
   for spec in \
