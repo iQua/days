@@ -1,5 +1,5 @@
-//! E1 and E1-LONG have the same pacing, but a time-zero packet makes
-//! sourced bits over a finite window a different measurement.
+//! The 20 us and 20 ms open-loop fixtures use identical pacing at each load.
+//! Both emit at time zero, so the measured load over a finite window depends on its length.
 
 use days_executor::{
     ConstantGenerator, FlowGeneratorKind, GeneratorTermination, RunSummary, SimulationImage,

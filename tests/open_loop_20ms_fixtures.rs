@@ -1,30 +1,16 @@
-//! T21 (P12) E1-LONG fixture gates: contract, budget arithmetic, cross-backend identity, anchors.
+//! Open-loop fat-tree fixtures for the 20 ms span of GeDES `--timeslots=20000` runs.
 //!
-//! E1-LONG is the E1 family at GeDES's ACTUAL simulated span. GeDES's `--timeslots=20000` runs
-//! advance 20,000 quanta of `TIMESLOT_LENGTH = 1,000 ns`, i.e. **20 ms**, not 20 us; GeDES prints
-//! that correctly and the 20-us reading was our own arithmetic error. Matching that span is not a
-//! matter of raising `duration`: E1 funds each flow with `size = 1_540_000` B = 1,000 packets,
-//! which at the 10% point drains at 1.231 ms and at the 90% point at 0.137 ms, so an E1 file run
-//! to 20 ms is the same traffic followed by a long empty fabric. E1-LONG therefore re-authors the
-//! per-flow byte budget from the pacing arithmetic, and these gates pin that arithmetic rather
-//! than the resulting constants alone.
+//! The 20 us fixtures in `evaluation_fixture_anchors.rs` give each flow `size = 1_540_000` B,
+//! enough for 1,000 packets. Extending `duration` alone would exhaust the budget in under
+//! 1.24 ms at every load. The 20 ms fixtures increase `size` to cover exactly the emissions
+//! due by the horizon, preserving the same traffic matrix and pacing.
 //!
-//! Three kinds of gate here, matching `evaluation_fixture_anchors.rs`:
-//!
-//! 1. **Contract** — E1-LONG differs from E1 in exactly `duration`, `size` and `log_path`, and its
-//!    budget is the unique minimal-and-sufficient one for a 20 ms horizon.
-//! 2. **Cross-backend identity** — scalar, CPU (two worker counts) and, on Apple hardware, Metal
-//!    must return byte-identical `RunResult`s. CUDA is not reachable from this machine and is
-//!    deferred, exactly as for E1.
-//! 3. **Frozen anchor** — the scalar `RunResult` fingerprint recorded when the fixture was
-//!    authored.
-//!
-//! The anchors carry `#[ignore]` and name the horizon each was frozen at, because three of the four
-//! points are anchored at a PREFIX horizon rather than the fixture's own 20 ms; see the constant
-//! table at the bottom of this file, which states which is which and why.
+//! The ignored tests compare complete results across backends and pin Scalar fingerprints.
+//! Only the 10% load uses the full 20 ms for this comparison. The higher loads use 200 us
+//! prefixes to capture the onset of losses under static ECMP.
 
-#[path = "support/e1.rs"]
-mod e1;
+#[path = "support/open_loop.rs"]
+mod open_loop;
 
 use std::fmt::{self, Debug, Write as _};
 use std::path::PathBuf;
@@ -38,7 +24,7 @@ use days_executor::{
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// The E1-LONG horizon, in nanoseconds: GeDES's 20,000 timeslots x 1,000 ns per timeslot.
+/// GeDES advances 20,000 timeslots of 1,000 ns each.
 const HORIZON_NS: u64 = 20_000_000;
 /// On-wire packet: 1,460 B payload + 80 B header, matched to GeDES exactly.
 const WIRE_BYTES: u64 = 1_540;
@@ -63,7 +49,7 @@ const POINTS: [(u32, &str, u64, u64, i64); 4] = [
     ),
 ];
 
-/// The frozen E1 (20 us) counterpart of each E1-LONG point, and its frozen `sourced_packets`.
+/// Corresponding 20 us fixture, interval in ns and frozen `sourced_packets` count.
 const E1_POINTS: [(&str, u64, u128); 4] = [
     ("e1_open_k32_load_10.toml", 1_232, 139_264),
     ("e1_open_k32_load_30.toml", 411, 401_408),
@@ -128,17 +114,14 @@ fn scalar_run(image: &SimulationImage, horizon_ns: Option<u64>) -> RunResult {
 /// Number of emissions a horizon admits from a flow paced at a fixed integer interval.
 ///
 /// A `PacketDistribution` flow emits at `t = 0, I, 2I, ...`, so the count is `floor(H/I) + 1`.
-/// This is THE function that authored E1-LONG's byte budgets, so it is defined once here and
-/// checked against the frozen E1 anchors before it is used to assert anything about E1-LONG.
+/// Use the same count for the 20 ms byte budgets and the independent 20 us checks.
 fn emissions_admitted(horizon_ns: u64, interval_ns: u64) -> u64 {
     horizon_ns / interval_ns + 1
 }
 
-/// Runs the fixture on every backend this machine can reach and returns the shared result.
-///
-/// Scalar is the reference. CPU is run at two worker counts because the worker count is a host
-/// scheduling parameter and must be invisible in complete state. Metal joins on Apple hardware.
-/// CUDA is NOT reachable here; that deferral is stated, not implied.
+/// Return the Scalar fingerprint after comparing full `RunResult` values in Summary mode.
+/// CPU runs with two and four workers. Metal joins on Apple targets with the feature enabled.
+/// This helper does not run CUDA.
 fn identical_across_local_backends(
     name: &str,
     image: &SimulationImage,
@@ -201,17 +184,13 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 // Contract.
 // -------------------------------------------------------------------------------------------
 
-/// The emission model that authored E1-LONG's budgets must reproduce E1's frozen anchors.
-///
-/// This is the load-bearing test of the whole family. `floor(H/I) + 1` is what sets every `size`
-/// below; if it were wrong, the E1-LONG budgets would be wrong in a way no other assertion here
-/// could see, because they would be self-consistent. At E1's 20,000 ns horizon the same function
-/// must produce 17/49/98/146 packets per flow and therefore exactly the four `sourced_packets`
-/// values frozen in `evaluation_fixture_anchors.rs`.
+/// Check the budget formula against the independent 20 us counts in
+/// `evaluation_fixture_anchors.rs`. At loads of 10%, 30%, 60% and 90%, each of the
+/// 8,192 flows must emit 17, 49, 98 and 146 packets respectively.
 #[test]
 fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
     for (name, interval_ns, frozen_sourced) in E1_POINTS {
-        let short = e1::Traffic::read(name);
+        let short = open_loop::Traffic::read(name);
         assert_eq!((short.horizon_ns, short.interval_ns), (20_000, interval_ns));
         let per_flow = emissions_admitted(short.horizon_ns, short.interval_ns);
         assert!(
@@ -227,12 +206,9 @@ fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
     }
 }
 
-/// E1-LONG differs from E1 in EXACTLY the horizon, the byte budget and the log path.
-///
-/// Everything a cross-arm claim rests on -- fabric, matrix, routing policy, wire packet, interval,
-/// seed, flow count -- must be E1's, byte for byte in the parsed table. If a later edit moves any
-/// of it, E1-LONG stops being "E1 at GeDES's span" and the pairing of the two families in a paper
-/// row stops meaning what it says.
+/// Only `duration`, `size` and `log_path` should change between the 20 us and 20 ms fixtures.
+/// Compare the fabric, routing, seed, threading, flow count, pairing and packet timing
+/// in the parsed tables so both runs offer the same traffic at each load.
 #[test]
 fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
     for (load, long_name, _, _, _) in POINTS {
@@ -271,8 +247,7 @@ fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
             );
         }
 
-        // ...and the two that MUST differ, together. Raising one without the other is exactly the
-        // defect E1-LONG exists to fix.
+        // A longer run needs a larger per-flow budget to sustain the offered load.
         assert_ne!(short["duration"], long["duration"]);
         assert_ne!(short_set["traffic"]["size"], long_set["traffic"]["size"]);
         assert_eq!(
@@ -282,11 +257,8 @@ fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
     }
 }
 
-/// The horizon is GeDES's 20,000 timeslots, stated in the unit GeDES actually uses.
-///
-/// One GeDES timeslot is `TIMESLOT_LENGTH = 1,000 ns`, so 20,000 of them are 20 ms. The frozen E1
-/// family's 20 us horizon is 20 such timeslots, not 20,000; that mislabelling is corrected at
-/// source in E1's own headers, and this assertion is the machine-checked form of the correction.
+/// At `TIMESLOT_LENGTH = 1,000 ns`, GeDES's 20,000 slots span 20 ms.
+/// The short fixtures span only 20 slots.
 #[test]
 fn e1long_horizon_is_gedes_twenty_thousand_thousand_nanosecond_timeslots() {
     const GEDES_TIMESLOTS: u64 = 20_000;
@@ -302,14 +274,8 @@ fn e1long_horizon_is_gedes_twenty_thousand_thousand_nanosecond_timeslots() {
     }
 }
 
-/// Each per-flow byte budget is the UNIQUE minimal-and-sufficient one for the 20 ms horizon.
-///
-/// Sufficient: the last emission the horizon admits is funded, so traffic persists to within one
-/// interval of the horizon instead of draining at 0.137-1.231 ms as the frozen E1 files do.
-/// Minimal: one more packet would be funded past the horizon and would never be emitted, so the
-/// budget states the workload rather than merely over-providing for it. Together the two
-/// inequalities admit exactly one N, which is why this test can assert the constants and the
-/// arithmetic that produced them at the same time.
+/// For a budget of N packets at interval I, the last funded emission must fall within
+/// the 20 ms horizon and the next must fall beyond it. These bounds determine N uniquely.
 #[test]
 fn e1long_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon() {
     for (_, name, interval_ns, per_flow, size) in POINTS {
@@ -358,18 +324,16 @@ fn e1long_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon(
     }
 }
 
-/// Traffic must persist essentially to the horizon -- that IS the fixture family's reason to exist.
-///
-/// The defect being fixed is quantified rather than asserted qualitatively: E1's 1,000-packet
-/// budget stops emitting at 1.231 ms (load 10) to 0.137 ms (load 90), i.e. after 0.7-6.2 % of a
-/// 20 ms span, and the rest of such a run is a drained fabric. E1-LONG must exceed 99.9 %.
+/// At the same pacing, 1,000 packets would last from 0.137 ms at 90% load to 1.231 ms
+/// at 10% load, under 7% of the 20 ms span. The larger budget must place the last
+/// emission at or beyond 99.9% of the span.
 #[test]
 fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
     for ((_, name, interval_ns, per_flow, _), (short_name, _, _)) in
         POINTS.into_iter().zip(E1_POINTS)
     {
-        let short = e1::Traffic::read(short_name);
-        let long = e1::Traffic::read(name);
+        let short = open_loop::Traffic::read(short_name);
+        let long = open_loop::Traffic::read(name);
         assert_eq!(
             (short.interval_ns, long.interval_ns),
             (interval_ns, interval_ns)
@@ -392,27 +356,25 @@ fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
     }
 }
 
-/// The E1-LONG pacing and measured prefix must agree with E1 at the same span.
+/// Compare both pacing and the measured 2 us prefix against the short fixtures' values.
 #[test]
 fn e1long_achieved_offered_load_matches_e1s_disclosed_values() {
     for (load, name, _, per_flow, _) in POINTS {
-        e1::check_load(name, load, HORIZON_NS, per_flow);
+        open_loop::check_load(name, load, HORIZON_NS, per_flow);
     }
 }
 
-/// Sourced-packet totals, stated as a fixture property rather than left to a run to discover.
-///
-/// These are the numbers a cross-arm table compares against GeDES F4's `tx_packets`, so they are
-/// analytical full-span totals. Only the 10% anchor runs the entire 20 ms.
+/// Compare analytical packet totals for all four loads with GeDES `tx_packets` over 20 ms.
+/// Only the 10% anchor simulates the full span.
 #[test]
 fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
     const EXPECTED: [u128; 4] = [132_988_928, 398_639_104, 799_219_712, 1_195_917_312];
-    // GeDES F4's own tx_packets at the same four loads and the same 20 ms span.
+    // GeDES `tx_packets` at 10%, 30%, 60% and 90% load over 20 ms.
     const GEDES_TX: [u128; 4] = [132_980_736, 398_958_592, 797_917_184, 1_196_875_776];
     for (((_, name, _, per_flow, _), expected), gedes) in
         POINTS.into_iter().zip(EXPECTED).zip(GEDES_TX)
     {
-        let long = e1::Traffic::read(name);
+        let long = open_loop::Traffic::read(name);
         assert_eq!(long.horizon_ns, HORIZON_NS);
         assert_eq!(long.packets_per_flow, per_flow);
         assert_eq!(
@@ -421,7 +383,7 @@ fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
         );
         let total = u128::from(long.packets_per_flow) * u128::from(long.hosts);
         assert_eq!(total, expected, "{name}");
-        // The gap against GeDES must be no worse than the disclosed interval rounding (0.163%).
+        // Allow under 0.2% relative error for interval rounding (up to 0.163% in paced load).
         let relative = (expected as f64 - gedes as f64).abs() / gedes as f64;
         assert!(
             relative < 0.002,
@@ -432,12 +394,11 @@ fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
 }
 
 // -------------------------------------------------------------------------------------------
-// Static ECMP feasibility — why three of the four points cannot be drop-free at any long span.
+// Static ECMP capacity at each offered load.
 // -------------------------------------------------------------------------------------------
 
-/// Number of flows sharing the busiest link, and how many links carry more than they can serve.
-///
-/// A pure function of the lowered image, so it is exact rather than statistical.
+/// Compute the busiest link's flow count, sustainable flows per link and number of
+/// overloaded links directly from the lowered routes and pacing interval.
 fn ecmp_link_pressure(name: &str, interval_ns: u64) -> (u64, u64, usize) {
     let image = lower(name);
     let mut per_link = std::collections::BTreeMap::<u64, u64>::new();
@@ -446,10 +407,8 @@ fn ecmp_link_pressure(name: &str, interval_ns: u64) -> (u64, u64, usize) {
             *per_link.entry(link.0).or_default() += 1;
         }
     }
-    // A 100 Gbit/s link serialises a 1,540 B packet in 123.2 ns, and each flow offers one packet
-    // per `interval_ns`, so a link sustains `floor(interval_ns / 123.2)` flows. The comparison is
-    // done in integers -- 10 x interval against 1,232 x flows -- because the fixture's own
-    // arithmetic is integer and a float here would decide the 60% point by rounding.
+    // Serialization takes 123.2 ns for 1,540 B at 100 Gbit/s. Use tenths of a nanosecond
+    // to compute `floor(interval_ns / 123.2)` with integer arithmetic.
     let sustainable = (10 * interval_ns) / 1_232;
     let overloaded = per_link
         .values()
@@ -462,30 +421,21 @@ fn ecmp_link_pressure(name: &str, interval_ns: u64) -> (u64, u64, usize) {
     (busiest, sustainable, overloaded)
 }
 
-/// **E1's drop-freeness is a property of its 20 us horizon, not of its fabric.** FINDING, pinned.
+/// Only the 10% load fits the capacity of every link under static ECMP.
 ///
-/// `FatTreeEcmp` selects one aggregation group and one core offset per flow from disjoint halves
-/// of the flow hash (`src/topos/route.rs`), so the 16 flows leaving an edge switch land on its 16
-/// uplinks as balls in bins, not one per uplink. The busiest link on this matrix carries **6 or 7**
-/// flows at every load. A 100 Gbit/s link serialises a 1,540 B packet in 123.2 ns, so it sustains
-/// `floor(I / 123.2)` flows -- 10 at load 0.10, but only 3 at 0.30 and **1** at 0.60 and 0.90.
+/// `FatTreeEcmp` chooses the aggregation group and core offset from separate halves of the
+/// flow hash (`src/topos/route.rs`). The 16 flows leaving each edge switch can collide on
+/// its 16 uplinks. At loads of 10%, 30%, 60% and 90%, the busiest link carries 6, 7, 7 and
+/// 7 flows respectively, while a 100 Gbit/s link can sustain 10, 3, 1 and 1.
 ///
-/// The consequence is not a transient: a link offered more than it can serve queues without bound
-/// and drops once `switch.capacity` fills, at any queue depth, for as long as traffic lasts. At
-/// E1's 20 us horizon the fabric is still filling and the 1,024-packet queues have not yet
-/// overflowed, which is why all four frozen E1 anchors are drop-free. Extend the span and the
-/// overload becomes visible: measured on E1-LONG at a 200 us prefix, scalar drops
-/// **0 / 2,506 / 440,564 / 2,200,132** packets at loads 0.10 / 0.30 / 0.60 / 0.90 -- exactly the
-/// pattern this test predicts from the image alone, with no run at all.
+/// The 1,024-packet queues absorb the initial excess for 20 us at every load. At 200 us,
+/// Scalar measured 0, 2,506, 440,564 and 2,200,132 drops respectively. The static check
+/// below identifies overloaded links independently of those measurements.
 ///
-/// This matters for the cross-arm claim, which is why it is a gate and not a comment. GeDES F4
-/// delivers **0.999692 / 0.999651 / 0.999641 / 0.999630** over the same 20 ms span at the same
-/// four loads, with the whole shortfall pipeline occupancy at the horizon rather than loss. So at
-/// loads 0.30 and above E1-LONG and GeDES are no longer running the same workload, and only the
-/// load-0.10 point is a drop-free long-span row today. Closing the other three needs a
-/// **balanced** fat-tree path assignment (one uplink per source ordinal rather than a hash), which
-/// is a routing-policy change in `src/topos/route.rs` with its own gates -- out of scope for a
-/// fixture-authoring round, and recorded rather than attempted.
+/// GeDES delivered fractions of 0.999692, 0.999651, 0.999641 and 0.999630 over 20 ms.
+/// Packets still in flight accounted for its entire shortfall. Only the 10% load provides
+/// a drop-free 20 ms comparison here. Assigning an uplink per source ordinal would change
+/// the routing policy and invalidate this check of the hash-selected paths.
 #[test]
 fn static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point() {
     const EXPECTED: [(u64, u64, usize); 4] = [
@@ -526,15 +476,9 @@ fn static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point() {
 // Anchors.
 // -------------------------------------------------------------------------------------------
 
-/// Frozen scalar anchors, cross-backend identical, one test per point.
-///
-/// One test per point rather than a loop over four, because these are the most expensive gates in
-/// the repository and a failure at one load must not hide the state of the other three.
-///
-/// `$dropped` is asserted rather than assumed zero. Three of the four points DO drop, for the
-/// structural reason the feasibility gate above states, and an anchor that pretended otherwise
-/// would be the wrong shape of gate: what has to be frozen is the drop count, so that a change in
-/// routing, queueing or pacing moves it and is seen.
+/// Register each load separately so a failure at one load leaves the others runnable.
+/// Pin the measured drop count alongside the complete-state fingerprint to catch changes
+/// in routing, queueing or pacing.
 macro_rules! e1long_anchor {
     (
         $test:ident, $fixture:literal, $horizon:expr,
@@ -547,7 +491,7 @@ macro_rules! e1long_anchor {
             let horizon: Option<u64> = $horizon;
             let scalar = scalar_run(&image, horizon);
             assert_eq!(scalar.summary.sourced_packets, $sourced, "{} sourced", $fixture);
-            e1::Traffic::read($fixture).check_window(
+            open_loop::Traffic::read($fixture).check_window(
                 &image, scalar.summary, horizon.unwrap_or(image.stop_time_ns), $percent,
             );
             assert_eq!(
@@ -567,31 +511,18 @@ macro_rules! e1long_anchor {
     };
 }
 
-// ANCHOR HORIZONS, and why they are not all the same.
+// ANCHOR HORIZONS
 //
-// Load 0.10 is anchored at the fixture's OWN 20 ms horizon. It is the one point whose fabric is
-// not the bottleneck at a long span (0 overloaded links), so its 20 ms image is the E1-LONG row a
-// cross-arm table can actually use, and it is frozen in full.
+// At 10% load no link is overloaded. The full 20 ms anchor checks all 132,988,928 packets
+// and zero drops.
 //
-// Loads 0.30, 0.60 and 0.90 are anchored at a 200 us PREFIX horizon. This is a disclosed decision
-// with two independent reasons, and neither is "it was slow":
+// At 30%, 60% and 90% load static ECMP overloads 592, 8,608 and 8,640 links respectively.
+// By 200 us the runs have lost 0.06%, 5.5% and 18.4% of sourced packets. The 90% run already
+// holds 3.64 million resident packets and renders a 1.3 GB complete state.
 //
-//   1. SEMANTICS. Those three points overload 592 / 8,608 / 8,640 links under static ECMP and
-//      lose 0.06 % / 5.5 % / 18.4 % of sourced packets by 200 us alone, with the loss still
-//      growing. A frozen 20 ms image of a saturated fabric would pin a workload that is NOT the
-//      one GeDES runs (delivery 0.99963 at load 0.90) and that no cross-arm row should cite.
-//      Freezing it would give that image an authority it must not have.
-//   2. COST, stated because it is real: at 200 us the load-0.90 scalar run already carries
-//      3.64 M resident packets and renders a 1.3 GB complete state; the 20 ms image would be a
-//      queue-saturated fabric an order of magnitude larger, on every backend at once.
-//
-// 200 us is not an arbitrary prefix. It is 10x E1's whole horizon and ~23x this fabric's 8.6 us
-// round trip, so the filling transient is over and the overload is already the dominant behaviour
-// -- the prefix anchors DO carry the loss (2,506 / 440,564 / 2,200,132), they simply do not claim
-// to be the 20 ms end state. What they pin is what an anchor is for: lowering, the re-authored
-// budget (no generator is within 47x of exhaustion at 200 us), and scalar/CPU/Metal byte-identity.
-//
-// CUDA is not reachable from this machine and is deferred, exactly as for the frozen E1 family.
+// These prefixes cover ten times the short fixture's duration and about 23 round trips
+// of 8.6 us each. They pin losses and backend identity while every flow still has ample
+// budget. They cannot establish delivery over the full 20 ms.
 
 e1long_anchor!(
     e1long_load10_anchor_is_drop_free_and_identical_across_local_backends,

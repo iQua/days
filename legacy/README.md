@@ -80,7 +80,7 @@ allow-listed dependant of this crate (`xtask/src/main.rs`) and is a **standing g
 `compute_shortest_path_route_table`. A change under `days`'s `src/topos/` therefore moves **both
 sides together**, so every assertion of the form "legacy agrees with the executor" stays green
 through precisely the change that moves a published legacy baseline. The explicit ignored release
-gate `tests/e3_integer_regression.rs` supplies the independent absolute anchor: it runs E3 ST and
+gate `tests/rack_local_integer_totals.rs` supplies the independent absolute anchor: it runs E3 ST and
 byte-compares a canonical integer-total record against the `p12-legacy-pre-e5` contract. Anyone
 changing shared `days` code that legacy consumes runs the gates in [§5](#standing-gates), including
 that full E3 gate, before any legacy number is republished. Timing and delay fields are intentionally
@@ -195,7 +195,7 @@ cargo test -p days-validation --features test -- --show-output
 # 2c. The absolute E3 integer anchor. This is ignored in ordinary suites because it processes
 #     41,932,800 packets; it is mandatory before publishing a legacy result.
 cargo test --release --locked -p days-legacy --features test \
-  --test e3_integer_regression e3_integer_totals_match_pre_e5_tag \
+  --test rack_local_integer_totals e3_integer_totals_match_pre_e5_tag \
   -- --ignored --exact --show-output
 
 # 3. All six examples, verbatim what .github/workflows/examples.yml runs.
@@ -648,3 +648,4 @@ to anything else under `legacy/` always do.
 | 2026-09-25 | `P13c T5: Rename the legacy binary to days-legacy` | (h) | Renamed the `[[bin]]` target in `Cargo.toml` from `days` to `days-legacy` and updated the 19 `cargo_bin_cmd!`/`Command::cargo_bin` sites in 11 tests to the new name. The binary's source, arguments, and output are unchanged. No behaviour change. | The root crate's new `days` CLI (P13c ruling 4); two workspace binaries may not share a name. |
 | 2026-09-25 | `P13c T6: Move the legacy CSV logger and its l2_pfc/dcqcn/lean gates into legacy` | (h) | Moved the shared CSV logger (`src/utils/logger.rs` in the root crate, 1,170 lines, unchanged apart from its `trace_manifest` import path) to the private module `src/utils/shared_logger.rs`; the facade `src/utils/logger.rs` and six direct users now import it from this crate. `l2_pfc`, `dcqcn`, and `lean` no longer forward to root features (which are removed), so the same `cfg` gates now read this crate's own features. Moved the root `trace_manifest` logger test to `tests/trace_manifest.rs`. No behaviour change: all six LeanGuard certificates are byte-identical. The logger is now inside the freeze: it is no longer a live root-crate surface (§1). | P13c ruling 5: the root crate no longer carries legacy/LeanGuard-only features. |
 | 2026-11-30 | `P19 stablerust: Clear stable Rust lint failures` | (b) | Return flow dependency predicates directly, iterate through the same packet suffix in the SP test, and allow the Nexosim atomic calls that preserve its Rust 1.93.1 minimum. | Restore stable Rust Clippy with warnings denied. |
+| 2026-12-16 | `Name the baseline test targets by behavior` | Path-only cleanup (decision 886) | Renamed eight integration test files for open-loop traffic, rack-local totals and TCP. All eight files retain their original bytes. Updated the rack-local gate command above. | Approved housekeeping test path map. The legacy implementation, test functions, fixtures and outputs are unchanged. |
