@@ -412,7 +412,7 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
     assert!(finite_due > 0, "armed controllers expose finite due_ns");
 }
 
-/// Pin the event count through 1 ms past the first compute segment of the b4 trace.
+/// Pin the event count through 1 ms past the first compute segment of the GPT-13B trace.
 /// Parking at the closing send eliminated all 127,616 window-blocked ticks measured
 /// on this slice while preserving the departure times of all 176,896 data packets.
 /// Scalar processes 2,291,072 events, or 12.95 per data packet.
@@ -435,14 +435,13 @@ fn gpt13b_slice_keeps_events_per_data_packet() {
         .map(|generator| generator.packets_emitted)
         .sum::<u64>();
     println!(
-        "record=p18_b4_events horizon_ns={horizon} events={events} data_packets={data_packets} \
+        "record=gpt13b_events horizon_ns={horizon} events={events} data_packets={data_packets} \
          events_per_data_packet={:.4}",
         events as f64 / data_packets as f64
     );
     assert_eq!(
         (events, data_packets),
         (2_291_072, 176_896),
-        "the b4 slice's events or data packets changed (pinned at P18 f2park floor rule: 12.95 \
-         events per data packet; F1 and F2 13.67; F1 alone 12.96)"
+        "the GPT-13B slice must keep 12.95 events per data packet after parking at the closing send"
     );
 }

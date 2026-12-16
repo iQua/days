@@ -91,7 +91,7 @@ fn assert_within_budget(name: &str, max_allocations: Allocations) {
         past_head,
     } = counts;
     println!(
-        "record=p16_pfc_service case={name} decisions={decisions} reads={reads} \
+        "record=pfc_service case={name} decisions={decisions} reads={reads} \
          past_head={past_head} allocations={allocated}"
     );
     assert!(decisions > 0, "{name}: the fixture must serve PFC queues");

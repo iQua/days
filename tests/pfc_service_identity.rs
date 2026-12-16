@@ -221,7 +221,7 @@ fn incasts_and_paused_checkpoints_match_their_frozen_anchors() {
             fingerprints.push(fingerprint(&scalar_equal_to_cpu(&name, &resumed)));
         }
         println!(
-            "record=p16_pfc_service_identity discipline={discipline} fingerprints={fingerprints:x?}"
+            "record=pfc_service_identity discipline={discipline} fingerprints={fingerprints:x?}"
         );
         assert!(
             fingerprints.len() >= 2,
@@ -280,7 +280,7 @@ fn incasts_serve_past_paused_heads_without_reading_the_queue() {
             let (_, counts) =
                 run_scalar_counting_pfc_service_for_testing(&image, ObservationMode::Full)
                     .unwrap_or_else(|error| panic!("{name}: {error}"));
-            println!("record=p16_pfc_service_coverage case={name} {counts:?}");
+            println!("record=pfc_service_coverage case={name} {counts:?}");
             // The static-priority incast never has an eligible packet behind a paused head.
             assert!(
                 discipline == "SP" || counts.past_head > 0,

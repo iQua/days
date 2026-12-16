@@ -73,7 +73,7 @@ enum Transport {
 
 fn k8_transport_fixture(test: &str, hosts_per_edge: u64, transport: Transport) -> PathBuf {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_FIXTURE))
-        .expect("read the E1 fixture");
+        .expect("read the open-loop fixture");
     let mut substitutions = vec![
         ("\nk = 32\n".to_owned(), format!("\nk = {K}\n")),
         (
@@ -102,7 +102,7 @@ fn k8_transport_fixture(test: &str, hosts_per_edge: u64, transport: Transport) -
         text.replace(from.as_str(), to)
     });
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p15_roce_budgets_{test}_h{hosts_per_edge}_{transport:?}_{}.toml",
+        "roce_budgets_{test}_h{hosts_per_edge}_{transport:?}_{}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write the derived scenario");
@@ -156,7 +156,7 @@ fn a_queue_pair_host_costs_one_receiver_table_and_bounded_bookkeeping() {
         [0, 1, 2].map(|phase| large[phase] - small[phase])
     };
     let tcp = marginal(Transport::Tcp);
-    println!("record=p15_roce_budget_reference tcp_marginals={tcp:?}");
+    println!("record=roce_budget_reference tcp_marginals={tcp:?}");
     let open_loop = [[0; 3], marginal(Transport::OpenLoop)];
     let queue_pairs = [[0; 3], marginal(Transport::QueuePair)];
     let phases = ["lowering", "cpu", "scalar"]
@@ -175,7 +175,7 @@ fn a_queue_pair_host_costs_one_receiver_table_and_bounded_bookkeeping() {
             let pair_marginal = queue_pairs[1][phase] - queue_pairs[0][phase];
             let cap = open_marginal + ADDED_HOSTS * MAX_EXTRA_ALLOCATIONS_PER_HOST[phase];
             println!(
-                "record=p15_roce_budget phase={name} open_loop_marginal={open_marginal} \
+                "record=roce_budget phase={name} open_loop_marginal={open_marginal} \
                  queue_pair_marginal={pair_marginal} added_hosts={ADDED_HOSTS} cap={cap}"
             );
             (phase, name, open_marginal, pair_marginal, cap)

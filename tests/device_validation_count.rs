@@ -51,7 +51,7 @@ fn validations(backend: Backend, run: impl Fn(RunImage<'_>)) -> (usize, usize) {
 
 fn check(backend: &str, (validated, borrowed): (usize, usize)) {
     println!(
-        "record=p18_validate_once backend={backend} fixture=b4 cli_path_validations={validated} \
+        "record=validate_once backend={backend} fixture=b4 cli_path_validations={validated} \
          borrowed_path_validations={borrowed}"
     );
     assert_eq!(validated, 1, "{backend}: the CLI path validates once");

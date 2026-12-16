@@ -448,7 +448,7 @@ fn assert_datacenter_shape(
     if name == "inkling-datacenter.toml" {
         let fingerprint = image_fnv::fingerprint(&image);
         println!(
-            "record=p19_inkling_image flows={} image_bytes={} fnv1a64={:#018x}",
+            "record=inkling_image flows={} image_bytes={} fnv1a64={:#018x}",
             fingerprint.flows, fingerprint.debug_bytes, fingerprint.debug_fnv1a64
         );
         assert_eq!(

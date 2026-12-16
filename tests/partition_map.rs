@@ -260,7 +260,7 @@ fn rail_aligned_routes_cross_at_most_once_on_two_tier_fabrics() {
                 .unwrap();
             let crossings = max_route_crossings(&image, &map);
             println!(
-                "record=p18_rail_crossings fixture={name} k={partitions} max_per_route={crossings}"
+                "record=rail_crossings fixture={name} k={partitions} max_per_route={crossings}"
             );
             assert!(
                 crossings <= 1,
@@ -277,7 +277,7 @@ fn rail_aligned_routes_cross_at_most_once_on_two_tier_fabrics() {
         ] {
             let map = PartitionMap::compute(&image, partitions, policy, None).unwrap();
             println!(
-                "record=p18_rail_crossings fixture=fattree_k4 k={partitions} map={label} max_per_route={}",
+                "record=rail_crossings fixture=fattree_k4 k={partitions} map={label} max_per_route={}",
                 max_route_crossings(&image, &map)
             );
         }

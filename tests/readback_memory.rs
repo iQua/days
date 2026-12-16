@@ -112,7 +112,7 @@ fn check(backend_name: &str, backend: Backend, run: impl Fn(RunImage<'_>) -> Run
             .expect("the smoke lowers");
     let (validated, validated_result) = readback_growth(|| run(validated_image.into()));
     println!(
-        "record=p18_readback_memory backend={backend_name} fixture=smoke state_bytes={state_bytes} \
+        "record=readback_memory backend={backend_name} fixture=smoke state_bytes={state_bytes} \
          borrowed_readback_growth={borrowed} validated_readback_growth={validated}"
     );
     assert_eq!(

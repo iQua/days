@@ -572,7 +572,7 @@ fn check_prepared_image(
     writer.flush().unwrap();
     drop(writer);
     assert_eq!(cmp.offset, expected_size, "native image has trailing bytes");
-    println!("record=p19_native_image fixture={label} equal_bytes={expected_size}");
+    println!("record=native_image fixture={label} equal_bytes={expected_size}");
 }
 
 fn check_image(fixture_name: &str, template: String) {

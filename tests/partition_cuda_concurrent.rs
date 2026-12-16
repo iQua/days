@@ -16,7 +16,7 @@ use days_executor::{CudaConfig, ObservationMode, cuda_device_count, run_scalar_w
 fn concurrent_runs_with_reversed_ordinals_match_scalar() {
     let devices = cuda_device_count().expect("CUDA device count");
     if devices < 2 {
-        println!("record=p18_partition_cuda_concurrent_skip devices={devices} required=2");
+        println!("record=partition_cuda_concurrent_skip devices={devices} required=2");
         assert!(
             std::env::var_os("DAYS_REQUIRE_MULTI_GPU").is_none(),
             "DAYS_REQUIRE_MULTI_GPU is set, but only {devices} CUDA device(s) are available"

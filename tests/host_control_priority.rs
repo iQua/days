@@ -386,7 +386,7 @@ fn placing_a_control_packet_inspects_the_queued_control_packets_not_the_data() {
     let _ = days_executor::take_control_insert_scans_for_testing();
     run_scalar_with_observations(&image, None, ObservationMode::Summary).expect("it runs");
     let scans = days_executor::take_control_insert_scans_for_testing();
-    println!("record=p18_control_insert_scans {scans:?}");
+    println!("record=control_insert_scans {scans:?}");
     assert!(
         scans.inserts > 1_000 && scans.deepest_queue >= 100,
         "the variant queues ACKs into deep host queues: {scans:?}"

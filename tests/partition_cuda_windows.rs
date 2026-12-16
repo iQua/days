@@ -128,7 +128,7 @@ fn partitioned(
             limit_bytes,
         })) => {
             println!(
-                "record=p18_partition_cuda_refused kinds={label} map={policy:?} \
+                "record=partition_cuda_refused kinds={label} map={policy:?} \
                  planned_bytes={planned_bytes} limit_bytes={limit_bytes}"
             );
             None
@@ -215,7 +215,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                         counts.sort_unstable();
                         let quantile = |q: usize| counts[(counts.len() - 1) * q / 100];
                         println!(
-                            "record=p18_partition_cuda_m8 fixture={name} k={partitions} map={map} \
+                            "record=partition_cuda_crossing_records fixture={name} k={partitions} map={map} \
                              kinds={} source={source} target={target} rounds={} records={total} \
                              mean_x1000={} p50={} max={}",
                             self::label(&kinds),
@@ -227,7 +227,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                     }
                 }
                 println!(
-                    "record=p18_partition_cuda_gate fixture={name} k={partitions} map={map} \
+                    "record=partition_cuda_gate fixture={name} k={partitions} map={map} \
                      kinds={} rounds={} events={} cross_records={} restarts={}",
                     self::label(&kinds),
                     run.totals.rounds,
@@ -242,9 +242,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
             }
         }
     }
-    println!(
-        "record=p18_partition_cuda_summary fixture={name} executed={executed} skipped={skipped}"
-    );
+    println!("record=partition_cuda_summary fixture={name} executed={executed} skipped={skipped}");
     assert!(
         executed > 0,
         "{name}: zero CUDA partition configurations executed ({skipped} skipped)"
@@ -252,7 +250,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 }
 
 #[test]
-#[ignore = "P18 stage 2b release gate"]
+#[ignore = "compare GPT-13B device partitions in release mode"]
 fn gpt13b_window_device_partitions_equal_scalar() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
@@ -328,7 +326,7 @@ fn twin(name: &str) -> SimulationImage {
 }
 
 #[test]
-#[ignore = "P18 stage 2b release gate; set DAYS_HTSIM_TWINS"]
+#[ignore = "requires DAYS_HTSIM_TWINS in release mode"]
 fn htsim_twin_device_partitions_equal_scalar() {
     gate("dp1-30ms", &twin("dp16rs-b4-1ring.toml"), Some(30_000_000));
     gate("dp8-10ms", &twin("dp16rs-b4-8rings.toml"), Some(10_000_000));

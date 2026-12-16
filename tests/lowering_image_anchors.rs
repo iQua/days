@@ -26,7 +26,7 @@ use image_fnv::{ImageFingerprint, fingerprint};
 fn check(name: &str, image: &SimulationImage, expected: ImageFingerprint) {
     let print = fingerprint(image);
     println!(
-        "record=p18_image_pin image={name} flows={} debug_bytes={} debug_fnv1a64={:#018x}",
+        "record=lowering_image_anchor image={name} flows={} debug_bytes={} debug_fnv1a64={:#018x}",
         print.flows, print.debug_bytes, print.debug_fnv1a64
     );
     assert_eq!(
@@ -63,7 +63,7 @@ fn gpt13b_lowers_to_its_frozen_image() {
 }
 
 #[test]
-#[ignore = "P18 image pin; run in release"]
+#[ignore = "hash the full MoE smoke image in release mode"]
 fn the_moe_smoke_lowers_to_its_frozen_image() {
     check(
         "smoke",
@@ -95,7 +95,7 @@ fn moe_128_gbs64_lowers_to_its_frozen_image() {
 }
 
 #[test]
-#[ignore = "P18 image pin: about 40 GB; set DAYS_AICB_FLAGSHIP, run in release"]
+#[ignore = "requires about 40 GB and DAYS_AICB_FLAGSHIP in release mode"]
 fn the_flagship_lowers_to_its_frozen_image() {
     check(
         "flagship",

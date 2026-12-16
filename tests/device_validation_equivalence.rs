@@ -83,7 +83,7 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
             checked += 1;
         }
     }
-    println!("record=p18_validated_image_equivalence images_times_devices={checked}");
+    println!("record=validated_image_equivalence images_times_devices={checked}");
     assert_eq!(
         skipped, EXPECTED_LEGACY_SKIPS,
         "unexpected lowering skip in validation corpus"
@@ -122,9 +122,7 @@ fn validating_once_for_a_device_keeps_every_device_only_refusal() {
         for device in [Backend::Cuda, Backend::Metal] {
             let before = validate(&image, Backend::Scalar).and_then(|()| validate(&image, device));
             let once = ValidatedImage::new(image.clone(), device).map(|_| ());
-            println!(
-                "record=p18_device_only_refusal class={class:?} device={device} once={once:?}"
-            );
+            println!("record=device_only_refusal class={class:?} device={device} once={once:?}");
             assert!(
                 before.is_err(),
                 "{class} {device}: the device validation refuses it"

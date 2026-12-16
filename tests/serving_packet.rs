@@ -573,7 +573,7 @@ fn dense_prefill_decode_scalar_window_on_128_gpus() {
     assert_eq!(summary.dropped_packets, 0);
     assert_eq!(stops, 2_000);
     println!(
-        "record=ply_h1 gpus=128 stops={stops} requests=20 fragments=100 kv_bytes={kv_bytes} wall_ns={} {summary:?}",
+        "record=dense_prefill_decode_128 gpus=128 stops={stops} requests=20 fragments=100 kv_bytes={kv_bytes} wall_ns={} {summary:?}",
         elapsed.as_nanos()
     );
 }

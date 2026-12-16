@@ -55,7 +55,7 @@ fn check(backend: &str, image: &SimulationImage, report: &DeviceSizingReport) {
     let distinct = distinct_route_words(image);
     let bytes = routes_bytes(report);
     println!(
-        "record=p18_route_plane backend={backend} fixture=b4 every_route_words={every} \
+        "record=route_plane backend={backend} fixture=b4 every_route_words={every} \
          distinct_route_words={distinct} routes_plane_bytes={bytes}"
     );
     assert!(distinct < every, "b4 repeats routes");
