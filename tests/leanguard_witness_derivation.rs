@@ -341,7 +341,7 @@ fn flow_routes(dir: &Path) -> BTreeMap<u64, (u64, u64, String)> {
 
 // Flow-set endpoints depend on pairing policy, seed and host membership.
 
-fn gap1_toml(pairing: &str) -> String {
+fn flow_set_toml(pairing: &str) -> String {
     let base = include_str!("../configs/benchmarks/evaluation/fat_tree_k8_tiered_delays.toml");
     let first_set_only = base.split("# Inter-pod phase:").next().unwrap();
     first_set_only
@@ -357,14 +357,14 @@ fn gap1_toml(pairing: &str) -> String {
 
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
-fn gap1_flow_set_endpoints_derive_from_pairing_seed_and_membership() {
+fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
     // Pin the endpoint pair selected by each policy for the same seed and host grid.
-    let (same_fresh, _) = capture_toml(&gap1_toml("SameSwitchNext"), &[None]);
-    let (same_ckpt, _) = capture_toml(&gap1_toml("SameSwitchNext"), &[Some(501), None]);
-    let (half_fresh, _) = capture_toml(&gap1_toml("SwitchOffsetHalf"), &[None]);
-    let (half_ckpt, _) = capture_toml(&gap1_toml("SwitchOffsetHalf"), &[Some(501), None]);
-    let (rand_fresh, _) = capture_toml(&gap1_toml("Random"), &[None]);
-    let (rand_ckpt, _) = capture_toml(&gap1_toml("Random"), &[Some(501), None]);
+    let (same_fresh, _) = capture_toml(&flow_set_toml("SameSwitchNext"), &[None]);
+    let (same_ckpt, _) = capture_toml(&flow_set_toml("SameSwitchNext"), &[Some(501), None]);
+    let (half_fresh, _) = capture_toml(&flow_set_toml("SwitchOffsetHalf"), &[None]);
+    let (half_ckpt, _) = capture_toml(&flow_set_toml("SwitchOffsetHalf"), &[Some(501), None]);
+    let (rand_fresh, _) = capture_toml(&flow_set_toml("Random"), &[None]);
+    let (rand_ckpt, _) = capture_toml(&flow_set_toml("Random"), &[Some(501), None]);
 
     assert_eq!(flow_endpoints(&same_fresh.joined), vec![(0, 8)]);
     assert_eq!(flow_endpoints(&half_fresh.joined), vec![(0, 4)]);
@@ -452,7 +452,7 @@ traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low
          traffic = {{ initial_delay = 0.0, size = 3080, arr_dist = {{ type = \"Uniform\", low = 0.000002, high = 0.000002 }}, pkt_size_dist = {{ type = \"DiscreteUniform\", low = 1540, high = 1540 }} }}\n\n\
          [[flow_set]]\nflow_type = \"PacketDistribution\"\nflow_count = 2\npairing = \"Random\"\n\
          traffic = {{ initial_delay = 0.0, size = 3080, arr_dist = {{ type = \"Uniform\", low = 0.000002, high = 0.000002 }}, pkt_size_dist = {{ type = \"DiscreteUniform\", low = 1540, high = 1540 }} }}\n",
-        gap1_toml("SameSwitchNext")
+        flow_set_toml("SameSwitchNext")
     );
     let (multi_fresh, _) = capture_toml(&multi_set, &[None]);
     let (multi_ckpt, _) = capture_toml(&multi_set, &[Some(501), None]);
@@ -470,7 +470,7 @@ traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low
 
 // Native collective issue order determines SimAI message order for each host pair.
 
-fn gap2_toml(a2a_issue: u64, ring_issue: u64, with_computes: bool) -> String {
+fn issue_order_toml(a2a_issue: u64, ring_issue: u64, with_computes: bool) -> String {
     let base = r#"seed = 7
 duration = 0.01
 
@@ -585,11 +585,11 @@ size = 36000
 
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
-fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
-    let (b1_fresh, _) = capture_toml(&gap2_toml(1, 3, true), &[None]);
-    let (b1_ckpt, _) = capture_toml(&gap2_toml(1, 3, true), &[Some(3_000), None]);
-    let (b2_fresh, _) = capture_toml(&gap2_toml(4, 3, true), &[None]);
-    let (b2_ckpt, _) = capture_toml(&gap2_toml(4, 3, true), &[Some(3_000), None]);
+fn simai_per_pair_order_derives_from_collective_issue_order() {
+    let (b1_fresh, _) = capture_toml(&issue_order_toml(1, 3, true), &[None]);
+    let (b1_ckpt, _) = capture_toml(&issue_order_toml(1, 3, true), &[Some(3_000), None]);
+    let (b2_fresh, _) = capture_toml(&issue_order_toml(4, 3, true), &[None]);
+    let (b2_ckpt, _) = capture_toml(&issue_order_toml(4, 3, true), &[Some(3_000), None]);
 
     // Verify producer shifts a2a's 0->4 message from flow 0 (0;11;30;16) to flow 4 (0;10;26;16).
     let r1 = flow_routes(&b1_fresh.joined);
@@ -632,7 +632,7 @@ fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
     fs::write(b1_fresh.joined.join("groups.csv"), orig).unwrap();
 
     // The order must also hold for ungated collectives across a checkpoint.
-    let (ungated_ckpt, _) = capture_toml(&gap2_toml(1, 3, false), &[Some(2_000), None]);
+    let (ungated_ckpt, _) = capture_toml(&issue_order_toml(1, 3, false), &[Some(2_000), None]);
     assert_all_accept("gap2 ungated ckpt", &ungated_ckpt);
     let orig = mutate_file(&ungated_ckpt.joined.join("groups.csv"), |s| {
         s.replacen(
@@ -650,7 +650,7 @@ fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
 
 // An ordinary TCP flow's first send must match its declared initial delay.
 
-fn gap3_toml(initial_delay: &str) -> String {
+fn tcp_initial_delay_toml(initial_delay: &str) -> String {
     let base = include_str!("../configs/leanguard/tcp_reno.toml");
     // Keep only the header and the first [[flow]].
     let mut parts = base.split("[[flow]]");
@@ -664,11 +664,15 @@ fn gap3_toml(initial_delay: &str) -> String {
 
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
-fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
-    let (r0_fresh, d0_fresh) = capture_toml(&gap3_toml("0.0"), &[Some(9_001)]);
-    let (r0_ckpt, d0_ckpt) = capture_toml(&gap3_toml("0.0"), &[Some(5_001), Some(9_001)]);
-    let (r10_fresh, d10_fresh) = capture_toml(&gap3_toml("0.00001"), &[Some(9_001)]);
-    let (r10_ckpt, d10_ckpt) = capture_toml(&gap3_toml("0.00001"), &[Some(5_001), Some(9_001)]);
+fn ordinary_tcp_first_send_binds_to_declared_delay() {
+    let (r0_fresh, d0_fresh) = capture_toml(&tcp_initial_delay_toml("0.0"), &[Some(9_001)]);
+    let (r0_ckpt, d0_ckpt) =
+        capture_toml(&tcp_initial_delay_toml("0.0"), &[Some(5_001), Some(9_001)]);
+    let (r10_fresh, d10_fresh) = capture_toml(&tcp_initial_delay_toml("0.00001"), &[Some(9_001)]);
+    let (r10_ckpt, d10_ckpt) = capture_toml(
+        &tcp_initial_delay_toml("0.00001"),
+        &[Some(5_001), Some(9_001)],
+    );
 
     assert_eq!(d0_fresh, vec![6]);
     assert_eq!(d0_ckpt.iter().sum::<u64>(), 6);
@@ -680,7 +684,7 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
     assert_all_accept("gap3 delay=0 ckpt", &r0_ckpt);
     assert_all_accept("gap3 delay=10us fresh", &r10_fresh);
     assert_all_accept("gap3 delay=10us ckpt", &r10_ckpt);
-    let (r10_full, _) = capture_toml(&gap3_toml("0.00001"), &[Some(50_000), None]);
+    let (r10_full, _) = capture_toml(&tcp_initial_delay_toml("0.00001"), &[Some(50_000), None]);
     assert_all_accept("gap3 delay=10us full ckpt", &r10_full);
 
     // Pair the zero-delay routing.csv with the 10 us run's tables. At the 9,001 ns
@@ -729,7 +733,7 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
 
 // Fixed-rate RoCE takes its rate from the host link and its tick interval from MTU serialization.
 
-fn gap4_toml(port_rate: u64) -> String {
+fn roce_line_rate_toml(port_rate: u64) -> String {
     let base = include_str!("../configs/roce_fixed_rate/roce_fixed_rate_marked.toml");
     let mut parts = base.split("[[flow]]");
     let header = parts.next().unwrap();
@@ -744,13 +748,13 @@ fn gap4_toml(port_rate: u64) -> String {
 
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
-fn gap4_nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
-    let (r1_fresh, _) = capture_toml(&gap4_toml(1_000_000_000), &[None]);
-    let (r1_ckpt, _) = capture_toml(&gap4_toml(1_000_000_000), &[Some(100_000), None]);
-    let (r2_fresh, _) = capture_toml(&gap4_toml(1_000_100_000), &[None]);
-    let (r2_ckpt, _) = capture_toml(&gap4_toml(1_000_100_000), &[Some(100_000), None]);
-    let (r3_fresh, _) = capture_toml(&gap4_toml(1_500_000_000), &[None]);
-    let (r3_ckpt, _) = capture_toml(&gap4_toml(1_500_000_000), &[Some(100_000), None]);
+fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
+    let (r1_fresh, _) = capture_toml(&roce_line_rate_toml(1_000_000_000), &[None]);
+    let (r1_ckpt, _) = capture_toml(&roce_line_rate_toml(1_000_000_000), &[Some(100_000), None]);
+    let (r2_fresh, _) = capture_toml(&roce_line_rate_toml(1_000_100_000), &[None]);
+    let (r2_ckpt, _) = capture_toml(&roce_line_rate_toml(1_000_100_000), &[Some(100_000), None]);
+    let (r3_fresh, _) = capture_toml(&roce_line_rate_toml(1_500_000_000), &[None]);
+    let (r3_ckpt, _) = capture_toml(&roce_line_rate_toml(1_500_000_000), &[Some(100_000), None]);
 
     // At 1 and 1.0001 Gbit/s the tick interval is 8,000 ns, but the final pacing credit
     // differs (0 and 17.6 billion quanta). At 1.5 Gbit/s the interval falls to 5,334 ns.

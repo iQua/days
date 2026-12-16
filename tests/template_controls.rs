@@ -533,12 +533,12 @@ mod native {
     }
 
     #[test]
-    fn a1_clamps_tiny_controls_like_aicb_and_retains_every_usable_ring_channel() {
+    fn clamps_tiny_controls_like_aicb_and_retains_every_usable_ring_channel() {
         small_cases(|aicb, native, world, _, _| check_clamp(aicb, native, world, 8));
     }
 
     #[test]
-    fn a1_keeps_the_smoke_clamp_but_uses_channel_zero_for_a_1024_rank_world_norm() {
+    fn keeps_the_smoke_clamp_but_uses_channel_zero_for_a_1024_rank_world_norm() {
         check_clamp(&reference(SMOKE), &inspect("flagship"), 1024, 1);
     }
 

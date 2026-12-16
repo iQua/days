@@ -28,7 +28,7 @@ fn k64_real_image_gate_fixture_preserves_the_corpus_progression() {
 }
 
 #[test]
-fn canonical_host_wide_fixtures_preserve_the_t17b_corpus_contract() {
+fn wide_fixtures_preserve_fat_tree_shape_and_flow_counts() {
     for (fixture, k, flow_count) in [
         (K48_CANONICAL_FIXTURE, 48, 1_024),
         (K64_CANONICAL_FIXTURE, 64, 32_768),

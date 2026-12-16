@@ -202,7 +202,7 @@ fn cases() -> [(&'static str, String, [u64; 5]); 4] {
 }
 
 #[test]
-fn ordinary_collectives_allocate_no_more_than_feat_p16() {
+fn ordinary_collectives_stay_within_join_allocation_budget() {
     for (label, config, base) in cases() {
         let (counts, image) = phases(label, &config);
         println!(
@@ -229,7 +229,7 @@ const METAL_PLAN_DEBUG: [u64; 4] = [312, 320, 327, 315];
 /// Apply the Metal planner's profile-specific budget to each ring in summary mode.
 #[cfg(all(feature = "test", feature = "metal", target_vendor = "apple"))]
 #[test]
-fn ordinary_collectives_plan_with_no_more_allocations_than_feat_p16() {
+fn ordinary_collective_plans_stay_within_join_allocation_budget() {
     for (case, (label, config, base)) in cases().into_iter().enumerate() {
         // `cfg(debug_assertions)`: the debug build's own measured cap, release's otherwise.
         let cap = if cfg!(debug_assertions) {

@@ -52,11 +52,11 @@ const TIER_ONE: [&str; 4] = [
     "reduced-moe-imbalanced.toml",
 ];
 
-const B4: &str = "gpt13b-simai.toml";
+const GPT13B: &str = "gpt13b-simai.toml";
 
 /// Full traces for comparing the first cross-host collectives.
 const TIER_TWO: [&str; 4] = [
-    B4,
+    GPT13B,
     "gpt13b-megatron.toml",
     "smoke-simai.toml",
     "smoke-imbalanced.toml",
@@ -163,8 +163,8 @@ fn cpu_runs_the_full_traces_to_their_cutoffs_as_scalar() {
 /// The dense SimAI run processes 51.8 million data packets. Every stage must finish.
 #[test]
 #[ignore = "acceptance: b4 to completion (51.8 M data packets); run explicitly in release"]
-fn b4_runs_to_completion() {
-    let image = lower(B4);
+fn gpt13b_runs_to_completion() {
+    let image = lower(GPT13B);
     let expected = scalar(&image, None, ObservationMode::Summary);
     assert_eq!(unfinished(&expected), 0, "every stage finishes");
     let actual = run_cpu_with_observations(
@@ -309,7 +309,7 @@ mod cuda {
     }
 
     use super::{
-        B4, SMOKE, TIER_TWO, assert_smoke_identical, lower, scalar, smoke_expected,
+        GPT13B, SMOKE, TIER_TWO, assert_smoke_identical, lower, scalar, smoke_expected,
         tier_one_images, tier_two, unfinished, without_diagnostics,
     };
 
@@ -343,8 +343,8 @@ mod cuda {
 
     #[test]
     #[ignore = "acceptance: b4 to completion on CUDA; run explicitly in release"]
-    fn cuda_runs_b4_to_completion_as_scalar() {
-        let image = lower(B4);
+    fn cuda_runs_gpt13b_to_completion_as_scalar() {
+        let image = lower(GPT13B);
         let expected = scalar(&image, None, ObservationMode::Summary);
         assert_eq!(unfinished(&expected), 0);
         let actual =
@@ -379,7 +379,7 @@ mod metal {
     }
 
     use super::{
-        B4, SMOKE, TIER_TWO, assert_smoke_identical, lower, scalar, smoke_expected,
+        GPT13B, SMOKE, TIER_TWO, assert_smoke_identical, lower, scalar, smoke_expected,
         tier_one_images, tier_two, unfinished, without_diagnostics,
     };
 
@@ -413,8 +413,8 @@ mod metal {
 
     #[test]
     #[ignore = "acceptance: b4 to completion on Metal; run explicitly in release"]
-    fn metal_runs_b4_to_completion_as_scalar() {
-        let image = lower(B4);
+    fn metal_runs_gpt13b_to_completion_as_scalar() {
+        let image = lower(GPT13B);
         let expected = scalar(&image, None, ObservationMode::Summary);
         assert_eq!(unfinished(&expected), 0);
         let actual =

@@ -46,7 +46,7 @@ fn stages(image: &SimulationImage) -> (Vec<(CollectiveAlgorithm, usize)>, usize)
 }
 
 #[test]
-fn b4_lowers_from_its_three_simai_inputs() {
+fn gpt13b_lowers_from_its_three_simai_inputs() {
     let image = lower(&fixture("gpt13b-simai.toml")).unwrap_or_else(|error| panic!("{error}"));
     let (collectives, computes) = stages(&image);
     // 8 DP16 rings x 16 ranks x 15 steps; one fused segment per rank.

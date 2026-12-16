@@ -158,7 +158,7 @@ fn hostpfc_multi_qp_tcp_serves_within_budget() {
 }
 
 #[test]
-fn dcqcn_t26_pfc_serves_within_budget() {
+fn dcqcn_single_flow_pfc_serves_within_budget() {
     assert_within_budget(
         "configs/dcqcn/dcqcn_single_flow_pfc.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),

@@ -238,12 +238,12 @@ fn capped_plan_size_table() {
 
 #[test]
 #[ignore = "explicit P12 E4 pre-bound occupancy measurement: full completion"]
-fn e4_capped_completion_reports_dominant_arena_high_water() {
+fn gedes_native_capped_completion_reports_dominant_arena_high_water() {
     measure_full_fixture("gedes_native_k32.toml");
 }
 
 #[test]
 #[ignore = "explicit P12 E2 pre-bound occupancy measurement: full completion"]
-fn e2_capped_completion_reports_dominant_arena_high_water() {
+fn closed_reno_capped_completion_reports_dominant_arena_high_water() {
     measure_full_fixture("tcp_reno_closed_k32.toml");
 }

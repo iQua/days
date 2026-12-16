@@ -1112,7 +1112,7 @@ mod native {
     }
 
     #[test]
-    fn b4_dense_native_pp1_matches_both_actual_pp2_stage_chains() {
+    fn gpt13b_dense_native_pp1_matches_both_actual_pp2_stage_chains() {
         compare("gpt13b-megatron.toml", "b4", false);
     }
 

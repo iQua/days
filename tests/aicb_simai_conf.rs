@@ -92,7 +92,7 @@ fn the_shipped_conf_reads_every_key_once() {
 }
 
 #[test]
-fn the_1024g_fabric_equals_g1_and_h2() {
+fn simai_1024_gpu_fabric_matches_pinned_rail_profile() {
     let fabric = derive_fabric(&conf(&shipped()), &RAIL_1024G, 236_000).unwrap();
     assert_eq!(fabric.mtu_bytes, 9000);
     assert_eq!(fabric.queue_capacity_packets, 3729);
@@ -172,7 +172,7 @@ fn the_2048g_pfc_tiers_equal_simais() {
 }
 
 #[test]
-fn the_128g_fabric_equals_g1_and_h2() {
+fn simai_128_gpu_fabric_matches_pinned_rail_profile() {
     let fabric = derive_fabric(&conf(&shipped()), &RAIL_128G, 72_500).unwrap();
     assert_eq!(
         fabric.ecn_by_rate,
@@ -206,7 +206,7 @@ fn the_128g_fabric_equals_g1_and_h2() {
 }
 
 #[test]
-fn the_mini_rail_equals_h2s_fixture() {
+fn mini_rail_matches_committed_spectrum_x_config() {
     let fabric = derive_fabric(&conf(&shipped()), &RAIL_MINI, 72_500).unwrap();
     assert_eq!(fabric.pfc_asw.xoff_bytes, 4_168_818);
     assert_eq!(fabric.pfc_asw.xon_bytes, 4_165_746);

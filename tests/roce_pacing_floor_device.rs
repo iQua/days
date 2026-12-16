@@ -108,7 +108,7 @@ fn lossy_window_image() -> SimulationImage {
     lower_toml("roce_gbn_lossy_window.toml", &windowed)
 }
 
-fn p3_image() -> SimulationImage {
+fn pause_overlap_image() -> SimulationImage {
     let toml = r#"seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 1, 2]
@@ -332,7 +332,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     ]
 }
 
-fn a1_checkpoint_image() -> SimulationImage {
+fn still_window_bound_checkpoint() -> SimulationImage {
     let base = lower_toml(
         "device_a1_base.toml",
         &single_qp_toml(0, 5_000, 10_000, 3_000, 0),
@@ -362,7 +362,7 @@ fn a1_checkpoint_image() -> SimulationImage {
     checkpoint
 }
 
-fn f2park_images() -> Vec<(String, SimulationImage)> {
+fn pacing_floor_images() -> Vec<(String, SimulationImage)> {
     let before_floor = lower_toml(
         "device_before_floor.toml",
         &single_qp_toml(0, 4_000, 40_000, 1_000, 0),
@@ -425,8 +425,11 @@ fn f2park_images() -> Vec<(String, SimulationImage)> {
                 &single_qp_toml(10_000, 4_000, 8_000, 2_000, 16_000),
             ),
         ),
-        ("p3_pause_overlap".to_owned(), p3_image()),
-        ("a1_still_bound_ckpt".to_owned(), a1_checkpoint_image()),
+        ("p3_pause_overlap".to_owned(), pause_overlap_image()),
+        (
+            "a1_still_bound_ckpt".to_owned(),
+            still_window_bound_checkpoint(),
+        ),
     ];
     images.extend(due_guard_images());
     images
@@ -436,11 +439,11 @@ fn f2park_images() -> Vec<(String, SimulationImage)> {
 mod cuda {
     use days_executor::{CudaConfig, ObservationMode, run_cuda_with_observations};
 
-    use super::{f2park_images, scalar};
+    use super::{pacing_floor_images, scalar};
 
     #[test]
-    fn cuda_f2park_fixtures_match_scalar() {
-        for (name, image) in f2park_images() {
+    fn cuda_pacing_floor_fixtures_match_scalar() {
+        for (name, image) in pacing_floor_images() {
             for mode in [ObservationMode::Full, ObservationMode::Summary] {
                 let expected = scalar(&image, None, mode);
                 for (streams_enabled, round_threads_per_block) in [(true, 256), (false, 32)] {
@@ -472,11 +475,11 @@ mod cuda {
 mod metal {
     use days_executor::{MetalConfig, ObservationMode, run_metal_with_observations};
 
-    use super::{f2park_images, scalar};
+    use super::{pacing_floor_images, scalar};
 
     #[test]
-    fn metal_f2park_fixtures_match_scalar() {
-        for (name, image) in f2park_images() {
+    fn metal_pacing_floor_fixtures_match_scalar() {
+        for (name, image) in pacing_floor_images() {
             for mode in [ObservationMode::Full, ObservationMode::Summary] {
                 let expected = scalar(&image, None, mode);
                 for (streams_enabled, round_threads_per_threadgroup) in [(true, 256), (false, 32)] {

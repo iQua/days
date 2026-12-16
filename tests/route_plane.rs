@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use days::scenario::compile_config;
 use days_executor::{DeviceSizingReport, ObservationMode, SimulationImage};
 
-fn b4() -> SimulationImage {
+fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
     compile_config(&path).expect("b4 lowers")
@@ -76,7 +76,7 @@ fn check(backend: &str, image: &SimulationImage, report: &DeviceSizingReport) {
 #[test]
 fn the_metal_routes_plane_stores_each_route_once() {
     use days_executor::{MetalConfig, size_metal_plan_for_testing};
-    let image = b4();
+    let image = gpt13b();
     let report = size_metal_plan_for_testing(
         &image,
         None,
@@ -91,7 +91,7 @@ fn the_metal_routes_plane_stores_each_route_once() {
 #[test]
 fn the_cuda_routes_plane_stores_each_route_once() {
     use days_executor::{CudaConfig, size_cuda_plan_for_testing};
-    let image = b4();
+    let image = gpt13b();
     let report = size_cuda_plan_for_testing(
         &image,
         None,

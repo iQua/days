@@ -39,7 +39,7 @@ fn phase(name: &'static str, bytes: usize) {
     }
 }
 
-fn b4() -> SimulationImage {
+fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
     compile_config(&path).expect("b4 lowers")
@@ -66,7 +66,7 @@ fn check(backend: &str, run: impl FnOnce()) {
 #[test]
 fn metal_readback_releases_the_device_plan() {
     use days_executor::{MetalConfig, MetalExecutor};
-    let image = b4();
+    let image = gpt13b();
     let executor = MetalExecutor::new().expect("Metal executor");
     check("metal", || {
         executor
@@ -87,7 +87,7 @@ fn metal_readback_releases_the_device_plan() {
 #[test]
 fn cuda_readback_releases_the_device_plan() {
     use days_executor::{CudaConfig, CudaExecutor};
-    let image = b4();
+    let image = gpt13b();
     let executor = CudaExecutor::new().expect("CUDA executor");
     check("cuda", || {
         executor

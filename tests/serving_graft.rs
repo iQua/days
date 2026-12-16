@@ -42,7 +42,7 @@ fn timer(image: &SimulationImage, id: u64) -> (GeneratorStatus, u64) {
 }
 
 #[test]
-fn o2_before_rewrites_matches_the_workload_compiler() {
+fn before_rewrites_matches_the_workload_compiler() {
     let run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
     let w = kv(0, 4, 9040, 1);
     let lowered = run.lower_fragment(&w).unwrap();
@@ -81,7 +81,7 @@ fn o2_before_rewrites_matches_the_workload_compiler() {
 }
 
 #[test]
-fn o3_stops_are_exclusive_and_deadlines_are_unrounded() {
+fn stops_are_exclusive_and_deadlines_are_unrounded() {
     assert!(Graft::new(MINI, None, &[], 9000, 0).is_err());
     let mut run = Graft::new(MINI, None, &[], 9000, 3000).unwrap();
     advance(&mut run);
@@ -121,7 +121,7 @@ fn o3_stops_are_exclusive_and_deadlines_are_unrounded() {
 }
 
 #[test]
-fn o3_live_cursors_cover_blocked_roce_tokens_and_reordered_roots() {
+fn live_cursors_cover_blocked_roce_tokens_and_reordered_roots() {
     let mut run = Graft::new(MINI, Some(&kv(0, 4, 180000, 1)), &[], 9000, 1000).unwrap();
     advance(&mut run);
     let before = run.image().clone();
@@ -196,7 +196,7 @@ fn repeated_transfers_pay_for_each_channel_once() {
 }
 
 #[test]
-fn o2_ecmp_ordinals_include_training_but_never_previews_or_refusals() {
+fn ecmp_ordinals_include_training_but_never_previews_or_refusals() {
     // One compilation supplies the reference route at every successive per-pair port.
     let mut series = kv(0, 4, 9040, 1);
     series.operations.clear();
@@ -236,7 +236,7 @@ fn o2_ecmp_ordinals_include_training_but_never_previews_or_refusals() {
 }
 
 #[test]
-fn o3_multiple_root_tokens_at_one_host_follow_the_live_cursors() {
+fn multiple_root_tokens_at_one_host_follow_the_live_cursors() {
     let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
     let mut w = compute(500);
     for (i, duration_ns) in [200, 99, 400, 8, 6, 17, 3, 19, 26, 20, 100]
@@ -273,7 +273,7 @@ fn o3_multiple_root_tokens_at_one_host_follow_the_live_cursors() {
 }
 
 #[test]
-fn o3_plain_generators_keep_their_slots_when_the_first_stage_arrives() {
+fn plain_generators_keep_their_slots_when_the_first_stage_arrives() {
     let mut run = Graft::new("configs/roce/roce_gbn_lossy.toml", None, &[], 1000, 1000).unwrap();
     let original = run.image().host_states[2].generators.clone();
     assert!(!original.is_empty());

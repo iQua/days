@@ -18,7 +18,8 @@ use days_executor::{
     SimulationImage, run_cpu_with_observations,
 };
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
+const OPEN_LOOP_20MS_FIXTURE: &str =
+    "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 const SMOKE_FIXTURE: &str = "configs/ci/executor_smoke.toml";
 
 /// The `days` CLI's fold over per-round records at `571d708c` (`print_cpu_record`), as totals.
@@ -190,9 +191,10 @@ fn bits(totals: &CpuRunTotals) -> String {
     format!("{totals:?}")
 }
 
-fn e1long_k4() -> PathBuf {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E1LONG_FIXTURE))
-        .expect("read the E1-long fixture");
+fn open_loop_20ms_k4() -> PathBuf {
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
+            .expect("read the E1-long fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -291,8 +293,8 @@ fn round_totals_equal_the_cli_fold_on_the_ci_smoke_fixture() {
 }
 
 #[test]
-fn round_totals_equal_the_cli_fold_on_a_k4_e1long_fabric() {
-    let path = e1long_k4();
+fn round_totals_equal_the_cli_fold_on_a_k4_open_loop_20ms_fabric() {
+    let path = open_loop_20ms_k4();
     let image = lower(&path);
     let _ = fs::remove_file(&path);
     check(&image, Some(300_000), "e1long_k4_300us");

@@ -22,7 +22,8 @@ use days_executor::{
     take_cpu_batch_buffer_counts_for_testing,
 };
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
+const OPEN_LOOP_20MS_FIXTURE: &str =
+    "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 
 const ONE_WAY_CHAIN: &str = r#"
 seed = 18
@@ -70,9 +71,10 @@ fn lower(name: &str, text: &str) -> SimulationImage {
     image
 }
 
-fn e1long_k4() -> SimulationImage {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E1LONG_FIXTURE))
-        .expect("read the E1-long fixture");
+fn open_loop_20ms_k4() -> SimulationImage {
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
+            .expect("read the E1-long fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -105,7 +107,7 @@ fn check(label: &str, image: &SimulationImage, config: CpuConfig, short_ns: u64)
 fn batch_buffers_come_back_to_their_senders() {
     check(
         "e1long k4, 2 workers",
-        &e1long_k4(),
+        &open_loop_20ms_k4(),
         CpuConfig {
             workers: 2,
             ..CpuConfig::default()

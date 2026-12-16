@@ -244,7 +244,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
         config: &'static str,
         edits: &'static [Edit],
     }
-    struct PreP16Case {
+    struct PacketThresholdCase {
         name: &'static str,
         config: &'static str,
         edits: &'static [Edit],
@@ -281,8 +281,8 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
     // generated with packet-based `drop = "ECN_THRESHOLD"`. Keep those files intact.
     // The current configs use `ecn_capacity_bytes = 8_000`, so compare the headers
     // and pin the regenerated rows, byte counts and hashes separately.
-    const PRE_P16_ECNRAMP_CASES: &[PreP16Case] = &[
-        PreP16Case {
+    const PACKET_THRESHOLD_CASES: &[PacketThresholdCase] = &[
+        PacketThresholdCase {
             name: "collective_roce_ring_lossy_executor_accept.csv",
             config: "configs/roce/roce_ring_lossy.toml",
             edits: &[("size = 400000", "size = 40000")],
@@ -290,7 +290,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
             bytes: 55_318,
             hash: 0xd0b5_3dd9_844e_5126,
         },
-        PreP16Case {
+        PacketThresholdCase {
             name: "collective_roce_allgather_compute_lossy_executor_accept.csv",
             config: "configs/roce/roce_allgather_compute_lossy.toml",
             edits: &[
@@ -302,7 +302,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
             hash: 0x9c11_05a6_b168_da87,
         },
     ];
-    for case in PRE_P16_ECNRAMP_CASES {
+    for case in PACKET_THRESHOLD_CASES {
         let committed = fs::read_to_string(fixture_path(case.name)).unwrap();
         let image = compile_with_edits(case.config, case.edits);
         let result = run_scalar_with_observations(&image, None, ObservationMode::Full)
@@ -325,7 +325,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
         );
     }
 
-    assert_eq!(EXACT_CASES.len() + PRE_P16_ECNRAMP_CASES.len(), 4);
+    assert_eq!(EXACT_CASES.len() + PACKET_THRESHOLD_CASES.len(), 4);
     assert!(
         failures.is_empty(),
         "stale collective fixtures ({}):\n{}",

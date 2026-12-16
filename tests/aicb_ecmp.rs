@@ -9,7 +9,7 @@ mod aicb;
 use aicb::{ecmp_pairs, lower, max_ring_channels, ring_pairs_across_channels};
 
 #[test]
-fn b4_has_128_network_pairs_of_15_messages_and_no_ring_pair_on_two_channels() {
+fn gpt13b_has_128_network_pairs_of_15_messages_and_no_ring_pair_on_two_channels() {
     let image = lower("gpt13b-simai.toml");
     let pairs = ecmp_pairs(&image);
     assert_eq!(pairs.len(), 128);

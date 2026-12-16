@@ -145,7 +145,7 @@ window_bytes = {window_bytes}
 /// In the minimal fixture and `configs/host_priority/roce_ack_first.toml`, closing sends park the
 /// pacer and block the generator without scheduling a window-blocked tick.
 #[test]
-fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
+fn closing_send_parks_without_a_window_blocked_tick() {
     let minimal = lower_toml(
         "t1_i_minimal.toml",
         &single_qp_toml(0, 5_000, 8_000, 1_000, 0, None),
@@ -191,7 +191,7 @@ fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
 /// An ACK that reopens the window before or exactly at the floor schedules the next send
 /// at the floor and preserves the grid anchor.
 #[test]
-fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
+fn ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     // Unloaded RTT is 34,048 ns.
     // Case A: floor = 40,000 ns -> ACK at 34,048 ns < 40,000 ns.
     let before_floor = lower_toml(
@@ -242,7 +242,7 @@ fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
 /// An ACK after the floor re-anchors the grid and schedules a tick at the ACK instant.
 /// The pacer skips the blocked tick at the floor.
 #[test]
-fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
+fn ack_after_floor_restarts_and_reanchors_pacer() {
     // Unloaded RTT is 34,048 ns; pacing interval is 8,000 ns -> floor = 8,000 < 34,048.
     let after_floor = lower_toml(
         "t1_iii_after_floor.toml",
@@ -267,7 +267,7 @@ fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
 /// A timeout between a closing send and its floor restarts the pacer on the first grid
 /// point strictly after the timeout, so the retransmission leaves at the floor.
 #[test]
-fn t1_iv_timeout_inside_interval_retransmits_at_floor() {
+fn timeout_inside_interval_retransmits_at_floor() {
     // With a 34,048 ns RTT, the 5,000 ns timeout rewinds PSN 0 before the first ACK.
     // The pacer retransmits at 10,000 ns on the original grid.
     let image = lower_toml(
@@ -295,7 +295,7 @@ fn t1_iv_timeout_inside_interval_retransmits_at_floor() {
 /// A closing send keeps the tick if the retransmission deadline equals the floor,
 /// whether that send or an earlier one armed the deadline.
 #[test]
-fn t1_v_timeout_deadline_at_floor_suppresses_park() {
+fn timeout_deadline_at_floor_suppresses_park() {
     // Subcase A: the closing send itself arms the deadline at f (rto == pacing_interval == 10,000).
     let self_armed = lower_toml(
         "t1_v_self_armed.toml",
@@ -358,7 +358,7 @@ fn t1_v_timeout_deadline_at_floor_suppresses_park() {
 /// its on-grid floor without a pending `PacingTimer`. Scalar and CPU must resume exactly.
 /// Validation rejects an off-grid floor.
 #[test]
-fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly() {
+fn checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly() {
     for (name, interval_ns, horizon_ns) in [
         ("t1_vi_before_floor.toml", 40_000_u64, 1_000_u64),
         ("t1_vi_after_floor.toml", 8_000_u64, 1_000_u64),
@@ -443,7 +443,7 @@ fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly
 /// The reopening ACK arrives before the first grid point after RESUME, so the pair
 /// sends at the ACK instant and moves its anchor there.
 #[test]
-fn t1_vii_p3_pause_overlap_sends_at_reopening_ack() {
+fn pause_overlap_sends_at_reopening_ack() {
     // Two helper flows to host 0 trigger a class-3 pause on host 1. The victim's 1,000 B
     // send at 16 us fills its window and sets the floor at 51 us. Class 0 carries feedback.
     let toml = r#"seed = 42
@@ -592,15 +592,15 @@ window_bytes = 1000
             panic!("expected a host-1 class-3 pause straddling floor {floor}; pauses={pauses:?}, victim={victim_rows:#?}")
         });
     let anchor = first.before.grid_anchor_ns;
-    let d3 = anchor + ((t_r - anchor) / interval + 1) * interval;
+    let next_grid_time = anchor + ((t_r - anchor) / interval + 1) * interval;
     let ack = victim_rows
         .iter()
         .find(|row| row.kind == RoceSenderKind::Ack)
         .expect("reopening ACK");
     let t_a = ack.key.time_ns;
     assert!(
-        t_r < t_a && t_a < d3,
-        "P3 geometry must satisfy t_p={t_p} <= f={floor} < t_r={t_r} < t_a={t_a} < d3={d3}; victim={victim_rows:#?}"
+        t_r < t_a && t_a < next_grid_time,
+        "P3 geometry must satisfy t_p={t_p} <= f={floor} < t_r={t_r} < t_a={t_a} < d3={next_grid_time}; victim={victim_rows:#?}"
     );
     // Only the ACK restarts the victim.
     assert!(
@@ -620,7 +620,7 @@ window_bytes = 1000
         .expect("second send");
     assert_eq!(
         second_send.key.time_ns, t_a,
-        "P3 accepted semantics: second send leaves at t_a={t_a}, not d3={d3}"
+        "P3 accepted semantics: second send leaves at t_a={t_a}, not d3={next_grid_time}"
     );
     assert_eq!(second_send.emitted.unwrap().psn, 1_000);
     // Check CPU parity with the pause spanning the floor.
@@ -645,7 +645,7 @@ window_bytes = 1000
 /// A variable-window pair needs a tick at the floor if a controller update is due by then.
 /// Check the deadline both at the closing send and after a CE echo changes the schedule.
 #[test]
-fn t1_due_guard_and_post_on_feedback_recheck() {
+fn pacing_floor_rechecks_controller_deadline_after_feedback() {
     // Every data packet is marked. The first ACK arrives at 34,048 ns, before the 50,000 ns
     // pacing tick. Retransmission timeouts are disabled.
     let toml = r#"seed = 42
@@ -830,7 +830,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 /// With a fixed window, an early ACK that leaves the window full keeps the pacer parked
 /// without scheduling a tick or moving the grid anchor.
 #[test]
-fn t1_a1_still_bound_ack_before_floor_stays_parked() {
+fn still_bound_ack_before_floor_stays_parked() {
     // Lower a 3-packet-window image, run to horizon 25,000 (PSNs 0, 1000, 2000 sent at 0, 10k,
     // 20k; ACK 1000 in flight arriving at 34,048 ns), then build a valid window-parked checkpoint
     // with window_bytes = 1,000 and floor = 40,000 ns (on the 10k grid).

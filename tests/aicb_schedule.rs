@@ -12,7 +12,7 @@ use days::workload::aicb::{
     StartItem, Trace, form_groups, in_hang_window, parse_trace, plan_schedule,
 };
 
-const B4: &str = "gpt13b-w128-tp8-pp2-gbs8.txt";
+const GPT13B: &str = "gpt13b-w128-tp8-pp2-gbs8.txt";
 const SMOKE: &str = "smoke-moe-w128-tp2-ep32.txt";
 const SIMAI_ENV: SimaiEnv = SimaiEnv {
     send_lat_us: 3,
@@ -186,8 +186,8 @@ fn smoke_schedule_matches_the_design_numbers() {
 }
 
 #[test]
-fn b4_schedule_is_one_fused_segment_then_the_dp_ring() {
-    let trace = fixture(B4);
+fn gpt13b_schedule_is_one_fused_segment_then_the_dp_ring() {
+    let trace = fixture(GPT13B);
     let plan = planned(&trace, &options(Fidelity::Simai, "A100"));
     assert_eq!(plan.ops.len(), 91);
     assert_eq!(plan.counters.elided_zero_wg, 2);
@@ -331,7 +331,7 @@ fn params_of(routing: ExpertRouting) -> ImbalanceParams {
 
 #[test]
 fn megatron_pipeline_transfers_sit_at_block_boundaries() {
-    let trace = fixture(B4);
+    let trace = fixture(GPT13B);
     let plan = planned(&trace, &options(Fidelity::Megatron, "A100"));
     assert_eq!(plan.stages.len(), 2);
     let ends = |stage: usize| -> Vec<SegmentEnd> {
@@ -491,10 +491,10 @@ fn simai_refusals() {
     let trace = synthetic(&["r\t-1\t2147483648\tNONE\t0\t1\tNONE\t0\t1\tNONE\t0\t100"]);
     assert!(try_plan(&trace, &options(Fidelity::Megatron, "A100")).is_ok());
     // NVLS: b4's TP8 all-reduces on H100 with AS_NVLS_ENABLE = 1; fine on A100 or with it off.
-    let b4 = fixture(B4);
-    let error = try_plan(&b4, &options(Fidelity::Simai, "H100")).unwrap_err();
+    let gpt13b = fixture(GPT13B);
+    let error = try_plan(&gpt13b, &options(Fidelity::Simai, "H100")).unwrap_err();
     assert!(error.contains("NVLS"), "{error}");
-    assert!(try_plan(&b4, &options(Fidelity::Simai, "A100")).is_ok());
+    assert!(try_plan(&gpt13b, &options(Fidelity::Simai, "A100")).is_ok());
     let off = PlanOptions {
         simai_env: Some(SimaiEnv {
             nvls_enable: false,
@@ -502,7 +502,7 @@ fn simai_refusals() {
         }),
         ..options(Fidelity::Simai, "H100")
     };
-    assert!(try_plan(&b4, &off).is_ok());
+    assert!(try_plan(&gpt13b, &off).is_ok());
 }
 
 #[test]
