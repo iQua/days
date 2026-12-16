@@ -31,3 +31,6 @@ docs/site/**
 
 # Leanguard
 leanguard_corpus/**
+
+# Default --output location used by the quickstart.
+/results/
