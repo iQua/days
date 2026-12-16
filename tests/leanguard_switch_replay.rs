@@ -1,4 +1,5 @@
-//! Run with lake build days_mechanisms_check in lean/ first.
+//! Replay Scalar switch witnesses. Build the checker first with
+//! `lake build days_mechanisms_check` in `lean/`.
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -123,7 +124,7 @@ fn replay_checks_rational_pacing_through_a_silent_tick_and_short_tail() {
     let (mut image, routing) = lower(
         &include_str!("../configs/p14/dcqcn_t26.toml").replace("size = 20_000", "size = 1250"),
     );
-    // As in l16_transport, standalone Rate uses the image API on real lowered links.
+    // Configure standalone Rate through the image API on links from the lowerer.
     let g = &mut image.host_states[0].generators[0];
     let days_executor::FlowGeneratorKind::Dcqcn(d) = g.kind else {
         unreachable!()
@@ -221,7 +222,7 @@ fn replay_selects_fresh_eligible_heads_and_prioritizes_feedback() {
         );
     }
     for discipline in ["DRR", "WFQ"] {
-        // Equal-sized packets consume one complete grant, also valid on pre-L10 Scalar.
+        // Each equal-sized packet consumes one complete grant.
         let (image, routing) = lower(
             &FIFO
                 .replace(

@@ -1,10 +1,7 @@
-//! P19 lgchecks zero-cost and fingerprint guards, pinned against `598e66ab` before any
-//! executor or compiler edits.
-//!
-//! 1. Hot-struct sizes stay identical to `598e66ab` (zero extra hot-struct bytes).
-//! 2. Summary-mode Scalar runs with capture off allocate no more calls or bytes than at `598e66ab`.
-//! 3. Ordinary Summary and Full complete-state fingerprints across all 15 LeanGuard, TailDrop and
-//!    ECMP scenarios stay byte-identical to `598e66ab`.
+//! LeanGuard budgets for ordinary Scalar runs with certificate capture off.
+//! Pin the sizes of frequently used structs on 64-bit targets and bound allocation calls
+//! and bytes in Summary mode. Check the length and FNV-1a hash of each complete result's
+//! debug rendering in Summary and Full modes for 15 fixtures and seven corpus workloads.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -120,9 +117,9 @@ fn hot_structs_keep_base_598e66ab_sizes() {
 
 #[test]
 fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
-    // Pinned at `598e66ab`. `fifo_pfc.toml` runs `debug_assert_switch_queue_aux` in debug builds,
-    // which verifies the FIFO PFC class order with temporary vectors; the other scenarios allocate
-    // identically in debug and release.
+    // The allocation caps use the `598e66ab` baseline and account for test instrumentation.
+    // In debug builds, `debug_assert_switch_queue_aux` also allocates temporary vectors
+    // to verify FIFO PFC class order in `fifo_pfc.toml`.
     let caps = match (cfg!(debug_assertions), cfg!(feature = "test")) {
         (false, false) => [
             ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
@@ -185,9 +182,9 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
 #[test]
 fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints() {
     type Fingerprint = (u64, u64);
-    // Pinned at `598e66ab` (Summary and Full, Scalar oracle).
+    // Each fixture has separate Scalar fingerprints for Summary and Full observations.
     let pins: [(&str, Fingerprint, Fingerprint); 15] = [
-        // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
+        // The TCP fixtures exercise NewReno and RFC 9438 CUBIC.
         (
             "configs/leanguard/tcp_reno.toml",
             (28_898, 0xb75a_96f7_2fb7_24a7),
@@ -203,7 +200,7 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
             (32_863, 0x40cb_6035_9609_bc64),
             (391_794, 0xbb02_ceaf_4c04_749d),
         ),
-        // Updated at P21 L10 (RC-29 DRR credit reset on drain).
+        // DRR resets a class's credit when its queue drains.
         (
             "configs/leanguard/sched_drr.toml",
             (13_951, 0x77c0_1aa3_84bf_2fa2),
@@ -214,7 +211,7 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
             (13_924, 0x8a82_8653_b9b1_2bae),
             (97_251, 0x4d89_8241_ab2a_ef14),
         ),
-        // Updated at P21 L10 (RC-30 exact DKS fluid WFQ).
+        // WFQ uses the exact DKS fluid model.
         (
             "configs/leanguard/sched_wfq.toml",
             (19_530, 0xa864_8b3e_a7c9_8526),
@@ -250,13 +247,13 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
             (68_721, 0x2c2d_176f_8d3a_013e),
             (321_069_532, 0x2a60_eaac_42de_2041),
         ),
-        // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
+        // The cross-pod loss fixture exercises NewReno recovery.
         (
             "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
             (97_382, 0xca26_0b0f_ff1e_24e4),
             (1_929_053, 0xb0ec_38c4_d6a3_5d32),
         ),
-        // Updated at P21 L8 (RC-20: actual 60 B ACK max_frame_bytes).
+        // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
             "configs/p16/rail_mini_roce.toml",
             (663_358, 0x2dfa_b3b6_7734_cf2b),
@@ -289,7 +286,7 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
         "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
     }));
 
-    // Pinned at `598e66ab` (Summary and Full, Scalar oracle) across all seven corpus workloads.
+    // Each workload pins both Scalar fingerprints at the same exclusive horizon in ns.
     let pins: [(&str, PathBuf, u64, Fingerprint, Fingerprint); 7] = [
         (
             "dp1",
@@ -326,7 +323,7 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
             (1_193_902_468, 0xbf9d_7e74_f6a2_535f),
             (34_728_375_360, 0xa628_9de5_271f_b02c),
         ),
-        // Updated at P21 L11 (Days TCP v1: RFC 9438 CUBIC).
+        // The wide fat tree uses RFC 9438 CUBIC.
         (
             "E5",
             scenario_path("configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml"),

@@ -1,6 +1,7 @@
-//! RC-104: regenerate the 57 checked-in executor-trace accept CSVs (plus their
-//! stop-time and horizon companions) from the merged producer and compare bytes
-//! against the committed LeanGuard fixtures.
+//! Regenerate 57 LeanGuard acceptance traces with Scalar. Compare 54 CSVs and the
+//! stop-time and horizon files byte for byte. For three cases where ECN units
+//! differ, check the fixture header and the regenerated trace's row count, byte
+//! count and FNV-1a64 hash.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -276,12 +277,10 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
         check_fixture(case.name, &csv, &mut failures);
     }
 
-    // These two committed fixtures predate P16 commit be81efdc, which replaced
-    // packet-unit `drop = "ECN_THRESHOLD"` with byte-unit `ecn_capacity_bytes = 8_000`
-    // in the underlying TOMLs (before P21; main 832e9475 already produces the
-    // regenerated outputs below). Keep the committed P15 fixtures intact for
-    // run-p10c-collective-campaign.sh's line-pinned mutations while pinning the
-    // merged producer's regenerated header, row count, and FNV-1a64 hash here.
+    // run-p10c-collective-campaign.sh mutates specific lines of the two fixtures
+    // generated with packet-based `drop = "ECN_THRESHOLD"`. Keep those files intact.
+    // The current configs use `ecn_capacity_bytes = 8_000`, so compare the headers
+    // and pin the regenerated rows, byte counts and hashes separately.
     const PRE_P16_ECNRAMP_CASES: &[PreP16Case] = &[
         PreP16Case {
             name: "collective_roce_ring_lossy_executor_accept.csv",
@@ -361,9 +360,9 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
         check_fixture(name, &csv, &mut failures);
     }
 
-    // dcqcn_coincident_prefix_accept.csv predates P16 commit be81efdc (packet-unit
-    // ecn_threshold = 0.05 -> byte-unit kmin_bytes = 50_000 in dcqcn_mlx_coincident_qp.toml).
-    // Verify the merged producer still emits the identical schema and pinned trace.
+    // dcqcn_coincident_prefix_accept.csv used ecn_threshold = 0.05.
+    // dcqcn_mlx_coincident_qp.toml uses kmin_bytes = 50_000, so only the header
+    // must match the fixture. Pin the regenerated trace separately.
     {
         let name = "dcqcn_coincident_prefix_accept.csv";
         let committed = fs::read_to_string(fixture_path(name)).unwrap();

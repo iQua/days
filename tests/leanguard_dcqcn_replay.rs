@@ -1,6 +1,6 @@
 //! Replay the unreliable sender and notification point against live Scalar captures.
 
-mod l18;
+mod leanguard_transport;
 
 use std::fs;
 
@@ -10,8 +10,8 @@ use days::scenario::compile_config;
 #[ignore = "requires lake build days_roce_check"]
 fn dcqcn_ticks_cnp_and_freeze_share_one_history() {
     let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
-    let dir = l18::capture(&image, None);
-    l18::accept(dir.path());
+    let dir = leanguard_transport::capture(&image, None);
+    leanguard_transport::accept(dir.path());
 
     for (stem, original, changed) in [
         ("events", ",delivered,1,", ",delivered,0,"),
@@ -39,7 +39,7 @@ fn dcqcn_ticks_cnp_and_freeze_share_one_history() {
         let altered = csv.replace(original, changed);
         assert_ne!(csv, altered, "missing {stem} mutation");
         fs::write(&path, altered).unwrap();
-        l18::reject(dir.path());
+        leanguard_transport::reject(dir.path());
         fs::write(path, csv).unwrap();
     }
 }
@@ -58,10 +58,10 @@ fn dcqcn_honors_silent_ticks_short_tails_and_pending_ticks() {
     .unwrap();
     let mut image = compile_config(&path).unwrap();
     for cut in [Some(0), Some(2000), Some(8000), None] {
-        l18::accept(l18::capture(&image, cut).path());
+        leanguard_transport::accept(leanguard_transport::capture(&image, cut).path());
     }
     image.stop_time_ns = 2000;
-    l18::accept(l18::capture(&image, None).path());
+    leanguard_transport::accept(leanguard_transport::capture(&image, None).path());
 
     // A one-packet flow is frozen before its marked packet can generate a CNP.
     fs::write(
@@ -70,5 +70,5 @@ fn dcqcn_honors_silent_ticks_short_tails_and_pending_ticks() {
     )
     .unwrap();
     let image = compile_config(path).unwrap();
-    l18::accept(l18::capture(&image, None).path());
+    leanguard_transport::accept(leanguard_transport::capture(&image, None).path());
 }

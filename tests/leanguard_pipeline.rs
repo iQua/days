@@ -1,4 +1,5 @@
-//! P21 A6 red reproductions against the existing Lean binaries, Scalar writers and CLIs.
+//! Check Scalar certificates with the Lean binaries and exercise LeanGuard's
+//! handling of missing traces, checker failures and coverage reports.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
