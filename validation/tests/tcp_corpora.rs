@@ -166,10 +166,10 @@ const SMOKE: Corpus = Corpus {
 };
 
 /// Every corpus the lowering and four-backend byte-identity campaigns execute: the smoke fixture
-/// first, then the ladder. `T24_CORPUS` selects one member of this list by file name.
+/// first, then the ladder. `DAYS_TCP_CORPUS` selects one member of this list by file name.
 const CAMPAIGN_CORPORA: [Corpus; 5] = [SMOKE, CORPORA[0], CORPORA[1], CORPORA[2], CORPORA[3]];
 
-/// Campaign members selected by an optional `T24_CORPUS` file-name filter.
+/// Campaign members selected by an optional `DAYS_TCP_CORPUS` file-name filter.
 ///
 /// Pure so the selection semantics are testable without mutating process environment.
 fn select_campaign_corpora(filter: Option<&str>) -> Vec<Corpus> {
@@ -179,16 +179,16 @@ fn select_campaign_corpora(filter: Option<&str>) -> Vec<Corpus> {
         .collect()
 }
 
-/// Campaign members selected by the ambient `T24_CORPUS` filter, guaranteed non-empty.
+/// Campaign members selected by the ambient `DAYS_TCP_CORPUS` filter, guaranteed non-empty.
 ///
 /// A filter that matches no campaign member is a harness error, never an empty pass: a campaign
 /// that compares nothing must not be able to report a green row (T20g review round 1, M1).
 fn selected_campaign_corpora() -> Vec<Corpus> {
-    let filter = std::env::var("T24_CORPUS").ok();
+    let filter = std::env::var("DAYS_TCP_CORPUS").ok();
     let selected = select_campaign_corpora(filter.as_deref());
     assert!(
         !selected.is_empty(),
-        "T24_CORPUS={} matched no campaign corpus; valid names: {}",
+        "DAYS_TCP_CORPUS={} matched no campaign corpus; valid names: {}",
         filter.as_deref().unwrap_or("<unset>"),
         CAMPAIGN_CORPORA.map(|corpus| corpus.file).join(", ")
     );

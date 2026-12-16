@@ -1624,7 +1624,7 @@ fn tcp_reno_q200_protocol_golden_vectors_match() {
         .expect("E5 primary Full-observation scalar run must succeed");
     let csv = protocol_golden_csv(&image, &run.result);
     let path = evaluation_path(GOLDEN_VECTORS);
-    if std::env::var_os("E5_UPDATE_GOLDEN").is_some() {
+    if std::env::var_os("DAYS_UPDATE_TCP_PROTOCOL_GOLDEN").is_some() {
         std::fs::write(&path, &csv).expect("golden vector update must succeed");
         println!("updated {}", path.display());
     }

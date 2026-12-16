@@ -16,7 +16,7 @@ timing, traffic, drops, retransmissions and final TCP state, then aggregates
 the work counters. With NewReno recovery, flow 3909 was measured finishing
 at 3,000,353,231 ns, beyond the 3 s stop used by these repository fixtures.
 The ignored full-observation check `tcp_reno_q200_protocol_golden_vectors_match`
-therefore cannot reproduce that reference. Keep `E5_UPDATE_GOLDEN` unset.
+therefore cannot reproduce that reference. Keep `DAYS_UPDATE_TCP_PROTOCOL_GOLDEN` unset.
 """
 
 import argparse

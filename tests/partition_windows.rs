@@ -4,7 +4,8 @@
 //! placement. Each prints one `record=p18_partition_m8` line per ordered partition pair.
 //!
 //! - Run the committed `gpt13b-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
-//! - Set `DAYS_AICB_M2S` to `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt`.
+//! - Set `DAYS_AICB_MOE_128_GBS64` to
+//!   `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt`.
 //!   Resume at the first compute segment's end (3,267,228 ns) and run for another 4 ms.
 //! - Set `DAYS_HTSIM_TWINS` to `days-gpu/evidence/P16/speed/htsim/twins`. Run the single ring
 //!   to 30 ms, the eight rings to 10 ms and the all-to-all to completion.
@@ -151,9 +152,10 @@ fn gpt13b_full_partitions_equal_scalar() {
 }
 
 #[test]
-#[ignore = "P18 stage 2a release gate; set DAYS_AICB_M2S"]
+#[ignore = "requires DAYS_AICB_MOE_128_GBS64 in release mode"]
 fn moe_128_gbs64_window_partitions_equal_scalar() {
-    let source = std::env::var_os("DAYS_AICB_M2S").expect("DAYS_AICB_M2S names the M2s trace");
+    let source = std::env::var_os("DAYS_AICB_MOE_128_GBS64")
+        .expect("DAYS_AICB_MOE_128_GBS64 names the 128-GPU MoE trace");
     let directory = tempfile::TempDir::new().expect("temp dir");
     for file in ["moe-w128-tp2-ep32-gbs64-simai.toml", "SimAI.conf"] {
         std::fs::copy(aicb::fixture(file), directory.path().join(file)).expect("copy");
