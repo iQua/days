@@ -47,9 +47,9 @@ package xtask
 lean_shard leanguard
 
 shard validation days-validation
-shard width-via-load days:width_via_load_fixtures days:p16_aicb_scenario
+shard width-via-load days:width_via_load_fixtures days:aicb_scenario
 shard roce-fixtures-executor days:roce_fixtures days-executor
-shard roce-collectives days:roce_collectives days:p16_aicb_runs days:executor_small_lookahead days:roce_window
+shard roce-collectives days:roce_collectives days:aicb_runs days:executor_small_lookahead days:roce_window
 shard leanguard days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv days:leanguard_run_days days:leanguard_testgen_seeds days:l16_manifest+ignored days:l16_transport+ignored days:l16_witnesses+ignored days:l17_replay+ignored days:l18_dcqcn+ignored days:l18_roce+ignored days:l18_transport+ignored days:l19_collective+ignored days:l24_coverage+ignored days:leanguard_testgen_days
 shard rest days:rest days-legacy xtask
 '

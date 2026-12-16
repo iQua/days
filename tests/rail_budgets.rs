@@ -1,20 +1,16 @@
-//! P16 H2 budgets: rail lowering, SimAI ECMP routing and stage notifies cost work in proportion
-//! to what they lower, not to flows times the fabric or notifies times the channels.
+//! Bound allocation growth during rail lowering, SimAI ECMP routing and validation.
 //!
-//! **Scaling** (the `tests/host_scaling_budget.rs` convention). Two rail scenarios grow every
-//! entity 8x: `s` servers of 8 GPUs (`s` = 4 and 32), one 16-rank all-reduce ring over each pair of
-//! servers (14 of its 16 hops stay inside a server, so 420 of its 480 stages are stage notifies; a
-//! ring inside one server would be one delay stage per rank, ruling H2-2, P16 H1 fix round 1), and
-//! one TCP flow from every GPU to the
-//! GPU 9 places on, wrapping (the next server on the next rail, so through a PSW by SimAI's ECMP). The PSW count is fixed (2) so
-//! the ASW count grows with the GPUs. Lowering plus validation must grow by at most
-//! `sqrt(8 x 64) = 22.6` in allocated bytes, the midpoint between linear (8x) and a per-item term
-//! proportional to the fabric (64x). The count is a pure function of the code and the scenario: a
-//! thread-local counting allocator, serial routing.
+//! Compare 4 and 32 servers with 8 GPUs each and two PSWs per fabric. Each pair of servers
+//! runs a 16-rank all-reduce ring. Fourteen hops per step stay inside a server, giving
+//! 420 stage notifications across 30 steps. Each GPU also sends a TCP flow nine positions
+//! ahead, wrapping at the GPU count. The destination is on another rail, so ECMP selects a PSW.
 //!
-//! **Zero cost when unused** is pinned elsewhere: the stageless heap and allocation budgets
-//! (`tests/stageless_lowering_heap_budget.rs`, `tests/cpu_host_lp_heap_budget.rs`) and
-//! `tests/planner_bit_equal.rs` run unchanged on non-rail images.
+//! Serial routing keeps allocations on the counting thread. As in `tests/host_scaling_budget.rs`,
+//! the 22.6× limit on allocated bytes approximates the geometric mean of linear (8×) and
+//! quadratic (64×) growth.
+//!
+//! For non-rail images, see `tests/stageless_lowering_heap_budget.rs`,
+//! `tests/cpu_host_lp_heap_budget.rs` and `tests/planner_bit_equal.rs`.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

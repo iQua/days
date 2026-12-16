@@ -1,10 +1,10 @@
-//! P16 H2: the native Spectrum-X builder reproduces SimAI's pinned topology files byte for byte,
-//! and its derived quantities (server map, NVLink delay, window) follow SimAI's formulas.
+//! The Spectrum-X builder must reproduce SimAI's topology files and switch numbering.
+//! Check the server map, NVLink port delays and maximum bandwidth-delay product.
 //!
-//! The pinned files are `days` `origin/add-workload-generator` (`9f13562`)
+//! SimAI's `gen_Topo_Template.py` generated the files pinned at Days revision `9f13562`,
 //! `vendor/evaluation/topo/Spectrum-X_{1024g,512g}_8gps_400Gbps_H100` and
-//! `Spectrum-X_128g_8gps_100Gbps_A100` (the b4-simai specimen), written by SimAI's
-//! `gen_Topo_Template.py`; only their SHA-256 digests are kept here.
+//! `Spectrum-X_128g_8gps_100Gbps_A100` for the 128-GPU GPT-13B workload.
+//! Compare each rendered file's byte length and SHA-256 digest.
 
 use std::io::Write;
 
@@ -158,10 +158,10 @@ nvlink_delay_ns = 25
 
 #[test]
 fn window_is_simai_max_bdp() {
-    // MEASURED: SimAI prints `maxRtt=5800 maxBdp=72500` on the 128g file (P16 N1 runs).
+    // SimAI reports `maxRtt=5800 maxBdp=72500` for the 128-GPU topology.
     let small = ServerLocality::new(RailTopology::new(&shape_128g()).unwrap().profile());
     assert_eq!(small.max_bdp_bytes(9_000), Some(72_500));
-    // DERIVED (simai-semantics-facts §7 item 2): 4,720 ns at 400 Gb/s.
+    // A 4,720 ns round trip at 400 Gb/s gives a 236,000-byte window.
     let large = ServerLocality::new(RailTopology::new(&shape_1024g()).unwrap().profile());
     assert_eq!(large.max_bdp_bytes(9_000), Some(236_000));
 }
@@ -180,7 +180,7 @@ fn nvlink_message_delay_follows_the_ruled_formula() {
         locality.nvlink_message_delay_ns(2_097_152, 1, 9_000),
         Some(5_901)
     );
-    // Three such chunks on the port at once (the flagship's intra-server all-to-all peers).
+    // Three such chunks share the port during the 1,024-GPU workload's local all-to-all.
     assert_eq!(
         locality.nvlink_message_delay_ns(2_097_152, 3, 9_000),
         Some(17_552)

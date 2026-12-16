@@ -1,6 +1,7 @@
-//! P16 H3 (aicb): the AICB trace grammar and its refusals (days-gpu `evidence/P16/aicb-design.md`
-//! §1). The expected counts are the ones `aicb_plan.py` printed for the same files
-//! (`evidence/P16/aicb-design/baseline/aicb-plan.txt`).
+//! AICB trace grammar and diagnostics for malformed inputs.
+//!
+//! Compare record counts and the distribution of algorithms and communication groups
+//! across the forward, input-gradient and weight-gradient columns with `aicb_plan.py`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -135,7 +136,7 @@ fn smoke_moe_trace_parses_as_simai_reads_it() {
     );
 }
 
-/// The flagship trace is an artifact, not a fixture (`DAYS_AICB_FLAGSHIP`).
+/// Read the external 1,024-rank MoE trace from the path in `DAYS_AICB_FLAGSHIP`.
 #[test]
 #[ignore = "needs DAYS_AICB_FLAGSHIP (days-gpu evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt)"]
 fn flagship_trace_parses() {

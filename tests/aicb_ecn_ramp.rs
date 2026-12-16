@@ -1,10 +1,8 @@
-//! P16 ecnbytes and ecnramp (user rulings, Oct 8): the SimAI fidelity lowers SimAI.conf's ECN rows
-//! to the ECN ramp in bytes of queue, over a byte capacity of `BUFFER_SIZE`, as SimAI and real
-//! switches count queue depth.
+//! AICB switch queues use the ECN ramp from `SimAI.conf` for their egress rate.
 //!
-//! Each egress rate's row is SimAI.conf's own ramp: KMIN and KMAX in KB times 1,000, PMAX as an
-//! exact fraction: 400,000 / 1,600,000 B at 1/5 on a 100 Gb/s egress and 800,000 / 3,200,000 B at
-//! 1/5 on a 400 Gb/s one, against SimAI's 32 MiB `BUFFER_SIZE`.
+//! Lowering converts KMIN and KMAX from decimal KB to bytes. The thresholds are
+//! 400,000 and 1,600,000 bytes at 100 Gb/s, and 800,000 and 3,200,000 bytes at
+//! 400 Gb/s. Both rates use an exact PMAX of 1/5 and a 32 MiB `BUFFER_SIZE`.
 
 #[path = "support/aicb.rs"]
 mod aicb;

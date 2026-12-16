@@ -1,16 +1,12 @@
-# P16 H2 fixture: a miniature Spectrum-X rail fabric (tests/p16_rail_lowering.rs).
+# Eight GPUs on a Spectrum-X rail fabric. Each server has two GPUs, and each ASW
+# connects two NICs. The four ASWs connect to both PSWs. A RoCE ring all-reduce in
+# GPU order uses SimAI ECMP and lossless class 3 with switch and host-link PFC.
 #
-# 8 GPUs, 2 per server (servers {0,1}, {2,3}, ...), 2 NICs per ASW: a segment is 4 GPUs, so 2
-# segments x 2 rails = 4 ASWs of 2 GPUs each, and 2 PSWs. NIC links 100 Gb/s, ASW-PSW uplinks
-# 400 Gb/s, 500 ns; NVLink 2,400 Gb/s, 25 ns (delay-only). One RoCE ring all-reduce over all 8
-# GPUs in GPU order, lossless class 3 with switch and host-link PFC, routed by SimAI's ECMP.
-#
-# The switch parameters follow SimAI.conf as the SimAI-identical arms set them (P16 H2, ruling
-# H2-7; ecnbytes, ecnramp): SimAI.conf's ECN ramps by egress rate in bytes (100G 400,000 to
-# 1,600,000 B, 400G 800,000 to 3,200,000 B, Pmax 0.2) over a 32 MiB byte capacity; PFC XOFF per tier at an empty shared pool, shift 3,
-# (32 MiB - sum(3 rate delay / 8) - ports x 4096) >> 3 (ASW: 2 x 100G + 2 x 400G ports, 4,168,818;
-# PSW: 4 x 400G ports, 4,154,756), XON 3,072 lower; headroom by controlled-link rate (400G
-# 75,000 B; 100G 30,574 B, the Days minimum above SimAI's 18,750).
+# tests/rail_lowering.rs checks NIC links at 100 Gb/s and uplinks at 400 Gb/s,
+# both with 500 ns delay. A same-server notification takes two 25 ns NVLink hops.
+# ECN ramps depend on egress rate. The 32 MiB shared pool sets XOFF at 4,168,818 B
+# on ASWs and 4,154,756 B on PSWs. XON is 3,072 B lower. Headroom is 75,000 B at
+# 400 Gb/s and 30,574 B at 100 Gb/s, where the Days minimum exceeds SimAI's 18,750 B.
 seed = 7
 duration = 0.01
 

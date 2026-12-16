@@ -1,21 +1,22 @@
-//! P16 H3 (aicb): the flagship AICB trace (1,024 H100s, TP2, EP32, gbs 1,024) lowers in full on
-//! SimAI's 1024g file and runs to a cutoff on every backend (design note §6.1 and §7, ruling A5).
+//! Lower the full AICB MoE trace on SimAI's 1,024-H100 Spectrum-X topology
+//! (TP2, EP32, global batch size 1,024). The 14.7 million stages require tens of GB
+//! of host memory, so run one test at a time in release mode.
 //!
-//! The trace is not committed (ruling A5): set `DAYS_AICB_FLAGSHIP` to its path
-//! (`days-gpu/evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt`, sha256
-//! `2dfd84f5…`, which the scenario pins) and run in release, one test at a time:
-//! `DAYS_AICB_FLAGSHIP=<path> cargo test --release [--features metal|cuda] --test
-//! p16_aicb_flagship -- --ignored --test-threads=1`. The lowered image holds 14.7 M stages and
-//! needs tens of GB of host memory.
+//! Set `DAYS_AICB_FLAGSHIP` to the external trace
+//! `days-gpu/evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt`.
+//! The scenario pins its SHA-256 (`2dfd84f5…`). Run
+//! `cargo test --release --test aicb_moe_1024 -- --ignored --test-threads=1`.
+//! Add `--features metal` or `--features cuda` before `--test` for a device run.
 //!
-//! The CPU test lowers once and checks the stage counts `aicb_plan.py` reported (11,564,032
-//! network messages, 2,749,440 NVLink notifies, 387 fused segments per rank), SimAI's per-pair
-//! ECMP counts (29,824 pairs, at most 895 messages each) and exactness condition (b), then runs to
-//! a cutoff past the start of the first cross-host collectives: Scalar against CPU (4 workers)
-//! under Full and Summary observation. Each device test lowers again and runs to the same cutoff
-//! under Summary observation, with the `days` CLI's stock capacity caps
-//! (`days::STOCK_CAPACITY_CAPS`): the flagship's default device plan is 120 GiB (83.5 GB of it
-//! remote staging), beyond the Mac's 128 GB and every GPU here.
+//! The CPU test checks 11,564,032 network messages, 2,749,440 NVLink notifications
+//! and 387 fused compute segments per rank. The 29,824 directed host pairs carry at
+//! most 895 messages each. Within a ring collective, each network pair must use a
+//! single channel, even when the ring uses several.
+//!
+//! The cutoff is 10 us after the first fused compute segment. Four-worker CPU runs
+//! must match Scalar in full and summary modes. Device runs compare summaries using
+//! `days::STOCK_CAPACITY_CAPS`. The default streams path writes remote events directly
+//! to channel rings and reserves no remote staging slots.
 
 #[path = "support/aicb.rs"]
 mod aicb;
@@ -74,8 +75,7 @@ fn the_flagship_lowers_in_full_and_runs_to_its_cutoff_on_cpu() {
     }
 }
 
-/// The flagship's Scalar result at its cutoff under Summary observation, without diagnostics,
-/// and the cutoff.
+/// Return the Scalar summary without diagnostics and the common cutoff in nanoseconds.
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn summary_at_cutoff(image: &days_executor::SimulationImage) -> (days_executor::RunResult, u64) {
     let horizon = first_segment_end(image) + 10_000;

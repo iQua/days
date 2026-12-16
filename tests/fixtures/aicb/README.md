@@ -7,7 +7,7 @@
 | `SimAI.conf` | `1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf` | SimAI's shipped `astra-sim-alibabacloud/inputs/config/SimAI.conf` at SimAI `f5efb5a`, verbatim. SimAI is Copyright (c) 2024 Alibaba Group, Apache License 2.0. |
 | `mockncclgroup-*.txt` | see `days-gpu/evidence/P16/aicb-design/` | SimAI's own `MockNcclGroup` (SimAI `f5efb5a`), linked standalone and dumped once per distinct group with its ring channels (`days-gpu/evidence/P16/aicb-design/tooling/mockncclgroup_dump.cc`). Arguments: flagship `1024 8 2 32`, smoke `128 8 2 32`, b4 `128 8 8 1` (W, GPUs per server, TP, EP). |
 
-The flagship trace (`flagship-tp2-ep32-w1024.txt`, sha256 `2dfd84f5e49380fe7e5ad2ca429678e5c900faa924a8a9d293f04e79301c9737`) is not committed; `flagship-simai.toml` names it, and `tests/p16_aicb_flagship.rs` (ignored by default) copies the scenario, `SimAI.conf` and the file named by `DAYS_AICB_FLAGSHIP` into one directory.
+The flagship trace (`flagship-tp2-ep32-w1024.txt`, sha256 `2dfd84f5e49380fe7e5ad2ca429678e5c900faa924a8a9d293f04e79301c9737`) is not committed; `flagship-simai.toml` names it, and `tests/aicb_moe_1024.rs` (ignored by default) copies the scenario, `SimAI.conf` and the file named by `DAYS_AICB_FLAGSHIP` into one directory.
 
 Reduced traces (generated with the vendored AICB; command in
 `days-gpu/evidence/P16/aicb-impl/tooling/gen_reduced_traces.sh`):

@@ -9,7 +9,7 @@
 //!
 //! b4 and the MoE smoke lower from committed fixtures. The M2s and flagship traces are not
 //! committed: set `DAYS_AICB_M2S` (days-gpu `evidence/P17/profile/tooling/scenarios/
-//! m2s_tp2ep32.txt`, sha256 `fee71765…`) and `DAYS_AICB_FLAGSHIP` (see `p16_aicb_flagship.rs`)
+//! m2s_tp2ep32.txt`, sha256 `fee71765…`) and `DAYS_AICB_FLAGSHIP` (see `aicb_moe_1024.rs`)
 //! and run in release, one test at a time:
 //! `cargo test --release --test p18_image_pins -- --ignored --test-threads=1`.
 //! The flagship's Debug rendering is 84 GB (hashed in about 25 minutes) and its lowering needs
