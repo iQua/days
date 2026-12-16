@@ -13,12 +13,12 @@
 //! control words (the partition's least pending time, its transitions, each frame's length), copies
 //! the frames out and sends them with its least time; every runner computes the next frontier from
 //! the same messages. The last round's frames are imported before readback, which decodes only the
-//! owned LPs into the partition's [`RunResultSlice`].
+//! owned LPs into the partition's [`RunResultSlice`](crate::partition::RunResultSlice).
 //!
-//! The device partitions of a run share one capacity-retry state ([`DeviceRetry`]), the one a
-//! single device's attempts share: its floors are keyed by global ids, so a fault raises the same
-//! floor for every partition. A retry restarts every partition from the window start. The
-//! fault sequence can differ from a single device's because the rings drain separately.
+//! All device partitions share one [`DeviceRetry`](crate::cuda::partitioned::DeviceRetry).
+//! A fault raises a capacity floor keyed by global ID, then every partition restarts at the
+//! beginning of the window. Since each ring drains separately, the fault sequence can differ
+//! from a single device's.
 
 use cudarc::driver::CudaEvent;
 
