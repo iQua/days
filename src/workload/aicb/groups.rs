@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use super::{AicbError, GroupKind, Header};
 
-/// Which semantics the run reproduces (design note A4).
+/// The group placement and pipeline semantics used to plan the trace.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Fidelity {
     /// SimAI-identical: SimAI's groups with PP forced to 1, every SimAI refusal enforced.
@@ -237,9 +237,8 @@ pub fn form_groups(
     })
 }
 
-/// The groups in the text form of `mockncclgroup_dump` (days-gpu
-/// `evidence/P16/aicb-design/tooling`), without its ring-channel lines: the header line, then
-/// for TP, DP, EP and DP_EP each group as `group <type> nNodes <n> nRanks <n> ranks …`.
+/// Renders the header and TP, DP, EP and DP_EP groups in `mockncclgroup_dump` order.
+/// Each group has the form `group <type> nNodes <n> nRanks <n> ranks …`. Ring channels are omitted.
 pub fn render_mockncclgroup(groups: &Groups, header: &Header) -> String {
     let dp = groups.stage_ranks() / header.tp;
     let mut out = format!(

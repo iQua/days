@@ -1,9 +1,8 @@
-//! SimAI topology file names onto H2's `[topology.spectrum_x]` (design note §4.1).
+//! Maps SimAI topology file names to `[topology.spectrum_x]`.
 //!
-//! SimAI's `gen_Topo_Template.py` writes each Spectrum-X file from a handful of parameters; H2's
-//! renderer reproduces the four pinned files byte for byte. A scenario that names a
-//! SimAI file must declare exactly its parameters, and the rendering of what it declares must
-//! hash to the pinned file's sha256, so the SimAI run and the Days run share one fabric.
+//! SimAI's `gen_Topo_Template.py` generates each Spectrum-X file from its fabric parameters.
+//! When a scenario names a pinned file, its declared parameters must match that file and the
+//! rendered topology must have the same SHA-256 digest.
 
 use crate::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use crate::topos::rail::RailTopology;
@@ -11,10 +10,9 @@ use crate::utils::sha256::sha256_hex;
 
 use super::{AicbError, RailShape};
 
-/// `(name, gpus, gpu_type, NIC Gb/s, NVLink Gb/s, sha256)` of the pinned SimAI files
-/// (`days-gpu/evidence/P16/railtopo-design/baseline/pinned/`: the P16 runs' three and the 2,048-GPU
-/// file of P17's 2K workload); every one has 8 GPUs per server, 64 NICs per ASW, 64 PSWs,
-/// 400 Gb/s uplinks, 500 ns links and 25 ns NVLink.
+/// Pinned SimAI files as `(name, gpus, gpu_type, NIC Gb/s, NVLink Gb/s, sha256)`.
+/// All four use 8 GPUs per server, 64 NICs per ASW, 64 PSWs, 400 Gb/s uplinks,
+/// 500 ns links and 25 ns NVLink.
 const PINNED: [(&str, u64, &str, u64, u64, &str); 4] = [
     (
         "Spectrum-X_1024g_8gps_400Gbps_H100",
@@ -77,8 +75,8 @@ pub fn simai_topology(name: &str) -> Option<(SpectrumXConfig, &'static str)> {
         })
 }
 
-/// Checks that `config` is the named SimAI file's fabric and that H2's renderer reproduces the
-/// file; returns the file's sha256.
+/// Returns the pinned SHA-256 digest after checking both the declared fabric parameters
+/// and the digest of the rendered SimAI topology.
 pub fn check_simai_topology(
     name: &str,
     config: &SpectrumXConfig,

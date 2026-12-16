@@ -1,23 +1,19 @@
-//! A planned AICB schedule as H1's typed workload IR (design note §3.2; ruling R12).
+//! Lowers a planned AICB schedule to the typed workload IR.
 //!
-//! Every rank of a pipeline stage runs the same chain, and `after` is host-matched (ruling C1:
-//! rank `r` of an operation waits, at its host, for each listed operation that runs there), so:
+//! Every rank in a pipeline stage follows the same chain. Each rank waits only for the
+//! operations in `after` that run on its host.
 //!
-//! - each fused segment (ruling A1) of a stage becomes one compute operation over the stage's
-//!   ranks, with the segment's delays plus the per-rank delay of each single-server collective
-//!   inside it (H2's `single_server_collective_delay_ns`), after whatever ended the previous
-//!   segment at those ranks;
-//! - each cross-host model-stream collective becomes one collective operation per group instance
-//!   of the stage, after the segment that ends at it; the next segment follows every instance;
-//! - each pipeline transfer becomes one Send/Recv operation per stage pair `(r, r ± W/PP)`, after
-//!   the sender's segment; the sender's next segment follows the transfers (Megatron's send
-//!   waits for completion) and the receiver's next segment follows its own previous segment and
-//!   the transfers;
-//! - each weight-gradient collective becomes one data-stream (stream 1) collective per instance,
-//!   after the segment that ends at its fork in the instance's stage and after the instances of
-//!   the previous data collective in R9's order that share a host with it;
-//! - every collective carries its record column's (or transfer's) position in the realized start
-//!   order as its `issue_ordinal` (ruling A7/C2), so SimAI's ECMP ports follow issue order.
+//! - A fused segment combines compute and local collective delays. A common duration yields
+//!   one compute operation for the stage. Rank-specific expert delays split it by rank.
+//! - Each model-stream collective outside a fused segment becomes one operation per group
+//!   instance. The next segment follows those instances at the ranks they share.
+//! - Each pipeline transfer becomes one Send/Recv per rank pair `(r, r ± W/PP)`. It follows
+//!   the sender's compute. Both sides wait for the transfer before continuing, and the receiver
+//!   also waits for its own preceding compute.
+//! - Each weight-gradient collective runs on stream 1, once per group instance. It follows
+//!   the compute at its fork and the preceding data collective's instances on shared hosts.
+//! - Each collective's `issue_ordinal` is its column's or transfer's position in the planned
+//!   start order. SimAI ECMP uses this order to assign ports.
 
 use crate::workload::expert_tp::{ExpertDelays, predecessors};
 use std::{collections::BTreeMap, ops::Range};
@@ -82,8 +78,8 @@ pub fn lower_plan(
         // What the next segment follows at this stage's ranks.
         let mut previous: Vec<usize> = Vec::new();
         let mut segments = chain.segments.iter();
-        // A send or receive may directly precede the next collective.
-        // Keep the compute that gated the transfers for native R4.
+        // When a collective immediately follows a send or receive, it still needs a compute
+        // predecessor. Keep the preceding segment so each rank can depend on its own compute.
         let mut anchor = 0..0;
         for (index, item) in chain.items.iter().enumerate() {
             let end = match *item {
@@ -194,7 +190,7 @@ pub fn lower_plan(
             builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?;
         }
     }
-    // The data queue, in R9's start order.
+    // Lower data collectives in planned start order so shared ranks follow the previous one.
     let mut previous_data: Option<(GroupKind, Vec<usize>)> = None;
     for &op in &plan.data_queue.order {
         let collective = &plan.ops[op];

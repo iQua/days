@@ -32,16 +32,15 @@ pub enum TopologyProfile {
         groups: u64,
         routers_per_group: u64,
     },
-    /// SimAI's rail-optimized single-ToR fabric (P16 H2): ASWs then PSWs, one NIC link per GPU.
+    /// SimAI rail fabric with ASWs followed by PSWs and one NIC link per GPU.
     Rail(RailProfile),
     Custom,
 }
 
-/// Deterministic endpoint-pairing policy for a flow set (T21/P12).
+/// Endpoint-pairing policy for a flow set.
 ///
-/// `Random` is the standing behaviour: endpoints are drawn from the scenario's endpoint RNG. The
-/// structural policies draw nothing — they are pure functions of the host attachment grid — and so
-/// leave the RNG stream of any later `Random` flow set exactly where they found it.
+/// `Random` draws from the scenario's endpoint RNG. The two structural policies use the host
+/// attachment grid alone, leaving the RNG stream unchanged for later random flow sets.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub enum PairingPolicy {
     #[default]
@@ -503,7 +502,7 @@ pub fn build_graph_with_profile_from_str(
     let config: TopologySource = match toml::from_str::<TopologySource>(content) {
         Ok(config) => config,
         Err(err) => {
-            // The topology tables refuse unknown keys (P16 a2aset part 2); name the table.
+            // Include the enclosing table in diagnostics for unknown fields and enum variants.
             if let Some(table) = crate::utils::serde_fields::unknown_key_table(content, &err) {
                 return Err(TopologyError::InvalidConfig(format!("{err}(in {table})")));
             }

@@ -1,4 +1,4 @@
-//! SimAI's rail-optimized single-ToR fabric ("Spectrum-X"), built natively (P16 H2).
+//! SimAI's rail-optimized single-ToR fabric (Spectrum-X).
 //!
 //! The structure is the one SimAI's `gen_Topo_Template.py` writes (`Rail_Opti_SingleToR`), in
 //! closed form:
@@ -121,9 +121,8 @@ impl RailProfile {
     /// The PSW (0-based, Days order) a source ASW picks for a message `source -> target` with
     /// source port `sport`; `None` when the two GPUs share an ASW (no PSW is crossed).
     ///
-    /// SimAI's next-hop vector at an ASW lists the PSWs in descending node id: MEASURED from
-    /// SimAI's printed routing tables on the 128g and 1024g files (P16 H2,
-    /// `evidence/P16/railtopo-impl/psw-order/`). Entry `k` is therefore PSW `psws - 1 - k`.
+    /// SimAI's ASW routing tables list PSWs in descending node ID order. Map hash bucket
+    /// `k` to PSW `psws - 1 - k` in Days order.
     pub const fn data_psw(&self, source: u32, target: u32, sport: u16) -> Option<u32> {
         let asw = self.asw_of(source);
         if asw == self.asw_of(target) {
@@ -337,7 +336,7 @@ fn delay_string(delay_ns: u64) -> String {
     format!("{whole}.{}ms", digits.trim_end_matches('0'))
 }
 
-/// Server membership and the delay-only NVLink model, for collective lowering (H1↔H2 interface).
+/// Server membership and NVLink delays for collective lowering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerLocality {
     profile: RailProfile,
@@ -365,20 +364,17 @@ impl ServerLocality {
             && self.server_of(left) == self.server_of(right)
     }
 
-    /// Delay of one same-server message of `bytes` sent while `concurrency` equal messages
-    /// (this one included) share the sender's NVLink port (ruling H2-3, with concurrency).
+    /// Delay of one same-server message under the sender-port model.
     ///
-    /// SimAI sends it through the server's NVSwitch: two NVLink hops of `nvlink_delay_ns`, the
-    /// sender's port serializing all `concurrency` messages, and the NVSwitch storing and
-    /// forwarding the last packet (at most one MTU) once more:
-    /// `2·p + ceil(8·k·bytes·1e9 / r) + ceil(8·min(bytes, mtu)·1e9 / r)`, with `r` the fabric's
-    /// own NVLink rate. The collective lowering supplies `k` per message (orchestrator ruling,
-    /// from the N1 SimAI comparison): the channel count for a collective inside one server, whose
-    /// channels start together; 1 for an intra-server hop of a ring that spans servers, whose
-    /// channels each wait on their own inter-server hop; and the number of intra-server peer sends
-    /// started at the same release for an all-to-all. SimAI's per-message start latency
-    /// (`AS_SEND_LAT`) is not modelled (a recorded divergence). `None` when `bytes`, `concurrency`
-    /// or `mtu` is zero, or on overflow.
+    /// Let `p` be `nvlink_delay_ns`, `r` the NVLink rate in bits per second and `k` the
+    /// concurrency including this message. Two propagation delays, serialization at the
+    /// sender and one packet forwarded by the NVSwitch give the delay in nanoseconds
+    /// `2·p + ceil(8·k·bytes·1e9 / r) + ceil(8·min(bytes, mtu)·1e9 / r)`.
+    ///
+    /// A single-server ring uses the channel count for `k`. A local hop on a ring spanning
+    /// servers or a send/recv uses one. An all-to-all uses the number of same-server sends
+    /// released together by this rank. The model omits SimAI's start latency (`AS_SEND_LAT`).
+    /// Returns `None` on overflow or if `bytes`, `concurrency` or `mtu` is zero.
     pub fn nvlink_message_delay_ns(&self, bytes: u64, concurrency: u64, mtu: u64) -> Option<u64> {
         if bytes == 0 || concurrency == 0 || mtu == 0 {
             return None;
@@ -437,13 +433,13 @@ impl ServerLocality {
             .checked_mul(steps)
     }
 
-    /// Delay of a collective whose members all share one server (ruling H2-2: one delay stage per
-    /// rank): `steps` ring steps, in each of which the rank sends one `message_bytes` message on
-    /// each of `channels` channels at once through its NVLink port, so every step takes
-    /// [`Self::nvlink_message_delay_ns`] of the message with `channels` messages on the port.
-    /// SimAI's ring for an `n`-rank group on one server has `channels = n` and `n - 1` steps
-    /// (AllGather, ReduceScatter) or `2(n - 1)` (AllReduce); the collective lowering supplies them.
-    /// `None` on overflow or when a message, the channel count or the MTU is zero.
+    /// Delay of one rank's single-server ring collective. Every step sends one message
+    /// on each channel concurrently, so each step costs [`Self::nvlink_message_delay_ns`]
+    /// with `channels` messages sharing the port.
+    ///
+    /// For `n` ranks, lowering uses the declared channels or defaults to `n`. It supplies
+    /// `n - 1` steps for AllGather and ReduceScatter or `2(n - 1)` for AllReduce. Returns
+    /// `None` on overflow or when the message size, channel count or MTU is zero.
     pub fn single_server_collective_delay_ns(
         &self,
         steps: u64,

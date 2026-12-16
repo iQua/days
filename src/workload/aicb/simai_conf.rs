@@ -1,11 +1,10 @@
-//! `SimAI.conf`, the single source of an AICB scenario's fabric settings (ruling A3; design note
-//! §4.2).
+//! `SimAI.conf` supplies the AICB scenario's switch, link and transport settings.
 //!
 //! The reader is strict where SimAI's (`network_frontend/ns3/common.h:459-662`, a `conf >> key`
 //! loop) is lenient: every key must be one SimAI reads, appear once, and carry exactly its
 //! values, so a typo cannot shift the rest of the file. [`derive_fabric`] turns the keys Days
-//! models into the rail fabric's switch rows (H2 §4), DCQCN and RoCE settings, with SimAI's own
-//! integer formulas (`common.h:840-890`), and refuses settings Days does not model.
+//! models into rail switch rows, DCQCN and RoCE settings using SimAI's integer formulas
+//! (`common.h:840-890`). It rejects unsupported settings.
 
 use std::collections::BTreeMap;
 
@@ -293,7 +292,7 @@ pub fn parse_simai_conf(text: &str) -> Result<SimaiConf, AicbError> {
     Ok(SimaiConf { entries })
 }
 
-/// The rail fabric's shape, as H2's `[topology.spectrum_x]` declares it.
+/// The rail fabric's shape as declared in `[topology.spectrum_x]`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RailShape {
     pub gpus: u64,
@@ -307,14 +306,14 @@ pub struct RailShape {
     pub nvlink_delay_ns: u64,
 }
 
-/// XOFF and XON of one switch tier's lossless class (static thresholds at an empty pool, H2-7).
+/// Static XOFF and XON thresholds for a switch tier's lossless class at an empty buffer pool.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PfcTier {
     pub xoff_bytes: u64,
     pub xon_bytes: u64,
 }
 
-/// The DCQCN settings of the scenario's queue pairs (the P16 Mellanox form).
+/// Mellanox DCQCN settings for the scenario's queue pairs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SimaiDcqcn {
     pub max_rate_bps: u64,
@@ -328,14 +327,14 @@ pub struct SimaiDcqcn {
     pub rp_timer_ns: u64,
     pub fast_recovery_times: u32,
     pub clamp_target_rate: bool,
-    /// One MTU at the NIC rate, rounded up (D14's credit pacer).
+    /// Time to send one MTU at the NIC rate, rounded up to whole nanoseconds.
     pub pacing_interval_ns: u64,
 }
 
 /// The queue pairs' Go-back-N settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SimaiRoce {
-    /// SimAI has no retransmission timeout (P15 C3).
+    /// Zero disables retransmission timeouts to match SimAI.
     pub retransmit_timeout_ns: u64,
     /// Always 1: `L2_ACK_INTERVAL` is bytes in SimAI, and only its value 1 (an ACK per packet)
     /// is modelled.
@@ -346,7 +345,7 @@ pub struct SimaiRoce {
     /// `maxBdp` with `HAS_WIN 1`, else 0.
     pub window_bytes: u64,
     pub variable_window: bool,
-    /// ACKs and NACKs ride the data class (D16; SimAI's switch never applies `ACK_HIGH_PRIO`).
+    /// ACKs and NACKs use the data class. The adapter requires `ACK_HIGH_PRIO 0`.
     pub feedback_priority: u8,
 }
 
@@ -369,8 +368,7 @@ pub struct SimaiFabric {
     pub queue_capacity_packets: u64,
     /// `BUFFER_SIZE` in bytes: the byte capacity each egress queue's ECN ramp tail-drops at.
     pub queue_capacity_bytes: u64,
-    /// The ECN ramp per egress link rate, in bytes of queue (SimAI and real switches count queue
-    /// depth in bytes; P16 ecnbytes and ecnramp, user rulings Oct 8).
+    /// ECN ramp by egress link rate, with queue thresholds measured in bytes.
     pub ecn_by_rate: BTreeMap<u64, SimaiEcn>,
     pub pfc_asw: PfcTier,
     pub pfc_psw: PfcTier,
@@ -390,8 +388,8 @@ const PFC_RESERVE_BYTES: u64 = 4096;
 const PFC_RESUME_OFFSET_BYTES: u64 = 3072;
 const PFC_SHIFT: u32 = 3;
 
-/// Derives the fabric settings for a rail shape. `max_bdp_bytes` is H2's
-/// `ServerLocality::max_bdp_bytes(mtu)`, SimAI's window with `HAS_WIN 1`.
+/// Derives fabric settings for a rail topology. With `HAS_WIN 1`, the queue-pair window
+/// is `max_bdp_bytes`, supplied by `ServerLocality::max_bdp_bytes(mtu)`.
 pub fn derive_fabric(
     conf: &SimaiConf,
     shape: &RailShape,
@@ -438,7 +436,7 @@ pub fn derive_fabric(
     // SimAI's ACK interval is in bytes: the receiver ACKs when its next expected byte reaches a
     // milestone that then advances by L2_ACK_INTERVAL, or lands on a multiple of L2_CHUNK_SIZE
     // (rdma-hw.cc:586-595). At 1 every in-order packet is ACKed and the chunk test is never
-    // reached; any other value is a byte rule Days does not model (part-1 review F2).
+    // reached. Other intervals require byte-based ACK rules that Days does not model.
     conf.require_value(
         "L2_ACK_INTERVAL",
         1,
@@ -452,7 +450,7 @@ pub fn derive_fabric(
         ));
     }
 
-    // The fabric's links and switch ports (gen_Topo_Template.py; H2 §1.1).
+    // Derive the link and switch port counts used by `gen_Topo_Template.py`.
     if shape.gpus == 0
         || shape.gpus_per_server == 0
         || shape.nics_per_asw == 0

@@ -1,5 +1,4 @@
-//! The typed workload IR the AICB adapter lowers into (P16 H1, ruling R12;
-//! `days-gpu/evidence/P16/collops-design.md` §4.2).
+//! Typed workload representation produced by the AICB adapter.
 //!
 //! A [`Workload`] is a scenario's stage groups without their TOML text: rank groups, transport
 //! templates, and operations that follow one another. [`compile_config_with_workload`] lowers it
@@ -20,8 +19,7 @@ pub struct Workload {
     /// and `pkt_size_dist`, and its `[tcp]`, or `[dcqcn]` and `[roce]`, subtables). An
     /// operation's own byte size replaces `size`.
     pub transports: Vec<Transport>,
-    /// The operations. ECMP port ordinals follow each collective's `issue_ordinal` (ruling C2),
-    /// then key content.
+    /// Operations in this workload. The `after` lists refer to indices in this vector.
     pub operations: Vec<Operation>,
 }
 
@@ -47,10 +45,9 @@ pub struct Operation {
     /// on a host where this one starts (all its hosts; a Send/Recv's sender alone), every such host
     /// runs a listed operation, and a collective follows at least one compute operation.
     pub after: Vec<usize>,
-    /// The issue stream (SimAI's queue) the operation runs on at each rank: 0 for the compute
-    /// stream, another value for a data queue. The stage-aware sizing charges each stream's widest
-    /// operation once (ruling R11 (a)), so an operation must follow the previous operation of its
-    /// stream (through `after`) at every rank it shares with it.
+    /// SimAI issue queue at each rank. Zero denotes the compute stream. Other values
+    /// identify data queues. Sizing counts only the widest operation on each stream,
+    /// so `after` must order successive operations on that stream at each shared rank.
     pub stream: u32,
     pub kind: OperationKind,
 }
@@ -58,8 +55,8 @@ pub struct Operation {
 /// What an operation does.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OperationKind {
-    /// One delay-only stage per rank. The adapter fuses a rank's consecutive delays (compute,
-    /// `process_time` and single-server collectives, H3 ruling A1) into one.
+    /// One delay stage per rank. The adapter can fuse consecutive compute delays,
+    /// `process_time` and local collective delays into one stage.
     Compute {
         duration_ns: u64,
     },
@@ -81,9 +78,9 @@ pub struct Collective {
     pub uniform_floor: bool,
     /// An all-to-all's seeded per-pair sizes; uniform without.
     pub seeded: Option<SeededAllToAll>,
-    /// The collective's position in the realized issue order (ruling C2), which orders its flows,
-    /// and so SimAI's per-pair ECMP port ordinals, before key content; `None` keeps key order.
-    /// The TOML rendering is `issue_ordinal`.
+    /// Realized issue order, rendered as `issue_ordinal` in TOML. This is the leading
+    /// collective sort key, so it also orders SimAI's per-pair ECMP source ports.
+    /// Unnumbered collectives sort first. The remaining key fields break ties.
     pub issue_ordinal: Option<u64>,
 }
 

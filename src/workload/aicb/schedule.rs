@@ -1,4 +1,4 @@
-//! The per-rank schedule SimAI runs for a trace, planned once (design note §3).
+//! Plans the per-rank schedule once for each pipeline stage of the trace.
 //!
 //! SimAI's workload loop (`Workload.cc:791-900`, `Layer.cc:92-114`, `Layer.cc:1213-1222`)
 //! runs, at every rank, in nanoseconds:
@@ -10,13 +10,13 @@
 //!                          (omit this last tick at pass completion)
 //! ```
 //!
-//! This module turns a parsed trace and its groups into that chain, applies SimAI's size rules in
-//! SimAI's order (the fp clamp, per-message floors, a ring that floors to 0 B refused under the
-//! SimAI fidelity and dropped under Megatron's, the 0 -> 1 B rule, the wire-size hang gate),
-//! fuses each rank's delay-only stretches into segments (ruling A1), derives the data queue's LIFO
-//! order (R9) and the realized start order the ECMP ordinals follow (A7), and assigns the
-//! imbalanced arm's matrices (R7). Everything here is per trace, not per rank: every rank of a
-//! pipeline stage runs the same chain, so nothing allocates per rank.
+//! Apply SimAI's forward size clamp before flooring each message size. A uniform ring that
+//! floors to zero bytes is rejected in SimAI mode and omitted in Megatron mode. Check the
+//! final packet's wire size after applying SimAI's one-byte minimum to uniform all-to-all messages.
+//!
+//! Ranks in a pipeline stage share one chain of operations. Fuse delay-only stretches,
+//! derive the data queue's start order and assign ECMP ordinals. Imbalanced expert routing
+//! also pairs each dispatch with its combine to reuse the same routing matrix.
 
 use crate::scenario::collective_shapes::{CollectiveShape, uniform_floor_message_bytes};
 use crate::workload::fusion::PendingSegment;
@@ -69,12 +69,12 @@ const WIRE_HEADER_BYTES: u64 = 52;
 /// (`qbb-net-device.cc:618`).
 const SEND_CALLBACK_WIRE: (u64, u64) = (60, 9000);
 
-/// Expert routing of the all-to-all collectives (ruling A4).
+/// How all-to-all collectives distribute tokens among experts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExpertRouting {
     /// SimAI's equal `floor(S / n)` chunk per ordered pair.
     Uniform,
-    /// H1's seeded integer token-routing model (R7); Days-only.
+    /// Seeded integer token routing, available only with Megatron fidelity.
     Imbalanced(ImbalanceParams),
 }
 
@@ -111,7 +111,7 @@ pub struct PlanOptions {
     pub simai_env: Option<SimaiEnv>,
 }
 
-/// Lower bounds on one ring step's hop, for the R9 sufficient test.
+/// Lower bounds on hop duration used to prove that later data operations must wait.
 pub trait HopBounds {
     /// A message of `bytes` between GPUs of different servers.
     fn network_hop_ns(&self, bytes: u64) -> u64;
@@ -171,8 +171,9 @@ pub struct CollectiveOp {
     pub group: GroupKind,
     /// Bytes of the whole collective after the fp clamp.
     pub total_bytes: u64,
-    /// Bytes of every message (ring: `floor(floor(S/n)/c)`; all-to-all: `floor(S/n)`, or 1 B
-    /// under the SimAI fidelity's 0 -> 1 B rule). For the imbalanced arm, the uniform value.
+    /// Uniform message size in bytes, `floor(floor(S/n)/c)` for rings and `floor(S/n)` for
+    /// all-to-all, with a one-byte minimum for SimAI all-to-all. Imbalanced routing stores
+    /// the uniform value here and derives pair sizes from the routing matrix.
     pub message_bytes: u64,
     pub group_size: u32,
     /// Maximum servers spanned by a group (the same for all rings).
@@ -269,7 +270,7 @@ pub enum SegmentEnd {
     Send(PipelineTransfer),
 }
 
-/// A maximal delay-only stretch of a rank's chain, fused into one stage (ruling A1).
+/// A maximal run of delays and local collectives fused into one stage per rank.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Segment {
     /// The sum of the stretch's compute, `process_time` and `+1` delays.
@@ -290,7 +291,7 @@ pub struct StageChain {
     pub unfused_stages: usize,
 }
 
-/// How the data queue's order was derived (R9).
+/// How the planner determined the data queue's start order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataQueueOrder {
     /// The sufficient test held: SimAI's realized LIFO order.
@@ -315,7 +316,7 @@ pub struct DataQueue {
     pub order: Vec<OpId>,
 }
 
-/// An entry of the realized start order: what H1 numbers `issue_ordinal` by (A7).
+/// An operation whose position in the planned start order determines its `issue_ordinal`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartItem {
     Collective(OpId),
@@ -349,15 +350,15 @@ pub struct Plan {
     pub stages: Vec<StageChain>,
     pub data_queue: DataQueue,
     pub start_order: Vec<StartItem>,
-    /// Whether the static ordinals equal SimAI's run-time ports: no cross-host model-stream
-    /// message is issued once a data op can be in flight (design note §0.1 item 5).
+    /// Static ECMP ordinals are exact when the queue needs no FIFO fallback and no unfused
+    /// model collective or pipeline send follows the first data fork.
     pub ecmp_ordinals_exact: bool,
     pub counters: PlanCounters,
     /// Bytes of each pipeline transfer (`pp_comm`; 0 without pipeline stages).
     pub pipeline_bytes: u64,
 }
 
-/// Whether SimAI would never raise "sent" for a message of `bytes` (design note §3.6).
+/// Whether the last packet's wire size prevents SimAI from reporting the message as sent.
 pub fn in_hang_window(bytes: u64, mtu_bytes: u64) -> bool {
     if bytes == 0 {
         return true; // SimAI sends 1 B (`entry.h:140`), a 53 B packet
@@ -411,7 +412,7 @@ fn irregular(kind: GroupKind) -> AicbError {
     ))
 }
 
-/// Plans a trace's schedule (design note §3).
+/// Plans the stage chains, data queue and collective start order for a trace.
 pub fn plan_schedule(
     trace: &Trace,
     groups: &Groups,
@@ -638,9 +639,8 @@ pub fn plan_schedule(
                         counters.elided_zero_all_to_all += 1;
                         continue;
                     }
-                    // SimAI builds no flow for the ring but still creates and counts its stream,
-                    // which never reaches exit(): the collective never finishes (part-1 review
-                    // F1; NcclTreeFlowModel.cc:233-265, :439, :608-632).
+                    // SimAI counts the ring's stream but creates no flow to complete it
+                    // (`NcclTreeFlowModel.cc:233-265, :439, :608-632`).
                     _ if simai => {
                         return Err(AicbError::at(
                             record.line,
@@ -753,8 +753,8 @@ pub fn plan_schedule(
     })
 }
 
-/// R7's matrices: the fp all-to-alls pair up in trace order as (dispatch, combine); a record's
-/// ig all-to-all is its fp one's backward and uses the transposed matrix.
+/// Pair forward all-to-alls in trace order. Each combine transposes its dispatch matrix.
+/// An input-gradient all-to-all transposes the forward matrix of the same record.
 fn assign_matrices(
     trace: &Trace,
     ops: &mut [CollectiveOp],
@@ -845,8 +845,8 @@ fn assign_matrices(
     Ok(())
 }
 
-/// The microbatch blocks: a prologue of gradient-norm records, `ga` identical blocks, then the
-/// loss and optimizer tail (design note §3.9). Returns `(first record, length)` per block.
+/// Returns `(first record, length)` for each of the `ga` identical microbatch blocks,
+/// excluding the prologue and the loss and optimizer records at the end.
 fn block_structure(trace: &Trace) -> Result<Vec<(usize, usize)>, AicbError> {
     const PROLOGUE: [&str; 8] = [
         "grad_norm",
@@ -1040,7 +1040,7 @@ fn build_chain(
     Ok(items)
 }
 
-/// Fuses a chain into segments (A1) and counts the unfused stages.
+/// Fuses delay stretches and counts the stages the chain would need without fusion.
 fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, usize), AicbError> {
     let mut segments = Vec::new();
     let mut pending = PendingSegment::default();
@@ -1092,7 +1092,8 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
     Ok((segments, unfused))
 }
 
-/// R9: the data queue's start order, from the generic chain (design note §3.4).
+/// The first data operation keeps its place. Reverse the others only when every later
+/// fork occurs strictly before the first operation can finish.
 fn derive_data_queue(
     chain: &[ChainItem],
     ops: &[CollectiveOp],
@@ -1113,8 +1114,8 @@ fn derive_data_queue(
                 offset = offset.and_then(|value| value.checked_add(ns));
             }
             ChainItem::Collective(op) if started && ops[op].single_server() => {
-                // Its delay has no static upper bound here (it is H1's formula); treat it as
-                // unknown, which only makes the test fail safe.
+                // Local collective delays have no upper bound here. Leave later fork offsets
+                // unknown so they cannot establish that all data operations must wait.
                 offset = None;
             }
             ChainItem::Collective(_) | ChainItem::Receive(_) | ChainItem::Send(_) if started => {
@@ -1139,7 +1140,7 @@ fn derive_data_queue(
     } else {
         (DataQueueOrder::FifoFallback, issued.clone())
     };
-    // With two ops, LIFO and FIFO agree when the second waits; label the exact case LIFO too.
+    // With at most two operations, at most one waits, so FIFO and LIFO agree.
     Ok(DataQueue {
         issued,
         issue_offsets_ns: offsets,
@@ -1164,7 +1165,7 @@ fn lower_bound_ns(op: &CollectiveOp, hops: &dyn HopBounds) -> u64 {
     u64::from(op.steps).saturating_mul(per_step)
 }
 
-/// The realized start order (A7) and whether its ordinals are exact.
+/// The planned start order and whether it gives exact ECMP ordinals.
 fn start_order(
     chain: &[ChainItem],
     ops: &[CollectiveOp],
@@ -1186,9 +1187,8 @@ fn start_order(
                 exact &= !first_fork_seen;
                 order.push(StartItem::Pipeline(transfer));
             }
-            // Each fork takes the next data op in start order: the forks of one LIFO batch are
-            // contiguous in the chain apart from delays (the R9 test), so the permutation stays
-            // within the batch; under FIFO it is the identity.
+            // Only delays can separate the forks of a proven LIFO batch, so assigning
+            // operations in start order keeps them within the batch. FIFO preserves issue order.
             ChainItem::Fork(_) => {
                 first_fork_seen = true;
                 order.push(StartItem::Collective(

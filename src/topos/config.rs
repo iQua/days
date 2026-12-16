@@ -80,12 +80,10 @@ pub struct PfcLinkConfig {
     pub drain_interval: Option<f64>,
 }
 
-/// Per-tier propagation delays for a layered fabric (T21/P12 F-HET).
+/// Propagation delays for the three tiers of a fat tree, in nanoseconds.
 ///
-/// The lowered image has always carried a per-link `propagation_ns`; only configuration was
-/// restricted to one global value. A tier table names the three fat-tree layers explicitly rather
-/// than inferring them, so a fixture states its delay heterogeneity in the same place it states
-/// its topology.
+/// Lowering sets each link's `propagation_ns` from its tier. The tier table and the global
+/// propagation delay are mutually exclusive.
 #[derive(Clone, Copy, Debug, Deserialize, Default, PartialEq, Eq)]
 pub struct PropagationTierConfig {
     pub host_to_edge_ns: u64,
@@ -106,7 +104,7 @@ pub enum TopoCategory {
     FatTree,
     Torus,
     Dragonfly,
-    /// A rail-optimized single-ToR fabric with SimAI's `gen_Topo_Template.py` structure (P16 H2).
+    /// Rail-optimized single-ToR fabric following SimAI's `gen_Topo_Template.py`.
     SpectrumX,
 }
 
@@ -125,11 +123,11 @@ pub struct TorusConfig {
     pub n: usize,
 }
 
-/// Canonical Kim-style dragonfly (T21/P12 F-TOPO).
+/// Balanced Kim-style dragonfly.
 ///
-/// `routers_per_group` (a) routers form an all-to-all group; each router carries
-/// `global_ports_per_router` (h) global ports; the group count is the balanced `g = a*h + 1`, so
-/// every pair of groups is joined by exactly one global link. `hosts_per_router` (p) defaults to 1.
+/// Each group connects all `a = routers_per_group` routers to one another. Each router
+/// has `h = global_ports_per_router` global ports. With `a * h + 1` groups, every pair of
+/// groups shares exactly one global link. `hosts_per_router` defaults to one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DragonflyConfig {
@@ -150,7 +148,7 @@ pub enum NvlinkDelayModel {
     Load,
 }
 
-/// SimAI's rail-optimized single-ToR ("Spectrum-X") fabric, in exact integers (P16 H2).
+/// Integer parameters for SimAI's rail-optimized single-ToR (Spectrum-X) fabric.
 ///
 /// GPU `i` sits in server `i / gpus_per_server` on rail `i % gpus_per_server`. A segment is
 /// `gpus_per_server * nics_per_asw` GPUs; each (segment, rail) pair has one leaf (ASW), and every
