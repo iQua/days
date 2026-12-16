@@ -33,7 +33,7 @@ fn rail_links_take_their_class_rate_and_delay() {
     let mut lanes = 0;
     for link in &image.links {
         if kind(link.source) == NodeKind::Host && kind(link.target) == NodeKind::Host {
-            // A same-server notify lane: two NVLink hops (tests/p16_stage_notify.rs).
+            // A same-server notify lane: two NVLink hops (tests/stage_notify.rs).
             assert_eq!(
                 (link.rate_bps, link.propagation_ns),
                 (2_400_000_000_000, 50)

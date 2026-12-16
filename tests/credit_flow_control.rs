@@ -1,6 +1,5 @@
-//! FAB-B (Option (b)) hop-by-hop credit flow control: Scalar oracle acceptance tests.
+//! Hop-by-hop credit flow control against the Scalar oracle.
 //!
-//! Red-first contract covering:
 //! - single-switch incast liveness and losslessness (zero drops, full delivery, exact conservation);
 //! - fixed-`m` coalesced credit returns (including fanout > credits with `m > 1` without deadlock);
 //! - credit admission stopping the first ungranted departure (observable distinction from PFC);

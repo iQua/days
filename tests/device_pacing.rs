@@ -2,7 +2,7 @@
 
 #![cfg(all(feature = "metal", target_vendor = "apple"))]
 
-#[path = "../executor/tests/support/l7_admission.rs"]
+#[path = "../executor/tests/support/checkpoint_admission.rs"]
 mod admission;
 
 use days::scenario::compile_config;

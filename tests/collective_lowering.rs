@@ -626,8 +626,8 @@ fn collective_maximum_group_width_rejects_without_validator_panic() {
     );
 }
 
-/// P16 G1: the device backends accept collective stages (identity in
-/// `tests/p16_device_collectives.rs`).
+/// Both device backends accept collective stages.
+/// `tests/collective_device.rs` checks the results against Scalar.
 #[test]
 fn collective_images_validate_on_devices() {
     let image = compile_collective("AllGather");
@@ -660,9 +660,8 @@ fn blocked_collective_stages_reserve_their_payload_identities() {
     );
 }
 
-/// P14 slim round 2: a host's stage table is empty or parallel to its generators with at least one
-/// stage. Those are the only shapes the `Debug` rendering, which prints each record inline in its
-/// generator, determines, so the validator rejects every other shape.
+/// A host's stage table must be empty or have one entry per generator and at least one stage.
+/// Only those shapes can be recovered from the `Debug` output, which prints stages inline.
 #[test]
 fn validator_accepts_only_canonical_stage_tables() {
     let image = compile_collective("AllGather");
@@ -701,9 +700,8 @@ fn validator_accepts_only_canonical_stage_tables() {
     );
 }
 
-/// P14 slim round 2: a host that carries plain flows and stages keeps one stage-table entry per
-/// generator. Plain flows sort before stages, so lowering back-fills `None` for them when the host's
-/// first stage arrives; the image validates and runs identically on Scalar and CPU.
+/// Plain flows sort before stages. When the first stage arrives, lowering backfills `None` for
+/// each plain flow so the stage table stays aligned with the generators.
 #[test]
 fn mixed_hosts_keep_a_parallel_stage_table() {
     let config = collective_config("RingAllReduce")

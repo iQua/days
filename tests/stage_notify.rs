@@ -1,11 +1,9 @@
-//! P16 H2: the stage notify, a same-server collective message that Days models delay-only
-//! (ruling H2-1). On the rail fabric a collective stage whose ranks share a server lowers to a
-//! constant timer of its chunk (the sender's lead) whose notify then crosses its host pair's lane
-//! to the target, where the whole chunk arrives at once.
+//! On a rail fabric, a same-server collective transfer starts a timer at the sender. Its
+//! notification then crosses a lane shared by the host pair and delivers the whole chunk at once.
 //!
-//! The contract: the lowered records and lanes; every stage finishes; Scalar equals the CPU
-//! executor at one to four workers; and checkpoints taken while notifies are timed, in flight and
-//! delivered validate and resume to the uninterrupted state.
+//! Check the stage records and lanes, completion of every stage and agreement between Scalar and
+//! CPU with one to four workers. Checkpoints with timed, in-flight or delivered notifications
+//! must resume to the same state as uninterrupted execution.
 
 use std::path::{Path, PathBuf};
 

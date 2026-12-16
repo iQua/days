@@ -1,6 +1,5 @@
-//! FAB-B hop-by-hop credit flow control on the Metal and CUDA device backends.
+//! Hop-by-hop credit flow control on Metal and CUDA.
 //!
-//! Verifies:
 //! - default execution of validated images and rejection of forced plain kernels under test hooks;
 //! - byte-for-byte identity with the Scalar oracle (and CPU) across `ObservationMode::Summary` and
 //!   `ObservationMode::Full`, `streams_enabled = true/false`, and threadgroup/block widths `32/256`;

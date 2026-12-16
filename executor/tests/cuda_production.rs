@@ -1,7 +1,7 @@
 #![cfg(feature = "cuda")]
 
 #[allow(dead_code)]
-#[path = "support/l7_admission.rs"]
+#[path = "support/checkpoint_admission.rs"]
 mod admission;
 
 use std::collections::VecDeque;

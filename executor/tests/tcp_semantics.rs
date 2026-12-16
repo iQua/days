@@ -1,7 +1,7 @@
 #[path = "support/wfq.rs"]
 mod wfq;
 
-#[path = "support/l7_admission.rs"]
+#[path = "support/checkpoint_admission.rs"]
 mod admission;
 
 use std::collections::{BTreeMap, VecDeque};

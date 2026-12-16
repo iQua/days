@@ -1,7 +1,7 @@
 #![cfg(feature = "cuda")]
 
 #[allow(dead_code)]
-#[path = "support/l7_admission.rs"]
+#[path = "support/checkpoint_admission.rs"]
 mod admission;
 #[path = "support/continuation.rs"]
 mod continuation;

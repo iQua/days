@@ -1,6 +1,6 @@
 //! A full byte queue facing a one-byte arrival at time zero.
 #[allow(dead_code)]
-#[path = "l7_admission.rs"]
+#[path = "checkpoint_admission.rs"]
 mod admission;
 
 use days_executor::{

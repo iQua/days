@@ -1,5 +1,5 @@
 # P16 H2 fixture: the miniature Spectrum-X rail fabric of rail_mini_roce.toml with a TCP AllGather
-# over its 8 GPUs (tests/p16_stage_notify.rs, tests/p16_device_notify.rs).
+# over its 8 GPUs (tests/stage_notify.rs, tests/stage_notify_device.rs).
 #
 # Same-server ring hops (0->1, 2->3, 4->5, 6->7) are stage notifies; the others are TCP stages over
 # the fabric. The size leaves a remainder, so the last owner's chunk is 3 bytes larger: a lane

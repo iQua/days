@@ -1,6 +1,6 @@
-//! P16 H2: the stage notify on the device backends, byte-identical to the Scalar oracle.
+//! Same-server stage notifications on Metal and CUDA must match Scalar byte for byte.
 //!
-//! The images are the notify fixtures of `tests/p16_stage_notify.rs` (a RoCE ring all-reduce and
+//! The images are the notify fixtures of `tests/stage_notify.rs` (a RoCE ring all-reduce and
 //! a TCP AllGather on the miniature rail, whose same-server hops are notifies) and their
 //! checkpoints, which hold notifies unreleased, timed, in flight and delivered. Identity is the
 //! complete state under full observation with Scalar's diagnostics stripped, and the summary-mode
@@ -13,14 +13,13 @@
     all(feature = "metal", target_vendor = "apple")
 ))]
 
-#[path = "p16_stage_notify.rs"]
+#[path = "stage_notify.rs"]
 #[allow(dead_code)]
 mod notify;
 
 use days_executor::{ObservationMode, RunResult, SimulationImage, run_scalar_with_observations};
 
-/// Capacity retries per notify fixture on the default plan, MEASURED at P16 H2 (Metal on the
-/// M5 Max, CUDA on sim): none.
+/// The default plan must run both fixtures without capacity retries.
 #[allow(dead_code)]
 const PINNED_RETRIES: &[(&str, usize)] = &[("rail_mini_roce", 0), ("rail_mini_tcp_allgather", 0)];
 

@@ -1,6 +1,6 @@
 //! Edited checkpoints must fail at admission on all backends. The neighboring
 //! unmodified prefix must stay executable, including at a zero-event cut.
-#[path = "../executor/tests/support/l7_admission.rs"]
+#[path = "../executor/tests/support/checkpoint_admission.rs"]
 mod admission;
 
 use admission::{checkpoint, reject, resume};
