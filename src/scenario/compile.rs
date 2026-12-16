@@ -74,11 +74,9 @@ impl From<IdError> for CompileError {
 /// the legacy-engine keys the root accepts are written once.
 macro_rules! scenario_root {
     ($($legacy:ident),* $(,)?) => {
-        /// The legacy engine's root keys (`legacy/src/config.rs`, `LegacyConfig`) that Days
-        /// does not read: the root accepts each by its exact name and ignores it, because the
-        /// two engines read one scenario file (user ruling, Oct 8, option 1). Any other unknown
-        /// key is refused. `legacy`'s `the_days_ago_root_names_exactly_the_legacy_only_keys`
-        /// test keeps the list equal to the keys in `LegacyConfig` that Days does not read.
+        /// Both engines can read one scenario file. Days accepts and ignores the exact root keys
+        /// that only `LegacyConfig` reads (`legacy/src/config.rs`) and rejects other unknown keys.
+        /// The legacy test `the_days_ago_root_names_exactly_the_legacy_only_keys` checks this list.
         pub const LEGACY_ENGINE_ROOT_KEYS: &[&str] = &[$(stringify!($legacy)),*];
 
         /// The scenario root. Unknown keys are refused (`deny_unknown_fields`); `topology`,
@@ -154,11 +152,11 @@ struct SourceSwitch {
     capacity: u64,
     discipline: Option<String>,
     drop: Option<String>,
-    /// P16 ecnramp: the ECN ramp of every switch queue (`kmin_bytes`, `kmax_bytes`, `pmax`), with
-    /// `ecn_capacity_bytes`; exclusive with `ecn_by_rate`.
+    /// ECN ramp (`kmin_bytes`, `kmax_bytes`, `pmax`) for every switch queue. Requires
+    /// `ecn_capacity_bytes` and excludes `ecn_by_rate`.
     ecn: Option<SourceEcn>,
-    /// P16 H2 and ecnramp: one ECN ramp per egress link rate (SimAI keys its ECN rows by the
-    /// port's rate), with `ecn_capacity_bytes`; exclusive with `ecn`.
+    /// One ECN ramp per egress link rate, as in SimAI. Requires `ecn_capacity_bytes` and excludes
+    /// `ecn`.
     ecn_by_rate: Option<Vec<SourceEcnRow>>,
     /// The byte capacity an ECN queue tail-drops at (SimAI's `BUFFER_SIZE`); `capacity` stays the
     /// TailDrop packet capacity, which on an ECN queue only the device planners read, as a
@@ -191,16 +189,14 @@ struct SourceRouting {
     policy: String,
 }
 
-/// Which equal-cost path a flow takes through the fabric.
-///
-/// `ShortestPath` is the standing single-path policy and stays the default, so every scenario
-/// authored before T21 lowers to the bytes it was measured with.
+/// How a flow chooses among equal-cost fabric paths. The default `ShortestPath` uses a single path
+/// even when several have the same cost.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum RoutingPolicy {
     #[default]
     ShortestPath,
     FatTreeEcmp,
-    /// SimAI's per-flow Murmur3 choice of spine at the source leaf of the rail fabric (P16 H2).
+    /// On a rail fabric, the source leaf chooses a spine using SimAI's per-flow Murmur3 hash.
     SimAiEcmp,
 }
 
@@ -258,7 +254,7 @@ struct SourcePropagationTiers {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourcePfc {
-    /// P15: also monitor host-to-switch links, so switches pause host NICs (default off).
+    /// Monitor host-to-switch links so switches can pause host NICs. Off by default.
     host_links: Option<bool>,
     xoff: Option<Vec<u64>>,
     xon: Option<Vec<u64>>,
@@ -266,11 +262,11 @@ struct SourcePfc {
     pause_quanta: Option<Vec<u16>>,
     refresh_interval: Option<ExactDecimal>,
     drain_interval: Option<ExactDecimal>,
-    /// P16 H2, the rail fabric only: XOFF and XON per switch tier (SimAI's threshold is one per
-    /// switch, set by its port count); replaces `xoff` and `xon`.
+    /// On a rail fabric, set XOFF and XON separately for each switch tier in place of `xoff` and
+    /// `xon`. SimAI derives the thresholds from the switch's port count.
     by_tier: Option<Vec<SourcePfcTier>>,
-    /// P16 H2: each monitor's headroom by its controlled link's rate, so its buffer capacity is
-    /// XOFF plus that headroom on every enabled priority; replaces `buffer_capacity`.
+    /// Set headroom by the controlled link's rate in place of `buffer_capacity`. Each enabled
+    /// priority gets capacity equal to XOFF plus headroom.
     headroom_by_rate: Option<Vec<SourceHeadroomRow>>,
 }
 
@@ -334,14 +330,13 @@ struct SourceCollective {
     /// list (at least one compute group, and possibly the previous collective of the stream).
     #[serde(default)]
     after: Option<AfterGroups>,
-    /// The issue stream (SimAI's queue) the collective runs on at each rank, 0 by default: the
-    /// stage-aware sizing charges each stream's widest operation once (ruling R11 (a)). A
-    /// collective on another stream needs a `name`.
+    /// Issue stream at each rank (SimAI queue, default 0). Sizing counts the widest operation on
+    /// each stream once. A collective on another stream needs a `name`.
     stream: Option<u32>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
     channels: Option<Vec<Vec<u64>>>,
-    /// The collective's position in its workload's issue order (ruling C2): it orders the
-    /// collective's flows, and so SimAI's ECMP port ordinals, before key content.
+    /// Position in workload issue order. It precedes the key content when sorting flows and
+    /// assigning SimAI ECMP port ordinals.
     issue_ordinal: Option<u64>,
     /// `EqualRemainderLast` (the default for rings) or `UniformFloor`.
     chunk: Option<String>,
@@ -440,16 +435,14 @@ struct SourceTraffic {
     roce: Option<SourceRoce>,
 }
 
-/// `[flow.traffic.roce]`: the Go-back-N reliability of a RoCE queue pair, and its congestion
-/// control. Under DCQCN (the default) the pair's controller and pacer come from
-/// `[flow.traffic.dcqcn]`; without congestion control (P17) the pair paces at its host's line
-/// rate and has no DCQCN table.
+/// `[flow.traffic.roce]` configures Go-Back-N recovery and congestion control for a queue pair. By
+/// default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without congestion control
+/// the pair paces at the host's line rate and omits the DCQCN table.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
-    /// P17 lane nocc: `"dcqcn"` (the default) or `"none"`. A one-byte enum, so the source table
-    /// keeps its size and parsing allocates nothing for it; serde refuses any other value, naming
-    /// it, the expected ones and the table.
+    /// Accept only `"dcqcn"` (default) and `"none"`. The one-byte enum fits in the table's padding
+    /// and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
     /// Required: a fixed retransmission timeout, or `0` for none (NACK-only recovery: a lost last
     /// packet then stalls the queue pair for the rest of the run).
@@ -459,9 +452,9 @@ struct SourceRoce {
     feedback_priority: Option<u8>,
     duplicate_ack: Option<bool>,
     ack_size_bytes: Option<u64>,
-    /// P16 ruling D7: the window in bytes (SimAI `m_win`); 0 (the default) is no window.
+    /// Window size in bytes (SimAI `m_win`). Zero disables the window by default.
     window_bytes: Option<u64>,
-    /// P16 ruling D7: scale the window with the controller's rate (SimAI `m_var_win`).
+    /// Scale the window with the controller's rate (SimAI `m_var_win`).
     variable_window: Option<bool>,
 }
 
@@ -503,10 +496,9 @@ impl<'de> Deserialize<'de> for SourceDistributionInfo {
     }
 }
 
-/// `[flow.traffic.dcqcn]`: the Mellanox-form DCQCN reaction point (P16) and its pacer. Every key
-/// but `max_rate_gbps` defaults to SimAI's and HPCC's shipped block (ruling D8). The paper-form
-/// keys `mi_factor`, `rtt_ns` and `increase_byte_threshold` are rejected by name (ruling D9), and
-/// any other unknown key by `deny_unknown_fields`.
+/// `[flow.traffic.dcqcn]` configures the Mellanox DCQCN reaction point and pacer. All keys except
+/// `max_rate_gbps` default to the SimAI and HPCC settings. The compiler diagnoses `mi_factor`,
+/// `rtt_ns` and `increase_byte_threshold` by name. Serde rejects other unknown keys.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceDcqcn {
@@ -578,8 +570,8 @@ struct RoceTrafficKey {
     variable_window: bool,
 }
 
-/// A queue pair's congestion control (P17 lane nocc). `Dcqcn` is the first variant and holds the
-/// pre-P17 key unchanged, so the keys of a scenario without `"none"` order exactly as before P17.
+/// A queue pair's congestion control. Keeping `Dcqcn` first preserves the ordering of DCQCN keys
+/// under the derived comparison.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum RoceControlKey {
     /// The DCQCN controller and pacer; `cnp_priority` holds the pair's feedback priority (ACK and
@@ -785,11 +777,8 @@ struct ExplicitFlowKey {
     traffic: TrafficKey,
 }
 
-/// Semantic identity of one flow set.
-///
-/// `pairing` is declared last so that ordering, and therefore lowered flow identity, is unchanged
-/// for every scenario that does not name a structural policy: two `Random` keys compare on the
-/// earlier fields exactly as they did before T21.
+/// Semantic identity of a flow set. Compare `pairing` last so random pairs retain their canonical
+/// order and flow IDs when no structural policy is specified.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct FlowSetKey {
     flow_count: u64,
@@ -800,11 +789,9 @@ struct FlowSetKey {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct CollectiveKey {
-    /// The collective's position in its workload's realized issue order (P16 ruling C2): the
-    /// leading field, so canonical flow order, and with it SimAI's per-pair ECMP port ordinals
-    /// (`SimAiEcmpRouter`), follow issue order. `None` for every collective that does not
-    /// set it, which sort first and keep their order. Held as `ordinal + 1` in a `NonZeroU32`, which
-    /// fits the key's padding (`stage_group_keys_keep_their_size`); `Some` orders as the ordinal.
+    /// Sort by workload issue order first so SimAI assigns per-pair ECMP ports in that order.
+    /// Collectives without an ordinal sort first, by the remaining fields. Encoding `ordinal + 1`
+    /// in a `NonZeroU32` preserves the order and fits in the key's padding.
     issue_ordinal: Option<std::num::NonZeroU32>,
     algorithm: CollectiveAlgorithm,
     flow_count: u64,
@@ -815,8 +802,8 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Channel rings or seeded sizes (P16 H1); `None`, holding nothing, for one ring in `sinks`
-    /// order and a uniform all-to-all or send/recv, so an ordinary key stays the size it was.
+    /// Only explicit channel rings and seeded sizes need this allocation. A ring in `sinks` order,
+    /// a uniform all-to-all or a send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
 }
@@ -905,23 +892,20 @@ struct CollectiveStageInput {
     local: PredecessorKeys,
     inbound: PredecessorKeys,
     inbound_predecessor_bytes: u64,
-    /// P16 H2: the NVLink message delay when the two ranks share a server on the rail fabric, so
-    /// the stage lowers to a stage notify; set by `NotifyLowering::plan`, `None` otherwise. Held
-    /// in the boxed sidecar, so a flow without a stage pays nothing to ask.
+    /// On a rail fabric, `NotifyLowering::plan` sets the NVLink delay for a message between ranks
+    /// on one server. Only collective stages need space for this field.
     notify_delay_ns: Option<u64>,
 }
 
 impl FlowInput {
-    /// The stage notify's message delay of this flow, if it lowers to one (P16 H2).
+    /// Message delay if this flow lowers to a stage notification.
     fn notify_delay_ns(&self) -> Option<u64> {
         self.collective.as_deref()?.notify_delay_ns
     }
 }
 
-/// The flow key of a stage, in the 32 B form a predecessor list holds (P18 c3): a predecessor is
-/// always a collective or compute stage, never an explicit or set flow, so it needs neither of
-/// [`FlowKey`]'s semantic keys (184 B with them). The mapping to [`FlowKey`] is one-to-one, so equality here
-/// is equality of the flow keys.
+/// A predecessor can only be a collective or compute stage. Its 32-byte key maps uniquely to a
+/// [`FlowKey`] without storing the semantic keys of explicit flows or flow sets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StageKey {
     Collective {
@@ -1034,14 +1018,9 @@ struct ComputeStageInput {
     inbound_predecessor_bytes: u64,
 }
 
-/// One flow to lower, before the canonical sort assigns its dense identifier.
-///
-/// The stage sidecars are boxed: most flows have neither, and a sidecar held by value (144 B for a
-/// collective stage, 96 B for a compute stage; 448 B and 416 B before P18 c3, when they held their
-/// predecessors' full `FlowKey`s) would be paid by every flow and moved by every step of the flow
-/// sort. Boxed, a flow without stages
-/// pays one null pointer per sidecar; `tests::flow_input_carries_its_stage_sidecars_out_of_line`
-/// bounds the size.
+/// One flow before the canonical sort assigns dense IDs. Most flows have no stages. Boxing both
+/// optional stage records limits the cost to two pointers per flow and keeps the sort from moving
+/// predecessor lists. See `tests::flow_input_carries_its_stage_sidecars_out_of_line`.
 #[derive(Clone, Debug)]
 struct FlowInput {
     key: FlowKey,
@@ -1053,10 +1032,9 @@ struct FlowInput {
     compute: Option<Box<ComputeStageInput>>,
 }
 
-/// The dense flow identities of the canonically sorted flows (P18 c3): flow `i` of the sorted
-/// table is `FlowId(i)`, since [`canonical_flows`] sorts the flows by their distinct keys and
-/// [`CanonicalFlowIds::new`] checks that the keys strictly increase. A predecessor's identity is
-/// its key's position, found by binary search, with no key-to-id map.
+/// Flow `i` in the canonical table has ID `FlowId(i)`. [`CanonicalFlowIds::new`] verifies strictly
+/// increasing keys after [`canonical_flows`] sorts them. Binary search then finds a predecessor's
+/// ID without a separate map.
 struct CanonicalFlowIds<'a> {
     flows: &'a [FlowInput],
 }
@@ -1083,14 +1061,10 @@ impl<'a> CanonicalFlowIds<'a> {
     }
 }
 
-/// One host's generator and stage tables as lowering builds them.
-///
-/// The stage table stays unallocated until the host's first stage generator arrives, is then
-/// back-filled with `None` for the generators before it, and grows with every later generator. A
-/// host without a stage therefore leaves lowering with an empty table and no stage allocation, and
-/// both tables move into the host state without a copy: the canonical shapes of
-/// `HostState::stages`. Both are allocated at the host's exact generator count (P18 c3), counted
-/// before the flows are lowered, so the image carries no growth slack.
+/// Reserve the exact generator count for each host. Allocate its stage table only when the first
+/// stage arrives, backfill earlier entries with `None`, then append one entry per generator. This
+/// gives `HostState::stages` either an empty table or one aligned with the generators. Both tables
+/// move into the image without copying.
 #[derive(Default)]
 struct HostTables {
     generators: Vec<FlowGeneratorState>,
@@ -1118,8 +1092,8 @@ impl HostTables {
     }
 }
 
-/// Per host, how many generators it sources and how many receivers of each kind it holds: the
-/// exact sizes of its image tables, counted in one pass before lowering fills them (P18 c3).
+/// Count generators and each kind of receiver per host in one pass so lowering can reserve exact
+/// table sizes.
 #[derive(Default)]
 struct HostTableCounts {
     generators: usize,
@@ -1148,8 +1122,8 @@ pub fn compile_config_with_route_workers(
     compile_config_with_manifest(path, route_workers).map(|(image, _)| image)
 }
 
-/// Lowers a TOML scenario's topology, switch and link configuration (and any stage groups it
-/// declares) together with a typed workload's operations (`super::workload`, ruling R12).
+/// Lower the TOML topology, switches, links and any declared stage groups together with the
+/// operations from a typed workload (`super::workload`).
 pub fn compile_config_with_workload(
     path: impl AsRef<Path>,
     workload: &super::workload::Workload,
@@ -1164,9 +1138,8 @@ pub fn compile_config_with_workload(
     .map(|scenario| scenario.image.into_image())
 }
 
-/// [`compile_config_with_route_workers`], with the run manifest of an AICB scenario
-/// (`[workload.aicb]`, P16 H3): `None` for every other scenario. The manifest is host metadata
-/// and never enters the image.
+/// [`compile_config_with_route_workers`] with a run manifest for `[workload.aicb]` and `None` for
+/// other scenarios. The manifest stays on the host, outside the image.
 pub fn compile_config_with_manifest(
     path: impl AsRef<Path>,
     route_workers: RouteWorkers,
@@ -1175,9 +1148,9 @@ pub fn compile_config_with_manifest(
         .map(|(image, manifest)| (image.into_image(), manifest))
 }
 
-/// [`compile_config_with_manifest`], validated once for the backend that will run the image
-/// (P18 c4): for a device backend, the Scalar validation every lowering runs plus the device's
-/// own refusals ([`ValidatedImage`]). A device entry given the result does not validate again.
+/// [`compile_config_with_manifest`] with validation for the selected backend. Every image passes
+/// Scalar validation. Device images also pass the device checks, so the entry point can consume
+/// the [`ValidatedImage`] without repeating them.
 pub fn compile_config_validated(
     path: impl AsRef<Path>,
     route_workers: RouteWorkers,
@@ -1401,8 +1374,7 @@ struct SupportedModel {
     queue_capacity_packets: u64,
     scheduler: SchedulerKind,
     drop_mark: DropMarkPolicy,
-    /// P16 H2 and ecnramp: the ECN ramp of each egress LP by its link rate, overriding
-    /// `drop_mark`.
+    /// Select an ECN ramp by the egress LP's link rate, overriding `drop_mark`.
     ecn_by_rate: Option<BTreeMap<u64, EcnRampPolicy>>,
     pfc: Option<PfcLowering>,
     credit: Option<CreditLowering>,
@@ -1461,10 +1433,8 @@ fn canonical_roce_keys(
     sorted
 }
 
-/// How lowering stamps `LinkDescriptor::propagation_ns`.
-///
-/// `Uniform` is the standing model. `FatTreeTiers` (T21/P12 F-HET) keys the delay on the fabric
-/// layer a link belongs to: host attachment, edge-to-aggregation, aggregation-to-core.
+/// How lowering sets `LinkDescriptor::propagation_ns`. `Uniform` uses one delay. `FatTreeTiers`
+/// selects a delay for the host attachment, edge-to-aggregation or aggregation-to-core link.
 #[derive(Clone, Copy, Debug)]
 enum PropagationModel {
     /// No delay key: zero on every topology but the rail fabric, whose topology table names its
@@ -1494,9 +1464,9 @@ struct PfcLowering {
     buffer_capacity: [u64; 8],
     /// Monitor host-to-switch links as well as switch-to-switch links.
     host_links: bool,
-    /// P16 H2: XOFF and XON of the ASW tier and the PSW tier, replacing `xoff` and `xon`.
+    /// Separate XOFF and XON thresholds for ASW and PSW switches replace `xoff` and `xon`.
     tiers: Option<[PfcThresholds; 2]>,
-    /// P16 H2: headroom by controlled link rate, replacing `buffer_capacity`.
+    /// Headroom by controlled link rate replaces `buffer_capacity`.
     headroom_by_rate: Option<BTreeMap<u64, u64>>,
 }
 
@@ -2461,9 +2431,8 @@ fn collective_key(
     })
 }
 
-/// Attaches a collective's ring channels, chunk policy and seeded all-to-all sizes, and checks
-/// that every message carries a byte. The compiler checks nothing SimAI-specific: SimAI's size
-/// clamps and its skipping of empty rings belong to the AICB adapter (ruling R8).
+/// Attach ring channels, chunk policy and seeded all-to-all sizes, and require at least one byte
+/// per message. The AICB adapter applies SimAI's size clamps and skips empty rings.
 fn shape_collective(
     key: &mut CollectiveKey,
     channels: Option<Vec<Vec<u64>>>,
@@ -2957,9 +2926,7 @@ fn dcqcn_traffic_key(
             "1000",
             "DCQCN pacing interval ns",
         )?,
-        // The flow's feedback priority (P15 ruling D6): CNPs ride the data class unless
-        // the flow names another. Before P15 the default was 0 and any other value had to
-        // equal the flow priority, so every config accepted then keeps its key.
+        // CNPs use the data priority unless the flow specifies a separate feedback priority.
         cnp_priority: dcqcn.cnp_priority.unwrap_or(priority),
     };
     if key.pacing_interval_ns == 0 {
@@ -3017,10 +2984,9 @@ const fn dcqcn_controller_config(key: DcqcnTrafficKey) -> DcqcnControllerConfig 
     }
 }
 
-/// An exact decimal `0 <= g <= 1` in Q63 (`1` is `2^63`), rounded half to even: exact for every
-/// dyadic gain down to 2^-63 (1/16, 1/256, 1/1024, ...), and within 2^-64 otherwise (P16 design
-/// note §1.6). At most 19 significant digits and 38 fractional places are accepted; integer
-/// arithmetic only.
+/// Convert an exact decimal in `[0, 1]` to Q63 using integer arithmetic and ties-to-even rounding.
+/// One maps to `2^63`. Multiples of `2^-63` are exact and the maximum error is `2^-64`. Accept at
+/// most 19 significant digits and 38 fractional places.
 fn q63_decimal_literal(literal: &str, label: &str) -> Result<u64, CompileError> {
     let literal = literal.trim();
     let parsed = parsed_decimal(literal, label)?;
@@ -3238,8 +3204,8 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            // P17 lane nocc (rulings R2, R3): `"dcqcn"` (the default) takes its controller and
-            // pacer from the DCQCN table; `"none"` has no DCQCN table and paces at line rate.
+            // The default `"dcqcn"` requires a DCQCN table for the controller and pacer. With
+            // `"none"` the pair omits that table and paces at line rate.
             let line_rate = roce.congestion_control == Some(SourceCongestionControl::None);
             let dcqcn = if line_rate {
                 if traffic.dcqcn.is_some() {
@@ -3287,7 +3253,7 @@ fn validate_traffic(
                     "RoCE traffic `size` must be positive".to_owned(),
                 ));
             }
-            // An ACK echoes the size of the packet it answers in 32 bits (P16 ruling D6).
+            // An ACK echoes the size of the packet it answers in a 32-bit field.
             if packet_size_bytes > u64::from(u32::MAX) {
                 return Err(CompileError::Unsupported(
                     "unsupported RoCE packet size above 4294967295 bytes".to_owned(),
@@ -3415,13 +3381,10 @@ enum ParsedSourceDistribution<'a> {
     Uniform { low: &'a str, high: &'a str },
 }
 
-/// The text between the braces of the distribution `name` (`arr_dist` or `pkt_size_dist`).
-/// Executor distributions are inline tables only: one written as a sub-table or as dotted keys
-/// is refused, naming the key and the table (a2aset fix round 2, ruling option (a)). Its span is
-/// then its header or its key, never a `{ ... }` value. The table must also fit on one line,
-/// without comments or a trailing comma (fix round 3): TOML 1.1 allows all three, but the exact
-/// readers split the text on `,` and `=`, so a commented-out `low = ...` would override the live
-/// value.
+/// Extract the text inside the braces of `arr_dist` or `pkt_size_dist`. A subtable or dotted key
+/// provides only a header or key span. Require a single-line inline table with no comments or
+/// trailing comma. TOML 1.1 allows those forms, but the exact readers split on `,` and `=` and
+/// could mistake a commented-out field for the live value.
 fn inline_distribution<'a>(
     distribution: &SourceDistributionInfo,
     name: &str,
@@ -4056,8 +4019,8 @@ fn link_delay_model(
     })
 }
 
-/// Default rates before custom edge overrides: `switch.port_rate` or the rail fabric's
-/// per-class rates (NIC links and ASW–PSW uplinks, P16 H2).
+/// Before custom edge overrides, use `switch.port_rate` or the rail fabric's separate rates for
+/// NIC links and ASW–PSW uplinks.
 #[derive(Clone, Copy, Debug)]
 enum LinkRate {
     Uniform(u64),
@@ -4111,8 +4074,8 @@ enum LinkDelay {
         /// First aggregation-to-core switch identity: `edge_switches + aggregation_switches`.
         core_boundary: u64,
     },
-    /// The rail fabric: NIC links and ASW–PSW links share SimAI's one `latency`; a same-server
-    /// notify lane is the two NVLink hops through the server's NVSwitch (P16 H2).
+    /// On a rail fabric, NIC and ASW–PSW links share SimAI's `latency`. A same-server notification
+    /// takes two NVLink hops through the server's NVSwitch.
     Rail {
         link_delay_ns: u64,
         nvlink_delay_ns: u64,
@@ -4477,10 +4440,8 @@ impl Fabric {
                 }
             }
         }
-        // P16 H2: an ECN row per egress link rate, as SimAI keys its ECN rows by port rate, set in one
-        // pass over the ports only when the scenario has rows (review F2: deciding it inside the map
-        // made the map fallible, and a `Result` collect has no size hint, so the vector grew by doubling
-        // on every image).
+        // Apply ECN rows by egress link rate in a separate pass only when configured. Keeping the
+        // initial port map infallible preserves its exact size hint and avoids reallocations.
         if let Some(rows) = &model.ecn_by_rate {
             for state in &mut switch_states {
                 let egress = state.queues[0]
@@ -4572,10 +4533,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         .iter()
         .enumerate()
         .filter(|(_, flow)| flow.compute.is_none() && flow.notify_delay_ns().is_none());
-    // SimAI's ECMP picks the feedback path by its own hash, so its reverse routes are not the
-    // reversed forward routes; every other policy reverses the forward switch path. SimAI's routes
-    // are computed in the descriptor pass below, one flow at a time (P18 c3); the other policies'
-    // tables are consumed by it in flow order, so no route map outlives it.
+    // SimAI hashes the feedback tuple independently. Compute both paths one flow at a time while
+    // building descriptors. Other policies consume their route tables in flow order and reverse
+    // the forward switch path for feedback.
     let mut simai_router = None;
     let route_table = match model.routing {
         RoutingPolicy::ShortestPath => compute_shortest_path_route_table_with(
@@ -4741,8 +4701,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let lead_ns = delay_ns - lane_ns;
             // A stage without predecessors starts with its collective (an ungated root).
             let root = stage.local.is_none() && stage.inbound.is_none();
-            // A root message starts with its collective, at the traffic's initial delay, as the
-            // collective's fabric roots do (review F1); its timer fires the lead after that.
+            // Root messages start at the same initial delay as the collective's fabric roots. The
+            // timer adds the lead time to that offset.
             let root_timer_ns = flow
                 .traffic
                 .initial_delay_ns
@@ -4942,7 +4902,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             TrafficKind::Roce(ordinal) => Some(roce_key(&roce_keys, ordinal)),
             _ => None,
         };
-        // Its pacer: the DCQCN key's, or (P17) the source host's line rate.
+        // Use the DCQCN pacer when configured and the source host's line rate otherwise.
         let pacer = roce
             .map(|roce| {
                 let egress = LinkKey {
@@ -4957,8 +4917,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .collective
             .as_ref()
             .is_none_or(|stage| stage.local.is_none() && stage.inbound.is_none());
-        // A RoCE stage that its prerequisites have not released holds its anchors at zero (ruling
-        // C5); its release re-anchors the pacer and the controller at the release instant.
+        // A gated RoCE stage starts with zero time anchors. Release sets both pacer and controller
+        // anchors to the release time.
         let gated_roce = roce.is_some() && !collective_ready;
         let anchor_ns = if gated_roce {
             0
@@ -4972,9 +4932,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 payload: PayloadId(0),
             }
         } else if gated_roce {
-            // Ruling C1: a gated RoCE stage's pacing token is allocated here, as a released
-            // pair's is, and stays resident with no event, so the CPU executor imports and pins
-            // it like any queue pair's. (The Mellanox-form controller owns no token, P16.)
+            // Allocate a gated pair's pacing token now so the CPU executor can import and pin it.
+            // The token stays resident without a scheduled event until release. The DCQCN
+            // controller needs no token of its own.
             let sequence = payload_sequences.entry(source).or_default();
             let token = allocate_payload_id(
                 ids.node(source),
@@ -5205,17 +5165,17 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 }),
             ));
     }
-    // Payload identities are distinct, so the unstable sort gives the stable sort's order without
-    // its scratch buffer (P18 c3).
+    // Distinct payload IDs make the unstable sort equivalent to a stable sort without its scratch
+    // buffer.
     initial_packets.sort_unstable_by_key(|packet| packet.id);
-    // Reserved for one packet per flow, filled only by flows that start with one: the image keeps
-    // what it holds and no more. The join runs grew by doubling. (P18 c3.)
+    // Only flows with an initial packet use the reserved slot. Drop unused capacity before moving
+    // the table into the image.
     initial_packets.shrink_to_fit();
     stage_joins.shrink_to_fit();
 
     let mut origin_sequences = BTreeMap::<LpKey, u64>::new();
-    // A flow has at most one initial event, so (source, time, flow) is distinct and the unstable
-    // sort gives the stable sort's order without its scratch buffer (P18 c3).
+    // Each flow has at most one initial event, so `(source, time, flow)` is unique. An unstable
+    // sort gives the same order without a scratch buffer.
     initial_event_inputs.sort_unstable_by(|left, right| {
         left.0
             .cmp(&right.0)
@@ -5421,8 +5381,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             })
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
-    // One lane per ordered host pair with same-server messages (P16 H2): the notify crosses it in
-    // exactly its latency, out of band, as a PFC frame crosses its control lane.
+    // Each ordered host pair with same-server messages shares one out-of-band lane. A notification
+    // takes exactly the lane latency, like a PFC frame on a control lane.
     for (&(source, target), &lane_ns) in &notify.lanes {
         channels.push(RemoteChannel {
             source: ids.node(LpKey::Host(source)),
@@ -5462,8 +5422,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
         let mut max_frame_by_link_priority = BTreeMap::<(LinkId, usize), u64>::new();
         for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
-            // Data rides the flow's class along its route; receiver feedback rides the feedback
-            // class (P15) along the reverse route.
+            // Data uses the flow's class along the forward path. Receiver feedback uses the
+            // feedback class on the reverse path.
             let priority = usize::from(descriptor.priority);
             if pfc.xoff[priority] != 0 {
                 // A short queue pair never puts a full MTU on the wire, even on a retry.
@@ -6089,17 +6049,11 @@ fn build_routing_inputs(
     })
 }
 
-/// SimAI's ECMP on the rail fabric (P16 H2, ruling H2-6): each routed flow is one SimAI message.
-///
-/// Message `k` between an ordered host pair, in canonical flow order, takes source port
-/// `10000 + k` (SimAI's per-pair counter, wrapping at 2^16); the source ASW hashes the data tuple
-/// to pick its PSW, and the target ASW hashes the swapped tuple for the feedback path
-/// ([`RailProfile::data_psw`], [`RailProfile::feedback_psw`]). GPUs sharing an ASW cross no PSW.
-/// The ordinal stands in for SimAI's run-time issue order (statistically equivalent, ruled; the
-/// canonical order is the stage keys' order, which the collective lowering fixes).
-///
-/// The router is called once per routed flow, in canonical flow order, by the descriptor pass
-/// (P18 c3): it keeps only the per-pair counters, not a route map over every flow.
+/// Treat each routed flow as one SimAI message. The descriptor pass visits flows in canonical
+/// order, so a counter per ordered host pair suffices. Message `k` gets source port `(10000 + k)
+/// mod 2^16`. Canonical order stands in for runtime issue order. The source ASW hashes the data
+/// tuple to pick a PSW ([`RailProfile::data_psw`]). The target ASW hashes the swapped tuple for
+/// feedback ([`RailProfile::feedback_psw`]). GPUs on one ASW skip the PSW.
 struct SimAiEcmpRouter {
     rail: RailProfile,
     ordinals: BTreeMap<(u64, u64), u64>,
@@ -6187,14 +6141,11 @@ fn collective_stage_record(
     ))
 }
 
-/// The same-server messages of a rail image and their host-to-host notify lanes (P16 H2).
-///
-/// A collective stage whose two ranks share a server crosses NVLink, which Days models delay-only
-/// (ruling H2-1): the stage lowers to a stage notify. Its delay `d` is
-/// [`ServerLocality::nvlink_message_delay_ns`] of its chunk. Every message on one ordered host pair
-/// shares that pair's lane, whose latency is `min d - 1` over the pair's messages: the sender's
-/// timer runs `d - lane >= 1` and the notify crosses in `lane`, so arrivals on a lane follow the
-/// sender's timer order and the lane bounds the safe horizon by its slowest-to-start message.
+/// Model a collective message between ranks on one server as a delayed notification. The NVLink
+/// model gives each message a delay `d`. For each ordered host pair, set the shared lane latency
+/// to the smallest such delay minus one nanosecond. The sender's timer accounts for the remainder,
+/// always at least one nanosecond. Adding the same lane latency to each timer preserves arrival
+/// order and supplies a lower bound for the safe horizon.
 struct NotifyLowering {
     /// Lane latency per ordered (source, target) host pair.
     lanes: BTreeMap<(u64, u64), u64>,
@@ -6217,9 +6168,8 @@ impl NotifyLowering {
     }
 
     fn plan_port(flows: &mut [FlowInput], locality: ServerLocality) -> Result<Self, CompileError> {
-        // An all-to-all releases all of a rank's sends at once, so its same-server sends share the
-        // sender's NVLink port: their concurrency is how many there are (orchestrator ruling,
-        // from the N1 SimAI comparison).
+        // An all-to-all releases a rank's sends together. Count its same-server sends to determine
+        // how many messages share its NVLink port.
         let mut all_to_all_peers = BTreeMap::<(u64, u32), u64>::new();
         for flow in flows.iter() {
             if let Some(stage) = flow.collective.as_deref() {
@@ -6357,15 +6307,11 @@ fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
             .all(|&host| locality.same_server(key.sources[0], host))
 }
 
-/// Fold the normalized, canonically sorted single-server rings into compute groups
-/// (ruling H2-2: one delay stage per rank). Such a collective never leaves the server, so each
-/// rank's part is a delay: `steps` ring steps, each sending one message on every one of `c`
-/// channels at once through the rank's NVLink port
-/// ([`ServerLocality::single_server_collective_delay_ns`] with concurrency `c`, the orchestrator's
-/// ruling): SimAI's ring inside a server has `c = n` channels (or the collective's own
-/// `channels`), `n - 1` steps for an AllGather or ReduceScatter and `2 (n - 1)` for an AllReduce,
-/// and messages of `floor(floor(S / n) / c)` bytes. The group keeps the collective's name, ranks
-/// and `after`, so what follows it waits for each rank's delay.
+/// Fold each single-server ring into one compute delay per rank. All `c` channels share the rank's
+/// NVLink port at each step. Use the declared channel count or default to the rank count `n`. Each
+/// channel sends `floor(floor(S / n) / c)` bytes per step. AllGather and ReduceScatter take `n -
+/// 1` steps and AllReduce takes twice as many. Preserve the group's name, ranks and `after`
+/// dependencies so successors wait for each rank's delay.
 fn single_server_delays<const CAPTURE: bool>(
     collectives: Vec<CollectiveKey>,
     computes: &mut Vec<ComputeKey>,
@@ -6484,10 +6430,9 @@ fn canonical_flows<const CAPTURE: bool>(
     flow_sets.sort();
     computes.sort_unstable();
 
-    // The flow table is reserved at its exact final length (P18 c3): explicit flows and set
-    // members here, collective and compute stages once their count is known below. A table grown
-    // by doubling held up to twice its flows (23.7 GB at 2,048 GPUs, whose 33.7 M flows just pass
-    // 2^25), and each regrowth copied it.
+    // Reserve the exact flow count in two steps. Count explicit flows and set members here, then
+    // add collective and compute stages once their counts are known. This avoids copying large
+    // tables during geometric growth.
     let set_members = flow_sets.iter().try_fold(explicit.len(), |total, set| {
         usize::try_from(set.flow_count)
             .ok()
@@ -6964,20 +6909,14 @@ fn ring_chunk(
     }
 }
 
-/// The stages that complete collective `ordinal` at `rank`: the rank's own last sends (local,
-/// acknowledged) and the last messages delivered to it (inbound, with their bytes). A ring's are
-/// each channel's final step; an all-to-all's are every pair from and to the rank; a send/recv's
-/// is its one message, local at the sender and inbound at the receiver. A named collective is
-/// unique, so its only instance has duplicate ordinal 0.
-///
-/// An all-to-all rank that sends nothing (an all-zero row of a seeded matrix) has no own send to
-/// tie the collective's completion there to its release, so its completion also takes the
-/// all-to-all's release at the rank: its own gate stages there (the user's ruling, option 2). A
-/// gate group the dependent itself names (`direct`) is not taken twice, and every key the release
-/// adds is deduplicated (`dedup`), so a collective reached along several paths (a diamond of
-/// zero-send all-to-alls, or directly and through a chain) adds its stages and bytes once: the
-/// predecessor set is a union (review M1). An ungated all-to-all has no gate, so a rank of it that
-/// neither sends nor receives completes at no stage.
+/// Completion at a rank requires its final acknowledged sends and the last messages delivered to
+/// it, including their byte counts. For rings take the final step of each channel, for all-to-all
+/// take every nonempty pair involving the rank, and for send/recv take the single message at each
+/// endpoint. Named collectives are unique, so their duplicate ordinal is zero. A zero row in a
+/// seeded all-to-all leaves no local send to enforce release. Include that rank's release
+/// prerequisites as well. Skip groups already named by the dependent (`direct`) and count shared
+/// stages and bytes only once (`dedup`), even through a diamond of dependencies. An ungated rank
+/// with no sends or receives requires no stage.
 fn collective_completion(
     plan: &StagePlan<'_>,
     ordinal: u64,
@@ -7071,11 +7010,9 @@ fn collective_completion(
     Ok(bytes)
 }
 
-/// How a dependent group's ranks map onto the ranks of the groups its `after` lists (host-matched
-/// `after`, the ruling on H3's C1): rank `r` of the dependent, at host `h`, waits for each listed
-/// group that runs on `h`, through that group's rank at `h`. A listed group on the same hosts in
-/// the same order (every group before the ruling) maps rank `r` to rank `r`; only a group on
-/// other hosts gets a `(host, rank)` table, sorted by host, so equal host lists allocate nothing.
+/// A dependent rank waits for the rank on the same host in each listed group that runs there.
+/// Identical host lists map rank to rank without allocation. Otherwise look up ranks in a table of
+/// `(host, rank)` pairs sorted by host.
 struct AfterRanks {
     /// Per listed group, in `after` order: `None` when it runs on the dependent's hosts in order.
     /// `None` overall when every listed group does.
@@ -7422,18 +7359,15 @@ fn stage_group_index<'a>(
     Ok(groups)
 }
 
-/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
-/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
-/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
-/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
-/// sender alone), and every host where it starts runs at least one listed group.
+/// Resolve `after` dependencies to distinct known groups and check for cycles. Each starting host
+/// must run at least one listed predecessor, and each predecessor must run on at least one
+/// starting host. A send/recv starts only at its sender. Other groups start on all their hosts.
 fn resolve_stage_groups<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
 ) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
     let groups = stage_group_index(collectives, computes)?;
-    // Every `after` names known groups, each once, that match the dependent's hosts; a
-    // collective follows at least one compute group (ruling R4).
+    // A collective with dependencies must list at least one compute group.
     let dependents = collectives
         .iter()
         .map(|collective| {
@@ -7691,8 +7625,8 @@ fn validate_input_bounds(flows: &[FlowInput]) -> Result<(), CompileError> {
     Ok(())
 }
 
-/// The exact Mellanox-form DCQCN reaction point of a DCQCN flow or RoCE queue pair: pristine, with
-/// no timer started (its timers start at its first feedback, P16).
+/// Create a pristine Mellanox DCQCN reaction point for a flow or queue pair. Its timers start on
+/// the first feedback.
 fn lowered_dcqcn_controller(config: DcqcnTrafficKey) -> DcqcnController {
     DcqcnController::new(dcqcn_controller_config(config))
         .expect("validated DCQCN controller configuration")
@@ -7706,11 +7640,9 @@ struct RocePacerKey {
     congestion_control: RoceCongestionControl,
 }
 
-/// The pacer of a queue pair whose source host's egress link runs at `line_rate_bps`: the DCQCN
-/// key's controller and interval, or (P17 lane nocc, ruling R2a) the inert fixed-rate controller
-/// at the line rate with one MTU per `ceil(MTU * 8e9 / line rate)` ns, the AICB pacer's rule
-/// (`workload::aicb::simai_conf`). One packet per tick at most, so this is the line rate exactly
-/// when the MTU's bits divide by the rate, and one MTU per interval just below it otherwise.
+/// Use the DCQCN controller and interval when configured. Otherwise use a fixed-rate controller
+/// and allow one MTU per `ceil(MTU * 8e9 / line_rate_bps)` nanoseconds, matching the AICB pacer.
+/// Rounding up keeps the effective rate at or below the source link rate.
 fn roce_pacer(
     roce: RoceTrafficKey,
     traffic: &TrafficKey,
@@ -7821,8 +7753,7 @@ fn generator_seed(
             if semantic.priority != 0 {
                 state = mix_seed(state ^ u64::from(semantic.priority));
             }
-            // Mixed only when a structural policy is named, so every pre-T21 scenario keeps the
-            // generator seeds it was measured with.
+            // Only structural pairing adds a tag. Random pairing must keep its generator seeds.
             match semantic.pairing {
                 PairingPolicy::Random => {}
                 PairingPolicy::SwitchOffsetHalf => {
@@ -7901,8 +7832,8 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Roce(ordinal) => {
             let roce = roce_key(roce_keys, ordinal);
             state = mix_seed(state ^ 0x524f_4345_5f51_5000);
-            // A DCQCN pair mixes its 14 controller words, exactly as before P17; a pair without
-            // congestion control mixes one tag word and its feedback class in their place.
+            // Mix the DCQCN controller words for a controlled pair. A line-rate pair contributes a
+            // distinct tag and its feedback class.
             match roce.control {
                 RoceControlKey::Dcqcn(dcqcn) => {
                     for value in dcqcn.seed_words() {
@@ -7923,8 +7854,8 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
             ] {
                 state = mix_seed(state ^ value);
             }
-            // A window joins the key's content only when it is on, so queue pairs without one
-            // keep the seeds and routes they had before windows existed (P16 ruling D7).
+            // Mix window parameters only for an active window so a disabled window leaves seeds
+            // and ECMP routes unchanged.
             if roce.window_bytes != 0 {
                 for value in [roce.window_bytes, u64::from(roce.variable_window)] {
                     state = mix_seed(state ^ value);
@@ -8367,8 +8298,8 @@ initial_delay = 0.0
 
         #[test]
         fn a_forwarded_packet_does_not_need_another_source_transmission() {
-            // At this stop, 72 ns later than review_r1_timed_ack, the sender
-            // has exactly enough sequence space after its first transmission.
+            // At this stop, the sender has exactly enough sequence space left after the first
+            // transmission. Charging it for the forwarded packet would reject the checkpoint.
             let image = timed_pairs("9168361865.660810939");
             let mut saved = checkpoint(image, 21);
             let source = &saved.host_states[0];
@@ -9247,12 +9178,8 @@ hosts = [0]
         assert!(image.links.iter().all(|link| link.source != link.target));
     }
 
-    /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
-    /// source traffic table, and the flow and collective tables that hold one, keep their size
-    /// and lowering allocates exactly what it did on `main` (3ebb462: `SourceRoce` 88 B,
-    /// `SourceTraffic` 544 B, `SourceFlow` 720 B; a `String` key grew `SourceFlow` by 24 B and
-    /// cost a 4-flow scenario one allocation and 2,976 B while lowering,
-    /// `days-gpu/evidence/P17/nocc/raw/counters`). A RoCE key is held once per distinct key.
+    /// The one-byte congestion control enum must fit in `SourceRoce`'s padding. Growing this table
+    /// would increase the cost of every source flow, including flows without RoCE.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_congestion_control_key_costs_the_source_tables_nothing() {
@@ -9262,11 +9189,8 @@ hosts = [0]
         assert!(std::mem::size_of::<RoceTrafficKey>() <= 160);
     }
 
-    /// P16 H1 (ruling R1's gate): the operations' key fields must not grow the keys of ordinary
-    /// collectives and compute groups, which lowering holds and copies per group. `feat/p16`
-    /// (669e16b): `CollectiveKey` 248 B, `ComputeKey` 80 B. A channel ring's or a seeded
-    /// all-to-all's parts are one boxed pointer (8 B; the chunk policy fits in padding), and one
-    /// `after` name or several share the 24 B of the name they replaced.
+    /// Lowering copies a key per group. Keep optional channel rings and seeded sizes behind a
+    /// single pointer, and keep one or several `after` names within the space of a single name.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn stage_group_keys_keep_their_size() {
@@ -9283,21 +9207,9 @@ hosts = [0]
         }
     }
 
-    /// `FlowInput` is held once per flow, sorted and moved through lowering, so its size is a
-    /// per-flow memory and memory-movement cost: at the 262,144-flow frontier every 100 B is
-    /// 26 MB. Before P14 (`main` at 948a0e9) it was 480 B, carrying the stage sidecar inline as an
-    /// 80 B `Option<CollectiveStageInput>`. P14's collective and compute sidecars, inline and
-    /// holding their predecessors' full `FlowKey`s by value, grew it to 1,224 B at 6cc395c
-    /// (1,656 B before P14 coll keyed stages by ordinal) although most flows have neither sidecar.
-    /// Each sidecar is now one boxed pointer, so a flow without stages pays 16 B for both:
-    /// `FlowKey` 192 + source and target 16 + `TrafficKey` 144 + two sidecar pointers 16 +
-    /// priority 1 = 369, padded to 376 B.
-    ///
-    /// Layout is the compiler's choice, so the bound is an upper bound on 64-bit targets.
-    /// P18 c3 Stage A: a stage's predecessors are 32 B stage keys, not full `FlowKey`s, so the
-    /// boxed sidecars shrank from 448 B (collective) and 416 B (compute) to 144 B and 96 B. On the
-    /// P16 MoE smoke, where nearly every flow is a stage, the sidecars were 0.2 GB of the 1.1 GB
-    /// lowering peak. Upper bounds on 64-bit targets.
+    /// Both stage records store predecessor keys. Bound their sizes on 64-bit targets so the cost
+    /// per stage stays small even when nearly every flow is a stage. A full `FlowKey` would also
+    /// carry data that only explicit flows and flow sets need.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn stage_sidecars_hold_compact_predecessor_keys() {

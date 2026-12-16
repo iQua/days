@@ -1,8 +1,7 @@
 //! FIPS 180-4 SHA-256, for provenance pins (the AICB trace and `SimAI.conf` a scenario names).
 //!
-//! Days has no hashing dependency; this is the one implementation (P16 ruling A6, moved from H2's
-//! rail-topology test), checked against the standard vectors. The message is hashed in place, a
-//! 64-byte block at a time, with only the final padded block or two built on the stack.
+//! Process complete 64-byte blocks directly from the input slice. Only the last one
+//! or two blocks need a stack buffer for the remaining bytes, padding and bit length.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

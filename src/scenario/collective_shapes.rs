@@ -1,12 +1,9 @@
-//! The message shapes of the flagship's collective operations, shared by the lowering and the AICB
-//! adapter (P16 H1, `days-gpu/evidence/P16/collops-design.md` §2-§3).
+//! Collective message shapes shared by the AICB adapter and scenario lowering.
+//! Both use the same integer arithmetic, so the adapter checks the messages lowering emits.
 //!
-//! Everything here is integer arithmetic on the operation's parameters, so the adapter's
-//! pre-flight checks see exactly the messages the lowering emits.
-//!
-//! - [`simai_ring_channels`]: SimAI's NCCL ring channels (`MockNcclGroup::genringchannels`).
-//! - [`uniform_floor_message_bytes`]: SimAI's per-message bytes.
-//! - [`SeededAllToAll`]: the imbalanced arm's seeded per-pair routing matrix (ruling R7).
+//! - [`simai_ring_channels`] builds SimAI's NCCL rings (`MockNcclGroup::genringchannels`).
+//! - [`uniform_floor_message_bytes`] computes the truncated per-message size.
+//! - [`SeededAllToAll`] derives the matrix of bytes sent between ordered rank pairs.
 
 /// One collective algorithm, as a message shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,9 +99,9 @@ pub use days_executor::{RoutingSkew, SeededAllToAll};
 mod tests {
     use super::*;
 
-    /// TP2/EP32 at 1,024 GPUs (simai-semantics-facts §4): an EP group is 32 ranks at stride 2
-    /// across 8 servers, so 4 channels; channel 1 starts at the second local rank and its
-    /// server hop leaves from local rank 0 to the next server's second local rank.
+    /// With TP2/EP32, 32 ranks at stride two span eight servers and form four channels.
+    /// Channel 1 starts at the second local rank. Its cross-server hop goes from local
+    /// rank zero to the second local rank on the next server.
     #[test]
     fn simai_channels_rotate_the_local_ring_and_wrap_across_rails() {
         let ranks = (0..32).map(|l| 2 * l).collect::<Vec<u64>>();

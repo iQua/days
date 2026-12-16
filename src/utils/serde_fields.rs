@@ -1,5 +1,5 @@
-//! Configuration-schema helpers (P16 a2aset part 2: unknown keys are refused, user ruling Oct 8):
-//! the field names a derived struct accepts, and the table an unknown key sits in.
+//! Configuration helpers for listing accepted fields and locating the TOML table
+//! that contains an unknown field or enum variant.
 
 use serde::Deserialize;
 use serde::de::{self, Visitor};
@@ -56,10 +56,10 @@ pub fn struct_fields<T: for<'de> Deserialize<'de>>() -> &'static [&'static str] 
     }
 }
 
-/// For a TOML error refusing an unknown key, or an unknown value of an enumerated key (P17: the
-/// error's span is then the value, on the key's line), the table it sits in: `` `[header]` ``
-/// (the nearest table header above it, or the header that names the unknown key as its last
-/// segment), or `the root table`. `None` for any other error.
+/// Locates the table for a TOML error reporting an unknown field or enum variant.
+/// The span may point to the field or its value. Use the nearest header on or above
+/// that line, or `the root table` if there is none. Returns `None` for other errors
+/// and for errors without a span.
 pub fn unknown_key_table(content: &str, error: &toml::de::Error) -> Option<String> {
     if !error.message().contains("unknown field") && !error.message().contains("unknown variant") {
         return None;

@@ -20,12 +20,9 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
-    // P14 round 3: one complete module per round-kernel build, from one source. Each carries every
-    // shared kernel and exactly one round kernel, so a run executes a module laid out like `main`'s
-    // (plain) or the P14 control's (mechanisms).
-    // P18 stage 2b: a third module, the partitioned one, which only a run of more than one
-    // partition loads.
-    // The credit module uses the mechanisms entry point with credit in place of PFC.
+    // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
+    // plain, mechanisms, partitioned or credit variant. Credit uses the mechanisms entry point
+    // with credit flow control in place of PFC.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
@@ -61,9 +58,8 @@ fn main() {
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
     );
     let source = manifest_dir.join("src/cuda_kernels.cu");
-    // P16 H4: test-hook builds count the device RESUME scans' work (`DAYS_RESUME_SCAN_COUNT`);
-    // P17 merge: they also count and audit the exchange merge (`DAYS_MERGE_AUDIT`). Production
-    // builds compile the kernels without either.
+    // Only test builds instrument RESUME scans (`DAYS_RESUME_SCAN_COUNT`) and audit the exchange
+    // merge (`DAYS_MERGE_AUDIT`).
     let hook_defines: &[&str] = if env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_some() {
         &["-DDAYS_RESUME_SCAN_COUNT=1", "-DDAYS_MERGE_AUDIT=1"]
     } else {
@@ -182,8 +178,8 @@ fn assemble_observed_metal() {
         index..index + "const ".len(),
         "const device ulong *scheduler [[buffer(27)]],\n    ",
     );
-    // All lanes participate in `viz_finalize`'s threadgroup reduction before lane zero
-    // clears `C_CONTINUATION`, preserving the P21 race fix without stalling the barrier.
+    // Every lane must reach the reduction barrier in `viz_finalize` before lane zero clears
+    // `C_CONTINUATION`, even on the fast path.
     let early = "if (fast && lane != 0) {\n        return;\n    }\n    ";
     let early_index = start + unique_site(&source[start..], early);
     source.replace_range(early_index..early_index + early.len(), "");

@@ -330,7 +330,8 @@ impl Compiler {
                 computes[op] = Some(self.next_compute + id as u64);
             }
         }
-        // Route speculatively. A refused graft or an O2 preview never consumes a port.
+        // Route using a private copy of the per-pair port ordinals. Only `accept` commits
+        // the updated ordinals, so previews and rejected grafts consume no ports.
         let mut ordinals = Pairs::new();
         if self.model.routing == RoutingPolicy::SimAiEcmp {
             for flow in &canonical.flows {

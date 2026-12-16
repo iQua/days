@@ -414,10 +414,9 @@ fn astar_route(
 ///    The target is popped by the early-stopping search exactly when the exhaustive search pushes
 ///    it (every pushed node is eventually popped), so `scores[target]` decides reachability.
 ///
-/// The argument relies on the search's own operations, not on the internals of `BinaryHeap`.
-/// `tests::every_edge_switch_pair_routes_as_the_reference_search` checks it against the
-/// early-stopping search as it stood at `7348a73` (kept verbatim in `reference_search`) for every
-/// ordered pair of edge switches at k = 4, 8 and 16.
+/// This argument uses only the search operations. The test
+/// `tests::every_edge_switch_pair_routes_as_the_reference_search` compares the exhaustive
+/// tree with `reference_search` for every ordered pair of edge switches at k = 4, 8 and 16.
 struct FatTreeSearch {
     /// `(edge switches, switches per pod, pods)` of the canonical fat tree.
     params: (usize, usize, usize),
@@ -849,9 +848,9 @@ fn route_source_groups(
 /// state is shared or mutated across workers, and every route equals the one the early-stopping
 /// search selects (see [`FatTreeSearch`]), so the routes are the same for every budget.
 ///
-/// A flow whose endpoints equal the previous flow's in the same part copies that route. Grouping
-/// by source makes the coll lane's consecutive-endpoint reuse apply to every flow of a pair that
-/// lands in one part, wherever its flows sit in submission order; by purity the copy equals a read.
+/// Within each part, adjacent requests with identical endpoints reuse the same route.
+/// Grouping by source can bring such requests together even if other sources intervened
+/// in submission order. An intervening target from the same source still separates them.
 fn scatter_fat_tree_routes(
     graph: &UnGraph<usize, ()>,
     params: (usize, usize, usize),
@@ -909,39 +908,22 @@ pub struct EcmpFlow<K> {
     pub flow_hash: u64,
 }
 
-/// Equal-cost multipath selection over a canonical fat tree (T21/P12).
+/// Selects an equal-cost path per flow on a canonical fat tree.
 ///
-/// WHY THIS EXISTS. [`compute_shortest_path_route_table`] returns ONE shortest path per switch
-/// pair. Equal-cost successors tie on the score tuple and [`MinScoredNode`]'s `cmp` returns
-/// `Ordering::Equal` on a tie — node identity is never consulted — so which equal-cost successor
-/// wins is `BinaryHeap` sift order over a reversed push sequence: an implementation artifact, not
-/// a stated policy.
+/// [`compute_shortest_path_route_table`] picks one path per switch pair. For traffic such as
+/// a half-fabric offset permutation, reusing that path for every flow of the pair can
+/// concentrate traffic on a few cores. Per-flow ECMP lets flows between the same switches
+/// take different equal-cost paths.
 ///
-/// The consequence is severe concentration, and how severe depends on the traffic matrix — a
-/// distinction worth keeping, because collapsing the two is how this was first written down wrong.
-/// Over the full cross-pod pair set at k = 8 each pod still reaches three of four aggregation
-/// groups. Under an OFFSET PERMUTATION — which is exactly what E1 and E2 use — it collapses: every
-/// cross-pod route leaving a given pod takes one aggregation group and one core switch.
+/// A flow between different edge switches uses aggregation group `a = flow_hash % groups`.
+/// Within a pod, the path is `edge_s -> agg(pod_s, a) -> edge_t`. Across pods it is
+/// `edge_s -> agg(pod_s, a) -> core(a, c) -> agg(pod_t, a) -> edge_t`, where
+/// `c = (flow_hash >> 32) % groups`. Both pods must use group `a` because that is the
+/// only group connected to this core. If the endpoints share an edge switch, the route
+/// contains only that switch.
 ///
-/// Fabric-wide it is never one switch. Measured over E1's matrix (k = 32, 512 edge switches,
-/// `s -> (s + 256) mod 512`): 6 distinct core switches of 256 carry the traffic, per-pair histogram
-/// `{1025: 144, 1121: 32, 1152: 272, 1217: 16, 1233: 16, 1264: 32}` — the busiest core takes 272
-/// of 512 edge-switch pairs, 53%, i.e. roughly 4,352 of the 8,192 flows; six of sixteen
-/// aggregation groups are used. Still a bottleneck no real fabric has: at a nominal 10% offered
-/// load E1 dropped 36,384 of 139,264 sourced packets (26.1%), and drops zero under this policy.
-/// Every external arm in the P12 roster spreads that traffic (Unison exposes `--ecmp`; GeDES
-/// reports no queue overflow at 90% on the same matrix), so a cross-arm fixture routed single-path
-/// would not be expressing the same fabric as the arms it is compared against.
-///
-/// THE SELECTION. An inter-pod path is
-/// `edge_s -> agg(pod_s, a) -> core(a, c) -> agg(pod_t, a) -> edge_t`, with aggregation group `a`
-/// and core offset `c` taken from disjoint halves of the flow hash. The aggregation group has to
-/// be the SAME on both sides, because core switch `core(a, c)` is wired only to the group-`a`
-/// aggregation switch of each pod. An intra-pod path is `edge_s -> agg(pod, a) -> edge_t`, and
-/// endpoints sharing an edge switch give the same one-hop path the shortest-path table gives.
-///
-/// Selection is O(1) per flow and searches nothing, so it runs serially: the host-thread budget is
-/// irrelevant to it and cannot perturb it.
+/// Each path takes constant time to select without a graph search. The choice depends
+/// only on the endpoints, topology and flow hash, independently of the worker budget.
 pub fn compute_fat_tree_ecmp_route_table<K>(
     graph: &UnGraph<usize, ()>,
     flows: impl IntoIterator<Item = EcmpFlow<K>>,
@@ -1282,15 +1264,10 @@ impl RoutingProtocol for ECMP {
     }
 }
 
-/// The early-stopping fat-tree search as it stood at `7348a73`, retained verbatim as the oracle of
-/// the per-source search tree's identity gate (the T20j pattern).
-///
-/// Production builds one exhaustive search tree per source and reads every route from it. These
-/// two functions are the per-flow search it replaced: `compute_fat_tree_route_with_params` stops
-/// when it pops `end`, and `try_compute_route_in_classified_canonical_graph` falls back to the
-/// `petgraph` A* search exactly as the table did. They exist only in unit-test builds, so the
-/// equality tests below can compare every route production selects against the route this search
-/// selects, on the same graph and endpoints.
+/// Test oracle for the per-source fat-tree search. For each flow the reference search
+/// stops as soon as it pops the target and falls back to `petgraph` A* when needed.
+/// The tests compare each route, including equal-cost tie choices, with the route read
+/// from the exhaustive search tree for that source.
 #[cfg(test)]
 mod reference_search {
     use std::collections::BinaryHeap;

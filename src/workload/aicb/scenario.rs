@@ -1,6 +1,6 @@
-//! The `[workload.aicb]` scenario table and its run manifest (design note §5; ruling A3).
+//! The `[workload.aicb]` scenario table and its run manifest.
 //!
-//! An AICB scenario is a SimAI run's three inputs plus the arm switches:
+//! A scenario combines the trace, topology and `SimAI.conf` with fidelity and routing options.
 //!
 //! ```toml
 //! seed = 7
@@ -105,8 +105,7 @@ struct TopologyTable {
     spectrum_x: Option<SpectrumXConfig>,
 }
 
-/// What a run of an AICB scenario was made from, and what the adapter derived (design note §5.2).
-/// Host metadata only: it never enters the image.
+/// The run's inputs and derived settings. This metadata stays on the host, outside the image.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AicbManifest {
     pub trace: String,
@@ -238,7 +237,7 @@ impl fmt::Display for AicbManifest {
     }
 }
 
-/// The recorded divergences from SimAI that every AICB run carries (design note §4.2).
+/// Differences from SimAI reported in every AICB run manifest.
 pub const DIVERGENCES: [&str; 9] = [
     "static-pfc-thresholds",
     "per-queue-capacity",
@@ -298,7 +297,7 @@ pub(in crate::workload) fn render_scenario(
     Ok(text)
 }
 
-/// Reads a scenario's `[workload.aicb]` and everything it names (design note §5).
+/// Reads `[workload.aicb]`, verifies the input digests and plans the workload.
 pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
     let (mut table, duration) =
         parse_scenario(text).map_err(|error| invalid(format!("the scenario: {error}")))?;
@@ -526,8 +525,8 @@ fn prefixed(error: AicbError, what: &str) -> AicbError {
     }
 }
 
-/// R9's hop bounds on the rail fabric: network hops from link delays and the NIC rate; an NVLink
-/// hop at least H2's single-message delay (one message on the port).
+/// Lower bounds for the data queue's first operation. Network hops use link delays and
+/// the NIC rate. NVLink uses one message on the port, falling back to propagation delay.
 struct RailBounds {
     propagation: PropagationBounds,
     locality: ServerLocality,
@@ -566,7 +565,7 @@ pub(in crate::workload) fn simai_transport(fabric: &SimaiFabric) -> Transport {
     }
 }
 
-/// The RoCE transport's `[collective.traffic]` body (H1's transport template).
+/// The RoCE transport's `[collective.traffic]` body, including DCQCN and queue-pair settings.
 fn transport_traffic(fabric: &SimaiFabric) -> String {
     let dcqcn = &fabric.dcqcn;
     let roce = &fabric.roce;
@@ -616,7 +615,7 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
     )
 }
 
-/// The derived `[routing]`, `[switch]` and `[link]` tables (H2's §4 rows).
+/// The `[routing]`, `[switch]` and `[link]` tables derived from the SimAI fabric.
 fn fabric_tables(fabric: &SimaiFabric) -> String {
     let class = |value: u64| {
         let mut row = [0_u64; 8];
