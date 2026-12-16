@@ -72,7 +72,7 @@ fn switch_offset_half_and_fat_tree_ecmp_match_shared_structural_semantics() {
     let path = file.path().to_str().unwrap();
     let (graph, hosts) = build_graph(path).expect("k=4 topology");
     let flows = Flow::try_flows_from_config_with_attachments(path, &hosts)
-        .expect("E5 routing vocabulary must lower");
+        .expect("fat-tree ECMP routing must lower");
 
     let expected_pairs = hosts
         .structural_flow_pairs(PairingPolicy::SwitchOffsetHalf, 16)
@@ -161,7 +161,7 @@ fn switch_offset_half_and_fat_tree_ecmp_match_shared_structural_semantics() {
 }
 
 #[test]
-fn unsupported_or_conflicting_e5_routing_vocabulary_is_refused() {
+fn unsupported_or_conflicting_routing_and_pairing_are_rejected() {
     for (body, needle) in [
         (K4.replace("FatTreeEcmp", "ValiantRandom"), "ValiantRandom"),
         (K4.replace("SwitchOffsetHalf", "Antipodal"), "Antipodal"),

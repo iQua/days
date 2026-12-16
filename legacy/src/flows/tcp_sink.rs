@@ -173,9 +173,9 @@ impl TCPPacketSink {
         let newly_acknowledged = self.next_seq_expected.saturating_sub(previous_ack);
         #[cfg(feature = "test")]
         assert!(
-            std::env::var_os("DAYS_E3_ASSERT_NO_CUMULATIVE_ACK_JUMP").is_none()
+            std::env::var_os("DAYS_RACK_LOCAL_ASSERT_NO_CUMULATIVE_ACK_JUMP").is_none()
                 || newly_acknowledged <= packet.size,
-            "E3 sink cumulative ACK advance {newly_acknowledged} exceeded triggering packet size {}",
+            "rack-local sink cumulative ACK advance {newly_acknowledged} exceeded triggering packet size {}",
             packet.size
         );
 

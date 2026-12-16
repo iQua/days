@@ -106,7 +106,7 @@ fn csv_logging_defaults_on_and_explicit_modes_control_all_filesystem_output() {
         "csv_logging = false must not create the configured log path"
     );
     println!(
-        "T30_IO_CONTROL default_and_true_sets=exact_for_active_features required_files=sinks.csv,sources.csv,switches.csv,traces.json explicit_false_log_path=absent"
+        "CSV_LOGGING_IO_CONTROL default_and_true_sets=exact_for_active_features required_files=sinks.csv,sources.csv,switches.csv,traces.json explicit_false_log_path=absent"
     );
 }
 
@@ -122,55 +122,56 @@ fn strict_validation_requires_boolean_csv_logging() {
 
 #[cfg(feature = "test")]
 #[test]
-#[ignore = "full E3/E5 mode-equivalence gate; run one case per fresh test process"]
-fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
-    let case = std::env::var("DAYS_T30_CASE").expect("set DAYS_T30_CASE to e3-st, e3-mt, or e5");
-    let csv_logging = std::env::var("DAYS_T30_CSV_LOGGING")
-        .expect("set DAYS_T30_CSV_LOGGING to true or false")
+#[ignore = "run each rack-local or wide TCP logging case in a fresh test process"]
+fn csv_logging_mode_preserves_rack_local_and_tcp_wide_outcomes() {
+    let case = std::env::var("DAYS_CSV_EQUIVALENCE_CASE")
+        .expect("set DAYS_CSV_EQUIVALENCE_CASE to rack-local-st, rack-local-mt, or tcp-wide");
+    let csv_logging = std::env::var("DAYS_CSV_LOGGING")
+        .expect("set DAYS_CSV_LOGGING to true or false")
         .parse::<bool>()
-        .expect("DAYS_T30_CSV_LOGGING must be boolean");
-    if case.starts_with("e3-") {
+        .expect("DAYS_CSV_LOGGING must be boolean");
+    if case.starts_with("rack-local-") {
         for tripwire in [
-            "DAYS_E3_ASSERT_NO_TCP_SOURCE",
-            "DAYS_E3_ASSERT_NO_FAST_RETRANSMIT",
-            "DAYS_E3_ASSERT_NO_CUMULATIVE_ACK_JUMP",
-            "DAYS_E3_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT",
+            "DAYS_RACK_LOCAL_ASSERT_NO_TCP_SOURCE",
+            "DAYS_RACK_LOCAL_ASSERT_NO_FAST_RETRANSMIT",
+            "DAYS_RACK_LOCAL_ASSERT_NO_CUMULATIVE_ACK_JUMP",
+            "DAYS_RACK_LOCAL_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT",
         ] {
             assert_eq!(
                 std::env::var(tripwire).as_deref(),
                 Ok("1"),
-                "E3 equivalence requires {tripwire}=1"
+                "rack-local equivalence requires {tripwire}=1"
             );
         }
         println!(
-            "E3_TRIPWIRES_ARMED case={case} csv_logging={csv_logging} tcp_source=1 fast_retransmit=1 cumulative_ack_jump=1 unsupported_config_input=1"
+            "RACK_LOCAL_TRIPWIRES_ARMED case={case} csv_logging={csv_logging} tcp_source=1 fast_retransmit=1 cumulative_ack_jump=1 unsupported_config_input=1"
         );
     }
 
-    let directory = TempDir::new().expect("temporary T30 equivalence directory");
+    let directory = TempDir::new().expect("temporary CSV logging equivalence directory");
     let logs = directory.path().join(format!("{case}-{csv_logging}-logs"));
     let config = directory.path().join(format!("{case}-{csv_logging}.toml"));
     let source = match case.as_str() {
-        "e3-st" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        "rack-local-st" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../configs/benchmarks/evaluation/rack_local_st.toml"),
-        "e3-mt" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        "rack-local-mt" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../configs/benchmarks/evaluation/rack_local_mt.toml"),
-        "e5" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        "tcp-wide" => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml"),
-        _ => panic!("unsupported DAYS_T30_CASE={case}"),
+        _ => panic!("unsupported DAYS_CSV_EQUIVALENCE_CASE={case}"),
     };
     let original = fs::read_to_string(&source).expect("read canonical fixture");
     let original_log_path = match case.as_str() {
-        "e3-st" => "log_path = \"logs/evaluation/rack_local_st\"",
-        "e3-mt" => "log_path = \"logs/evaluation/rack_local_mt\"",
-        "e5" => "log_path = \"logs/evaluation/tcp_reno_wide_k32_q200\"",
+        "rack-local-st" => "log_path = \"logs/evaluation/rack_local_st\"",
+        "rack-local-mt" => "log_path = \"logs/evaluation/rack_local_mt\"",
+        "tcp-wide" => "log_path = \"logs/evaluation/tcp_reno_wide_k32_q200\"",
         _ => unreachable!(),
     };
     let mut replacement = format!(
         "log_path = \"{}\"\ncsv_logging = {csv_logging}",
         logs.display()
     );
-    if case == "e5" {
+    if case == "tcp-wide" {
         replacement.push_str(
             "\nreport_interval = 1.0\nmodel_host_attachment = true\nlegacy_e5_metrics = true",
         );
@@ -180,11 +181,11 @@ fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
     fs::write(&config, body).expect("write equivalence overlay");
 
     days_legacy::run_simulation_from_config(config.to_str().expect("UTF-8 config path"))
-        .expect("T30 equivalence simulation");
+        .expect("CSV logging equivalence simulation");
     let snapshot = days_legacy::utils::logger::CsvLogger::get_instance().correctness_snapshot();
 
     match case.as_str() {
-        "e3-st" | "e3-mt" => {
+        "rack-local-st" | "rack-local-mt" => {
             assert_eq!(snapshot.source_rows, 33_792);
             assert_eq!(snapshot.sink_rows, 16_896);
             assert_eq!(snapshot.sent_packets, 41_932_800);
@@ -193,7 +194,7 @@ fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
             assert_eq!(snapshot.received_bytes, snapshot.sent_bytes);
             assert_eq!(snapshot.tcp_metrics_rows, 0);
             println!(
-                "T30_EQUIVALENCE case={case} csv_logging={csv_logging} flows={} source_rows={} sink_rows={} sent_packets={} sent_bytes={} received_packets={} received_bytes={} derived_drops=0",
+                "CSV_LOGGING_EQUIVALENCE case={case} csv_logging={csv_logging} flows={} source_rows={} sink_rows={} sent_packets={} sent_bytes={} received_packets={} received_bytes={} derived_drops=0",
                 snapshot.sink_rows,
                 snapshot.source_rows,
                 snapshot.sink_rows,
@@ -203,7 +204,7 @@ fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
                 snapshot.received_bytes,
             );
         }
-        "e5" => {
+        "tcp-wide" => {
             assert_eq!(snapshot.tcp_metrics_rows, 8_192);
             assert_eq!(snapshot.completed_tcp_flows, 8_192);
             assert_eq!(snapshot.tcp_demand_bytes, 8_589_934_592);
@@ -212,7 +213,7 @@ fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
             assert_eq!(snapshot.tcp_pending_timeouts, 0);
             assert_eq!(snapshot.tcp_cancelled_timers, 8_192);
             println!(
-                "T30_EQUIVALENCE case=e5 csv_logging={csv_logging} rows={} completed={} demand={} acked={} outstanding=0 pending_timeouts=0 timers_cancelled={}",
+                "CSV_LOGGING_EQUIVALENCE case=tcp-wide csv_logging={csv_logging} rows={} completed={} demand={} acked={} outstanding=0 pending_timeouts=0 timers_cancelled={}",
                 snapshot.tcp_metrics_rows,
                 snapshot.completed_tcp_flows,
                 snapshot.tcp_demand_bytes,
@@ -228,7 +229,7 @@ fn csv_logging_mode_preserves_e3_and_e5_outcomes() {
         assert!(logs.join("switches.csv").is_file());
         assert!(logs.join("sinks.csv").is_file());
         assert!(logs.join("traces.json").is_file());
-        if case == "e5" {
+        if case == "tcp-wide" {
             assert!(logs.join("tcp_metrics.csv").is_file());
         }
     } else {

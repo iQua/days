@@ -1015,7 +1015,7 @@ fn representative_lowered_image_bytes_match_frozen_preoptimization_hashes() {
             18_053_182_671_785_655_793,
             787_825_773_756_164_116,
         ],
-        "route-construction changes must preserve every ordered post-T23 image byte"
+        "route-construction changes must preserve every ordered image byte"
     );
 }
 
@@ -1063,12 +1063,12 @@ pkt_size_dist = { type = "Uniform", low = 4, high = 4 }
     assert_eq!(
         debug_fnv1a64(&image),
         11_025_326_788_893_610_349,
-        "the post-optimization fallback image must match its frozen post-T23 schema bytes"
+        "the fallback image must match its frozen bytes"
     );
 }
 
 #[test]
-fn configured_tcp_reno_and_cubic_lower_to_the_t23_closed_loop_image() {
+fn configured_reno_and_cubic_lower_to_loss_only_closed_loop() {
     let directory = TempDir::new().expect("temporary directory should be available");
     let path = write_config(
         &directory,
@@ -1180,7 +1180,7 @@ fast_convergence = true
 }
 
 #[test]
-fn configured_tcp_rejects_transport_options_outside_the_t23_lattice() {
+fn configured_tcp_rejects_options_outside_loss_only_profile() {
     let directory = TempDir::new().expect("temporary directory should be available");
     let cases = [
         (
@@ -1191,12 +1191,12 @@ fn configured_tcp_rejects_transport_options_outside_the_t23_lattice() {
         (
             "ecn",
             "size = 4096\narr_dist = { type = \"Uniform\", low = 1.0, high = 1.0 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 512, high = 512 }\n[flow.traffic.tcp]\ncc_algorithm = \"TCPReno\"\necn = true",
-            "unsupported TCP ECN; the T23 executor TCP lattice models loss feedback only",
+            "unsupported TCP ECN (the executor models only loss feedback)",
         ),
         (
             "cubic-beta",
             "size = 4096\narr_dist = { type = \"Uniform\", low = 1.0, high = 1.0 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 512, high = 512 }\n[flow.traffic.tcp]\ncc_algorithm = \"CUBIC\"\n[flow.traffic.tcp.cubic]\nbeta = 0.8",
-            "unsupported TCP CUBIC parameters; the exact T23 lattice requires beta=0.7, c=0.4, fast_convergence=true",
+            "unsupported TCP CUBIC parameters (expected beta=0.7, c=0.4, fast_convergence=true)",
         ),
         (
             "duration",
@@ -1580,7 +1580,7 @@ drop = "TailDrop"
 }
 
 #[test]
-fn p01_fifo_taildrop_flow_set_lowers_without_legacy_id_state() {
+fn fifo_taildrop_flow_set_lowers_without_legacy_id_state() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("configs/benchmarks/baseline/fattree_k4_f8_st.toml");
@@ -1742,11 +1742,11 @@ fn key_on_legacy_endpoint_stage_sequences_match_the_exact_image() {
 }
 
 #[test]
-fn e5_k4_preflight_matches_exact_ordered_endpoint_and_physical_stages() {
+fn tcp_k4_preflight_matches_exact_ordered_endpoint_and_physical_stages() {
     let directory = TempDir::new().expect("temporary directory should be available");
     let path = write_config(
         &directory,
-        "e5-k4-preflight.toml",
+        "tcp-k4-preflight.toml",
         r#"seed = 51001
 duration = 0.001
 threading = "single"
@@ -1779,7 +1779,7 @@ traffic = { initial_delay = 0.0, size = 3500, arr_dist = { type = "Uniform", low
 "#,
     );
 
-    let image = compile_config(&path).expect("E5-form preflight should lower");
+    let image = compile_config(&path).expect("k=4 TCP preflight should lower");
     assert_legacy_physical_routes(&path, &image);
 }
 

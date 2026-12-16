@@ -20,8 +20,8 @@ pub fn validate_config(config_path: &str) -> Result<(), String> {
     if let Err(error) = config::validate(config_path) {
         #[cfg(feature = "test")]
         assert!(
-            std::env::var_os("DAYS_E3_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT").is_none(),
-            "E3 entered the unsupported-configuration rejection path: {error}"
+            std::env::var_os("DAYS_RACK_LOCAL_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT").is_none(),
+            "rack-local run rejected an unsupported configuration: {error}"
         );
         return Err(error);
     }

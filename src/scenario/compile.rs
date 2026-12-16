@@ -3118,8 +3118,7 @@ fn validate_traffic(
             })?;
             if tcp.ecn {
                 return Err(CompileError::Unsupported(
-                    "unsupported TCP ECN; the T23 executor TCP lattice models loss feedback only"
-                        .to_owned(),
+                    "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
                 ));
             }
             let algorithm = match tcp.cc_algorithm.as_str() {
@@ -3369,7 +3368,7 @@ fn validate_cubic_profile(
         Ok(())
     } else {
         Err(CompileError::Unsupported(
-            "unsupported TCP CUBIC parameters; the exact T23 lattice requires beta=0.7, c=0.4, fast_convergence=true"
+            "unsupported TCP CUBIC parameters (expected beta=0.7, c=0.4, fast_convergence=true)"
                 .to_owned(),
         ))
     }

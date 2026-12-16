@@ -25,7 +25,7 @@ pub struct PacketSourceReport {
     pub ack_bytes: usize,
 }
 
-/// Final opt-in counters for the legacy E5 TCP correctness arm.
+/// Final counters for flows with legacy TCP metrics enabled.
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct TcpMetricsReport {
     pub flow_id: usize,

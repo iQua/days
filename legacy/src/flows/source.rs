@@ -115,9 +115,9 @@ impl PacketSource {
         }
     }
 
-    pub fn enable_e5_metrics(&mut self, enabled: bool) {
+    pub fn enable_tcp_metrics(&mut self, enabled: bool) {
         if let PacketSource::TCPPacketSource(source) = self {
-            source.enable_e5_metrics(enabled);
+            source.enable_tcp_metrics(enabled);
         }
     }
 

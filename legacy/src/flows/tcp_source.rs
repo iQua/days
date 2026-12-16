@@ -155,7 +155,7 @@ pub struct TCPPacketSource {
     retransmitted_bytes: usize,
     timer_ticks: usize,
     completion_time_ns: Option<u64>,
-    e5_metrics_enabled: bool,
+    tcp_metrics_enabled: bool,
     periodic_timer_key: Option<EventKey>,
     timer_cancelled: bool,
 
@@ -217,8 +217,8 @@ impl TCPPacketSource {
     ) -> TCPPacketSource {
         #[cfg(feature = "test")]
         assert!(
-            std::env::var_os("DAYS_E3_ASSERT_NO_TCP_SOURCE").is_none(),
-            "E3 constructed a TCP source"
+            std::env::var_os("DAYS_RACK_LOCAL_ASSERT_NO_TCP_SOURCE").is_none(),
+            "rack-local run constructed a TCP source"
         );
 
         let tcp_config = traffic
@@ -284,7 +284,7 @@ impl TCPPacketSource {
             retransmitted_bytes: 0,
             timer_ticks: 0,
             completion_time_ns: None,
-            e5_metrics_enabled: false,
+            tcp_metrics_enabled: false,
             periodic_timer_key: None,
             timer_cancelled: false,
             output: Output::default(),
@@ -434,8 +434,8 @@ impl TCPPacketSource {
         if self.dupack >= 3 {
             #[cfg(feature = "test")]
             assert!(
-                std::env::var_os("DAYS_E3_ASSERT_NO_FAST_RETRANSMIT").is_none(),
-                "E3 entered the duplicate-ACK fast-retransmit path"
+                std::env::var_os("DAYS_RACK_LOCAL_ASSERT_NO_FAST_RETRANSMIT").is_none(),
+                "rack-local run entered the duplicate-ACK fast-retransmit path"
             );
 
             if self.dupack == 3 {
@@ -551,9 +551,9 @@ impl TCPPacketSource {
             let newly_acknowledged = ack.sequence_num.saturating_sub(self.last_ack);
             #[cfg(feature = "test")]
             assert!(
-                std::env::var_os("DAYS_E3_ASSERT_NO_CUMULATIVE_ACK_JUMP").is_none()
+                std::env::var_os("DAYS_RACK_LOCAL_ASSERT_NO_CUMULATIVE_ACK_JUMP").is_none()
                     || newly_acknowledged <= ack.acknowledged_size,
-                "E3 source cumulative ACK advance {newly_acknowledged} exceeded sink-reported advance {}",
+                "rack-local source cumulative ACK advance {newly_acknowledged} exceeded sink-reported advance {}",
                 ack.acknowledged_size
             );
 
@@ -666,8 +666,8 @@ impl TCPPacketSource {
         self.traffic_exceeded && self.next_seq >= self.send_buffer && self.next_seq == self.last_ack
     }
 
-    pub fn enable_e5_metrics(&mut self, enabled: bool) {
-        self.e5_metrics_enabled = enabled;
+    pub fn enable_tcp_metrics(&mut self, enabled: bool) {
+        self.tcp_metrics_enabled = enabled;
     }
 
     pub fn set_periodic_timer_key(&mut self, key: EventKey) {
@@ -977,7 +977,7 @@ impl TCPPacketSource {
         };
 
         CsvLogger::log_report(Report::PacketSourceReport(report), timing);
-        if timing == ReportTiming::Final && self.e5_metrics_enabled {
+        if timing == ReportTiming::Final && self.tcp_metrics_enabled {
             CsvLogger::log_report(
                 Report::TcpMetricsReport(TcpMetricsReport {
                     flow_id: self.flow_id,

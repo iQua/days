@@ -962,14 +962,14 @@ fn strict_validation_accepts_every_tracked_legacy_fixture_except_tiered_delays()
 }
 
 #[test]
-fn strict_validation_accepts_the_e1_family() {
+fn strict_validation_accepts_the_open_loop_family() {
     for load in ["10", "30", "60", "90"] {
         let path = format!(
             "{}/../configs/benchmarks/evaluation/open_loop_k32_load_{load}.toml",
             env!("CARGO_MANIFEST_DIR")
         );
         days_legacy::validate_config(&path)
-            .unwrap_or_else(|error| panic!("E1 load {load} must validate: {error}"));
+            .unwrap_or_else(|error| panic!("open-loop load {load} must validate: {error}"));
     }
 }
 
@@ -1012,7 +1012,7 @@ fn cli_hard_error_names_the_unclaimed_key() {
 
 #[cfg(feature = "test")]
 #[test]
-fn e3_inertness_tripwire_has_red_capability() {
+fn unsupported_config_tripwire_fires_on_an_unknown_key() {
     let body = BASE.replacen(
         "seed = 51001",
         "seed = 51001\nmandatory_experiment = true",
@@ -1021,14 +1021,14 @@ fn e3_inertness_tripwire_has_red_capability() {
     let file = config(&body);
     cargo_bin_cmd!("days-legacy")
         .env("RUST_LOG", "error")
-        .env("DAYS_E3_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT", "1")
+        .env("DAYS_RACK_LOCAL_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT", "1")
         .arg(file.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "E3 entered the unsupported-configuration rejection path",
+            "rack-local run rejected an unsupported configuration",
         ));
     println!(
-        "E3_UNSUPPORTED_CONFIG_TRIPWIRE_RED exit=nonzero marker=unsupported-configuration-rejection"
+        "RACK_LOCAL_UNSUPPORTED_CONFIG_REFUSED exit=nonzero marker=unsupported-configuration-rejection"
     );
 }

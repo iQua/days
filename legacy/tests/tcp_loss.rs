@@ -13,7 +13,7 @@ fn k4_lossy_analogue_completes_exact_demand_after_real_drops_and_retransmissions
     let directory = TempDir::new().unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../configs/benchmarks/evaluation/tcp_loss_k4.toml");
-    let config = directory.path().join("e5-legacy-k4-loss.toml");
+    let config = directory.path().join("tcp-loss-k4.toml");
     let logs = directory.path().join("logs");
     let body = fs::read_to_string(source).unwrap().replace(
         "log_path = \"/private/tmp/tcp_loss_k4\"",

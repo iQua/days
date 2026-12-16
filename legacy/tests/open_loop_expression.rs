@@ -59,9 +59,9 @@ fn walk_route(
 
 fn legacy_realization(path: &Path) -> (Vec<HostPair>, RouteMap) {
     let path = path.to_str().unwrap();
-    let (graph, hosts) = build_graph(path).expect("legacy E1 topology");
+    let (graph, hosts) = build_graph(path).expect("legacy open-loop topology");
     let flows = Flow::try_flows_from_config_with_attachments(path, &hosts)
-        .expect("legacy E1 flow lowering");
+        .expect("legacy open-loop flow lowering");
     let forwarding = installed_forwarding_state(&graph, &flows);
     let pairs = flows
         .iter()
@@ -81,17 +81,21 @@ fn legacy_realization(path: &Path) -> (Vec<HostPair>, RouteMap) {
             (key, route)
         })
         .collect::<RouteMap>();
-    assert_eq!(routes.len(), flows.len(), "E1 host pairs must be unique");
+    assert_eq!(
+        routes.len(),
+        flows.len(),
+        "open-loop host pairs must be unique"
+    );
     (pairs, routes)
 }
 
 fn legacy_installed_propagation(path: &Path) -> BTreeSet<u64> {
     let path = path.to_str().unwrap();
-    let (_, hosts) = build_graph(path).expect("legacy E1 topology");
+    let (_, hosts) = build_graph(path).expect("legacy open-loop topology");
     let flows = Flow::try_flows_from_config_with_attachments(path, &hosts)
-        .expect("legacy E1 flow lowering");
+        .expect("legacy open-loop flow lowering");
     let installed = installed_host_attachment_state(path, &hosts, &flows)
-        .expect("E1 scalar link propagation must activate the installed physical stages");
+        .expect("open-loop scalar link propagation must activate the installed physical stages");
     std::iter::once(installed.physical.propagation_ns)
         .chain(
             installed
@@ -118,7 +122,7 @@ fn days_host_topology(image: &SimulationImage) -> BTreeMap<u64, usize> {
 }
 
 fn days_realization(path: &Path) -> (Vec<HostPair>, RouteMap) {
-    let image = compile_config(path).expect("Days E1 lowering");
+    let image = compile_config(path).expect("Days open-loop lowering");
     let host_topology = days_host_topology(&image);
     let nodes = image
         .nodes
@@ -166,7 +170,7 @@ fn days_realization(path: &Path) -> (Vec<HostPair>, RouteMap) {
     assert_eq!(
         routes.len(),
         image.flows.len(),
-        "E1 host pairs must be unique"
+        "open-loop host pairs must be unique"
     );
     (pairs, routes)
 }
@@ -185,7 +189,7 @@ fn assert_canonical_cross_pod_routes(routes: &RouteMap) -> (usize, usize) {
         assert_eq!(
             route.len(),
             4,
-            "cross-pod E1 route must have four switch links"
+            "cross-pod open-loop route must have four switch links"
         );
         let nodes = [route[0].0, route[0].1, route[1].1, route[2].1, route[3].1];
         let source_switch = source % EDGE_SWITCHES;
@@ -208,7 +212,7 @@ fn assert_canonical_cross_pod_routes(routes: &RouteMap) -> (usize, usize) {
         );
         assert!(
             (2 * EDGE_SWITCHES..2 * EDGE_SWITCHES + 256).contains(&nodes[2]),
-            "E1 route must traverse a core switch"
+            "open-loop route must traverse a core switch"
         );
         assert_eq!(
             (nodes[2] - 2 * EDGE_SWITCHES) / EDGE_SWITCHES_PER_POD,
@@ -251,32 +255,41 @@ fn route_digest(routes: &RouteMap) -> u64 {
 }
 
 #[test]
-fn full_e1_family_realizes_the_same_matrix_and_ecmp_paths_as_days() {
+fn full_open_loop_family_realizes_the_same_matrix_and_ecmp_paths_as_days() {
     let expected_pairs = (0..HOSTS).map(expected_pair).collect::<Vec<_>>();
     let mut path_digests = BTreeSet::new();
 
     for load in ["10", "30", "60", "90"] {
         let path = fixture(load);
-        days_legacy::validate_config(path.to_str().unwrap()).expect("strict E1 validation");
+        days_legacy::validate_config(path.to_str().unwrap()).expect("strict open-loop validation");
         let (legacy_pairs, legacy_routes) = legacy_realization(&path);
         let (days_pairs, days_routes) = days_realization(&path);
 
-        assert_eq!(legacy_pairs, expected_pairs, "legacy E1 load {load} matrix");
-        assert_eq!(days_pairs, expected_pairs, "Days E1 load {load} matrix");
-        assert_eq!(legacy_routes, days_routes, "E1 load {load} physical routes");
+        assert_eq!(
+            legacy_pairs, expected_pairs,
+            "legacy open-loop load {load} matrix"
+        );
+        assert_eq!(
+            days_pairs, expected_pairs,
+            "Days open-loop load {load} matrix"
+        );
+        assert_eq!(
+            legacy_routes, days_routes,
+            "open-loop load {load} physical routes"
+        );
         let legacy_propagation = legacy_installed_propagation(&path);
         assert_eq!(
             legacy_propagation,
             BTreeSet::from([1000]),
-            "legacy E1 load {load} installed propagation"
+            "legacy open-loop load {load} installed propagation"
         );
         assert!(
             compile_config(&path)
-                .expect("Days E1 propagation image")
+                .expect("Days open-loop propagation image")
                 .links
                 .iter()
                 .all(|link| link.propagation_ns == 1000),
-            "Days E1 load {load} link propagation"
+            "Days open-loop load {load} link propagation"
         );
         assert_eq!(
             legacy_pairs
@@ -285,7 +298,7 @@ fn full_e1_family_realizes_the_same_matrix_and_ecmp_paths_as_days() {
                 .collect::<BTreeSet<_>>()
                 .len(),
             EDGE_SWITCHES,
-            "E1 must have one structural switch pair per edge switch"
+            "the open-loop workload must have one structural switch pair per edge switch"
         );
         assert!(
             legacy_pairs
@@ -294,13 +307,16 @@ fn full_e1_family_realizes_the_same_matrix_and_ecmp_paths_as_days() {
         );
         let (aggregation_choices, cores) = assert_canonical_cross_pod_routes(&legacy_routes);
         assert_eq!(aggregation_choices, EDGE_SWITCHES_PER_POD);
-        assert_eq!(cores, 256, "E1 ECMP must exercise the full core layer");
+        assert_eq!(
+            cores, 256,
+            "open-loop ECMP must exercise the full core layer"
+        );
 
         let matrix = matrix_digest(&legacy_pairs);
         let paths = route_digest(&legacy_routes);
         path_digests.insert(paths);
         println!(
-            "E1_EXPRESSION load={load} flows={} switch_pairs={} hosts_per_pair={} propagation_ns=1000 matrix_fnv64={matrix:016x} path_fnv64={paths:016x} aggregation_choices={aggregation_choices} cores={cores}",
+            "OPEN_LOOP_EXPRESSION load={load} flows={} switch_pairs={} hosts_per_pair={} propagation_ns=1000 matrix_fnv64={matrix:016x} path_fnv64={paths:016x} aggregation_choices={aggregation_choices} cores={cores}",
             legacy_pairs.len(),
             EDGE_SWITCHES,
             HOSTS_PER_EDGE,
@@ -323,7 +339,7 @@ fn modified_fixture(original: &str) -> NamedTempFile {
 #[test]
 fn expression_comparators_detect_the_historical_substitutions() {
     let original_path = fixture("10");
-    let original = fs::read_to_string(&original_path).expect("E1 fixture");
+    let original = fs::read_to_string(&original_path).expect("open-loop fixture");
     let (expected_pairs, expected_routes) = days_realization(&original_path);
 
     let random_body = original.replacen("pairing = \"SwitchOffsetHalf\"\n", "", 1);
