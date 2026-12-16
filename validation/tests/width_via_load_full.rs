@@ -102,7 +102,7 @@ fn offered_host_load_percent(fixture: Fixture) -> f64 {
 }
 
 #[test]
-fn width_via_load_full_fixtures_hold_the_t13f_design_invariants() {
+fn full_host_load_sweep_preserves_fabric_and_hits_load_targets() {
     let mut previous_flow_count = 0;
 
     for fixture in FIXTURES {

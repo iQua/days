@@ -94,7 +94,7 @@ fn read_fixture(path: &Path) -> toml::Table {
 }
 
 #[test]
-fn width_via_load_fixtures_hold_the_t13e_design_invariants() {
+fn width_sweep_changes_load_at_fixed_fabric_size() {
     let mut previous_generator_count = 0;
 
     for fixture in FIXTURES {

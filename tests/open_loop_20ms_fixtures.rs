@@ -62,7 +62,7 @@ const POINTS: [(u32, &str, u64, u64, i64); 4] = [
 ];
 
 /// Corresponding 20 us fixture, interval in ns and frozen `sourced_packets` count.
-const E1_POINTS: [(&str, u64, u128); 4] = [
+const OPEN_LOOP_POINTS: [(&str, u64, u128); 4] = [
     ("open_loop_k32_load_10.toml", 1_232, 139_264),
     ("open_loop_k32_load_30.toml", 411, 401_408),
     ("open_loop_k32_load_60.toml", 205, 802_816),
@@ -200,8 +200,8 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 /// `evaluation_fixture_anchors.rs`. At loads of 10%, 30%, 60% and 90%, each of the
 /// 8,192 flows must emit 17, 49, 98 and 146 packets respectively.
 #[test]
-fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
-    for (name, interval_ns, frozen_sourced) in E1_POINTS {
+fn the_emission_model_reproduces_the_frozen_open_loop_sourced_anchors() {
+    for (name, interval_ns, frozen_sourced) in OPEN_LOOP_POINTS {
         let short = open_loop::Traffic::read(name);
         assert_eq!((short.horizon_ns, short.interval_ns), (20_000, interval_ns));
         let per_flow = emissions_admitted(short.horizon_ns, short.interval_ns);
@@ -222,7 +222,7 @@ fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
 /// Compare the fabric, routing, seed, threading, flow count, pairing and packet timing
 /// in the parsed tables so both runs offer the same traffic at each load.
 #[test]
-fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
+fn open_loop_20ms_changes_only_horizon_budget_and_log_path() {
     for (load, long_name, _, _, _) in POINTS {
         let short_name = format!("open_loop_k32_load_{load:02}.toml");
         let short = fixture_table(&short_name);
@@ -289,7 +289,7 @@ fn e1long_horizon_is_gedes_twenty_thousand_thousand_nanosecond_timeslots() {
 /// For a budget of N packets at interval I, the last funded emission must fall within
 /// the 20 ms horizon and the next must fall beyond it. These bounds determine N uniquely.
 #[test]
-fn e1long_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon() {
+fn open_loop_20ms_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon() {
     for (_, name, interval_ns, per_flow, size) in POINTS {
         let config = fixture_table(name);
         let traffic = &config["flow_set"][0]["traffic"];
@@ -340,9 +340,9 @@ fn e1long_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon(
 /// at 10% load, under 7% of the 20 ms span. The larger budget must place the last
 /// emission at or beyond 99.9% of the span.
 #[test]
-fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
+fn open_loop_20ms_stays_active_after_short_budget_drains() {
     for ((_, name, interval_ns, per_flow, _), (short_name, _, _)) in
-        POINTS.into_iter().zip(E1_POINTS)
+        POINTS.into_iter().zip(OPEN_LOOP_POINTS)
     {
         let short = open_loop::Traffic::read(short_name);
         let long = open_loop::Traffic::read(name);
@@ -355,11 +355,11 @@ fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
             (1_000, per_flow)
         );
         assert_eq!(long.horizon_ns, HORIZON_NS);
-        let e1_last = (short.packets_per_flow - 1) * short.interval_ns;
+        let open_loop_last = (short.packets_per_flow - 1) * short.interval_ns;
         let long_last = (long.packets_per_flow - 1) * long.interval_ns;
         assert!(
-            e1_last * 100 < HORIZON_NS * 7,
-            "{name}: E1's budget was expected to drain inside 7% of the span, got {e1_last} ns"
+            open_loop_last * 100 < HORIZON_NS * 7,
+            "{name}: E1's budget was expected to drain inside 7% of the span, got {open_loop_last} ns"
         );
         assert!(
             long_last * 1_000 >= HORIZON_NS * 999,
@@ -370,7 +370,7 @@ fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
 
 /// Compare both pacing and the measured 2 us prefix against the short fixtures' values.
 #[test]
-fn e1long_achieved_offered_load_matches_e1s_disclosed_values() {
+fn open_loop_20ms_matches_short_run_pacing_and_2us_load() {
     for (load, name, _, per_flow, _) in POINTS {
         open_loop::check_load(name, load, HORIZON_NS, per_flow);
     }
@@ -379,7 +379,7 @@ fn e1long_achieved_offered_load_matches_e1s_disclosed_values() {
 /// Compare analytical packet totals for all four loads with GeDES `tx_packets` over 20 ms.
 /// Only the 10% anchor simulates the full span.
 #[test]
-fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
+fn open_loop_20ms_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
     const EXPECTED: [u128; 4] = [132_988_928, 398_639_104, 799_219_712, 1_195_917_312];
     // GeDES `tx_packets` at 10%, 30%, 60% and 90% load over 20 ms.
     const GEDES_TX: [u128; 4] = [132_980_736, 398_958_592, 797_917_184, 1_196_875_776];
@@ -491,7 +491,7 @@ fn static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point() {
 /// Register each load separately so a failure at one load leaves the others runnable.
 /// Pin the measured drop count alongside the complete-state fingerprint to catch changes
 /// in routing, queueing or pacing.
-macro_rules! e1long_anchor {
+macro_rules! open_loop_20ms_anchor {
     (
         $test:ident, $fixture:literal, $horizon:expr,
         $sourced:literal, $percent:literal, $dropped:literal, $bytes:literal, $fnv:literal
@@ -536,8 +536,8 @@ macro_rules! e1long_anchor {
 // of 8.6 us each. They pin losses and backend identity while every flow still has ample
 // budget. They cannot establish delivery over the full 20 ms.
 
-e1long_anchor!(
-    e1long_load10_anchor_is_drop_free_and_identical_across_local_backends,
+open_loop_20ms_anchor!(
+    open_loop_20ms_load10_anchor_is_drop_free_and_identical_across_local_backends,
     "open_loop_20ms_k32_load_10.toml",
     None,
     132_988_928,
@@ -546,8 +546,8 @@ e1long_anchor!(
     70_900_544,
     0x9f9e_8d13_e311_1ff2
 );
-e1long_anchor!(
-    e1long_load30_prefix_anchor_is_identical_across_local_backends,
+open_loop_20ms_anchor!(
+    open_loop_20ms_load30_prefix_anchor_is_identical_across_local_backends,
     "open_loop_20ms_k32_load_30.toml",
     Some(200_000),
     3_989_504,
@@ -556,8 +556,8 @@ e1long_anchor!(
     172_686_274,
     0x642e_36cd_58f8_f5bb
 );
-e1long_anchor!(
-    e1long_load60_prefix_anchor_is_identical_across_local_backends,
+open_loop_20ms_anchor!(
+    open_loop_20ms_load60_prefix_anchor_is_identical_across_local_backends,
     "open_loop_20ms_k32_load_60.toml",
     Some(200_000),
     7_995_392,
@@ -566,8 +566,8 @@ e1long_anchor!(
     776_891_569,
     0xa605_defe_7f00_8d65
 );
-e1long_anchor!(
-    e1long_load90_prefix_anchor_is_identical_across_local_backends,
+open_loop_20ms_anchor!(
+    open_loop_20ms_load90_prefix_anchor_is_identical_across_local_backends,
     "open_loop_20ms_k32_load_90.toml",
     Some(200_000),
     11_960_320,

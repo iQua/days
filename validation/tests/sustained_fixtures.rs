@@ -107,7 +107,7 @@ fn endpoint_pairs(name: &str) -> Vec<(usize, usize)> {
 }
 
 #[test]
-fn sustained_fixtures_hold_the_t15e_design_invariants() {
+fn sustained_load_fixtures_keep_short_run_pairs_and_pin_stop_times() {
     for fixture in SUSTAINED_FIXTURES {
         let config = read_fixture(&fixture_path(fixture.sustained_name));
         let flow_sets = config["flow_set"]

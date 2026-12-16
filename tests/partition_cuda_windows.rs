@@ -253,7 +253,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 
 #[test]
 #[ignore = "P18 stage 2b release gate"]
-fn b4_window_device_partitions_equal_scalar() {
+fn gpt13b_window_device_partitions_equal_scalar() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
@@ -263,7 +263,7 @@ fn b4_window_device_partitions_equal_scalar() {
 /// module adds three export/import counters to the control plane before admission.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
-fn b4_partition_admission_uses_one_channel_directory() {
+fn gpt13b_partition_admission_uses_one_channel_directory() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     assert_eq!(image.channels.len(), 640);
     for (policy, production_bytes) in [
@@ -305,7 +305,7 @@ fn b4_partition_admission_uses_one_channel_directory() {
 
 #[test]
 #[ignore = "P18 stage 2b release gate; set DAYS_AICB_M2S"]
-fn m2s_window_device_partitions_equal_scalar() {
+fn moe_128_gbs64_window_device_partitions_equal_scalar() {
     let source = std::env::var_os("DAYS_AICB_M2S").expect("DAYS_AICB_M2S names the M2s trace");
     let directory = tempfile::TempDir::new().expect("temp dir");
     for file in ["moe-w128-tp2-ep32-gbs64-simai.toml", "SimAI.conf"] {
