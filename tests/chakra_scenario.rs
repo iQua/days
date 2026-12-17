@@ -119,7 +119,7 @@ fn gpt13b_chakra_and_aicb_differ_only_in_ring_and_duration() {
     );
 }
 
-/// The 51 ordered duration pairs recorded by the P19 probe, including the three data forks.
+/// The 51 duration pairs in trace order, including all three data forks.
 fn mini_moe_128_gbs64_durations() -> Vec<(u64, u64)> {
     let mut durations = vec![(3_876, 3_466)];
     for _ in 0..11 {

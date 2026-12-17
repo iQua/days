@@ -1,9 +1,8 @@
 //! End-to-end integration tests for `leanguard-run --engine days`.
 //!
-//! Covers every Days LeanGuard checker family (single-log, companion-joined,
-//! and witness-directory modes): one real scenario ACCEPTs and a single-field
-//! CSV mutation REJECTs, plus `--exclusive-horizon-ns`, `--coverage`, and
-//! L21 non-empty `log_path` refusal.
+//! Check single-log, companion-joined and witness-directory modes. Each checker must accept a
+//! real scenario and reject a single-field CSV mutation. Also cover `--exclusive-horizon-ns`,
+//! `--coverage` and refusal to write to a nonempty log directory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -508,7 +507,7 @@ fn days_engine_refuses_non_empty_log_path_and_invalid_cross_engine_flags() {
     fs::create_dir(&logs).unwrap();
     fs::write(logs.join("stale.csv"), "keep\n").unwrap();
 
-    // L21 refusal via TOML `log_path`.
+    // Reject a nonempty TOML `log_path` before running any checker or overwriting files.
     let config = tmp.path().join("with_log_path.toml");
     let base = fs::read_to_string(repo_path("configs/leanguard/sched_drr.toml")).unwrap();
     fs::write(
@@ -542,7 +541,7 @@ fn days_engine_refuses_non_empty_log_path_and_invalid_cross_engine_flags() {
         "keep\n"
     );
 
-    // L21 refusal via CLI `--log-path`.
+    // The same rule applies to the CLI override `--log-path`.
     let refused_override = run_days(
         &repo_path("configs/leanguard/sched_drr.toml"),
         &logs,

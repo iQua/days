@@ -258,7 +258,7 @@ mod pipe {
     use std::process::{Child, Stdio};
     use std::time::Duration;
 
-    // 408 rounds (P21 RFC 9438 CUBIC) fit in the observer ring and exceed the OS pipe capacity.
+    // The 408 RFC 9438 CUBIC rounds fit in the observer ring and exceed the OS pipe capacity.
     const ARGS: &[&str] = &[
         "record",
         "--live",
@@ -580,10 +580,10 @@ fn metal_capacity_retry_drops_unsent_backlog_on_both_live_modes() {
     let dir = tempfile::tempdir().unwrap();
     let pulse = std::fs::read_to_string(PULSE).unwrap();
     for exact in [false, true] {
-        // Host 0 overflows its stock 2,048-packet queue near 6.15 ms on the
-        // reviewer's long.toml (750 ns spacing, 7.5 ms cut). For debug --exact,
-        // 500 ns spacing hits the same 2,049-packet stock overflow near 2.05 ms
-        // so the full retry finishes well inside the 5 s blocked-socket bound.
+        // With 750 ns spacing, host 0 fills its 2,048-packet queue near 6.15 ms,
+        // before the 7.5 ms cutoff. In debug mode, --exact uses 500 ns spacing
+        // to reach the same overflow near 2.05 ms and finish the full retry
+        // within the 5 s blocked-socket bound.
         let (spacing, cut) = if exact {
             ("0.0000005", "2500000")
         } else {

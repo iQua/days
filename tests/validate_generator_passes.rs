@@ -1,17 +1,9 @@
-//! P16 H4: validation passes over each host's generator table a fixed number of times, however
-//! many queue-pair receivers the image holds.
+//! Count calls to each host's generator iterator during Metal validation. The number of
+//! passes must stay constant as the number of queue pairs per host grows.
 //!
-//! `validate_generators` checked each DCQCN and RoCE receiver's generator kind with a scan over
-//! every host's generators, so validation cost grew with receivers times generators: on P16 G2's
-//! RESUME-scan gate (5 hosts, 8k stage queue pairs per host) it was most of the validation
-//! instructions, and at the flagship's queue-pair counts it would not finish. The counter
-//! (`planner-test-hooks`) counts calls of the per-host generator iterator.
-//!
-//! P16 H3 part 2B: the same holds for the checks that look up one flow's generator at its source
-//! host (each RoCE pacing-timer token, each CNP, feedback and RoCE packet, each flow whose
-//! feedback class differs from its data class). A scan of the host's table per lookup cost
-//! queue pairs squared per host: at the flagship (about 14,000 queue pairs per host) validation
-//! did not finish the lowering in 8 minutes.
+//! Receiver checks and source lookups for pacing timers, CNPs, feedback, RoCE packets and
+//! distinct feedback classes all need individual generators. Scanning the host's table for
+//! each lookup would make validation quadratic in the number of queue pairs per host.
 #![cfg(feature = "test")]
 
 use std::path::PathBuf;
@@ -19,8 +11,8 @@ use std::path::PathBuf;
 use days::scenario::compile_config;
 use days_executor::{Backend, SimulationImage, take_generator_passes_for_testing, validate};
 
-/// P16 G2's RESUME-scan gate fabric with `k` RoCE RingAllReduce collectives over five hosts: `8k`
-/// stage queue pairs per host, each with a receiver at its target.
+/// Each of the `k` RoCE RingAllReduce collectives spans five hosts and adds `2 × (5 − 1) = 8`
+/// stage queue pairs per host, for `40 × k` receivers in total.
 fn ring_image(k: usize) -> SimulationImage {
     let mut text = String::from(
         "seed = 42\nedges = [[0, 1], [1, 2], [2, 3], [3, 4]]\nhosts = [0, 1, 2, 3, 4]\n\
@@ -88,9 +80,7 @@ fn validation_passes_over_each_host_generator_table_a_fixed_number_of_times() {
     );
 }
 
-/// Validation's passes over one host's generator table. It was 53 until P16 H3 part 2B, when the
-/// PFC headroom check began bounding every controlled link's frames in one pass instead of one
-/// pass per PFC ingress monitor (19), and validate_flows began checking each host's table order
-/// once (20). The shared time horizon now takes the longest timer interval during the service
-/// pass, eliminating the separate latest-departure scan (19).
+/// Passes over one host's generator table. The PFC headroom check bounds frames for all
+/// controlled links in one pass. Flow validation checks table order once per host, and the
+/// service-time pass also finds the longest timer interval for the shared time horizon.
 const PASSES_PER_HOST: usize = 19;

@@ -68,7 +68,7 @@ fn k48_wide_sizing_dry_run_is_host_only_and_reproduces_load30_arenas() {
             "tcp_state",
         ]
     );
-    // P18 ring writes: the 2,907,067,776-byte staging plane is the one-word placeholder.
+    // Direct ring writes reduce the 2,907,067,776-byte staging plane to one word.
     assert!(
         stdout.contains("record=device_sizing_plane index=20 name=remote_staging words=1 bytes=8 ")
     );
@@ -80,19 +80,17 @@ fn k48_wide_sizing_dry_run_is_host_only_and_reproduces_load30_arenas() {
         13 * FLOWS,
         13 * FLOWS * 8
     )));
-    // T21 fix 2 appended the per-round FEL root cache to `stream_state`: two words per LP. O2.12
-    // additionally sizes stream records at their exact 11/5/10-word physical widths. The literals
-    // below exclude the root-cache region so that its size remains image-derived.
+    // The baseline counts 11 words per channel record, 5 per service record and 10
+    // per generator record. Derive round scratch separately from the LP count,
+    // including two words per LP for cached event queue roots.
     const LOWERED_LPS: usize = 147_456;
     let round_scratch_bytes = days_executor::device_sizing::round_scratch_words(LOWERED_LPS)
         .expect("round scratch must size")
         * std::mem::size_of::<u64>();
-    // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
-    // one word for each of the image's 5,530 generator streams (one per flow, above).
+    // Static LP stream lists omit one ID word for each of the 5,530 generator streams.
     let generator_id_bytes = FLOWS * std::mem::size_of::<u64>();
-    // P18 ring writes: a streams plan stages nothing, so `stream_state` no longer holds one channel
-    // id per staging slot. The plan staged 30,281,956 records (363,383,472 words of 12-word
-    // records in the `remote_staging` plane at `5c7629ff`).
+    // Direct ring writes omit one channel ID per staging slot in `stream_state`.
+    // The baseline has 363,383,472 words / 12 words per record = 30,281,956 slots.
     const STAGING_SLOTS: usize = 363_383_472 / 12;
     let staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
     assert!(stdout.contains(&format!(

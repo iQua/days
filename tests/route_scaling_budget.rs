@@ -1,25 +1,23 @@
-//! P14 route budget contract: shortest-path route search on a fat tree does work in proportion to
-//! the sources it routes from, not to every flow times the whole fabric.
+//! Fat-tree route search shares a shortest-path tree across flows from the same source
+//! edge switch. Bound the work and memory needed to build those trees.
 //!
 //! Lowering routes each flow between its hosts' edge switches over the switch graph of a k-ary fat
 //! tree: `N = 5k^2/4` switches, `E = k^3/2` links, `k^2/2` edge switches, and `k^3/4` hosts. The
 //! scenarios are the frontier's traffic (`configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml`)
-//! on a k=16 and a k=32 fat tree, one flow per host: 1,024 and 8,192 flows. Every entity grows 8x
-//! except the switch graph's nodes (4x), and its links and each search's work (8x).
+//! on k=16 and k=32 fat trees, one flow per host. Doubling k multiplies switches by four
+//! and links, hosts and flows by eight (1,024 to 8,192 flows).
 //!
 //! A search from an edge switch to an edge switch in another pod pushes every switch and examines
 //! about `1.8 E` candidate neighbours before it pops its target at depth four, so searching once
 //! per flow costs about `F x 1.8 E` examinations. Two models of the step:
 //!
-//! * **per-flow search** (what lowering did before P14 route): examinations per routed flow grow as
-//!   `E`, i.e. **8x**; allocated bytes grow as `F x N` (a score and predecessor slot per switch and a
-//!   heap per search), i.e. **32x**;
-//! * **one search tree per source edge switch** (P14 route): the search from `s` runs to exhaustion
-//!   once, and every flow from `s` reads its route from that tree. An exhaustive search pops every
-//!   switch once and examines each of its neighbours, `2E` examinations. With every edge switch a
-//!   source, examinations total `(k^2/2) x 2E = k^5/2`, so per routed flow they grow as
-//!   `k^5 / k^3 = k^2`, i.e. **4x**; allocated bytes grow as `F` plus one search's scratch, i.e.
-//!   **8x**.
+//! * **Per-flow search.** Examinations per routed flow grow as `E` (**8x**). Allocation
+//!   grows as `F x N` (**32x**) for a score and predecessor per switch and a heap per search.
+//! * **One tree per source edge switch.** Every flow from `s` reads its route from the same
+//!   exhaustive search. It pops each switch once and examines every neighbour, giving `2E`
+//!   examinations. With every edge switch a source, examinations total `(k^2/2) x 2E = k^5/2`.
+//!   Dividing by `F = k^3/4` gives `2k^2` examinations per routed flow (**4x**). Allocation
+//!   grows with `F` plus one search's scratch (**8x**).
 //!
 //! Each bound is the geometric midpoint of the two models, the convention of
 //! `tests/host_scaling_budget.rs`: `sqrt(8 x 4) = 5.66` for examinations per routed flow and
@@ -69,10 +67,8 @@
 //! flow and is not the search's scratch, so neither counter sees it, and it is far below what the
 //! time case can resolve. At the frontier (k=32: 1,280 switches, 262,144 routes) one byte per switch
 //! cleared per route is 335.5 MB of stores summed over all route workers, against the 29,584
-//! neighbour examinations per inter-pod route that per-flow search cost. Closing the gap would take
-//! a structural guard: a counted wrapper type for every node-length routing buffer (zero-sized in
-//! production, as `p14/scan` pinned its stage view) plus an `xtask audit` rule that rejects
-//! node-count-sized buffers in `src/topos/route.rs` outside that type.
+//! neighbour examinations per inter-pod search. Detecting such clears would require counting
+//! writes to every node-sized routing buffer and checking that no buffer bypasses the counter.
 //!
 //! How to run each case:
 //! * examinations, lowering allocated bytes, and the route table's scratch writes and allocated

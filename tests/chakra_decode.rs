@@ -161,7 +161,7 @@ fn unknown_fields_do_not_displace_understood_values() {
     );
 }
 
-// The reviewer's rank 3 COMP -> AllReduce -> COMP, with a suffix in comm_size.
+// Encode rank 3's COMP -> AllReduce -> COMP sequence with a suffix in `comm_size`.
 fn reviewed_all_reduce(size_suffix: &[u8]) -> Vec<u8> {
     let mut wire = vec![0, 2, 0x18, 4]; // default metadata and first COMP
     let mut collective = vec![0x08, 1, 0x18, 7, 0x20, 0, 0x52];

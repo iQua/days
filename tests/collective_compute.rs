@@ -516,7 +516,7 @@ after = "a"
 
 #[test]
 fn compute_hosts_must_be_configured_host_attachments() {
-    // Review F1: a root compute group naming a non-host must fail lowering, not panic.
+    // Lowering must report the invalid host whether the ID is absent or belongs to a switch.
     let config = |hosts: &str| {
         format!(
             r#"

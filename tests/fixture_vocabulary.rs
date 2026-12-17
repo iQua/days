@@ -1,17 +1,7 @@
-//! T21 (P12 wave-4) scenario-vocabulary gates.
-//!
-//! The wave-4 showcase fixtures need three things the image compiler did not express:
-//!
-//! 1. **Per-tier link propagation.** `LinkDescriptor` already carries a per-link
-//!    `propagation_ns`, but lowering stamped one global `link.propagation_ns` onto every link, so
-//!    a heterogeneous-delay fabric (F-HET) was unreachable from configuration.
-//! 2. **Deterministic structural traffic matrices.** `flow_set` only ever sampled random endpoint
-//!    pairs, so the GeDES-matched permutation matrix E1 needs (host *i* to the host at the same
-//!    rack ordinal half the fabric away) could not be stated.
-//! 3. **A non-fat-tree, non-torus topology.** F-TOPO's capability row needs one.
-//!
-//! All three are host-side lowering vocabulary. No executor semantics change, and every default
-//! path is byte-identical to `89ec7c4` — the frozen anchors in `evaluation_fixture_anchors.rs` are the gate.
+//! Check per-tier fat-tree link delays, Dragonfly topology, structural flow pairings and ECMP.
+//! `SameSwitchNext` pairs hosts on the same edge switch. `SwitchOffsetHalf` preserves each
+//! host's rack ordinal and moves halfway around the edge switches to match GeDES.
+//! `evaluation_fixture_anchors.rs` checks byte identity for the default settings.
 
 use std::fs;
 use std::path::PathBuf;
@@ -276,18 +266,15 @@ fn unknown_pairing_policies_are_refused_by_name() {
     );
 }
 
-/// `PairingPolicy::Random` is the default and must keep drawing from the endpoint RNG exactly as
-/// it did before T21 — the structural policies draw nothing.
+/// The default `PairingPolicy::Random` draws endpoints from the RNG. Structural pairings must
+/// leave the stream unchanged.
 #[test]
 fn default_pairing_is_random_and_structural_pairings_do_not_draw_from_the_endpoint_rng() {
     assert_eq!(PairingPolicy::default(), PairingPolicy::Random);
 
-    // The structural set carries flow_count = 2 and the random set flow_count = 4 SO THAT THE
-    // STRUCTURAL SET IS EXPANDED FIRST. `canonical_flows` sorts flow sets before expanding them
-    // and `flow_count` is `FlowSetKey`'s leading field, so a structural set with the LARGER count
-    // would be expanded after the random one and could not perturb it -- the test would have no
-    // red capability at all. Verified red: injecting one `rng.random()` draw into the structural
-    // branch of `canonical_flows` fails this assertion.
+    // `flow_count` leads `FlowSetKey`, so `canonical_flows` expands the two structural flows
+    // before the four random flows. A stray draw in the structural branch would change the
+    // random endpoints checked below.
     let mixed = r#"
 seed = 21
 duration = 0.00001
@@ -424,11 +411,8 @@ fn host_topology_identities(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Equal-cost multipath (T21/P12). The single-path table returns one path per switch pair, and its
-// equal-cost tie-break is `BinaryHeap` sift order rather than any stated rule -- `MinScoredNode`'s
-// `cmp` returns `Ordering::Equal` on a score tie and never consults node identity. The result is
-// severe concentration PER SOURCE POD: one aggregation group and one core switch for every
-// cross-pod route leaving a pod. That is not what any external P12 arm runs.
+// Single-path routing picks one path per switch pair. On equal costs, `MinScoredNode::cmp`
+// ignores node identity, so the choice depends on the sift order of `BinaryHeap`.
 // ---------------------------------------------------------------------------------------------
 
 use days::topos::route::{
@@ -457,19 +441,13 @@ drop = "TailDrop"
         .0
 }
 
-/// The defect the policy exists to remove, stated as a test so it cannot silently come back.
+/// Compare route concentration on a k = 8 fat tree. Across all cross-pod pairs, single-path
+/// routing uses at most eight cores while ECMP reaches all sixteen.
+/// With the offset permutation `s -> (s + S/2) mod S`, single-path routes from each pod use
+/// exactly one aggregation group and one core. Together the eight pods reach three cores.
 ///
-/// Two different statements, measured separately, because conflating them is how this became an
-/// overclaim once already:
-///
-/// * Over the FULL cross-pod pair set the concentration is partial — each pod reaches three of
-///   four aggregation groups, and the fabric reaches 3 of 16 cores.
-/// * Under E1's OWN matrix, the offset permutation `s -> (s + S/2) mod S`, it is total per source
-///   pod: exactly one aggregation group and exactly one core switch per pod. That is the claim
-///   the E1 and E2 fixture headers make, so it is pinned in the shape those fixtures use.
-///
-/// Fabric-wide it is never a single switch. On E1's k = 32 matrix the single-path table reaches
-/// 6 distinct cores of 256, the busiest carrying 272 of 512 edge-switch pairs (53%).
+/// The k = 32 offset matrix also concentrates traffic. Single-path routing reached 6 of 256
+/// cores, with the busiest carrying 272 of 512 edge-switch pairs (53%).
 #[test]
 fn single_path_routing_concentrates_every_pod_on_one_aggregation_group_and_one_core() {
     let graph = k8_fat_tree();
@@ -509,7 +487,7 @@ fn single_path_routing_concentrates_every_pod_on_one_aggregation_group_and_one_c
     let ecmp_cores = cores(&ecmp);
     assert_eq!(ecmp_cores.len(), 16, "ECMP must reach every core switch");
 
-    // Per source pod, the single-path table collapses to one aggregation group and one core.
+    // Group the aggregation choices and core switches by source pod.
     let mut by_pod = std::collections::BTreeMap::<
         usize,
         (
@@ -528,9 +506,7 @@ fn single_path_routing_concentrates_every_pod_on_one_aggregation_group_and_one_c
             }
         }
     }
-    // Over the FULL cross-pod pair set the collapse is partial, not total: each pod reaches three
-    // of four aggregation groups. Asserting "one" here would be the overclaim this test exists to
-    // prevent.
+    // Across all destinations, each pod reaches fewer than four groups and at most four cores.
     assert_eq!(by_pod.len(), 8, "every pod must source cross-pod traffic");
     for (pod, (aggregation_groups, pod_cores)) in &by_pod {
         assert!(
@@ -539,8 +515,7 @@ fn single_path_routing_concentrates_every_pod_on_one_aggregation_group_and_one_c
         );
     }
 
-    // E1's own matrix shape -- the offset permutation s -> (s + S/2) mod S -- is where the
-    // collapse becomes total, and that is the claim the E1 and E2 headers make.
+    // The half-fabric offset pairs each source edge switch with just one destination.
     let offset_pairs = (0..32_usize)
         .map(|s| (s, (s + 16) % 32))
         .collect::<Vec<_>>();

@@ -1,6 +1,5 @@
-//! P14 T4(a): a TCP ring all-reduce whose shared link drops data completes through
-//! retransmission, identically on Scalar and CPU, and its stage completions still follow the
-//! acknowledgement and in-order-frontier rules.
+//! A TCP ring all-reduce recovers from shared-link drops by retransmitting. Scalar and CPU must
+//! agree on the result, and each stage must respect ACK and in-order delivery dependencies.
 
 #[path = "collective_tcp.rs"]
 #[allow(dead_code)]

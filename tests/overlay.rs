@@ -86,7 +86,7 @@ fn both_directions_and_safe_windows_use_the_edge_in_input_order() {
 fn uniform_edges_and_display_keep_the_original_image() {
     let original = lower(GRAPH).unwrap();
     let frozen = image_fnv::fingerprint(&original);
-    // Updated for P21's `TcpCubic::w_est_scaled` field (+53 bytes in `{:#?}`).
+    // The debug rendering includes 53 bytes for `TcpCubic::w_est_scaled`.
     assert_eq!(
         (frozen.debug_bytes, frozen.debug_fnv1a64),
         (15_063, 0x595a5fc084099930)

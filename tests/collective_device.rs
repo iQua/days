@@ -191,11 +191,9 @@ duration_ns = 7000
 after = "a"
 "#;
 
-/// One compute group released into three collectives on the same ranks, a TCP ring, a TCP AllGather
-/// and a RoCE AllGather: each compute timer releases three stages on its host in one event. The
-/// release order (ascending `FlowId`, Scalar's table order) decides the payload sequence and the
-/// host-queue order of the two TCP stages' first windows, so a reversed order changes bytes
-/// (design note §1.2).
+/// Each host's compute timer releases a TCP ring stage, a TCP AllGather stage and a RoCE
+/// AllGather stage in one event. Scalar releases them in ascending `FlowId` order, which
+/// determines payload order and how the first windows of both TCP stages enter the host queue.
 const FANOUT_AFTER_COMPUTE: &str = r#"
 seed = 26
 edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
@@ -272,9 +270,7 @@ pacing_interval_ns = 1000
 retransmit_timeout_ns = 1000000
 "#;
 
-/// The shortest compute interval, 1 ns, between collectives: a release never completes a stage in
-/// its own event (design note §1.2, fact B), so each 1 ns stage finishes one nanosecond after its
-/// release, in a later event.
+/// A 1 ns compute stage finishes in a separate event one nanosecond after its release.
 const ONE_NS_COMPUTE: &str = r#"
 seed = 26
 edges = [[0, 3], [1, 3], [2, 3]]
@@ -323,8 +319,7 @@ duration_ns = 1
 after = "ring"
 "#;
 
-/// A compute deadline exactly at the stop time (review F9): `a` ends at 4 us and `edge` 6 us later,
-/// at the 10 us stop, so Scalar schedules its timer (`deadline <= stop`) and finishes it at the stop.
+/// `a` finishes at 4 us. The 6 us `edge` stage then finishes exactly at the inclusive 10 us stop.
 const COMPUTE_AT_STOP: &str = r#"
 seed = 26
 edges = [[0, 2], [1, 2]]
@@ -480,9 +475,8 @@ fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
     (text.len() as u64, hash)
 }
 
-/// Facts A and B of the release rule (design note §1.2), on Scalar: the fan-out fixture releases two
-/// stages on one host in one event, so the identity suite exercises the release order; and a 1 ns
-/// compute stage finishes exactly 1 ns after its release, in a later event than the release.
+/// Check that the fixtures exercise simultaneous releases of at least three stages on one host
+/// and consecutive compute completions one nanosecond apart.
 #[test]
 fn release_order_and_one_ns_fixtures_exercise_the_release_rule() {
     let all = fixtures();
@@ -543,8 +537,8 @@ fn release_order_and_one_ns_fixtures_exercise_the_release_rule() {
     }
 }
 
-/// Review F9: the `compute-at-stop` fixture schedules a compute timer exactly at the stop, and Scalar
-/// finishes the stage there, so the device's `deadline <= stop` boundary is pinned by identity.
+/// Scalar must finish both dependent stages when their deadlines equal the stop time.
+/// Device runs of the same fixture must reproduce that boundary state.
 #[test]
 fn a_compute_deadline_at_the_stop_finishes_there() {
     let image = fixtures()
@@ -575,8 +569,7 @@ fn a_compute_deadline_at_the_stop_finishes_there() {
     }
 }
 
-/// Every stage image selects the mechanisms build (design note G4): the TCP-only and compute-only
-/// images carry no other mechanism, so without the stage bit they would select the plain build.
+/// Stages alone require the mechanisms kernel, even for TCP-only and compute-only images.
 #[test]
 fn stage_images_select_the_mechanisms_round_kernel() {
     for (name, image) in stage_images() {
@@ -588,9 +581,8 @@ fn stage_images_select_the_mechanisms_round_kernel() {
     }
 }
 
-/// The images exercise what the identity tests rely on: unreleased, released and finished stages
-/// of both transports and of compute at checkpoints, a pending compute timer, and an unreleased
-/// stage queue pair at a host whose data class is paused (the RESUME skip, design note §3.3).
+/// Check that the checkpoints cover gated, active and finished TCP, RoCE and compute stages,
+/// a pending compute timer and a gated queue pair whose data class is paused by PFC.
 #[test]
 fn stage_images_cover_every_stage_state() {
     let images = stage_images();
@@ -696,9 +688,8 @@ mod cuda {
         }
     }
 
-    /// Review F3: the device's own readback while stages are in flight. Each fixture runs on the
-    /// device to its five checkpoint horizons (gated, mid-delivery and running stages, pending
-    /// compute timers, parked stage pairs) and the complete state must equal Scalar's prefix there.
+    /// Compare device readback with Scalar at five horizons across each fixture's departures.
+    /// Fixtures without departures have no intermediate horizons.
     #[test]
     fn cuda_stage_fixtures_match_scalar_at_their_checkpoint_horizons() {
         let mut differing = Vec::new();
@@ -723,8 +714,7 @@ mod cuda {
         );
     }
 
-    /// Deterministic capacity retries of the default plan per fixture (design note §5.2): pinned,
-    /// so a sizing change that adds a retry (each one replays the whole run) fails here.
+    /// Pin the default plan's retry count for each fixture. Each retry replays the entire run.
     #[test]
     fn cuda_stage_fixtures_pin_their_capacity_retries() {
         let mut retries = Vec::new();
@@ -809,9 +799,8 @@ mod metal {
         }
     }
 
-    /// Review F3: the device's own readback while stages are in flight. Each fixture runs on the
-    /// device to its five checkpoint horizons (gated, mid-delivery and running stages, pending
-    /// compute timers, parked stage pairs) and the complete state must equal Scalar's prefix there.
+    /// Compare device readback with Scalar at five horizons across each fixture's departures.
+    /// Fixtures without departures have no intermediate horizons.
     #[test]
     fn metal_stage_fixtures_match_scalar_at_their_checkpoint_horizons() {
         let mut differing = Vec::new();
@@ -836,8 +825,7 @@ mod metal {
         );
     }
 
-    /// Deterministic capacity retries of the default plan per fixture (design note §5.2): pinned,
-    /// so a sizing change that adds a retry (each one replays the whole run) fails here.
+    /// Pin the default plan's retry count for each fixture. Each retry replays the entire run.
     #[test]
     fn metal_stage_fixtures_pin_their_capacity_retries() {
         let mut retries = Vec::new();

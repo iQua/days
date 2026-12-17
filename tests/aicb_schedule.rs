@@ -490,7 +490,8 @@ fn simai_refusals() {
     // The tick narrowing is a SimAI rule only.
     let trace = synthetic(&["r\t-1\t2147483648\tNONE\t0\t1\tNONE\t0\t1\tNONE\t0\t100"]);
     assert!(try_plan(&trace, &options(Fidelity::Megatron, "A100")).is_ok());
-    // NVLS: b4's TP8 all-reduces on H100 with AS_NVLS_ENABLE = 1; fine on A100 or with it off.
+    // SimAI rejects the GPT-13B TP8 all-reduces on H100 with NVLS enabled.
+    // The same trace must plan on A100 or with NVLS disabled.
     let gpt13b = fixture(GPT13B);
     let error = try_plan(&gpt13b, &options(Fidelity::Simai, "H100")).unwrap_err();
     assert!(error.contains("NVLS"), "{error}");

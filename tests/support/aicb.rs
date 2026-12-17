@@ -1,4 +1,4 @@
-//! P16 H3 (aicb): helpers shared by the AICB test files (`#[path]`-included; not a test target).
+//! Shared AICB test helpers included through `#[path]`.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +18,8 @@ pub fn lower(name: &str) -> SimulationImage {
     compile_config(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-/// The flagship scenario, lowered from a directory holding `flagship-simai.toml`, `SimAI.conf`
-/// and the trace named by `DAYS_AICB_FLAGSHIP` (not committed; ruling A5).
+/// Lower the 1,024-GPU scenario using `flagship-simai.toml`, `SimAI.conf` and the
+/// external trace specified by `DAYS_AICB_FLAGSHIP`.
 pub fn lower_flagship() -> SimulationImage {
     let trace = std::env::var_os("DAYS_AICB_FLAGSHIP").expect(
         "DAYS_AICB_FLAGSHIP names the flagship trace \

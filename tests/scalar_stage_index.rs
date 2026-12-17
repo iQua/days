@@ -1,4 +1,4 @@
-//! P14 scan equality gate: the keyed Scalar stage path answers every query as the retired scans.
+//! Compare indexed Scalar stage lookups with the reference scans.
 //!
 //! `days_executor::scalar::assert_scalar_stage_index_equivalent_for_testing` compares each host's
 //! stage index with the retained pre-index scans (`stage_index::legacy_scans`) on the image, and,

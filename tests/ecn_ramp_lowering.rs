@@ -1,9 +1,10 @@
-//! P16 ecnramp: the scenario surface of the one ECN marking policy.
+//! Check lowering of byte-based ECN marking and queue admission.
 //!
 //! `switch.drop = "TailDrop"` is the only drop rule. Marking is `switch.ecn = { kmin_bytes,
 //! kmax_bytes, pmax }` (every queue) or `switch.ecn_by_rate` rows (one per egress link rate), both
 //! with `switch.ecn_capacity_bytes`, the byte capacity an ECN queue tail-drops at. `pmax` is an
-//! exact decimal reduced to lowest terms. RED, RED_ECN and the packet-unit ECN threshold are gone.
+//! exact decimal reduced to lowest terms. Lowering rejects RED, RED_ECN and packet-unit
+//! ECN thresholds.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -106,10 +107,9 @@ fn uniform_policy(image: &SimulationImage) -> DropMarkPolicy {
     first
 }
 
-/// Ruling 6a: every packet-unit ECN config converts to a byte step at `threshold x S` with a byte
-/// capacity of `capacity x S`, S its data packet size; `rail_mini_roce` takes SimAI.conf's ramps,
-/// `aqm_roce_acks_red` becomes the ramp `aqm_roce_acks_ramp` and `fattree` (RED drop) becomes
-/// TailDrop.
+/// Check byte steps by multiplying packet thresholds and capacities by the data packet size.
+/// `rail_mini_roce` uses SimAI.conf ramps by egress rate, `aqm_roce_acks_ramp` uses a uniform
+/// ramp and `fattree` uses TailDrop.
 #[test]
 fn every_converted_config_lowers_to_its_byte_policy() {
     let steps: &[(&str, u64, u64)] = &[
@@ -454,8 +454,8 @@ fn the_removed_drop_rules_and_malformed_marking_are_refused() {
     }
 }
 
-/// P16 ecnramp perf discipline: the admission policy every switch queue carries shrinks from the
-/// RED state's 96 B (its `u128` average) to five words and a tag.
+/// Every switch queue carries its admission policy. Allow 48 bytes for five 64-bit words
+/// and a tag.
 #[test]
 fn the_admission_policy_is_at_most_48_bytes() {
     assert!(
