@@ -164,13 +164,13 @@ cnp_priority = 0                  # unreliable flows only; default priority
 
 Rates are exact decimals in gigabits per second and lower to integer bits per second. They must satisfy `min_rate_gbps <= rate_gbps <= max_rate_gbps`, and the minimum must be at least 3 bit/s. `g` is held as a 63-bit binary fraction, rounded half to even: exact for a dyadic value such as `1/256` or `1/1024`, and within `2^-64` otherwise; it accepts at most 19 significant digits and 38 decimal places. The three intervals and `pacing_interval_ns` must be positive, and `fast_recovery_times` below `4294967295`.
 
-The paper-form keys of earlier releases, `mi_factor`, `rtt_ns` and `increase_byte_threshold`, are gone, not deprecated. A scenario that sets one fails to lower:
+The Mellanox controller rejects the paper-form keys `mi_factor`, `rtt_ns` and `increase_byte_threshold`. Setting `mi_factor` produces this error.
 
 ```text
-unsupported paper-form DCQCN key `mi_factor` (removed in P16: the Mellanox-form cut is alpha / 2); see docs/content/docs/configuration/flows.mdx
+unsupported paper-form DCQCN key `mi_factor` (the Mellanox-form cut is alpha / 2). See docs/content/docs/configuration/flows.mdx
 ```
 
-The rate-increase period that `rtt_ns` used to name is `rp_timer_ns`.
+Use `rp_timer_ns` to set the rate-increase period.
 
 ### What the controller does
 
@@ -362,7 +362,7 @@ The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in
 Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`. A queue pair with `cnp_interval_ns` fails with:
 
 ```text
-unsupported `cnp_interval_ns` on RoCE traffic: a queue pair's receiver echoes ECN on its ACKs and NACKs and sends no CNP (P16)
+unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP
 ```
 
 Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs and collective stages, under either congestion control, run on Scalar, CPU, Metal, and CUDA, byte-identically.

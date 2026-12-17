@@ -395,7 +395,7 @@ def senderSchema : List String := [
 /-- Require every column of `senderSchema` and name any missing columns. -/
 def parseSenderCsv (content : String) (allowEmpty := false) : Except String (List SenderRow) :=
   parseCsvRows content senderSchema parseSenderRow allowEmpty
-    (missingMessage := "sender log lacks P16 sender schema column(s)")
+    (missingMessage := "sender log lacks required column(s)")
 
 /-- Merge sender and DCQCN rows by event key and flow, then add host PFC records.
 A queue pair's controller has no events of its own. Keep unmatched DCQCN rows so the
@@ -1007,7 +1007,7 @@ def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
   -- Check pauses and resumes by `data_class` against the required PFC log.
   -- A run without PFC supplies just the header.
   if pfc.isNone then
-    throw "sender: the log carries data_class (Amendment 3); pass its PFC log with --pfc"
+    throw "sender: pass the PFC log with --pfc to check data_class pauses and resumes"
   let pfcRows ← match pfc with
     | none => pure []
     | some pfcRows => do
@@ -1109,7 +1109,7 @@ def checkCrossRole (sender : List SenderRow) (receiver : List ReceiverRow) :
         at_ (row.config.totalBytes = config.totalBytes)
           s!"RoCE receiver total_bytes differs from the sender's (flow_id={row.flowId})"
         at_ (row.config.duplicateAck || config.rtoNs = 0)
-          s!"RoCE receiver drops duplicates silently while the sender's timeout is on (D7) (flow_id={row.flowId})"
+          s!"RoCE receiver drops duplicates silently while the sender's timeout is on (flow_id={row.flowId})"
     let sent := (row.flowId, row.packetSentTimeNs)
     match emissions.get? sent with
     | none =>

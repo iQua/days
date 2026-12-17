@@ -587,7 +587,7 @@ def checkComputeRow (row : Row) : Except String Unit := do
   -- A compute stage records its inbound RoCE queue pairs' MTU and pacing interval.
   -- Without RoCE predecessors both values are zero.
   require row.srcLine (decide (row.packetSizeBytes = 0) = decide (row.intervalNs = 0))
-    "compute stage inbound transport columns must be both zero or both positive (Amendment 5)"
+    "compute stage inbound transport columns must be both zero or both positive"
   require row.srcLine (row.packetSizeBytes = 0 || !row.inboundPredecessors.isEmpty)
     "compute stage without an inbound predecessor carries inbound transport columns"
   require row.srcLine (row.durationNs > 0)

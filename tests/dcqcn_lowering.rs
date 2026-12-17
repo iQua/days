@@ -313,8 +313,7 @@ fn dcqcn_decimal_rates_lower_losslessly_through_u64_max() {
 #[test]
 fn blocked_dcqcn_pacing_token_is_counted_once_at_service_boundaries() {
     let below_max = blocked_dcqcn_service_boundary();
-    validate(&below_max, Backend::Scalar)
-        .expect("the review fixture's logical service bound fits below u64::MAX");
+    validate(&below_max, Backend::Scalar).expect("the logical service bound fits below u64::MAX");
 
     // The new base is the 500,000 ns stop plus one pacing interval.
     // That leaves 14 ns above the service reservation for 20 CNPs.
@@ -534,7 +533,7 @@ fn nonrepresentable_dcqcn_parameters_and_cnp_priority_are_rejected() {
         .unwrap();
         let error = compile_config(&path).unwrap_err().to_string();
         assert!(
-            error.contains(key) && error.contains("removed in P16"),
+            error.contains(&format!("unsupported paper-form DCQCN key `{key}`")),
             "{key}: {error}"
         );
     }

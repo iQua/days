@@ -118,7 +118,7 @@ Witness replay, which reads a directory of producer witnesses instead of one log
 `maximum_rate_bps` and `initial_rate_bps` included). Column 46 is `congestion_control`
 (`dcqcn` or `none`, the same on every row of a pair), and the last two are `after_grid_anchor_ns`
 and `controller_due_ns`. It rejects a log that lacks any of them and names the missing columns
-with exit code 2 (`sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns,
+with exit code 2 (`sender: line 1: sender log lacks required column(s): after_grid_anchor_ns,
 controller_due_ns`). No older sender layout is read; the committed fixtures are all in this
 format.
 
@@ -147,8 +147,8 @@ format.
   pair's unacknowledged bytes at or above its window) sends nothing, adds no credit and parks. It
   also checks that every pending pacing tick and timeout fires before any later event of the
   pair.
-- Host-link PFC (schema Amendments 1-3). A tick with `class_paused = 1` found the pair's data
-  class (`data_class`) paused on its host: it must send nothing, add no credit and park the pacer.
+- With host-link PFC, a tick with `class_paused = 1` found the pair's data class (`data_class`)
+  paused on its host. It must send nothing, add no credit and park the pacer.
   A `resume` row records a PFC RESUME restarting a pacer that a paused tick parked, on its next
   grid point strictly after the RESUME (or `stopped` beyond the stop time). The rows of one
   RESUME share its event key, for distinct flows of one node in strictly increasing `flow_id`

@@ -345,9 +345,9 @@ struct CollectiveProgressContext {
     activated: bool,
 }
 
-/// Transport stages write their MTU (and a RoCE stage its pacing interval); a compute stage writes
-/// zero there, and the certificate writer names its inbound predecessors' transport (schema
-/// Amendment 5) from the image.
+/// Transport stages record the TCP MSS or RoCE MTU. RoCE stages also record the pacing interval.
+/// Compute stages leave both fields zero. The certificate writer reads their predecessors'
+/// transport settings from the image.
 fn collective_progress_record(
     context: CollectiveProgressContext,
     cause: PendingCollectiveProgress,
@@ -414,7 +414,6 @@ fn collective_progress_record(
                 ..record
             })
         }
-        // Amendment 4: a RoCE stage writes its MTU and pacing interval.
         (FlowGeneratorKind::Roce(roce), crate::StageRole::Collective(identity)) => {
             Some(crate::CollectiveProgressRecord {
                 collective_id: identity.collective_id,
@@ -3815,7 +3814,7 @@ impl<'image> TransitionState<'image> {
     /// host as the node and queue 0. When the last controller of a class resumes, an idle host
     /// with an eligible packet schedules `TxReady` at this instant, and every queue pair the pause
     /// parked restarts on its next grid point strictly after it, each with one
-    /// `resume` sender row (schema Amendment 2), in generator (`FlowId`) order.
+    /// `resume` sender row, in generator (`FlowId`) order.
     // Out of line: only host-link PFC images reach it.
     #[inline(never)]
     fn host_pfc_remote_arrival(

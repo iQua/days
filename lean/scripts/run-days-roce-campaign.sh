@@ -447,7 +447,7 @@ mutate_dcqcn "completion-without-freeze-row" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
 mutate_dcqcn "controller-row-at-no-sender-row" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 3 { $4 = 2 } { print }' \
   'REJECT: dcqcn: line 3: DCQCN row of a queue pair at no sender row of the pair at its event key (node_id=1, flow_id=3)'
-mutate_dcqcn "row-after-the-freeze (D11)" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
+mutate_dcqcn "row-after-controller-freeze" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   '{ print } END { $1 = 29500; print }' \
   'REJECT: dcqcn: line 5: DCQCN row after the freeze of source (node_id=1, flow_id=3)'
 
@@ -562,7 +562,7 @@ mutate_trace "receiver-total-differs" receiver \
   "REJECT: receiver: line 2: RoCE receiver total_bytes differs from the sender's (flow_id=3)"
 mutate_trace "silent-duplicates-with-timeout-on" receiver \
   'NR >= 2 { $10 = 0 } { print }' \
-  "REJECT: receiver: line 2: RoCE receiver drops duplicates silently while the sender's timeout is on (D7) (flow_id=3)"
+  "REJECT: receiver: line 2: RoCE receiver drops duplicates silently while the sender's timeout is on (flow_id=3)"
 mutate_trace "receiver-without-sender" receiver \
   'NR >= 2 { $6 = 4 } { print }' \
   'REJECT: receiver: line 2: RoCE receiver of a flow with no sender rows (flow_id=4)'
@@ -709,7 +709,7 @@ mutate_nocc "unknown-mode" nocc_echo sender \
   "sender: line 2: invalid RoCE congestion_control: 'hpcc'" 2
 mutate_nocc "mode-column-missing" nocc_echo sender \
   '{ for (i = 46; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
-  'sender: line 1: sender log lacks P16 sender schema column(s): congestion_control' 2
+  'sender: line 1: sender log lacks required column(s): congestion_control' 2
 
 # --- Pending events must fire -------------------------------------------------------------------
 # A full run executes exactly the events with time <= stop_time_ns (scalar.rs run loop), so a
@@ -728,32 +728,32 @@ expect_reject() {
 }
 pf="$fixture_dir/roce_pending"
 # Each rejected trace differs from its accepted twin only by the missing event.
-expect_reject "lost-timeout (M1)" \
+expect_reject "lost-timeout" \
   'REJECT: sender: line 3: pending RoCE timeout at 2500 did not fire before this row (node_id=1, flow_id=3)' \
   sender "${pf}_timeout_reject.sender.csv" "${pf}_timeout_reject.dcqcn.csv" \
   --pfc "${pf}_timeout_reject.pfc.csv" 5000
-expect_reject "lost-timeout, trace mode (M1)" \
+expect_reject "lost-timeout, trace mode" \
   'REJECT: sender: line 3: pending RoCE timeout at 2500 did not fire before this row (node_id=1, flow_id=3)' \
   trace "${pf}_timeout_reject.sender.csv" "${pf}_timeout_reject.receiver.csv" \
   "${pf}_timeout_reject.dcqcn.csv" --pfc "${pf}_timeout_reject.pfc.csv" 5000
-expect_reject "lost-tick (M2)" \
+expect_reject "lost-tick" \
   'REJECT: sender: line 3: pending RoCE pacing tick at 2000 did not fire before this row (node_id=1, flow_id=3)' \
   sender "${pf}_tick_reject.sender.csv" "${pf}_tick_reject.dcqcn.csv" --pfc "${pf}_tick_reject.pfc.csv" 5000
-expect_reject "lost-tick-at-tail (M2b)" \
+expect_reject "lost-tick-at-tail" \
   'REJECT: sender: pending RoCE pacing tick at 2000 never fired by stop_time_ns=5000 (node_id=1, flow_id=3)' \
   sender "${pf}_tick_tail_reject.sender.csv" "${pf}_tick_reject.dcqcn.csv" \
   --pfc "${pf}_tick_reject.pfc.csv" 5000
-expect_reject "lost-tick-at-tail, stop inferred (M2b)" \
+expect_reject "lost-tick-at-tail, stop inferred" \
   'REJECT: sender: pending RoCE pacing tick at 2000 never fired although the log implies stop_time_ns >= 2000 (node_id=1, flow_id=3)' \
   sender "${pf}_tick_tail_reject.sender.csv" "${pf}_tick_reject.dcqcn.csv" \
   --pfc "${pf}_tick_reject.pfc.csv"
-check_case "pending/lost-timeout twin (M1)" 0 "ACCEPT" \
+check_case "pending/timeout-fired" 0 "ACCEPT" \
   sender "${pf}_timeout_twin.sender.csv" "${pf}_timeout_twin.dcqcn.csv" \
   --pfc "${pf}_timeout_twin.pfc.csv" 5000 || true
-check_case "pending/lost-timeout twin, trace mode (M1)" 0 "ACCEPT" \
+check_case "pending/timeout-fired, trace mode" 0 "ACCEPT" \
   trace "${pf}_timeout_twin.sender.csv" "${pf}_timeout_twin.receiver.csv" \
   "${pf}_timeout_twin.dcqcn.csv" --pfc "${pf}_timeout_twin.pfc.csv" 5000 || true
-check_case "pending/lost-tick twin (M2, M2b)" 0 "ACCEPT" \
+check_case "pending/tick-fired" 0 "ACCEPT" \
   sender "${pf}_tick_twin.sender.csv" "${pf}_tick_twin.dcqcn.csv" --pfc "${pf}_tick_twin.pfc.csv" 5000 || true
 
 # Executor analogues on roce_trace_timeout_executor_accept (one pair: node 2, flow 1), with its
@@ -897,7 +897,7 @@ fi
 # The checker requires the header written by roce_sender_transitions_csv. Deleting or
 # renaming a column produces a schema error listing every missing column.
 lacks() {
-  echo "sender: line 1: sender log lacks P16 sender schema column(s): $1"
+  echo "sender: line 1: sender log lacks required column(s): $1"
 }
 # drop_column <name>: an awk program printing every row without the named column.
 drop_column() {
@@ -948,12 +948,12 @@ if check_case "format/re-rated-pair-with-initial-rate-deleted" 2 "$(lacks initia
     sender "$campaign_tmp/format.csv" "$paused_dcqcn" --pfc "$paused_pfc" "$paused_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
-# Reconstruct the older hand-written and executor layouts by dropping columns.
+# Drop the window and rate columns, with and without the pause and class columns.
 # Both must fail with the missing columns named.
 drop_columns class_paused window_blocked data_class window_bytes variable_window maximum_rate_bps \
   initial_rate_bps < "$gbn" > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
-if check_case "format/pre-p16-unamended-layout" 2 \
+if check_case "format/missing-pause-class-window-and-rate-columns" 2 \
     "$(lacks "class_paused, window_blocked, data_class, window_bytes, variable_window, maximum_rate_bps, initial_rate_bps")" \
     sender "$campaign_tmp/format.csv" "$gbn_dcqcn" --pfc "$gbn_pfc" "$gbn_stop"; then
   mutations_caught=$((mutations_caught + 1))
@@ -961,7 +961,7 @@ fi
 drop_columns window_blocked window_bytes variable_window maximum_rate_bps initial_rate_bps \
   < "$paused" > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
-if check_case "format/pre-p16-amended-layout" 2 \
+if check_case "format/missing-window-and-rate-columns" 2 \
     "$(lacks "window_blocked, window_bytes, variable_window, maximum_rate_bps, initial_rate_bps")" \
     sender "$campaign_tmp/format.csv" "$paused_dcqcn" --pfc "$paused_pfc" "$paused_stop"; then
   mutations_caught=$((mutations_caught + 1))
@@ -1063,15 +1063,15 @@ mutate_pfc() {
 
 # Check the data_class 3 traces against the two PAUSE/RESUME cycles in
 # roce_sender_resume_accept.pfc.csv (PAUSE 1800, RESUME 4500, PAUSE 5200, RESUME 7600).
-expect_warrant_reject "review B1: flow 3's resume row and restarted tick missing" \
+expect_warrant_reject "flow 3's resume row and restarted tick missing" \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)' \
   sender "$fixture_dir/roce_missing_resume.sender.csv" "$fixture_dir/roce_missing_resume.dcqcn.csv" \
   --pfc "$resume_pfc" "$resume_stop"
-expect_warrant_reject "review B2: B1, masked by a later ACK restart" \
+expect_warrant_reject "flow 3's missing resume masked by a later ACK restart" \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)' \
   sender "$fixture_dir/roce_missing_resume_before_ack.sender.csv" "$fixture_dir/roce_missing_resume_before_ack.dcqcn.csv" \
   --pfc "$resume_pfc" "$resume_stop"
-expect_warrant_reject "review S1: a resume, and a pause, at instants no PFC record claims" \
+expect_warrant_reject "resume and pause without matching PFC records" \
   'REJECT: sender: line 14: RoCE resume row without a host RESUME of data_class 3 at node 1 at this event key' \
   sender "$fixture_dir/roce_unwarranted_pause_resume.sender.csv" "$resume_dcqcn" --pfc "$resume_pfc" "$resume_stop"
 mutate_amended "resume-row-missing-for-one-pair" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
@@ -1103,19 +1103,19 @@ mutate_amended "data-class-discontinuity" "$resume" "$resume_dcqcn" "$resume_pfc
   'REJECT: sender: line 5: RoCE data_class discontinuity (node_id=1, flow_id=3)'
 # Every sender log needs a PFC log. The checker requires data_class even for a log
 # without pause or resume rows, and reports the missing column with or without --pfc.
-expect_warrant_reject "amended-log-without-pfc-log" \
-  'REJECT: sender: the log carries data_class (Amendment 3); pass its PFC log with --pfc' \
+expect_warrant_reject "sender-without-pfc-log" \
+  'REJECT: sender: pass the PFC log with --pfc to check data_class pauses and resumes' \
   sender "$resume" "$resume_dcqcn" "$resume_stop"
-drop_columns data_class < "$resume" > "$campaign_tmp/amendment2-layout.csv"
+drop_columns data_class < "$resume" > "$campaign_tmp/missing-data-class.csv"
 mutations=$((mutations + 1))
 if check_case "warrant/pause-rows-without-data-class" 2 "$(lacks data_class)" \
-    sender "$campaign_tmp/amendment2-layout.csv" "$resume_dcqcn" "$resume_stop"; then
+    sender "$campaign_tmp/missing-data-class.csv" "$resume_dcqcn" "$resume_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
-drop_columns data_class < "$gbn" > "$campaign_tmp/amendment2-layout.csv"
+drop_columns data_class < "$gbn" > "$campaign_tmp/missing-data-class.csv"
 mutations=$((mutations + 1))
 if check_case "warrant/pfc-log-without-data-class" 2 "$(lacks data_class)" \
-    sender "$campaign_tmp/amendment2-layout.csv" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop"; then
+    sender "$campaign_tmp/missing-data-class.csv" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
 
@@ -1140,26 +1140,26 @@ check_case "roce_sender_single_paused_tick_accept.csv (one paused tick)" 0 "ACCE
 # 3000 restarts at 4000 (scheduled); 6 t4000 the first crediting tick reveals the rate, 8 Gb/s,
 # and sends PSN 0; 7 t5000 sends PSN 1000, the last packet, and parks. No DCQCN row: the pair
 # never sees an echo and never completes.
-mutate_amended "c6-statuses-contradict-revealed-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
+mutate_amended "initial-pause-statuses-contradict-revealed-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 || NR == 4 || NR == 6 { $36 = "blocked" } NR == 3 || NR == 5 { $45 = "blocked" } { print }' \
   'REJECT: sender: line 6: RoCE status predicted before the rate was known contradicts the controller rate 8000000000 (node_id=1, flow_id=3)'
-mutate_amended "c6-statuses-fit-no-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
+mutate_amended "initial-pause-statuses-fit-no-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 { $36 = "blocked" } { print }' \
   'REJECT: sender: line 3: RoCE statuses predicted before the rate was known fit no controller rate (node_id=1, flow_id=3)'
-mutate_amended "c6-rate-changes-without-a-controller-row" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
+mutate_amended "rate-changes-without-a-controller-row-after-pause" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 7 { $20 = 9000000000 } { print }' \
   "REJECT: sender: line 7: RoCE tick rate differs from the DCQCN controller's current rate"
-mutate_amended "c6-revealed-rate-below-bound" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
+mutate_amended "first-rate-after-pause-below-bound" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
   'NR == 4 { $20 = 7000000000 } { print }' \
   'REJECT: sender: line 4: RoCE status predicted before the rate was known contradicts the controller rate 7000000000 (node_id=1, flow_id=3)'
-mutate_amended "c6-first-row-unpaused-without-rate" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
+mutate_amended "first-tick-unpaused-without-rate" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
   'NR == 2 { $8 = 0 } { print }' \
   'REJECT: sender: line 2: RoCE queue pair'"'"'s first row is neither a crediting tick nor a class-paused tick (node_id=1, flow_id=3)'
-mutate_amended "c6-parked-status-is-exact" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
+mutate_amended "paused-pacer-marked-scheduled" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 { $45 = "scheduled" } NR == 3 { $36 = "scheduled" } { print }' \
   'REJECT: sender: line 2: invalid RoCE sender after-state'
 
-# --- Host-link PFC executor traces (Task 2 part 2) ----------------------------------------------
+# --- Host-link PFC executor traces ----------------------------------------------
 hp="$fixture_dir/roce_trace_hostpfc_prefix_executor_accept"
 hp_stop="$(cat "$hp.stop_time_ns")"
 hp_horizon="$(cat "$hp.horizon_ns")"
@@ -1445,7 +1445,7 @@ expect_hp_reject "resume-restart-re-anchored" \
 # The anchor after is a required column.
 mutate_nocc "anchor-column-missing" nocc_echo sender \
   '{ for (i = 47; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
-  'sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns' 2
+  'sender: line 1: sender log lacks required column(s): after_grid_anchor_ns' 2
 
 # --- Pacing floor and controller_due_ns ---------------------------------------------------------
 # The hand-written accept case parks after a send closes the window and checks ACKs
@@ -1458,18 +1458,18 @@ check_case "roce_sender_pacing_floor_accept.csv (stop inferred)" 0 "ACCEPT" \
   sender "$pacing_floor" "${pacing_floor%.csv}.dcqcn.csv" --pfc "${pacing_floor%.csv}.pfc.csv" || true
 # An early ACK in window_prefix cannot schedule a tick before the floor.
 read -r ef_line ef_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 < fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wn.sender.csv")"
-anchor_reject "f2park-early-ack-takes-f2-on-window-prefix" "$wn" \
+anchor_reject "window-prefix-ack-restarts-before-floor" "$wn" \
   "NR == $ef_line"' { $c["after_next_tick_ns"] = '"$ef_time"'; $c["after_grid_anchor_ns"] = '"$ef_time"' }' \
   "REJECT: sender: line $ef_line: RoCE sender after-state mismatch"
 # An ACK exactly at the floor in window_timeout_prefix cannot re-anchor the grid.
 read -r eq_line eq_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 == fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wt.sender.csv")"
-anchor_reject "f2park-exact-floor-ack-reanchors-on-window-timeout" "$wt" \
+anchor_reject "window-timeout-ack-at-floor-reanchors-grid" "$wt" \
   "NR == $eq_line"' { $c["after_grid_anchor_ns"] = '"$eq_time"' }' \
   "REJECT: sender: line $eq_line: RoCE sender after-state mismatch"
 # Column 48 (controller_due_ns) is required and cross-checked against the controller log.
 mutate_nocc "due-column-missing" nocc_echo sender \
   '{ NF = 47; print }' \
-  'sender: line 1: sender log lacks P16 sender schema column(s): controller_due_ns' 2
+  'sender: line 1: sender log lacks required column(s): controller_due_ns' 2
 mutate_sender "due-forged-when-pristine" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 2 { $48 = 99999 } { print }' \
   'REJECT: sender: line 2: RoCE controller_due_ns (99999) differs from the controller'"'"'s due instant (18446744073709551615)'
