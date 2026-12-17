@@ -379,7 +379,7 @@ mutate_case "compute-mtu-disagrees-with-logged-predecessor" "$roce_dag" \
   'REJECT: line 63: compute stage inbound transport columns disagree with its inbound predecessor'
 mutate_case "compute-mtu-without-interval" "$roce_dag" \
   '$column["stage_kind"] == "compute" { $column["interval_ns"] = 0 }' \
-  'REJECT: line 63: compute stage inbound transport columns must be both zero or both positive (Amendment 5)'
+  'REJECT: line 63: compute stage inbound transport columns must be both zero or both positive'
 # The optimizer group follows the backward compute group and has no inbound stage.
 mutate_case "compute-transport-without-inbound-predecessor" "$chain" \
   '$column["stage_kind"] == "compute" && $column["inbound_predecessors"] == "" { $column["packet_size_bytes"] = 1000; $column["interval_ns"] = 1000 }' \
@@ -518,14 +518,14 @@ mutate_case "ungated-notify-relabelled-to-none" "$rail_ungated" \
 # In dp-after-ep, tail at host 5 (flow 22) follows post at host 5 (flow 21).
 # Flow 19 has the same timer deadline but belongs to host 1.
 host_dependencies_dp="$fixture_dir/collective_host_dependencies_dp_after_ep_executor_accept.csv"
-mutate_case "hostafter-compute-predecessor-on-another-host" "$host_dependencies_dp" \
+mutate_case "compute-predecessor-on-another-host" "$host_dependencies_dp" \
   '$column["flow_id"] == 22 { $column["local_predecessors"] = 19; $column["cause_flow_id"] = 19; $column["cause_target_node"] = 1 }' \
   'REJECT: line 57: a local completion'"'"'s cause delivery host disagrees with its kind'
 # In rail-dp-after-ep-a2a, the DP ring's root at host 4 (flow 1) follows EP instance 1's all-to-all
 # there (its sends 16, 17, 18 and receipts 21, 23, 25) and the weight gradient (39); dropping send
 # 18 from the join (and its completion row) leaves instance 1's completion at host 4 partial.
 host_dependencies_rail="$fixture_dir/collective_host_dependencies_rail_dp_after_ep_a2a_executor_accept.csv"
-mutate_case "hostafter-join-missing-cross-family-pair" "$host_dependencies_rail" \
+mutate_case "join-missing-local-all-to-all-send" "$host_dependencies_rail" \
   '$column["flow_id"] == 1 { if ($column["cause_flow_id"] == 18 && $column["cause"] == "local_completion") next; $column["local_predecessors"] = "16;17;39"; $column["local_required"] = 3; if ($column["cause_flow_id"] == 17 && $column["cause"] == "local_completion") { $column["after_local_complete"] = 1 } if ($column["before_local_completed"] == 4) $column["before_local_completed"] = 3; if ($column["after_local_completed"] == 4) $column["after_local_completed"] = 3 }' \
   'REJECT: line 3: a stage does not wait for its predecessor collective'"'"'s whole completion at its rank'
 

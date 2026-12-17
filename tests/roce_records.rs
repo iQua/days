@@ -79,7 +79,7 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
     assert!(record.data_class < 8, "{context}");
     assert!(
         !record.class_paused || record.kind == RoceSenderKind::Tick,
-        "only a tick finds its class paused (Amendment 1): {context}"
+        "only a tick finds its class paused: {context}"
     );
     // Common invariants of every view.
     for view in [before, after] {

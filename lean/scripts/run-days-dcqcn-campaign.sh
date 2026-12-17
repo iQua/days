@@ -165,7 +165,7 @@ trace_case() {
   fi
 }
 join() { echo "$fixture_dir/dcqcn_cnp_join_$1_accept.$2.csv"; }
-trace_case "cnp-join/t26" "$(join single_flow dcqcn)" "$(join single_flow cnp)" 0 "ACCEPT"
+trace_case "cnp-join/single_flow" "$(join single_flow dcqcn)" "$(join single_flow cnp)" 0 "ACCEPT"
 for name in blocked_prefix coincident_prefix multi; do
   trace_case "cnp-join/$name" "$(join "$name" dcqcn)" "$(join "$name" cnp)" 0 "ACCEPT"
 done
@@ -179,9 +179,9 @@ mutate_cnp() {
 first_feedback() {
   awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } $c["kind"] == "feedback" { print NR; exit }' "$(join "$1" dcqcn)"
 }
-mutate_cnp "t26-cnp-dropped" single_flow 'NR != 2 { print }' \
+mutate_cnp "single-flow-cnp-dropped" single_flow 'NR != 2 { print }' \
   "REJECT: dcqcn: line $(first_feedback single_flow): DCQCN feedback row of unreliable flow 0 with no CNP arrival at its time"
-mutate_cnp "t26-cnp-without-row" single_flow '{ print } END { print 10859, 0, 999999 }' \
+mutate_cnp "single-flow-cnp-without-row" single_flow '{ print } END { print 10859, 0, 999999 }' \
   'REJECT: cnp: line 4: CNP arrival at 10859 before the freeze of flow 0 has no DCQCN feedback row'
 mutate_cnp "blocked-cnp-dropped" blocked_prefix 'NR != 2 { print }' \
   "REJECT: dcqcn: line $(first_feedback blocked_prefix): DCQCN feedback row of unreliable flow $(awk -F, 'NR == 2 { print $2 }' "$(join blocked_prefix cnp)") with no CNP arrival at its time"
@@ -227,7 +227,7 @@ PY
   fi
 }
 
-check_coverage "t26-single" 0 true 22 22 9 "$ticks"
+check_coverage "single-flow" 0 true 22 22 9 "$ticks"
 check_coverage "qp-timeout" 0 true 33 33 14 "$qp"
 check_coverage "coincident-prefix" 0 true 40 40 13 "$coincident"
 check_coverage "trace-blocked" 0 true 3618 3618 9 trace "$(join blocked_prefix dcqcn)" "$(join blocked_prefix cnp)"
@@ -238,5 +238,5 @@ check_coverage "reject-feedback-frozen" 1 false 33 3 6 "$campaign_case"
 awk -F, -v OFS=, 'NR != 2 { print }' "$(join single_flow cnp)" > "$cnp_case"
 check_coverage "trace-reject-cnp-dropped" 1 false 22 22 9 trace "$(join single_flow dcqcn)" "$cnp_case"
 
-echo "Days exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
+echo "Days exact-integer DCQCN (Mellanox form) campaign checks: $checked"
 exit "$failures"

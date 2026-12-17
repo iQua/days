@@ -1696,7 +1696,7 @@ impl SupportedModel {
                     .unwrap_or(false);
                 if refresh_nonzero || drain_nonzero {
                     return Err(CompileError::Unsupported(
-                        "PFC refresh/drain timers are outside the T25 executor mechanism; use edge-triggered XOFF/XON"
+                        "PFC refresh/drain timers are unsupported. Use edge-triggered XOFF/XON"
                             .to_owned(),
                     ));
                 }
@@ -2315,7 +2315,7 @@ fn collective_key(
     }
     if graph.is_some_and(|graph| !graph.is_empty()) {
         return Err(CompileError::Unsupported(
-            "unsupported collective graph; use ordered sources/sinks for the flat T26 topology hierarchy"
+            "unsupported collective graph. Specify rank order in `sources` and use `sinks` only for rings without explicit channels"
                 .to_owned(),
         ));
     }
@@ -2407,7 +2407,7 @@ fn collective_key(
     )?;
     let Termination::Bytes(total_bytes) = traffic.termination else {
         return Err(CompileError::Unsupported(
-            "unsupported duration-terminated collective traffic; T26 collectives require an exact byte size"
+            "unsupported duration-terminated collective traffic. Set `size` to an exact byte count"
                 .to_owned(),
         ));
     };
@@ -2873,7 +2873,7 @@ fn dcqcn_traffic_key(
     ] {
         if present {
             return Err(CompileError::Unsupported(format!(
-                "unsupported paper-form DCQCN key `{key}` (removed in P16: {reason}); see docs/content/docs/configuration/flows.mdx"
+                "unsupported paper-form DCQCN key `{key}` ({reason}). See docs/content/docs/configuration/flows.mdx"
             )));
         }
     }
@@ -3235,7 +3235,7 @@ fn validate_traffic(
                 }
                 if dcqcn.cnp_interval_ns.is_some() {
                     return Err(CompileError::Unsupported(
-                        "unsupported `cnp_interval_ns` on RoCE traffic: a queue pair's receiver echoes ECN on its ACKs and NACKs and sends no CNP (P16)"
+                        "unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP"
                             .to_owned(),
                     ));
                 }

@@ -17,7 +17,7 @@ mode = "Pfc"
 Days requires `[link.pfc]` with eight-entry `xoff`, `xon`, and `buffer_capacity` arrays (or, on the Spectrum-X topology, the `by_tier` and `headroom_by_rate` tables [below](#thresholds-by-switch-tier-on-the-rail-fabric)). It implements edge-triggered XOFF/XON. Omit `refresh_interval` and `drain_interval`, or set them to zero; nonzero timer values produce this rejection:
 
 ```text
-PFC refresh/drain timers are outside the T25 executor mechanism; use edge-triggered XOFF/XON
+PFC refresh/drain timers are unsupported. Use edge-triggered XOFF/XON
 ```
 
 `[link.pfc]` takes effect only with `mode = "Pfc"`; with any other mode, lowering refuses the table rather than ignoring it:
