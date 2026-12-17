@@ -17,7 +17,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn lower(name: &str) -> SimulationImage {
-    compile_config(&fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    compile_config(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
 #[test]
