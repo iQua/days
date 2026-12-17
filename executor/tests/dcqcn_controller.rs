@@ -1,5 +1,4 @@
-//! The Mellanox-form DCQCN reaction point, one test per rule of the spec
-//! (`days-gpu/evidence/P16/simai-dcqcn-spec.md` section 7; design note §10.1).
+//! Test each rule of the Mellanox-form DCQCN reaction point.
 
 use days_executor::{DCQCN_ALPHA_ONE, DcqcnController, DcqcnControllerConfig};
 
@@ -298,9 +297,9 @@ fn configurations_out_of_range_are_rejected() {
     assert!(DcqcnController::new(config).is_ok(), "g = 0 is legal");
 }
 
-/// HPCC's arithmetic as compiled (`-O0`, SSE2, no FMA: `evidence/P16/dcqcn-design-probe/
-/// hpcc-updatealphamlx-sim.txt`), as a test-only reference: alpha a binary64, the cut
-/// `(uint64)(double(R) * (1 - alpha / 2))`, the average `R/2 + T/2` in integers.
+/// Reproduce HPCC arithmetic compiled with `-O0`, SSE2 and no FMA. Alpha is binary64.
+/// The rate cut uses `(uint64)(double(R) * (1 - alpha / 2))` and the average uses
+/// integer division in `R/2 + T/2`.
 struct HpccDouble {
     alpha: f64,
     current: u64,
@@ -309,8 +308,8 @@ struct HpccDouble {
 
 #[test]
 fn the_shipped_block_matches_hpcc_double_arithmetic_on_a_saturated_stream() {
-    // The design note's probe found no Q63 divergence at g = 2^-8 over 11 M cuts; this pins a
-    // deterministic stream of 400 cuts: feedback on alternate 84 ns ACKs for 1.6 ms.
+    // Compare Q63 with binary64 at g = 2^-8 across 400 cuts. Feedback arrives on
+    // alternate 84 ns ACKs for 1.6 ms.
     let config = shipped();
     let mut lazy = DcqcnController::new(config).unwrap();
     let g = 1.0_f64 / 256.0;

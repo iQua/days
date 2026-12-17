@@ -1,4 +1,4 @@
-//! O1.2 source contracts for the disjoint device-plane ABI and production geometry.
+//! Check the disjoint device-plane ABI and production launch geometry in both kernel sources.
 
 #[path = "support/kernel_span.rs"]
 mod kernel_span;
@@ -129,8 +129,8 @@ fn metal_attempt_kernel_buffers_are_not_restrict_qualified() {
             );
         }
     }
-    // P18 ring writes: 96 before, less `days_exchange_prefix_sweep`'s five buffers, the streams
-    // prefix's `stream_state` and the streams scatter's `worklist`, `stream_state` and
-    // `stream_records`.
+    // Direct ring writes omit nine of 96 bindings. These include all five prefix-sweep
+    // buffers, the streams prefix's `stream_state`, and the streams scatter's `worklist`,
+    // `stream_state` and `stream_records`.
     assert_eq!(pointer_count, 87, "the 12-kernel Metal ABI shape moved");
 }

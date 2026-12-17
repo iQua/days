@@ -407,8 +407,8 @@ fn run_scalar_cpu_inner(image: &SimulationImage, validate_input: bool) -> RunRes
     scalar
 }
 
-/// P14 Lane B: every validated PFC scenario here also runs on each built device backend, byte for
-/// byte against the Scalar full-observation result (devices omit the diagnostic planes).
+/// Compare every validated PFC scenario on each built device backend with Scalar's
+/// full-observation result byte for byte. Devices omit the diagnostic planes.
 #[allow(unused_variables)]
 fn assert_devices_match(image: &SimulationImage, scalar: &RunResult) {
     let mut expected = scalar.clone();
@@ -2220,9 +2220,9 @@ fn validator_rejects_a_pfc_cycle_carried_only_by_tcp_ack_routes() {
         .expect_err("AB -> BC -> CA -> AB on executable ACK routes must be rejected");
 }
 
-/// P15: a flow's receiver feedback (a DCQCN CNP, a RoCE ACK or NACK) rides its feedback priority,
-/// so a CNP queued behind a paused data class is served when its feedback class is not paused,
-/// and waits with the data when the two classes agree.
+/// A DCQCN CNP or RoCE ACK or NACK uses the flow's feedback priority. A CNP can pass a
+/// paused data class when its own class is running. It waits with the data when both
+/// priorities name the same class.
 fn cnp_behind_paused_data(feedback_priority: u8) -> RunResult {
     const FLOW_B: FlowId = FlowId(1);
     const CNP: PayloadId = PayloadId(8);
@@ -2295,8 +2295,8 @@ fn a_cnp_rides_its_flows_feedback_priority_past_a_paused_data_class() {
     assert_eq!(queue.in_service, Some(PayloadId(8)));
 }
 
-/// P15: a feedback priority is an IEEE 802.1Q class, and only a DCQCN or RoCE flow, whose receiver
-/// sends CNPs or ACKs and NACKs, may name one apart from its data priority.
+/// Feedback priority must be an IEEE 802.1Q class. Only DCQCN and RoCE flows send receiver
+/// feedback and may select a different class for it.
 #[test]
 fn validator_confines_a_separate_feedback_priority_to_dcqcn_and_roce_flows() {
     let mut image = packet_already_past_controller(true);

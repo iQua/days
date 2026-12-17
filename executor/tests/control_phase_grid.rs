@@ -1,25 +1,17 @@
-//! T21 fix 1, second attempt — the gate for `evidence/P12/perround-upperbound.md` §5 item 3(b):
-//! the control phases that sweep Θ(nodes + channels) no longer do it from a grid of one block.
+//! Check how CUDA and Metal split round control across dispatches.
 //!
-//! **Read `evidence/P12/aterm-fixes.md` §3 before changing anything here.** The first attempt at
-//! this item was written in full and reverted: it elected a last-arriving block to combine
-//! per-block partials *inside one dispatch*, and the bisect ended at a result that changed when an
-//! untaken branch was added — i.e. undefined behaviour, with `volatile device ulong *` partial
-//! accesses and MSL's relaxed-only device-scope memory model as the leading suspects.
+//! Each parallel reduction starts with a full-grid sweep. Each block publishes its own
+//! partial result, then a single block combines those results in a separate dispatch.
+//! CUDA stream ordering and Metal `MTLDispatchType::Serial` make the writes visible to
+//! the combine. The same ordering lets `days_round` read the worklist from `days_round_prepare`.
 //!
-//! This attempt spends dispatches instead. Each reducing phase is a full-grid `_sweep` that
-//! publishes one partial per block, followed by a width-1 combine that reads them. The barrier
-//! between the two is the **dispatch boundary** — CUDA stream ordering between launches, Metal
-//! `MTLDispatchType::Serial` ordering between dispatches — which is the same guarantee the
-//! pre-existing attempt DAG already depends on (`days_round_prepare` writes `worklist`; the next
-//! dispatch, `days_round`, reads it). No atomic, no `volatile`, no fence, and no reliance on
-//! cross-block memory ordering *within* a dispatch appears anywhere in either kernel source.
+//! A last-arrival ticket within a dispatch cannot by itself guarantee that the winning
+//! block sees all partials. In particular, `volatile device ulong *` does not provide
+//! that ordering. Keep cross-block communication at the dispatch boundary.
 //!
-//! These are *source* gates. They cannot prove device semantics — the frozen fixture anchors, the
-//! four-backend byte-identity suites and `tests/queue_byte_capacity.rs`'
-//! `k32_byte_policy_strict_run_is_retry_free` (the only gate that caught the first attempt) do
-//! that. They pin the shape, so the single-block geometry cannot creep back and a future edit
-//! cannot reintroduce in-dispatch cross-block synchronization without this file going red.
+//! These source checks cover launch geometry and synchronization. The frozen anchors,
+//! four-backend comparisons and `k32_byte_policy_strict_run_is_retry_free` in
+//! `tests/queue_byte_capacity.rs` check device results.
 
 use days_executor::device_sizing::{
     ROUND_SCRATCH_CACHE_WORDS, round_compaction_count_words, round_scratch_words,
@@ -36,10 +28,9 @@ const CUDA_BACKEND: &str = include_str!("../src/cuda.rs");
 const METAL_BACKEND: &str = include_str!("../src/metal.rs");
 const DEVICE_SIZING: &str = include_str!("../src/device_sizing.rs");
 
-/// Threadgroups/blocks in every re-gridded control sweep. Spelled out here rather than imported so
-/// that this gate pins the number independently of the declaration it is checking.
+/// Pin the control sweep width independently of the host and kernel declarations.
 const CONTROL_SWEEP_BLOCKS: usize = 128;
-/// Words each sweep block publishes into the round scratch region.
+/// Scratch words reserved for each sweep block.
 const ROUND_SCRATCH_PARTIAL_WORDS: usize = 8;
 
 fn cuda_kernel(entry: &str) -> &'static str {
@@ -143,8 +134,8 @@ fn writes_control(body: &str) -> bool {
     false
 }
 
-/// O1.4 keeps the existing reset slot and folds the eligible-count pass into it. Dispatch A writes
-/// no control word; Dispatch B consumes only its prior-dispatch count/guard snapshot.
+/// Reset publishes each block's eligible count or a skip marker without writing control words.
+/// Prepare uses that snapshot so its own control writes cannot change which blocks participate.
 #[test]
 fn reset_and_count_publish_for_the_stable_write_dispatch() {
     for (backend, reset, prepare) in [
@@ -211,10 +202,8 @@ fn reset_and_count_publish_for_the_stable_write_dispatch() {
     );
 }
 
-/// `days_horizon`'s Θ(N) FEL-root sweep — the most expensive of the five, since it is the one that
-/// pays `fel_peek` per LP — moves to `days_horizon_sweep`, which publishes a per-block
-/// `{minimum, validity}` partial. The combine reduces those partials and keeps every control
-/// write, so the frontier and the horizon are still decided in one place.
+/// `days_horizon_sweep` scans the FEL roots and publishes a minimum and validity flag
+/// per block. Only `days_horizon` combines those partials and sets the frontier and horizon.
 #[test]
 fn the_horizon_scan_runs_on_the_whole_grid() {
     for (backend, sweep, combine) in phase("days_horizon_sweep", "days_horizon") {
@@ -269,8 +258,8 @@ fn cuda_round_control_reductions_use_one_block_barrier() {
     }
 }
 
-/// `days_round_control`'s two Θ(·) scans — first errored LP, and any unfinished active LP — reduce
-/// under `min` and `OR`, so they are partition-free and split cleanly.
+/// The first error is a minimum and the unfinished flag is a logical OR. Both reductions
+/// give the same result for any partition of the active worklist.
 #[test]
 fn the_round_control_scan_runs_on_the_whole_grid() {
     for (backend, sweep, combine) in phase("days_round_control_sweep", "days_round_control") {
@@ -321,10 +310,8 @@ fn empty_cuda_control_blocks_publish_identities_before_the_first_barrier() {
     }
 }
 
-/// `days_exchange_prefix` is the legacy heap path's alone (P18 ring writes retired its streams
-/// scan and the `days_exchange_prefix_sweep` that fed it): a node-ordered prefix scan whose output
-/// depends on the partition, so it stays in the width-1 kernel over the retained 1,024-lane
-/// contiguous chunks and reads no sweep partials.
+/// The heap exchange assigns outbox positions in node order. Its prefix scan uses one
+/// block of 1,024 lanes over contiguous chunks. Streams write directly into rings.
 #[test]
 fn the_exchange_prefix_is_the_legacy_node_ordered_scan() {
     for (backend, combine) in [
@@ -373,14 +360,8 @@ fn the_round_finalize_scan_runs_on_the_whole_grid() {
     }
 }
 
-/// The property the first attempt lost, stated as a gate.
-///
-/// `aterm-fixes.md` §3.3: the first attempt's cross-block combine ran inside one dispatch, elected
-/// by an arrival ticket, and read the partials through `volatile device ulong *`. It produced a
-/// result that changed when an untaken branch was added. Nothing in this attempt synchronizes
-/// across blocks inside a dispatch, so there is no ordering to get wrong: a sweep only ever writes
-/// the slot belonging to its own block, and the combine only ever reads slots written by a
-/// *previous dispatch*.
+/// Each sweep block writes its own slot. Only the next dispatch reads the partials,
+/// so a block never has to wait for a peer or publish a completion ticket.
 #[test]
 fn no_kernel_synchronizes_across_blocks_inside_a_dispatch() {
     for (backend, source) in [("CUDA", CUDA_KERNELS), ("Metal", METAL_KERNELS)] {
@@ -401,9 +382,8 @@ fn no_kernel_synchronizes_across_blocks_inside_a_dispatch() {
             );
         }
     }
-    // Metal's device-scope fence is still used where it always was — inside a *threadgroup*, to
-    // order that threadgroup's own device writes — and nowhere else. `days_round_reset` and the
-    // three sweeps add none.
+    // A Metal threadgroup can order its own device writes with a barrier. The reset
+    // and three sweeps need no device-memory fence.
     for sweep in [
         "days_round_reset",
         "days_horizon_sweep",
@@ -418,13 +398,9 @@ fn no_kernel_synchronizes_across_blocks_inside_a_dispatch() {
     }
 }
 
-/// The maximum dispatch count, disclosed. Full and legacy plans retain twelve dispatches. T24's
-/// exact streams+Summary specialization omits `FinalControlSweep`; P18's streams plans omit the
-/// legacy staged exchange (`days_exchange_prefix`, `days_exchange_scatter`), and the streams-only
-/// `days_exchange_prefix_sweep` is gone.
-///
-/// `perround-upperbound.md` Lever 2a budgeted "adds 2-5 dispatches per round — free at ≤0.11 %".
-/// T21 added five; P18 removed three from every streams attempt.
+/// Both backends define twelve possible dispatches. Streams skip the staged exchange
+/// (`days_exchange_prefix` and `days_exchange_scatter`). With Summary observations,
+/// streams also skip `FinalControlSweep`, leaving nine dispatches.
 #[test]
 fn the_full_and_legacy_attempt_dag_is_twelve_dispatches() {
     assert!(
@@ -464,12 +440,9 @@ fn the_full_and_legacy_attempt_dag_is_twelve_dispatches() {
     }
 }
 
-/// Every launch's geometry, read out of the two backends' dispatch tables, with **no kernel
-/// unaccounted for**.
-///
-/// O1.4 deliberately moves reset/count and prepare/write onto the configurable per-LP grid. The
-/// actual-device gate pins their output; this source gate records every dispatch's intended class
-/// and retains width one only for genuine combines and the legacy producer prefix.
+/// Check every entry in both dispatch tables. Reset and prepare use the configurable
+/// per-LP grid. Only the combines and the heap exchange prefix use a single block.
+/// `worklist_compaction.rs` checks the resulting worklist on the devices.
 #[test]
 fn every_attempt_dispatch_has_its_intended_geometry() {
     // The complete expected geometry of the attempt DAG, in encode order. `FixedControl` is one
@@ -505,8 +478,8 @@ fn every_attempt_dispatch_has_its_intended_geometry() {
         );
     }
 
-    // CUDA carries the same decision as three index sets over `KERNEL_NAMES`. A kernel in neither
-    // `SWEEP_KERNELS` nor `PARALLEL_KERNELS` is launched at `grid_dim: (1, 1, 1)`.
+    // CUDA classifies each entry in `KERNEL_NAMES` by membership in `SWEEP_KERNELS`
+    // or `PARALLEL_KERNELS`. The remaining entries launch at `grid_dim: (1, 1, 1)`.
     let names = const_strings(CUDA_BACKEND, "KERNEL_NAMES");
     let sweeps = const_indices(CUDA_BACKEND, "SWEEP_KERNELS");
     let parallel = const_indices(CUDA_BACKEND, "PARALLEL_KERNELS");
@@ -551,11 +524,9 @@ fn every_attempt_dispatch_has_its_intended_geometry() {
     );
 }
 
-/// The fixed sweep rows and variable-geometry O1.4 count tail share one exactly sized scratch.
-///
-/// Fixing it is what makes the combine sound without a params word or a host/device agreement to
-/// get wrong: every one of the `CONTROL_SWEEP_BLOCKS` partial slots is written by its own block on
-/// every dispatch, so the combine never reads a slot left over from a previous round.
+/// Scratch holds two root-cache words per LP, 128 eight-word partial rows, and one
+/// count per possible compaction block. The widest grid has one LP per block.
+/// Even an empty image needs a count for its single inactive block.
 #[test]
 fn sweep_partials_and_compaction_counts_are_sized_exactly() {
     assert_eq!(ROUND_SCRATCH_CACHE_WORDS, 2);
@@ -573,9 +544,9 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
     assert_eq!(round_compaction_count_words(49_152), 49_152);
     assert_eq!(round_scratch_words(0), Some(partials + 1));
     assert_eq!(round_scratch_words(1), Some(2 + partials + 1));
-    // E1 k=32, the fixture the analysis measured: 49,152 LPs.
+    // Open-loop k=32 fabric with 49,152 LPs.
     assert_eq!(round_scratch_words(49_152), Some(148_480));
-    // E6 k=32: 147,456 LPs.
+    // Tripling the LP count triples the variable storage and keeps the 1,024 partial words.
     assert_eq!(round_scratch_words(147_456), Some(443_392));
     assert_eq!(round_scratch_words(usize::MAX), None);
     for (backend, source) in [("CUDA", CUDA_KERNELS), ("Metal", METAL_KERNELS)] {

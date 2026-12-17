@@ -382,24 +382,23 @@ const STAGE_PATH_FUNCTIONS: &[&str] = &[
     "host_pacing_timer",
     "prepare_tcp_attempts",
     "install_tcp_attempts",
-    // P15: DCQCN and RoCE queue-pair transitions, keyed through the same counted view; a host can
-    // hold many queue pairs. (P16 removed the DCQCN control timer: the controller has no events.)
+    // A host may have many queue pairs. DCQCN and RoCE transitions use keyed lookups through
+    // the counted view. The DCQCN controller schedules no timer events of its own.
     "host_dcqcn_cnp_arrival",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "host_roce_timeout",
-    // P15 lane R3: collective stages over RoCE queue pairs. A data arrival advances the stages
-    // waiting on its pair's Go-back-N frontier; a release re-anchors and arms the pair.
+    // An arrival advances collective stages waiting on the pair's Go-back-N frontier.
+    // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
     "start_roce_stage",
-    // P15 host-link PFC: a RESUME restarts its class's pause-parked queue pairs, read by
-    // generator position from the host's parked list through the same counted view.
+    // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
+    // them by generator position from the host's parked list.
     "host_pfc_remote_arrival",
-    // FAB-B hop-by-hop credit flow control: a credit return restarts credit-parked queue pairs
-    // by generator position from the host's parked list through the same counted view.
+    // A credit return uses the same counted view to restart pairs parked for credit.
     "host_credit_return_arrival",
-    // P16 H2: a stage notify's sender timer completes its local successors, and its arrival
-    // advances the stages waiting on it, through the same counted view.
+    // A stage notification's sender timer completes its local successors. Its arrival
+    // advances waiting stages through the counted view.
     "host_notify_timer",
     "host_notify_arrival",
 ];

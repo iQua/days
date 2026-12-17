@@ -1,10 +1,8 @@
-//! Test-only eager oracle of the Mellanox-form DCQCN reaction point (P16 D1, condition 1). Never
-//! shipped. It is the spec's machine as written (`days-gpu/evidence/P16/simai-dcqcn-spec.md`
-//! section 7): three periodic timers, every alpha tick applied when it fires, the decrease check
-//! re-armed whether or not a decrease is pending, an unsaturated stage counter, and the direct u128
-//! forms of the arithmetic (no algebraic identity shared with the lazy controller). At equal time
-//! the timers fire in the order alpha, rate increase, rate decrease, and a feedback arrival at `t`
-//! precedes every timer at `t`.
+//! Test the lazy Mellanox-form DCQCN controller against an independent eager implementation.
+//! The oracle applies every alpha tick, re-arms each decrease check even when no decrease is
+//! pending, and uses an unsaturated stage counter. It evaluates the arithmetic directly in
+//! `u128` to avoid sharing the lazy controller's algebraic shortcuts. At a common timestamp,
+//! feedback arrives first, followed by alpha, rate increase and rate decrease in that order.
 #![allow(dead_code)]
 
 use days_executor::{DcqcnController, DcqcnControllerConfig};

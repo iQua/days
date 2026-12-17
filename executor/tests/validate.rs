@@ -1453,9 +1453,8 @@ fn wfq_is_host_only_regardless_of_weight_or_checkpoint_width() {
         image.switch_states[0].queues[0].scheduler = scheduler;
         wfq::assert_host_only(&image);
     }
-    // Queue-state variants are covered by the scheduler loop above: L9 refuses the
-    // hand-built pending-TxReady images at admission, and the device refusal does
-    // not depend on queue contents.
+    // Device refusal depends on the scheduler alone. Admission already rejects hand-built
+    // images with pending TxReady events, so the loop above varies only the scheduler.
 }
 
 #[test]

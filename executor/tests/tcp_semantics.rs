@@ -1527,9 +1527,8 @@ fn metal_tcp_ledger_capacity_retry_is_typed_and_byte_identical() {
     assert_eq!(retry.flow, Some(FLOW));
     assert_eq!(retry.capacity, 1);
     assert_eq!(retry.demand, 2);
-    // T20i: the ledger's additive +256 class retreat is retired. The fault now reports the flow's
-    // observed occupancy high-water (1 record, the seeded segment) and the replacement capacity is
-    // `8 * high_water + 8`.
+    // The seeded segment sets the occupancy high-water mark to one record.
+    // The replacement ledger holds `8 * high_water + 8` records.
     assert_eq!(retry.grown_capacity, 16);
 }
 
@@ -1740,19 +1739,14 @@ fn cuda_tcp_ledger_capacity_retry_is_typed_and_byte_identical() {
     assert_eq!(retry.flow, Some(FLOW));
     assert_eq!(retry.capacity, 1);
     assert_eq!(retry.demand, 2);
-    // T20i: the ledger's additive +256 class retreat is retired. The fault now reports the flow's
-    // observed occupancy high-water (1 record, the seeded segment) and the replacement capacity is
-    // `8 * high_water + 8`.
+    // The seeded segment sets the occupancy high-water mark to one record.
+    // The replacement ledger holds `8 * high_water + 8` records.
     assert_eq!(retry.grown_capacity, 16);
 }
 
-/// Two flows, both under-capped, and a retry budget of exactly ONE.
-///
-/// This is the shape T20i layer 2 exists to fix. Under first-offender growth the fault names one
-/// flow, the replan repairs only that flow, and the second flow faults on the next attempt — so
-/// this fixture needs two retries, and at frontier scale the same argument needs 377. The
-/// occupancy vector turns it into one replan: the fault reports every flow's high-water, so the
-/// single replacement plan sizes both flows at once and the budget of one suffices.
+/// Both flows exhaust their ledgers. Growing only the first flow to fault would require
+/// two retries here. The fault reports every flow's peak occupancy so one replacement
+/// plan can size both ledgers.
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
 fn metal_tcp_ledger_occupancy_vector_sizes_every_flow_in_one_replan() {
@@ -1814,11 +1808,7 @@ fn metal_tcp_ledger_occupancy_vector_sizes_every_flow_in_one_replan() {
     assert_eq!(retry.grown_capacity, 16);
 }
 
-/// The CUDA sibling of [`metal_tcp_ledger_occupancy_vector_sizes_every_flow_in_one_replan`].
-///
-/// Same fixture, same budget of one, same claim: the ledger fault carries the whole per-flow
-/// occupancy vector, so the single replacement plan sizes BOTH flows and the chain never reaches a
-/// second retry.
+/// CUDA must also size both ledgers from the per-flow occupancy vector in one retry.
 #[cfg(feature = "cuda")]
 #[test]
 fn cuda_tcp_ledger_occupancy_vector_sizes_every_flow_in_one_replan() {
@@ -1880,20 +1870,9 @@ fn cuda_tcp_ledger_occupancy_vector_sizes_every_flow_in_one_replan() {
     assert_eq!(retry.grown_capacity, 16);
 }
 
-/// T20l fix 3: replaying a converged capacity vector removes the retry chain and changes nothing.
-///
-/// The two-flow ledger fixture is the one that needs a real chain: both flows overflow the same
-/// under-capped arena, the fault's occupancy vector sizes both, and the replan succeeds. This test
-/// takes that run's own [`CapacityWarmStart`], hands it back as the *starting* capacity of a second
-/// run whose retry budget is **zero**, and asserts three things:
-///
-/// 1. the warm run succeeds under a budget that forbids any replacement attempt at all, which is
-///    the operational claim — one plan, one upload, one readback;
-/// 2. its complete state is byte-identical to the cold run's and to the scalar oracle's, which is
-///    the determinism claim: capacity is refuse-or-run and never semantics (the T20g invariant),
-///    so the hint can only move a run between refusing once and running immediately;
-/// 3. the warm run re-derives the same snapshot, so the mechanism has a fixed point and the hint's
-///    provenance really is the retry chain's own output.
+/// Both ledgers overflow on the cold run. Reusing its [`CapacityWarmStart`] must let
+/// Metal finish with a zero retry budget and reproduce the same capacity snapshot.
+/// The complete state must match both the cold run and the Scalar oracle.
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
 fn metal_capacity_warm_start_plans_the_converged_capacity_in_one_attempt() {
@@ -2174,11 +2153,8 @@ fn stale_different_timer_checkpoint_is_byte_identical_on_all_available_backends(
     }
 }
 
-/// Builds a checkpoint carrying one legacy-residue retransmission timeout.
-///
-/// Execution no longer produces a superseded timer, so the residue is injected the way a legacy
-/// image supplies it: an unowned event whose attempt packet was already reclaimed. Validators must
-/// keep accepting that shape because imported images are not re-derived.
+/// An imported checkpoint can contain an unowned timeout whose attempt packet
+/// has already been reclaimed. Inject one to exercise validation of older images.
 fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
     exclusive_horizon_ns: u64,
 ) -> SimulationImage {
@@ -2187,7 +2163,7 @@ fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
         run_scalar_with_observations(&image, Some(exclusive_horizon_ns), ObservationMode::Summary)
             .expect("reviewer scalar prefix must run");
     let mut checkpoint = checkpoint_image(&image, &prefix);
-    // Live-state contract (T20g item 2): execution leaves no packetless retransmission timeout.
+    // Execution removes superseded timers before the checkpoint.
     assert_eq!(
         packetless_rto_count(&checkpoint),
         0,
@@ -2962,17 +2938,15 @@ fn device_sizing_derives_a_tcp_plan() {
         checkpoint_image(&image, &completed)
     };
 
-    // T21 fix 2 appended the per-round FEL root cache to `stream_state` — two words per LP. O2.12
-    // also replaces four 14-word channel slots with 11-word slots (96 fewer bytes) and 22 staging
-    // slots with 12-word records (352 fewer bytes), for a 448-byte exact reduction. Scratch stays
-    // image-derived.
+    // The 1,680-byte baseline includes the savings over 14-word events. Four channel,
+    // four service and two generator slots save (4 × 3 + 4 × 9 + 2 × 4) × 8 = 448 bytes.
+    // Size round scratch separately, including two cached root words per LP.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
     let round_scratch_bytes =
         days_executor::device_sizing::round_scratch_words(checkpoint.nodes.len())
             .expect("round scratch must size")
             * std::mem::size_of::<u64>();
-    // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
-    // one word per distinct generator flow (this image's one TCP flow).
+    // Static LP stream lists omit one generator ID word per distinct flow. This image has one.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
     let generator_id_bytes = checkpoint
         .host_states
@@ -2982,9 +2956,8 @@ fn device_sizing_derives_a_tcp_plan() {
         .collect::<std::collections::BTreeSet<_>>()
         .len()
         * std::mem::size_of::<u64>();
-    // P18 ring writes: a streams plan stages nothing, so `stream_state` no longer holds one channel
-    // id per staging slot. This finished image's derived staging was the seed of two records per
-    // LP.
+    // Direct ring writes need no staging IDs. Subtract one word for each of the
+    // baseline's two staging slots per LP.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
     let staging_id_bytes = 2 * checkpoint.nodes.len() * std::mem::size_of::<u64>();
 
@@ -3331,8 +3304,7 @@ fn rearm_trace_checkpoint_keeps_only_the_live_timer_event() {
     let timer = tcp
         .active_timer
         .expect("re-arm checkpoint has a live timer");
-    // The retired retention contract kept the live timer plus one event per superseded
-    // generation. Under the live-state contract the same trace closes on exactly one.
+    // Rearming replaces the previous timeout, leaving exactly one pending event.
     assert_eq!(
         checkpoint
             .initial_events
@@ -3393,12 +3365,9 @@ fn rearm_trace_checkpoint_keeps_only_the_live_timer_event() {
     }
 }
 
-/// Asserts the T20g live-state contract on one run result.
-///
-/// Every pending `RetransmissionTimeout` must be the currently armed timer of exactly one source
-/// generator, and every armed timer must own exactly one pending event. This is the replacement
-/// for the retired retention assertions: it fails both on a leaked superseded generation and on an
-/// over-eager removal that drops a live timer.
+/// Every pending `RetransmissionTimeout` belongs to exactly one armed source timer,
+/// and every armed timer owns exactly one pending event. Check both directions to
+/// catch stale events and missing live timers.
 fn assert_live_timer_closure(
     image: &SimulationImage,
     host_states: &[HostState],
@@ -5168,8 +5137,8 @@ fn metal_restart_keeps_the_ledger_only_segment_unmarked() {
     let end = Some(452);
     let mode = ObservationMode::Summary;
     let scalar = run_scalar_with_observations(&image, end, mode).unwrap();
-    // RC-34 (reports/fix-l4.md, continuous vs. restarted table): delivery at 451 ns
-    // leaves payload 0 unmarked in the sender ledger until the ACK at 459 ns.
+    // Both continuous and resumed runs must retain the unmarked ledger copy of
+    // payload 0 from delivery at 451 ns until the ACK at 459 ns.
     let mut fresh = switched_tcp_image(TcpCongestionControl::cubic(MSS), SchedulerKind::Fifo, 64);
     let FlowGeneratorKind::Tcp(ref mut tcp) = fresh.host_states[0].generators[0].kind else {
         unreachable!()

@@ -3,8 +3,8 @@ use super::wire::*;
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> Vec<u8> {
-    // F3 installs the shared corpus in viz/golden. A standalone recorder
-    // worktree can run against the same read-only vectors from the spec.
+    // Prefer the shared corpus in viz/golden. Standalone recorder worktrees can read the
+    // same vectors from the specification checkout.
     let dir = std::env::var_os("DVIZ_GOLDEN_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

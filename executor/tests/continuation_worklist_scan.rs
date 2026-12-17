@@ -1,4 +1,4 @@
-//! T24 lever 1 — continuation control scans only the exact current worklist.
+//! Continuation control checks errors and unfinished work only on the current worklist.
 
 #[path = "support/kernel_span.rs"]
 mod kernel_span;

@@ -1,4 +1,4 @@
-//! O1.4 output gate: geometry may change the write cursor, never the canonical worklist.
+//! Every launch geometry must produce the same active count and ascending LP worklist.
 
 #![cfg(any(
     feature = "cuda-test-hooks",
