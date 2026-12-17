@@ -12,10 +12,9 @@ open LeanGuard.Days
 
 /-! # Event-log checkers for RoCE queue pairs
 
-The two CSVs of the pinned schema (`days-gpu/plans/briefs/p15/qp-schema.md`, with Amendment 6:
-the ECN echo of P16 ruling D4):
-`roce_receiver_transitions_csv` (one row per data arrival at a queue pair's receiver) and
-`roce_sender_transitions_csv` (one row per tick, ACK, NACK or timeout at its sender).
+`roce_receiver_transitions_csv` records each data arrival at a queue pair's receiver.
+`roce_sender_transitions_csv` records each pacing tick, ACK, NACK, timeout or PFC restart
+at its sender. The logs must agree on the CE mark echoed by each ACK or NACK.
 
 Every check is linear in the number of rows: per-flow state lives in hash maps keyed by
 `(node_id, flow_id)` or `flow_id`, never in a list searched per row.
@@ -142,7 +141,7 @@ def checkKeyOrder {α : Type} (key : α → DaysExecutor.EventKey) (line : α �
       require (line second) (key first < key second) "duplicate or backward canonical event key"
       checkKeyOrder key line (second :: rest)
 
-/-- One receiver row against §5 step 9, given only the row. -/
+/-- Recompute the receiver action, feedback and next state for one data arrival. -/
 def checkReceiverRow (row : ReceiverRow) : Except String Unit := do
   let line := row.srcLine
   require line (Roce.validReceiverConfig row.config) "invalid RoCE receiver configuration"
@@ -214,7 +213,7 @@ inductive SenderKind
   | ack
   | nack
   | timeout
-  /-- Amendment 2: a PFC RESUME restarted the pair's pause-parked pacer. -/
+  /-- A PFC RESUME restarted a pacer parked by a paused tick. -/
   | resume
   deriving DecidableEq, Repr
 
@@ -249,30 +248,30 @@ structure SenderRow where
   nodeId : Nat
   flowId : Nat
   kind : SenderKind
-  /-- Amendment 1: the tick found the pair's data class paused on its host's egress. -/
+  /-- The tick found the pair's data class paused on its host's egress. -/
   classPaused : Bool
-  /-- Amendment 6 (P16 ruling D7): the tick found the pair's window closed. -/
+  /-- The tick found the pair's window closed after checking for a pause. -/
   windowBlocked : Bool
-  /-- Amendment 3: the pair's data priority (0..=7). -/
+  /-- The pair's data priority (`0..=7`). -/
   dataClass : Nat
   config : Roce.SenderConfig
   rateBps : Option Nat
   inputAcknowledgment : Option Nat
-  /-- Amendment 6: the CE mark an ACK or NACK echoes (P16 ruling D5); `none` on other rows. -/
+  /-- The CE mark echoed by an ACK or NACK. Other rows carry `none`. -/
   inputCeEcho : Option Bool
   emitted : Bool
   emission : Option Roce.Emission
   emittedPayload : Option Nat
   before : Roce.SenderState
   after : Roce.SenderState
-  /-- Amendment 9 (P18 f2park, ruling 5a): controller's earliest rate-changing instant after the
-  transition's materialization and any feedback, or `maxU64` when none is armed. -/
+  /-- Earliest potential rate change after applying due updates and feedback.
+  The value is `maxU64` when no rate change is armed. -/
   controllerDueNs : Nat
   srcLine : Nat
   deriving DecidableEq, Repr
 
-/-- One side of a sender row's state. `anchorColumn` holds its grid anchor (Amendment 8:
-`first_pacing_time_ns` before the transition, `after_grid_anchor_ns` after it). -/
+/-- Parse one side of the sender transition. The grid anchor column is
+`first_pacing_time_ns` before the transition and `after_grid_anchor_ns` after it. -/
 def parseSenderState (fieldPrefix anchorColumn : String) (idx : Std.HashMap String Nat)
     (fields : Array String) : Except String Roce.SenderState := do
   pure
@@ -289,8 +288,8 @@ def parseSenderState (fieldPrefix anchorColumn : String) (idx : Std.HashMap Stri
 
 def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
     Except String SenderRow := withLine lineNo do
-  -- Every column of the P16 sender schema is required (`parseSenderCsv` names the missing ones):
-  -- Amendments 1 and 3 (`class_paused`, `data_class`), 6 (the window and the rate configuration).
+  -- The schema requires the pause, window and rate columns even when their features
+  -- are disabled.
   let classPaused ← parseBit (← getField idx fields "class_paused")
   let windowBlocked ← parseBit (← getField idx fields "window_blocked")
   let windowBytes ← parseU64 (← getField idx fields "window_bytes")
@@ -341,12 +340,8 @@ def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array
       controllerDueNs := ← parseU64 (← getField idx fields "controller_due_ns")
       srcLine := lineNo }
 
-/-- The sender schema (`roce_sender_transitions_csv`; `qp-schema-amendment-6.md`,
-`dcqcn-schema.md` Amendment 1, P17's Amendment 7, the `congestion_control` column appended as
-column 46, P18's Amendment 8: `first_pacing_time_ns` is the grid anchor before the transition
-and `after_grid_anchor_ns`, column 47, the anchor after it, and P18 f2park's Amendment 9:
-`controller_due_ns`, column 48, the controller's earliest rate-changing instant after the
-transition): every column the executor writes. -/
+/-- Columns written by `roce_sender_transitions_csv`. Columns 46–48 identify congestion
+control, the grid anchor after the transition and the next possible controller rate change. -/
 def senderSchema : List String := [
     "time_ns",
     "event_phase",
@@ -397,20 +392,18 @@ def senderSchema : List String := [
     "after_grid_anchor_ns",
     "controller_due_ns"]
 
-/-- The sender log must carry every column of `senderSchema`; the missing ones are named. P16 fix
-round 4 (the user's ruling) removed the pre-P16 sender layouts: no other format is read. -/
+/-- Require every column of `senderSchema` and name any missing columns. -/
 def parseSenderCsv (content : String) (allowEmpty := false) : Except String (List SenderRow) :=
   parseCsvRows content senderSchema parseSenderRow allowEmpty
     (missingMessage := "sender log lacks P16 sender schema column(s)")
 
-/-- One sender log item in `(event key, flow)` order: a sender row with its pair's DCQCN row at the
-same event key, if any, or a DCQCN row of a queue pair at no sender row of the pair. A queue pair's
-controller has no events of its own (P16 ruling D2): every transition of it happens inside a sender
-transition of its pair, and is recorded at that transition's key (Amendment 6). -/
+/-- Merge sender and DCQCN rows by event key and flow, then add host PFC records.
+A queue pair's controller has no events of its own. Keep unmatched DCQCN rows so the
+checker can reject any controller transition without a corresponding sender transition. -/
 inductive SenderItem
   | sender (row : SenderRow) (controller : Option DcqcnEventLog.Row)
   | dcqcn (row : DcqcnEventLog.Row)
-  /-- Amendment 3: a PFC control record (PAUSE or RESUME) at a queue pair's host. -/
+  /-- A PAUSE or RESUME at a queue pair's host. -/
   | pfc (row : MechanismEventLog.PfcLog.Row)
 
 def SenderItem.key : SenderItem → DaysExecutor.EventKey
@@ -453,31 +446,30 @@ structure FlowTrack where
   config : Roce.SenderConfig
   /-- The state after the pair's last transition. -/
   state : Roce.SenderState
-  /-- The controller's current rate after the pair's last transition; `none` while it is not yet
-  known (ruling C6: the pair's first ticks were class-paused). -/
+  /-- The current rate. It remains unknown while the only ticks were paused and no
+  DCQCN row has revealed the rate. -/
   rateBps : Option Nat
-  /-- C6: while the rate is unknown, the armed statuses the pair predicted bound it: the rate lies
-  in `[rateLow, rateHigh)`. -/
+  /-- Armed statuses constrain an unknown rate to `[rateLow, rateHigh)`.
+  An absent upper bound leaves the interval open above. -/
   rateLow : Nat
   rateHigh : Option Nat
   /-- The pair's controller after its last DCQCN row; `none` before its first one, while the
   controller is pristine: unarmed, so nothing is due and its rate is the configured initial rate. -/
   controller : Option Dcqcn.State
-  /-- Amendment 2: the pacer was parked by a paused tick and not restarted since, so a RESUME may
-  restart it. -/
+  /-- A paused tick parked the pacer and it has not restarted since. A host RESUME
+  can restart it if packets remain. -/
   pauseParked : Bool
-  /-- Amendment 3: the pair's data class (constant per pair). -/
+  /-- The data class stays constant for the life of the pair. -/
   dataClass : Nat
-  /-- Amendment 9 (P18 f2park floor rule): `some floor` when the pacer is window-parked (from a
-  window-blocked tick with `floor = time_ns`, or a closing send with `floor = time_ns +
-  pacing_interval_ns`) and has not left the park since. -/
+  /-- Earliest restart time while the window keeps the pacer parked. A window-blocked tick
+  sets the floor to `time_ns`. A send that closes the window with packets remaining
+  sets it to `time_ns + pacing_interval_ns`. -/
   windowParkFloor : Option Nat
 
 /--
-The events a pair has pending, as `(time, rank, name)`: the armed pacing tick and the armed
-timeout (its controller has no events: P16 ruling D2). Each must fire, as a row, before any later
-event of the pair: a full run executes every event with time `≤ stop_time_ns` in `EventKey` order
-(`scalar.rs` run loop).
+Each armed pacing tick or retransmission timeout contributes a pending `(time, rank, name)`.
+The controller owns no separate events. A full run executes all live events through
+`stop_time_ns` in `EventKey` order, so a later row cannot skip a pending event.
 -/
 def pendingEvents (flow : FlowTrack) : List (Nat × Nat × String) :=
   let tick :=
@@ -487,9 +479,9 @@ def pendingEvents (flow : FlowTrack) : List (Nat × Nat × String) :=
   [tick, timeout].filterMap id
 
 /--
-An event of a pair at `timeNs` may not lie after any of the pair's pending events. Equal times are
-allowed: an arrival (phase 0) precedes a timer at the same instant (S2), and two timers of one host
-at one instant are ordered by an `origin_seq` the logs do not show (S3).
+A row may occur no later than the pair's earliest pending event. An arrival (phase 0)
+precedes a timer at the same instant. Two timers on one host can also share an instant.
+Their order depends on origin sequences that the pending state does not record.
 -/
 def checkPending (role : String) (lineNo : Nat) (source : Nat × Nat) (flow : FlowTrack)
     (timeNs : Nat) : Except String Unit := do
@@ -502,8 +494,7 @@ structure StopBounds where
   latestWithin : Option (Nat × Nat) := none
   earliestBeyond : Option (Nat × Nat) := none
 
-/-- Amendment 3: the pause-parked pairs a host RESUME must restart, awaiting their `resume` rows
-at the RESUME's key. -/
+/-- Pairs still awaiting a `resume` row at the key of the host RESUME that restarts them. -/
 structure ResumeExpectation where
   key : DaysExecutor.EventKey
   node : Nat
@@ -515,11 +506,11 @@ structure SenderTrack where
   flows : Std.HashMap (Nat × Nat) FlowTrack := ∅
   lastPayload : Std.HashMap Nat Nat := ∅
   stop : StopBounds := {}
-  /-- Amendment 3: `(node, controlled_link, priority)` whose host controller set is non-empty. -/
+  /-- Whether the host controller set for `(node, controlled_link, priority)` is nonempty. -/
   hostAsserted : Std.HashMap (Nat × Nat × Nat) Bool := ∅
-  /-- Amendment 3: per `(node, priority)`, how many host controlled links assert a pause. -/
+  /-- Number of controlled links asserting a pause for each `(node, priority)`. -/
   hostPausedLinks : Std.HashMap (Nat × Nat) Nat := ∅
-  /-- Amendment 3: per `(node, data class)`, the flows whose pacer a paused tick parked. -/
+  /-- Flows parked by a paused tick, grouped by `(node, data class)`. -/
   pauseParkedIndex : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := ∅
   expectation : Option ResumeExpectation := none
 
@@ -591,8 +582,8 @@ def checkStop (stopTimeNs : Option Nat) (row : SenderRow) (query : Option Nat) (
                 | none => some (tick, row.srcLine) }
 
 /--
-Ruling C6: narrows the bounds on a pair's unknown rate by one predicted armed status (`scheduled`:
-the rate reaches the threshold; `blocked`: it stays below it), and requires a rate to remain.
+Narrow the possible rates using an armed status. A `scheduled` rate must reach the
+threshold and a `blocked` rate must stay below it. Reject an empty interval.
 -/
 def boundRate (lineNo : Nat) (source : Nat × Nat) (threshold : Nat) (status : Roce.Status)
     (low : Nat) (high : Option Nat) : Except String (Nat × Option Nat) := do
@@ -605,25 +596,26 @@ def boundRate (lineNo : Nat) (source : Nat × Nat) (threshold : Nat) (status : R
     s!"RoCE statuses predicted before the rate was known fit no controller rate (node_id={source.1}, flow_id={source.2})"
   pure (low, high)
 
-/-- Ruling C6: the rate the pair's first crediting tick or first DCQCN row reveals must lie within
-the bounds its earlier statuses set. -/
+/-- The rate revealed by the first crediting tick or DCQCN row must satisfy every bound
+implied by the pair's earlier statuses. -/
 def revealRate (role : String) (lineNo : Nat) (source : Nat × Nat) (rate low : Nat)
     (high : Option Nat) : Except String Unit :=
   requireAt role lineNo (low ≤ rate && high.all (rate < ·))
     s!"RoCE status predicted before the rate was known contradicts the controller rate {rate} (node_id={source.1}, flow_id={source.2})"
 
 /--
-Amendment 6 (P16 rulings D2, D4 and D11): the pair's controller transition at a sender row, given
-the pair's controller as its last DCQCN row left it (`none`: still pristine). A DCQCN row of the
-pair at the row's event key exists exactly when the transition
+Check the controller transition at this sender row, starting from the previous DCQCN
+state or an unarmed controller. A DCQCN pair must have a row at the same key exactly
+when one or more of the following conditions hold.
 
-* is an ACK or NACK that echoes CE and leaves the pair incomplete: a `feedback` row;
-* is the ACK that completes the pair: an `advance` row that freezes the controller;
-* finds a rate instant of the controller due before its bound (the event time for an arrival, the
-  next nanosecond for a timer): an `advance` row (the DCQCN checker recomputes what it applies).
+* An ACK or NACK echoes CE and leaves the pair incomplete. This requires a `feedback` row.
+* An ACK completes the pair. An `advance` row freezes the controller.
+* A rate change is due strictly before `time_ns + event_phase`, the arrival time for phase 0
+  or one nanosecond after the timer time for phase 1. This requires an `advance` row unless
+  the transition already requires a `feedback` row. The DCQCN checker recomputes the updates.
 
-A complete pair's controller is frozen: it has no row. Returns the controller's rate after the
-transition (`none` while unknown, C6) and the controller to track.
+A frozen controller emits no further rows. Return the updated rate (`none` while unknown)
+and controller state.
 -/
 def checkControllerJoin (row : SenderRow) (controllerRow : Option DcqcnEventLog.Row)
     (controller : Option Dcqcn.State) (knownRate : Option Nat) (rateLow : Nat)
@@ -638,9 +630,8 @@ def checkControllerJoin (row : SenderRow) (controllerRow : Option DcqcnEventLog.
   let feedback := (row.kind = .ack || row.kind = .nack) && row.inputCeEcho = some true &&
     row.after.sndUna < total
   let froze := !completeBefore && row.after.sndUna ≥ total
-  -- Amendment 7 (P17): a pair without congestion control has no controller. No DCQCN row of it
-  -- may exist; an echo, its completion and the passage of time change nothing; its rate stays
-  -- its configured one (the pristine-rate tie in `checkSenderItem` holds on every row).
+  -- A fixed-rate pair never writes DCQCN rows, even for a CE echo or completion.
+  -- `checkSenderItem` checks each known rate against the configured initial rate.
   if row.config.congestionControl = .none then
     if let some d := controllerRow then
       throw s!"dcqcn: line {d.srcLine}: DCQCN row of a queue pair without congestion control (node_id={d.nodeId}, flow_id={d.flowId})"
@@ -676,12 +667,12 @@ def checkControllerJoin (row : SenderRow) (controllerRow : Option DcqcnEventLog.
           atD (d.before.currentRateBps = rate)
             "DCQCN rate differs from the queue pair's tracked controller rate"
       | none =>
-          -- C6: the pair's first DCQCN row reveals the rate, which must fit the bounds.
+          -- The first DCQCN row reveals the rate before this transition.
           revealRate "dcqcn" d.srcLine source d.before.currentRateBps rateLow rateHigh
       pure (some d.after.currentRateBps, some d.after)
 
-/-- Checks one sender row against §5 given the tracked rate and controller, and returns the
-updated track. -/
+/-- Check a sender transition against the tracked state, controller and pacing rate,
+then update the per-pair state and shared bounds. -/
 def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : SenderRow)
     (controllerRow : Option DcqcnEventLog.Row) : Except String SenderTrack := do
   let at_ := requireAt "sender" row.srcLine
@@ -698,9 +689,8 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
               s!"RoCE sender first state is not initial (node_id={row.nodeId}, flow_id={row.flowId})"
             pure (some rate, 0, none)
         | none =>
-            -- Ruling C6: a first tick that finds the class paused credits nothing and writes no
-            -- rate. The initial state is checked in every field but its armed status, which
-            -- bounds the rate until the rate is revealed.
+            -- A paused first tick earns no credit and records no rate. Compare all other
+            -- fields with the initial state and use the armed status to bound the rate.
             if row.kind = .tick && row.classPaused then
               let initial := Roce.initialSender row.config row.before.gridAnchorNs 0
               at_ ({ initial with status := row.before.status } = row.before)
@@ -724,7 +714,7 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
           s!"RoCE sender state discontinuity (node_id={row.nodeId}, flow_id={row.flowId})"
         pure (flow.rateBps, flow.rateLow, flow.rateHigh)
   checkSenderShape row
-  -- The pair's pending events fired before this row (review H1).
+  -- No pending event may have a time strictly earlier than this row.
   match prior with
   | some flow => checkPending "sender" row.srcLine source flow row.key.timeNs
   | none =>
@@ -740,15 +730,15 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
   -- The controller's transition at this row comes first: the row reads the rate it leaves.
   let (knownRate, controller) ←
     checkControllerJoin row controllerRow (prior.bind (·.controller)) knownRate rateLow rateHigh
-  -- Amendment 9 (ruling 5a): column 48 carries the controller's earliest rate-changing instant
-  -- after this transition's materialization and any feedback, or `maxU64` when none is armed.
+  -- Column 48 records the earliest increase or decrease due after applying this
+  -- transition's updates and feedback, or `maxU64` when none is armed.
   let expectedDue :=
     match controller with
     | none => Roce.maxU64
     | some c => min (Dcqcn.increaseDue c) (Dcqcn.decreaseDue c)
   at_ (row.controllerDueNs = expectedDue)
     s!"RoCE controller_due_ns ({row.controllerDueNs}) differs from the controller's due instant ({expectedDue})"
-  -- C6: the pair's first crediting tick reveals the rate, which must fit the bounds.
+  -- The first crediting tick must satisfy any bounds set before the rate was known.
   let knownRate ←
     match knownRate, row.rateBps with
     | none, some revealed => do
@@ -756,16 +746,15 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
         pure (some revealed)
     | known, _ => pure known
   let rate := knownRate.getD 0
-  -- Fix round 1 (review F3): while the pair's controller is pristine (no DCQCN row yet), its rate
-  -- is the configured initial rate, which the log carries; a pair that never sees an echo has no
-  -- DCQCN row, so this is what ties its credited rate to its configuration.
+  -- Until the first DCQCN row, a known rate must equal the configured initial rate.
+  -- For fixed-rate pairs this holds throughout the run.
   if controller.isNone then
     at_ (knownRate.all (· = row.config.initialRateBps))
       s!"RoCE rate of a pair whose controller is pristine is not its initial_rate_bps (node_id={row.nodeId}, flow_id={row.flowId})"
   -- A tick credits at the controller's rate as of the tick: `materialize(controller, time + 1)`.
   at_ (row.rateBps.all (· = rate)) "RoCE tick rate differs from the DCQCN controller's current rate"
-  -- Ruling D7: after the PFC test, a tick with a packet to send parks exactly when the window,
-  -- at the rate as of the tick, is closed.
+  -- On an unpaused tick with data left to send, the window at the tick's current
+  -- rate determines whether the sender is window-blocked.
   if row.kind = .tick && !row.classPaused && row.before.nextPsn < row.config.totalBytes then
     let closed := knownRate.isSome && Roce.windowBound row.config rate row.before
     if row.windowBlocked then
@@ -799,9 +788,9 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
     "RoCE timer exceeds u64"
   at_ (row.kind != .resume || expected.stopQuery.isSome) "RoCE resume of a pacer that cannot restart"
   at_ (row.emission = expected.emission) "RoCE emission mismatch"
-  -- C6: while the rate is unknown (so the credit is still zero), a rate-dependent armed status is
-  -- the only field compared up to the rate: it narrows the rate's bounds instead. Parked, stopped
-  -- and finished statuses, and every other field, are compared exactly.
+  -- While the rate is unknown, credit must be zero. A rate-dependent armed status
+  -- narrows the interval of possible rates. Compare every other field exactly,
+  -- including the status whenever it is independent of the rate.
   let (rateLow, rateHigh) ←
     match knownRate, Roce.statusThreshold row.config expected.state with
     | none, some threshold => do
@@ -825,10 +814,10 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
         | none => pure ()
         pure (track.lastPayload.insert row.nodeId payload)
   let nowPauseParked := row.classPaused || (pauseParked && row.after.pacer = .parked)
-  -- Amendment 9 (floor rule): a window-blocked tick sets floor = time_ns; a closing send that
-  -- parks with packets remaining sets floor = time_ns + pacing_interval_ns; feedback that leaves
-  -- the pair parked and incomplete (stale without due-rearm, or A1 still-bound at or before the
-  -- floor) keeps the floor; any other transition clears it.
+  -- A window-blocked tick sets the floor to `time_ns`. A send that closes the window
+  -- with packets left sets it to `time_ns + pacing_interval_ns`. ACKs and NACKs
+  -- preserve the floor while the pair remains parked and incomplete. All other
+  -- transitions clear it.
   let closingParkFloor : Option Nat :=
     if row.kind = .tick && !row.classPaused && !row.windowBlocked &&
         row.emitted && row.after.pacer = .parked && row.after.nextPsn < row.config.totalBytes then
@@ -911,8 +900,8 @@ def checkPendingAtEnd (stopTimeNs horizonNs : Option Nat) (latestEvent : Nat)
 def minFlow (flows : Std.HashSet Nat) : Option Nat :=
   flows.fold (fun least flow => some (match least with | some l => min l flow | none => flow)) none
 
-/-- Amendment 3 completeness: a RESUME's expected `resume` rows have all appeared once the log has
-moved past its key. -/
+/-- Require all expected `resume` rows before advancing past a RESUME's key or ending
+the log. -/
 def settleExpectation (track : SenderTrack) (key : Option DaysExecutor.EventKey) :
     Except String SenderTrack := do
   match track.expectation with
@@ -926,11 +915,10 @@ def settleExpectation (track : SenderTrack) (key : Option DaysExecutor.EventKey)
         | none => pure { track with expectation := none }
 
 /--
-Amendment 3: a host PFC control record at a queue pair's host. The host's class `p` is paused while
-any of its controlled links has a non-empty controller set. A record that ends the pause (a host
-RESUME) expects a `resume` row, at its key, for every pair of class `p` at that node that a paused
-tick parked and that the restart rule would restart (`restart_roce_pacer`: parked, `next_psn <
-total`, `snd_una < total`).
+The host's class `p` is paused while any controlled link has a nonempty controller set
+for that class. When the last link releases the pause, expect a `resume` row at that
+event key for every restartable pair parked by a paused tick on that host and class.
+`restart_roce_pacer` requires a parked pacer, `next_psn < total` and `snd_una < total`.
 -/
 def checkPfcItem (track : SenderTrack) (row : MechanismEventLog.PfcLog.Row) :
     Except String SenderTrack := do
@@ -963,7 +951,7 @@ def checkPfcItem (track : SenderTrack) (row : MechanismEventLog.PfcLog.Row) :
   else
     pure track
 
-/-- Amendment 3: the warrants of a sender row against the host PFC state at its key. -/
+/-- Check tick pause flags and pacer restarts against host PFC state at the sender's key. -/
 def checkWarrant (track : SenderTrack) (row : SenderRow) : Except String SenderTrack := do
   let at_ := requireAt "sender" row.srcLine
   let dataClass := row.dataClass
@@ -990,9 +978,8 @@ def checkWarrant (track : SenderTrack) (row : SenderRow) : Except String SenderT
   | _ => pure track
 
 /--
-Canonical order of the sender log: strictly increasing event keys, except that the `resume` rows
-of one RESUME share its key (Amendment 2), which is allowed only for rows of one node with
-strictly increasing `flow_id`.
+Sender event keys increase strictly except for the `resume` rows of one RESUME.
+Those rows share its key and must have the same node and strictly increasing `flow_id`.
 -/
 def checkSenderKeyOrder : List SenderRow → Except String Unit
   | [] | [_] => pure ()
@@ -1008,17 +995,17 @@ def checkSenderKeyOrder : List SenderRow → Except String Unit
       checkSenderKeyOrder (second :: rest)
 
 /--
-The sender log against §5, joined with the validated DCQCN rows from the same run. `stopTimeNs` is
-the image's stop time when known; without it, one stop time must separate every armed tick from
-every stopped one.
+Join sender rows with validated DCQCN and host PFC records from the same run.
+When the image's `stopTimeNs` is unknown, one stop time must separate every armed tick
+from every stopped one.
 -/
 def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
     (dcqcn : List DcqcnEventLog.Row) (pfc : Option (List MechanismEventLog.PfcLog.Row))
     (latestReceiver := 0) :
     Except String Unit := do
   checkSenderKeyOrder rows
-  -- Amendment 3: the sender log carries data_class, so its pauses and resumes are checked against
-  -- the run's PFC log, which is required (header-only for a run without PFC).
+  -- Check pauses and resumes by `data_class` against the required PFC log.
+  -- A run without PFC supplies just the header.
   if pfc.isNone then
     throw "sender: the log carries data_class (Amendment 3); pass its PFC log with --pfc"
   let pfcRows ← match pfc with
@@ -1094,15 +1081,15 @@ def consume {κ : Type} [BEq κ] [Hashable κ] (sent : Std.HashMap κ Nat) (key 
   | _ => none
 
 /--
-The invariants only the joined logs show (every check is a hash-map step per row):
+Joining the logs by hash key checks the following invariants in linear time.
 
-* every data arrival at a receiver is a packet its sender emitted at `packet_sent_time_ns`, with
-  the same PSN, size and retransmission bit, and no emission arrives twice;
-* every ACK and NACK the sender applies was sent earlier by the pair's receiver with that value
-  and that ECN echo (so `snd_una` advances only to values a receiver's frontier carried, and the
-  controller reacts only to CE marks a receiver saw: Amendment 6), each at most once;
-* the receiver's total equals the sender's, and a receiver drops duplicates silently only when
-  the sender's timeout is off (D7).
+* Each data arrival matches a packet emitted at `packet_sent_time_ns` with the same PSN,
+  size and retransmission bit. No emission arrives twice.
+* Each ACK or NACK the sender applies consumes one earlier receiver response with the same
+  kind, value and ECN echo. Thus `snd_una` advances only to a receiver frontier and the
+  controller reacts only to CE marks the receiver saw.
+* The endpoints agree on total bytes. A receiver may drop duplicates silently only when
+  the sender's timeout is off.
 -/
 def checkCrossRole (sender : List SenderRow) (receiver : List ReceiverRow) :
     Except String Unit := do

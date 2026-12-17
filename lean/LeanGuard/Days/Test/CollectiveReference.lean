@@ -1,13 +1,11 @@
 import LeanGuard.Days.CollectiveEventLog
 
-/-! Test-only reference copies of the Days collective checker's list-scan functions, as shipped at
-`26dc1d1` (P16 lane L1) and extended for P16 H1's operations and joins. The shipped checker
-(`LeanGuard.Days.CollectiveEventLog`) replaced these quadratic scans with keyed state;
-`days_collective_diff` runs both on every campaign input and on a generated mutation set and
-requires identical `Except` results. Nothing in a shipped checker imports this module. Bodies
-follow the shipped checks with every keyed lookup replaced by a scan of the canonical trace; the
-entry-predecessor rule (`checkEntryPredecessors`) is shared, with its lookups (`EntryLookups`)
-answered by scans here. -/
+/-! Test-only list-scan reference for the Days collective checker.
+`days_collective_diff` requires identical `Except` results from this reference and the
+keyed checker in `LeanGuard.Days.CollectiveEventLog` for campaign inputs and generated
+mutations. Both use the same entry-predecessor rule (`checkEntryPredecessors`). Here,
+`EntryLookups` scans the canonical trace for each lookup. Production checkers do not
+import this module. -/
 
 namespace LeanGuard.Days.CollectiveEventLog
 

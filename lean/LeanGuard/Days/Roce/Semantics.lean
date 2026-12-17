@@ -3,29 +3,25 @@ import Std
 namespace LeanGuard.Days.Roce
 
 /-!
-Exact semantics of a RoCE queue pair's reliability layer (P15).
+Go-back-N reliability for a RoCE queue pair.
 
-A queue pair is a reliable DCQCN flow: its Mellanox-form controller stays DCQCN's own
-(`LeanGuard.Days.Dcqcn`); this module specifies the Go-back-N layer on top of it. The rules mirror
-`days-gpu/evidence/P15/qp-design.md` §5 (steps 1-11, same-instant rules S1-S6) and its Phase 2
-amendments, with P16's ECN echo (`days-gpu/evidence/P16/dcqcn-design.md` §3, rulings D4-D6): the
-receiver sends no CNP, and each ACK or NACK echoes the CE mark of the data packet that triggered
-it. The record views mirror the schema pinned in `days-gpu/plans/briefs/p15/qp-schema.md` with
-its Amendments 6, 7 and 8 (P18: the pacing-grid anchor is sender state, re-anchored by the
-ACK-clocked restart of a window-parked pacer; `days-gpu/evidence/P18/ackfix/`).
+The sender paces at a fixed rate or uses the Mellanox-form DCQCN controller in
+`LeanGuard.Days.Dcqcn`. The receiver sends no CNP. Each ACK or NACK echoes the CE mark of
+the packet that triggered it. The sender records its pacing grid so a restart after a window
+stall can move the grid to the feedback instant.
 
 A PSN is the byte offset of a packet's first byte. Packet `psn` is `min(mtu, total - psn)` bytes,
-and every PSN the sender can name is a packet boundary (§1).
+and every PSN the sender can name is a packet boundary.
 
-All quantities are naturals with explicit `u64`/`u128` bounds where the executor's arithmetic is
-fixed-width; no floating point appears anywhere.
+Arithmetic uses natural numbers with explicit `u64` and `u128` bounds where the executor
+uses fixed-width integers.
 -/
 
 def maxU64 : Nat := 2 ^ 64 - 1
 
 def maxU128 : Nat := 2 ^ 128 - 1
 
-/-! ## Receiver (§2.3, §5 step 9) -/
+/-! ## Receiver -/
 
 structure ReceiverConfig where
   totalBytes : Nat
@@ -72,7 +68,7 @@ structure ReceiverResult where
   action : Action
   /-- The frontier an ACK or NACK carries, when one is sent. -/
   feedbackAcknowledgment : Option Nat
-  /-- The CE mark an ACK or NACK echoes, when one is sent: the arriving packet's (ruling D5). -/
+  /-- An ACK or NACK echoes the arriving packet's CE mark. -/
   feedbackCeEcho : Option Bool
   deriving DecidableEq, Repr
 
@@ -85,7 +81,7 @@ def validReceiverConfig (config : ReceiverConfig) : Bool :=
     config.ackSizeBytes ≥ 1 &&
     config.ackSizeBytes ≤ maxU64
 
-/-- §7 invariant 11, restricted to what one receiver sees. -/
+/-- Bound the receive frontier and ACK counter. A recorded NACK cannot lead the frontier. -/
 def validReceiverState (config : ReceiverConfig) (state : ReceiverState) : Bool :=
   state.expectedPsn ≤ config.totalBytes &&
     state.packetsSinceAck < config.ackEveryPackets &&
@@ -95,8 +91,8 @@ def initialReceiver : ReceiverState :=
   { expectedPsn := 0, packetsSinceAck := 0, lastNack := none }
 
 /--
-The NACK rate limit (§5 step 9): a NACK goes out unless the last NACK carried the same frontier
-less than `nack_interval_ns` ago. Exact arithmetic: a deadline beyond `u64` is never reached.
+Suppress a repeated NACK for the same frontier until `nackIntervalNs` has elapsed.
+A deadline beyond `maxU64` cannot be reached by a valid timestamp.
 -/
 def nackAdmitted (config : ReceiverConfig) (state : ReceiverState) (timeNs : Nat) : Bool :=
   match state.lastNack with
@@ -105,16 +101,14 @@ def nackAdmitted (config : ReceiverConfig) (state : ReceiverState) (timeNs : Nat
       mark.expectedPsn != state.expectedPsn || mark.timeNs + config.nackIntervalNs ≤ timeNs
 
 /--
-One data arrival (§5 step 9, as amended by P16 ruling D4: no notification point).
+Handle a data packet according to its PSN relative to the receive frontier.
 
-* In order: the frontier advances; an ACK goes out every `ack_every_packets` packets and at the
-  last byte.
-* Below the frontier (a duplicate): an immediate ACK of the frontier when `duplicate_ack` (D4, D7),
-  else a silent drop.
-* Above it (out of order, dropped by Go-back-N): a NACK of the frontier unless rate-limited.
+* In order, advance the frontier. Send an ACK every `ackEveryPackets` packets and at the last byte.
+* Below the frontier, ACK the current frontier if `duplicateAck` is set. Otherwise drop silently.
+* Above the frontier, drop the packet and NACK the frontier unless the rate limit suppresses it.
 
-Every ACK or NACK restarts the ACK cadence and echoes the packet's CE mark (D5); a suppressed NACK
-and a silent drop change nothing and echo nothing.
+Sending feedback resets the ACK counter and echoes the packet's CE mark. A suppressed NACK
+or a silently dropped duplicate leaves the receiver state unchanged.
 -/
 def onData (config : ReceiverConfig) (state : ReceiverState) (timeNs : Nat)
     (packet : DataArrival) : ReceiverResult :=
@@ -142,7 +136,7 @@ def onData (config : ReceiverConfig) (state : ReceiverState) (timeNs : Nat)
     feedbackAcknowledgment := if action.sendsFeedback then some final.expectedPsn else none
     feedbackCeEcho := if action.sendsFeedback then some packet.ce else none }
 
-/-! ## Sender (§2.2, §5 steps 1-8) -/
+/-! ## Sender -/
 
 /-- The pacer as the sender CSV names it. -/
 inductive Pacer
@@ -159,12 +153,11 @@ inductive Status
   | stopped
   deriving DecidableEq, Repr
 
-/-- A queue pair's congestion control (P17 lane nocc, qp-schema Amendment 7). -/
+/-- A queue pair uses DCQCN or paces at a fixed rate. -/
 inductive CongestionControl
   /-- The Mellanox-form DCQCN controller, joined from the DCQCN log. -/
   | dcqcn
-  /-- No congestion control: the pair paces at its configured rate and has no controller, so the
-  DCQCN log holds no row of it and an ECN echo changes nothing. -/
+  /-- A fixed-rate pair has no DCQCN log entry and ignores ECN echoes. -/
   | none
   deriving DecidableEq, Repr
 
@@ -172,18 +165,17 @@ structure SenderConfig where
   mtuBytes : Nat
   totalBytes : Nat
   pacingIntervalNs : Nat
-  /-- The fixed retransmission timeout; `0` means the timeout is off (§5 step 11). -/
+  /-- A zero retransmission timeout disables the timer. -/
   rtoNs : Nat
-  /-- P16 ruling D7 (Amendment 6): the window in bytes; `0` means no window. -/
+  /-- The send window in bytes. Zero disables the window limit. -/
   windowBytes : Nat
   /-- The window scales with the controller's rate (SimAI `m_var_win`). -/
   variableWindow : Bool
   /-- The controller's maximum rate, which scales a variable window. -/
   maximumRateBps : Nat
-  /-- The controller's configured initial rate, the pair's rate while its controller is pristine
-  (fix round 1, review F3). -/
+  /-- The pair uses its initial rate until the first DCQCN controller record. -/
   initialRateBps : Nat
-  /-- Amendment 7 (P17): DCQCN, or no congestion control. -/
+  /-- Select DCQCN or fixed-rate pacing. -/
   congestionControl : CongestionControl
   deriving DecidableEq, Repr
 
@@ -194,10 +186,9 @@ The sender state exactly as one record views it (`RoceSenderView`).
 * `nextTickNs` is present iff the pacer is not parked: the pending tick while armed, the
   beyond-stop tick while stopped. A parked pacer's last departure is never read again (a restart
   overwrites it), so the view is the complete state of the reliability layer.
-* `gridAnchorNs` anchors the pacing grid (qp-schema Amendment 8, P18 window-throttle F2): the
-  configured first tick, until an ACK or NACK restarts a window-parked pacer and re-anchors the
-  grid at its own instant. The sender CSV carries it before the transition in
-  `first_pacing_time_ns` and after it in `after_grid_anchor_ns`.
+* `gridAnchorNs` starts at the configured first tick. Feedback that restarts the pacer after
+  its window floor moves the anchor to the feedback instant. The sender CSV records the anchor
+  in `first_pacing_time_ns` before the transition and `after_grid_anchor_ns` after it.
 -/
 structure SenderState where
   nextPsn : Nat
@@ -222,31 +213,31 @@ structure Emission where
 
 def creditScale : Nat := 8 * 1_000_000_000
 
-/-- §1: packet `psn` is `min(mtu, total - psn)` bytes. -/
+/-- Packet `psn` contains `min(mtu, total - psn)` bytes. -/
 def packetSize (config : SenderConfig) (psn : Nat) : Nat :=
   min config.mtuBytes (config.totalBytes - psn)
 
-/-- §2.2: a packet costs `size * 8 * 10^9` credit quanta (the rate denominator is always one). -/
+/-- A packet costs `size * 8 * 10^9` credit quanta. The rate denominator is always one. -/
 def packetCost (sizeBytes : Nat) : Nat :=
   sizeBytes * creditScale
 
-/-- §2.2: one tick credits `current_rate_bps * pacing_interval_ns` quanta. -/
+/-- One tick credits `current_rate_bps * pacing_interval_ns` quanta. -/
 def tickCredit (config : SenderConfig) (rateBps : Nat) : Nat :=
   rateBps * config.pacingIntervalNs
 
-/-- A PSN the sender can name: a multiple of the MTU, or the total (§1). -/
+/-- A sender PSN is a multiple of the MTU or the total byte count. -/
 def boundary (config : SenderConfig) (psn : Nat) : Bool :=
   psn % config.mtuBytes = 0 || psn = config.totalBytes
 
-/-- `timeNs` lies on the pacing grid anchored at `anchorNs` (Amendment 8: the anchor is state). -/
+/-- Check that `timeNs` lies on the grid starting at `anchorNs`. -/
 def onGrid (config : SenderConfig) (anchorNs timeNs : Nat) : Bool :=
   anchorNs ≤ timeNs && (timeNs - anchorNs) % config.pacingIntervalNs = 0
 
-/-- P17 lane nocc (ruling R2a): line-rate pacing interval `ceil(8 * MTU * 10^9 / rate)`. -/
+/-- Fixed-rate pacing uses `ceil(8 * MTU * 10^9 / rate)` nanoseconds per tick. -/
 def noccPacingIntervalNs (mtuBytes rateBps : Nat) : Nat :=
   (mtuBytes * creditScale + rateBps - 1) / rateBps
 
-/-- NoCC pacing interval derivation: rate >= 3 bit/s and interval = ceil(8 * MTU * 10^9 / rate). -/
+/-- Fixed-rate pairs require at least 3 bit/s and the interval derived from that rate. -/
 def validNoccInterval (config : SenderConfig) : Bool :=
   config.congestionControl = .dcqcn ||
     (config.initialRateBps ≥ 3 &&
@@ -263,11 +254,11 @@ def validSenderConfig (config : SenderConfig) : Bool :=
     config.windowBytes ≤ maxU64 &&
     config.maximumRateBps ≤ maxU64 &&
     (!config.variableWindow || (config.windowBytes > 0 && config.maximumRateBps > 0)) &&
-    -- Amendment 7: a pair without congestion control has one fixed rate and no variable window.
+    -- A fixed-rate pair has no variable window.
     (config.congestionControl = .dcqcn ||
       (config.initialRateBps = config.maximumRateBps && !config.variableWindow))
 
-/-- §7 invariants 2, 3, 4 and 5, as far as one sender's record shows them. -/
+/-- Check packet boundaries, emission counts, credit bounds, timers and pacer status. -/
 def validSenderState (config : SenderConfig) (state : SenderState) : Bool :=
   state.sndUna ≤ state.nextPsn &&
     state.nextPsn ≤ state.bytesEmitted &&
@@ -287,8 +278,8 @@ def validSenderState (config : SenderConfig) (state : SenderState) : Bool :=
     (state.pacer != .parked || state.status = .blocked || state.status = .finished)
 
 /--
-P16 ruling D7 (SimAI `GetWin`): the window at controller rate `rateBps`: `windowBytes`, or with a
-variable window `max(1, floor(windowBytes × rate / maximum))`; `none` without a window.
+SimAI's `GetWin` returns `windowBytes` for a fixed window. A variable window uses
+`max(1, floor(windowBytes × rateBps / maximumRateBps))`. A zero setting disables the limit.
 -/
 def window (config : SenderConfig) (rateBps : Nat) : Option Nat :=
   if config.windowBytes = 0 then none
@@ -317,9 +308,9 @@ def armedStatus (config : SenderConfig) (rateBps : Nat) (state : SenderState) : 
       .blocked
 
 /--
-§5 step 2 (amended): the status is recomputed at every queue-pair transition, at the controller's
-rate as of that transition (P16 ruling D2; `roce::settled_status`): `finished` once every byte is acknowledged, the
-armed tick's prediction, or the parked status as it stands.
+Recompute status at the transition's current rate, as in `roce::settled_status`.
+Acknowledging all bytes takes precedence. Otherwise use the armed tick's prediction
+or the supplied status for an unarmed pacer.
 -/
 def settle (config : SenderConfig) (rateBps : Nat) (state : SenderState)
     (parkedStatus : Status) : SenderState :=
@@ -339,17 +330,17 @@ def settle (config : SenderConfig) (rateBps : Nat) (state : SenderState)
     nextTickNs := if pacer = .parked then none else state.nextTickNs }
 
 /--
-Ruling C6: the rate at which an armed status turns from `blocked` to `scheduled`, when the status
-depends on the rate at all (`armedStatus` of an armed, unfinished pacer with a packet to send):
-`scheduled` iff `rate ≥` this threshold, since `credit + rate × interval ≥ cost` is monotone in
-the rate. The caller uses it only while the pair's credit is still zero, where the `u128` bound
-of `armedStatus` cannot bind (`rate × interval < 2^128`).
+Find the minimum rate that makes the next armed tick `scheduled` while a packet remains.
+The credit condition is `credit + rate × interval ≥ cost`. The log checker uses this threshold
+only while the rate is unknown and credit is zero, so `rate × interval < 2^128` and the
+credit sum cannot overflow.
 
-A window (ruling D7) adds a second monotone condition. A variable window is open iff
-`floor(W × rate / maximum) ≥ outstanding + 1`, iff `rate ≥ ceil((outstanding + 1) × maximum / W)`
-(always, with nothing outstanding), so the threshold is the larger of the two; a fixed window
-that binds predicts `blocked` at every rate (`none`: compared exactly). With nothing outstanding,
-as before any pair's first credit, no window binds.
+With no outstanding bytes, even the minimum one-byte window is open. For positive outstanding
+bytes and a variable window of size `W`, the window opens when
+`floor(W × rate / maximum) ≥ outstanding + 1`. Take the larger of the credit threshold and
+`ceil((outstanding + 1) × maximum / W)`. A binding fixed window blocks every rate. In that
+case, or without an armed tick and a packet to send, `none` tells the checker to compare
+status exactly.
 -/
 def statusThreshold (config : SenderConfig) (state : SenderState) : Option Nat :=
   if state.pacer = .armed && state.sndUna < config.totalBytes &&
@@ -368,8 +359,7 @@ def statusThreshold (config : SenderConfig) (state : SenderState) : Option Nat :
   else
     none
 
-/-- §5 step 1: the state before the first pacing tick, at the configured first tick
-`firstPacingTimeNs`, which anchors the grid. -/
+/-- The configured first tick `firstPacingTimeNs` anchors the grid. Start with zero credit. -/
 def initialSender (config : SenderConfig) (firstPacingTimeNs rateBps : Nat) : SenderState :=
   let state : SenderState :=
     { nextPsn := 0
@@ -384,7 +374,7 @@ def initialSender (config : SenderConfig) (firstPacingTimeNs rateBps : Nat) : Se
       gridAnchorNs := firstPacingTimeNs }
   { state with status := armedStatus config rateBps state }
 
-/-- §5 step 3 (D3): the first point strictly after `timeNs` of the grid anchored at `anchorNs`. -/
+/-- Return the first point on the grid anchored at `anchorNs` strictly after `timeNs`. -/
 def restartTime (config : SenderConfig) (anchorNs timeNs : Nat) : Nat :=
   if timeNs < anchorNs then
     anchorNs
@@ -402,13 +392,10 @@ structure SenderResult where
   deriving DecidableEq, Repr
 
 /--
-§5 step 3: a rewind restarts a pacer that is not armed and has packets to send again, on the next
-grid point after `timeNs` (D3); beyond the stop time it stays `stopped` there. A completed queue
-pair never restarts.
-
-Amendment 8 (P18 window-throttle F2): `ackClocked` (an ACK or NACK that moves `snd_una` finds the
-pacer parked by the window) restarts it at `timeNs` itself, on a grid re-anchored there; the tick
-runs after the feedback, a pacing timer being phase 1.
+Restart only an unarmed pacer with data left to send. Normally the next tick falls strictly
+after `timeNs` on the existing grid. Feedback after a window stall's floor sets `ackClocked`
+and restarts the grid at `timeNs` itself. At a shared instant the feedback arrival runs before
+the pacing timer. A tick beyond the stop time remains visible with status `stopped`.
 -/
 def restart (config : SenderConfig) (timeNs : Nat) (withinStop : Bool) (ackClocked : Bool)
     (state : SenderState) : SenderState × Option Nat :=
@@ -432,16 +419,14 @@ def withDeadline (config : SenderConfig) (state : SenderState) (deadline : Optio
       if config.rtoNs != 0 && state.sndUna < state.bytesEmitted then deadline else none }
 
 /--
-§5 step 2 (amended by P18 f2park Amendment 9): a pacing tick at `timeNs` of an armed pacer.
-`rateBps` is the controller rate the tick credits; `rateAfterBytes` is the rate after the tick
-(equal to `rateBps`), which predicts the next tick's status; `controllerDueNs` is the controller's
-earliest rate-changing instant after this transition's materialization (`maxU64` when none).
+Process an armed tick after the pause and window checks. Add credit at `rateBps` when a packet
+remains. Predict the next status at `rateAfterBytes`, which the log checker sets to the same
+rate. `controllerDueNs` is the earliest pending rate change, or `maxU64` if none is armed.
 
-Floor rule (design §2.4 clauses 1, 3, 4): when the tick emitted a packet, packets remain, the next
-tick `timeNs + pacingIntervalNs` is within the stop, and the window binds after the send, the
-pacer parks at the send (keeping `tick` as its floor, no tick pending) unless either a variable
-window's controller has a rate-changing instant due by `tick` (clause 3, ruling 2a) or the armed
-retransmission deadline after the send equals `tick` (clause 4, ruling 4).
+If a send closes the window with data left and `tick = timeNs + pacingIntervalNs` within
+the stop time, park immediately. The checker records `tick` as the earliest time feedback
+can restart the pacer (the floor). Keep the tick armed instead if a variable window's
+controller can change the rate by `tick` or the retransmission deadline equals `tick`.
 -/
 def onTick (config : SenderConfig) (rateBps rateAfterBytes timeNs controllerDueNs : Nat)
     (withinStop : Bool) (state : SenderState) : SenderResult :=
@@ -493,11 +478,9 @@ def onTick (config : SenderConfig) (rateBps rateAfterBytes timeNs controllerDueN
     stopQuery := query }
 
 /--
-Schema Amendment 1 (host-link PFC, ruling H1 (b); `hostpfc-design.md` §3.3): a pacing tick that
-finds its queue pair's data class paused on its host's egress sends nothing, adds no credit, and
-parks the pacer, so no tick is pending until a restart. The status settles as for any parked
-pacer. Pause is tested first at a tick (Amendment 9: a closing send parks by the window before any
-further tick exists to test pause).
+At a pacing tick the caller checks the host egress class for a PFC pause before testing
+the window. A paused tick parks without sending or adding credit. If a send already parked
+the pacer by closing the window, no further tick is pending to check for a pause.
 -/
 def onPausedTick (config : SenderConfig) (rateBps : Nat) (state : SenderState) : SenderResult :=
   { state := settle config rateBps { state with pacer := .parked, nextTickNs := none } .blocked
@@ -505,10 +488,9 @@ def onPausedTick (config : SenderConfig) (rateBps : Nat) (state : SenderState) :
     stopQuery := none }
 
 /--
-P16 ruling D7 (Amendment 6): a pacing tick that finds the window closed at the rate as of the tick
-sends nothing, adds no credit and parks, as a paused tick does; only an ACK or NACK that moves
-`snd_una` (by the floor rule, Amendment 9), or a timeout (on the grid), restarts it (`onFeedback`,
-`onTimeout`), never a host RESUME. The caller checks the window.
+When the caller finds the window closed, park without sending or adding credit. The tick time
+becomes the restart floor. Feedback follows `onFeedback` and a timeout uses the existing grid.
+A host PFC RESUME cannot restart a pacer parked by its window.
 -/
 def onWindowBlockedTick (config : SenderConfig) (rateBps : Nat) (state : SenderState) :
     SenderResult :=
@@ -517,9 +499,9 @@ def onWindowBlockedTick (config : SenderConfig) (rateBps : Nat) (state : SenderS
     stopQuery := none }
 
 /--
-Schema Amendment 2: a PFC RESUME at `timeNs` restarts a pacer that a paused tick parked, on its
-next grid point strictly after `timeNs` (D3), or leaves it `stopped` beyond the stop time. The
-caller checks that the pair was parked by a pause and that a restart happened (`stopQuery`).
+A PFC RESUME restarts a pause-parked pacer on the first grid point strictly after `timeNs`.
+Beyond the stop time the pacer stays `stopped`. The caller checks the cause of the park and
+requires a restart attempt (`stopQuery`).
 -/
 def onResume (config : SenderConfig) (rateBps timeNs : Nat) (withinStop : Bool)
     (state : SenderState) : SenderResult :=
@@ -529,22 +511,24 @@ def onResume (config : SenderConfig) (rateBps timeNs : Nat) (withinStop : Bool)
     stopQuery := query }
 
 /--
-§5 steps 4 and 5 (amended by P18 f2park Amendment 9): an ACK or NACK carrying `acknowledgment`
-(and ECN echo `ceEcho`) at `timeNs`, with post-transition controller due instant `controllerDueNs`.
+Process feedback at `timeNs` using the controller's next rate-change time `controllerDueNs`.
 
-* Stale (`a ≤ snd_una` for an ACK, `e < snd_una` for a NACK): nothing changes, except when an
-  echoing feedback on an incomplete DCQCN variable-window pair currently window-parked at or
-  before its floor arms a rate change due by the floor (§2.6 C2), re-arming at the floor (or
-  stopping beyond stop) with the anchor unchanged.
-* Otherwise the cumulative acknowledgment advances, `next_psn` follows it, a NACK rewinds
-  `next_psn` to it, the timeout restarts while data is outstanding and disarms otherwise, and a
-  pacer that is not armed and has packets left restarts by the floor rule:
-  - if window-parked with floor `f` and `timeNs ≤ f`: stays parked while the window still binds
-    and no variable-window rate change is due by `f`, else re-arms at `f` (or stops) with the
-    anchor unchanged;
-  - if window-parked with floor `f` and `timeNs > f`: F2 restart at `timeNs`, grid re-anchored at
-    `timeNs`;
-  - otherwise: D3 restart on the existing grid strictly after `timeNs`.
+An ACK is stale at or below `sndUna`. A NACK is stale only below it. Stale feedback preserves
+the send position and timeout but still settles status. An incomplete DCQCN pair parked by
+a variable window can rearm at its floor if stale feedback echoes CE and both the arrival
+and the next controller change fall at or before the floor.
+
+For non-stale feedback, set `sndUna` to the acknowledgment. An ACK raises `nextPsn` if necessary.
+A NACK rewinds it to `sndUna`, even when `sndUna` did not advance. Restart the configured
+timeout while data remains outstanding and disarm it otherwise.
+
+When that feedback finds an unarmed pacer with packets left, apply the following rules.
+Record any proposed tick beyond the stop time with status `stopped`.
+
+* At or before a window floor `f`, stay parked if the window still binds and no variable-window
+  rate change is due by `f`. Otherwise use `f` and keep the existing anchor.
+* After `f`, restart at `timeNs` and anchor the grid there.
+* Without a window floor, use the first point on the existing grid strictly after `timeNs`.
 -/
 def onFeedback (config : SenderConfig) (rateBps timeNs acknowledgment controllerDueNs : Nat)
     (nack : Bool) (ceEcho : Option Bool) (withinStop : Bool) (windowParkFloor : Option Nat)
@@ -598,8 +582,8 @@ def onFeedback (config : SenderConfig) (rateBps timeNs acknowledgment controller
       stopQuery := query }
 
 /--
-§5 step 6: the retransmission timeout fires (the caller checks it is armed for `timeNs`): rewind
-to `snd_una`, re-arm one fixed timeout later, restart a pacer that is not armed.
+The caller checks that the timeout is due at `timeNs`. Rewind to `sndUna`, set the next
+deadline one timeout interval later and restart an unarmed pacer on its existing grid.
 -/
 def onTimeout (config : SenderConfig) (rateBps timeNs : Nat) (withinStop : Bool)
     (state : SenderState) : SenderResult :=

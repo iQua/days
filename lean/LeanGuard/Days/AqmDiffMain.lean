@@ -1,14 +1,14 @@
 import LeanGuard.Days.Test.AqmReference
 import LeanGuard.Days.Test.Rng
 
-/-! Differential harness for the Days AQM checker (test-only; P16 lane L1).
+/-! Compare the Days AQM checker with the list-scan reference.
 
-* `days_aqm_diff <aqm.csv>`: a drop-in for `days_aqm_check` (same output and exit code) that also
-  runs the reference checker (`checkRowsReference`, the list-scan continuity check of `26dc1d1`)
-  and exits 3 with a `DIFFERENTIAL MISMATCH` line when the two results differ.
-* `days_aqm_diff mutate <seed> <per-kind> <aqm.csv>...`: per input and mutation kind, `<per-kind>`
-  single-edit mutants from a deterministic stream, checked by both; made on parsed rows, so they
-  bypass `parseCsv` (shared by both checkers). -/
+* `days_aqm_diff <aqm.csv>` runs both checkers. If their rendered verdicts agree, it
+  reproduces the output and exit code of `days_aqm_check`. A disagreement prints
+  `DIFFERENTIAL MISMATCH` and exits with code 3.
+* `days_aqm_diff mutate <seed> <per-kind> <aqm.csv>...` generates deterministic single-edit
+  mutations for each input and mutation kind. Both checkers receive the same parsed rows,
+  so this comparison excludes their shared CSV parser. -/
 
 open LeanGuard.Days.AqmEventLog
 open LeanGuard.Days.Test

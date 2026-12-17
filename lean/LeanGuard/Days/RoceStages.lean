@@ -4,30 +4,27 @@ import LeanGuard.Days.RoceEventLog
 namespace LeanGuard.Days.RoceStages
 
 /-!
-Collective stages over RoCE queue pairs (schema Amendment 4): the joins between a run's collective
-progress log and its queue-pair logs, checked in trace mode with `--collective`.
+In trace mode, `--collective` joins a run's collective progress log with its RoCE sender
+and receiver logs.
 
-A stage queue pair's sender, receiver and DCQCN rows are a plain queue pair's rows whose grid
-anchor (`first_pacing_time_ns` on its first row; qp-schema Amendment 8 makes it state) is the
-release instant (ruling C2), so `RoceEventLog` checks them as it checks any pair. What only the joint logs show is that each pair starts when its stage is
-released and finishes where its successor sees it finish:
+`RoceEventLog` checks each stage's queue pair using the same sender, receiver and DCQCN
+rules as any other pair. The joint check connects each pair to its stage and successors.
 
-* **Release.** A released RoCE stage's queue pair runs its first pacing tick at the release
-  instant, on a grid anchored there (the sender log's first row of the pair: a tick, possibly
-  class-paused (C6), with `time_ns` and `first_pacing_time_ns` equal to the release row's
-  `time_ns`). The release row's status is the pacer's armed status that tick starts from (its
-  `before_status`, which `RoceEventLog` binds to the controller's rate; the collective log alone
-  can only bound it to `Scheduled` or `Blocked`). The pair's controller has no timer to anchor
-  (P16 ruling D2: it starts pristine and is armed by its first ECN echo), so nothing else ties it
-  to the release.
-* **No early start.** A logged RoCE stage that is never released has no queue-pair rows.
+* **Release.** The pair's first sender row must be a pacing tick, even if its data class is
+  paused. Its `time_ns` and grid anchor `first_pacing_time_ns` must both equal the release
+  time. The sender's chunk size, packet size and pacing interval must match the stage.
+  The release status must equal the tick's `before_status`. The collective log alone can
+  only narrow this to `Scheduled` or `Blocked`. The sender log ties it to the pacing rate.
+  A DCQCN controller starts unarmed and has no separate timer to anchor at release.
+* **No early start.** A logged RoCE stage that is never released has no sender rows.
 * **Completion.** A local completion caused by a RoCE queue pair (including an ungated root)
   shares its event key with that pair's sender row
   at the successor's node, which is an ACK (never a NACK, timeout or tick) that takes `snd_una`
   from below the pair's total to it, and whose acknowledgment is the row's `ack_number`.
 * **Inbound progress.** Each credit is the frontier change of the receiver at the same dispatch.
 
-Each log is read once into hash maps, so the check is linear in the logs' lengths.
+The checker indexes the relevant sender and receiver rows by hash key and scans the
+collective log twice, so the check is linear in the logs' lengths.
 -/
 
 open LeanGuard.Days

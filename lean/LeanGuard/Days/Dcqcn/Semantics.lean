@@ -2,20 +2,18 @@ import Std
 
 namespace LeanGuard.Days.Dcqcn
 
-/-! The Mellanox-form DCQCN reaction point of the executor (P16), the controller of HPCC's ns-3
-(`CC_MODE 1`) and SimAI: `days-gpu/evidence/P16/simai-dcqcn-spec.md` §7, pinned record schema
-`days-gpu/plans/briefs/p16/dcqcn-schema.md`.
+/-! Eager model of the Mellanox-form DCQCN reaction point used by HPCC's ns-3
+(`CC_MODE 1`) and SimAI.
 
-The eager machine has three periodic timers: the alpha update every `alphaIntervalNs` from the
-first feedback, the rate-decrease check on the grid `t0 + D + 1 + m D`, and the rate-increase timer
-every `increaseIntervalNs` from the last cut. At equal time a feedback arrival precedes the timers,
-and the timers fire in the order alpha, increase, decrease. The executor applies them lazily; the
-transitions below are the eager machine's instants applied in that order before an exclusive bound,
-which is what each transition record must show.
+The first feedback at `t0` starts periodic alpha updates every `alphaIntervalNs`.
+Rate-decrease checks occur at `t0 + D + 1 + m D` for decrease interval `D`. Rate increases
+repeat every `increaseIntervalNs` from the last cut. At equal timestamps, feedback precedes
+alpha update, rate increase and rate decrease, in that order. Each lazy executor transition
+must reproduce all timer firings strictly before its bound.
 
-The arithmetic is exact `Nat` arithmetic in the direct rational forms (alpha in Q63, `2^63` is one):
-it shares no algebraic identity with the executor's u64 code. This is intentionally separate from
-`LeanGuard.Legacy.Dcqcn.Semantics`, which specifies the legacy simulator's floating-point controller. -/
+The model evaluates the rational formulas in `Nat` with Q63 alpha (`2^63` represents one).
+This keeps the arithmetic independent of the executor's `u64` implementation.
+`LeanGuard.Legacy.Dcqcn.Semantics` specifies the legacy floating-point controller. -/
 
 def maxU64 : Nat := 2 ^ 64 - 1
 

@@ -13,11 +13,11 @@ def maxU64 : Nat := 2 ^ 64 - 1
 inductive Algorithm
   | allGather
   | ringAllReduce
-  /-- P16 H1: one ring phase. -/
+  /-- One reduce-scatter phase on the ring. -/
   | reduceScatter
-  /-- P16 H1: one message per ordered pair of ranks, all independent. -/
+  /-- One independent message per ordered pair of distinct ranks with a nonzero payload. -/
   | allToAll
-  /-- P16 H1: one message from rank 0 to rank 1. -/
+  /-- One message from rank 0 to rank 1. -/
   | sendRecv
   deriving DecidableEq, Repr
 
@@ -29,17 +29,17 @@ inductive Phase
   | sendRecv
   deriving DecidableEq, Repr, Hashable
 
-/-- How a collective's declared total becomes its messages (P16 H1). -/
+/-- How a collective divides its declared total into messages. -/
 inductive ChunkPolicy
   | equalRemainderLast
   /-- Every message `floor(floor(S / n) / c)` bytes over `c` channels; an all-to-all's
   `floor(S / n)`. -/
   | uniformFloor
-  /-- A seeded routing matrix's per-pair bytes (not re-derived here). -/
+  /-- Per-pair bytes from the routing matrix reconstructed by `SeededMatrix`. -/
   | seeded
   deriving DecidableEq, Repr
 
-/-- Which messages a collective sends (P16 H1). -/
+/-- Which messages a collective sends. -/
 inductive ChannelPolicy
   | ringNext
   | channels
@@ -88,10 +88,10 @@ inductive StageKind
   | tcp
   /-- A delay-only compute interval. -/
   | compute
-  /-- A collective stage carried by a RoCE queue pair (schema Amendment 4). -/
+  /-- A collective stage carried by a RoCE queue pair. -/
   | roce
-  /-- A same-server collective stage carried by a stage notify (P16 H2): a constant timer of the
-  sender's lead, then the whole chunk crosses its host pair's lane at once, delay-only. -/
+  /-- A same-server stage notify waits for the sender's lead timer, then carries the
+  entire chunk across the host pair's lane in one delivery. -/
   | notify
   deriving DecidableEq, Repr, Hashable
 
@@ -142,27 +142,28 @@ def legalPosition
     | .allToAll => phase = .allToAll
     | .sendRecv => phase = .sendRecv && groupSize = 2 && rank = 0 && step = 1
 
-/-- A root stage has no collective predecessor: step one of the algorithm's first phase. -/
+/-- A ring starts at step one of its first phase. Every all-to-all or send/recv message
+is a root because it has no predecessor in its own collective. -/
 def rootPosition (algorithm : Algorithm) (phase : Phase) (step : Nat) : Bool :=
   match algorithm with
   | .allToAll | .sendRecv => true
   | _ => step = 1 && phase = algorithm.firstPhase
 
-/-- Non-root stages each rank runs: the ring's `2n - 3` or AllGather's `n - 2`. -/
+/-- Each rank has `2n - 3` non-root stages per ring all-reduce channel and `n - 2`
+for AllGather or ReduceScatter. Other algorithms have only roots. -/
 def nonRootStagesPerRank (algorithm : Algorithm) (groupSize : Nat) : Nat :=
   match algorithm with
   | .allGather | .reduceScatter => groupSize - 2
   | .ringAllReduce => 2 * groupSize - 3
   | .allToAll | .sendRecv => 0
 
-/-- Stages a complete trace of a transport collective releases. TCP and RoCE collectives carry at
-least one byte per rank, so every chunk is nonempty; a compute-gated collective also releases its
-`n` roots. -/
+/-- A complete ring channel logs every non-root release and, when gated, the release of
+each of its `n` roots. -/
 def expectedActivationCount (algorithm : Algorithm) (groupSize : Nat) (gated : Bool) : Nat :=
   groupSize * nonRootStagesPerRank algorithm groupSize + (if gated then groupSize else 0)
 
-/-- P16 H1: stages a complete trace releases over `channels` ring channels; an all-to-all's
-`n (n - 1)` pairs and a send/recv's one message are all roots, logged when gated. -/
+/-- Count releases over all ring channels. A dense all-to-all's `n (n - 1)` messages
+and a send/recv's single message are roots, so only gated releases appear in the log. -/
 def expectedActivationCountOf (algorithm : Algorithm) (groupSize channels : Nat) (gated : Bool) :
     Nat :=
   match algorithm with
@@ -170,8 +171,8 @@ def expectedActivationCountOf (algorithm : Algorithm) (groupSize channels : Nat)
   | .sendRecv => if gated then 1 else 0
   | _ => channels * expectedActivationCount algorithm groupSize gated
 
-/-- P16 H1: the bytes of one message under `UniformFloor`: `floor(floor(S / n) / c)` for a ring of
-`c` channels, `floor(S / n)` for an all-to-all pair. -/
+/-- Under `UniformFloor`, each message has `floor(floor(S / n) / c)` bytes on a ring
+with `c` channels or `floor(S / n)` bytes for an all-to-all pair. -/
 def uniformFloorBytes (algorithm : Algorithm) (totalBytes groupSize channels : Nat) : Nat :=
   match algorithm with
   | .allToAll => totalBytes / groupSize
@@ -187,10 +188,9 @@ def tcpFirstWindow (mss chunkBytes packets bytes : Nat) : Bool :=
   packets ≥ 1 && packets ≤ maxInitialWindowSegments && (packets - 1) * mss < chunkBytes &&
     bytes = min chunkBytes (packets * mss)
 
-/-- Schema Amendment 4: a released RoCE stage arms its first pacing tick at the release instant,
-on a grid anchored there (ruling C2), so the release itself sends nothing. Its status is the
-pacer's armed-status prediction, `Scheduled` or `Blocked`, which depends on the controller's rate
-that the collective certificate does not carry. -/
+/-- Releasing a RoCE stage anchors its pacing grid and arms the first tick at the release
+instant. The release emits no packets. The certificate omits the controller rate, so the
+checker accepts either armed status, `Scheduled` or `Blocked`. -/
 def roceRelease (timeNs : Nat) (status : Status) (nextTimeNs packets bytes : Nat) : Bool :=
   packets = 0 && bytes = 0 && nextTimeNs = timeNs &&
     (status = .scheduled || status = .blocked)
@@ -219,8 +219,8 @@ theorem goBackNFrontier_onData (config : Roce.ReceiverConfig) (state : Roce.Rece
     · by_cases hnack : Roce.nackAdmitted config state timeNs = true <;>
         simp [hin, hdup, hnack, Roce.Action.sendsFeedback]
 
-/-- A data packet of a RoCE queue pair whose chunk is `total` bytes: its PSN is a packet boundary
-(a multiple of the MTU) and its size is `min(mtu, total - psn)` (`Roce.packetSize`, §1). -/
+/-- A RoCE data packet starts at an MTU boundary inside the chunk. Its size is
+`min(mtu, total - psn)` bytes, as in `Roce.packetSize`. -/
 def roceSegment (mtu total psn bytes : Nat) : Bool :=
   mtu > 0 && psn % mtu = 0 && psn < total && bytes = min mtu (total - psn)
 
