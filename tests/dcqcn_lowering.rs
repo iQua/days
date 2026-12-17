@@ -247,7 +247,7 @@ fn dcqcn_lowers_to_rate_controller_receiver_and_one_pacing_event() {
         image.host_states[1].dcqcn_receivers[0].cnp_interval_ns,
         10_000
     );
-    // The controller owns no token and no event (P16 ruling D2): one pacing tick per flow.
+    // Each flow starts with one pacing tick. The controller owns no timer token or event.
     assert!(
         image
             .initial_packets
@@ -428,7 +428,7 @@ fn ecn_marking_generates_cnp_and_exact_scalar_cpu_controller_trajectory() {
         fs::write(&fixture_path, &csv).unwrap();
     }
     assert_eq!(csv, fs::read_to_string(fixture_path).unwrap());
-    // Feedback rows from the CNPs, a tick row per pacing tick (ruling D17), and at least one cut.
+    // The trace must include CNP feedback, a pacing tick, a rate decrease and a frozen state.
     assert!(
         dcqcn_records
             .iter()
@@ -492,8 +492,8 @@ fn nonrepresentable_dcqcn_parameters_and_cnp_priority_are_rejected() {
     let path = write_dcqcn_config(&directory);
     let base = fs::read_to_string(&path).unwrap();
 
-    // g lowers exactly to Q63 where it is dyadic (1/1024 failed to lower in ppb in P15), is
-    // rounded half to even otherwise, and is refused outside 0..=1 or beyond 38 decimal places.
+    // Q63 represents 1/1024 exactly and rounds inexact values to nearest with ties to even.
+    // The parser accepts g in 0..=1 with at most 38 decimal places.
     fs::write(&path, base.replace("g = 0.5", "g = 0.0009765625")).unwrap();
     let image = compile_config(&path).unwrap();
     let FlowGeneratorKind::Dcqcn(dcqcn) = image.host_states[0].generators[0].kind else {
@@ -548,9 +548,8 @@ fn nonrepresentable_dcqcn_parameters_and_cnp_priority_are_rejected() {
     );
 }
 
-/// P15 (orchestrator ruling D6): `cnp_priority` is the flow's feedback priority. It defaults to
-/// the flow's priority (before P15 it defaulted to 0 and had to equal the flow priority), any
-/// 0..=7 value is accepted, and every config accepted before lowers to the same image.
+/// `cnp_priority` sets the flow's feedback priority in `0..=7`. It defaults to the data
+/// priority. Debug output omits the field when both priorities agree.
 #[test]
 fn dcqcn_cnp_priority_is_the_flows_feedback_priority() {
     let directory = TempDir::new().unwrap();
@@ -588,8 +587,8 @@ fn dcqcn_cnp_priority_is_the_flows_feedback_priority() {
         7
     );
     assert_eq!(image.flows[0].packet_priority(PacketKind::Data), 0);
-    // P15 lane R4: both device backends run a feedback class apart from the data class (ruling
-    // D2, the PFC region's per-flow class word).
+    // Both device validators accept distinct data and feedback classes. The PFC region
+    // stores the classes in a per-flow word.
     for backend in [Backend::Metal, Backend::Cuda] {
         validate(&image, backend)
             .unwrap_or_else(|error| panic!("{backend:?} accepts a feedback class: {error}"));
@@ -768,7 +767,7 @@ fn dcqcn_closes_forward_and_reverse_channels_and_rejects_device_state_planes() {
         .retain(|channel| channel.link != reverse);
     assert!(validate(&unmarked_before_marker, Backend::Scalar).is_err());
 
-    // P14 Lane B: both device backends run the DCQCN controller and CNP planes.
+    // Both device validators accept the DCQCN controller and CNP planes.
     for backend in [Backend::Metal, Backend::Cuda] {
         validate(&image, backend)
             .unwrap_or_else(|error| panic!("{backend} accepts DCQCN planes: {error}"));
@@ -871,8 +870,8 @@ fn dcqcn_origin_capacity_counts_data_and_pacing_successors_exactly() {
             .contains("origin sequence space overflows")
     );
 
-    // A finished source owns no successor at all: its controller has no timer event (P16), so
-    // its origin sequence may sit at u64::MAX.
+    // A finished source has no successor events because the controller owns no timer event.
+    // Its origin sequence can therefore stay at u64::MAX.
     let mut finished = dcqcn_image();
     finish_dcqcn_data(&mut finished);
     finished.host_states[0].next_origin_seq = u64::MAX;
@@ -1049,10 +1048,9 @@ fn dcqcn_reverse_cnp_service_time_closes_at_u64_max() {
     assert!(error.contains("service and timer horizon"), "{error}");
 }
 
-/// A DCQCN flow whose first pacing tick cannot cover a packet lowers `Blocked`, as the validator's
-/// next-tick rule requires (it failed to lower at `main` 9ff20ea: lowering predicted `Scheduled`
-/// for every unreliable DCQCN flow). `configs/dcqcn_controller/dcqcn_mlx_blocked.toml` paces 5 Gb/s in 1 us
-/// ticks against 1,000-byte packets: 5,000 bits of credit against 8,000.
+/// The source in `configs/dcqcn_controller/dcqcn_mlx_blocked.toml` must lower to `Blocked`.
+/// At 5 Gb/s the first 1 µs pacing tick earns 5,000 bits of credit. A 1,000-byte packet
+/// needs 8,000 bits.
 #[test]
 fn a_dcqcn_flow_below_one_packet_per_tick_lowers_blocked() {
     let image = compile_config(

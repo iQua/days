@@ -140,7 +140,7 @@ fn rank_local_ids_and_comm_membership_do_not_identify_an_occurrence() {
 
 #[test]
 fn refuses_shared_compute_predecessor_across_communication_streams() {
-    // The review input lists records backwards and uses independent rank-local IDs.
+    // List the records in reverse order and number each rank's operations independently.
     let traces = [0, 100].map(|base| {
         trace(vec![
             collective(base + 3, 7, 2, 4_096, &[base]),

@@ -319,7 +319,7 @@ fn closed_reno_anchor_is_identical_across_local_backends() {
 }
 
 // -------------------------------------------------------------------------------------------
-// F-HET, F-BURST, F-TOPO, AQM — the wave-4 showcase fixtures.
+// Tiered fat-tree delays, burst coflows, balanced Dragonfly and incast queue marking.
 // -------------------------------------------------------------------------------------------
 
 #[test]
@@ -349,8 +349,7 @@ fn fat_tree_delay_tiers_span_100_to_10000_ns() {
         "all three tiers must be present in the one image"
     );
 
-    // The rack-local phase must fall silent strictly before the horizon, and strictly before the
-    // inter-pod phase does: that gap is the whole showcase.
+    // Rack-local traffic must stop before the horizon and before inter-pod traffic.
     let rack = &config["flow_set"][0];
     let inter_pod = &config["flow_set"][1];
     assert_eq!(rack["pairing"].as_str(), Some("SameSwitchNext"));
@@ -369,8 +368,7 @@ fn fat_tree_delay_tiers_span_100_to_10000_ns() {
          before the horizon ({horizon})"
     );
 
-    // The sparsity sentence in the fixture header is load-bearing for the wave-4 honesty
-    // constraint, so the number in it is pinned rather than asserted by eye. 128 x 25 + 32 x 20.
+    // The fixture header counts 128 flows of 25 packets and 32 flows of 20 packets.
     let result = scalar_run(&image, None);
     assert_eq!(result.summary.sourced_packets, 3_840);
 }
@@ -591,7 +589,7 @@ fn rack_local_matrix_uses_byte_limits_and_default_routing() {
     }
 }
 
-/// The re-freeze is only a re-freeze if the flows are the ones the slide preview measured.
+/// Regeneration must preserve the exact rack-local traffic matrix.
 #[test]
 fn rack_local_generator_reproduces_the_committed_fixtures_byte_for_byte() {
     let directory = std::env::temp_dir().join(format!("days-t21-e3-{}", std::process::id()));

@@ -1,11 +1,7 @@
-//! P16 L2 zero-cost guard: the WFQ and SP certificate records are built only under full
-//! observation.
-//!
-//! A Summary-mode Scalar run of each WFQ and SP scenario of `configs/leanguard/` must allocate no more
-//! than it did before the WFQ and SP emitters existed (`5839da3`, measured by
-//! `days-gpu/evidence/P16/lgci/tooling/zz_lgci_probe.rs` and this test at `5839da3`; the counts
-//! are the same in debug and release builds, with and without the `test` feature's byte offset). The counters are thread-local, so tests running beside these cannot perturb
-//! them.
+//! Summary-mode Scalar runs of the WFQ and static priority fixtures in `configs/leanguard/`
+//! must produce no diagnostics and stay within the allocation and byte limits measured
+//! without certificate emitters. Thread-local counters isolate each run from parallel tests.
+//! The measurement excludes scenario compilation and result teardown.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -81,8 +77,8 @@ fn summary_run_allocations(config: &str) -> (u64, u64) {
 
 #[test]
 fn summary_wfq_and_sp_runs_allocate_no_more_than_before_their_certificates() {
-    // (scenario, allocations, bytes) at 5839da3, the same in debug and release. The `test`
-    // feature's probes add a few bytes to each run.
+    // The (scenario, allocations, bytes) limits apply in debug and release builds. The `test`
+    // probes raise the byte limits by 192 or 256 bytes without changing allocation counts.
     let caps = if cfg!(feature = "test") {
         [
             ("sched_wfq", 88, 33_520),

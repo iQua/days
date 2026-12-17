@@ -1,5 +1,5 @@
-//! Fresh star topologies from the RC-31–33 audit. Check the entire ACK history,
-//! including events shifted by an earlier change in congestion control.
+//! Check the entire ACK history on freshly compiled star topologies, including events
+//! shifted by earlier congestion control decisions.
 use days::scenario::compile_config;
 use days_executor::{
     Backend, CUBIC_WINDOW_SCALE as S, CpuConfig, FlowGeneratorKind, ObservationMode::Full,

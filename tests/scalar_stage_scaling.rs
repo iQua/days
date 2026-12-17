@@ -1,10 +1,8 @@
-//! P14 scan budget: Scalar stage progress examines a bounded number of table entries per event.
+//! Bound table visits per Scalar event as the ring grows.
 //!
-//! A host running a ring all-reduce over `n` ranks owns `2 (n - 1)` stage generators. Before this
-//! budget, every stage event scanned the host's whole generator table: activation searched it for
-//! the first releasable stage, a completion visited every generator to find its successors, and
-//! each segment and ACK of a stage's TCP transport found its generator and receiver by a linear
-//! `find`. The work per event therefore grew with the rank count, and a run with it.
+//! A host running a ring all-reduce over `n` ranks owns `2 (n - 1)` stage generators.
+//! Indexed lookups find releasable stages, successors, TCP senders and receivers without
+//! scanning the host's tables for each event.
 //!
 //! The measure is deterministic. A test-only probe
 //! (`days_executor::scalar::run_scalar_counting_stage_scans_for_testing`) counts the events the
@@ -31,7 +29,7 @@
 //! (about 4x), a keyed lookup does not (about 1x). The bound [`MAX_RATIO`] is their geometric
 //! midpoint, 2.
 //!
-//! How to run each case (both are fast, un-ignored and need the `test` feature):
+//! Each case requires the `test` feature.
 //! * `cargo test -p days --features test --test scalar_stage_scaling ring_all_reduce`
 //! * `cargo test -p days --features test --test scalar_stage_scaling compute_chain`
 //! * `cargo test -p days --features test --test scalar_stage_scaling roce_ring`
@@ -57,8 +55,8 @@ fn ring_config(ranks: u64) -> String {
     tcp::tcp_collective_config("RingAllReduce", ranks, ranks * 1_000, 100)
 }
 
-/// The same ring over RoCE queue pairs (P15 lane R3): two 500-byte packets per stage, paced at the
-/// 8 Gb/s port rate, with a 1 ms retransmission timeout.
+/// The same ring over RoCE queue pairs sends two 500-byte packets per stage at the 8 Gb/s
+/// port rate with a 1 ms retransmission timeout.
 fn roce_ring_config(ranks: u64) -> String {
     ring_config(ranks)
         .replace("flow_type = \"TCP\"", "flow_type = \"RoCE\"")
@@ -187,8 +185,7 @@ fn compute_chain_stage_path_visits_per_event_do_not_grow_with_ranks() {
     check("compute_chain", run(SMALL_RANKS), run(LARGE_RANKS));
 }
 
-/// P15 lane R3: a RoCE stage's data arrivals, releases and completions read the host's tables by
-/// key, as TCP's do.
+/// RoCE stage arrivals, releases and completions use keyed host lookups just as TCP does.
 #[test]
 fn roce_ring_all_reduce_stage_path_visits_per_event_do_not_grow_with_ranks() {
     let run = |ranks: u64| {

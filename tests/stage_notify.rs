@@ -162,9 +162,8 @@ fn finished(result: &RunResult) -> bool {
     })
 }
 
-/// Review F1: a root notify starts when its collective does. The TCP AllGather fixture starts at
-/// 5 us (`initial_delay`): its root TCP stages depart then, and each root notify's timer fires its
-/// lead after it; a stop between the start and that instant stops the notify instead.
+/// The TCP AllGather starts at 5 us (`initial_delay`). Root TCP stages depart then, while each
+/// root notify waits its lead time. A stop during that wait prevents the timer from firing.
 #[test]
 fn root_notifies_start_at_the_collectives_initial_delay() {
     let image = compile_config(repo_path("configs/rail/rail_mini_tcp_allgather.toml"))
@@ -427,7 +426,7 @@ fn a_notify_off_its_lane_or_with_a_wrong_lead_is_refused() {
     let error = validate(&wrong_lane, Backend::Scalar).expect_err("lane mismatch");
     assert!(error.to_string().contains("stage notify"), "{error}");
 
-    // A released notify is due no earlier than its lead after its release (review F1).
+    // A notify timer cannot fire until its full lead time has elapsed since release.
     let tcp =
         compile_config(repo_path("configs/rail/rail_mini_tcp_allgather.toml")).expect("lowers");
     let mut early = tcp.clone();

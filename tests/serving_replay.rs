@@ -1,4 +1,4 @@
-//! O1 compares whole loops on a fixed grid. O4 checks causal replay under TailDrop.
+//! Compare full runs on a fixed grid and check causal replay under TailDrop.
 #![cfg(feature = "serving")]
 
 mod serving_helpers;

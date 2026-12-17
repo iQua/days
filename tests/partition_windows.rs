@@ -4,10 +4,10 @@
 //! placement. Each prints one `record=partition_crossing_records` line per ordered partition pair.
 //!
 //! - Run the committed `gpt13b-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
-//! - Set `DAYS_AICB_MOE_128_GBS64` to
-//!   `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt`.
-//!   Resume at the first compute segment's end (3,267,228 ns) and run for another 4 ms.
-//! - Set `DAYS_HTSIM_TWINS` to `days-gpu/evidence/P16/speed/htsim/twins`. Run the single ring
+//! - Set `DAYS_AICB_MOE_128_GBS64` to the 128-GPU MoE trace file with tensor parallelism 2,
+//!   expert parallelism 32 and global batch size 64. Resume at the end of the first compute
+//!   segment (3,267,228 ns) and run for another 4 ms.
+//! - Set `DAYS_HTSIM_TWINS` to the directory of htsim scenarios. Run the single ring
 //!   to 30 ms, the eight rings to 10 ms and the all-to-all to completion.
 //!
 //! Run the cases serially with

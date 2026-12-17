@@ -1,36 +1,20 @@
-//! P14 E1 residue contract: a CPU host LP carries no more heap objects than a Scalar host does.
+//! Bound heap use for open-loop hosts with one generator and no stages.
 //!
-//! P14 gave every host an executor-local stage index (`HostStageSlot`, `executor/src/stage_index.rs`)
-//! and kept it in `TransitionState::host_indices`, a vector parallel to `host_states`. Scalar holds
-//! one `TransitionState` for every host, so the parallel vector is one allocation for the whole
-//! run. The CPU executor builds one `TransitionState` per LP, so the parallel vector became one more
-//! heap object per host LP, and its 24-B handle grew every LP of the CPU executor from 592 B to
-//! 624 B (`TransitionState` is 16-byte aligned by `RunSummary`'s `u128` counters). On E1
-//! (8,192 host LPs, one generator each) that is 16,384 extra allocations and 13.8 MB more allocated
-//! per CPU run, against 8,192 and 1.3 MB for Scalar. Removing that growth is what the fix targets.
-//! madrid's re-timing measured the CPU `--workers 1` E1 run recover from +2.3% over `main` to
-//! +0.22% (median paired; -1.96% against the unfixed tip, 39 of 40 pairs). The recovery is
-//! measured; that the memory footprint is its mechanism is the fix's premise, not something
-//! measured directly (`days-gpu/evidence/P14/e1-residue.md`, `e1-retime.md`).
+//! A CPU host LP keeps its state and stage index in one `HostEntry` allocation. Scalar
+//! keeps the states and indices in separate tables so it can return the state table
+//! without copying it. Both stage indices store a single flow lookup entry inline.
 //!
-//! **What is measured.** The allocations this thread makes during `run_cpu` with one worker and
-//! a 1 ns exclusive horizon, so no event runs: LP construction (`build_lps`, on the calling
-//! thread), their placement, and the result assembly. The per-host figure is the marginal between
-//! two E1-shaped scenarios on the same k = 8 fat-tree that differ only in hosts per edge switch
-//! (2 and 4: 64 and 128 hosts, one flow each), so the switches and every fixed cost cancel. This
-//! binary's global allocator counts on the calling thread only, so the worker thread and the other
-//! tests of this binary cannot perturb it. The count is a pure function of the code, the scenario
-//! and the toolchain's container implementations.
+//! Compare two k=8 fat trees with 2 and 4 hosts per edge switch (64 and 128 hosts).
+//! Subtracting the smaller run's counts removes fixed costs and isolates the cost of
+//! 64 more hosts, each with one flow. The 1 ns exclusive horizon includes events at
+//! time zero. Counts cover construction through result assembly on the calling thread.
+//! Worker threads, concurrent tests and dropping the result fall outside that window.
 //!
-//! **The cap.** The marginal at `main` (948a0e9), 882 allocations for the 64 added hosts, plus
-//! one allocation per added host for the 16-B `generators_by_flow` table the stage index gives
-//! every host (the per-host cost the Scalar executor carries at parity), plus half an allocation
-//! per added host of headroom for container drift between toolchains: 978. Before the fix
-//! (10d99fa) every host LP makes one more allocation, its own index vector, and the marginal is
-//! 1,010, so this test fails; with each host's index kept in the host's own entry it is 946.
-//! Since a one-entry flow list is held inline (E1b), a stageless host's index allocates nothing
-//! and the marginal is 882, `main`'s; the cap is unchanged, and
-//! `scalar_stageless_host_index_takes_no_heap_blocks` holds the per-host allocation at zero.
+//! The CPU cap starts at 882 allocations and allows one `generators_by_flow` block
+//! per added host plus half a block per host for toolchain differences. That gives
+//! 882 + 64 + 32 = 978. Allocating both the list and a separate index vector per
+//! host would raise the count to 1,010. The Scalar tests also bound bytes, frees
+//! and spare capacity in the returned table.
 //!
 //! Run: `cargo test -p days --test cpu_host_lp_heap_budget` (default matrix, any profile).
 #![allow(unsafe_code)]
@@ -134,10 +118,9 @@ const LARGE_HOSTS_PER_EDGE: u64 = 4;
 /// Hosts the larger scenario adds.
 const ADDED_HOSTS: u64 = EDGE_SWITCHES * (LARGE_HOSTS_PER_EDGE - SMALL_HOSTS_PER_EDGE);
 
-/// The marginal at `main` (948a0e9) for these two scenarios, measured by this test.
+/// Measured CPU allocation difference for the 64 additional hosts.
 const MAIN_MARGINAL_ALLOCATIONS: u64 = 882;
-/// The stage index's `generators_by_flow` table, which every Scalar and CPU host carried on the heap
-/// when the cap was set; a one-entry list is now held inline.
+/// Allow one allocation per host for `generators_by_flow`. A single entry fits inline.
 const STAGE_INDEX_ALLOCATIONS_PER_HOST: u64 = 1;
 /// Headroom for container drift: half an allocation per added host, below the one per host that
 /// a separate per-LP index vector costs.
@@ -147,9 +130,8 @@ const MAX_MARGINAL_ALLOCATIONS: u64 = MAIN_MARGINAL_ALLOCATIONS
     + ADDED_HOSTS * STAGE_INDEX_ALLOCATIONS_PER_HOST
     + HEADROOM_ALLOCATIONS;
 
-/// E1 on a k = 8 fat-tree with `hosts_per_edge` hosts under every edge switch, one flow per host,
-/// written to a file private to this process and to the calling test, named by `test`: the tests
-/// of this binary run in parallel, so a shared file would be rewritten while another test reads it.
+/// Write a k=8 open-loop fat tree with one flow per host. Each test and process
+/// gets a private path so parallel readers never see another test's rewrite.
 fn open_loop_k8(test: &str, hosts_per_edge: u64) -> PathBuf {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_FIXTURE))
         .expect("read the E1 fixture");
@@ -176,8 +158,7 @@ fn open_loop_k8(test: &str, hosts_per_edge: u64) -> PathBuf {
     path
 }
 
-/// Allocations this thread makes during a one-worker CPU run of the derived scenario that stops
-/// before its first event.
+/// Calling-thread allocations during a one-worker CPU run through time zero.
 fn cpu_run_allocations(hosts_per_edge: u64) -> u64 {
     let path = open_loop_k8("allocations", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
@@ -210,12 +191,9 @@ fn cpu_host_lp_allocates_no_more_than_a_scalar_host() {
     );
 }
 
-/// The Scalar result's host table holds its hosts and no spare capacity.
-///
-/// The Scalar executor clones the image's host-state table exactly and hands it back when the run
-/// finishes. A table built any other way can keep spare capacity: collecting the states out of
-/// per-host entries in place kept the entries' larger buffer (`4c57401`), 120 B per host (983 kB
-/// on E1) retained with the result for as long as the caller holds it.
+/// The Scalar result must retain no spare capacity in its host-state table.
+/// Collecting the states in place from larger entries can retain their backing
+/// buffer, wasting 120 bytes per host (about 983 kB for 8,192 hosts).
 #[test]
 fn scalar_result_host_states_carry_no_spare_capacity() {
     let path = open_loop_k8("capacity", SMALL_HOSTS_PER_EDGE);
@@ -231,17 +209,16 @@ fn scalar_result_host_states_carry_no_spare_capacity() {
     );
 }
 
-/// Bytes the Scalar run obtained per added host at the unfixed tip (10d99fa), measured by this
-/// test: the host states arrive as the image clone the result hands back.
+/// Measured Scalar byte difference for all 64 added hosts when the result reuses
+/// the table cloned from the image.
 const HEAD_MARGINAL_SCALAR_BYTES: u64 = 213_048;
-/// Headroom for container drift: half a `HostState` per added host, below the whole `HostState`
-/// per host that a copy of the host-state table costs.
+/// Allow 100 bytes per added host for container differences. Copying the whole
+/// `HostState` per host would exceed this allowance.
 const HEADROOM_SCALAR_BYTES: u64 = ADDED_HOSTS * 100;
 /// The cap on the bytes the Scalar run obtains for the added hosts: 219,448.
 const MAX_MARGINAL_SCALAR_BYTES: u64 = HEAD_MARGINAL_SCALAR_BYTES + HEADROOM_SCALAR_BYTES;
 
-/// Bytes this thread obtains from the allocator during a Scalar run of the derived scenario that
-/// stops before its first event.
+/// Calling-thread bytes allocated or reallocated during a Scalar run through time zero.
 fn scalar_run_bytes(hosts_per_edge: u64) -> u64 {
     let path = open_loop_k8("scalar_bytes", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
@@ -254,21 +231,11 @@ fn scalar_run_bytes(hosts_per_edge: u64) -> u64 {
     after - before
 }
 
-/// The Scalar run hands back the host-state table it cloned from the image: it neither allocates
-/// a fresh table for the result nor reallocates one.
-///
-/// **What is measured.** The bytes this thread obtains from the allocator during `run_scalar`
-/// with a 1 ns exclusive horizon (construction, the events at t = 0 and `finish`), fresh
-/// allocations and reallocations alike, as the marginal between the two E1-shaped scenarios above
-/// (64 added hosts). A fresh result table adds one `HostState` (200 B) per host to the marginal,
-/// and compacting the states in place into a narrower buffer adds its reallocation, so either
-/// fails the cap. The count is a pure function of the code, the scenario and the toolchain's
-/// container implementations.
-///
-/// **The cap.** The unfixed tip's marginal, 213,048 B, plus half a `HostState` per added host:
-/// 219,448 B. With one entry per host holding state and index together, `finish` moved the states
-/// into a fresh exact table (`acfeb82`, 225,848 B) or compacted them in place (`4c57401`,
-/// 233,448 B), and this test fails.
+/// Scalar hands the cloned host-state table back to the caller without copying it.
+/// Count both fresh allocations and the new size of every reallocated block,
+/// including in-place resizes. The cap is 213,048 + 64 × 100 = 219,448 bytes.
+/// Measurements with a fresh exact table (225,848 bytes) or in-place compaction
+/// (233,448 bytes) both exceed it.
 #[test]
 fn scalar_run_hands_back_its_host_states_without_a_copy() {
     let small = scalar_run_bytes(SMALL_HOSTS_PER_EDGE);
@@ -285,17 +252,15 @@ fn scalar_run_hands_back_its_host_states_without_a_copy() {
     );
 }
 
-/// The marginal allocations and frees of the Scalar run at `main` (948a0e9) for the two scenarios
-/// above, measured by this test.
+/// Measured Scalar allocation and free counts attributable to 64 added hosts.
 const MAIN_MARGINAL_SCALAR_ALLOCATIONS: u64 = 347;
 const MAIN_MARGINAL_SCALAR_FREES: u64 = 155;
-/// The cap on either marginal: `main`'s plus half a block per added host, below the one block per
-/// host that a heap-held stage index costs to build and again to drop.
+/// Allow half a block per added host in each count. A heap-backed index would
+/// allocate and free one block per host.
 const MAX_MARGINAL_SCALAR_ALLOCATIONS: u64 = MAIN_MARGINAL_SCALAR_ALLOCATIONS + ADDED_HOSTS / 2;
 const MAX_MARGINAL_SCALAR_FREES: u64 = MAIN_MARGINAL_SCALAR_FREES + ADDED_HOSTS / 2;
 
-/// Allocations and frees this thread makes during a Scalar run of the derived scenario that stops
-/// before its first event; the result is dropped outside the window.
+/// Count allocations and frees through time zero. Drop the result after counting.
 fn scalar_run_blocks(hosts_per_edge: u64) -> (u64, u64) {
     let path = open_loop_k8("scalar_blocks", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
@@ -311,23 +276,12 @@ fn scalar_run_blocks(hosts_per_edge: u64) -> (u64, u64) {
     )
 }
 
-/// A stageless Scalar host's stage index takes nothing from the heap.
+/// A stageless Scalar host keeps its single generator entry inline. A separate
+/// block for that entry would add one allocation and one free per host during
+/// `run_scalar`, or 8,192 of each on the full k=32 fixture.
 ///
-/// Every host of the Scalar run carries a stage index (`HostStageSlot`, built in
-/// `TransitionState::new` and dropped in `finish`). On a host with one generator and no stages it
-/// answers every query a scan of that one generator could, so it must not cost a heap block per
-/// host: on E1 that was 8,192 allocations and 8,192 frees per run (`days-gpu/evidence/P14/
-/// e1-attrib2.md`, about 4.1 M of the run's 4.9 M added instructions against `main`).
-///
-/// **What is measured.** The allocations and the frees this thread makes during `run_scalar` with
-/// a 1 ns exclusive horizon (construction, the events at t = 0 and `finish`; the result is dropped
-/// after the window), as the marginal between the two E1-shaped scenarios above (64 added hosts).
-/// The events at t = 0 allocate per host at `main` too, so they cancel against `main`'s marginal.
-/// The counts are a pure function of the code, the scenario and the toolchain's container
-/// implementations.
-///
-/// **The cap.** `main`'s marginals plus half a block per added host. An index that keeps its
-/// one-entry flow list on the heap adds one allocation and one free per host, and this test fails.
+/// For 64 added hosts, the baseline includes the events at time zero. Allowing
+/// 32 extra blocks puts the caps at 379 allocations and 187 frees.
 #[test]
 fn scalar_stageless_host_index_takes_no_heap_blocks() {
     let (small_allocations, small_frees) = scalar_run_blocks(SMALL_HOSTS_PER_EDGE);

@@ -1,18 +1,11 @@
-//! P14 perf budget contract: host lowering, validation and planning stay near-linear in the flow
-//! and stage counts.
+//! Check that host lowering, validation and planning scale nearly linearly in the
+//! numbers of flows and stages. Scanning all generators for each packet or flow
+//! can make validation quadratic without changing a single result byte. At 262,144
+//! flows, such a scan increased measured lowering time from 3.5 s to 124 s.
 //!
-//! Twice now a per-flow linear scan inside the load-time validator made the host path quadratic at
-//! frontier scale: T20j removed ten per-generator rescans of the initial tables, and P14 added a
-//! per-flow and per-packet `find` over every generator (`stage_generator`), which took the
-//! 262,144-flow frontier's lowering from 3.5 s to 124 s and repeated the cost when the device
-//! backends validated the image again. Byte-identity gates cannot see this regression: the output
-//! is unchanged, only its cost grows.
-//!
-//! The contract is a scaling ratio, not a wall-clock threshold. Each case measures a phase at a
-//! small and a large size, taking the minimum of a few repetitions, and the large/small ratio must
-//! stay below the case's bound. Machine speed cancels in the ratio. The bound is the geometric
-//! midpoint of the ratios a linear and a quadratic phase give for the case's size step, so a
-//! factor-of-two noise swing on either side still separates the two regimes.
+//! Each case compares the minimum times at two sizes. Its large-to-small ratio must
+//! stay below the geometric midpoint of the predicted growth rates. Taking the
+//! ratio reduces sensitivity to differences in machine speed.
 //!
 //! A ratio at or above the bound is measured once more, at both sizes, and the phase fails only if
 //! the second measurement breaches the bound too. Every measurement, the re-measure included,
@@ -27,20 +20,18 @@
 //!   executor entry (the Metal plan construction validates for Metal the same way);
 //! * `default_sizing`: `size_default_device_plan`;
 //! * `metal_plan`: the full Metal plan construction (`size_metal_plan_for_testing`) under the
-//!   frontier run protocol's capacity caps. It needs the `metal` feature on Apple hardware; the
-//!   hook builds the plan on the host and never creates a Metal device. It is not in CI: the test
-//!   process peaked above 10 GB resident at either candidate CI size (1 to 8 and 2 to 16 sets),
-//!   beyond a hosted `macos-15` runner's 7 GB (`evidence/P14/ci-scaling.md`).
+//!   frontier workload's capacity caps. The hook needs the `metal` feature on Apple
+//!   hardware and builds the plan without creating a device. Both the 1-to-8 and
+//!   2-to-16 set runs exceeded 10 GB of resident memory, beyond the 7 GB CI budget.
 //!
 //! The regression is a quadratic term beside a linear one, `T(n) = a n + b n^2`. With `q = b n / a`
 //! at the small size and a size step `k`, the ratio is `(k + k^2 q) / (1 + q)`: it rises from `k`
 //! towards `k^2` as the quadratic share grows, so the gate needs a small size where that share is
 //! already large. The gate catches the term when `q` reaches about `1 / sqrt(k)`, so a larger step
 //! also lowers the share it needs. The CI case steps 2 to 32 sets (16,384 to 262,144 flows, the
-//! whole frontier), a 16x step with bound 64. At 2 to 16 sets (8x, bound 22.6) the regression
-//! (`c1ec354`) cleared the bound by only 1.4x in lowering on an x86 host, whose scan is cheaper
-//! relative to its linear work than on Apple M-series hosts (`evidence/P14/ci-scaling.md`). The
-//! full case steps 4 to 32 sets.
+//! whole frontier), a 16x step with bound 64. With 2 to 16 sets (8x, bound 22.6),
+//! the per-flow scan exceeded the bound by only a factor of 1.4 on x86. The full
+//! case steps from 4 to 32 sets.
 //!
 //! # Collective case
 //!
@@ -102,13 +93,9 @@ const AICB_STEP_MAX_RATIO_MILLI: u128 = 111_000;
 /// A phase effectively free at the small size must not divide by noise.
 const RATIO_FLOOR: Duration = Duration::from_millis(1);
 
-/// A sample longer than this ends the repetitions at its size; the phase keeps the minimum of the
-/// samples taken, and the record line reports how many there were. No passing sample comes near
-/// it: the longest in the verification runs, the whole frontier's lowering on four x86 cores,
-/// took 14.8 s, a quarter of the budget. On a regressed tree a large-size sample takes minutes,
-/// so the cap bounds how long the failing job runs. Capping only drops samples, so the kept
-/// minimum can only rise: at a large size that raises the ratio, towards failing, so the cap can
-/// never turn a failure into a pass. The small sizes take about a second and never reach it.
+/// Stop repeating a size after a sample exceeds 60 seconds. Keep the minimum and
+/// report the actual sample count. Omitting further large-size samples can only
+/// raise that minimum, making the ratio check stricter if the small size is unchanged.
 const SAMPLE_BUDGET: Duration = Duration::from_secs(60);
 
 /// One scaling case: the two sizes, their repetitions, and the ratio bound.
@@ -123,9 +110,8 @@ struct Case {
     max_ratio_milli: u128,
 }
 
-/// The CI-sized frontier case: 16,384 and 262,144 flows. The large size runs twice: one run can
-/// land in a burst of load from other processes, and on a loaded host a single large lowering
-/// once took 2.7x its usual time (`evidence/P14/ci-scaling.md`).
+/// CI compares 16,384 and 262,144 flows. Sample the large size twice to limit
+/// the effect of transient load, which has stretched one lowering by a factor of 2.7.
 const CI_FRONTIER: Case = Case {
     name: "frontier_ci",
     unit: "flow_sets",
@@ -147,9 +133,9 @@ const FULL_FRONTIER: Case = Case {
     max_ratio_milli: EIGHTFOLD_STEP_MAX_RATIO_MILLI,
 };
 
-/// The collective case: one ring all-reduce at 96 and 192 ranks, 18,240 and 73,152 stages. At 48
-/// ranks validation took only 3 to 10 ms, so a millisecond of scheduler noise moved the ratio; at
-/// 96 ranks it takes tens of milliseconds on a 4-core x86 host (`evidence/P14/ci-scaling.md`).
+/// A ring all-reduce has `2 * ranks * (ranks - 1)` stages. The 96- and 192-rank
+/// cases have 18,240 and 73,344 stages. At 48 ranks validation took only 3 to 10 ms,
+/// making the ratio sensitive to a millisecond of scheduling noise.
 const CI_COLLECTIVE: Case = Case {
     name: "collective_ci",
     unit: "ranks",
@@ -176,8 +162,7 @@ const CI_TOPOLOGY: Case = Case {
 /// Flows per host in the topology case, at both fabric sizes.
 const TOPOLOGY_FLOWS_PER_HOST: usize = 16;
 
-/// The topology case's phases and whether each is gated. All three are: lowering joined once
-/// route search stopped searching the fabric for every flow (`p14/route`).
+/// Apply the same topology scaling bound to all three host phases.
 const TOPOLOGY_PHASES: [(Phase, bool); 3] = [
     (Phase::Lowering, true),
     (Phase::DeviceValidation, true),
@@ -610,32 +595,20 @@ fn full_frontier_host_phases() {
 ///   the same 8x against 64x, so the same bound. (Switches grow only 4x, as `5 k^2 / 4`; a flows x
 ///   switches term gives 32x, still above the bound.)
 ///
-/// The fixed tree measures 11 to 14x rather than 8x for both phases (the k=16 working set fits in
-/// cache and the maps add a logarithmic factor), which leaves the gate a margin of about 1.6x.
+/// Validation and sizing measured 11–14x. Cache effects and map lookups can push
+/// these ratios above 8x. For a baseline ratio `R`, a term growing 64x must cost
+/// at least `(22.6 - R) / (64 - 22.6)` times the baseline at k=16 to trip the gate.
+/// That is roughly 25% for validation, or about 3 us per flow for a host scan at
+/// 1,024 hosts on four x86 cores. At 262,144 flows over 8,192 hosts, that scan
+/// would add about 6 s. Repeated scans passed at 4.9 s of extra work and failed
+/// at 9.9 s. Single scans adding 0.36 to 1.5 s stayed below the threshold.
 ///
-/// **Detection floor.** A term is caught only once its share `q` of the phase at k=16 reaches
-/// `(22.6 - R) / (64 - 22.6)`, where `R` is the fixed tree's ratio: about 0.25 for validation.
-/// On four x86 cores that is a per-flow scan over hosts costing about 3 us per flow at 1,024
-/// hosts, which at the frontier (262,144 flows over 8,192 hosts) adds about 6 s to every
-/// validation, more than the whole fixed validation. A scratch mutant repeating a per-flow
-/// `host_states` scan confirms it: at 4.9 s per frontier validation the case passed, at 9.9 s it
-/// failed twice, and the flow-only case passed it. Realistic per-flow scans over hosts cost far
-/// less: a single `position` over `nodes` or over `host_states` added 0.36 to 1.5 s per
-/// validation at the frontier, and both pass this case (`evidence/P14/ci-scaling.md`).
-/// A ratio gate catches gross complexity regressions only. The deterministic budgets
-/// (`scalar_stage_scaling`, `collective_lowering_budget` and `route_scaling_budget`) are the
-/// fine-grained guards.
-///
-/// **Lowering** is gated at the same bound: its work is per flow, per node and per link, plus route
-/// search. Route search used to search the switch graph once per flow, allocating and scanning
-/// O(switches) each time, which made lowering O(flows x switches); `p14/route` builds one search
-/// tree per source instead. That pre-route cost grows 32x at this step (flows 8x, switches 4x), not
-/// 64x, and sits below this case's floor: before the fix, lowering measured 18.97 on four x86
-/// cores and 14.73 on an Apple M-series host, both under the bound (`evidence/P14/ci-scaling.md`).
-/// `tests/route_scaling_budget.rs` guards it exactly. What this gate catches in lowering is a
-/// per-flow cost growing with hosts, nodes or links (64x) once it is large enough: a scratch
-/// mutant repeating a per-flow scan over hosts in lowering failed it at about 11 s added to a
-/// frontier lowering on four x86 cores (10 s passed), and passed the flow-only case.
+/// Lowering uses the same bound. A separate switch search per flow grows 32x
+/// (8x flows and 4x switches), yet the measured overall ratios were only 18.97x
+/// on four x86 cores and 14.73x on Apple silicon. A repeated scan over hosts in
+/// lowering passed at 10 s of extra work and failed at 11 s. Use the deterministic
+/// `scalar_stage_scaling`, `collective_lowering_budget` and `route_scaling_budget`
+/// tests to catch smaller regressions.
 #[test]
 #[ignore = "CI scaling gate (the `scaling` job): run with --release --test-threads=1"]
 fn ci_scaling_topology_host_phases() {
@@ -705,11 +678,10 @@ cc_algorithm = "TCPReno"
 /// of every generator would make validation quadratic in stages. Lowering builds, sorts and links
 /// every stage; a per-stage scan of the stages lowered so far would make it quadratic in stages.
 ///
-/// Lowering's gate is coarse. A stages x ranks cost, such as the collective-key clones `p14/coll`
-/// removed, grows exactly 8x at this step, on the bound itself, and sits below what this case can
-/// see on x86: the pre-fix tree measured 6.53 to 6.88 on four x86 cores, and 8.1 to 10.3 on an
-/// Apple M-series host (`evidence/P14/ci-scaling.md`). The deterministic heap and allocation check
-/// in `tests/collective_lowering_budget.rs`, in the default test matrix, guards that cost exactly.
+/// Cloning a rank-sized collective key per stage costs roughly 8x at this step,
+/// right at the bound. Measured ratios ranged from 6.53 to 6.88 on four x86 cores
+/// and 8.1 to 10.3 on Apple silicon. `tests/collective_lowering_budget.rs` checks
+/// heap use and allocations directly.
 #[test]
 #[ignore = "CI scaling gate (the `scaling` job): run with --release --test-threads=1"]
 fn ci_scaling_collective_stage_validation() {
@@ -729,8 +701,8 @@ fn ci_scaling_collective_stage_validation() {
 /// ports. The PFC headroom check bounds the frame each monitor's controlled link can still carry,
 /// and the future-work check asks which flows enter each monitor: a pass over the image's packets
 /// and generators per monitor makes both O(monitors x flows), 330x at this step, against 37.5x
-/// for work linear in the flows. The bound, 111, is their geometric midpoint. That cost took the
-/// MoE smoke's lowering (426,112 flows, 18,944 monitors) to 225 s (P16 H3 part 2B).
+/// for work linear in the flows. The bound of 111 is their geometric midpoint.
+/// Per-monitor scans took lowering to 225 s for 426,112 flows and 18,944 monitors.
 #[test]
 #[ignore = "CI scaling gate (the `scaling` job): run with --release --test-threads=1"]
 fn ci_scaling_aicb_pfc_validation() {

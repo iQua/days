@@ -1,7 +1,7 @@
-//! Lane FAB-A performance budgets (red-first):
-//! - `RailProfile` and `TopologyProfile` keep their `main` sizes (`size_of`).
-//! - Feature-off (`port` / omitted) lowering allocates no more heap blocks or bytes than `main`.
-//! - Feature-on (`load`) all-to-all lowering scales near-linearly in its stage count.
+//! Lowering budgets for the NVLink delay models.
+//! - `RailProfile` and `TopologyProfile` must fit in 64 and 72 bytes respectively.
+//! - The default port model has fixed limits on allocation count, cumulative bytes and peak bytes.
+//! - Load-aware all-to-all lowering must scale near-linearly with the number of stages.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -192,8 +192,8 @@ fn rail_profile_and_topology_profile_keep_main_sizes() {
 
 #[test]
 fn feature_off_lowering_keeps_main_allocation_budget() {
-    // Baseline measured on main (910d4f40) for tests/fixtures/aicb/reduced-moe-imbalanced.toml:
-    // allocs = 33,057; allocated_bytes = 11,108,985; peak_bytes = 5,703,123.
+    // The reduced MoE fixture at `910d4f40` needed 33,057 allocations, 11,108,985 allocated
+    // bytes and 5,703,123 peak bytes.
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/aicb/reduced-moe-imbalanced.toml");
     let measured = measure_lowering(&path);
@@ -202,7 +202,7 @@ fn feature_off_lowering_keeps_main_allocation_budget() {
          allocated_bytes={} peak_bytes={}",
         measured.flows, measured.allocs, measured.allocated_bytes, measured.peak_bytes
     );
-    // Tight cap: within 1% of main's exact counters (catches any per-flow or per-stage allocation).
+    // Allow 1% above each measured baseline, rounded up to the next integer.
     assert!(
         measured.allocs <= 33_388,
         "feature-off allocs {} exceeded main cap 33,388",

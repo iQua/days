@@ -1,4 +1,4 @@
-//! Lane FAB-A: opt-in load-aware NVLink delay (`nvlink_delay_model = "load"`).
+//! Opt-in load-aware NVLink delay (`nvlink_delay_model = "load"`).
 //!
 //! For seeded or uniform all-to-all exchanges inside a scale-up domain (same-server NVLink pairs),
 //! lowering prices message `s -> d` of `b` bytes by the busier of sender `s`'s outgoing same-server
@@ -6,8 +6,8 @@
 //!
 //! `d(s, d) = 2p + ceil(8 * max(R_s, C_d) * 1e9 / r) + ceil(8 * min(b, MTU) * 1e9 / r)`
 //!
-//! Rings and `SendRecv` keep today's formula. When `nvlink_delay_model` is omitted or `"port"`,
-//! lowering stays byte-identical to `main`.
+//! Rings and `SendRecv` use the port formula under both models. Omitting `nvlink_delay_model`
+//! must produce the same image as selecting `"port"` explicitly.
 
 use std::collections::BTreeMap;
 use std::fs;

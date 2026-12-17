@@ -1,4 +1,4 @@
-//! P14 E1b: the node-ID check of `validate`, pinned by its messages and their precedence.
+//! Check node-ID validation messages and the order in which errors take precedence.
 //!
 //! `validate_node_ids` is the first check `validate` runs, so for a crafted node table the first
 //! error `validate` returns is that check's, if it rejects the table. Its rule, descriptor by
@@ -230,8 +230,8 @@ fn node_check_allocations(count: u64) -> u64 {
 /// messages differ in their digits. The count is a pure function of the code and the toolchain's
 /// container implementations.
 ///
-/// **The cap.** Zero. A set of the IDs seen allocates a B-tree node every few insertions (E1's
-/// 49,152 nodes took 8,192 allocations per `validate`).
+/// Adding 10,000 nodes must require zero extra allocations. Tracking seen IDs in a B-tree
+/// took 8,192 allocations per validation on the 49,152-node open-loop image.
 #[test]
 fn node_id_check_allocates_nothing_per_node() {
     let small = node_check_allocations(SMALL_NODES);

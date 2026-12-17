@@ -1,7 +1,8 @@
 //! Compare CUDA and CPU partitions over the windows in `partition_windows.rs`.
 //! Resume GPT-13B from a CPU checkpoint at 25 ms and run to 29 ms. For the 128-GPU
 //! MoE trace (`DAYS_AICB_MOE_128_GBS64`), resume at 3,267,228 ns and run for 4 ms.
-//! Run the htsim twins (`DAYS_HTSIM_TWINS`) to 30 ms for dp1, 10 ms for dp8 and completion for a2a.
+//! Run the htsim twins (`DAYS_HTSIM_TWINS`) to 30 ms for one ring, 10 ms for
+//! eight rings and completion for the all-to-all.
 //!
 //! For two and three partitions, use LPT, seeded random and rail-aligned maps. Compare each
 //! admitted placement from [`device_kinds`] with CPU partitions using two workers each.
@@ -104,8 +105,8 @@ fn device_kinds(partitions: usize) -> Vec<Vec<PartitionKind>> {
     kinds
 }
 
-/// The run, or `None` when a device cannot hold its partitions' plans (an A4500 holds one M2s
-/// partition of two, not both): the refusal is printed and the kind skipped.
+/// Report a device memory refusal and skip that placement. For example, an A4500
+/// can hold one of the two 128-GPU MoE partitions. Other errors fail the test.
 fn partitioned(
     image: &SimulationImage,
     horizon: Option<u64>,
@@ -256,7 +257,7 @@ fn gpt13b_window_device_partitions_equal_scalar() {
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
-/// Each partition's stock b4 plan, including its compact flow tables and channel directory.
+/// Each GPT-13B partition uses stock capacity caps, compact flow tables and one channel directory.
 /// The host component probe independently accounts for the production bytes. The test-hook
 /// module adds three export/import counters to the control plane before admission.
 #[cfg(feature = "cuda-test-hooks")]

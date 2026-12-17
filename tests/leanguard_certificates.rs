@@ -1,4 +1,4 @@
-//! P16 L2: LeanGuard certificates from scenarios lowered by the Days compiler.
+//! LeanGuard certificates from scenarios lowered by the Days compiler.
 //!
 //! Each `configs/leanguard/<name>.toml` lowers through `compile_config`; the certificate its Scalar
 //! full-observation run writes is committed under `lean/fixtures/days/`, byte for byte, and a CPU run
@@ -68,9 +68,8 @@ fn certificate(config: &str, family: Family) -> String {
     certificates(config, &lower(config), &[family]).remove(0)
 }
 
-/// The certificates of `families` the Scalar oracle writes for `image`, after checking that a
-/// two-worker CPU run, and CPU+CPU partitioned runs at k = 2 and 3 under the LPT, seeded random
-/// and rail-aligned maps (P18 stage 2a, design §6), write the same bytes.
+/// Return the Scalar certificates after checking byte equality with a two-worker CPU run
+/// and runs with two or three CPU partitions using LPT, seeded random and rail-aligned maps.
 fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec<String> {
     let scalar = run_scalar_with_observations(image, None, ObservationMode::Full).unwrap();
     let cpu = run_cpu_with_observations(
@@ -401,9 +400,8 @@ fn compiled_aqm_certificate_names_packet_kinds_and_acks_stay_unmarked() {
     assert_fixture(&csv, "protocols/aqm_roce_acks_compiled_executor_accept.csv");
 }
 
-/// The same RoCE-ACK queue on an ECN ramp (P16 ecnramp; it was RED_ECN): inside the ramp a data
-/// arrival is marked or not by its draw, and an ACK never draws and is admitted unmarked
-/// (aqmkind review M3).
+/// Inside the ECN ramp, a random draw determines whether to mark a RoCE data packet.
+/// ACKs skip the draw and enter the queue unmarked.
 #[test]
 fn compiled_ramp_aqm_certificate_draws_for_data_and_admits_acks_unmarked() {
     let csv = certificate("aqm_roce_acks_ramp", Family::Aqm);
@@ -451,11 +449,9 @@ fn compiled_ramp_aqm_certificate_draws_for_data_and_admits_acks_unmarked() {
 
 #[test]
 fn the_wfq_record_does_not_grow_the_mechanism_record() {
-    // The WFQ record is boxed: full observation retains one `MechanismTransitionRecord` per
-    // transition, and its size stays that of the largest variant before WFQ. P18 Amendment 8
-    // moved the RoCE sender's grid anchor into the before and after views' tail padding (384 B ->
-    // 368 B), and P18 f2park Amendment 9 appended `controller_due_ns: u64` (returning to `main`'s
-    // 384 B).
+    // Full observation retains one `MechanismTransitionRecord` per transition. Boxing the WFQ
+    // record keeps the size at 384 bytes. The RoCE sender's grid anchor fits in the tail
+    // padding of each before and after view, leaving room for `controller_due_ns: u64`.
     assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
 }
 

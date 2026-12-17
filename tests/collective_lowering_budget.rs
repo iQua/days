@@ -1,21 +1,18 @@
-//! P14 coll budget contract: collective lowering grows linearly in its stage count, in memory, in
-//! allocation work and in time.
+//! Heap use, allocation work and lowering time should grow linearly with the number of
+//! collective stages.
 //!
-//! One ring all-reduce over `n` ranks lowers to `2n(n - 1)` stages. Two costs used to grow as
-//! stages x ranks, i.e. as `n^3`:
-//! * every stage's flow key embedded a clone of its collective's key, rank-length `sources` and
-//!   `sinks` included, and each stage held about four such keys (its own, two predecessors, and the
-//!   dense-id map's copy), so key storage and every flow-sort comparison and predecessor lookup
-//!   scaled with the rank count;
-//! * every stage searched for its route, and the search on the ring's star topology expands every
-//!   leaf, so routing cost O(ranks) per stage although a rank's stages all share one endpoint pair.
+//! One ring all-reduce over `n` ranks lowers to `2n(n - 1)` stages. Two operations can turn
+//! quadratic growth into cubic growth.
+//! * Copying the rank-length source and sink lists into each stage key also makes key
+//!   comparisons and predecessor lookups depend on the rank count.
+//! * Searching the star topology for each stage visits every leaf even though all stages
+//!   on a rank share a single endpoint pair.
 //!
 //! The contract is a scaling ratio between two sizes, 32 and 256 ranks: 1,984 and 130,560 stages,
 //! a 65.8x stage step for an 8x rank step. Linear-in-stages growth gives 65.8x; stages x ranks
 //! gives 526x. [`max_ratio`] is their geometric midpoint, 186x, the convention of
 //! `tests/host_scaling_budget.rs`. Fixed per-stage costs (flow inputs, routes, generator state)
 //! dilute a super-linear term at small rank counts, which is why the small size is not smaller.
-//! Measured ratios before and after each fix are in `days-gpu/evidence/P14/coll-lowering.md`.
 //!
 //! Every case lowers with `RouteWorkers::serial()`, which computes routes inline on the calling
 //! thread and lowers the same image bytes as every other route budget (`RouteWorkers`). Parallel
@@ -178,8 +175,7 @@ cc_algorithm = "TCPReno"
     path
 }
 
-/// The same ring over RoCE queue pairs (P15 lane R3): each stage lowers one queue pair, its two
-/// timer tokens and its receiver.
+/// Each RoCE ring stage lowers to one queue pair with two timer tokens and one receiver.
 fn roce_ring_all_reduce_scenario(test: &str, ranks: u64) -> PathBuf {
     let tcp = ring_all_reduce_scenario(test, ranks);
     let config = fs::read_to_string(&tcp)
@@ -309,8 +305,8 @@ fn collective_lowering_heap_scales_linearly_in_stages() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// P15 lane R3: RoCE stages lower linearly in their count too; the tokens join the image's one
-/// packet table and each receiving host gets one receiver slice.
+/// RoCE stages share the image's packet table for timer tokens. Each receiving host has
+/// one receiver slice, so the number of stages should drive heap growth.
 #[test]
 fn roce_collective_lowering_heap_scales_linearly_in_stages() {
     let heap =

@@ -10,7 +10,7 @@
 //! - device admission and the partitioned CUDA restriction;
 //! - mid-stall checkpoints revalidating and resuming byte-identically;
 //! - Scalar == CPU == partitioned CPU (k=2) byte identity (exercising the partition codec);
-//! - feature-off byte identity against `main` fingerprints.
+//! - pinned image and result fingerprints when credit flow control is off.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -1562,8 +1562,8 @@ coalesce_units = 4
     let image = compile_str("rubin_credit_smoke", &cfg).expect("Rubin credit smoke lowers");
     validate(&image, Backend::Scalar).expect("Rubin credit smoke validates");
 
-    // Every credit-return control channel crosses a 12 Tb/s, 25 ns link with a 64 B frame:
-    // min_delay_ns = 25 + ceil(64 * 8 / 12e12) = 26 ns (p19/fabrics.md lookahead preserved).
+    // Each 64-byte credit return takes 1 ns to serialize at 12 Tb/s after rounding up.
+    // With 25 ns of propagation, every control channel has 26 ns of lookahead.
     let mut control_channels = 0_usize;
     for sw in &image.switch_states {
         for q in &sw.queues {

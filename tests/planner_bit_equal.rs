@@ -40,12 +40,11 @@ const FIXTURES: &[&str] = &[
     "configs/benchmarks/lookahead/tcp_closed_k16.toml",
     // Multi-cohort width-via-load planning.
     "configs/benchmarks/width_via_load/fattree_k32_target_w01000.toml",
-    // P15 lane R4: RoCE queue pairs (the RoCE region), and host-link PFC with a feedback class
-    // apart from the data class (host rows, the class word).
+    // RoCE receiver state and host-link PFC with separate feedback and data classes.
     "configs/roce/roce_gbn_lossy.toml",
     "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
-    // P16 G2: collective and compute stages over RoCE and TCP, whose arenas are charged per host
-    // chain (ruling G7), and the outbox capacity that sums them.
+    // Collective and compute stages over RoCE and TCP. Size each host chain's arena
+    // and sum the capacities for the staged exchange outbox.
     "configs/roce/roce_compute_dag.toml",
     "configs/roce/roce_tcp_mixed_collectives.toml",
 ];
@@ -210,12 +209,8 @@ fn rate_image() -> SimulationImage {
     }
 }
 
-/// The DCQCN fixture with inert PFC state. P16 D1 (ruling D10, condition 4): the legacy-format
-/// `configs/dcqcn_1s.toml` no longer lowers, so this reads `configs/dcqcn/dcqcn_1s_zero_xoff.toml`,
-/// which at `main` 9ff20ea lowered to the byte-identical image of the old splice (zero XOFF/XON
-/// into the legacy file) with an equal Metal sizing report
-/// (`days-gpu/evidence/P16/dcqcn-impl/planner-pin-move.txt`). The test pins no hash: it requires
-/// host and device planning to agree on this image.
+/// Zero XOFF and XON thresholds keep PFC inert while both planners account for its
+/// state alongside DCQCN. Compare the plans for the same lowered image.
 fn compile_dcqcn_inert_pfc_fixture() -> SimulationImage {
     let path = fixture_path("configs/dcqcn/dcqcn_1s_zero_xoff.toml");
     compile_config(&path)
@@ -412,27 +407,20 @@ fn assert_0695_initial_plan(
             + strict.event_arenas.service_stream_event_slots * SERVICE_EVENT_WORDS
             + strict.event_arenas.generator_stream_event_slots * GENERATOR_EVENT_WORDS
     );
-    // T21 fix 2 appended the per-round FEL root cache to `stream_state` (two words per LP) and one
-    // params word that addresses it. Both are device scratch: nothing decodes them, and no capacity
-    // number moved. The anchor is left at its pre-T21 value and the delta is DERIVED from this
-    // plan's own dimensions, so it stays honest if the image or the region ever changes shape.
+    // Derive round scratch from this image's LP count. The scratch includes two cached
+    // root words per LP, and one extra parameter word holds its offset.
     let round_scratch_bytes =
         (days_executor::device_sizing::round_scratch_words(image.nodes.len())
             .expect("round scratch must size")
             + 1)
             * std::mem::size_of::<u64>();
-    // P14 Lane B T4 appended one params word addressing the PFC region (`u64::MAX` for this
-    // image, which carries no PFC state and plans no PFC words). No other plane moved.
+    // Each absent region uses one `u64::MAX` offset. PFC and credit share one parameter
+    // word. RoCE receivers and stages each have their own offset.
     let pfc_params_bytes = std::mem::size_of::<u64>();
-    // P15 lane R4 appended one params word addressing the RoCE receiver region (`u64::MAX` for this
-    // image, which carries no queue pairs and plans no RoCE words). No other plane moved.
     let roce_params_bytes = std::mem::size_of::<u64>();
-    // P16 G1 appended one params word addressing the stage region (`u64::MAX` for this image, which
-    // carries no collective or compute stage and plans no stage words). No other plane moved.
     let stage_params_bytes = std::mem::size_of::<u64>();
-    // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids
-    // (the device merge reads only each LP's inbound channels and service stream), one word per
-    // distinct generator flow. DERIVED from the image, like the round-scratch delta above.
+    // The static LP stream lists contain inbound channels and the service stream.
+    // Subtract one generator ID word per distinct generator flow.
     let generator_id_bytes = image
         .host_states
         .iter()
@@ -441,9 +429,9 @@ fn assert_0695_initial_plan(
         .collect::<std::collections::BTreeSet<_>>()
         .len()
         * std::mem::size_of::<u64>();
-    // P18 ring writes: a streams plan stages nothing. It drops the 12-word staging records (all
-    // but the placeholder word) and the one channel id per staging slot in `stream_state`. The
-    // slots are the legacy heap plan's: the same per-producer capacities, in 14-word records.
+    // Direct ring writes leave one placeholder word in `remote_staging`. Derive the
+    // slot count from the legacy heap's 14-word records. For each slot, subtract the
+    // baseline's 12-word staging record and one channel ID in `stream_state`.
     let staging = |report: &DeviceSizingReport| {
         report
             .planes
@@ -460,8 +448,8 @@ fn assert_0695_initial_plan(
     assert_eq!(staging(&legacy) % EVENT_WORDS, 0);
     let staging_slots = staging(&legacy) / EVENT_WORDS;
     let staging_bytes = (staging_slots * 12 - 1 + staging_slots) * std::mem::size_of::<u64>();
-    // P18 c9: the `routes` plane stores each distinct route once; the repeated route words are
-    // DERIVED from the image as every forward and reverse route's words less the distinct ones.
+    // The `routes` plane stores each distinct route once. Count duplicate words across
+    // both directions of every flow.
     let every_route_words = image
         .flows
         .iter()
@@ -478,7 +466,7 @@ fn assert_0695_initial_plan(
         .sum::<usize>();
     let shared_route_savings_bytes =
         (every_route_words - distinct_route_words) * std::mem::size_of::<u64>();
-    // P21 removed two rational tags and a tag offset per LP. FIFO has no class rows.
+    // FIFO needs 8 of the baseline's 29 words per LP. It has no WFQ tags or class rows.
     let wfq_state_bytes = image.nodes.len() * (29 - 8) * size_of::<u64>();
     // Each open-loop flow loses one unused TCP segment record.
     let unused_ledger_bytes = image.flows.len() * 5 * size_of::<u64>();
@@ -557,19 +545,15 @@ fn channel_starting_cap_preserves_the_0695f02_initial_plan_bytes() {
             ObservationMode::Summary,
         )
         .expect("legacy Metal initial capped plan must size"),
-        // T20i widened the per-flow TCP ledger metadata row from 4 words to 6 (ring head +
-        // occupancy high-water). The eight open-loop flows still reserve those generic per-flow
-        // rows, so the anchor moves by exactly 8 * 2 * 8 = 128 B. Nothing else in the plan
-        // changed. T21's ACK minimum moves no bytes: the image-derived assertion above proves
-        // this fixture has zero TCP generators.
+        // The ring head and peak occupancy take two words per ledger metadata row.
+        // All eight open-loop flows carry these rows (8 × 2 × 8 = 128 bytes), but none
+        // has a TCP feedback leg, so the ACK minimum contributes zero bytes.
         //
-        // T21 stopped allocating the legacy exchange outbox in a streams-enabled plan, which is
-        // what `MetalConfig::default()` selects here. The plane held 54,432 words (435,456 B) and
-        // now holds one record (112 B), so the anchor moves by exactly -435,344 B. No capacity
-        // number moved with it: `P_OUTBOX_CAPACITY` is still the derived 54,432, so this plan
-        // faults and grows exactly where it did before. Nothing else in the plan changed.
-        // O2.12 exact compact streams remove 13,232 B and 12-word streams staging removes
-        // 62,208 B. Capacities remain record counts.
+        // The stream plan needs one outbox record (112 bytes). The baseline reserved
+        // 54,432 words (435,456 bytes), a difference of 435,344 bytes. Compact stream
+        // records save another 13,232 bytes. Accounting for staging at 12 words per
+        // record saves 62,208 bytes before the staging adjustment above. Together the
+        // two record adjustments save 75,440 bytes.
         1_269_928 + 128 - 435_344 - 75_440,
     );
 
@@ -610,20 +594,16 @@ fn channel_starting_cap_preserves_the_0695f02_initial_plan_bytes() {
             ObservationMode::Summary,
         )
         .expect("legacy CUDA initial capped plan must size"),
-        // T20i ledger-metadata widening: 8 flows * 2 words * 8 B = 128 B. T21 streams-path outbox
-        // elision: -435,344 B. The image-derived ACK-minimum delta is zero; see the Metal anchor.
+        // As on Metal, ledger metadata adds 128 bytes, the outbox saves 435,344 bytes
+        // and compact records save 75,440 bytes. No flow needs TCP ACKs.
         1_269_904 + 128 - 435_344 - 75_440,
     );
 }
 
-/// T21: the legacy exchange outbox is storage only the legacy exchange path can address.
-///
-/// `days_exchange_prefix` (compaction offsets), `days_exchange_scatter` (the copy in) and
-/// `days_exchange_merge`'s legacy branch (the drain out) are the only kernels that index the plane,
-/// and a streams plan launches neither of the first two (P18) and takes the merge's streams branch.
-/// A streams-enabled plan therefore allocates one record; a streams-disabled plan still allocates
-/// the whole derived arena. Since P18 the streams path stages nothing either, so it reads neither
-/// `P_OUTBOX_CAPACITY` nor any staging capacity.
+/// The legacy heap needs the full outbox. `days_exchange_prefix` computes offsets,
+/// `days_exchange_scatter` copies events in and `days_exchange_merge` drains them.
+/// Stream producers write directly into channel rings, so the plan skips prefix and
+/// scatter, merges from the rings and reserves only one outbox record.
 #[test]
 fn streams_enabled_plans_carry_one_outbox_record_and_legacy_plans_carry_the_arena() {
     const ONE_RECORD_WORDS: usize = 14;
@@ -703,10 +683,8 @@ fn assert_outbox_partition(
         "{backend} {fixture}: the legacy exchange path must keep its whole outbox arena \
          (streams {streams_outbox} words, legacy {legacy_outbox} words)"
     );
-    // The derived outbox capacity — what both paths upload as `P_OUTBOX_CAPACITY` — is the sum of
-    // the per-producer remote-staging capacities, so uncapped the legacy arena is exactly the
-    // `remote_staging` plane. Since P18 a streams plan stages nothing: its producers write the
-    // channel rings directly, and its staging plane is the one-word placeholder.
+    // The uncapped legacy outbox sums each producer's staging capacity. Stream
+    // producers write to channel rings and need only a placeholder word for staging.
     assert_eq!(
         legacy_outbox,
         plane(legacy, "remote_staging"),
@@ -780,10 +758,8 @@ fn unsupported_device_families_are_rejected_before_planning() {
         );
     }
 
-    // P14 Lane B: DCQCN with (inert) PFC state now runs on both device backends, so its planner
-    // must plan it, bit-equal to legacy planning, instead of rejecting it. A TailDrop packet
-    // capacity beyond the devices' 32-bit queue limit keeps the rejection branch exercised (it was
-    // RED admission until P16 ecnramp removed RED).
+    // Both device planners accept DCQCN with inert PFC. Set TailDrop capacity one
+    // packet above the 32-bit limit to exercise rejection on the same image.
     let dcqcn = compile_dcqcn_inert_pfc_fixture();
     let mut oversized = dcqcn.clone();
     for queue in oversized
