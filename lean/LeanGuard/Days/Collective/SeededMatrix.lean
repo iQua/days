@@ -2,12 +2,12 @@ import Std
 
 import LeanGuard.Days.SplitMix
 
-/-! The seeded per-pair routing matrix of an imbalanced all-to-all (P16 H1, ruling R7), re-derived
-in pure `Nat` arithmetic from the parameters a progress certificate names, exactly as the
-executor's `seeded_matrix.rs` (`SeededAllToAll::bytes`) derives it: a SplitMix64 stream keyed by
-`(seed, matrix, group)`, a Fisher–Yates permutation of the experts that ranks their popularity,
-integer Zipf(1) (or uniform) weights, and weighted draws without replacement for each token. Every `u64` step wraps modulo `2^64` as Rust's `wrapping_*` operations do, and
-every checked step of the Rust code yields `none` here when it would overflow. -/
+/-! Reconstruct the per-pair byte matrix of a seeded all-to-all from its certificate.
+The executor's `SeededAllToAll::bytes` and this checker key SplitMix64 streams by
+`(seed, matrix, group)`. A Fisher–Yates shuffle assigns expert popularity. Each source
+draws experts without replacement for each token using uniform or integer Zipf(1) weights.
+The `Nat` arithmetic wraps modulo `2^64` for Rust's wrapping operations and returns `none`
+on overflow of a checked operation. -/
 
 namespace LeanGuard.Days.Collective.SeededMatrix
 

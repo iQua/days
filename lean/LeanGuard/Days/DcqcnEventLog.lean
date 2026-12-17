@@ -7,13 +7,11 @@ import LeanGuard.Shared.TraceSpec
 
 namespace LeanGuard.Days.DcqcnEventLog
 
-/-! Replay checker of `dcqcn_transitions_csv` (pinned schema
-`days-gpu/plans/briefs/p16/dcqcn-schema.md`). Every row is recomputed from its `before` state:
-a `feedback` row is `onFeedback(before, time)`, any other row `settle(before, bound)` when it froze
-its flow and `materialize(before, bound)` otherwise; the bound is the event time for an arrival
-(phase 0) and the next nanosecond for a timer (phase 1). Rows are in (event key, flow) order, each
-source's first row starts from the pristine controller, each later row continues the previous one,
-and a frozen source has no later row. -/
+/-! Replay each `dcqcn_transitions_csv` row from its `before` state. Apply `onFeedback` for
+feedback, `settle` for other rows that freeze the flow and `materialize` for the rest.
+The exclusive bound is the event time for arrivals (phase 0) and the next nanosecond for
+timers (phase 1). Rows follow (event key, flow) order. Each source starts with a pristine
+controller, continues from its previous row and emits no rows after freezing. -/
 
 open LeanGuard.Shared
 open LeanGuard.Days
@@ -430,16 +428,14 @@ def readCompanion (csv : String) : Except String (List Row) := do
   unless rows.isEmpty do checkRows rows
   return rows
 
-/-! ## The CNP join for unreliable flows (P16 D1 fix round 1)
+/-! ## Matching congestion notifications to feedback on unreliable flows
 
-`dcqcn_cnp_arrivals_csv` lists every CNP the executor delivered to a reaction point
-(`time_ns,flow_id,payload`). An unreliable flow (one with `tick` rows, ruling D17) applies a CNP
-that arrives at or before its freeze, the `frozen` row of its finishing or stopping tick: a CNP is a
-phase-0 arrival, so at the freezing tick's own instant it still applies. Each such CNP is exactly
-one `feedback` row of its flow at its time, and every `feedback` row of an unreliable flow is one
-such CNP. A CNP after the freeze is ignored (ruling D11); the row checks above already reject any
-row after a freeze. Queue pairs get no CNP (ruling D4): their feedback is the ECN echo, joined by
-the RoCE checker. -/
+`dcqcn_cnp_arrivals_csv` records each delivered CNP as `time_ns,flow_id,payload`.
+A flow with `tick` rows is unreliable. Its finishing or stopping tick freezes the controller.
+At the same timestamp an arrival runs before the tick, so a CNP at the freeze still applies.
+Each CNP up to and including the freeze must match exactly one feedback row for that flow
+and time, and every feedback row must have such a match. Later CNPs are ignored.
+Queue pairs use ECN echoes instead of CNPs. The RoCE checker matches those echoes. -/
 
 structure CnpArrival where
   timeNs : Nat

@@ -1,15 +1,13 @@
 import LeanGuard.Days.AqmEventLog
 
-/-! Test-only reference for the Days AQM checker. `days_aqm_diff` runs both and requires identical
-results. Nothing in a shipped checker imports this module.
-- The list-scan continuity check, as shipped at `26dc1d1` (P16 lane L1); the shipped checker keys
-  each queue's most recent row in a hash map. Bodies are verbatim apart from the `Reference` suffix.
-- P16 aqmkind: an independent data-only marking rule (its own kind table), and an independent
-  per-packet kind check (rows grouped by sorting on payload, not a hash map).
-- P16 ecnramp: an independent ECN ramp decision. Its draw is SplitMix64 written out here (not
-  `SplitMix.mix`), and its ramp test is the rational form `u · den · (kmax − kmin) <
-  num · (d − kmin) · 2^64`, with no high multiply, so a broken shipped decision or draw shows as a
-  differential mismatch. -/
+/-! Independent checks for `days_aqm_diff`. Only the differential harness imports this module.
+
+- Scan previous rows for the latest entry on each queue. The production checker uses a hash map.
+- Use a separate table of markable data kinds and sort by payload to check that a packet keeps
+  the same kind throughout its trace.
+- Compute the ECN ramp draw with a local SplitMix64 implementation. Compare the exact products
+  `u · den · (kmax − kmin) < num · (d − kmin) · 2^64` so the reference does not share the
+  production high-multiply calculation. -/
 
 namespace LeanGuard.Days.AqmEventLog
 

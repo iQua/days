@@ -305,8 +305,8 @@ mutate_case "compute-group-coverage" "$chain" \
   '$column["flow_id"] == 20 { next }' \
   'REJECT: line 41: incomplete collective progress coverage for collective_id=2: expected 3, found 2'
 
-# RoCE stages (schema Amendment 4). The lossy ring certificate uses roce_ring_lossy at
-# size = 40000 (9bc3c63): Go-back-N drops, NACKs and retransmissions inside stages.
+# The 40,000-byte lossy ring exercises Go-back-N drops, NACKs and retransmissions
+# within RoCE stages.
 roce_lossy="$fixture_dir/collective_roce_ring_lossy_executor_accept.csv"
 roce_dag="$fixture_dir/collective_roce_compute_dag_executor_accept.csv"
 
@@ -360,8 +360,8 @@ mutate_case "compute-after-roce-packet-not-at-psn" "$roce_dag" \
 mutate_case "compute-after-roce-out-of-order-advance" "$roce_dag" \
   'NR == 63 { $column["segment_sequence"] = 1000 }' \
   "REJECT: line 63: inbound progress does not match the receiver's Go-back-N frontier"
-# Under Amendment 5, a compute stage names its RoCE inbound predecessor's
-# MTU and pacing interval. roce_agc is configs/roce/roce_allgather_compute_lossy.toml with the ring
+# A compute stage records its inbound RoCE predecessor's MTU and pacing interval.
+# The roce_agc fixture uses configs/roce/roce_allgather_compute_lossy.toml with the ring
 # at 40,000 B and the AllGather at 20,000 B: the AllGather's stages are unlogged roots. Flow 27
 # receives flow 24's PSNs 5000-9000 out of order (rows 37-53), then the Go-back-N resend from 0;
 # TCP's merge would jump from 4000 to 10000 at row 72 (PSN 4000) and log no later arrival.

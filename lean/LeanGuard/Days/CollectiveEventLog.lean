@@ -152,14 +152,14 @@ structure Row where
   segmentBytes : Nat
   /-- Local rows caused by a transport stage: the completing ACK's cumulative acknowledgment. -/
   ackNumber : Nat
-  /-- Local rows: TCP or RoCE, when the answered segment was sent; compute, when the timer was
-  armed. A stage notify's delivery rows: its release (review N1). -/
+  /-- Send time of the acknowledged segment, arm time of a local timer, or release
+  time of a delivered stage notify. -/
   causeOriginNs : Nat
-  /-- Local rows: TCP or RoCE, the unloaded round trip of that segment and its ACK; compute, the
-  duration. A stage notify's delivery rows: its delay. -/
+  /-- Unloaded round trip for a segment and its ACK, compute duration or notify lead
+  for a local timer, or full notify delay for an inbound delivery. -/
   causeDelayNs : Nat
-  /-- P16 H1: the ring channel of a transport stage (zero otherwise), and its collective's chunk and
-  channel policies (none for a compute stage). -/
+  /-- Ring channel of the stage (zero otherwise). The following policies belong to the
+  collective and are absent for compute stages. -/
   channel : Nat
   chunkPolicy : Option Collective.ChunkPolicy
   channelPolicy : Option Collective.ChannelPolicy
@@ -178,17 +178,16 @@ structure Row where
   /-- A seeded all-to-all's matrix parameters (`seeded_matrix`), from which every pair's bytes are
   re-derived; `none` on every other row. -/
   seededMatrix : Option Collective.SeededMatrix.Params
-  /-- What carries the cause flow (`cause_kind`): a TCP flow, a RoCE queue pair, a stage notify
-  (P16 H2), or a compute timer. -/
+  /-- The carrier of the cause flow (`cause_kind`) can be TCP, a RoCE queue pair,
+  a stage notify or a compute timer. -/
   causeKind : Collective.Carrier
-  /-- P16 H1 fix round 2 (review N1): a stage-notify cause's collective (`cause_collective_id`),
-  none for any other cause. -/
+  /-- Only a stage notify cause names its collective in `cause_collective_id`. -/
   causeCollectiveId : Option Nat
-  /-- The host the row's stage delivers to (`target_node`; a compute stage's own host): every stage
-  naming the flow as an inbound predecessor runs there (the sendrecv-cert lane). -/
+  /-- Every stage naming this flow as an inbound predecessor runs on its delivery host
+  (`target_node`). A compute stage targets its own host. -/
   targetNode : Nat
-  /-- The host the cause flow is delivered to (`cause_target_node`; a compute cause's own host):
-  the record of an ungated root's delivery host, which logs no row of its own (fix round 2). -/
+  /-- The cause flow's delivery host (`cause_target_node`), or its own host for compute.
+  This field identifies where an ungated root delivers even though it logs no release row. -/
   causeTargetNode : Nat
   srcLine : Nat
   deriving DecidableEq, Repr
@@ -330,8 +329,8 @@ def isRoot (row : Row) : Bool :=
   | some algorithm, some phase => Collective.rootPosition algorithm phase row.step
   | _, _ => false
 
-/-- Whether a local completion's cause is a timer: a compute stage's interval, or a stage notify's
-lead (P16 H2); every other local cause is a transport stage's completing ACK. -/
+/-- A compute interval or notify lead ends with a timer. Other local completions
+require a transport ACK. -/
 def Row.timerCause (row : Row) : Bool :=
   row.causeKind = .compute || row.causeKind = .notify
 
@@ -448,7 +447,7 @@ def checkNotReleased (row : Row) : Except String Unit := do
   require row.srcLine (row.afterStatus = .blocked && row.afterNextTimeNs = 0)
     "nonactivated collective status or deadline mismatch"
 
-/-- Whether a collective's chunk and channel policies agree with its algorithm (P16 H1). -/
+/-- Whether a collective's chunk and channel policies agree with its algorithm. -/
 def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
   match row.chunkPolicy, row.channelPolicy with
   | some chunk, some sends =>
@@ -464,12 +463,11 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
           | _ => false
   | _, _ => false
 
-/-- A collective stage carried by TCP, by a RoCE queue pair, or by a stage notify (P16 H2). They
-share the partition, the predecessors, the event phases and the progress rules; they differ in the
-transport columns and in what a release writes (Amendment 4). A stage notify writes its chunk as
-`packet_size_bytes`, the sender's lead as `interval_ns` and its NVLink delay (the lead plus its
-lane) as `duration_ns`: the delay is taken as given (`ServerLocality::nvlink_message_delay_ns` is
-not re-derived), but its release must arm the lead's timer. -/
+/-- TCP, RoCE and stage notifies share partition, predecessor, event phase and progress
+rules. Their transport columns and release effects differ. A stage notify records its
+chunk in `packet_size_bytes`, sender lead in `interval_ns` and full NVLink delay (lead
+plus lane latency) in `duration_ns`. This check takes the delay as given and requires
+the release to arm the lead timer. -/
 def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
     Except String Unit := do
   let tcp := row.stageKind = .tcp
@@ -586,8 +584,8 @@ def checkComputeRow (row : Row) : Except String Unit := do
       row.channel = 0 && row.chunkPolicy.isNone && row.channelPolicy.isNone &&
       row.seededMatrix.isNone)
     "compute stage row carries collective fields"
-  -- Amendment 5: a compute stage whose inbound predecessors are RoCE stages carries their queue
-  -- pairs' MTU and pacing interval; every other compute stage writes zero in both.
+  -- A compute stage records its inbound RoCE queue pairs' MTU and pacing interval.
+  -- Without RoCE predecessors both values are zero.
   require row.srcLine (decide (row.packetSizeBytes = 0) = decide (row.intervalNs = 0))
     "compute stage inbound transport columns must be both zero or both positive (Amendment 5)"
   require row.srcLine (row.packetSizeBytes = 0 || !row.inboundPredecessors.isEmpty)
@@ -654,11 +652,9 @@ same compute group. -/
 def sameGroup (first second : Row) : Bool :=
   first.isCompute = second.isCompute && first.collectiveId = second.collectiveId
 
-/-- The configuration every row of a group shares. The transport columns are per carrier: a
-collective's fabric rows share one transport (`checkContinuity` compares them by kind), a stage
-notify's columns are its own message's, and a compute group's name its stages' inbound
-predecessors (Amendment 5), shared only by its stages with inbound predecessors. A compute
-group's rows share its duration; a collective's transport rows carry none, a notify's its own. -/
+/-- All rows of a group share the same configuration, including duration for compute
+groups. `checkContinuity` compares transport fields separately by carrier. A stage
+notify has its own message size, lead and delay. -/
 def sameGroupConfig (first second : Row) : Bool :=
   first.algorithm = second.algorithm &&
     first.groupSize = second.groupSize &&
@@ -754,7 +750,7 @@ structure LookupIndex where
   /-- For each flow, the first inbound row at which its delivery to a receiving stage completes
   (the arrivals it caused there reach its byte total). -/
   delivered : Std.HashMap Nat Row := ∅
-  /-- P16 H1: the node of each (group, rank), from its first row. -/
+  /-- The node of each (group, rank), from its first row. -/
   rankNode : Std.HashMap (GroupId × Nat) Nat := ∅
   /-- The rank of each (group, node), from its first row. -/
   nodeRank : Std.HashMap (GroupId × Nat) Nat := ∅
@@ -872,13 +868,12 @@ def LookupIndex.entryLookups (index : LookupIndex) : EntryLookups :=
     completionsAt := fun key => index.completionsAt.getD key 0
     completionsInto := fun key => index.completionsInto.getD key 0 }
 
-/-- An entry stage (a compute stage, or a collective's root) follows whole groups, host-matched
-(the ruling on H3's C1: the groups need not share its ranks): each local predecessor is a compute
-stage on the stage's host, or a stage that completes its collective on the stage's host; each inbound predecessor completes its collective by delivering to that host; and
-for every group a logged predecessor belongs to, the stage names all of that group's completion
-stages there (one compute stage; a ring's channels, local and inbound; an all-to-all's pairs from
-and to the rank; the send at the sender, the message at the receiver). Groups are checked in the
-order their first logged predecessor appears in the lists. -/
+/-- A compute stage or collective root follows whole groups matched by host. Their ranks
+may differ. Local predecessors complete on the stage's host, and inbound predecessors
+deliver there. For each group with a logged predecessor, the stage must name all its
+completions there. These include a compute stage, both directions of every ring channel,
+all pairs from and to the rank in an all-to-all, or the send at the sender and delivery
+at the receiver in a send/recv. Check groups in order of first logged predecessor. -/
 def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String Unit := do
   let compute := row.stageKind = .compute
   let mut localCounts : Std.HashMap GroupId Nat := ∅
@@ -912,8 +907,8 @@ def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String 
         (if compute then
           "compute inbound predecessor is not the previous rank's final collective stage"
         else "a root stage's inbound predecessor does not complete its collective at its host")
-      -- Amendment 5: a compute stage's transport columns are its RoCE inbound predecessors' own,
-      -- and zero after TCP; a stage notify delivers whole and names none.
+      -- Compute rows repeat the inbound RoCE MTU and pacing interval, or zero for TCP.
+      -- A stage notify delivers its entire chunk and supplies no transport parameters.
       if compute && predecessor.stageKind != .notify then
         require row.srcLine
           (if predecessor.stageKind = .roce then
@@ -1009,10 +1004,9 @@ def checkComputePredecessors (index : LookupIndex) (row : Row) : Except String U
       requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
         "inbound predecessor stage did not activate earlier"
 
-/-- A compute stage completes only when its timer fires, and a stage notify's sender when its lead's
-timer fires (P16 H2). When the completed stage is logged, its release row records the timer
-deadline (`after_next_time_ns` = release + duration or lead), so the successor's local completion
-must happen exactly then, as a phase-1 timer event. -/
+/-- A compute timer expires after the compute duration, and a notify timer after the
+sender's lead. When the predecessor logs its release, the successor's local completion
+must occur in phase 1 at the recorded deadline (`after_next_time_ns`). -/
 def checkComputeTimerCause (index : LookupIndex) (row : Row) : Except String Unit := do
   if row.cause = .localCompletion then
     match index.activatedTimerByFlow.get? row.causeFlowId with
@@ -1198,17 +1192,15 @@ inductive Replay
   | tcp
   /-- A RoCE packet of a queue pair with this MTU: the Go-back-N frontier. -/
   | goBackN (mtu : Nat)
-  /-- A stage notify (P16 H2): its whole chunk at once. -/
+  /-- A stage notify delivers its entire chunk at once. -/
   | whole
 
-/-- The replay of a row's arriving segment. A RoCE cause's MTU is its queue pair's: a RoCE stage's
-inbound predecessor is a stage of its own collective (one fabric transport per collective), whose
-MTU `checkContinuity` makes the row's own; a compute stage names its inbound predecessors' fabric
-transport itself (schema Amendment 5: the MTU in `packet_size_bytes`, zero for TCP), whether a
-predecessor is logged or not (the final stage of an ungated two-rank AllGather is an unlogged
-root), and `checkEntryPredecessors` requires a logged one to agree; a stage notify's columns are
-its own message's, so its RoCE predecessor's MTU is its collective's fabric MTU (`fabricMtu`, from
-the collective's RoCE rows). -/
+/-- A RoCE arrival needs the predecessor's MTU. A RoCE stage shares its collective's
+fabric MTU by `checkContinuity`. A compute stage records the MTU in `packet_size_bytes`
+(zero for TCP), even for an unlogged root such as the last stage of an ungated two-rank
+AllGather. `checkEntryPredecessors` checks agreement with logged predecessors. A notify's
+packet size describes its own chunk, so a notify with a RoCE predecessor uses `fabricMtu`
+from the collective's RoCE rows. -/
 def replayOf (fabricMtu : Option Nat) (row : Row) : Replay :=
   match row.causeKind, row.stageKind with
   | .notify, _ => .whole
@@ -1216,12 +1208,10 @@ def replayOf (fabricMtu : Option Nat) (row : Row) : Replay :=
   | .roce, _ => .goBackN row.packetSizeBytes
   | _, _ => .tcp
 
-/-- Schema Amendment 4: an inbound row of a RoCE predecessor certifies one data packet, which is
-the predecessor's packet at its PSN, and the advance of the receiver's Go-back-N frontier
-(`Collective.goBackNFrontier`, the `Roce.onData` frontier) from `frontier`, the predecessor's
-frontier replayed from its earlier packets: the packet's size when its PSN is the frontier, else
-zero, with no hole filling. The stage's byte counts move by that advance from `delivered`, the sum
-of its predecessors' frontiers. -/
+/-- Each inbound RoCE row must describe the predecessor's data packet at its PSN.
+`Collective.goBackNFrontier` advances by the packet size only at the next expected PSN,
+as in `Roce.onData`. A duplicate or out-of-order packet advances nothing. Apply the
+same increment to `delivered`, the sum of all predecessor frontiers for the stage. -/
 def checkGoBackN (mtu frontier delivered : Nat) (row : Row) : Except String Unit := do
   require row.srcLine
     (Collective.roceSegment mtu row.causeTotalBytes row.segmentSequence row.segmentBytes)
@@ -1347,13 +1337,10 @@ def checkLocalSignal (index : LookupIndex) (row : Row) : Except String Unit := d
         (row.causeDelayNs > 0 && row.key.timeNs ≥ row.causeOriginNs + row.causeDelayNs)
         "local completion precedes the earliest return of the completing acknowledgment"
 
-/-- Review N1 (P16 H1 fix round 2): a stage notify is delay-only, delivered exactly its delay after
-its release. Its delivery rows name both (`cause_origin_ns`, `cause_delay_ns`), as a timer
-completion names its arm time and duration, and occur at their sum. A logged notify's are its
-release row's time and its `duration_ns` (the delay value itself is a scenario input,
-`ServerLocality::nvlink_message_delay_ns`, accepted as given); a released notify is logged unless
-it is an ungated root (`checkUnloggedNotifyOrigins`). Every row a notify causes names the notify's
-collective (`cause_collective_id`), and no other row names one. -/
+/-- Exactly the rows caused by stage notifies name a `cause_collective_id`. A delivery
+occurs at `cause_origin_ns + cause_delay_ns` with positive delay. When the release is
+logged, the collective, release time and delay must match its collective ID, event time
+and `duration_ns`. For ungated roots, `checkUnloggedNotifyOrigins` checks the origin. -/
 def checkNotifyDelivery (index : LookupIndex) (row : Row) : Except String Unit := do
   require row.srcLine ((row.causeKind = .notify) = row.causeCollectiveId.isSome)
     "cause collective is not named exactly for a stage notify cause"
@@ -1372,8 +1359,8 @@ def checkNotifyDelivery (index : LookupIndex) (row : Row) : Except String Unit :
           (row.causeOriginNs = release.key.timeNs && row.causeDelayNs = release.durationNs)
           "stage notify delivery does not name its release and delay"
 
-/-- Review N2 (P16 H1 fix round 3): every row a stage notify causes names one collective, the
-first such row's (a logged notify's is also its release row's, `checkNotifyDelivery`). -/
+/-- All rows caused by the same notify flow must name the same collective, even when
+the notify has no logged release. -/
 def checkNotifyCauseLabels (rows : List Row) : Except String Unit := do
   let mut labels : Std.HashMap Nat (Option Nat) := ∅
   for row in rows do
@@ -1399,10 +1386,9 @@ def checkUnloggedNotifyOrigins (index : LookupIndex) (rows : List Row) : Except 
               "unlogged stage notifies of one collective do not share one origin"
         | none => origins := origins.insert collective row.causeOriginNs
 
-/-- Whether a row's transport columns are its group's (for its carrier): a collective's TCP or
-RoCE rows share one transport, and a compute group's stages after RoCE inbound predecessors share
-their queue pairs' MTU and interval (Amendment 5; a stage after TCP or only stage notifies names
-none). A stage notify's columns are its own message's. -/
+/-- TCP and RoCE rows share transport parameters within their group and carrier.
+Compute rows share the MTU and interval only for inbound RoCE data. A notify records
+the parameters of its own message. -/
 def Row.sharesTransport (row : Row) : Bool :=
   row.stageKind = .tcp || row.stageKind = .roce ||
     row.stageKind = .compute && row.packetSizeBytes > 0
@@ -1469,10 +1455,10 @@ def ContinuityState.flowBreak (state : ContinuityState) (row : Row) : Option Nat
 
 /-- Each row continues its group and its stage, in one pass in canonical order.
 
-The list scan this replaces compared each row with every earlier row, most recent first, and for
-each earlier row required first the group's rank-to-node mapping and then the flow's stage. Its
-first error is therefore that of the most recent earlier row breaking either rule, with the mapping
-message when one row breaks both. The keyed form finds the same row: when the pass reaches a row,
+The reference checker scans earlier rows newest first. For each row it checks the group's
+rank-to-node mapping before the flow's stage. The most recent conflict therefore determines
+the first error, with the mapping error taking precedence on a tie.
+The keyed checker finds the same row. When the pass reaches a row,
 every pair of earlier rows obeys both rules (else the pass would have stopped at the later of the
 two), so all earlier rows of one (group, rank) share a node, all earlier rows of one (group, node)
 share a rank, and all earlier rows of one flow share a stage. The earlier rows that break the
@@ -1657,9 +1643,9 @@ def checkTargetNodes (index : LookupIndex) (row : Row) : Except String Unit := d
       require row.srcLine (row.targetNode = node)
         "a stage's delivery host is not its target rank's host"
 
-/-- Every row a flow causes names one delivery host for it, its own recorded `target_node` when
-it is logged; returns each cause's host (fix round 2: the rows an ungated root causes, at its
-sender and its receiver, are the only record of where it is delivered). -/
+/-- Collect one delivery host per cause flow. It must match `target_node` when the
+flow logs its own rows. For an ungated root, the rows it causes at sender and receiver
+are the only record of its delivery host. -/
 def checkCauseTargets (index : LookupIndex) (rows : List Row) :
     Except String (Std.HashMap Nat Nat) := do
   let mut hosts : Std.HashMap Nat Nat := ∅
@@ -1674,10 +1660,9 @@ def checkCauseTargets (index : LookupIndex) (rows : List Row) :
     | none => hosts := hosts.insert row.causeFlowId row.causeTargetNode
   pure hosts
 
-/-- Every stage that names a flow as an inbound predecessor runs on the flow's delivery host: the
-`target_node` its own rows record when it is logged, else the host the rows it causes record
-(`checkCauseTargets`; an ungated root). A flow neither logged nor yet the cause of a row is still
-named on one host, the one the first naming row fixes (review L4 and its fix rounds). -/
+/-- Every stage naming a flow as an inbound predecessor runs on its delivery host.
+Use the flow's own `target_node` when available, then the host from `checkCauseTargets`.
+If neither is recorded, all references must still agree with the first naming row. -/
 def checkInboundDeliveryHosts (index : LookupIndex) (causeHosts : Std.HashMap Nat Nat)
     (rows : List Row) : Except String Unit := do
   let mut hosts : Std.HashMap Nat Nat := ∅

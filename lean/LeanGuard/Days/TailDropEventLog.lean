@@ -470,8 +470,8 @@ private def checkCompanionFifo
     (fifoRecords : List FifoLog.Record)
     (pfc : Option (List PfcLog.Row)) : Except String Unit := do
   FifoLog.checkRows fifoRecords pfc
-  -- These standalone companions start from zero. The L16 replay supplies the exact
-  -- cut for continuations. Here the last event of either log bounds the observed run.
+  -- Standalone logs start at zero and use the last FIFO or PFC event as the cut.
+  -- Replay of a continuation supplies the exact cut separately.
   let mut cut := (pfc.getD []).foldl (fun t r => max t r.key.timeNs) 0
   let mut fifoQueues : Std.HashSet QueueId := {}
   let mut fifoSenders : Std.HashSet Nat := {}

@@ -7,11 +7,11 @@ namespace LeanGuard.Days.CollectiveWitness
 open LeanGuard.Shared Witness LeanGuard.Days Collective CollectiveEventLog Transport
 open LeanGuard.Days.MechanismEventLog
 
-/-! Replays collective lowering evidence (`routing.csv`, `groups.csv`, `messages.csv`, `rail.csv`)
-together with the L16 runtime witnesses and L18 transport replay. Reconstructs every stage, chunk,
-channel rotation, seeded matrix pair, NVLink delay/lane/lead, folded ring duration, and resolved
-local/inbound dependency set from `groups.csv` + `rail.csv` + `routing.csv`, then verifies both
-lowering tables and runtime execution (including ungated root starts and compute/notify timers). -/
+/-! Replay collective lowering alongside the runtime witnesses and transport replay.
+Reconstruct stages, chunks, channel rotations, seeded matrix pairs, NVLink delays, lane
+latencies, sender leads, folded ring durations and dependencies from `groups.csv`,
+`rail.csv` and `routing.csv`. Check the resulting messages against `messages.csv` and
+verify runtime execution, including ungated root starts and compute and notify timers. -/
 
 private structure Rail where
   gpusPerServer : Nat
@@ -1032,8 +1032,8 @@ def check (t : Trace) (routingCsv flowsCsv linksCsv groupsCsv messagesCsv railCs
       throw s!"initial stages.csv disagrees with derived DAG for flow {f}"
   checkComputeAndNotifyRuntime t flowToStage hostToLp
 
-/-- Check lowering witnesses (`routing`, `groups`, `messages`, `rail`) together with L16 runtime
-witnesses and L18 transport replay in `dir`. -/
+/-- Check the runtime witnesses and replay transport in `dir` before checking the lowering
+witnesses (`routing`, `groups`, `messages`, `rail`). -/
 def checkDirectory (dir : String) : IO UInt32 := do
   let read := fun (stem : String) => IO.FS.readFile (System.FilePath.mk dir / (stem ++ ".csv"))
   match ← Transport.readAndCheck dir with

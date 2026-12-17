@@ -57,7 +57,7 @@ mutate_case() {
   check_case "$label" "$campaign_case" "$expected_exit" "$expected_output"
 }
 
-# Mellanox-form controller columns (schema in days-gpu/plans/briefs/p16/dcqcn-schema.md):
+# Column numbers for the Mellanox-form controller log
 # 1 time_ns, 2 event_phase, 3 origin node, 6 flow_id, 7 kind, 8 bound_ns, 9 frozen,
 # 10-12 counts, 18 g_q63, 19 alpha_interval_ns, 24-34 before state (24 alpha_q63, 25 current,
 # 26 target), 35-45 after state (35 alpha_q63, 36 current, 38 next_alpha, 39 next_decrease,
@@ -136,12 +136,12 @@ mutate_case "rate-below-floor" "$qp" \
   'REJECT: line 3: invalid DCQCN after-state'
 
 # --- Trace mode: the CNP join for unreliable flows ---------------------------------------------
-# dcqcn_cnp_join_<name>_accept.{dcqcn,cnp}.csv: the DCQCN log and the CNP arrivals
-# (dcqcn_cnp_arrivals_csv) of one Scalar run (days-gpu evidence/P16/dcqcn-impl/tooling/
-# p16_cnp_csvs.rs): single_flow (2 live CNPs), dcqcn_mlx_blocked before 1.8 ms (18 live), the unreliable
-# coincident image before 2.05 ms (its freezes at 1,999,000 ns, then 7 ignored CNPs), and
-# dcqcn_multi (all 195 CNPs after the freezes, ignored). A CNP at or before its flow's freeze is
-# exactly one feedback row at its time; every unreliable feedback row is such a CNP.
+# Each dcqcn_cnp_join_<name>_accept pair holds the DCQCN log and CNP arrivals from
+# the same Scalar run. Each CNP up to and including its flow's freeze must match
+# one feedback row at the same time, and every unreliable feedback row needs a CNP.
+# single_flow has two live CNPs and dcqcn_mlx_blocked has 18 before 1.8 ms.
+# The coincident prefix ends at 2.05 ms and has seven CNPs after the 1,999,000 ns
+# freezes. All 195 CNPs in dcqcn_multi arrive after the freezes and are ignored.
 trace_case() {
   local label="$1"
   local dcqcn="$2"

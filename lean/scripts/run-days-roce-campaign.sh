@@ -12,7 +12,7 @@
 # Optional: ADE_TRACE_DIR=<dir> does the same with <name>.pfc.csv and <name>.stop_time_ns
 # required; sender logs above ADE_TRACE_MAX_BYTES (default 64 MiB) are skipped.
 #
-# Receiver CSV columns (roce_receiver_transitions_csv, Amendment 6):
+# Receiver CSV columns in roce_receiver_transitions_csv
 #   1 time_ns  2 event_phase  3 event_origin_node  4 event_origin_sequence  5 node_id  6 flow_id
 #   7 total_bytes  8 ack_every_packets  9 nack_interval_ns  10 duplicate_ack  11 ack_size_bytes
 #   12 packet_psn  13 packet_bytes  14 packet_sent_time_ns  15 packet_retransmission
@@ -422,7 +422,7 @@ mutate_sender "payload-allocation-order" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
 mutate_sender "u128-credit-bound" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 2 { $32 = "340282366920938463463374607431768211456" } { print }' \
   "sender: line 2: value exceeds u128: '340282366920938463463374607431768211456'" 2
-# Amendment 6: the joins between the sender rows and the controller rows.
+# Match each sender transition to the corresponding controller rows.
 mutate_sender "echo-without-feedback-row" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 4 { $22 = 1 } { print }' \
   'REJECT: sender: line 4: RoCE ACK or NACK echoes CE on an incomplete queue pair but has no DCQCN feedback row (node_id=1, flow_id=3)'
@@ -483,20 +483,16 @@ loss_stop=50000
 
 check_case "roce_trace_loss_accept" 0 "ACCEPT" \
   trace "$loss_sender" "$loss_receiver" "$loss_dcqcn" --pfc "$loss_pfc" "$loss_stop" || true
-# Executor traces committed as fixtures (tests/fixtures-style triples with a .stop_time_ns file):
-# Scalar full-observation logs of configs/roce/roce_timeout.toml and roce_nack_only.toml, written
-# by days-gpu evidence/P15/leanguard/tooling/p15_lg_csvs.rs at a4387f4.
-# Regenerating them at 4624d21 (d97cc3e) produced identical bytes.
-# roce_trace_hostpfc_prefix_executor_accept: the logs of configs/host_pfc/host_pfc_incast_lossless.toml
-# at ade83b4 (p15_lg_csvs_pfc.rs), cut to the rows with time_ns < 1,871,513 (the 10th
-# host RESUME, at 1,871,512, and every row up to its instant): 10 complete host PAUSE/RESUME
-# cycles. A prefix is checked with --horizon-ns: the log holds exactly the events before it.
-# Collective stages over RoCE include the run's collective progress log (.collective.csv,
-# checked with --collective). The traces at 9bc3c63 use
-# configs/roce/roce_compute_dag.toml and roce_tcp_mixed_collectives.toml at size = 8000 and 6000
-# (days-gpu evidence/P15/leanguard/tooling/p15_lg3_csvs.rs). roce_trace_roce_dag_prefix keeps
-# the rows with time_ns < 150,000: 11 stage releases, 4 of them compute-gated roots under host-link
-# PFC, and 2 logged stages not yet released; roce_trace_roce_tcp_mixed is the whole run.
+# Each Scalar trace has sender, receiver and controller logs and a .stop_time_ns file.
+# The timeout and NACK-only traces use configs/roce/roce_timeout.toml and roce_nack_only.toml.
+# A prefix includes only events strictly before --horizon-ns. The prefix from
+# configs/host_pfc/host_pfc_incast_lossless.toml ends at 1,871,513 ns, one nanosecond
+# after the tenth host RESUME, so all ten PAUSE/RESUME cycles are present.
+# RoCE collective traces also supply a progress log (.collective.csv) with --collective.
+# The inputs are configs/roce/roce_compute_dag.toml and roce_tcp_mixed_collectives.toml
+# with sizes of 8,000 and 6,000 bytes. Before 150,000 ns the DAG prefix has 11 releases,
+# including four compute-gated roots under host-link PFC, and two logged stages still
+# waiting for release. The mixed RoCE and TCP trace covers the full run.
 for sender_csv in "$fixture_dir"/roce_trace_*_executor_accept.sender.csv; do
   [[ -e "$sender_csv" ]] || continue
   base="${sender_csv%.sender.csv}"
@@ -545,7 +541,7 @@ mutate_trace "ack-consumed-before-receiver-sent-it" receiver \
 mutate_trace "nack-consumed-before-receiver-sent-it" receiver \
   'NR == 3 { $1 = 4300; $28 = 4300 } NR >= 4 { $24 = 4300; $28 = 4300 } { print }' \
   'REJECT: sender: line 6: RoCE NACK carries a value and ECN echo no receiver sent before it (flow_id=3, acknowledgment=1000, ce_echo=0)'
-# Amendment 6: the controller reacts only to CE marks a receiver saw and echoed.
+# The controller reacts only to CE marks a receiver saw and echoed.
 mutate_trace "echo-the-receiver-never-sent" receiver \
   'NR == 2 { $16 = 0; $20 = 0 } { print }' \
   'REJECT: sender: line 4: RoCE ACK carries a value and ECN echo no receiver sent before it (flow_id=3, acknowledgment=1000, ce_echo=1)'
@@ -635,8 +631,7 @@ mutate_executor "nack-only-suppressed-sent" nack_only receiver \
   'REJECT: receiver: line LINE: RoCE receiver action mismatch'
 
 # --- Queue pairs without congestion control ----------------------------------------------------
-# Executor traces from days-gpu evidence/P17/nocc/tooling/p17_lg_csvs.rs and p17-lg-configs/
-# use the marked, mixed and lossy cases in configs/roce_fixed_rate/ at 40,000 B with a
+# The marked, mixed and lossy traces use configs/roce_fixed_rate/ at 40,000 bytes with a
 # 4 to 12 KB ECN ramp. In roce_trace_nocc_echo all four fixed-rate pairs echo CE under PFC
 # and complete. In roce_trace_nocc_mixed, flows 1 and 3 cut their rates under DCQCN while
 # flows 0 and 2 keep their configured rates. The roce_trace_nocc_lossy trace has drops,
@@ -732,8 +727,7 @@ expect_reject() {
   fi
 }
 pf="$fixture_dir/roce_pending"
-# Hand traces from evidence/P15/leanguard-review. Each reject differs from its
-# accepted twin only by the missing event.
+# Each rejected trace differs from its accepted twin only by the missing event.
 expect_reject "lost-timeout (M1)" \
   'REJECT: sender: line 3: pending RoCE timeout at 2500 did not fire before this row (node_id=1, flow_id=3)' \
   sender "${pf}_timeout_reject.sender.csv" "${pf}_timeout_reject.dcqcn.csv" \
@@ -804,7 +798,7 @@ awk -F, -v OFS=, -v cut="$tick_line" -v next_row="$next_line" '
 expect_reject "executor: tick lost mid-trace" \
   "REJECT: sender: line $((next_line - 1)): pending RoCE pacing tick at $tick_time did not fire before this row (node_id=2, flow_id=1)" \
   trace "$campaign_tmp/tick-cut.sender.csv" "$xb.receiver.csv" "$xb.dcqcn.csv" --pfc "$xb.pfc.csv" "$xstop"
-# --- Amendment 1: class_paused (host-link PFC backpressure) ------------------------------------
+# Host-link PFC backpressure recorded in class_paused
 # Sender layout as in the header above (column 8 is class_paused, 10 data_class).
 # mutate_amended <label> <sender.csv> <dcqcn.csv> <pfc.csv> <stop> <awk program on the sender CSV>
 #   <expected REJECT line>
@@ -871,8 +865,7 @@ mutate_amended "paused-tick-lost" "$paused" "$paused_dcqcn" "$paused_pfc" "$paus
 # --- A pristine pair's rate is its initial_rate_bps ---------------------------------------------
 # roce_sender_paused_accept.csv's pairs see no echo and have no DCQCN row, so only their
 # initial_rate_bps ties their credited rate to their configuration. Change flow 3's rate
-# on every row and recompute its credit chain to keep the sender log internally consistent
-# (days-gpu evidence/P16/dcqcn-review/lean/rate-probe/rerate.py).
+# on every row and recompute its credit chain to keep the sender log internally consistent.
 # rerate <rate>: the awk program over named columns.
 rerate() {
   printf '%s' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; print; next }
@@ -974,7 +967,7 @@ if check_case "format/pre-p16-amended-layout" 2 \
   mutations_caught=$((mutations_caught + 1))
 fi
 
-# --- Amendment 2: resume rows (a PFC RESUME restarts pause-parked queue pairs) -----------------
+# A PFC RESUME restarts queue pairs parked by a pause.
 # A resume row restarts a pair parked by a paused tick on its existing grid. Several
 # flows at one node may share the RESUME event key (phase 0, a PFC frame arrival).
 # Their rows must appear in flow_id order.
@@ -1029,7 +1022,7 @@ mutate_amended "resume-lost" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_st
   'NR != 8 { print }' \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)'
 
-# --- Amendment 3: pauses and resumes against the host PFC records ------------------------------
+# Check pauses and resumes against host PFC records.
 # PFC CSV columns (pfc_transitions_csv): 1 time_ns, 2-4 key, 5 node_id, 6 queue_id, 7 kind,
 # 8 controlled_link, 9 controller, 10 priority, 20 control_action, 21 before_controllers,
 # 22 after_controllers. A host's class is paused while its controller set is non-empty; a host
@@ -1068,7 +1061,7 @@ mutate_pfc() {
   fi
 }
 
-# Check data_class 3 traces from evidence/P15/leanguard-review/round2 against
+# Check the data_class 3 traces against the two PAUSE/RESUME cycles in
 # roce_sender_resume_accept.pfc.csv (PAUSE 1800, RESUME 4500, PAUSE 5200, RESUME 7600).
 expect_warrant_reject "review B1: flow 3's resume row and restarted tick missing" \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)' \
@@ -1297,7 +1290,7 @@ expect_hp_reject "delete the host RESUME record (unrepaired)" \
 
 # --- The queue-pair window ----------------------------------------------------------------------
 # roce_trace_window_prefix_executor_accept: the logs of configs/dcqcn_controller/dcqcn_mlx_window.toml before
-# 400,000 ns (Scalar, full observation; days-gpu evidence/P16/dcqcn-impl/tooling/p16_lg_csvs.rs):
+# 400,000 ns in Scalar full-observation mode. The trace covers
 # four queue pairs with fixed (200,000 and 4,000 B) and variable (20,000 and 8,000 B) windows,
 # window-blocked ticks, rate cuts that shrink the variable windows, and the 4,000 B pair (paced one
 # packet per tick) window-parked through a host PAUSE and RESUME. These mutations locate their
@@ -1342,8 +1335,8 @@ a_line="$(awk -F, "$columns"' seen[$c["flow_id"]]++ && $c["kind"] == "tick" && $
 window_reject "open-window-recorded-as-blocked" \
   "NR == $a_line"' { $c["window_blocked"] = 1; $c["rate_bps"] = "" }' \
   "REJECT: sender: line $a_line: RoCE window-blocked tick finds the window open"
-# B. A closing send of a fixed window recorded as keeping the pacer armed instead of parking
-# under Amendment 9's floor rule.
+# B. Sending the packet that closes a fixed window must park the pacer.
+# Mutate the row to keep it armed for another tick.
 read -r b_line b_next <<<"$(awk -F, "$columns"' $c["kind"] == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["variable_window"] == 0 && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { print NR, $c["time_ns"] + $c["pacing_interval_ns"]; exit }' "$wn.sender.csv")"
 window_reject "fixed-closing-send-kept-armed" \
   "NR == $b_line"' { $c["after_pacer"] = "armed"; $c["after_next_tick_ns"] = '"$b_next"'; $c["after_status"] = "blocked" }' \
@@ -1390,11 +1383,10 @@ window_reject "maximum-rate-not-the-controllers" \
 # preserve the anchor, as do timeouts and host RESUMEs.
 # Column 14, first_pacing_time_ns, is the anchor before a transition and column 47,
 # after_grid_anchor_ns, the anchor after it. The window prefix above re-anchors 24 times;
-# roce_trace_window_timeout_prefix_executor_accept is configs/roce/roce_gbn_lossy.toml with an
-# 8,000 B window and a 100 us timeout on each pair, before 900,000 ns (days-gpu
-# evidence/P18/ackfix/tooling/lg-configs/roce_gbn_lossy_window_lg.toml, regen_traces.sh): 35
-# feedback re-anchors and a timeout that restarts a window-parked pacer on its old grid. These
-# mutations locate their rows by named columns.
+# The timeout prefix uses configs/roce/roce_gbn_lossy.toml with an 8,000-byte window
+# and a 100 us timeout on each pair. Before 900,000 ns, feedback resets the grid anchor
+# 35 times and a timeout restarts a window-parked pacer on its old grid.
+# The mutations locate their rows by column name.
 wt="$fixture_dir/roce_trace_window_timeout_prefix_executor_accept"
 # anchor_reject <label> <fixture base> <awk program over the sender log> <expected REJECT line>
 anchor_reject() {

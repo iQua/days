@@ -1,11 +1,11 @@
 import LeanGuard.Days.Test.CollectiveReference
 import LeanGuard.Days.Test.Rng
 
-/-! Differential and budget harness for the Days collective checker (test-only; P16 lane L1).
+/-! Test-only differential and budget harness for the Days collective checker.
 
 * `days_collective_diff <events.csv>`: a drop-in for `days_collective_check` (same output and exit
-  code) that also runs the reference checker (`checkRowsReference`, the list-scan checker of
-  `26dc1d1`) and exits 3 with a `DIFFERENTIAL MISMATCH` line when the two `Except` results differ.
+  code) that also runs the list-scan reference checker (`checkRowsReference`) and exits 3
+  with a `DIFFERENTIAL MISMATCH` line when the two `Except` results differ.
   `run-days-collective-differential.sh` runs the collective campaign through it.
 * `days_collective_diff mutate <seed> <per-kind> <events.csv>...`: a generated mutation set. For
   every input and every mutation kind, `<per-kind>` single-edit mutants from a deterministic
@@ -98,9 +98,8 @@ def renameList (old new : Nat) (value : List Nat) : List Nat := value.map (renam
 
 def isTcpInbound (row : Row) : Bool := row.cause = .inboundArrival && row.stageKind = .tcp
 
-/-- The pairs `(a, b)`, `a < b`, of TCP inbound rows of one stage where `a` arrives beyond the
-receiver's frontier (out of order) and `b`'s segment starts where `a`'s ends: the inputs of the
-`equalStart` kind (fix round 1, after the reviewer's `gen_replay_eqstart.py`). -/
+/-- Candidate pairs `(a, b)` for `equalStart`. Both rows deliver TCP data to the same stage.
+Row `a` arrives beyond the receiver's frontier, and the later row `b` starts where `a` ends. -/
 def equalStartPairs (rows : Array Row) : List (Nat × Nat) := Id.run do
   let inbound := (List.range rows.size).filter fun k => (rows[k]?.map isTcpInbound).getD false
   let mut pairs := []
@@ -222,9 +221,9 @@ def mutate (rows : Array Row) (pairs : List (Nat × Nat)) (index : Nat) (kind : 
         else ra.segmentSequence - min step ra.segmentSequence
       (some (rows.set! a { ra with segmentSequence := sequence }), g)
   | .doubleEdit =>
-      -- Fix round 1 (review M1, after `gen_continuity.py`): row `i` breaks the rank-to-node rule
-      -- against one earlier row and the flow-to-stage rule against another, at different depths,
-      -- or against one row (the tie: the flow donor is the newest row of the other rank).
+      -- Break the rank-to-node and flow-to-stage rules against earlier rows. Using the
+      -- newest row of the other rank as the flow donor tests the tie where both violations
+      -- point to the same row and the rank-to-node error must take precedence.
       if i = 0 then return (none, g)
       let sameGroup' (r : Row) := r.stageKind = row.stageKind && r.collectiveId = row.collectiveId
       let others := (List.range i).filter fun k => sameGroup' (at_ k) && (at_ k).rank != row.rank
@@ -246,9 +245,9 @@ def mutate (rows : Array Row) (pairs : List (Nat × Nat)) (index : Nat) (kind : 
       let some donor := donor? | return (none, g)
       (some (rows.set! i { edited with flowId := donor.flowId }), g)
   | .equalStart =>
-      -- Fix round 1 (review M1, after `gen_replay_eqstart.py`): two pending segments of one stage
-      -- with the same start and different stops, in both orders; the stage's counters are then
-      -- recomputed from the reference frontier, so that the reference can accept.
+      -- Give two pending segments the same start and different ends, in both orders.
+      -- Recompute the stage counters from the reference frontier so the counters remain
+      -- consistent with the edited segments.
       let some (a, b) := pairs[index / 2]? | return (none, g)
       let ra := at_ a
       let rb := at_ b
