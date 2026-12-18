@@ -130,6 +130,8 @@ groups = routers_per_group * global_ports_per_router + 1
 
 Routers form an all-to-all graph inside each group, and each group pair receives one global link.
 
+The total host count (`groups * routers_per_group * hosts_per_router`) must be below 4,294,967,295. Each host needs a switch egress port, and each router link needs two more. Days checks the host limit before allocating the attachment list. The complete port table must also fit the 32-bit state indices.
+
 ## Spectrum-X
 
 `SpectrumX` is SimAI's rail-optimized single-ToR fabric, the structure its `gen_Topo_Template.py` writes, built natively from its parameters in exact integers (`src/topos/rail.rs`).
