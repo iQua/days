@@ -18,5 +18,12 @@ import Proof.Scheduler.Result
 #print axioms SchedulerProof.switch_eligible_refines
 #print axioms SchedulerProof.host_eligible_refines
 #print axioms SchedulerProof.replay_eligible_refines
+#print axioms SchedulerProof.tail_priority_refines
+#print axioms SchedulerProof.tail_priority_pair_refines
+#print axioms SchedulerProof.can_serve_refines
+#print axioms SchedulerProof.service_front_refines
+#print axioms SchedulerProof.service_head_refines
+#print axioms SchedulerProof.eligible_list_refines
+#print axioms SchedulerProof.round_robin_inputs_refine
 
 audit_protocols
