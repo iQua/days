@@ -1,0 +1,8 @@
+# IDs in the pinned, non-deduplicated extraction with the given roots.
+# Tuples, packet kind, option, resident, payload, descriptor, flow, node,
+# queued_key environment, header variants and link.
+Type 0 3 6 17 21 22 29 40 42 47 48 49 50 51 52 53 83
+# FnOnce, From and FnMut.
+TraitDecl 8 10 13
+# is_roce_control, packet_kind, unwrap_or, queued_key, u8::from, is_some.
+Fun 13 14 37 45 160 161

@@ -26,6 +26,9 @@ set --
   charon cargo --preset=aeneas --sysroot=default "$@" \
     --dest-file="$scratch/generated.llbc" -- --lib -p "$package" --locked
 )
+if [ -f "$dir/worklist" ]; then
+  python3 worklist.py "$dir/worklist" "$scratch/generated.llbc"
+fi
 aeneas $filter -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$group" \
   -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/generated.llbc"
 # An unmatched external is a hard error. The few library adapters are
