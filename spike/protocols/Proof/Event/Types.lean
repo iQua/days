@@ -38,6 +38,18 @@ inductive event.EventKind where
 @[reducible]
 def event.NodeId := Std.U64
 
+/-- [days_executor::event::LinkId]
+    Source: 'executor/src/event.rs', lines 17:0-17:27
+    Visibility: public -/
+@[reducible]
+def event.LinkId := Std.U64
+
+/-- [days_executor::event::FlowId]
+    Source: 'executor/src/event.rs', lines 24:0-24:27
+    Visibility: public -/
+@[reducible]
+def event.FlowId := Std.U64
+
 /-- [days_executor::event::PayloadId]
     Source: 'executor/src/event.rs', lines 31:0-31:30
     Visibility: public -/
@@ -85,5 +97,143 @@ structure event.Event where
     Source: 'executor/src/event.rs', lines 145:31-145:54 -/
 @[reducible]
 def event.is_same_time_tx_ready_continuation.closure := event.EventKey
+
+/-- [days_executor::model::NodeKind]
+    Source: 'executor/src/model.rs', lines 13:0-16:1
+    Visibility: public -/
+@[discriminant u8]
+inductive model.NodeKind where
+| Host : model.NodeKind
+| Switch : model.NodeKind
+
+/-- [days_executor::model::TransitionHandler]
+    Source: 'executor/src/model.rs', lines 176:0-186:1
+    Visibility: public -/
+@[discriminant u8]
+inductive model.TransitionHandler where
+| HostPacketArrival : model.TransitionHandler
+| HostTxReady : model.TransitionHandler
+| HostTxComplete : model.TransitionHandler
+| HostRemoteArrival : model.TransitionHandler
+| SwitchTxReady : model.TransitionHandler
+| SwitchTxComplete : model.TransitionHandler
+| SwitchRemoteArrival : model.TransitionHandler
+| HostRetransmissionTimeout : model.TransitionHandler
+| HostPacingTimer : model.TransitionHandler
+
+/-- [days_executor::time::TimeError]
+    Source: 'executor/src/time.rs', lines 11:0-18:1
+    Visibility: public -/
+@[discriminant isize]
+inductive time.TimeError where
+| ZeroRate : time.TimeError
+| SerializationOverflow : time.TimeError
+| ArrivalOverflow : time.TimeError
+
+/-- [days_executor::scalar::ExecutionError]
+    Source: 'executor/src/scalar.rs', lines 175:0-307:1
+    Visibility: public -/
+@[discriminant isize]
+inductive scalar.ExecutionError where
+| DuplicateEventKey : event.EventKey → scalar.ExecutionError
+| UnknownNode : event.NodeId → scalar.ExecutionError
+| InvalidStateSlot :
+  event.NodeId →
+  model.NodeKind →
+  Std.U32 →
+  scalar.ExecutionError
+| UnsupportedTransition :
+  event.NodeId →
+  model.NodeKind →
+  event.EventKind →
+  scalar.ExecutionError
+| UnknownLink : event.LinkId → scalar.ExecutionError
+| LinkSourceMismatch :
+  event.LinkId →
+  event.NodeId →
+  event.NodeId →
+  scalar.ExecutionError
+| UnknownPacket : event.PayloadId → scalar.ExecutionError
+| DuplicatePayload : event.PayloadId → scalar.ExecutionError
+| UnknownFlow : event.FlowId → scalar.ExecutionError
+| UnknownGenerator : event.NodeId → event.FlowId → scalar.ExecutionError
+| TimeoutOwnerMismatch :
+  event.PayloadId →
+  event.FlowId →
+  event.NodeId →
+  event.NodeId →
+  scalar.ExecutionError
+| UnexpectedGeneratorEmission :
+  event.NodeId →
+  event.FlowId →
+  event.PayloadId →
+  scalar.ExecutionError
+| MissingTcpSegment : event.FlowId → Std.U64 → scalar.ExecutionError
+| InconsistentTcpSegment :
+  event.FlowId →
+  Std.U64 →
+  Std.U64 →
+  Std.U64 →
+  scalar.ExecutionError
+| PayloadSequenceOverflow : event.NodeId → scalar.ExecutionError
+| GeneratorTimeOverflow : event.FlowId → scalar.ExecutionError
+| FlowRouteMiss : event.FlowId → event.NodeId → scalar.ExecutionError
+| MissingSwitchQueue :
+  event.NodeId →
+  Option event.LinkId →
+  scalar.ExecutionError
+| InvalidSchedulerState : event.NodeId → scalar.ExecutionError
+| MissingWfqFinishTag :
+  event.NodeId →
+  event.PayloadId →
+  scalar.ExecutionError
+| NonMonotoneWfqTime :
+  event.NodeId →
+  Std.U64 →
+  Std.U64 →
+  scalar.ExecutionError
+| HostAlreadyTransmitting : event.NodeId → scalar.ExecutionError
+| SwitchAlreadyTransmitting :
+  event.NodeId →
+  event.LinkId →
+  scalar.ExecutionError
+| UnexpectedTxComplete :
+  event.NodeId →
+  Option event.PayloadId →
+  event.PayloadId →
+  scalar.ExecutionError
+| CounterOverflow : event.NodeId → scalar.ExecutionError
+| OriginSequenceOverflow : event.NodeId → scalar.ExecutionError
+| NonPositiveLookahead : scalar.ExecutionError
+| RemoteEventBeforeHorizon :
+  event.EventKey →
+  Std.U128 →
+  scalar.ExecutionError
+| EventBelowHorizonAfterDrain :
+  event.EventKey →
+  Std.U128 →
+  scalar.ExecutionError
+| InvalidCpuConfig : Str → scalar.ExecutionError
+| WorkerFailed : Std.Usize → Std.U64 → scalar.ExecutionError
+| WorkerPanicked : Std.Usize → scalar.ExecutionError
+| WorkerChannelDisconnected : scalar.ExecutionError
+| OutboxCapacityExceeded : event.NodeId → Std.Usize → scalar.ExecutionError
+| NonMonotoneChild :
+  event.EventKey →
+  event.EventKey →
+  scalar.ExecutionError
+| NonMonotoneEventTime : Std.U64 → event.EventKey → scalar.ExecutionError
+| SupersededTimerMissing :
+  event.NodeId →
+  event.PayloadId →
+  Std.U64 →
+  scalar.ExecutionError
+| InconsistentRocePacket :
+  event.FlowId →
+  event.PayloadId →
+  scalar.ExecutionError
+| InvalidPartition : Str → scalar.ExecutionError
+| InvalidFrame : Str → scalar.ExecutionError
+| Time : time.TimeError → scalar.ExecutionError
 
 end RustEvent

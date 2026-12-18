@@ -223,6 +223,8 @@ impl_def event.EventKey.Insts.CoreCmpPartialOrdEventKey : core.cmp.PartialOrd
   partial_cmp := event.EventKey.Insts.CoreCmpPartialOrdEventKey.partial_cmp
   lt := core.cmp.PartialOrd.lt.trait_default
     event.EventKey.Insts.CoreCmpPartialOrdEventKey
+  le := core.cmp.PartialOrd.le.trait_default
+    event.EventKey.Insts.CoreCmpPartialOrdEventKey
 }
 
 /-- [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::EventKind> for days_executor::event::EventKind}::eq]:
@@ -316,5 +318,57 @@ def event.is_same_time_tx_ready_continuation
       else ok false
     else ok false
   else ok false
+
+/-- [days_executor::model::resolve_transition]:
+    Source: 'executor/src/model.rs', lines 192:0-214:1
+    Visibility: public -/
+def model.resolve_transition
+  (node_kind : model.NodeKind) (event_kind : event.EventKind) :
+  Result (Option model.TransitionHandler)
+  := do
+  match node_kind with
+  | model.NodeKind.Host =>
+    match event_kind with
+    | event.EventKind.PacketArrival =>
+      ok (some model.TransitionHandler.HostPacketArrival)
+    | event.EventKind.TxReady => ok (some model.TransitionHandler.HostTxReady)
+    | event.EventKind.TxComplete =>
+      ok (some model.TransitionHandler.HostTxComplete)
+    | event.EventKind.RemoteArrival =>
+      ok (some model.TransitionHandler.HostRemoteArrival)
+    | event.EventKind.RetransmissionTimeout =>
+      ok (some model.TransitionHandler.HostRetransmissionTimeout)
+    | event.EventKind.PacingTimer =>
+      ok (some model.TransitionHandler.HostPacingTimer)
+  | model.NodeKind.Switch =>
+    match event_kind with
+    | event.EventKind.PacketArrival => ok none
+    | event.EventKind.TxReady =>
+      ok (some model.TransitionHandler.SwitchTxReady)
+    | event.EventKind.TxComplete =>
+      ok (some model.TransitionHandler.SwitchTxComplete)
+    | event.EventKind.RemoteArrival =>
+      ok (some model.TransitionHandler.SwitchRemoteArrival)
+    | event.EventKind.RetransmissionTimeout => ok none
+    | event.EventKind.PacingTimer => ok none
+
+/-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
+    Source: 'executor/src/scalar.rs', lines 6703:4-6716:5 -/
+def scalar.TransitionState.insert_child
+  (parent : event.Event) (child : event.Event)
+  (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    event.Event))
+  := do
+  let b ←
+    core.cmp.PartialOrd.le.trait_default
+      event.EventKey.Insts.CoreCmpPartialOrdEventKey child.key parent.key
+  if b
+  then
+    ok (core.result.Result.Err (scalar.ExecutionError.NonMonotoneChild
+      parent.key child.key), children)
+  else
+    let children1 ← alloc.vec.Vec.push children child
+    ok (core.result.Result.Ok (), children1)
 
 end RustEvent
