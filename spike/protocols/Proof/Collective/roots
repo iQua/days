@@ -1,0 +1,17 @@
+days
+scenario::collective_shapes::CollectiveShape::steps
+scenario::collective_shapes::uniform_floor_message_bytes
+scenario::compile::collective_chunk_bounds
+scenario::compile::owner_offset
+scenario::compile::is_ring_algorithm
+scenario::compile::ring_phases
+scenario::compile::collective_stage_owner
+scenario::compile::CollectiveLayout::channels
+scenario::compile::CollectiveLayout::next
+scenario::compile::CollectiveLayout::previous
+--include=core::option::_::map_or
+--include=days_executor::image::CollectiveAlgorithm
+--include=days_executor::image::CollectivePhase
+scenario::compile::ring_chunk
+--include=days_executor::image::CollectiveChunkPolicy
+--include=core::num::nonzero::NonZero

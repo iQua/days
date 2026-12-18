@@ -1,0 +1,14 @@
+days-executor
+image::StagePredecessors::count
+image::StagePredecessors::one
+image::StageDependencies::local_complete
+image::StageDependencies::inbound_complete
+image::StageDependencies::prerequisites_complete
+stage_index::releasable
+validate::is_ring_algorithm
+validate::is_completion_stage
+validate::previous_rank
+stage_index::stage_at
+--include=core::option::_::copied
+--include=core::option::_::flatten
+--include=core::option::_::clone

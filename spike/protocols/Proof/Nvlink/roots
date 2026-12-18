@@ -1,0 +1,11 @@
+days
+topos::rail::ServerLocality::server_of
+topos::rail::ServerLocality::same_server
+topos::rail::ServerLocality::nvlink_message_delay_ns
+topos::rail::ServerLocality::nvlink_load_message_delay_ns
+topos::rail::ServerLocality::single_server_collective_delay_ns
+--extract-foreign-types
+--include=core::convert::num::_::try_from
+--include=core::option::_::eq
+--include=core::option::_::branch
+--include=core::option::_::from_residual
