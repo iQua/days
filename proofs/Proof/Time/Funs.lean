@@ -90,6 +90,29 @@ def event.NodeId.Insts.CoreCmpPartialEqNodeId.eq
   (self : event.NodeId) (other : event.NodeId) : Result Bool := do
   ok (self = other)
 
+/-- [days_executor::event::{impl core::clone::Clone for days_executor::event::PayloadId}::clone]:
+    Source: 'executor/src/event.rs', lines 30:9-30:14
+    Visibility: public -/
+def event.PayloadId.Insts.CoreCloneClone.clone
+  (self : event.PayloadId) : Result event.PayloadId := do
+  ok self
+
+/-- Trait implementation: [days_executor::event::{impl core::clone::Clone for days_executor::event::PayloadId}]
+    Source: 'executor/src/event.rs', lines 30:9-30:14 -/
+@[reducible]
+def event.PayloadId.Insts.CoreCloneClone : core.clone.Clone event.PayloadId
+  := {
+  clone := event.PayloadId.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [days_executor::event::{impl core::marker::Copy for days_executor::event::PayloadId}]
+    Source: 'executor/src/event.rs', lines 30:16-30:20 -/
+@[reducible]
+def event.PayloadId.Insts.CoreMarkerCopy : core.marker.Copy event.PayloadId
+  := {
+  cloneInst := event.PayloadId.Insts.CoreCloneClone
+}
+
 /-- [days_executor::event::PayloadId]:
     Source: 'executor/src/event.rs', lines 31:0-31:30 -/
 def event.PayloadId.constructor (i : Std.U64) : Result event.PayloadId := do
@@ -515,7 +538,7 @@ def model.resolve_transition
     | event.EventKind.PacingTimer => ok none
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2101:4-2114:5 -/
+    Source: 'executor/src/scalar.rs', lines 2085:4-2098:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -532,5 +555,583 @@ def scalar.TransitionState.insert_child
   else
     let children1 ← alloc.vec.Vec.push children child
     ok (core.result.Result.Ok (), children1)
+
+/-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
+    Source: 'executor/src/scalar/switch.rs', lines 1664:4-1690:5 -/
+def scalar.switch.ChildEmission.emit
+  (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
+  (parent : event.Event) (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 ×
+    (alloc.vec.Vec event.Event))
+  := do
+  let o ← lift (U64.checked_add cursor 1#u64)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.OriginSequenceOverflow
+      origin)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i ← event.event_phase self.kind
+    let (r1, children1) ←
+      scalar.TransitionState.insert_child parent
+        {
+          key :=
+            {
+              time_ns := self.time_ns,
+              phase := i,
+              origin_node := origin,
+              origin_seq := cursor
+            },
+          target := self.target,
+          kind := self.kind,
+          payload := self.payload
+        } children
+    ok (r1, val, children1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, cursor, children)
+
+/-- [days_executor::scalar::pfc::lane]:
+    Source: 'executor/src/scalar/pfc.rs', lines 243:0-245:1 -/
+def scalar.pfc.lane
+  (lanes : Array scalar.pfc.Keys 8#usize) (p : Std.Usize) :
+  Result scalar.pfc.Keys
+  := do
+  Array.index_usize lanes p
+
+/-- [days_executor::scalar::pfc::at]:
+    Source: 'executor/src/scalar/pfc.rs', lines 207:0-213:1 -/
+def scalar.pfc.at
+  {T : Type _} (coremarkerCopyInst : core.marker.Copy T) (left : Slice T)
+  (right : Slice T) (i : Std.Usize) :
+  Result T
+  := do
+  let i1 := Slice.len left
+  if i < i1
+  then Slice.index_usize left i
+  else let i2 := Slice.len left
+       let i3 ← i - i2
+       Slice.index_usize right i3
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Keys<'_0>}::rank]: loop 0:
+    Source: 'executor/src/scalar/pfc.rs', lines 231:8-238:9 -/
+@[rust_loop]
+def scalar.pfc.Keys.rank_loop
+  (s : Slice Std.U64) (s1 : Slice Std.U64) (key : Std.U64) (lo : Std.Usize)
+  (hi : Std.Usize) :
+  Result Std.Usize
+  := do
+  if lo < hi
+  then
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let i2 ← scalar.pfc.at core.marker.CopyU64 s s1 mid
+    if i2 < key
+    then let lo1 ← mid + 1#usize
+         scalar.pfc.Keys.rank_loop s s1 key lo1 hi
+    else scalar.pfc.Keys.rank_loop s s1 key lo mid
+  else ok lo
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Keys<'_0>}::rank]:
+    Source: 'executor/src/scalar/pfc.rs', lines 228:4-240:5 -/
+def scalar.pfc.Keys.rank
+  (self : scalar.pfc.Keys) (key : Std.U64) : Result Std.Usize := do
+  let (s, s1) := self
+  let i := Slice.len s
+  let i1 := Slice.len s1
+  let hi ← i + i1
+  scalar.pfc.Keys.rank_loop s s1 key 0#usize hi
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Keys<'_0>}::minimum]:
+    Source: 'executor/src/scalar/pfc.rs', lines 216:4-225:5 -/
+def scalar.pfc.Keys.minimum
+  (self : scalar.pfc.Keys) (best : Option Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let (s, s1) := self
+  let b ← core.slice.Slice.is_empty s
+  if b
+  then
+    let b1 ← core.slice.Slice.is_empty s1
+    if b1
+    then ok best
+    else
+      let front ← scalar.pfc.at core.marker.CopyU64 s s1 0#usize
+      match best with
+      | none => ok (some front)
+      | some key => if key < front
+                    then ok best
+                    else ok (some front)
+  else
+    let front ← scalar.pfc.at core.marker.CopyU64 s s1 0#usize
+    match best with
+    | none => ok (some front)
+    | some key => if key < front
+                  then ok best
+                  else ok (some front)
+
+/-- [days_executor::scalar::pfc::first_position]: loop 0:
+    Source: 'executor/src/scalar/pfc.rs', lines 251:4-256:5 -/
+@[rust_loop]
+def scalar.pfc.first_position_loop0
+  (lanes : Array scalar.pfc.Keys 8#usize) (paused : Array Bool 8#usize)
+  (best : Option Std.U64) (p : Std.Usize) :
+  Result (Option Std.U64)
+  := do
+  if p < 8#usize
+  then
+    let b ← Array.index_usize paused p
+    let best1 ←
+      if b
+      then ok best
+      else do
+           let k ← scalar.pfc.lane lanes p
+           scalar.pfc.Keys.minimum k best
+    let p1 ← p + 1#usize
+    scalar.pfc.first_position_loop0 lanes paused best1 p1
+  else ok best
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::first_position]: loop 1:
+    Source: 'executor/src/scalar/pfc.rs', lines 260:8-263:9 -/
+@[rust_loop]
+def scalar.pfc.first_position_loop1
+  (lanes : Array scalar.pfc.Keys 8#usize) (key : Std.U64)
+  (position : Std.Usize) (i : Std.Usize) :
+  Result Std.Usize
+  := do
+  if i < 8#usize
+  then
+    let k ← scalar.pfc.lane lanes i
+    let i1 ← scalar.pfc.Keys.rank k key
+    let position1 ← position + i1
+    let i2 ← i + 1#usize
+    scalar.pfc.first_position_loop1 lanes key position1 i2
+  else ok position
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::first_position]:
+    Source: 'executor/src/scalar/pfc.rs', lines 248:0-268:1 -/
+def scalar.pfc.first_position
+  (lanes : Array scalar.pfc.Keys 8#usize) (paused : Array Bool 8#usize) :
+  Result (Option Std.Usize)
+  := do
+  let best ← scalar.pfc.first_position_loop0 lanes paused none 0#usize
+  match best with
+  | none => ok none
+  | some key =>
+    let position ← scalar.pfc.first_position_loop1 lanes key 0#usize 0#usize
+    ok (some position)
+
+/-- [days_executor::scalar::pfc::scan_slice]: loop 0:
+    Source: 'executor/src/scalar/pfc.rs', lines 196:4-205:1 -/
+@[rust_loop]
+def scalar.pfc.scan_slice_loop
+  {T0 : Type _} (coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst
+  : core.ops.function.Fn T0 event.PayloadId (core.result.Result Std.Usize
+  scalar.ExecutionError)) (part : Slice event.PayloadId) (base : Std.Usize)
+  (paused : Array Bool 8#usize) («class» : T0) (i : Std.Usize) :
+  Result (core.result.Result ((Option (Std.Usize × event.PayloadId)) ×
+    Std.Usize) scalar.ExecutionError)
+  := do
+  let i1 := Slice.len part
+  if i < i1
+  then
+    let payload ← Slice.index_usize part i
+    let r ←
+      coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst.call
+        «class» payload
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let b ← Array.index_usize paused val
+      if b
+      then
+        let i2 ← i + 1#usize
+        scalar.pfc.scan_slice_loop
+          coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst part
+          base paused «class» i2
+      else
+        let pos ← base + i
+        let i2 ← pos + 1#usize
+        ok (core.result.Result.Ok (some (pos, payload), i2))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        ((Option (Std.Usize × event.PayloadId)) × Std.Usize)
+        (core.convert.FromSame scalar.ExecutionError) residual
+  else
+    let i2 := Slice.len part
+    let i3 ← base + i2
+    ok (core.result.Result.Ok (none, i3))
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::scan_slice]:
+    Source: 'executor/src/scalar/pfc.rs', lines 189:0-205:1 -/
+@[reducible]
+def scalar.pfc.scan_slice
+  {T0 : Type _} (coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst
+  : core.ops.function.Fn T0 event.PayloadId (core.result.Result Std.Usize
+  scalar.ExecutionError)) (part : Slice event.PayloadId) (base : Std.Usize)
+  (paused : Array Bool 8#usize) («class» : T0) :
+  Result (core.result.Result ((Option (Std.Usize × event.PayloadId)) ×
+    Std.Usize) scalar.ExecutionError)
+  := do
+  scalar.pfc.scan_slice_loop
+    coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst part base
+    paused «class» 0#usize
+
+/-- [days_executor::scalar::pfc::scan]:
+    Source: 'executor/src/scalar/pfc.rs', lines 174:0-185:1 -/
+def scalar.pfc.scan
+  {T0 : Type _} (coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst
+  : core.ops.function.Fn T0 event.PayloadId (core.result.Result Std.Usize
+  scalar.ExecutionError)) (left : Slice event.PayloadId)
+  (right : Slice event.PayloadId) (paused : Array Bool 8#usize)
+  («class» : T0) :
+  Result (core.result.Result ((Option (Std.Usize × event.PayloadId)) ×
+    Std.Usize) scalar.ExecutionError)
+  := do
+  let r ←
+    scalar.pfc.scan_slice
+      coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst left
+      0#usize paused «class»
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (o, _) := val
+    let b := core.option.Option.is_some o
+    if b
+    then ok (core.result.Result.Ok val)
+    else
+      let i := Slice.len left
+      scalar.pfc.scan_slice
+        coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst right i
+        paused «class»
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      ((Option (Std.Usize × event.PayloadId)) × Std.Usize)
+      (core.convert.FromSame scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Waiting<'a>}::first]: loop 0:
+    Source: 'executor/src/scalar/pfc.rs', lines 155:8-157:9 -/
+@[rust_loop]
+def scalar.pfc.Waiting.first_loop
+  (paused : Array Bool 8#usize) (p : Std.Usize) : Result Std.Usize := do
+  if p < 8#usize
+  then
+    let b ← Array.index_usize paused p
+    if b
+    then ok p
+    else let p1 ← p + 1#usize
+         scalar.pfc.Waiting.first_loop paused p1
+  else ok p
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Waiting<'a>}::first]:
+    Source: 'executor/src/scalar/pfc.rs', lines 143:4-169:5 -/
+def scalar.pfc.Waiting.first
+  {T1 : Type _} (coreopsfunctionFnT1TuplePayloadIdResultUsizeExecutionErrorInst
+  : core.ops.function.Fn T1 event.PayloadId (core.result.Result Std.Usize
+  scalar.ExecutionError)) (self : scalar.pfc.Waiting) (node : event.NodeId)
+  (paused : Array Bool 8#usize) («class» : T1) :
+  Result (core.result.Result ((Option (Std.Usize × event.PayloadId)) ×
+    Std.Usize) scalar.ExecutionError)
+  := do
+  let (left, right) := self.payloads
+  let i := Slice.len left
+  let i1 := Slice.len right
+  let len ← i + i1
+  if len = 0#usize
+  then ok (core.result.Result.Ok (none, 0#usize))
+  else
+    let p ← scalar.pfc.Waiting.first_loop paused 0#usize
+    if p = 8#usize
+    then
+      let pi ←
+        scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right 0#usize
+      ok (core.result.Result.Ok (some (0#usize, pi), 0#usize))
+    else
+      match self.order with
+      | none =>
+        scalar.pfc.scan
+          coreopsfunctionFnT1TuplePayloadIdResultUsizeExecutionErrorInst left
+          right paused «class»
+      | some lanes =>
+        let o ← scalar.pfc.first_position lanes paused
+        match o with
+        | none => ok (core.result.Result.Ok (none, 0#usize))
+        | some i2 =>
+          if i2 < len
+          then
+            let pi ←
+              scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right i2
+            ok (core.result.Result.Ok (some (i2, pi), 0#usize))
+          else
+            ok (core.result.Result.Err
+              (scalar.ExecutionError.InvalidSchedulerState node))
+
+/-- [days_executor::scalar::pfc::assign]: loop 0:
+    Source: 'executor/src/scalar/pfc.rs', lines 94:4-96:5 -/
+@[rust_loop]
+def scalar.pfc.assign_loop0
+  (before : Slice event.NodeId) (controller : event.NodeId) (split : Std.Usize)
+  :
+  Result (event.NodeId × Std.Usize)
+  := do
+  let i := Slice.len before
+  if split < i
+  then
+    let ni ← Slice.index_usize before split
+    if ni < controller
+    then
+      let split1 ← split + 1#usize
+      scalar.pfc.assign_loop0 before controller split1
+    else ok (controller, split)
+  else ok (controller, split)
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::assign]: loop 1:
+    Source: 'executor/src/scalar/pfc.rs', lines 100:4-103:5 -/
+@[rust_loop]
+def scalar.pfc.assign_loop1
+  (before : Slice event.NodeId) (split : Std.Usize)
+  (after : alloc.vec.Vec event.NodeId) (i : Std.Usize) :
+  Result ((alloc.vec.Vec event.NodeId) × Std.Usize)
+  := do
+  if i < split
+  then
+    let ni ← Slice.index_usize before i
+    let after1 ← alloc.vec.Vec.push after ni
+    let i1 ← i + 1#usize
+    scalar.pfc.assign_loop1 before split after1 i1
+  else ok (after, i)
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::assign]: loop 2:
+    Source: 'executor/src/scalar/pfc.rs', lines 108:4-111:5 -/
+@[rust_loop]
+def scalar.pfc.assign_loop2
+  (before : Slice event.NodeId) (after : alloc.vec.Vec event.NodeId)
+  (i : Std.Usize) :
+  Result (alloc.vec.Vec event.NodeId)
+  := do
+  let i1 := Slice.len before
+  if i < i1
+  then
+    let ni ← Slice.index_usize before i
+    let after1 ← alloc.vec.Vec.push after ni
+    let i2 ← i + 1#usize
+    scalar.pfc.assign_loop2 before after1 i2
+  else ok after
+partial_fixpoint
+
+/-- [days_executor::scalar::pfc::assign]:
+    Source: 'executor/src/scalar/pfc.rs', lines 92:0-113:1 -/
+def scalar.pfc.assign
+  (before : Slice event.NodeId) (controller : event.NodeId) (pause : Bool) :
+  Result (alloc.vec.Vec event.NodeId)
+  := do
+  let (controller1, split) ←
+    scalar.pfc.assign_loop0 before controller 0#usize
+  let i := Slice.len before
+  let (controller2, present) ←
+    if split < i
+    then
+      do
+      let ni ← Slice.index_usize before split
+      ok (controller1, ni = controller1)
+    else ok (controller1, false)
+  let i1 := Slice.len before
+  let i2 ← lift (core.convert.num.FromUsizeBool.from present)
+  let i3 ← i1 - i2
+  let i4 ← lift (core.convert.num.FromUsizeBool.from pause)
+  let i5 ← i3 + i4
+  let after := alloc.vec.Vec.with_capacity event.NodeId i5
+  let (after1, i6) ← scalar.pfc.assign_loop1 before split after 0#usize
+  let after2 ←
+    if pause
+    then alloc.vec.Vec.push after1 controller2
+    else ok after1
+  let i7 ← lift (core.convert.num.FromUsizeBool.from present)
+  let i8 ← i6 + i7
+  scalar.pfc.assign_loop2 before after2 i8
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Port}::receive]:
+    Source: 'executor/src/scalar/pfc.rs', lines 32:4-87:5 -/
+def scalar.pfc.Port.receive
+  {T0 : Type _} (coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst
+  : core.ops.function.Fn T0 event.PayloadId (core.result.Result Std.Usize
+  scalar.ExecutionError)) (self : scalar.pfc.Port) (parent : event.Event)
+  (header : image.PfcHeader) (waiting : scalar.pfc.Waiting) («class» : T0)
+  (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result scalar.pfc.Step scalar.ExecutionError) ×
+    (alloc.vec.Vec event.Event))
+  := do
+  let s := alloc.vec.Vec.deref self.controllers
+  let after ← scalar.pfc.assign s parent.key.origin_node header.pause
+  let b ← alloc.vec.Vec.is_empty self.controllers
+  let released ← if b
+                   then ok false
+                   else alloc.vec.Vec.is_empty after
+  let b1 ← alloc.vec.Vec.is_empty after
+  let i ← lift (core.convert.num.FromUsizeU8.from header.priority)
+  let (_, index_mut_back) ← Array.index_mut_usize self.paused i
+  if released
+  then
+    let b2 := core.option.Option.is_none self.in_service
+    if b2
+    then
+      if self.ready
+      then
+        let pca ←
+          if header.pause
+          then ok mechanism_trace.PfcControlAction.Pause
+          else ok mechanism_trace.PfcControlAction.Resume
+        ok (core.result.Result.Ok
+          {
+            record :=
+              {
+                key := parent.key,
+                node := parent.target,
+                queue_id := self.queue_id,
+                controlled_link := header.controlled_link,
+                controller := parent.key.origin_node,
+                priority := header.priority,
+                action := pca,
+                before_controllers := self.controllers,
+                after_controllers := after
+              },
+            terminal := parent.payload,
+            ready := self.ready,
+            cursor := self.cursor,
+            reads := 0#usize,
+            emission := (core.result.Result.Ok ())
+          }, children)
+      else
+        let paused := index_mut_back (¬ b1)
+        let r ←
+          scalar.pfc.Waiting.first
+            coreopsfunctionFnT0TuplePayloadIdResultUsizeExecutionErrorInst
+            waiting parent.target paused «class»
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (first, reads) := val
+          let pca ←
+            if header.pause
+            then ok mechanism_trace.PfcControlAction.Pause
+            else ok mechanism_trace.PfcControlAction.Resume
+          match first with
+          | none =>
+            ok (core.result.Result.Ok
+              {
+                record :=
+                  {
+                    key := parent.key,
+                    node := parent.target,
+                    queue_id := self.queue_id,
+                    controlled_link := header.controlled_link,
+                    controller := parent.key.origin_node,
+                    priority := header.priority,
+                    action := pca,
+                    before_controllers := self.controllers,
+                    after_controllers := after
+                  },
+                terminal := parent.payload,
+                ready := self.ready,
+                cursor := self.cursor,
+                reads,
+                emission := (core.result.Result.Ok ())
+              }, children)
+          | some p =>
+            let (_, payload) := p
+            let (emission, cursor, children1) ←
+              scalar.switch.ChildEmission.emit
+                {
+                  target := parent.target,
+                  kind := event.EventKind.TxReady,
+                  payload,
+                  time_ns := parent.key.time_ns
+                } parent.target self.cursor parent children
+            ok (core.result.Result.Ok
+              {
+                record :=
+                  {
+                    key := parent.key,
+                    node := parent.target,
+                    queue_id := self.queue_id,
+                    controlled_link := header.controlled_link,
+                    controller := parent.key.origin_node,
+                    priority := header.priority,
+                    action := pca,
+                    before_controllers := self.controllers,
+                    after_controllers := after
+                  },
+                terminal := parent.payload,
+                ready := true,
+                cursor,
+                reads,
+                emission
+              }, children1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.pfc.Step (core.convert.FromSame scalar.ExecutionError)
+              residual
+          ok (r1, children)
+    else
+      let pca ←
+        if header.pause
+        then ok mechanism_trace.PfcControlAction.Pause
+        else ok mechanism_trace.PfcControlAction.Resume
+      ok (core.result.Result.Ok
+        {
+          record :=
+            {
+              key := parent.key,
+              node := parent.target,
+              queue_id := self.queue_id,
+              controlled_link := header.controlled_link,
+              controller := parent.key.origin_node,
+              priority := header.priority,
+              action := pca,
+              before_controllers := self.controllers,
+              after_controllers := after
+            },
+          terminal := parent.payload,
+          ready := self.ready,
+          cursor := self.cursor,
+          reads := 0#usize,
+          emission := (core.result.Result.Ok ())
+        }, children)
+  else
+    let pca ←
+      if header.pause
+      then ok mechanism_trace.PfcControlAction.Pause
+      else ok mechanism_trace.PfcControlAction.Resume
+    ok (core.result.Result.Ok
+      {
+        record :=
+          {
+            key := parent.key,
+            node := parent.target,
+            queue_id := self.queue_id,
+            controlled_link := header.controlled_link,
+            controller := parent.key.origin_node,
+            priority := header.priority,
+            action := pca,
+            before_controllers := self.controllers,
+            after_controllers := after
+          },
+        terminal := parent.payload,
+        ready := self.ready,
+        cursor := self.cursor,
+        reads := 0#usize,
+        emission := (core.result.Result.Ok ())
+      }, children)
 
 end RustTime
