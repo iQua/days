@@ -1,1 +1,1 @@
-import Proof.Time.Channel
+import Proof.Time.Path
