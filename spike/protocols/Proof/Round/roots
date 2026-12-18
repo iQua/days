@@ -1,0 +1,13 @@
+days-executor
+--no-dedup-serialized-ast
+scalar::scheduler_select_position
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+--include=core::num::error::TryFromIntError
+--include=core::num::error::IntErrorKind
+--include=core::option::_::branch
+--include=core::option::_::from_residual
+--include=core::option::_::filter
+--include=core::option::_::eq
+scalar::TransitionState::switch_tx_ready
+scalar::TransitionState::switch_credit_tx_ready
+--no-code-duplication

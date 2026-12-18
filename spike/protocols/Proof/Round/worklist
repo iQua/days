@@ -1,0 +1,18 @@
+# IDs in the pinned, non-deduplicated extraction with these roots. The
+# preprocessor otherwise rejects outer breaks even in unrelated functions.
+PruneUnselectedFunctions
+# Tuples, wrappers, IDs, packet descriptors, vector, iterator and closures.
+Type 0 5 8 9 10 13 14 15 16 17 18 20 21 22 30 34 41 46 63 76 99 104 158 159 160 161 162 163 219 245
+# PartialEq, FnOnce, FnMut and their instances.
+TraitDecl 7 9 15
+TraitImpl 139 10 111 24 12 199 117 13
+# Casts, Option, Result, primitive equality, slice iteration and Vec::len.
+Fun 444 123 50 23 427 280 252 254 28 39 35 25
+# scheduler_class, both cursor guards, both class matchers and DRR head.
+Fun 387 119 120 121 388 394 537 34
+# Remaining-class checks at scalar.rs:6351 and 7622.
+Fun 540 655
+# Queue snapshots, service records and packet projection callbacks.
+Type 35 19 12 82 81 83 185
+Fun 515 630 511
+TraitImpl 249 179
