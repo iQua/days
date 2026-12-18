@@ -1,0 +1,8 @@
+# Slab::get and dependencies plus the Small predicate at packet_store.rs:250.
+PruneUnselectedFunctions
+Fun 8 9 13 14 15 16 156 230 234 235 236 237 238 242 244 245 246 247 251 252 255
+TraitDecl 1 38
+TraitImpl 4
+Type 0 4 14 15 22 37 38 87 117 118 158 159
+Global 30 32 33 34
+Fun 257 260 262

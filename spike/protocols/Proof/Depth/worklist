@@ -1,0 +1,6 @@
+# Callback at scalar.rs:8917–8924, ResidentPacket::payload and dependencies.
+PruneUnselectedFunctions
+Fun 35 36 154 157 203 226 227 230
+TraitDecl 8 14 38
+TraitImpl 30 57
+Type 0 4 9 10 11 13 14 20 21 22 25 29 33 34 35 36 37 38 39 78 81 87 125

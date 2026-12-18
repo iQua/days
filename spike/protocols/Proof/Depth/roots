@@ -1,0 +1,9 @@
+days-executor
+--no-dedup-serialized-ast
+scalar::derive_switch_queue_bytes
+--include=core::option::_::branch
+--include=core::option::_::from_residual
+--opaque=crate::packet_store::_::get
+--opaque=crate::packet_store::Slab
+--opaque=crate::image::PacketKind
+-filter-trait-methods
