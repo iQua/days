@@ -6794,7 +6794,10 @@ impl CollectiveLayout {
             CollectiveAlgorithm::AllToAll => {
                 layout.pair_bytes = match semantic.seeded() {
                     Some(seeded) => seeded.bytes(semantic.flow_count).ok_or_else(|| {
-                        CompileError::Invalid("seeded all-to-all sizes overflow u64".to_owned())
+                        CompileError::Invalid(
+                            "seeded all-to-all has too few positive-weight experts or its matrix is too large"
+                                .to_owned(),
+                        )
                     })?,
                     None => {
                         let mut bytes = vec![total_bytes / semantic.flow_count; n * n];
