@@ -1,4 +1,4 @@
-import Proof.TcpLedger.Burst
+import Proof.TcpLedger.Read
 import Proof.TcpRx.History
 
 namespace TcpLedgerProof

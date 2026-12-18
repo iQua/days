@@ -45,6 +45,12 @@ inductive alloc.collections.btree.map.entry.Entry (K : Type _) (V : Type _) (A
   alloc.collections.btree.map.entry.OccupiedEntry K V A →
   alloc.collections.btree.map.entry.Entry K V A
 
+/-- [days_executor::event::NodeId]
+    Source: 'executor/src/event.rs', lines 10:0-10:27
+    Visibility: public -/
+@[reducible]
+def event.NodeId := Std.U64
+
 /-- [days_executor::event::LinkId]
     Source: 'executor/src/event.rs', lines 17:0-17:27
     Visibility: public -/
@@ -62,6 +68,25 @@ def event.FlowId := Std.U64
     Visibility: public -/
 @[reducible]
 def event.PayloadId := Std.U64
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}]
+    Source: 'executor/src/event.rs', lines 46:22-46:55 -/
+@[reducible]
+def event.PayloadId.from_node_sequence.closure_1 := Std.U64
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}]
+    Source: 'executor/src/event.rs', lines 45:22-45:64 -/
+def event.PayloadId.from_node_sequence.closure := Std.U64 × Std.U64
+
+/-- [days_executor::image::TcpTimerState]
+    Source: 'executor/src/image.rs', lines 1024:0-1030:1
+    Visibility: public -/
+structure image.TcpTimerState where
+  attempt : event.PayloadId
+  sequence : Std.U64
+  deadline_ns : Std.U64
+  generation : Std.U64
+  rto_ns : Std.U64
 
 /-- [days_executor::image::RoceAckHeader]
     Source: 'executor/src/image.rs', lines 1247:0-1252:1

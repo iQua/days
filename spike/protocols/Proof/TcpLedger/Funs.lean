@@ -22,6 +22,20 @@ set_option maxRecDepth 2048
 
 namespace RustTcpLedger
 
+/-- [core::option::{core::option::Option<T>}::and_then]:
+    Source: '/rustc/library/core/src/option.rs', lines 1539:4-1541:61
+    Name pattern: [core::option::{core::option::Option<@T>}::and_then]
+    Visibility: public -/
+@[rust_fun "core::option::{core::option::Option<@T>}::and_then"]
+def core.option.Option.and_then
+  {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTOptionInst :
+  core.ops.function.FnOnce F T (Option U)) (self : Option T) (f : F) :
+  Result (Option U)
+  := do
+  match self with
+  | none => ok none
+  | some x => opsfunctionFnOnceFTupleTOptionInst.call_once f x
+
 /-- Trait implementation: [alloc::alloc::{impl core::alloc::AllocatorClone for alloc::alloc::Global}]
     Source: '/rustc/library/alloc/src/alloc.rs', lines 89:0-89:50
     Name pattern: [core::alloc::AllocatorClone<alloc::alloc::Global>] -/
@@ -107,6 +121,95 @@ def event.FlowId.Insts.CoreCmpOrd : core.cmp.Ord event.FlowId := {
   partialOrdInst := event.FlowId.Insts.CoreCmpPartialOrdFlowId
   cmp := event.FlowId.Insts.CoreCmpOrd.cmp
 }
+
+/-- [days_executor::event::PayloadId]:
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+def event.PayloadId.constructor (i : Std.U64) : Result event.PayloadId := do
+  ok i
+
+/-- [days_executor::event::{impl core::ops::function::FnOnce<(u64,), days_executor::event::PayloadId> for days_executor::event::PayloadId}::call_once]:
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+def P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once
+  (f : Std.U64 → Result event.PayloadId) (i : Std.U64) :
+  Result event.PayloadId
+  := do
+  event.PayloadId.constructor i
+
+/-- Trait implementation: [days_executor::event::{impl core::ops::function::FnOnce<(u64,), days_executor::event::PayloadId> for days_executor::event::PayloadId}]
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+@[reducible]
+def P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId : core.ops.function.FnOnce
+  (Std.U64 → Result event.PayloadId) Std.U64 event.PayloadId := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}<'_0>}::call_once]:
+    Source: 'executor/src/event.rs', lines 46:22-46:55 -/
+def
+  event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : event.PayloadId.from_node_sequence.closure_1) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  ok (U64.checked_add tupled_args c)
+
+/-- Trait implementation: [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}<'_0>}]
+    Source: 'executor/src/event.rs', lines 46:22-46:55 -/
+@[reducible]
+def
+  event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce event.PayloadId.from_node_sequence.closure_1
+  Std.U64 (Option Std.U64) := {
+  call_once :=
+    event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/event.rs', lines 45:22-45:64 -/
+def
+  event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : event.PayloadId.from_node_sequence.closure) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let (i, i1) := c
+  ok (U64.checked_mul i i1)
+
+/-- Trait implementation: [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}<'_0, '_1>}]
+    Source: 'executor/src/event.rs', lines 45:22-45:64 -/
+@[reducible]
+def
+  event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce event.PayloadId.from_node_sequence.closure Std.U64
+  (Option Std.U64) := {
+  call_once :=
+    event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence]:
+    Source: 'executor/src/event.rs', lines 38:4-48:5
+    Visibility: public -/
+def event.PayloadId.from_node_sequence
+  (source : event.NodeId) (node_count : Std.U64) (local_sequence : Std.U64) :
+  Result (Option event.PayloadId)
+  := do
+  let o ← lift (U64.checked_add local_sequence 1#u64)
+  let o1 ←
+    core.option.Option.and_then
+      event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+      o (local_sequence, node_count)
+  let o2 ←
+    core.option.Option.and_then
+      event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+      o1 source
+  core.option.Option.map P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId o2
+    (event.PayloadId.constructor)
+
+/-- [days_executor::scalar::allocate_payload_id]:
+    Source: 'executor/src/scalar.rs', lines 9040:0-9042:1 -/
+def scalar.allocate_payload_id
+  (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
+  Result (Option event.PayloadId)
+  := do
+  event.PayloadId.from_node_sequence source node_count sequence
 
 /-- [days_executor::tcp_ledger::seed_segment]:
     Source: 'executor/src/tcp_ledger.rs', lines 130:0-152:1 -/
