@@ -1,0 +1,13 @@
+import Proof
+import Proof.QueueValidate.Result
+
+#print axioms QueueValidateProof.packet_refines
+#print axioms QueueValidateProof.scheduler_class_refines
+#print axioms QueueValidateProof.scheduler_class_value_refines
+#print axioms QueueValidateProof.classifiers_agree
+#print axioms QueueValidateProof.read_matches_validator
+#print axioms QueueValidateProof.sp_enqueue_refines
+#print axioms QueueValidateProof.sp_best_refines
+#print axioms QueueValidateProof.class_heads_refines
+
+audit_protocols

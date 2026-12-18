@@ -1,0 +1,9 @@
+days-executor
+validate::scheduler_class_value
+-filter-trait-methods
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+--include=core::num::error::TryFromIntError
+--include=core::num::error::IntErrorKind
+--include=core::option::_::branch
+--include=core::option::_::from_residual
+scalar::scheduler_class
