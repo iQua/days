@@ -42,23 +42,24 @@ for stem in TypesExternal FunsExternal; do
     exit 1
   fi
 done
-# A Rust parameter can shadow a module name in generated Lean. Qualify
-# global references, then check that erasing just that prefix recovers
-# the verbatim output, byte for byte.
-if [ -f "$dir/qualify.sed" ]; then
-  raw="$scratch/$dir/Funs.lean"
-  sed -E -f "$dir/qualify.sed" "$raw" >"$scratch/qualified"
-  sed "s/Rust${group}[.]//g" "$scratch/qualified" | cmp - "$raw"
-  mv "$scratch/qualified" "$raw"
-fi
 for file in Types Funs; do
+  # A Rust parameter or field can shadow a module name in generated Lean.
+  # Qualify globals only. Erasing that prefix must recover the raw bytes.
+  raw="$scratch/$dir/$file.lean"
+  names="$dir/qualify.sed"
+  if [ "$file" = Types ]; then names="$dir/qualify-types.sed"; fi
+  if [ -f "$names" ]; then
+    sed -E -f "$names" "$raw" >"$scratch/qualified"
+    sed "s/Rust${group}[.]//g" "$scratch/qualified" | cmp - "$raw"
+    mv "$scratch/qualified" "$raw"
+  fi
   out=$dir/$file.lean
   if [ "$file" = Types ] && [ -f "$dir/RawTypes.lean" ]; then
     out=$dir/RawTypes.lean
   fi
   if [ "$mode" = --write ]; then
-    cp "$scratch/$dir/$file.lean" "$out"
+    cp "$raw" "$out"
   else
-    cmp "$scratch/$dir/$file.lean" "$out"
+    cmp "$raw" "$out"
   fi
 done
