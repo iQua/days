@@ -66,5 +66,12 @@ import Proof.Tcp.Result
 #print axioms TcpProof.checked_cubic_flow
 #print axioms TcpProof.check_total_csv_iff
 #print axioms TcpProof.check_csv_iff
+#print axioms TcpProof.recovery_exit_reno
+#print axioms TcpProof.recovery_exit_cubic
+#print axioms TcpProof.recovery_exit_idempotent
+#print axioms TcpProof.recovery_exit_preserves
+#print axioms TcpProof.recovery_exit_reno_iff
+#print axioms TcpProof.recovery_exit_cubic_iff
+#print axioms TcpProof.recovery_exit_row_iff
 
 audit_protocols
