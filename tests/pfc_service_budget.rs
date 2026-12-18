@@ -1,4 +1,4 @@
-//! Bound packet lookups and allocations for FIFO service at PFC switch queues.
+//! Bound packet lookups and allocations for FIFO service and SP admission at PFC switch queues.
 //!
 //! A FIFO queue builds its per-class order at the first pause. It can then locate the first
 //! eligible packet without scanning the queue. On the HPCC incast
@@ -26,7 +26,10 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::scalar::{PfcServiceCounts, run_scalar_counting_pfc_service_for_testing};
-use days_executor::{ObservationMode, SimulationImage, run_scalar_with_observations};
+use days_executor::{
+    Backend, ObservationMode, SchedulerKind, SimulationImage, run_scalar_with_observations,
+    validate,
+};
 
 struct ThreadCountingAllocator;
 
@@ -63,6 +66,26 @@ const MAX_READS_PER_DECISION: u64 = 2;
 fn lower(name: &str) -> SimulationImage {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{name} must lower: {error}"))
+}
+
+#[test]
+fn sp_pfc_admission_allocates_only_for_distinct_priorities() {
+    let measure = |image: &SimulationImage| {
+        let before = allocations();
+        validate(image, Backend::Scalar).unwrap();
+        allocations() - before
+    };
+    let mut image = lower("tests/sp_pfc.toml");
+    let mut fifo = image.clone();
+    for queue in fifo.switch_states.iter_mut().flat_map(|s| &mut s.queues) {
+        queue.scheduler = SchedulerKind::Fifo;
+    }
+    // Comparing the same image under FIFO isolates SP validation's scratch storage.
+    assert_ne!(image.flows[0].priority, image.flows[0].feedback_priority);
+    assert!(measure(&image) <= measure(&fifo) + 1);
+    image.flows[0].feedback_priority = image.flows[0].priority;
+    fifo.flows[0].feedback_priority = fifo.flows[0].priority;
+    assert_eq!(measure(&image), measure(&fifo));
 }
 
 /// The run's PFC service counts and the thread's allocations during the run.

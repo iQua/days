@@ -2103,7 +2103,8 @@ pub fn sp_transitions_csv(
         )
         .expect("writing to String cannot fail");
         if let Some(link) = monitored.get(&(node, queue_id)) {
-            // A switch egress belongs to only one direction of this flow's path.
+            // Validation reserves monitored SP reverse egresses of a split-priority
+            // flow for packets carrying that flow's feedback class.
             let flow = &image.flows[packet.flow.0 as usize];
             let pfc = if flow.feedback_priority != flow.priority
                 && flow.reverse_route.contains(&link.id)
