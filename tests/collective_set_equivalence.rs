@@ -17,7 +17,7 @@ use days_executor::{
 fn lower(label: &str, config: &str) -> SimulationImage {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p16-a2aset-{label}-{}-{}.toml",
+        "days-collective-set-{label}-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));

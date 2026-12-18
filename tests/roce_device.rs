@@ -188,7 +188,7 @@ fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
     });
     assert!(
         window_parked_paused,
-        "some checkpoint must hold a window-parked pair while its host pauses a class (P16 D7)"
+        "some checkpoint must hold a window-parked pair while its host pauses a class"
     );
 }
 

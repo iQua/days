@@ -21,7 +21,7 @@ use days_executor::{DeviceSizingReport, ObservationMode, SimulationImage};
 fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
-    compile_config(&path).expect("b4 lowers")
+    compile_config(&path).expect("GPT-13B scenario lowers")
 }
 
 /// Words of the distinct non-empty routes, forward and reverse.
@@ -58,13 +58,14 @@ fn check(backend: &str, image: &SimulationImage, report: &DeviceSizingReport) {
         "record=route_plane backend={backend} fixture=b4 every_route_words={every} \
          distinct_route_words={distinct} routes_plane_bytes={bytes}"
     );
-    assert!(distinct < every, "b4 repeats routes");
+    assert!(distinct < every, "GPT-13B flows reuse routes");
     assert_eq!(
         bytes,
         8 * distinct,
         "{backend}: the routes plane holds each distinct route once"
     );
-    let projected = days_executor::size_default_device_plan(image).expect("b4 projects");
+    let projected =
+        days_executor::size_default_device_plan(image).expect("project the GPT-13B device plan");
     assert_eq!(
         routes_bytes(&projected),
         bytes,
@@ -83,7 +84,7 @@ fn the_metal_routes_plane_stores_each_route_once() {
         MetalConfig::default(),
         ObservationMode::Summary,
     )
-    .expect("b4 plans on Metal");
+    .expect("GPT-13B plans on Metal");
     check("metal", &image, &report);
 }
 
@@ -98,6 +99,6 @@ fn the_cuda_routes_plane_stores_each_route_once() {
         CudaConfig::default(),
         ObservationMode::Summary,
     )
-    .expect("b4 plans on CUDA");
+    .expect("GPT-13B plans on CUDA");
     check("cuda", &image, &report);
 }

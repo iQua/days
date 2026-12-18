@@ -17,7 +17,7 @@ fn repository(path: &str) -> PathBuf {
 fn lower_text(config: &str) -> Result<SimulationImage, String> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p16-unknown-keys-{}-{}.toml",
+        "days-scenario-unknown-keys-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));

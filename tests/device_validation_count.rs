@@ -38,11 +38,11 @@ fn gpt13b() -> PathBuf {
 fn validations(backend: Backend, run: impl Fn(RunImage<'_>)) -> (usize, usize) {
     days_executor::phase_marks::set_phase_hook_for_testing(Some(count));
     VALIDATIONS.set(0);
-    let (image, _) =
-        compile_config_validated(gpt13b(), RouteWorkers::available(), backend).expect("b4 lowers");
+    let (image, _) = compile_config_validated(gpt13b(), RouteWorkers::available(), backend)
+        .expect("GPT-13B scenario lowers");
     run(image.into());
     let validated = VALIDATIONS.take();
-    let image = compile_config(gpt13b()).expect("b4 lowers");
+    let image = compile_config(gpt13b()).expect("GPT-13B scenario lowers");
     run((&image).into());
     let borrowed = VALIDATIONS.take();
     days_executor::phase_marks::set_phase_hook_for_testing(None);
@@ -76,7 +76,7 @@ fn a_metal_run_of_a_validated_image_validates_once() {
                     MetalConfig::default(),
                     ObservationMode::Summary,
                 )
-                .expect("Metal runs b4");
+                .expect("Metal runs GPT-13B");
         }),
     );
 }
@@ -96,7 +96,7 @@ fn a_cuda_run_of_a_validated_image_validates_once() {
                     CudaConfig::default(),
                     ObservationMode::Summary,
                 )
-                .expect("CUDA runs b4");
+                .expect("CUDA runs GPT-13B");
         }),
     );
 }

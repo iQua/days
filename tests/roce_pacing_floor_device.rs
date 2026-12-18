@@ -206,7 +206,7 @@ retransmit_timeout_ns = 0
 feedback_priority = 0
 window_bytes = 1000
 "#;
-    lower_toml("device_p3.toml", toml)
+    lower_toml("device_pause_across_floor.toml", toml)
 }
 
 fn due_guard_images() -> Vec<(String, SimulationImage)> {
@@ -334,7 +334,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 
 fn still_window_bound_checkpoint() -> SimulationImage {
     let base = lower_toml(
-        "device_a1_base.toml",
+        "device_still_window_bound_base.toml",
         &single_qp_toml(0, 5_000, 10_000, 3_000, 0),
     );
     let prefix =
@@ -358,7 +358,7 @@ fn still_window_bound_checkpoint() -> SimulationImage {
     checkpoint
         .initial_events
         .retain(|event| event.kind != EventKind::PacingTimer);
-    validate(&checkpoint, Backend::Scalar).expect("A1 checkpoint validates");
+    validate(&checkpoint, Backend::Scalar).expect("checkpoint with a full send window validates");
     checkpoint
 }
 
@@ -425,9 +425,9 @@ fn pacing_floor_images() -> Vec<(String, SimulationImage)> {
                 &single_qp_toml(10_000, 4_000, 8_000, 2_000, 16_000),
             ),
         ),
-        ("p3_pause_overlap".to_owned(), pause_overlap_image()),
+        ("pause_overlap".to_owned(), pause_overlap_image()),
         (
-            "a1_still_bound_ckpt".to_owned(),
+            "still_window_bound_checkpoint".to_owned(),
             still_window_bound_checkpoint(),
         ),
     ];

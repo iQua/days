@@ -16,7 +16,7 @@ const GPT13B_SCENARIO: &str = include_str!("fixtures/aicb/gpt13b-simai.toml");
 
 fn fixture_root() -> PathBuf {
     std::env::var_os("DAYS_CHAKRA_FIXTURES")
-        .expect("DAYS_CHAKRA_FIXTURES names the staged P16 Chakra and AICB inputs")
+        .expect("DAYS_CHAKRA_FIXTURES names the staged Chakra and AICB inputs")
         .into()
 }
 
@@ -78,7 +78,7 @@ fn assert_only_ring_and_duration_differ(
 }
 
 #[test]
-#[ignore = "requires staged archived b4 ET inputs (DAYS_CHAKRA_FIXTURES)"]
+#[ignore = "requires staged archived GPT-13B ET inputs (DAYS_CHAKRA_FIXTURES)"]
 fn gpt13b_chakra_and_aicb_differ_only_in_ring_and_duration() {
     let (scenario, aicb, chakra) = prepare_pair("b4");
     assert_eq!(chakra.operations.len(), 9);
@@ -108,9 +108,9 @@ fn gpt13b_chakra_and_aicb_differ_only_in_ring_and_duration() {
             Some(vec![hosts.to_vec()])
         },
     );
-    let image = compile_config(&scenario).expect("compile archived b4 Chakra scenario");
+    let image = compile_config(&scenario).expect("compile archived GPT-13B Chakra scenario");
     let (with_manifest, manifest) = compile_config_with_manifest(&scenario, RouteWorkers::serial())
-        .expect("compile archived b4 Chakra scenario through the CLI entry point");
+        .expect("compile archived GPT-13B Chakra scenario through the CLI entry point");
     assert!(manifest.is_none());
     assert_eq!(image.flows.len(), 2_048);
     assert!(
@@ -134,7 +134,7 @@ fn mini_moe_128_gbs64_durations() -> Vec<(u64, u64)> {
 }
 
 #[test]
-#[ignore = "requires staged archived mini_m2s ET inputs (DAYS_CHAKRA_FIXTURES)"]
+#[ignore = "requires staged archived 128-rank MoE GBS64 ET inputs (DAYS_CHAKRA_FIXTURES)"]
 fn mini_moe_128_gbs64_preserves_model_operations_and_data_queue_joins() {
     let (scenario, aicb, chakra) = prepare_pair("mini_m2s");
     assert_eq!(chakra.operations.len(), 373);
@@ -200,7 +200,8 @@ fn mini_moe_128_gbs64_preserves_model_operations_and_data_queue_joins() {
             _ => panic!("unexpected issue ordinal {ordinal}"),
         }
     });
-    let image = compile_config(&scenario).expect("compile archived mini_m2s Chakra scenario");
+    let image =
+        compile_config(&scenario).expect("compile archived 128-rank MoE GBS64 Chakra scenario");
     assert_eq!(image.host_states.len(), 128);
 }
 
@@ -223,7 +224,7 @@ fn dp_3layer_is_refused_by_the_normal_scenario_entry_point() {
     .expect("stage pinned SimAI configuration");
     let (topology, _) = GPT13B_SCENARIO
         .split_once("[workload.aicb]")
-        .expect("b4 topology");
+        .expect("GPT-13B topology");
     let topology = topology.replace("gpus = 128", "gpus = 8");
     let path = directory.path().join("dp_3layer.toml");
     fs::write(
@@ -261,7 +262,7 @@ fn oversized_bdp_error(scenario: &str) -> String {
 fn chakra_refuses_an_unrepresentable_rail_bdp_before_reading_rank_files() {
     let (topology, _) = GPT13B_SCENARIO
         .split_once("[workload.aicb]")
-        .expect("b4 topology");
+        .expect("GPT-13B topology");
     let scenario = format!(
         "{topology}[workload.chakra]\n\
         et_prefix = \"mini_b4/mini_b4\"\n\

@@ -77,7 +77,7 @@ fn constant_generator(image: &days_executor::SimulationImage) -> days_executor::
 }
 
 #[test]
-fn reviewer_numeric_fields_lower_exactly_above_binary64_integer_precision() {
+fn numeric_fields_lower_exactly_beyond_binary64_integer_precision() {
     const EXACT: u64 = 9_007_199_254_740_993;
     let image = compile_text(&empty_config(
         "9007199.254740993",
@@ -202,11 +202,15 @@ fn exact_zero_accepts_exponents_outside_i64_without_weakening_nonzero_ranges() {
         assert_eq!(image.stop_time_ns, 0, "{literal}");
     }
 
-    let reviewer_literal = format!("0e{HUGE_NEGATIVE}");
-    let image = compile_text(&empty_config(&reviewer_literal, "1", 100, "TailDrop", ""))
-        .unwrap_or_else(|error| {
-            panic!("verbatim reviewer exact zero {reviewer_literal} must compile: {error}")
-        });
+    let zero_with_huge_exponent = format!("0e{HUGE_NEGATIVE}");
+    let image = compile_text(&empty_config(
+        &zero_with_huge_exponent,
+        "1",
+        100,
+        "TailDrop",
+        "",
+    ))
+    .unwrap_or_else(|error| panic!("exact zero {zero_with_huge_exponent} must compile: {error}"));
     assert_eq!(image.stop_time_ns, 0);
 
     let nonzero = "1e-9223372036854775809";

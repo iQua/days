@@ -20,7 +20,7 @@ use days_executor::{
 fn lower_text(label: &str, config: &str) -> Result<SimulationImage, String> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p16-hostafter-{label}-{}-{}.toml",
+        "days-collective-host-dependencies-{label}-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));

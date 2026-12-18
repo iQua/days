@@ -147,7 +147,7 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         base_toml.replace("initial_delay = 0.0", "initial_delay = 0.0001")
     );
     let tmp_path = std::env::temp_dir().join(format!(
-        "p19_lgchecks_pre_traffic_checkpoint_{}.toml",
+        "leanguard_pre_traffic_checkpoint_{}.toml",
         std::process::id()
     ));
     fs::write(&tmp_path, delayed_toml).expect("write temp pre-traffic checkpoint config");
@@ -1319,7 +1319,7 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     ] {
         assert!(
             ft_dcqcn_manifest_csv.contains(needle),
-            "M5: ECMP manifest must export named DCQCN field '{needle}', got:\n{ft_dcqcn_manifest_csv}"
+            "ECMP manifest must export named DCQCN field '{needle}', got:\n{ft_dcqcn_manifest_csv}"
         );
     }
     let (ft_dcqcn_res, ft_dcqcn_cap) =

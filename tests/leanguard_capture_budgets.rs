@@ -289,35 +289,35 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
     // Each workload pins both Scalar fingerprints at the same exclusive horizon in ns.
     let pins: [(&str, PathBuf, u64, Fingerprint, Fingerprint); 7] = [
         (
-            "dp1",
+            "reduce_scatter_1_ring",
             external_root.join("dp16rs-b4-1ring.toml"),
             500_000,
             (2_392_240, 0x3ad9_0ff0_28cc_37b0),
             (273_976_496, 0x1c38_5a13_dced_661f),
         ),
         (
-            "a2a",
+            "all_to_all_ep32",
             external_root.join("a2a-ep32-m2s.toml"),
             500_000,
             (417_989_411, 0xef66_0504_e16e_f030),
             (6_795_714_370, 0x8a6b_59d8_3b94_9015),
         ),
         (
-            "dp8",
+            "reduce_scatter_8_rings",
             external_root.join("dp16rs-b4-8rings.toml"),
             500_000,
             (13_608_757, 0x8304_dfd5_2647_50f8),
             (2_187_416_080, 0xde03_1f76_876f_08fb),
         ),
         (
-            "b4",
+            "gpt13b",
             scenario_path("tests/fixtures/aicb/gpt13b-simai.toml"),
             29_000_000,
             (14_189_989, 0x227f_279e_0501_ae5b),
             (49_121_635_438, 0xda1f_7110_7a16_df58),
         ),
         (
-            "M2s",
+            "moe_128_gbs64",
             external_root.join("m2s/m2s-simai.toml"),
             7_267_228,
             (1_193_902_468, 0xbf9d_7e74_f6a2_535f),
@@ -325,14 +325,14 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
         ),
         // The wide fat tree uses RFC 9438 CUBIC.
         (
-            "E5",
+            "tcp_cubic_wide_k32_q200",
             scenario_path("configs/benchmarks/evaluation/tcp_cubic_wide_k32_q200.toml"),
             30_000,
             (89_529_690, 0x5a5d_a9ee_02fa_d4d2),
             (1_400_167_966, 0x41e8_6ae6_e675_2a0e),
         ),
         (
-            "e1long",
+            "open_loop_20ms_k32_load_30",
             scenario_path("configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml"),
             30_000,
             (140_187_381, 0xa672_3d3c_b907_dc08),

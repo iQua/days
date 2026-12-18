@@ -147,7 +147,7 @@ window_bytes = {window_bytes}
 #[test]
 fn closing_send_parks_without_a_window_blocked_tick() {
     let minimal = lower_toml(
-        "t1_i_minimal.toml",
+        "closing_send.toml",
         &single_qp_toml(0, 5_000, 8_000, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&minimal));
@@ -195,7 +195,7 @@ fn ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     // Unloaded RTT is 34,048 ns.
     // Case A: floor = 40,000 ns -> ACK at 34,048 ns < 40,000 ns.
     let before_floor = lower_toml(
-        "t1_ii_before_floor.toml",
+        "ack_before_floor.toml",
         &single_qp_toml(0, 4_000, 40_000, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&before_floor));
@@ -218,7 +218,7 @@ fn ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
 
     // The ACK and the floor coincide at 34,048 ns.
     let at_floor = lower_toml(
-        "t1_ii_at_floor.toml",
+        "ack_at_floor.toml",
         &single_qp_toml(0, 4_000, 34_048, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&at_floor));
@@ -232,7 +232,7 @@ fn ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     assert_eq!(rows[1].after.next_tick_ns, Some(34_048));
     assert_eq!(
         rows[1].after.grid_anchor_ns, 0,
-        "feedback exactly at the floor must not re-anchor the grid (ruling 4)"
+        "feedback exactly at the floor must not re-anchor the grid"
     );
     assert_eq!(rows[2].kind, RoceSenderKind::Tick);
     assert_eq!(rows[2].key.time_ns, 34_048);
@@ -245,7 +245,7 @@ fn ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
 fn ack_after_floor_restarts_and_reanchors_pacer() {
     // Unloaded RTT is 34,048 ns; pacing interval is 8,000 ns -> floor = 8,000 < 34,048.
     let after_floor = lower_toml(
-        "t1_iii_after_floor.toml",
+        "ack_after_floor.toml",
         &single_qp_toml(0, 4_000, 8_000, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&after_floor));
@@ -271,7 +271,7 @@ fn timeout_inside_interval_retransmits_at_floor() {
     // With a 34,048 ns RTT, the 5,000 ns timeout rewinds PSN 0 before the first ACK.
     // The pacer retransmits at 10,000 ns on the original grid.
     let image = lower_toml(
-        "t1_iv_timeout_in_interval.toml",
+        "timeout_in_interval.toml",
         &single_qp_toml(0, 3_000, 10_000, 1_000, 5_000, None),
     );
     let rows = sender_rows(&run_full(&image));
@@ -298,7 +298,7 @@ fn timeout_inside_interval_retransmits_at_floor() {
 fn timeout_deadline_at_floor_suppresses_park() {
     // Subcase A: the closing send itself arms the deadline at f (rto == pacing_interval == 10,000).
     let self_armed = lower_toml(
-        "t1_v_self_armed.toml",
+        "new_timeout_at_floor.toml",
         &single_qp_toml(0, 3_000, 10_000, 1_000, 10_000, None),
     );
     let rows = sender_rows(&run_full(&self_armed));
@@ -312,7 +312,7 @@ fn timeout_deadline_at_floor_suppresses_park() {
     assert_eq!(rows[0].after.next_tick_ns, Some(10_000));
     // Contrast: rto = 10,001 (!= floor 10,000) parks at t=0.
     let self_armed_off = lower_toml(
-        "t1_v_self_armed_off.toml",
+        "new_timeout_after_floor.toml",
         &single_qp_toml(0, 3_000, 10_000, 1_000, 10_001, None),
     );
     let off_rows = sender_rows(&run_full(&self_armed_off));
@@ -323,7 +323,7 @@ fn timeout_deadline_at_floor_suppresses_park() {
     // (RTT 114,048 ns), the send at 8,000 ns closes the 2,000 B window before any ACK
     // arrives. Its next tick coincides with the timeout.
     let pre_existing = lower_toml(
-        "t1_v_pre_existing.toml",
+        "existing_timeout_at_floor.toml",
         &single_qp_toml(10_000, 4_000, 8_000, 2_000, 16_000, None),
     );
     let rows = sender_rows(&run_full(&pre_existing));
@@ -347,7 +347,7 @@ fn timeout_deadline_at_floor_suppresses_park() {
     assert!(rows[3].emitted.unwrap().retransmission);
     // Contrast: rto = 16,001 (!= floor 16,000) parks at t=8,000.
     let pre_existing_off = lower_toml(
-        "t1_v_pre_existing_off.toml",
+        "existing_timeout_after_floor.toml",
         &single_qp_toml(10_000, 4_000, 8_000, 2_000, 16_001, None),
     );
     let off_rows = sender_rows(&run_full(&pre_existing_off));
@@ -360,8 +360,8 @@ fn timeout_deadline_at_floor_suppresses_park() {
 #[test]
 fn checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly() {
     for (name, interval_ns, horizon_ns) in [
-        ("t1_vi_before_floor.toml", 40_000_u64, 1_000_u64),
-        ("t1_vi_after_floor.toml", 8_000_u64, 1_000_u64),
+        ("checkpoint_ack_before_floor.toml", 40_000_u64, 1_000_u64),
+        ("checkpoint_ack_after_floor.toml", 8_000_u64, 1_000_u64),
     ] {
         let image = lower_toml(name, &single_qp_toml(0, 5_000, interval_ns, 1_000, 0, None));
         let uninterrupted =
@@ -547,7 +547,7 @@ retransmit_timeout_ns = 0
 feedback_priority = 0
 window_bytes = 1000
 "#;
-    let image = lower_toml("t1_vii_p3.toml", toml);
+    let image = lower_toml("pause_across_floor.toml", toml);
     let result = run_full(&image);
     let records = &result
         .diagnostics
@@ -600,7 +600,8 @@ window_bytes = 1000
     let t_a = ack.key.time_ns;
     assert!(
         t_r < t_a && t_a < next_grid_time,
-        "P3 geometry must satisfy t_p={t_p} <= f={floor} < t_r={t_r} < t_a={t_a} < d3={next_grid_time}; victim={victim_rows:#?}"
+        "expected pause={t_p} <= floor={floor} < resume={t_r} < ACK={t_a} < \
+         next grid point={next_grid_time}, got {victim_rows:#?}"
     );
     // Only the ACK restarts the victim.
     assert!(
@@ -620,7 +621,7 @@ window_bytes = 1000
         .expect("second send");
     assert_eq!(
         second_send.key.time_ns, t_a,
-        "P3 accepted semantics: second send leaves at t_a={t_a}, not d3={next_grid_time}"
+        "second send must leave at ACK time {t_a}, before the next grid point {next_grid_time}"
     );
     assert_eq!(second_send.emitted.unwrap().psn, 1_000);
     // Check CPU parity with the pause spanning the floor.
@@ -637,7 +638,7 @@ window_bytes = 1000
         .unwrap();
         assert!(
             cpu.result == result,
-            "P3 fixture flow {victim_flow:?}: CPU with {workers} workers differs"
+            "paused flow {victim_flow:?} differs from Scalar on CPU with {workers} workers"
         );
     }
 }
@@ -692,7 +693,7 @@ retransmit_timeout_ns = 0
 window_bytes = 1000
 variable_window = true
 "#;
-    let image = lower_toml("t1_due_guard.toml", toml);
+    let image = lower_toml("controller_due_by_floor.toml", toml);
     let result = run_full(&image);
     let rows = sender_rows(&result);
     // The first send parks with no controller deadline. The CE echo schedules a decrease,
@@ -782,7 +783,7 @@ size = 1000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 "#;
-    let recheck_image = lower_toml("t1_post_on_feedback.toml", stale_recheck_toml);
+    let recheck_image = lower_toml("stale_ack_rate_decrease.toml", stale_recheck_toml);
     let recheck_result = run_full(&recheck_image);
     let recheck_rows = sender_rows(&recheck_result);
     // The duplicate ACK cannot advance snd_una. Its CE echo makes a decrease due by the
@@ -835,7 +836,7 @@ fn still_bound_ack_before_floor_stays_parked() {
     // 20k; ACK 1000 in flight arriving at 34,048 ns), then build a valid window-parked checkpoint
     // with window_bytes = 1,000 and floor = 40,000 ns (on the 10k grid).
     let base = lower_toml(
-        "t1_a1_base.toml",
+        "still_window_bound_base.toml",
         &single_qp_toml(0, 5_000, 10_000, 3_000, 0, None),
     );
     let prefix =
@@ -860,7 +861,7 @@ fn still_bound_ack_before_floor_stays_parked() {
     checkpoint
         .initial_events
         .retain(|event| event.kind != EventKind::PacingTimer);
-    validate(&checkpoint, Backend::Scalar).expect("A1 checkpoint validates");
+    validate(&checkpoint, Backend::Scalar).expect("checkpoint with a full send window validates");
     let result = run_full(&checkpoint);
     let rows = sender_rows(&result);
     // At 34,048 ns, ACK 1,000 leaves 2,000 B in flight against the 1,000 B window.
@@ -888,6 +889,9 @@ fn still_bound_ack_before_floor_stays_parked() {
             ObservationMode::Full,
         )
         .unwrap();
-        assert!(cpu.result == result, "A1: CPU with {workers} differs");
+        assert!(
+            cpu.result == result,
+            "CPU with {workers} workers differs from Scalar after the early ACK"
+        );
     }
 }

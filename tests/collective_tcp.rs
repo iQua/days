@@ -65,7 +65,7 @@ cc_algorithm = "TCPReno"
 pub fn compile_text(label: &str, config: &str) -> SimulationImage {
     static FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p14-{label}-{}-{}.toml",
+        "days-collective-tcp-{label}-{}-{}.toml",
         std::process::id(),
         FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
     ));
@@ -447,7 +447,7 @@ fn dcqcn_collectives_stay_rejected_at_lowering() {
         .replace("flow_type = \"TCP\"", "flow_type = \"DCQCN\"");
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p14-dcqcn-reject-{}-{}.toml",
+        "days-collective-dcqcn-reject-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));

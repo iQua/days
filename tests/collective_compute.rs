@@ -300,7 +300,7 @@ after = "a"
 fn lowering_error(config: &str) -> String {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p14-compute-reject-{}-{}.toml",
+        "days-collective-compute-reject-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));
@@ -334,7 +334,7 @@ fn compute_dependency_errors_are_precise() {
     // A compute group can use a subset of the ring's hosts. Each rank waits for the ring
     // on its own host.
     let subset = std::env::temp_dir().join(format!(
-        "days-p14-compute-subset-{}.toml",
+        "days-collective-compute-subset-{}.toml",
         std::process::id()
     ));
     fs::write(

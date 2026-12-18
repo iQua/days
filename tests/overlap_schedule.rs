@@ -1497,10 +1497,10 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
         &overlap.workload.groups,
         comb_op,
     );
-    assert_eq!(prob_op, 9, "expected reviewer's probability op 9");
+    assert_eq!(prob_op, 9, "expected router probability op 9");
     assert_eq!(
         expert_compute, 13,
-        "expected reviewer's expert compute op 13"
+        "expected forward expert compute at op 13"
     );
     assert_eq!(
         overlap.workload.groups[overlap.workload.operations[prob_op].group],
@@ -1571,7 +1571,7 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
     let b0_tail_op = 92_usize;
     assert_eq!(
         b0_last_disp_r5, 86,
-        "expected reviewer's B0 last dispatch op 86"
+        "expected rank 5's last dispatch for microbatch 0 at op 86"
     );
     assert_eq!(
         overlap.workload.groups[overlap.workload.operations[b0_last_disp_r5].group],
@@ -1612,14 +1612,14 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
         &overlap.workload.groups,
         dense_rs,
     );
-    assert_eq!(dense_rs, 139, "expected reviewer's ordinary RS op 139");
+    assert_eq!(dense_rs, 139, "expected dense_grad_rs at op 139");
     assert_eq!(
         dense_rs_gate, 138,
-        "expected reviewer's final backward tail op 138"
+        "expected final local backward work at op 138"
     );
     assert_eq!(
         expert_rs_gate, 133,
-        "expected reviewer's expert-ready gate op 133"
+        "expected the expert_grad_rs dependency at op 133"
     );
     let saved_dense_rs = overlap.workload.operations[dense_rs].after.clone();
     for p in &mut overlap.workload.operations[dense_rs].after {

@@ -13,10 +13,10 @@ const K64_CANONICAL_FIXTURE: &str =
 #[test]
 fn k64_real_image_gate_fixture_preserves_the_corpus_progression() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
-    let contents = fs::read_to_string(&path).expect("T13d k64 fixture should exist");
+    let contents = fs::read_to_string(&path).expect("k64 real image fixture should exist");
     let config = contents
         .parse::<toml::Table>()
-        .expect("T13d k64 fixture should parse");
+        .expect("k64 real image fixture should parse");
 
     assert_eq!(config["topology"]["fat_tree"]["k"].as_integer(), Some(64));
     assert_eq!(
@@ -34,10 +34,10 @@ fn wide_fixtures_preserve_fat_tree_shape_and_flow_counts() {
         (K64_CANONICAL_FIXTURE, 64, 32_768),
     ] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture);
-        let contents = fs::read_to_string(&path).expect("T17b wide fixture should exist");
+        let contents = fs::read_to_string(&path).expect("wide fat-tree fixture should exist");
         let config = contents
             .parse::<toml::Table>()
-            .expect("T17b wide fixture should parse");
+            .expect("wide fat-tree fixture should parse");
 
         assert_eq!(config["topology"]["fat_tree"]["k"].as_integer(), Some(k));
         assert_eq!(
@@ -59,7 +59,7 @@ fn canonical_host_wide_fixtures_lower_and_validate() {
         (K64_CANONICAL_FIXTURE, 327_680, 32_768),
     ] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture);
-        let image = compile_config(path).expect("T17b wide fixture should lower");
+        let image = compile_config(path).expect("wide fat-tree fixture should lower");
 
         assert_eq!(image.nodes.len(), nodes);
         assert_eq!(image.links.len(), nodes);
@@ -75,7 +75,7 @@ fn canonical_host_wide_fixtures_lower_and_validate() {
 #[ignore = "explicit large-corpus lowering gate"]
 fn k64_real_image_gate_fixture_lowers_and_validates() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
-    let image = compile_config(path).expect("T13d k64 fixture should lower");
+    let image = compile_config(path).expect("k64 real image fixture should lower");
 
     assert_eq!(image.nodes.len(), 266_240);
     assert_eq!(image.links.len(), 266_240);

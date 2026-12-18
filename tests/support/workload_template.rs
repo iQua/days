@@ -22,7 +22,7 @@ pub fn reference(name: &str) -> (Trace, PreparedScenario) {
     let dir = tempfile::tempdir().unwrap();
     let (path, trace_path) = if name == "flagship-simai.toml" {
         let external = std::env::var_os("DAYS_AICB_FLAGSHIP")
-            .expect("set DAYS_AICB_FLAGSHIP to the P16 1024-rank TP2 GA2 trace");
+            .expect("set DAYS_AICB_FLAGSHIP to the 1024-rank TP2 GA2 trace");
         let trace_path = dir.path().join(filename);
         fs::copy(external, &trace_path).unwrap();
         fs::copy(fixture_path("SimAI.conf"), dir.path().join("SimAI.conf")).unwrap();
@@ -130,7 +130,7 @@ compute_ns = 1
 pub fn dense_template(case: &str) -> String {
     let (layers, hidden, vocab, seq, dp) = match case {
         "reduced" => (2, 256, 1024, 128, 4),
-        "b4" => (20, 5120, 50257, 4096, 16),
+        "gpt13b" => (20, 5120, 50257, 4096, 16),
         _ => panic!("unknown dense oracle {case}"),
     };
     // The PP1 body is one PP2 stage replicated across both stage rank sets. This comparison

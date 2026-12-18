@@ -500,7 +500,7 @@ fn taildrop_replay_reports_stage_and_packet_differences() {
         .filter(|(a, b)| a != b)
         .count();
     eprintln!(
-        "O4 grid_ties={grid_ties} replay_ties={replay_ties} stages={stages} stage_differences={mismatches} counters_equal={}",
+        "taildrop_replay grid_ties={grid_ties} replay_ties={replay_ties} stages={stages} stage_differences={mismatches} counters_equal={}",
         trace.summary == single.summary
     );
     if mismatches != 0 || trace.summary != single.summary {

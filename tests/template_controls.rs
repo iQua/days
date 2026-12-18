@@ -330,7 +330,10 @@ mod native {
                 row.raw_bytes,
                 if row.label == "loss_report" { 8 } else { 4 }
             );
-            assert_eq!(row.effective_bytes, 4096, "A1 physical approximation");
+            assert_eq!(
+                row.effective_bytes, 4096,
+                "control payloads use the 4096-byte minimum"
+            );
             assert_eq!(
                 row.message_bytes,
                 4096 / row.group.len() as u64 / u64::from(row.channels)
