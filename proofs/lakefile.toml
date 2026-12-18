@@ -1,0 +1,16 @@
+name = "protocols"
+defaultTargets = ["Proof"]
+
+[[require]]
+name = "leanGuard"
+path = "../lean"
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+subDir = "backends/lean"
+rev = "ab0f2177190919e93e9ad19ede397c239ab229eb"
+
+[[lean_lib]]
+name = "Proof"
+globs = ["Proof.+"]

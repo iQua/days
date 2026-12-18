@@ -3,6 +3,8 @@ open Lake DSL
 
 package leanGuard where
 
+lean_lib KernelAudit
+
 lean_lib LeanGuard where
   globs := #[.submodules `LeanGuard]
 
