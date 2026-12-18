@@ -23,7 +23,31 @@ from the protocol campaign at `97493f6f`.
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
 control arrival at a host or switch egress. It computes the pause state,
 local wakeup, sender restarts and ordered children from the documented Days
-semantics. The file lists the sources, inputs and projection boundary.
+semantics. The file lists its sources and inputs. The audit also checks
+33 results for this step.
+
+- [Controllers](Proof/Pfc/Controllers.lean) proves idempotent assignment,
+  final release and first eligible wakeup. [Certificate](Proof/Pfc/Certificate.lean)
+  characterizes acceptance of the typed LeanGuard control row, including
+  the prior key and controller list when replaying it.
+- [Restart](Proof/Pfc/Restart.lean) proves the least strictly later grid
+  tick and the RoCE sender update on an unfinished pause-parked pair.
+  [Order](Proof/Pfc/Order.lean) accounts for each armed timer, the ready
+  token, origin numbers and 64-bit bounds.
+- [Terminal](Proof/Pfc/Terminal.lean) separates the frame from service
+  packets and timer tokens using the image's packet identities. For an
+  executor result with the specified children and wire copies this proves
+  `OutOfBandChildrenValid`.
+- [Emission](Proof/Pfc/Emission.lean) constructs the Rust headers and
+  proves when the extracted phase and child insertion operations can append
+  the exact stream, including the cursor update and LeanGuard origin check.
+  It requires a matching parent and cursor, bounded payloads and positive
+  pacing intervals.
+
+The PFC proofs start with the resolved frame, queue classes and parked
+inventory. Proving that the Rust handlers compute this step, including
+packet lookup, controller materialization and storage effects, remains open.
+The row and origin checks do not establish full trace replay.
 
 ## Reproduce
 
@@ -49,6 +73,13 @@ Run the same check as CI on every change.
 ```sh
 ./proofs/check.sh
 ```
+
+The check runs [boundary cases](TestControl.lean) and explicitly enables
+the [Rust integration test](../tests/pfc_control.rs) that the default
+matrix skips. The test replays Scalar checkpoints and sends the observed
+control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
+come from the pre-state and the incoming event. The checks include
+controller sets, sender restarts and the entire ordered child list.
 
 The check runs Charon on the locked `days-executor` library in this
 checkout, with default features and checked arithmetic. Aeneas translates

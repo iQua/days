@@ -4,7 +4,7 @@ import Lean.Util.Path
 
 open Lean
 
-/-- Public results from the Time campaign. A missing or renamed theorem fails the check. -/
+/-- Published protocol results. A missing or renamed theorem fails the check. -/
 private def results : Array Name := #[
   ``TimeProof.serialization_time_ns_refines,
   ``TimeProof.link_arrival_time_ns_refines,
@@ -80,7 +80,40 @@ private def results : Array Name := #[
   ``ServiceProof.sent_iff,
   ``ServiceProof.sent_result,
   ``ServiceProof.sent_unique,
-  ``ServiceProof.transmit_iff
+  ``ServiceProof.transmit_iff,
+  ``PfcControl.step_other_priority,
+  ``PfcControl.step_controller_mem,
+  ``PfcControl.step_strict,
+  ``PfcControl.step_preserves_service,
+  ``PfcControl.released_iff,
+  ``PfcControl.step_no_release,
+  ``PfcControl.step_stale,
+  ``PfcControl.step_idempotent,
+  ``PfcControl.wake_iff,
+  ``PfcControl.step_ready_iff,
+  ``PfcControl.restart_le_grid_iff,
+  ``PfcControl.restart_later,
+  ``PfcControl.restart_grid,
+  ``PfcControl.restart_time,
+  ``PfcControl.restart_sender,
+  ``PfcControl.step_switch,
+  ``PfcControl.step_partition,
+  ``PfcControl.step_resume_iff,
+  ``PfcControl.step_order,
+  ``PfcControl.failure_none_iff,
+  ``PfcControl.issue_length,
+  ``PfcControl.cursor_after,
+  ``PfcControl.child_sequence,
+  ``PfcControl.child_source,
+  ``PfcControl.step_origin,
+  ``PfcControl.arrival_supported,
+  ``PfcControl.child_headers,
+  ``PfcControl.emission_iff,
+  ``PfcControl.check_after_iff,
+  ``PfcControl.check_row_iff,
+  ``PfcControl.step_row_iff,
+  ``PfcControl.step_local,
+  ``PfcControl.step_terminal
 ]
 
 run_cmd do
