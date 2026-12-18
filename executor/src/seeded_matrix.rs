@@ -7,6 +7,9 @@
 
 use crate::splitmix::mix;
 
+// Integer Zipf weights are positive exactly at popularity ranks below this scale.
+const ZIPF_SCALE: u64 = 1 << 40;
+
 /// The skew of the seeded routing matrix's expert popularity.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoutingSkew {
@@ -71,6 +74,7 @@ impl SeededAllToAll {
         if ranks == 0
             || self.experts == 0
             || self.topk > self.experts
+            || (self.topk > ZIPF_SCALE && self.tokens != 0 && self.skew == RoutingSkew::Zipf1)
             || !self.experts.is_multiple_of(ranks)
         {
             return None;
@@ -101,7 +105,7 @@ impl SeededAllToAll {
         for &popularity in &order {
             let weight = match self.skew {
                 RoutingSkew::Uniform => 1,
-                RoutingSkew::Zipf1 => (1_u64 << 40) / (popularity + 1),
+                RoutingSkew::Zipf1 => ZIPF_SCALE / (popularity + 1),
             };
             total = total.checked_add(weight)?;
             cumulative.push(total);

@@ -115,3 +115,58 @@ fn impossible_expert_table_returns_none_even_with_one_rank() {
     matrix.tokens = 0;
     assert_eq!(matrix.bytes(1), Some(vec![0]));
 }
+
+#[cfg(target_pointer_width = "64")]
+mod zipf_support {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use super::*;
+
+    // Distinguish admission failure from allocation failure without reserving TiBs.
+    #[global_allocator]
+    static ALLOCATOR: Capped = Capped;
+    struct Capped;
+    thread_local! { static REFUSED: Cell<bool> = const { Cell::new(false) }; }
+
+    // SAFETY: large allocations fail. All others use System with the original layout.
+    unsafe impl GlobalAlloc for Capped {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if layout.size() >= 1 << 40 {
+                REFUSED.set(true);
+                return std::ptr::null_mut();
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[test]
+    fn only_draws_beyond_the_positive_weights_fail_before_reservation() {
+        const LIMIT: u64 = 1 << 40;
+        let mut matrix = SeededAllToAll {
+            experts: LIMIT + 2,
+            topk: LIMIT + 1,
+            tokens: 1,
+            ..fixture(RoutingSkew::Zipf1)
+        };
+        assert_eq!(matrix.bytes(2), None);
+        assert!(!REFUSED.take());
+        assert_eq!(matrix.received_copies(2), None);
+        assert!(!REFUSED.take());
+
+        matrix.tokens = 0;
+        assert_eq!(matrix.bytes(2), Some(vec![0; 4]));
+        matrix.tokens = 1;
+        matrix.skew = RoutingSkew::Uniform;
+        assert_eq!(matrix.bytes(2), None);
+        assert!(REFUSED.take());
+        matrix.skew = RoutingSkew::Zipf1;
+        matrix.topk = LIMIT;
+        assert_eq!(matrix.bytes(2), None);
+        assert!(REFUSED.take());
+    }
+}
