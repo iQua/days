@@ -1,11 +1,11 @@
-import Proof.Event.Funs
+import Proof.Time.Funs
 import DaysExecutor.Event
 import Batteries.Tactic.OpenPrivate
 import LeanGuard.Days.LinkReplay
 
 namespace EventProof
 
-open Aeneas Aeneas.Std Result RustEvent.event
+open Aeneas Aeneas.Std Result RustTime.event
 
 def kind : EventKind → DaysExecutor.EventKind
   | .PacketArrival => .packetArrival
@@ -46,12 +46,12 @@ theorem from_node_sequence_refines (node count seq : U64) :
   | none =>
     rw [h] at hs
     rw [ite_eq_right (by omega)]
-    simp only [RustEvent.core.option.Option.and_then, bind_ok, core.option.Option.map]
+    simp only [RustTime.core.option.Option.and_then, bind_ok, core.option.Option.map]
   | some s =>
     rw [h] at hs
     have hm := U64.checked_mul_bv_spec seq count
     rw [Nat.mul_comm seq.val] at hm
-    simp only [RustEvent.core.option.Option.and_then,
+    simp only [RustTime.core.option.Option.and_then,
       show PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
         (seq, count) s = ok (U64.checked_mul seq count) from rfl,
       bind_ok]
@@ -75,7 +75,7 @@ theorem from_node_sequence_refines (node count seq : U64) :
         rw [h''] at ha
         rw [ite_eq_left (by omega)]
         refine ⟨id, ?_, by omega⟩
-        simp only [core.option.Option.map, RustEvent.P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once,
+        simp only [core.option.Option.map, RustTime.P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once,
           PayloadId.constructor, bind_tc_ok]
 
 theorem cmp_refines (a b : EventKey) :
@@ -109,7 +109,7 @@ theorem continuation_refines (parent child : Event) (node : NodeId) (next : Opti
         (key child.key).phase = DaysExecutor.eventPhase .txReady) &&
         next.all (fun k => decide (key child.key < key k))) := by
   have hnext :
-      RustEvent.core.option.Option.is_none_or
+      RustTime.core.option.Option.is_none_or
         is_same_time_tx_ready_continuation.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyBool
         next child.key = ok (next.all fun k => decide (key child.key < key k)) := by
     cases next with
@@ -162,7 +162,7 @@ def witnessKind : EventKind → String
   | .PacingTimer => "pacing_timer"
 
 theorem witness_kind_refines (k : EventKind) :
-    ∃ h, RustEvent.certificate_capture.witnesses.event_kind k = ok (toStr (witnessKind k) h) := by
+    ∃ h, RustTime.certificate_capture.witnesses.event_kind k = ok (toStr (witnessKind k) h) := by
   cases k <;> exact ⟨by rw [U32.max_eq]; decide +kernel, rfl⟩
 
 theorem replay_phase_refines (k : EventKind) :

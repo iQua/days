@@ -1,9 +1,9 @@
-import Proof.Event.Batch
+import Proof.Time.Batch
 
 namespace EventProof
 
 open Aeneas.Std (U64 Usize)
-open RustEvent.event
+open RustTime.event
 open LeanGuard.Days.LinkReplay (Node)
 open LeanGuard.Shared (require)
 open private LeanGuard.Days.LinkReplay.checkOrigin LeanGuard.Days.LinkReplay.earlier

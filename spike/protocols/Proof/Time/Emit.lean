@@ -1,8 +1,8 @@
-import Proof.Event.Dispatch
+import Proof.Time.Dispatch
 
 namespace EventProof
 
-open Aeneas Aeneas.Std Result RustEvent.event RustEvent.scalar
+open Aeneas Aeneas.Std Result RustTime.event RustTime.scalar
 
 def stamped (parent proposal : Event) (seq : U64) (phase : U16) : Event :=
   {proposal with key := ⟨proposal.key.time_ns, phase, parent.target, seq⟩}

@@ -1,1 +1,1 @@
-import Proof.Time.Path
+import Proof.Time.Certificate

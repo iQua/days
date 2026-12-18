@@ -1,8 +1,8 @@
-import Proof.Event.Origin
+import Proof.Time.Origin
 
 namespace EventProof
 
-open Aeneas.Std Result RustEvent.event RustEvent.model
+open Aeneas.Std Result RustTime.event RustTime.model
 
 def rustRole : DaysExecutor.NodeKind → NodeKind
   | .host => .Host

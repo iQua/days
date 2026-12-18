@@ -1,10 +1,10 @@
-import Proof.Event.Key
+import Proof.Time.Key
 import Proof.Words
 import DaysExecutor.Transition
 
 namespace EventProof
 
-open Aeneas Aeneas.Std Result RustEvent.event RustEvent.model RustEvent.scalar
+open Aeneas Aeneas.Std Result RustTime.event RustTime.model RustTime.scalar
 
 def role : NodeKind → DaysExecutor.NodeKind
   | .Host => .host
@@ -43,7 +43,7 @@ def replayAllows (host : Bool) (label : String) : Bool :=
   label == "tx_complete" || label == "tx_ready" || label == "remote_arrival" || host
 
 theorem replay_dispatch_iff (n : NodeKind) (k : EventKind) :
-    ∃ h, RustEvent.certificate_capture.witnesses.event_kind k = ok (toStr (witnessKind k) h) ∧
+    ∃ h, RustTime.certificate_capture.witnesses.event_kind k = ok (toStr (witnessKind k) h) ∧
       (replayAllows (decide (role n = .host)) (witnessKind k) = true ↔
         ∃ b, resolve_transition n k = ok (some b)) := by
   obtain ⟨h, label⟩ := witness_kind_refines k

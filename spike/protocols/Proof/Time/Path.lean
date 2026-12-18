@@ -22,7 +22,7 @@ inductive Path (wait : Bool) (bytes : U64) : List Hop → U64 → U64 → Prop
       (step : l.arrival_time_ns start bytes = ok (.Ok arrival))
       (next : Path wait bytes ls arrival finish) : Path wait bytes (l :: ls) t finish
 
-private theorem word {n : Nat} (h : n ≤ U64.max) : ∃ t : U64, t.val = n := by
+theorem word {n : Nat} (h : n ≤ U64.max) : ∃ t : U64, t.val = n := by
   rw [U64.max_eq] at h
   have lt : n < 2^UScalarTy.U64.numBits := by rw [UScalarTy.U64_numBits_eq]; omega
   exact ⟨UScalar.ofNatCore n lt, UScalar.ofNatCore_val_eq lt⟩

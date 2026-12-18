@@ -36,6 +36,20 @@ def U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from
   else let i ← lift (UScalar.cast .U64 u)
        ok (core.result.Result.Ok i)
 
+/-- [core::option::{core::option::Option<T>}::is_none_or]:
+    Source: '/rustc/library/core/src/option.rs', lines 708:4-708:95
+    Name pattern: [core::option::{core::option::Option<@T>}::is_none_or]
+    Visibility: public -/
+@[rust_fun "core::option::{core::option::Option<@T>}::is_none_or"]
+def core.option.Option.is_none_or
+  {T : Type _} {T1 : Type _} (opsfunctionFnOnceT1TupleTBoolInst :
+  core.ops.function.FnOnce T1 T Bool) (self : Option T) (f : T1) :
+  Result Bool
+  := do
+  match self with
+  | none => ok true
+  | some x => opsfunctionFnOnceT1TupleTBoolInst.call_once f x
+
 /-- [core::option::{core::option::Option<T>}::and_then]:
     Source: '/rustc/library/core/src/option.rs', lines 1539:4-1541:61
     Name pattern: [core::option::{core::option::Option<@T>}::and_then]
@@ -49,6 +63,276 @@ def core.option.Option.and_then
   match self with
   | none => ok none
   | some x => opsfunctionFnOnceFTupleTOptionInst.call_once f x
+
+/-- [days_executor::certificate_capture::witnesses::event_kind]:
+    Source: 'executor/src/certificate_capture/witnesses.rs', lines 213:0-222:1 -/
+def certificate_capture.witnesses.event_kind
+  (kind : event.EventKind) : Result Str := do
+  match kind with
+  | event.EventKind.PacketArrival => ok (toStr "packet_arrival")
+  | event.EventKind.TxReady => ok (toStr "tx_ready")
+  | event.EventKind.TxComplete => ok (toStr "tx_complete")
+  | event.EventKind.RemoteArrival => ok (toStr "remote_arrival")
+  | event.EventKind.RetransmissionTimeout => ok (toStr "timeout")
+  | event.EventKind.PacingTimer => ok (toStr "pacing_timer")
+
+/-- [days_executor::event::{impl core::cmp::Ord for days_executor::event::NodeId}::cmp]:
+    Source: 'executor/src/event.rs', lines 9:39-9:42
+    Visibility: public -/
+def event.NodeId.Insts.CoreCmpOrd.cmp
+  (self : event.NodeId) (other : event.NodeId) : Result Ordering := do
+  ok (core.cmp.impls.OrdU64.cmp self other)
+
+/-- [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::NodeId> for days_executor::event::NodeId}::eq]:
+    Source: 'executor/src/event.rs', lines 9:44-9:53
+    Visibility: public -/
+def event.NodeId.Insts.CoreCmpPartialEqNodeId.eq
+  (self : event.NodeId) (other : event.NodeId) : Result Bool := do
+  ok (self = other)
+
+/-- [days_executor::event::PayloadId]:
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+def event.PayloadId.constructor (i : Std.U64) : Result event.PayloadId := do
+  ok i
+
+/-- [days_executor::event::{impl core::ops::function::FnOnce<(u64,), days_executor::event::PayloadId> for days_executor::event::PayloadId}::call_once]:
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+def P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once
+  (f : Std.U64 → Result event.PayloadId) (i : Std.U64) :
+  Result event.PayloadId
+  := do
+  event.PayloadId.constructor i
+
+/-- Trait implementation: [days_executor::event::{impl core::ops::function::FnOnce<(u64,), days_executor::event::PayloadId> for days_executor::event::PayloadId}]
+    Source: 'executor/src/event.rs', lines 31:0-31:30 -/
+@[reducible]
+def P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId : core.ops.function.FnOnce
+  (Std.U64 → Result event.PayloadId) Std.U64 event.PayloadId := {
+  call_once := P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}<'_0>}::call_once]:
+    Source: 'executor/src/event.rs', lines 46:22-46:55 -/
+def
+  event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : event.PayloadId.from_node_sequence.closure_1) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  ok (U64.checked_add tupled_args c)
+
+/-- Trait implementation: [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}<'_0>}]
+    Source: 'executor/src/event.rs', lines 46:22-46:55 -/
+@[reducible]
+def
+  event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce event.PayloadId.from_node_sequence.closure_1
+  Std.U64 (Option Std.U64) := {
+  call_once :=
+    event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/event.rs', lines 45:22-45:64 -/
+def
+  event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : event.PayloadId.from_node_sequence.closure) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let (i, i1) := c
+  ok (U64.checked_mul i i1)
+
+/-- Trait implementation: [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}<'_0, '_1>}]
+    Source: 'executor/src/event.rs', lines 45:22-45:64 -/
+@[reducible]
+def
+  event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce event.PayloadId.from_node_sequence.closure Std.U64
+  (Option Std.U64) := {
+  call_once :=
+    event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence]:
+    Source: 'executor/src/event.rs', lines 38:4-48:5
+    Visibility: public -/
+def event.PayloadId.from_node_sequence
+  (source : event.NodeId) (node_count : Std.U64) (local_sequence : Std.U64) :
+  Result (Option event.PayloadId)
+  := do
+  let o ← lift (U64.checked_add local_sequence 1#u64)
+  let o1 ←
+    core.option.Option.and_then
+      event.PayloadId.from_node_sequence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+      o (local_sequence, node_count)
+  let o2 ←
+    core.option.Option.and_then
+      event.PayloadId.from_node_sequence.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+      o1 source
+  core.option.Option.map P.Insts.CoreOpsFunctionFnOnceTupleU64PayloadId o2
+    (event.PayloadId.constructor)
+
+/-- [days_executor::event::{impl core::cmp::Ord for days_executor::event::EventKey}::cmp]:
+    Source: 'executor/src/event.rs', lines 56:39-56:42
+    Visibility: public -/
+def event.EventKey.Insts.CoreCmpOrd.cmp
+  (self : event.EventKey) (other : event.EventKey) : Result Ordering := do
+  let o ← lift (core.cmp.impls.OrdU64.cmp self.time_ns other.time_ns)
+  match o with
+  | Ordering.lt => ok Ordering.lt
+  | Ordering.eq =>
+    let o1 ← lift (core.cmp.impls.OrdU16.cmp self.phase other.phase)
+    match o1 with
+    | Ordering.lt => ok Ordering.lt
+    | Ordering.eq =>
+      let o2 ←
+        event.NodeId.Insts.CoreCmpOrd.cmp self.origin_node other.origin_node
+      match o2 with
+      | Ordering.lt => ok Ordering.lt
+      | Ordering.eq =>
+        ok (core.cmp.impls.OrdU64.cmp self.origin_seq other.origin_seq)
+      | Ordering.gt => ok Ordering.gt
+    | Ordering.gt => ok Ordering.gt
+  | Ordering.gt => ok Ordering.gt
+
+/-- [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::EventKey> for days_executor::event::EventKey}::eq]:
+    Source: 'executor/src/event.rs', lines 56:44-56:53
+    Visibility: public -/
+def event.EventKey.Insts.CoreCmpPartialEqEventKey.eq
+  (self : event.EventKey) (other : event.EventKey) : Result Bool := do
+  if self.time_ns = other.time_ns
+  then
+    if self.phase = other.phase
+    then
+      if self.origin_seq = other.origin_seq
+      then
+        event.NodeId.Insts.CoreCmpPartialEqNodeId.eq self.origin_node
+          other.origin_node
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::EventKey> for days_executor::event::EventKey}]
+    Source: 'executor/src/event.rs', lines 56:44-56:53 -/
+@[reducible]
+def event.EventKey.Insts.CoreCmpPartialEqEventKey : core.cmp.PartialEq
+  event.EventKey event.EventKey := {
+  eq := event.EventKey.Insts.CoreCmpPartialEqEventKey.eq
+}
+
+/-- [days_executor::event::{impl core::cmp::PartialOrd<days_executor::event::EventKey> for days_executor::event::EventKey}::partial_cmp]:
+    Source: 'executor/src/event.rs', lines 56:55-56:65
+    Visibility: public -/
+def event.EventKey.Insts.CoreCmpPartialOrdEventKey.partial_cmp
+  (self : event.EventKey) (other : event.EventKey) :
+  Result (Option Ordering)
+  := do
+  let o ← event.EventKey.Insts.CoreCmpOrd.cmp self other
+  ok (some o)
+
+/-- Trait implementation: [days_executor::event::{impl core::cmp::PartialOrd<days_executor::event::EventKey> for days_executor::event::EventKey}]
+    Source: 'executor/src/event.rs', lines 56:55-56:65 -/
+@[reducible]
+impl_def event.EventKey.Insts.CoreCmpPartialOrdEventKey : core.cmp.PartialOrd
+  event.EventKey event.EventKey := {
+  partialEqInst := event.EventKey.Insts.CoreCmpPartialEqEventKey
+  partial_cmp := event.EventKey.Insts.CoreCmpPartialOrdEventKey.partial_cmp
+  lt := core.cmp.PartialOrd.lt.trait_default
+    event.EventKey.Insts.CoreCmpPartialOrdEventKey
+  le := core.cmp.PartialOrd.le.trait_default
+    event.EventKey.Insts.CoreCmpPartialOrdEventKey
+}
+
+/-- [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::EventKind> for days_executor::event::EventKind}::eq]:
+    Source: 'executor/src/event.rs', lines 66:44-66:53
+    Visibility: public -/
+def event.EventKind.Insts.CoreCmpPartialEqEventKind.eq
+  (self : event.EventKind) (other : event.EventKind) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [days_executor::event::event_fel_class]:
+    Source: 'executor/src/event.rs', lines 95:0-102:1
+    Visibility: public -/
+def event.event_fel_class
+  (kind : event.EventKind) : Result event.EventFelClass := do
+  match kind with
+  | event.EventKind.PacketArrival => ok event.EventFelClass.Generator
+  | event.EventKind.TxReady => ok event.EventFelClass.Service
+  | event.EventKind.TxComplete => ok event.EventFelClass.Service
+  | event.EventKind.RemoteArrival => ok event.EventFelClass.Channel
+  | event.EventKind.RetransmissionTimeout =>
+    ok event.EventFelClass.FallbackHeap
+  | event.EventKind.PacingTimer => ok event.EventFelClass.FallbackHeap
+
+/-- [days_executor::event::event_phase]:
+    Source: 'executor/src/event.rs', lines 108:0-114:1
+    Visibility: public -/
+def event.event_phase (kind : event.EventKind) : Result Std.U16 := do
+  match kind with
+  | event.EventKind.PacketArrival => ok 0#u16
+  | event.EventKind.TxReady => ok 2#u16
+  | event.EventKind.TxComplete => ok 1#u16
+  | event.EventKind.RemoteArrival => ok 0#u16
+  | event.EventKind.RetransmissionTimeout => ok 1#u16
+  | event.EventKind.PacingTimer => ok 1#u16
+
+/-- [days_executor::event::is_same_time_tx_ready_continuation::{impl core::ops::function::FnOnce<(days_executor::event::EventKey,), bool> for days_executor::event::is_same_time_tx_ready_continuation::{closure}<'_0>}::call_once]:
+    Source: 'executor/src/event.rs', lines 145:31-145:54 -/
+def
+  event.is_same_time_tx_ready_continuation.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyBool.call_once
+  (c : event.is_same_time_tx_ready_continuation.closure)
+  (tupled_args : event.EventKey) :
+  Result Bool
+  := do
+  core.cmp.PartialOrd.lt.trait_default
+    event.EventKey.Insts.CoreCmpPartialOrdEventKey c tupled_args
+
+/-- Trait implementation: [days_executor::event::is_same_time_tx_ready_continuation::{impl core::ops::function::FnOnce<(days_executor::event::EventKey,), bool> for days_executor::event::is_same_time_tx_ready_continuation::{closure}<'_0>}]
+    Source: 'executor/src/event.rs', lines 145:31-145:54 -/
+@[reducible]
+def
+  event.is_same_time_tx_ready_continuation.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyBool
+  : core.ops.function.FnOnce event.is_same_time_tx_ready_continuation.closure
+  event.EventKey Bool := {
+  call_once :=
+    event.is_same_time_tx_ready_continuation.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyBool.call_once
+}
+
+/-- [days_executor::event::is_same_time_tx_ready_continuation]:
+    Source: 'executor/src/event.rs', lines 134:0-146:1 -/
+def event.is_same_time_tx_ready_continuation
+  (parent : event.Event) (child : event.Event) (local_node : event.NodeId)
+  (next_key : Option event.EventKey) :
+  Result Bool
+  := do
+  let b ←
+    event.EventKind.Insts.CoreCmpPartialEqEventKind.eq parent.kind
+      event.EventKind.TxComplete
+  if b
+  then
+    let b1 ←
+      event.NodeId.Insts.CoreCmpPartialEqNodeId.eq child.target local_node
+    if b1
+    then
+      let b2 ←
+        event.EventKind.Insts.CoreCmpPartialEqEventKind.eq child.kind
+          event.EventKind.TxReady
+      if b2
+      then
+        if child.key.time_ns = parent.key.time_ns
+        then
+          let i ← event.event_phase event.EventKind.TxReady
+          if child.key.phase = i
+          then
+            core.option.Option.is_none_or
+              event.is_same_time_tx_ready_continuation.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyBool
+              next_key child.key
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
 
 /-- [days_executor::time::link_arrival_time_ns::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::time::link_arrival_time_ns::{closure}<'_0>}::call_once]:
     Source: 'executor/src/time.rs', lines 64:18-64:63 -/
@@ -196,5 +480,57 @@ def image.RemoteChannel.for_packet_link
   Result (core.result.Result image.RemoteChannel time.TimeError)
   := do
   image.RemoteChannel.for_packet_link_to link link.target min_packet_size_bytes
+
+/-- [days_executor::model::resolve_transition]:
+    Source: 'executor/src/model.rs', lines 192:0-214:1
+    Visibility: public -/
+def model.resolve_transition
+  (node_kind : model.NodeKind) (event_kind : event.EventKind) :
+  Result (Option model.TransitionHandler)
+  := do
+  match node_kind with
+  | model.NodeKind.Host =>
+    match event_kind with
+    | event.EventKind.PacketArrival =>
+      ok (some model.TransitionHandler.HostPacketArrival)
+    | event.EventKind.TxReady => ok (some model.TransitionHandler.HostTxReady)
+    | event.EventKind.TxComplete =>
+      ok (some model.TransitionHandler.HostTxComplete)
+    | event.EventKind.RemoteArrival =>
+      ok (some model.TransitionHandler.HostRemoteArrival)
+    | event.EventKind.RetransmissionTimeout =>
+      ok (some model.TransitionHandler.HostRetransmissionTimeout)
+    | event.EventKind.PacingTimer =>
+      ok (some model.TransitionHandler.HostPacingTimer)
+  | model.NodeKind.Switch =>
+    match event_kind with
+    | event.EventKind.PacketArrival => ok none
+    | event.EventKind.TxReady =>
+      ok (some model.TransitionHandler.SwitchTxReady)
+    | event.EventKind.TxComplete =>
+      ok (some model.TransitionHandler.SwitchTxComplete)
+    | event.EventKind.RemoteArrival =>
+      ok (some model.TransitionHandler.SwitchRemoteArrival)
+    | event.EventKind.RetransmissionTimeout => ok none
+    | event.EventKind.PacingTimer => ok none
+
+/-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
+    Source: 'executor/src/scalar.rs', lines 6703:4-6716:5 -/
+def scalar.TransitionState.insert_child
+  (parent : event.Event) (child : event.Event)
+  (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    event.Event))
+  := do
+  let b ←
+    core.cmp.PartialOrd.le.trait_default
+      event.EventKey.Insts.CoreCmpPartialOrdEventKey child.key parent.key
+  if b
+  then
+    ok (core.result.Result.Err (scalar.ExecutionError.NonMonotoneChild
+      parent.key child.key), children)
+  else
+    let children1 ← alloc.vec.Vec.push children child
+    ok (core.result.Result.Ok (), children1)
 
 end RustTime

@@ -1,8 +1,8 @@
-import Proof.Event.Emit
+import Proof.Time.Emit
 
 namespace EventProof
 
-open Aeneas Aeneas.Std Result RustEvent.event
+open Aeneas Aeneas.Std Result RustTime.event
 
 /-- The hop is carried by the certificate and the CE bit by the wire
     copy. Neither participates in building the persistent event key. -/
