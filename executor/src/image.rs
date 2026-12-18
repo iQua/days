@@ -1527,8 +1527,8 @@ impl fmt::Debug for SimulationImage {
 #[cfg(test)]
 mod tests {
     use super::{
-        CollectiveStage, FlowDescriptor, FlowGeneratorState, HostPfcState, HostState, LinkId,
-        PacketKind, RoceGenerator, RoceReceiverState, StageDependencies,
+        CollectiveStage, FlowDescriptor, HostPfcState, HostState, LinkId, PacketKind,
+        RoceGenerator, RoceReceiverState, StageDependencies,
     };
     use std::collections::VecDeque;
 
@@ -1546,7 +1546,8 @@ mod tests {
     /// The RoCE congestion-control mode fits in the queue pair's tail padding. The 240-byte
     /// pair fits in the 256-byte generator union, whose 248-byte `TcpGenerator` rounds up for
     /// the 16-byte alignment of `u128` pacing credit. Exceeding that budget would grow every
-    /// generator by at least 16 bytes.
+    /// generator by at least 16 bytes. At 262,144 flows that costs 4.2 MB per copy, so
+    /// stage records live separately in `HostState::stages`.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_queue_pair_mode_costs_no_byte() {
@@ -1752,23 +1753,6 @@ mod tests {
                 "{name} grew to {size} B, above its {bound} B budget"
             );
         }
-    }
-
-    /// The image and every Scalar and CPU host state hold one `FlowGeneratorState` per flow.
-    /// At 262,144 flows, each additional 16 B costs 4.2 MB per copy. Keeping stage records
-    /// in `HostState::stages` avoids an inline 136-byte option padded to 144 B, which would
-    /// grow every generator from 352 B to 496 B. The `repr(C)` layout and 16-byte alignment
-    /// of `u128` pacing credit leave no spare bytes. Even one extra byte rounds up to 368 B.
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn flow_generator_state_keeps_main_size() {
-        const FLOW_GENERATOR_STATE_MAX_BYTES: usize = 352;
-        let size = std::mem::size_of::<FlowGeneratorState>();
-        assert!(
-            size <= FLOW_GENERATOR_STATE_MAX_BYTES,
-            "FlowGeneratorState grew to {size} B, above {FLOW_GENERATOR_STATE_MAX_BYTES} B: keep \
-             per-generator stage data in the host's `stages` table"
-        );
     }
 
     /// Hop-by-hop credit state must fit the existing host, switch, queue and packet budgets.

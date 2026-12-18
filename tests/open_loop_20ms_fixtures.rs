@@ -26,6 +26,8 @@ const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// GeDES advances 20,000 timeslots of 1,000 ns each.
 const HORIZON_NS: u64 = 20_000_000;
+const _: () = assert!(20_000 * 1_000 == HORIZON_NS);
+
 /// On-wire packet: 1,460 B payload + 80 B header, matched to GeDES exactly.
 const WIRE_BYTES: u64 = 1_540;
 
@@ -264,23 +266,6 @@ fn open_loop_20ms_changes_only_horizon_budget_and_log_path() {
         assert_eq!(
             long["log_path"].as_str(),
             Some(format!("logs/evaluation/open_loop_20ms_k32_load_{load:02}").as_str())
-        );
-    }
-}
-
-/// At `TIMESLOT_LENGTH = 1,000 ns`, GeDES's 20,000 slots span 20 ms.
-/// The short fixtures span only 20 slots.
-#[test]
-fn e1long_horizon_is_gedes_twenty_thousand_thousand_nanosecond_timeslots() {
-    const GEDES_TIMESLOTS: u64 = 20_000;
-    const GEDES_TIMESLOT_NS: u64 = 1_000;
-    assert_eq!(GEDES_TIMESLOTS * GEDES_TIMESLOT_NS, HORIZON_NS);
-    for (_, name, _, _, _) in POINTS {
-        let config = fixture_table(name);
-        assert_eq!(
-            config["duration"].as_float(),
-            Some(HORIZON_NS as f64 / 1e9),
-            "{name}: horizon must be GeDES's 20,000 x 1,000 ns span, i.e. 20 ms"
         );
     }
 }

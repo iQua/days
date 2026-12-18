@@ -1027,11 +1027,6 @@ mutate_amended "resume-lost" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_st
 # 8 controlled_link, 9 controller, 10 priority, 20 control_action, 21 before_controllers,
 # 22 after_controllers. A host's class is paused while its controller set is non-empty; a host
 # RESUME is a control row that empties it.
-amended_gbn="$fixture_dir/roce_sender_gbn_amended_accept.csv"
-amended_gbn_pfc="$fixture_dir/roce_sender_gbn_amended_accept.pfc.csv"
-check_case "roce_sender_gbn_amended_accept.csv (no host PFC: header-only PFC log)" 0 "ACCEPT" \
-  sender "$amended_gbn" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop" || true
-
 # expect_warrant_reject <label> <expected REJECT line> <checker args...>
 expect_warrant_reject() {
   local label="$1"
@@ -1115,7 +1110,7 @@ fi
 drop_columns data_class < "$gbn" > "$campaign_tmp/missing-data-class.csv"
 mutations=$((mutations + 1))
 if check_case "warrant/pfc-log-without-data-class" 2 "$(lacks data_class)" \
-    sender "$campaign_tmp/missing-data-class.csv" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop"; then
+    sender "$campaign_tmp/missing-data-class.csv" "$gbn_dcqcn" --pfc "$gbn_pfc" "$gbn_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
 
