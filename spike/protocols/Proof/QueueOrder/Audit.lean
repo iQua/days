@@ -23,5 +23,10 @@ import Proof.QueueOrder.Result
 #print axioms QueueOrderProof.fifo_schedule_refines
 #print axioms QueueOrderProof.fifo_depart_refines
 #print axioms QueueOrderProof.fifo_service_refines
+#print axioms QueueOrderProof.fifo_transmission
+#print axioms QueueOrderProof.aligned_entries
+#print axioms QueueOrderProof.erase_agrees
+#print axioms QueueOrderProof.joint_selection
+#print axioms QueueOrderProof.selected_packet
 
 audit_protocols
