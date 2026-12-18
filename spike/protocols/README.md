@@ -8,11 +8,19 @@ spike remains independently reproducible.
 
 ## Run
 
-Use a 64-bit Mac and the DCQCN spike's tools. The Rust and Lean toolchains
-are pinned in this directory. The local Aeneas binary and Lean dependency
-must both be at `ab0f2177190919e93e9ad19ede397c239ab229eb`. Build Charon
-at `bea3fcc27f625ee05ffe2a1acd1d761e8d2f32b9` with its submodules, using
-the same nightly. Keep `charon-driver` beside `charon`.
+Use a 64-bit Mac with Xcode command line tools, Git, Python 3, rustup
+and elan. The required Rust nightly and Lean 4.36 are pinned locally. Use
+the standard crates.io registry. Changing its source directory can change
+the paths in generated comments. Both commits must be present locally.
+
+* `9b11f32df81a0405f53053a94b448197ae9e30a8` supplies the Days inputs.
+* `6163c907d2b83fe9570f041ec8639dea7c3801de` supplies the earlier DCQCN proofs.
+
+Use Aeneas `ab0f2177190919e93e9ad19ede397c239ab229eb` and Charon
+`bea3fcc27f625ee05ffe2a1acd1d761e8d2f32b9`. The executables on PATH are a
+prerequisite. The check verifies the generated output. Lake pins the
+Lean side of Aeneas to the matching revision. With these tools installed,
+run the following from the repository root.
 
 ```sh
 cd spike/protocols
@@ -23,7 +31,7 @@ CI=1 lake exe cache get  # on first use with a cold dependency cache
 ```
 
 The check recreates `target/source` and `target/reference`. It needs the
-reviewed main commit in the local Git object database. It compares the
+reviewed main revision in the local Git object database. It compares the
 worktree inputs to that revision, archives the relevant workspace with
 full source files and checks every copy against `target/sources.sha256`.
 Using the original crates preserves private helpers, closure bodies,
@@ -32,8 +40,8 @@ workspace and build products stay under `target/` and `.lake/`.
 
 The check runs the copied crates' library tests. It regenerates every
 translation in a temporary directory, compares the generated files, builds
-each theorem audit and replays each full import graph with a fresh Lean
-kernel. Set `REPLAY_JOBS` to control concurrent replays. Each replay loads
+each theorem audit and replays the kernel-checked declarations in each
+import graph with a fresh Lean kernel. Set `REPLAY_JOBS` to control concurrent replays. Each replay loads
 Aeneas and its dependencies. The default is two.
 
 For a quick check of a single group, use the following commands after
@@ -46,35 +54,100 @@ CI=1 lake build +Proof.Ecn.Audit
 CI=1 lake env leanchecker --fresh --verbose Proof.Ecn.Audit
 ```
 
-## Boundaries
+## Fresh tools
 
-* `Types.lean` and `Funs.lean` come from Aeneas. When a type needs a
-  wrapper, `RawTypes.lean` is the untouched output and `Types.lean`
-  supplies the representation. `extract.sh` checks both raw files. The
-  RoCE generator needs explicit namespace qualification where parameter
-  names shadow module names. Erasing that prefix must recover the raw
-  translation byte for byte.
-* A `roots` file starts with a Cargo package name. Each subsequent line
-  selects a crate-relative path or a Charon option. The optional Aeneas
-  flag `-filter-trait-methods` filters methods absent from its trait model.
-  It does not supply bodies for missing calls.
-* Any `TypesExternal` or `FunsExternal` file contains transparent Lean
-  definitions for library representations or operations. Its companion
-  digest pins the generated interface template. An unexpected template
-  fails the check. `rust-library.sha256` pins the relevant standard library
-  sources. These definitions and the Aeneas models are part of the
-  translation boundary. No protocol result is postulated.
-* `target/source/lean` stays intact. For the build under Lean 4.36, the
-  copy of `LeanGuard/Shared/Csv.lean` in `target/reference` gets a single
-  leading import of `Proof.String426` for older String APIs. Protocol
-  formulas and private witness definitions are unchanged.
-* Each `Audit.lean` prints the axioms of the named results and checks
-  **all** declarations in imported local proof and reference modules
-  transitively. Only `propext`, `Classical.choice` and `Quot.sound` are
-  permitted. Separate import graphs avoid collisions among anonymous
-  instances generated for different Rust types.
+The installation below assumes Homebrew and a new tools directory.
+Keep `charon-driver` beside `charon`. Adjust `ROOT` to your checkout.
 
-The statements concern the named entry points under their explicit
-hypotheses. A helper proof leaves integration with the surrounding
-executor, trace production, accelerator kernels and generated machine
-code open.
+```sh
+set -eu
+ROOT="$HOME/Playground/worktrees/proof-protocols"
+TOOLS="$HOME/Playground/worktrees/dcqcn-proof-tools"
+mkdir -p "$TOOLS"
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+  brew install opam make gmp pkgconf
+git clone https://github.com/AeneasVerif/aeneas.git "$TOOLS/aeneas"
+cd "$TOOLS/aeneas"
+git checkout --detach ab0f2177190919e93e9ad19ede397c239ab229eb
+git clone https://github.com/AeneasVerif/charon.git charon
+git -C charon checkout --detach "$(tail -1 charon-pin)"
+git -C charon submodule update --init --recursive
+
+cd "$ROOT/spike/protocols"
+rustup toolchain install nightly-2026-11-25 --profile minimal \
+  --component rustc-dev,llvm-tools,rust-src
+elan toolchain install leanprover/lean4:v4.36.0
+(
+  cd "$TOOLS/aeneas/charon/charon"
+  cargo +nightly-2026-11-25 build --locked --bin charon --bin charon-driver
+  mkdir -p ../bin
+  cp target/debug/charon target/debug/charon-driver ../bin/
+)
+
+export OPAMROOT="$TOOLS/opam" OPAMJOBS=10
+export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+opam init --bare --no-setup -y
+opam switch create dcqcn ocaml-base-compiler.5.3.0 -y
+eval "$(opam env --switch=dcqcn)"
+cd "$TOOLS/aeneas"
+opam install ./src --deps-only -y
+opam install ./charon --deps-only -y
+gmake -C charon charon-ml/src/CharonVersion.ml
+(
+  cd src
+  dune build main.exe
+  mkdir -p ../bin
+  cp _build/default/main.exe ../bin/aeneas
+)
+```
+
+## What the check covers
+
+* The copied workspace is compiled as normal libraries with the default
+  features and checked arithmetic. The Rust unit tests run separately.
+  Statements about an overflowing primitive concern this translation.
+  They do not establish what a release build does on a malformed state.
+* A `roots` file starts with a Cargo package. Each later line selects a
+  crate-relative path or an extraction option. The Aeneas option
+  `-filter-trait-methods` omits methods absent from its trait model.
+* `worklist.py` selects whole Charon declarations for callbacks that
+  cannot be named as standalone roots. It rejects Charon errors, unknown
+  or repeated IDs and incomplete recursive groups. Host and Shortest
+  keep every declaration and narrow the translation order. Constant,
+  CreditReturn, Depth, DepthStore, Round and WfqIdle additionally mark
+  unselected non-opaque functions `NotUsed` before Aeneas preprocessing.
+  Selected bodies are never rewritten. No claim covers a skipped parent.
+* `Types.lean` and `Funs.lean` are regenerated and compared. For a type
+  wrapper, `RawTypes.lean` is the generated file. QueueHop, QueuePark,
+  QueueValidate, Roce, RoceGrid, TcpTimer and Wakeup need explicit
+  namespace qualifiers. Erasing them must recover the raw bytes.
+  Wakeup also uses reversible qualifiers on mutable calls of `ok_or`,
+  `branch` and `from_residual`. Their explicit writebacks wrap the
+  Aeneas forward operations in `Proof/Wakeup/FunsExternal.lean`.
+* An external template requires a checked SHA-256 digest and a Lean
+  implementation. The external files model library operations, including
+  ordered maps, iterators, heap operations and exact arithmetic. They also
+  include specific Days boundaries. Depth models the store dispatch and
+  Small traversal, reusing the extracted predicate and Large lookup.
+  Wfq models the borrowed minimum. Wakeup models `HostStore::slices_mut`
+  and `host_pfc_first_eligible`. See each group's `FunsExternal.lean`.
+  These and Aeneas's library semantics are assumptions of translation.
+  `rust-library.sha256` pins the relevant Rust library sources.
+* `target/source/lean` stays intact. The Lean 4.36 build view adds
+  `import Proof.String426` to `LeanGuard/Shared/Csv.lean` for older APIs.
+  `Proof/Tcp/reference.sh` reproduces a separate total mirror for
+  the opaque partial Reno credit function and its callers. Claims about
+  that mirror are separate from comparisons with the imported checker.
+  `Proof/DcqcnHost/reuse.sh` verifies the import and namespace changes to
+  the earlier controller proofs.
+* Each `Audit.lean` prints axiom dependencies for the named statements
+  and checks all declarations of imported local proof and reference
+  modules transitively. Only `propext`, `Classical.choice` and `Quot.sound`
+  are permitted. Separate import graphs avoid collisions among anonymous
+  instances. Lean's fresh replay skips unsafe and partial implementation
+  constants. It checks proofs of equations for generated recursive loops.
+
+Read the hypotheses and representation maps before using a result.
+Hand-composed call sequences and witness projections are explicit. The
+package leaves native allocation, compilation to machine code, device
+kernels, complete trace production and whole-executor refinement open.
