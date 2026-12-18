@@ -1,0 +1,17 @@
+days
+scenario::compile::roce_pacer
+--include=core::convert::num::_::try_from
+--include=core::num::error::IntErrorKind
+--include=core::num::error::TryFromIntError
+--include=days_executor::dcqcn::DcqcnController
+--include=days_executor::dcqcn::DcqcnControllerConfig
+--include=days_executor::dcqcn::DcqcnArithmeticError
+--include=days_executor::image::RoceCongestionControl
+--include=days_executor::dcqcn::_::fixed_rate
+--include=days_executor::dcqcn::_::new
+--include=days_executor::dcqcn::_::validate
+--include=core::result::_::map_err
+--include=core::option::_::and_then
+--include=days_executor::dcqcn::_::pristine
+--include=days_executor::dcqcn::DCQCN_ALPHA_ONE
+--include=core::hint::must_use
