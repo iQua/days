@@ -1,0 +1,17 @@
+days-executor
+model::SchedulerKind::deficit_round_robin
+model::SchedulerKind::weighted_round_robin
+model::SchedulerKind::static_priority
+model::SchedulerKind::code
+model::SchedulerKind::label
+model::SchedulerKind::weighted_fair_queue
+--include=num_rational::Ratio
+--include=num_rational::_::from_integer
+--include=num_rational::_::new_raw
+--include=num_rational::_::clone
+scalar::zero_rational
+scalar::wfq_record
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+--include=core::num::error::TryFromIntError
+--include=core::num::error::IntErrorKind
+device_scheduler::device_class_count
