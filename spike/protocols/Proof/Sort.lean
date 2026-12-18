@@ -1,9 +1,9 @@
 import Batteries.Tactic.OpenPrivate
-import LeanGuard.Days.AqmEventLog
+import Std
 
 open private Array.qpartition.loop Array.qsort.sort from Init.Data.Array.QSort.Basic
 
-namespace EcnProof
+namespace Protocols
 
 variable {α : Type} {n : Nat}
 
@@ -55,4 +55,4 @@ theorem qsort_perm (lt : α → α → Bool) (xs : Array α) :
   · exact List.Perm.refl _
   · exact (sort_perm lt xs.toVector _ _ _ _ _).toArray.toList
 
-end EcnProof
+end Protocols

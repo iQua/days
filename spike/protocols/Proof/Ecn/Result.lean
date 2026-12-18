@@ -1,7 +1,7 @@
 import Proof.Ecn.Chain
 import Proof.Ecn.Csv
 import Proof.Ecn.Link
-import Proof.Ecn.Sort
+import Proof.Sort
 
 namespace EcnProof
 
@@ -15,7 +15,7 @@ theorem canonical_perm (rs sorted : List Row) (h : canonicalize rs = .ok sorted)
     cases m <;> simp [Bind.bind, Except.bind, pure, Except.pure]
   have eq := step h
   rw [← eq]
-  simpa using qsort_perm (fun a b => decide (key a < key b)) rs.toArray
+  simpa using Protocols.qsort_perm (fun a b => decide (key a < key b)) rs.toArray
 
 theorem check_iff (rs : List Row) : checkRows rs = .ok () ↔
     ∃ sorted, canonicalize rs = .ok sorted ∧ consistent sorted ∧

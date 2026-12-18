@@ -20,5 +20,10 @@ import Proof.Rate.Result
 #print axioms RateProof.check_rows_iff
 #print axioms RateProof.dcqcn_status_refines
 #print axioms RateProof.dcqcn_witness_iff
+#print axioms RateProof.reference_iff
+#print axioms RateProof.check_iff
+#print axioms RateProof.sorted_perm
+#print axioms RateProof.original_rows_iff
+#print axioms RateProof.check_csv_iff
 
 audit_protocols
