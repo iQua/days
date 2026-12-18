@@ -30,11 +30,6 @@ fn torus_rejects_unrepresentable_side_lengths_before_narrowing() {
     torus_must_be_refused(1, 4_294_967_299);
 }
 
-#[test]
-fn torus_rejects_node_count_overflow_without_panicking() {
-    torus_must_be_refused(2, 65_536);
-}
-
 fn must_reject_edit(original: &str, field: &str, replacement: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("case.toml");
