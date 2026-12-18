@@ -40,8 +40,20 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar.rs",
         predicate: r#"feature = "viz""#,
-        count: 10,
-        purpose: "Specialize switch admission (regular and credit) with the ECN hook and keep its queue lookup inline. Expose read-only gauges for CPU workers",
+        count: 4,
+        purpose: "Dispatch observed arrivals, keep link lookup inline and expose read-only gauges for CPU workers",
+    },
+    AllowedFeatureGate {
+        path: "scalar/host.rs",
+        predicate: r#"feature = "viz""#,
+        count: 2,
+        purpose: "Observe PFC frames received at a host",
+    },
+    AllowedFeatureGate {
+        path: "scalar/switch.rs",
+        predicate: r#"feature = "viz""#,
+        count: 4,
+        purpose: "Observe PFC frames and ECN marks at a switch egress",
     },
     AllowedFeatureGate {
         path: "fel.rs",
@@ -316,8 +328,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 14,
-        purpose: "Planner test hooks verify the Scalar stage index and count stage scans, PFC service operations and queue entries inspected during control packet insertion",
+        count: 11,
+        purpose: "Verify the Scalar stage index and expose counters for stage scans, PFC service and control packet insertion",
+    },
+    AllowedFeatureGate {
+        path: "scalar/host.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 3,
+        purpose: "Count queue entries inspected when inserting a host control packet",
     },
     AllowedFeatureGate {
         path: "stage_index.rs",
@@ -363,13 +381,13 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     },
 ];
 
-/// Functions of `executor/src/scalar.rs` on the collective and compute stage path: stage release
-/// and progress, and the TCP transport and compute timer that carry a stage's bytes and time.
+/// Stage progress helpers in `scalar.rs`.
+const STAGE_HELPERS: &[&str] = &["complete_local_successors", "record_inbound_progress"];
+
+/// Host handlers on the collective and compute stage path in `scalar/host.rs`.
 /// Each runs per event on a host holding up to 2(n - 1) stage generators, so each must reach the
 /// host's tables through the counted stage view (`audit_scalar_table_access`).
-const STAGE_PATH_FUNCTIONS: &[&str] = &[
-    "complete_local_successors",
-    "record_inbound_progress",
+const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_packet_arrival",
     "activate_ready_collectives",
     "activate_wrapped_stage",
@@ -403,7 +421,7 @@ const STAGE_PATH_FUNCTIONS: &[&str] = &[
     "host_notify_arrival",
 ];
 
-/// The only functions of `executor/src/scalar.rs` that may scan a host's generator or TCP-receiver
+/// The only functions of `scalar/host.rs` that may scan a host's generator or TCP-receiver
 /// table (`audit_scalar_table_access`, default-deny). None is on the stage path; every other
 /// function reads those tables by key through the stage index.
 const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
@@ -520,14 +538,22 @@ fn run_audits(workspace: &Path) {
     {
         failures.push(format!("semantic feature-gate audit failed:\n{error}"));
     }
-    if let Err(error) = audit_scalar_table_access(
-        &workspace.join("executor/src/scalar.rs"),
-        STAGE_PATH_FUNCTIONS,
-        SCALAR_TABLE_SCANNERS,
-    ) {
-        failures.push(format!("scalar.rs table-access audit failed:\n{error}"));
+    for (file, stage_functions, scanners) in [
+        ("executor/src/scalar.rs", STAGE_HELPERS, &[][..]),
+        (
+            "executor/src/scalar/host.rs",
+            HOST_STAGE_HANDLERS,
+            SCALAR_TABLE_SCANNERS,
+        ),
+    ] {
+        if let Err(error) =
+            audit_scalar_table_access(&workspace.join(file), stage_functions, scanners)
+        {
+            failures.push(format!("{file} table-access audit failed:\n{error}"));
+        }
     }
     for (file, allow_list) in [
+        ("executor/src/scalar/switch.rs", &[][..]),
         ("executor/src/cpu.rs", CPU_TABLE_SCANNERS),
         ("executor/src/stage_index.rs", STAGE_INDEX_TABLE_SCANNERS),
     ] {
@@ -539,8 +565,8 @@ fn run_audits(workspace: &Path) {
     if failures.is_empty() {
         println!("legacy boundary audit: PASS");
         println!("semantic feature-gate audit: PASS");
-        println!("scalar.rs table-access audit (stage-path view, host-table scans): PASS");
-        println!("host-table scan audit (cpu.rs, stage_index.rs): PASS");
+        println!("scalar table-access audit (scalar.rs, scalar/host.rs): PASS");
+        println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
     } else {
         eprintln!("{}", failures.join("\n\n"));
         std::process::exit(1);

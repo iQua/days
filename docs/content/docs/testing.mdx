@@ -21,14 +21,14 @@ If `cargo-nextest` is installed, the same package surface can be selected with `
 ```text
 legacy boundary audit: PASS
 semantic feature-gate audit: PASS
-scalar.rs table-access audit (stage-path view, host-table scans): PASS
-host-table scan audit (cpu.rs, stage_index.rs): PASS
+scalar table-access audit (scalar.rs, scalar/host.rs): PASS
+host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS
 ```
 
 - **Legacy boundary:** only `days-validation` may depend on `days-legacy`, the retired engine in `legacy/`, as a test-only dev-dependency.
 - **Semantic feature gates:** every backend feature gate in `executor/src` must match a registered predicate and occurrence count.
-- **`scalar.rs` table access:** the stage-path functions reach host tables only through the counted stage view, and no other function scans a host's generator or TCP-receiver table except three allowed scanners outside the stage path, each listed with its reason in `xtask/src/main.rs`: `host_remote_arrival`, `host_retransmission_timeout` and `host_dcqcn_pacing_timer`.
-- **Host-table scans** in `cpu.rs` and `stage_index.rs`.
+- **Scalar table access** covers `scalar.rs` and `scalar/host.rs`. Stage functions reach host tables only through the counted stage view. Three handlers outside the stage path may scan a host's generator or TCP-receiver table. The reasons for allowing `host_remote_arrival`, `host_retransmission_timeout` and `host_dcqcn_pacing_timer` are in `xtask/src/main.rs`.
+- **Host-table scans** are forbidden in `scalar/switch.rs` and checked against the allowed scanners in `cpu.rs` and `stage_index.rs`.
 
 The two table audits are syntactic. They also read the operands and messages of the standard assertion macros (`assert!`, `assert_eq!`, `debug_assert!` and their relatives), so a table scan inside an assertion is reported, and a recognized macro whose arguments they cannot parse is reported as a violation. Other macros are not expanded.
 

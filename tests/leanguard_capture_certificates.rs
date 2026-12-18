@@ -506,7 +506,7 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
         seeded_all_to_alls: vec![],
         stage_streams: vec![],
     };
-    // The runtime `pfc_overflow` guard in `scalar.rs` needs a hand-built image here.
+    // Exercising `pfc_overflow` in `switch_remote_arrival` needs a hand-built image.
     // It satisfies `xon < xoff <= capacity` but leaves less headroom than `validate()`
     // requires for lossless PFC.
     let headroom_err = validate(&image, Backend::Scalar)

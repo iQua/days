@@ -976,7 +976,7 @@ const RAW_TABLE_ELEMENTS: &[&str] = &["FlowGeneratorState", "TcpReceiverState"];
 const RAW_STAGE_RECORD: &str = "CollectiveStage";
 const RAW_CAUSE_ELEMENT: &str = "PendingCollectiveProgress";
 
-/// Require the listed stage handlers in `scalar.rs` to access host tables through the
+/// Require the listed Scalar stage functions to access host tables through the
 /// counted stage view and reject direct scans.
 ///
 /// The rule rejects, inside each listed function (signature and body):
@@ -998,10 +998,12 @@ const RAW_CAUSE_ELEMENT: &str = "PendingCollectiveProgress";
 /// Returns the violations in `source`, one line each.
 pub fn stage_path_table_violations(
     source: &str,
+    label: &str,
     functions: &[&str],
 ) -> Result<Vec<String>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("failed to parse: {error}"))?;
     let mut finder = StageFunctionFinder {
+        label,
         functions,
         found: BTreeSet::new(),
         violations: Vec::new(),
@@ -1019,6 +1021,7 @@ pub fn stage_path_table_violations(
 }
 
 struct StageFunctionFinder<'a> {
+    label: &'a str,
     functions: &'a [&'a str],
     found: BTreeSet<String>,
     violations: Vec<String>,
@@ -1032,6 +1035,7 @@ impl StageFunctionFinder<'_> {
         }
         self.found.insert(name.clone());
         let mut checker = StageBodyChecker {
+            label: self.label,
             function: name,
             violations: &mut self.violations,
         };
@@ -1053,6 +1057,7 @@ impl<'ast> Visit<'ast> for StageFunctionFinder<'_> {
 }
 
 struct StageBodyChecker<'a> {
+    label: &'a str,
     function: String,
     violations: &'a mut Vec<String>,
 }
@@ -1060,7 +1065,8 @@ struct StageBodyChecker<'a> {
 impl StageBodyChecker<'_> {
     fn violation(&mut self, span: Span, message: String) {
         self.violations.push(format!(
-            "scalar.rs:{}: in stage-path function `{}`: {message}",
+            "{}:{}: in stage-path function `{}`: {message}",
+            self.label,
             span.start().line,
             self.function
         ));
@@ -1254,35 +1260,37 @@ impl<'ast> Visit<'ast> for StageBodyChecker<'_> {
     }
 }
 
-/// Both halves of the `scalar.rs` table audit, as `cargo xtask audit` runs them: the stage-path
+/// Both halves of the Scalar table audit, as `cargo xtask audit` runs them: the stage-path
 /// view rule over `stage_functions` ([`stage_path_table_violations`]) and the default-deny
 /// host-table scan rule over every function ([`table_scan_violations`]).
 pub fn scalar_table_violations(
     source: &str,
+    label: &str,
     stage_functions: &[&str],
     scanners: &[AllowedTableScanner],
 ) -> Result<Vec<String>, String> {
-    let mut violations = stage_path_table_violations(source, stage_functions)?;
+    let mut violations = stage_path_table_violations(source, label, stage_functions)?;
     let mut access_scopes = stage_functions.to_vec();
     access_scopes.push(VIEW_CONSTRUCTOR);
     violations.extend(table_access_violations(
         source,
-        "scalar.rs",
+        label,
         scanners,
         &access_scopes,
     )?);
     Ok(violations)
 }
 
-/// [`scalar_table_violations`] over the file at `scalar_rs`.
+/// Audit one file of the Scalar module.
 pub fn audit_scalar_table_access(
-    scalar_rs: &Path,
+    file: &Path,
     stage_functions: &[&str],
     scanners: &[AllowedTableScanner],
 ) -> Result<(), String> {
-    let source = fs::read_to_string(scalar_rs)
-        .map_err(|error| format!("failed to read {}: {error}", scalar_rs.display()))?;
-    let violations = scalar_table_violations(&source, stage_functions, scanners)?;
+    let source = fs::read_to_string(file)
+        .map_err(|error| format!("failed to read {}: {error}", file.display()))?;
+    let violations =
+        scalar_table_violations(&source, &file.to_string_lossy(), stage_functions, scanners)?;
     if violations.is_empty() {
         Ok(())
     } else {
@@ -1324,7 +1332,7 @@ pub struct AllowedTableScanner {
 ///   scanners may scan.
 /// - An *access* is a field expression `<expr>.generators` / `<expr>.tcp_receivers`, or a struct
 ///   pattern that binds one of those fields. Only the scanners and the access scopes may access a
-///   host table (for `scalar.rs`, the stage-path functions, which reach it through the counted
+///   host table (for Scalar, the stage-path functions, which reach it through the counted
 ///   view, and the view's constructor). This closes a helper that aliases a raw table under
 ///   another name before scanning it, which the scan rule alone cannot see.
 ///
@@ -2352,7 +2360,7 @@ mod tests {
     const STAGE_FUNCTIONS: &[&str] = &["record_inbound_progress", "host_tcp_data_arrival"];
 
     fn stage_violations(body: &str) -> Vec<String> {
-        stage_path_table_violations(body, STAGE_FUNCTIONS).unwrap()
+        stage_path_table_violations(body, "scalar.rs", STAGE_FUNCTIONS).unwrap()
     }
 
     /// The indexed shape of the two functions probe A rewrote.
@@ -2518,8 +2526,12 @@ impl TransitionState<'_> {
             "{INDEXED}\nfn host_retransmission_timeout(state: &mut HostState) {{ for generator in &mut state.generators {{}} }}"
         );
         assert_eq!(stage_violations(&source), Vec::<String>::new());
-        let violations =
-            stage_path_table_violations(INDEXED, &["record_inbound_progress", "renamed"]).unwrap();
+        let violations = stage_path_table_violations(
+            INDEXED,
+            "scalar.rs",
+            &["record_inbound_progress", "renamed"],
+        )
+        .unwrap();
         assert_eq!(violations.len(), 1);
         assert!(violations[0].contains("`renamed` is listed"));
     }
@@ -2551,7 +2563,7 @@ impl TransitionState<'_> {
 "#;
 
     fn scalar_violations(source: &str) -> Vec<String> {
-        scalar_table_violations(source, STAGE_FUNCTIONS, SCANNERS).unwrap()
+        scalar_table_violations(source, "scalar.rs", STAGE_FUNCTIONS, SCANNERS).unwrap()
     }
 
     #[test]
@@ -2656,7 +2668,8 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
                 reason: "was a scanner",
             },
         ];
-        let violations = scalar_table_violations(CLEAN_SCALAR, STAGE_FUNCTIONS, &entries).unwrap();
+        let violations =
+            scalar_table_violations(CLEAN_SCALAR, "scalar.rs", STAGE_FUNCTIONS, &entries).unwrap();
         assert_eq!(violations.len(), 2, "{violations:?}");
         assert!(violations[0].contains("`host_retransmission_timeout` has no documented reason"));
         assert!(
@@ -2709,8 +2722,9 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
     #[test]
     fn stage_audit_visits_assertions_and_permits_keyed_lookups() {
         let scan = "fn stage() { assert!(matches!(causes.iter().next(), Some(_))); }";
-        let violations = stage_path_table_violations(scan, &["stage"]).unwrap();
+        let violations = stage_path_table_violations(scan, "scalar/host.rs", &["stage"]).unwrap();
         assert_eq!(violations.len(), 1);
+        assert!(violations[0].starts_with("scalar/host.rs:1:"));
         assert!(violations[0].contains("scans `causes`"), "{violations:?}");
 
         let clean = r#"
@@ -2720,7 +2734,7 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
             }
         "#;
         assert_eq!(
-            scalar_table_violations(clean, &["stage"], &[]).unwrap(),
+            scalar_table_violations(clean, "scalar.rs", &["stage"], &[]).unwrap(),
             Vec::<String>::new()
         );
     }
@@ -2729,7 +2743,7 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
     fn table_audit_handles_named_keyword_format_args_and_raw_table_idents() {
         let clean_named = r#"fn stage() { assert!(true, "{type}", type = 1); }"#;
         assert_eq!(
-            scalar_table_violations(clean_named, &["stage"], &[]).unwrap(),
+            scalar_table_violations(clean_named, "scalar.rs", &["stage"], &[]).unwrap(),
             Vec::<String>::new()
         );
 
@@ -2742,7 +2756,7 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
             1
         );
         assert_eq!(
-            stage_path_table_violations(named_scan, &["stage"])
+            stage_path_table_violations(named_scan, "scalar.rs", &["stage"])
                 .unwrap()
                 .len(),
             1
@@ -2765,7 +2779,8 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
             "assert!(state.r#generators.iter().any(ok));",
         ] {
             let source = format!("fn stage() {{ {body} }}");
-            let stage_violations = stage_path_table_violations(&source, &["stage"]).unwrap();
+            let stage_violations =
+                stage_path_table_violations(&source, "scalar.rs", &["stage"]).unwrap();
             assert_eq!(
                 stage_violations.len(),
                 1,

@@ -17,7 +17,7 @@
 //! * every pending-cause entry examined by a take, plus the causes left for the progress-only
 //!   records.
 //!
-//! Which functions are on the stage path is fixed by `STAGE_PATH_FUNCTIONS` in `xtask/src/main.rs`.
+//! `STAGE_HELPERS` and `HOST_STAGE_HANDLERS` in `xtask/src/main.rs` list the stage path.
 //! `cargo xtask audit` rejects, inside them, any table scan and any raw access that would bypass
 //! the view (`host_state`, `host_state_mut`, `host_states`, `HostState`, raw table slices, a raw
 //! `Vec` of causes). The audit is syntactic; this budget counts any scan the audit cannot see.
