@@ -66,5 +66,14 @@ import Proof.Roce.Result
 #print axioms RoceProof.cadence_division_zero
 #print axioms RoceProof.can_reach_acks_refines
 #print axioms RoceProof.can_reach_acks_iff
+#print axioms RoceProof.step_of_row_iff
+#print axioms RoceProof.step_after
+#print axioms RoceProof.check_receiver_sequence_iff
+#print axioms RoceProof.check_receiver_rows_iff
+#print axioms RoceProof.check_receiver_by_flow_iff
+#print axioms RoceProof.parsed_row_widths
+#print axioms RoceProof.parsed_receiver_widths
+#print axioms RoceProof.check_receiver_csv_iff
+#print axioms RoceProof.checked_flow_execution
 
 audit_protocols
