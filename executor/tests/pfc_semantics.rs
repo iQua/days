@@ -1309,7 +1309,7 @@ fn host_sourced_controlled_link_is_rejected_without_panicking() {
     );
     let error = result
         .expect("panic was checked above")
-        .expect_err("a host-owned controlled link needs the host's egress PFC state (P15)")
+        .expect_err("a host-owned controlled link needs the host's egress PFC state")
         .to_string();
     assert!(
         error.contains("controlled upstream host") && error.contains("host egress PFC state"),

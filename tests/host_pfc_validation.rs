@@ -21,10 +21,8 @@ fn lower(text_edit: Option<(&str, &str)>) -> SimulationImage {
     };
     let text = std::fs::read_to_string(&path).expect("read the host-PFC fixture");
     assert_eq!(text.matches(from).count(), 1, "{from:?}");
-    let edited = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p15_hostpfc_validation_{}.toml",
-        std::process::id()
-    ));
+    let edited = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("host_pfc_validation_{}.toml", std::process::id()));
     std::fs::write(&edited, text.replace(from, to)).expect("write the edited fixture");
     let image = compile_config(&edited).expect("the edited fixture lowers");
     let _ = std::fs::remove_file(&edited);

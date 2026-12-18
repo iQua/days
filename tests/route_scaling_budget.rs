@@ -456,7 +456,7 @@ fn lowering_time(k: u64) -> Duration {
 }
 
 #[test]
-#[ignore = "explicit P14 route lowering time budget: run with --release --test-threads=1"]
+#[ignore = "route lowering time budget requires --release --test-threads=1"]
 fn fat_tree_lowering_time_scales_with_flows() {
     let small = lowering_time(SMALL_K);
     let large = lowering_time(LARGE_K);

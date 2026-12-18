@@ -3,8 +3,8 @@
 //! - default execution of validated images and rejection of forced plain kernels under test hooks;
 //! - byte-for-byte identity with the Scalar oracle (and CPU) across `ObservationMode::Summary` and
 //!   `ObservationMode::Full`, `streams_enabled = true/false`, and threadgroup/block widths `32/256`;
-//! - single-switch incast, coalescing `m > 1`, Rule Y adversarial fanout, exact first-blocked-
-//!   departure timing, single-pool HOL blocking;
+//! - single-switch incast, coalesced credit returns, exact timing of the first blocked
+//!   departure and single-pool HOL blocking;
 //! - multi-tier up/down SpectrumX and FatTree `k = 4`, plus mid-stall checkpoints;
 //! - RoCE multi-QP + DCQCN + ECN + window + RTO + variable-MTU partial wakeup (`pause_parked`);
 //! - TCP Reno and CUBIC over credited links;
@@ -29,7 +29,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 fn compile_str(name: &str, text: &str) -> SimulationImage {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "fab_b_device_credit_{name}_{}_{seq}.toml",
+        "credit_device_{name}_{}_{seq}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write temp scenario config");
@@ -304,10 +304,10 @@ fn validated_credit_images_run_with_default_device_configs() {
 
 #[test]
 fn single_switch_incast_coalescing_timing_and_hol_match_scalar() {
-    // 1) 7->1 incast with m=1 and m=4 (Rule Y adversarial fanout > credits with m > 1).
+    // 1) Seven senders target one host. Compare single-credit returns with batches of four.
     for (label, credits, coalesce) in [
         ("incast_c4_m1", 4_u64, 1_u64),
-        ("incast_c4_m4_rule_y", 4_u64, 4_u64),
+        ("incast_c4_m4", 4_u64, 4_u64),
     ] {
         let mut cfg = single_switch_spectrum_x_header(8, 25, 256, credits, 9000, coalesce);
         for src in 1..8 {
@@ -992,9 +992,9 @@ ack_size_bytes = 60
 
 #[cfg(all(feature = "metal", feature = "viz", target_vendor = "apple"))]
 fn viz_credit_image() -> SimulationImage {
-    // Reviewer's 2-host credited reproducer: params[PARAM_PFC_OFFSET] carries
-    // CREDIT_REGION_FLAG (1 << 63), which coarse Metal viz must decode via
-    // `device_credit::pfc_region_offset` rather than comparing directly to NONE.
+    // With credit flow control, `params[PARAM_PFC_OFFSET]` carries `CREDIT_REGION_FLAG`
+    // (1 << 63). Coarse Metal visualization must decode the tag with
+    // `device_credit::pfc_region_offset` to avoid treating it as a PFC offset.
     let mut cfg = single_switch_spectrum_x_header(2, 25, 64, 4, 9000, 1);
     cfg.push_str(
         r#"

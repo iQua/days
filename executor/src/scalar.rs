@@ -9689,11 +9689,11 @@ mod tests {
         );
         assert_eq!(
             restart_calls, 0,
-            "windowless RoCE run must never enter restart_roce_pacer (M1 zero-cost budget)"
+            "windowless RoCE must never enter restart_roce_pacer"
         );
         assert_eq!(
             closing_calls, 0,
-            "windowless RoCE run must never enter closing_send_should_park (M1 zero-cost budget)"
+            "windowless RoCE must never enter closing_send_should_park"
         );
 
         // Windowed contrast: 1-packet window enters both closing-send park and feedback restart.

@@ -215,7 +215,7 @@ fn the_horizon_scan_runs_on_the_whole_grid() {
         assert_eq!(
             sweep.matches("store_fel_root(").count(),
             1,
-            "{backend} `days_horizon_sweep` still publishes the T21 fix 2 cache",
+            "{backend} `days_horizon_sweep` must cache the FEL root for compaction",
         );
         assert!(
             sweep.contains("store_round_partial("),

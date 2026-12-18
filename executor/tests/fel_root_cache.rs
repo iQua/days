@@ -102,7 +102,7 @@ fn the_fel_root_query_is_evaluated_once_per_node_per_round() {
         assert_eq!(
             reset.matches("fel_root_time(").count() + prepare.matches("fel_root_time(").count(),
             0,
-            "{backend} O1.4 compaction must not re-evaluate the FEL root",
+            "{backend} worklist compaction must not re-evaluate the FEL root",
         );
         assert_eq!(
             reset.matches("load_fel_root(").count(),

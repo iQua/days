@@ -271,7 +271,7 @@ fn every_mechanism_entry_point_tests_the_specialization_constant() {
             .collect::<Vec<_>>();
         assert!(
             unguarded.is_empty(),
-            "{backend}: Lane B entry points outside the specialization guard:\n{}",
+            "{backend}: mechanism entry points outside the specialization guard:\n{}",
             unguarded.join("\n")
         );
     }

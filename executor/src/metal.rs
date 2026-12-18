@@ -6398,7 +6398,7 @@ mod tests {
             let (_, geometry) = ATTEMPT_DISPATCHES
                 .into_iter()
                 .find(|(candidate, _)| *candidate == kernel)
-                .expect("every O1.4 dispatch is present");
+                .expect("round reset and compaction must both have dispatch entries");
             assert_eq!(geometry, DispatchGeometry::Parallel);
             assert_eq!(geometry.threads_per_threadgroup(256), 256);
         }

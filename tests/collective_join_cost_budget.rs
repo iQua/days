@@ -140,7 +140,7 @@ const ROCE: &str = "\n[collective.traffic.dcqcn]\nmax_rate_gbps = 8.0\npacing_in
 fn phases(label: &str, config: &str) -> ([u64; 5], SimulationImage) {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p16-join-cost-{label}-{}-{}.toml",
+        "days-collective-join-cost-{label}-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));
@@ -215,7 +215,7 @@ fn ordinary_collectives_stay_within_join_allocation_budget() {
         {
             assert!(
                 *count <= cap,
-                "{label} {phase}: {count} allocations, above feat/p16's {cap}"
+                "{label} {phase} used {count} allocations, exceeding the budget of {cap}"
             );
         }
     }
@@ -251,7 +251,7 @@ fn ordinary_collective_plans_stay_within_join_allocation_budget() {
         println!("{label}: Metal plan allocations = {count}");
         assert!(
             count <= cap,
-            "{label} Metal plan: {count} allocations, above feat/p16's {cap}"
+            "{label} Metal plan used {count} allocations, exceeding the budget of {cap}"
         );
     }
 }

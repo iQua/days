@@ -33,7 +33,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 fn write_temp_config(name: &str, text: &str) -> PathBuf {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "fab_b_credit_{name}_{}_{seq}.toml",
+        "credit_flow_control_{name}_{}_{seq}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write temp scenario config");
@@ -1225,7 +1225,7 @@ fn validator_rejects_corrupted_credit_state_and_cyclic_cdg() {
         "must reject pending_return_units >= coalesce_units"
     );
 
-    // 5. Rule Y: occupancy_units == 0 && pending_return_units > 0.
+    // 5. An empty ingress must return credits even below the coalescing threshold.
     let mut bad = base.clone();
     bad.switch_states
         .iter_mut()
@@ -1235,7 +1235,7 @@ fn validator_rejects_corrupted_credit_state_and_cyclic_cdg() {
         .pending_return_units = 1;
     assert!(
         validate(&bad, Backend::Scalar).is_err(),
-        "must reject unreturned pending credits on empty queue (Rule Y)"
+        "must reject pending credits on an empty ingress"
     );
 
     // 6. Missing downstream ingress tracker (route coverage leak).

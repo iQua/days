@@ -162,7 +162,7 @@ fn the_ring_head_word_has_exactly_two_writers_in_each_kernel() {
             .count();
         assert_eq!(
             writes, 2,
-            "{backend} must move the ledger ring head at exactly two sites (R3 and R7)"
+            "{backend} must write the ledger ring head only on prefix insertion and removal"
         );
         let insert = extract(
             kernel,
@@ -174,11 +174,11 @@ fn the_ring_head_word_has_exactly_two_writers_in_each_kernel() {
                 .matches("tcp_state[meta + TCP_LEDGER_META_HEAD] =")
                 .count(),
             1,
-            "{backend}'s insert path must move the head only at R3, the prefix insert"
+            "{backend}'s insert path must write the head only for a prefix insert"
         );
         assert!(
             insert.contains("TCP_LEDGER_META_HEAD] = retreated"),
-            "{backend}'s R3 must retreat the head rather than shift the ring window"
+            "{backend}'s prefix insert must retreat the ring head"
         );
         let acknowledge = extract(
             kernel,
@@ -190,11 +190,11 @@ fn the_ring_head_word_has_exactly_two_writers_in_each_kernel() {
                 .matches("tcp_state[meta + TCP_LEDGER_META_HEAD] =")
                 .count(),
             1,
-            "{backend}'s acknowledge path must move the head only at R7, the prefix removal"
+            "{backend}'s ACK path must write the head only for prefix removal"
         );
         assert!(
             acknowledge.contains("TCP_LEDGER_META_HEAD] = advanced"),
-            "{backend}'s R7 must advance the head rather than compact the survivors"
+            "{backend}'s prefix removal must advance the ring head"
         );
     }
 }

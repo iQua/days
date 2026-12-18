@@ -238,7 +238,7 @@ mod cuda_plan_tests {
     }
 
     #[test]
-    #[ignore = "release check of both B4 policies at the 25 ms CPU checkpoint"]
+    #[ignore = "release check of both GPT-13B partition policies at the 25 ms CPU checkpoint"]
     fn partition_gpt13b_refusals_match_the_materialized_plans() {
         let mut image =
             days::scenario::compile_config("tests/fixtures/aicb/gpt13b-simai.toml").unwrap();

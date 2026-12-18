@@ -374,7 +374,7 @@ fn lowering_time(ranks: u64) -> Duration {
 }
 
 #[test]
-#[ignore = "explicit P14 coll collective lowering time budget: run with --release --test-threads=1"]
+#[ignore = "collective lowering time budget requires --release --test-threads=1"]
 fn collective_lowering_time_scales_linearly_in_stages() {
     let small = lowering_time(SMALL_RANKS);
     let large = lowering_time(LARGE_RANKS);

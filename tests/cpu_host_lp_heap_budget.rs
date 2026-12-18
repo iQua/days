@@ -134,7 +134,7 @@ const MAX_MARGINAL_ALLOCATIONS: u64 = MAIN_MARGINAL_ALLOCATIONS
 /// gets a private path so parallel readers never see another test's rewrite.
 fn open_loop_k8(test: &str, hosts_per_edge: u64) -> PathBuf {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_FIXTURE))
-        .expect("read the E1 fixture");
+        .expect("read the open-loop fixture");
     let substitutions = [
         ("\nk = 32\n", format!("\nk = {K}\n")),
         (
@@ -154,7 +154,7 @@ fn open_loop_k8(test: &str, hosts_per_edge: u64) -> PathBuf {
         "cpu_host_lp_heap_budget_{test}_k{K}_h{hosts_per_edge}_{}.toml",
         std::process::id()
     ));
-    fs::write(&path, text).expect("write the derived E1 scenario");
+    fs::write(&path, text).expect("write the derived open-loop scenario");
     path
 }
 
@@ -162,7 +162,7 @@ fn open_loop_k8(test: &str, hosts_per_edge: u64) -> PathBuf {
 fn cpu_run_allocations(hosts_per_edge: u64) -> u64 {
     let path = open_loop_k8("allocations", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
-        .expect("the derived E1 scenario lowers");
+        .expect("the derived open-loop scenario lowers");
     let _ = fs::remove_file(&path);
     let config = CpuConfig {
         workers: 1,
@@ -198,7 +198,7 @@ fn cpu_host_lp_allocates_no_more_than_a_scalar_host() {
 fn scalar_result_host_states_carry_no_spare_capacity() {
     let path = open_loop_k8("capacity", SMALL_HOSTS_PER_EDGE);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
-        .expect("the derived E1 scenario lowers");
+        .expect("the derived open-loop scenario lowers");
     let _ = fs::remove_file(&path);
     let result = run_scalar(&image, Some(1)).expect("the Scalar run succeeds");
     assert_eq!(result.host_states.len(), image.host_states.len());
@@ -222,7 +222,7 @@ const MAX_MARGINAL_SCALAR_BYTES: u64 = HEAD_MARGINAL_SCALAR_BYTES + HEADROOM_SCA
 fn scalar_run_bytes(hosts_per_edge: u64) -> u64 {
     let path = open_loop_k8("scalar_bytes", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
-        .expect("the derived E1 scenario lowers");
+        .expect("the derived open-loop scenario lowers");
     let _ = fs::remove_file(&path);
     let before = bytes_obtained();
     let result = run_scalar(&image, Some(1)).expect("the Scalar run succeeds");
@@ -264,7 +264,7 @@ const MAX_MARGINAL_SCALAR_FREES: u64 = MAIN_MARGINAL_SCALAR_FREES + ADDED_HOSTS 
 fn scalar_run_blocks(hosts_per_edge: u64) -> (u64, u64) {
     let path = open_loop_k8("scalar_blocks", hosts_per_edge);
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
-        .expect("the derived E1 scenario lowers");
+        .expect("the derived open-loop scenario lowers");
     let _ = fs::remove_file(&path);
     let (allocations_before, frees_before) = (allocations(), frees());
     let result = run_scalar(&image, Some(1)).expect("the Scalar run succeeds");

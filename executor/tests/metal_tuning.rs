@@ -18,7 +18,7 @@ fn metal_omits_the_cuda_continuation_fast_path() {
     ] {
         assert!(
             !METAL.contains(token),
-            "Metal must omit O1.3 token `{token}` instead of retaining dead continuation plumbing",
+            "Metal must omit the same-time continuation token `{token}`",
         );
     }
 }
@@ -37,7 +37,7 @@ fn cuda_retains_the_continuation_fast_path() {
     ] {
         assert!(
             CUDA.contains(token),
-            "CUDA must retain its independently tuned O1.3 token `{token}`",
+            "CUDA must retain the same-time continuation token `{token}`",
         );
     }
 }
