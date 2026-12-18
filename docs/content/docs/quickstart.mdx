@@ -35,7 +35,7 @@ Look for `record=days_scalar` followed by `record=days_result`. The latter inclu
 
 ## Compare Scalar and CPU byte for byte
 
-Days saves files only when you supply `--output DIR`. Give each run its own empty or new directory. The CPU engine needs a worker count and runs the same scenario in parallel rounds.
+Use `--output DIR` to save `state.txt` and `summary.json`. Give each run its own empty or new directory. The CPU engine needs a worker count and runs the same scenario in parallel rounds.
 
 ```bash
 target/release/days "$scenario" --engine scalar --output results/scalar
@@ -77,10 +77,10 @@ A device run prints `record=days_protocol` (the run configuration), `record=days
 
 Run WFQ with `--engine scalar` or `--engine cpu`. Metal and CUDA reject it at validation.
 
-Days rejects mechanisms outside its model at lowering, before backend selection. For example, the RED drop policy produces this error.
+If you set `drop = "RED"` in `[switch]`, Days rejects the scenario during lowering, before it validates the simulation image. The error ends with this message.
 
 ```text
-unsupported drop policy `RED`; Days's only drop rule is TailDrop (RED, RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or `switch.ecn_by_rate`, with `switch.ecn_capacity_bytes`
+unsupported drop policy `RED`. Days's only drop rule is TailDrop. For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` or `switch.ecn_by_rate`
 ```
 
 A backend that cannot run an image (for example a zero-lookahead channel on the parallel backends) rejects it at validation with a message naming the backend. Neither case is a silent fallback. See the [`days` CLI reference](/docs/reference/cli/days) for every option and record field.

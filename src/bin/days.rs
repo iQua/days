@@ -684,8 +684,8 @@ fn run(cli: &Cli) -> Result<(), String> {
         eprintln!("Reading {}", cli.config.display());
     }
     let lowering_started = Instant::now();
-    // P18 c4: a device engine's image is validated once, here, for that device; the Scalar and
-    // CPU engines run what the Scalar validation accepts, as before.
+    // Both host engines use Scalar validation. For Metal and CUDA, lowering also
+    // validates the image for the selected device so the executor can reuse it.
     let backend = match cli.engine {
         Engine::Metal => Backend::Metal,
         Engine::Cuda => Backend::Cuda,
@@ -711,7 +711,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     if !cli.quiet {
         ui::describe(cli, &image, lookahead);
     }
-    // An AICB scenario's run manifest (P16 H3): what the run was made from, before its result.
+    // Emit the workload manifest before the engine's run records.
     if let Some(manifest) = manifest {
         output.record(format_args!("{manifest}"));
     }

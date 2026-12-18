@@ -3,8 +3,7 @@
 
 use assert_cmd::cargo::cargo_bin_cmd;
 
-/// The TCP smoke fixture's complete-state fingerprint, identical on Scalar, CPU, Metal and CUDA.
-/// Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
+/// All four engines must agree on the complete state of these 16 TCP CUBIC flows.
 const SMOKE: &str = "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml";
 const SMOKE_RESULT: &str = "result_bytes=102538 result_fnv1a64=b39c4c693ba3e330";
 
@@ -263,8 +262,8 @@ fn cuda_matches_the_scalar_fingerprint() {
     assert!(result[0].contains(SMOKE_RESULT), "{}", result[0]);
 }
 
-/// An AICB scenario (`[workload.aicb]`, P16 H3) prints its run manifest before its result; an
-/// ordinary scenario prints none.
+/// The `[workload.aicb]` scenario prints its manifest before the result.
+/// The executor smoke scenario has no workload manifest.
 #[test]
 fn an_aicb_scenario_prints_its_workload_manifest() {
     let (ok, stdout, stderr) = days(&[
@@ -329,7 +328,8 @@ fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
     );
     let result = record(&stdout, "days_result");
     assert_eq!(result.len(), 1);
-    // Updated at P21 L8 (RC-20: reverse 60 B ACK max_frame_bytes on sparse EP36 cells).
+    // The fingerprint includes the PFC frame bounds. On sparse EP36 cells the
+    // 60-byte reverse ACKs are larger than the 36-byte forward transfers.
     assert!(
         result[0]
             .contains("result_bytes=6229755 result_fnv1a64=592ede00e716ed9d pending_events=0 "),

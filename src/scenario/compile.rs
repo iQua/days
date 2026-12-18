@@ -1612,9 +1612,9 @@ impl SupportedModel {
         })?;
         if drop != "TailDrop" {
             return Err(CompileError::Unsupported(format!(
-                "unsupported drop policy `{drop}`; Days's only drop rule is TailDrop (RED, \
-                 RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or \
-                 `switch.ecn_by_rate`, with `switch.ecn_capacity_bytes`"
+                "unsupported drop policy `{drop}`. Days's only drop rule is TailDrop. \
+                 For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` \
+                 or `switch.ecn_by_rate`"
             )));
         }
         let (drop_mark, ecn_by_rate) = match (
