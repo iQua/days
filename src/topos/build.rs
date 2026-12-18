@@ -696,9 +696,16 @@ fn create_uniform_host_list(
     switch_count: usize,
     hosts_per_switch: usize,
 ) -> Result<HostAttachments> {
-    let host_count = switch_count
-        .checked_mul(hosts_per_switch)
-        .ok_or_else(|| TopologyError::NumericOverflow("Host count overflow".into()))?;
+    // At u32::MAX hosts, even one switch link pushes the egress slots beyond u32.
+    // This is also where rand switches to a different shuffle for distinct sources.
+    let host_count = match switch_count.checked_mul(hosts_per_switch) {
+        Some(count) if count < u32::MAX as usize => count,
+        _ => {
+            return Err(TopologyError::NumericOverflow(
+                "Uniform grid switch port count".into(),
+            ));
+        }
+    };
     let mut hosts = Vec::new();
     hosts.try_reserve_exact(host_count).map_err(|error| {
         TopologyError::NumericOverflow(format!("Host list allocation: {error}"))
