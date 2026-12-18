@@ -42,13 +42,13 @@ for stem in TypesExternal FunsExternal; do
     exit 1
   fi
 done
-# The RoCE argument shadows the module name in generated Lean. Qualify
+# A Rust parameter can shadow a module name in generated Lean. Qualify
 # global references, then check that erasing just that prefix recovers
 # the verbatim output, byte for byte.
-if [ "$group" = Roce ]; then
+if [ -f "$dir/qualify.sed" ]; then
   raw="$scratch/$dir/Funs.lean"
   sed -E -f "$dir/qualify.sed" "$raw" >"$scratch/qualified"
-  sed 's/RustRoce\.//g' "$scratch/qualified" | cmp - "$raw"
+  sed "s/Rust${group}[.]//g" "$scratch/qualified" | cmp - "$raw"
   mv "$scratch/qualified" "$raw"
 fi
 for file in Types Funs; do
