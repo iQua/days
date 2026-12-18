@@ -1,4 +1,4 @@
-import Proof.Time.Result
+import Proof.Result
 import KernelAudit
 import Lean.Util.Path
 

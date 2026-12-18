@@ -20,6 +20,11 @@ from the protocol campaign at `97493f6f`.
   host and switch handlers, scheduling refinement and GPU kernels remain
   outside this extraction.
 
+[PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
+control arrival at a host or switch egress. It computes the pause state,
+local wakeup, sender restarts and ordered children from the documented Days
+semantics. The file lists the sources, inputs and projection boundary.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -64,6 +69,6 @@ The check scans for proof holes, checks that every module under `Proof/`
 is imported and traverses the kernel dependencies of all imported project
 declarations, including unused and private ones. Only `propext`,
 `Classical.choice` and `Quot.sound` are allowed. A fresh Lean kernel replays
-the import graph rooted at `Proof.Time.Result`. This checks Lean proofs under
+the import graph rooted at `Proof.Result`. This checks Lean proofs under
 the stated translation assumptions. Native compilation and allocation are
 outside the theorem statements.
