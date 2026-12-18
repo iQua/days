@@ -1,0 +1,20 @@
+days
+scenario::compile::image_route
+scenario::compile::TrafficKey::feedback_priority
+--include=core::convert::num::_::try_from
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+--include=core::num::error::TryFromIntError
+--include=petgraph::graph_impl::NodeIndex
+--include=petgraph::graph_impl::_::index
+--include=petgraph::graph_impl::_::max
+--include=petgraph::graph_impl::_::new
+scenario::ids::StableIds::node
+scenario::ids::LpKey::for_link_source
+scenario::ids::LpKey::for_link_target
+-filter-trait-methods
+--start-from={impl core::cmp::Ord for crate::scenario::compile::FlowSetKey}::cmp
+--start-from={impl core::cmp::Ord for crate::scenario::compile::RoceTrafficKey}::cmp
+--start-from={impl core::cmp::PartialOrd for crate::scenario::compile::FlowSetKey}::partial_cmp
+--start-from={impl core::cmp::PartialOrd for crate::scenario::compile::RoceTrafficKey}::partial_cmp
+--start-from={impl core::cmp::PartialEq for crate::scenario::compile::FlowSetKey}::eq
+--start-from={impl core::cmp::PartialEq for crate::scenario::compile::RoceTrafficKey}::eq
