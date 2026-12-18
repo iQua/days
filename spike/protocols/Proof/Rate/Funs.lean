@@ -35,6 +35,15 @@ def core.option.Option.and_then
   | none => ok none
   | some x => opsfunctionFnOnceFTupleTOptionInst.call_once f x
 
+/-- [days_executor::mechanism_trace::status]:
+    Source: 'executor/src/mechanism_trace.rs', lines 2229:0-2236:1 -/
+def mechanism_trace.status (status : image.GeneratorStatus) : Result Str := do
+  match status with
+  | image.GeneratorStatus.Scheduled => ok (toStr "scheduled")
+  | image.GeneratorStatus.Blocked => ok (toStr "blocked")
+  | image.GeneratorStatus.Finished => ok (toStr "finished")
+  | image.GeneratorStatus.Stopped => ok (toStr "stopped")
+
 /-- [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}::call_once]:
     Source: 'executor/src/scalar.rs', lines 8580:21-8580:44 -/
 def
