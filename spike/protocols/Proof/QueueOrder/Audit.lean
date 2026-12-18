@@ -15,5 +15,13 @@ import Proof.QueueOrder.Result
 #print axioms QueueOrderProof.any_paused_eligible_refines
 #print axioms QueueOrderProof.replay_select_refines
 #print axioms QueueOrderProof.pop_selected_tracks
+#print axioms QueueOrderProof.fifo_pauses_refine
+#print axioms QueueOrderProof.fifo_front_refines
+#print axioms QueueOrderProof.fifo_first_refines
+#print axioms QueueOrderProof.fifo_idle_refines
+#print axioms QueueOrderProof.fifo_enqueue_refines
+#print axioms QueueOrderProof.fifo_schedule_refines
+#print axioms QueueOrderProof.fifo_depart_refines
+#print axioms QueueOrderProof.fifo_service_refines
 
 audit_protocols
