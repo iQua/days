@@ -155,9 +155,14 @@ fn exact_nanoseconds(literal: &str) -> u64 {
 
 /// The 8,192 explicit flows, read out of the committed fixture text.
 fn fixture_flows() -> Vec<FixtureFlow> {
-    let text = std::fs::read_to_string(fixture_path(FIXTURE)).expect("E4 fixture must be readable");
-    let table = text.parse::<toml::Table>().expect("E4 fixture must parse");
-    let flows = table["flow"].as_array().expect("E4 must use `[[flow]]`");
+    let text =
+        std::fs::read_to_string(fixture_path(FIXTURE)).expect("GeDES fixture must be readable");
+    let table = text
+        .parse::<toml::Table>()
+        .expect("GeDES fixture must parse");
+    let flows = table["flow"]
+        .as_array()
+        .expect("GeDES fixture must use `[[flow]]`");
 
     // `initial_delay` has to come from the raw text, not from `toml`'s f64.
     let mut delays = Vec::with_capacity(flows.len());
@@ -180,7 +185,7 @@ fn fixture_flows() -> Vec<FixtureFlow> {
             assert_eq!(
                 flow["flow_type"].as_str(),
                 Some("TCP"),
-                "every E4 flow is closed-loop TCP"
+                "every GeDES fixture flow must use closed-loop TCP"
             );
             let graph = flow["graph"].as_array().expect("graph");
             assert_eq!(graph.len(), 1, "one endpoint pair per explicit flow");
@@ -338,7 +343,8 @@ fn the_flow_table_is_gedes_own_emitted_output() {
 /// The generator reproduces the committed fixture byte for byte.
 #[test]
 fn the_generator_reproduces_the_committed_fixture() {
-    let directory = std::env::temp_dir().join(format!("days-t21-e4-{}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("days-gedes-native-generate-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary output directory");
     let generator = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("configs/benchmarks/evaluation/gen_gedes_native.py");
@@ -347,8 +353,8 @@ fn the_generator_reproduces_the_committed_fixture() {
         .arg("--out-dir")
         .arg(&directory)
         .status()
-        .expect("python3 must be available to regenerate E4");
-    assert!(status.success(), "E4 generator failed");
+        .expect("python3 must be available to regenerate the GeDES fixture");
+    assert!(status.success(), "GeDES fixture generator failed");
     let regenerated = std::fs::read(directory.join(FIXTURE)).expect("regenerated fixture");
     let committed = std::fs::read(fixture_path(FIXTURE)).expect("committed fixture");
     assert!(
@@ -385,7 +391,7 @@ fn every_tcp_flow_matches_native_gedes_input() {
         let source = days_host_id(gedes_source);
         let flow = by_source
             .get(&source)
-            .unwrap_or_else(|| panic!("GeDES host {gedes_source} has no E4 flow"));
+            .unwrap_or_else(|| panic!("GeDES host {gedes_source} has no matching flow"));
         assert_eq!(
             flow.target,
             days_host_id(gedes_target),
@@ -412,7 +418,7 @@ fn native_tcp_totals_match_gedes_flow_table() {
         .sum::<u128>();
     assert_eq!(
         total, TOTAL_PAYLOAD_BYTES,
-        "E4's byte gate is the exact sum of GeDES's own flow_size column"
+        "total payload must equal the sum of the GeDES flow_size column"
     );
     assert_eq!(
         total % u128::from(SEGMENT_BYTES),
@@ -435,8 +441,7 @@ fn native_tcp_totals_match_gedes_flow_table() {
     assert_eq!(
         flows.iter().map(|flow| flow.initial_delay_ns).min(),
         Some(EARLIEST_ARRIVAL_NS),
-        "the earliest of GeDES's 8,192 exponential arrivals; NOT zero, so E4 has no flow that \
-         starts at the origin and its very first event is already GeDES's draw"
+        "the earliest of the 8,192 GeDES arrivals must retain its nonzero start time"
     );
 }
 
@@ -450,11 +455,11 @@ fn gedes_native_endpoints_are_the_switch_offset_half_permutation() {
             .to_str()
             .expect("fixture path is UTF-8"),
     )
-    .expect("E4 topology must build");
+    .expect("GeDES topology must build");
     assert_eq!(attachments.len(), FLOW_COUNT);
     let structural = attachments
         .structural_flow_pairs(PairingPolicy::SwitchOffsetHalf, FLOW_COUNT)
-        .expect("SwitchOffsetHalf must be computable on E4's grid");
+        .expect("compute SwitchOffsetHalf for the fixture's host attachments");
 
     let fixture = fixture_flows();
     let stated = fixture
@@ -463,8 +468,7 @@ fn gedes_native_endpoints_are_the_switch_offset_half_permutation() {
         .collect::<Vec<_>>();
     assert_eq!(
         stated, structural,
-        "E4's explicit endpoints are not the SwitchOffsetHalf permutation GeDES's i <-> i + N/2 \
-         pairing becomes on Days' host grid"
+        "GeDES pairing i <-> i + N/2 must map to SwitchOffsetHalf on the Days host grid"
     );
     assert_eq!(
         stated[0].0, 0,
@@ -542,7 +546,7 @@ fn gedes_native_keeps_the_family_queue_depth_and_says_why() {
     );
     assert_eq!(
         gedes_native["switch"]["capacity"], closed_reno["switch"]["capacity"],
-        "E4 and E2 must share the family queue depth; the GeDES-depth variant is a separate row"
+        "the native GeDES and closed-loop Reno fixtures must share the same queue depth"
     );
     assert_ne!(
         SWITCH_CAPACITY_PACKETS, 200,
@@ -553,7 +557,7 @@ fn gedes_native_keeps_the_family_queue_depth_and_says_why() {
         assert_eq!(
             gedes_native["switch"].get(key),
             closed_reno["switch"].get(key),
-            "E4 and E2 must agree on switch {key}"
+            "the native GeDES and closed-loop Reno fixtures must agree on switch {key}"
         );
     }
     assert_eq!(gedes_native["topology"], closed_reno["topology"]);
@@ -660,7 +664,8 @@ fn changing_arr_dist_preserves_the_native_gedes_image() {
         "the respelling must touch every flow, or the comparison proves nothing"
     );
 
-    let directory = std::env::temp_dir().join(format!("days-t21-e4-arr-{}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("days-gedes-native-arr-dist-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary directory");
     let path = directory.join(FIXTURE);
     std::fs::write(&path, respelled).expect("respelled fixture");
@@ -670,8 +675,7 @@ fn changing_arr_dist_preserves_the_native_gedes_image() {
     assert_eq!(
         lower(FIXTURE),
         respelled_image,
-        "arr_dist reached E4's lowered image; the legacy-vs-Days divergence recorded in \
-         evidence/P12/e4-authoring.md would have to be restated"
+        "changing arr_dist must leave the closed-loop GeDES image unchanged"
     );
 }
 
@@ -705,7 +709,7 @@ fn gedes_native_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
         MetalConfig::default(),
         ObservationMode::Summary,
     )
-    .expect("E4's production Metal plan must size");
+    .expect("size the production Metal plan for the GeDES fixture");
     let plane = report
         .planes
         .iter()
@@ -725,7 +729,7 @@ fn gedes_native_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
     assert_eq!(
         plane.bytes as u64,
         words * 8,
-        "E4's production Metal tcp_state plane is no longer the derived four-region sum"
+        "the Metal tcp_state plane must equal the sum of its four regions"
     );
     assert_eq!(
         plane.bytes as u64,
@@ -735,7 +739,7 @@ fn gedes_native_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
     );
 
     let projected = days_executor::size_default_device_plan(&image)
-        .expect("E4's host-only default projection must size");
+        .expect("size the default device plan for the GeDES fixture on the host");
     let projected_plane = projected
         .planes
         .iter()
@@ -758,12 +762,12 @@ fn gedes_native_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
 /// Pin the first 1.152 ms on Scalar, CPU and optionally Metal. GeDES reported
 /// 284 of 8,192 flows complete at this point, while arrivals were still in progress.
 #[test]
-#[ignore = "explicit P12 E4 PREFIX anchor: 1.152 ms of the 4 s horizon, 8,192 TCP flows on k=32"]
+#[ignore = "GeDES prefix over the first 1.152 ms of 4 s with 8,192 TCP flows on k=32"]
 fn gedes_native_prefix_anchor_is_identical_across_local_backends() {
     let image = lower(FIXTURE);
     let observed = identical_across_local_backends(FIXTURE, &image, Some(PREFIX_ANCHOR_NS));
     println!(
-        "E4 PREFIX anchor @ {PREFIX_ANCHOR_NS} ns: bytes={} fnv1a64={:016x}",
+        "GeDES prefix anchor @ {PREFIX_ANCHOR_NS} ns: bytes={} fnv1a64={:016x}",
         observed.bytes, observed.fnv1a64
     );
     assert_anchor(
@@ -778,12 +782,12 @@ fn gedes_native_prefix_anchor_is_identical_across_local_backends() {
 /// or armed timers, its rendering is smaller than the prefix. The separate Metal test
 /// checks the same completion fingerprint with `MetalConfig::default()`.
 #[test]
-#[ignore = "explicit P12 E4 RUN-TO-COMPLETION anchor: full 4 s horizon, 104 GB of payload"]
+#[ignore = "GeDES completion on Scalar and CPU with a 4 s horizon and 104 GB of payload"]
 fn gedes_native_completion_anchor_matches_scalar_and_cpu() {
     let image = lower(FIXTURE);
     let observed = identical_across_cpu_backends(FIXTURE, &image, None);
     println!(
-        "E4 COMPLETION anchor (scalar + CPU x2/x4; Metal completion checked separately): bytes={} fnv1a64={:016x}",
+        "GeDES completion anchor (Scalar and CPU x2/x4): bytes={} fnv1a64={:016x}",
         observed.bytes, observed.fnv1a64
     );
     assert_anchor(
@@ -798,7 +802,7 @@ fn gedes_native_completion_anchor_matches_scalar_and_cpu() {
 /// before the horizon with no bytes in flight, armed timers, resident packets or
 /// pending events. Check the last frontier and round count independently.
 #[test]
-#[ignore = "explicit P12 E4 count gates: full 4 s horizon, 104 GB of payload"]
+#[ignore = "GeDES drain and flow counts over a 4 s horizon with 104 GB of payload"]
 fn gedes_native_runs_to_completion_and_drains() {
     let image = lower(FIXTURE);
     // The last `RoundMetrics::frontier_ns` gives the time the fabric drained.
@@ -811,7 +815,7 @@ fn gedes_native_runs_to_completion_and_drains() {
         .map(|round| round.frontier_ns)
         .expect("a run this long has rounds");
     println!(
-        "E4 DRAIN: drainNs={drain_ns} horizonNs={HORIZON_NS} marginNs={} rounds={} \
+        "GeDES drain: drainNs={drain_ns} horizonNs={HORIZON_NS} marginNs={} rounds={} \
          uncongestedDrainBoundNs={}",
         HORIZON_NS.saturating_sub(drain_ns),
         run.rounds.len(),
@@ -861,15 +865,15 @@ fn gedes_native_runs_to_completion_and_drains() {
     }
     for entry in &stalled {
         println!(
-            "E4 stalled flow {:?}: total={} acked={} inFlight={} rto_ns={} srtt_ns={} \
+            "GeDES stalled flow {:?}: total={} acked={} inFlight={} rto_ns={} srtt_ns={} \
              timerDeadlineNs={:?}",
             entry.0, entry.1, entry.2, entry.3, entry.4, entry.5, entry.6
         );
     }
-    println!("E4 latest armed retransmission deadline: {latest_deadline_ns} ns");
+    println!("GeDES latest armed retransmission deadline: {latest_deadline_ns} ns");
 
     println!(
-        "E4 completion state: completed={completed}/{FLOW_COUNT} demandedBytes={demanded} \
+        "GeDES completion state: completed={completed}/{FLOW_COUNT} demandedBytes={demanded} \
          ackedBytes={acked} emittedBytes={emitted} flowsWithBytesInFlight={in_flight_flows} \
          bytesInFlight={in_flight} armedRetransmissionTimers={armed_timers} \
          residentPackets={} pendingEvents={}",
@@ -879,7 +883,7 @@ fn gedes_native_runs_to_completion_and_drains() {
     // Once every flow has finished, payload emitted beyond total demand is retransmitted data.
     let retransmitted = emitted.saturating_sub(demanded);
     println!(
-        "E4 retransmission publication: demanded={demanded} B emitted={emitted} B \
+        "GeDES retransmissions: demanded={demanded} B emitted={emitted} B \
          retransmitted={retransmitted} B ({:.6}%) sourced={} received={} departed={} \
          dropped_packets={} dropped_bytes={}",
         100.0 * retransmitted as f64 / demanded as f64,
@@ -916,22 +920,19 @@ fn gedes_native_runs_to_completion_and_drains() {
     // As in the ns-3 scenario, the fabric must drain strictly before the horizon.
     assert!(
         drain_ns < HORIZON_NS,
-        "the horizon was BINDING (drain {drain_ns} ns >= {HORIZON_NS} ns): E4 is a completion-time \
-         fixture, not a fixed-window one"
+        "GeDES must drain before the horizon (drain {drain_ns} ns >= {HORIZON_NS} ns)"
     );
 
     // The fingerprint omits round metrics. Check both values against the measurements
     // shared with the fixture header and generator.
     assert_eq!(
         drain_ns, MEASURED_DRAIN_NS,
-        "E4's DRAIN INSTANT moved. This is E4's own time-to-completion metric; if the change is \
-         intended, the fixture header, the generator, this constant and \
-         evidence/P12/e4-authoring.md must all move with it in the same commit"
+        "GeDES drain time differs from the measurement in the fixture header and generator"
     );
     assert_eq!(
         run.rounds.len(),
         MEASURED_ROUNDS,
-        "E4's EXECUTOR ROUND COUNT moved; same obligation as the drain instant above"
+        "GeDES round count differs from the measurement in the fixture header and generator"
     );
 }
 
@@ -946,7 +947,7 @@ fn gedes_native_runs_to_completion_and_drains() {
 /// each flow its finite data cap before execution.
 #[test]
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
-#[ignore = "explicit P12 E4 Metal completion anchor: full 4 s horizon, 104 GB of payload"]
+#[ignore = "GeDES completion on Metal with a 4 s horizon and 104 GB of payload"]
 fn gedes_native_completion_on_metal_matches_the_frozen_scalar_anchor() {
     use days_executor::{MetalConfig, MetalExecutor};
     let image = lower(FIXTURE);
@@ -958,23 +959,15 @@ fn gedes_native_completion_on_metal_matches_the_frozen_scalar_anchor() {
             MetalConfig::default(),
             ObservationMode::Summary,
         )
-        .unwrap_or_else(|error| {
-            panic!(
-                "Metal must now RUN E4 to completion; it refused with: {error}. Before T21's \
-                 ledger fix this refused with `TCP segment ledger capacity of 98 records \
-                 exceeded at flow FlowId(3667); observed demand 99` — see this test's doc comment \
-                 and evidence/P12/ledger98-fix.md."
-            )
-        });
+        .unwrap_or_else(|error| panic!("Metal failed to complete the GeDES workload: {error}"));
     assert!(
         run.capacity_retry_trace.is_empty(),
-        "E4's drop-free ledger is planned at its finite data capacity, so a capacity retry means \
-         the plan-time reservation regressed to a snapshot again: {:?}",
+        "the drop-free GeDES workload must finish without capacity retries, got {:?}",
         run.capacity_retry_trace
     );
     let observed = fingerprint(&run.result);
     println!(
-        "E4 COMPLETION anchor on Metal: bytes={} fnv1a64={:016x}",
+        "GeDES completion anchor on Metal: bytes={} fnv1a64={:016x}",
         observed.bytes, observed.fnv1a64
     );
     assert_anchor(
