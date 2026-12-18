@@ -1,4 +1,5 @@
 fde13f8b724df3e3d5fef6e6b27c9167bd21d4d54143757503fdbea17948017d  alloc/src/collections/btree/map.rs
+91cdab820bad495bc3d7920cab077c0101b9627865aac467d32412f5dfeca6aa  alloc/src/collections/btree/map/entry.rs
 067265d9471c481053f02c363a11b200c3400a4a5b6a82d66454a74a843f46af  alloc/src/collections/btree/set.rs
 b5542593a33b3b78db9902075ce9017d8d9f145b7bf5d2f60b5c279251d371ce  alloc/src/collections/vec_deque/mod.rs
 fe73f81956a1434de730767c98483c6792fb261b16761535ebf4a304b0a43c81  alloc/src/fmt.rs
