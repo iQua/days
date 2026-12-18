@@ -118,6 +118,36 @@ fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
 }
 
 #[test]
+fn csv_naturals_require_decimal_digits_after_trimming() {
+    let csv = fs::read_to_string("lean/fixtures/days/protocols/aqm_executor_accept.csv").unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let run = |seed: &str| {
+        let input = csv.replacen(",25,", &format!(",{seed},"), 1);
+        fs::write(file.path(), input.replace('\n', "\r\n")).unwrap();
+        checker("days_aqm_check").arg(file.path()).assert()
+    };
+    run(" 0025\t").success().stdout("ACCEPT\n");
+    run("2_5")
+        .code(2)
+        .stderr(contains("line 2: invalid Nat: '2_5'"));
+}
+
+#[test]
+fn time_quantum_requires_decimal_digits() {
+    let run = |ns: &str| {
+        checker("legacy_wfq_check")
+            .args([
+                "--time-quantum-ns",
+                ns,
+                "lean/fixtures/legacy/wfq/wfq_single_class_accept.csv",
+            ])
+            .assert()
+    };
+    run("00").success().stdout("ACCEPT\n");
+    run("0_0").code(2).stderr(starts_with("usage:"));
+}
+
+#[test]
 fn standalone_schemas() {
     for (binary, path) in [
         ("legacy_aqm_check", "../../legacy/aqm/taildrop_accept.csv"),

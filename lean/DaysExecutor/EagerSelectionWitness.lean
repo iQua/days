@@ -1175,10 +1175,10 @@ private theorem queueCounterexample_arrival_localRoundStep :
         queueCounterexampleMachine
         (queueCounterexampleAfterArrival false) := by
     refine ⟨hlocal, ?_, ?_, houtput, hconsumptions, hincrements⟩
-    · simpa [hchildren] using hstore
+    · simpa [hchildren] using! hstore
     · intro other hotherMem hotherId
       have hsame := hother other hotherMem hotherId
-      simpa [hchildren] using hsame
+      simpa [hchildren] using! hsame
   have hafterWellFormed := (queueCounterexample_arrival_step false).2
   refine
     ⟨by simp [queueCounterexampleNode, queueCounterexampleImage],
@@ -1229,7 +1229,7 @@ private theorem queueCounterexample_arrival_localRoundStep :
           queueCounterexampleNode)).children
     simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundStart,
-      queueCounterexampleRoundMiddle, hchildren] using hpending
+      queueCounterexampleRoundMiddle, hchildren] using! hpending
   · simpa [queueCounterexampleRoundStart,
       queueCounterexampleRoundMiddle, hchildren] using hemissions
   · simpa [queueCounterexampleRoundMiddle] using
@@ -1288,7 +1288,7 @@ private theorem queueCounterexample_ready_localRoundStep :
         (queueCounterexampleAfterArrival false)
         queueCounterexampleAfterReadyDrainMachine := by
     refine ⟨?_, ?_, ?_, ?_, hconsumptions, hincrements⟩
-    · simpa [queueCounterexampleAfterReadyDrainMachine] using hlocal
+    · simpa [queueCounterexampleAfterReadyDrainMachine] using! hlocal
     · simp [queueCounterexampleAfterReadyDrainMachine]
     · intro other hother hotherId
       have hotherNe : other ≠ queueCounterexampleNode := by
@@ -1299,7 +1299,7 @@ private theorem queueCounterexample_ready_localRoundStep :
       · simp [queueCounterexampleAfterReadyDrainMachine,
           materializeScalarResult, hotherNe]
       · simp [queueCounterexampleAfterReadyDrainMachine, hotherId]
-    · simpa [queueCounterexampleAfterReadyDrainMachine] using houtput
+    · simpa [queueCounterexampleAfterReadyDrainMachine] using! houtput
   have hchildren := queueCounterexample_ready_children
   have hcpuStore :
       queueCounterexampleAfterReadyDrainMachine.packetStore
@@ -1381,7 +1381,7 @@ private theorem queueCounterexample_ready_localRoundStep :
             queueCounterexampleReady.key) heq
   · simpa [queueCounterexampleRoundMiddle,
       queueCounterexampleAfterReadyDrain,
-      queueCounterexampleAfterReadyDrainMachine] using hallocates
+      queueCounterexampleAfterReadyDrainMachine] using! hallocates
   · simpa [queueCounterexampleRoundMiddle,
       queueCounterexampleAfterReadyDrain] using happliesRound
   · change ChildDescriptorsAvailable queueCounterexampleImage
@@ -1399,7 +1399,7 @@ private theorem queueCounterexample_ready_localRoundStep :
   · rfl
   · simpa [queueCounterexampleRoundMiddle,
       queueCounterexampleAfterReadyDrain,
-      queueCounterexampleAfterReadyDrainMachine] using hemissions
+      queueCounterexampleAfterReadyDrainMachine] using! hemissions
   · change RemoteEnvelopesFromStore queueCounterexampleImage
       queueCounterexampleNode.id
       (queueCounterexampleAfterReadyDrainMachine.packetStore
@@ -1467,10 +1467,10 @@ private theorem queueCounterexample_remote_localRoundStep :
         (queueCounterexampleFinish false)
         queueCounterexampleAfterRemoteMachine := by
     refine ⟨hlocal, ?_, ?_, houtput, hconsumptions, hincrements⟩
-    · simpa [hchildren] using hstore
+    · simpa [hchildren] using! hstore
     · intro other hotherMem hotherId
       have hsame := hother other hotherMem hotherId
-      simpa [hchildren] using hsame
+      simpa [hchildren] using! hsame
   have hafterWellFormed := queueCounterexample_remote_step.2
   refine
     ⟨by simp [queueCounterexampleTerminalNode,
@@ -1518,7 +1518,7 @@ private theorem queueCounterexample_remote_localRoundStep :
           queueCounterexampleTerminalNode)).children
     simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundFinish,
-      queueCounterexampleAfterRemote, hchildren] using hpending
+      queueCounterexampleAfterRemote, hchildren] using! hpending
   · simpa [queueCounterexampleRoundFinish,
       queueCounterexampleAfterRemote, hchildren] using hemissions
   · simpa [queueCounterexampleAfterRemote] using
@@ -1583,10 +1583,10 @@ private theorem queueCounterexample_completion_localRoundStep :
         queueCounterexampleAfterRemoteMachine
         queueCounterexampleAfterCompletionMachine := by
     refine ⟨hlocal, ?_, ?_, houtput, hconsumptions, hincrements⟩
-    · simpa [hchildren] using hstore
+    · simpa [hchildren] using! hstore
     · intro other hotherMem hotherId
       have hsame := hother other hotherMem hotherId
-      simpa [hchildren] using hsame
+      simpa [hchildren] using! hsame
   have hafterWellFormed := queueCounterexample_completion_step.2
   refine
     ⟨by simp [queueCounterexampleNode, queueCounterexampleImage],
@@ -1630,7 +1630,7 @@ private theorem queueCounterexample_completion_localRoundStep :
           queueCounterexampleNode)).children
     simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleAfterRemote,
-      queueCounterexampleRoundFinal, hchildren] using hpending
+      queueCounterexampleRoundFinal, hchildren] using! hpending
   · simpa [queueCounterexampleAfterRemote,
       queueCounterexampleRoundFinal, hchildren] using hemissions
   · simpa [queueCounterexampleRoundFinal] using
@@ -1712,7 +1712,7 @@ private theorem queueCounterexample_roundOne_drain :
       (show queueCounterexampleReady.target ≠
         queueCounterexampleTerminalNode.id by decide) heligible.1
   refine ⟨[0, 1, 2], by decide, ?_⟩
-  simpa using
+  simpa using!
     (DrainLPsInOrder.cons
       (by simp [queueCounterexampleSourceNode,
         queueCounterexampleImage])
@@ -1780,7 +1780,7 @@ private theorem queueCounterexample_roundTwo_drain :
       (show queueCounterexampleCompletion.target ≠
         queueCounterexampleTerminalNode.id by decide) heligible.1
   refine ⟨[0, 1, 2], by decide, ?_⟩
-  simpa using
+  simpa using!
     (DrainLPsInOrder.cons
       (by simp [queueCounterexampleSourceNode,
         queueCounterexampleImage])
@@ -1855,7 +1855,7 @@ private theorem queueCounterexample_roundThree_drain :
         [queueCounterexampleCompletion] queueCounterexampleRoundFinal :=
     .step queueCounterexample_completion_localRoundStep hswitchDone
   refine ⟨[0, 2, 1], by decide, ?_⟩
-  simpa using
+  simpa using!
     (DrainLPsInOrder.cons
       (by simp [queueCounterexampleSourceNode,
         queueCounterexampleImage])
@@ -2250,7 +2250,7 @@ private theorem queueCounterexample_roundOne :
         (tinyQueueTransition false) (tinyQueue_accepted_model false)
         queueCounterexampleRoundStart hstart
     simpa [ConstantGlobalBoundsValid, constantGlobalBounds,
-      queueCounterexampleRoundOneBounds, hglobal] using hconstant
+      queueCounterexampleRoundOneBounds, hglobal] using! hconstant
   have hprogress :
       BoundFamilyMakesProgress queueCounterexampleImage
         queueCounterexampleRoundStart.machine
@@ -2277,7 +2277,7 @@ private theorem queueCounterexample_roundOne :
   · unfold RoundEmissionDelta
     decide
   · simpa [queueCounterexampleRoundStart,
-      queueCounterexampleRoundMiddle] using
+      queueCounterexampleRoundMiddle] using!
       queueCounterexample_roundOne_cut
   · simpa [queueCounterexampleRoundMiddle] using
       postExchangeStart_empty
@@ -2309,7 +2309,7 @@ private theorem queueCounterexample_roundTwo :
         (tinyQueueTransition false) (tinyQueue_accepted_model false)
         queueCounterexampleRoundMiddle hstart
     simpa [ConstantGlobalBoundsValid, constantGlobalBounds,
-      queueCounterexampleRoundTwoBounds, hglobal] using hconstant
+      queueCounterexampleRoundTwoBounds, hglobal] using! hconstant
   have hprogress :
       BoundFamilyMakesProgress queueCounterexampleImage
         queueCounterexampleRoundMiddle.machine
@@ -2336,7 +2336,7 @@ private theorem queueCounterexample_roundTwo :
     queueCounterexample_roundTwo_exchange, ?_⟩
   · unfold RoundEmissionDelta
     decide
-  · simpa [queueCounterexampleRoundMiddle] using
+  · simpa [queueCounterexampleRoundMiddle] using!
       queueCounterexample_roundTwo_cut
   · simpa [queueCounterexampleRoundFinish] using
       postExchangeStart_empty
@@ -2369,7 +2369,7 @@ private theorem queueCounterexample_roundThree :
         (tinyQueueTransition false) (tinyQueue_accepted_model false)
         queueCounterexampleRoundFinish hstart
     simpa [ConstantGlobalBoundsValid, constantGlobalBounds,
-      queueCounterexampleRoundThreeBounds, hglobal] using hconstant
+      queueCounterexampleRoundThreeBounds, hglobal] using! hconstant
   have hprogress :
       BoundFamilyMakesProgress queueCounterexampleImage
         queueCounterexampleRoundFinish.machine
@@ -2395,7 +2395,7 @@ private theorem queueCounterexample_roundThree :
     queueCounterexample_roundThree_exchange, ?_⟩
   · unfold RoundEmissionDelta
     decide
-  · simpa [queueCounterexampleRoundFinish] using
+  · simpa [queueCounterexampleRoundFinish] using!
       queueCounterexample_roundThree_cut
   · simpa [queueCounterexampleRoundFinal] using
       postExchangeStart_empty
@@ -2603,11 +2603,11 @@ theorem tinyQueue_multiRound_heterogeneous_witness :
   · simpa [queueCounterexampleRoundStart,
       queueCounterexampleRoundFinal] using
       queueCounterexample_canonicalThroughStop
-  · simpa [queueCounterexampleNode] using
+  · simpa [queueCounterexampleNode] using!
       queueCounterexample_ready_localRoundStep
-  · simpa [queueCounterexampleTerminalNode] using
+  · simpa [queueCounterexampleTerminalNode] using!
       queueCounterexample_remote_localRoundStep
-  · simpa [queueCounterexampleNode] using
+  · simpa [queueCounterexampleNode] using!
       queueCounterexample_completion_localRoundStep
 
 theorem reachableEagerSelectionCountermodel_proved :

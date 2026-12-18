@@ -296,15 +296,15 @@ decreasing_by
       cases h : state.increaseArmed
       · simp [Dcqcn.increaseDue, h] at _hstop _hinc; omega
       · rfl
-    simp only [Dcqcn.increaseDue, harmed, if_true] at _hstop _hinc ⊢
-    simp only [Dcqcn.increaseFire, harmed, if_true, Dcqcn.later]
+    simp only [Dcqcn.increaseDue, harmed, ite_true] at _hstop _hinc ⊢
+    simp only [Dcqcn.increaseFire, harmed, ite_true, Dcqcn.later]
     split <;> omega
   · have hpending : state.decreasePending = true := by
       cases h : state.decreasePending
       · simp [Dcqcn.decreaseDue, h] at _hstop _hinc
         omega
       · rfl
-    simp only [hpending, if_true, Dcqcn.decreaseCheck, Bool.false_eq_true, if_false]
+    simp only [hpending, ite_true, Dcqcn.decreaseCheck, Bool.false_eq_true, ite_false]
     omega
 
 /-- Observational semantic coverpoints for the Days Mellanox-form DCQCN controller. -/

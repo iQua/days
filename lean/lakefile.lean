@@ -4,6 +4,7 @@ open Lake DSL
 package leanGuard where
 
 lean_lib LeanGuard where
+  globs := #[.submodules `LeanGuard]
 
 @[default_target]
 lean_lib DaysExecutor where

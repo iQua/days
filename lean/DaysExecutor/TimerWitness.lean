@@ -332,6 +332,7 @@ theorem completing_ack_releases_tcp_stages :
       ¬ valid { release with children := [first, ready, timeout newArm.deadlineNs 4 4] } ∧
       ¬ valid { release with children := [first, ready, timeout old.deadlineNs 4 6] } ∧
       ¬ valid { release with nextState := { stages none true with serviceQueue := [4] } } := by
+  unfold host
   decide
 
 /-- A TCP arm can move to a fresh attempt or be discharged entirely. A RoCE
@@ -360,6 +361,7 @@ theorem feedback_cases :
       (materializeScalarResult image host ack rearm initial).pending = [fresh] ∧
     TimerUpdateValid image host ack (state (some old)) unchanged initial.pending ∧
       (materializeScalarResult image host ack unchanged initial).pending = [stale] := by
+  unfold host
   decide
 
 theorem invalid_cancellation_rejected :

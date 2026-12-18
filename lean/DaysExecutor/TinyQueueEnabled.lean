@@ -501,7 +501,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
           subst event
           have horder :=
             hleast.2.2 queueCounterexampleArrival (by simp) (by
-              simpa [queueCounterexampleArrival] using htarget)
+              simpa [queueCounterexampleArrival, queueCounterexampleReady] using htarget)
           have himpossible :
               ¬ queueCounterexampleReady.key ≤
                 queueCounterexampleArrival.key := by
@@ -518,6 +518,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
         queueCounterexampleArrival hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
       · rw [hswitch]
+        unfold tinyQueueSwitchNode
         cases eager <;> decide
       · simp [queueCounterexampleArrival]
       · simp [ChildrenUseOriginSequence, tinyQueueTransitionResult,
@@ -542,6 +543,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
         queueCounterexampleReady hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
       · rw [hswitch]
+        unfold tinyQueueSwitchNode
         cases eager <;> decide
       · simp [queueCounterexampleReady]
       · rw [hswitch]
@@ -595,6 +597,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
           tinyQueueTerminalNode tinyQueueTerminalNode_mem
           tinyQueueRemote (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_ ?_
         · rw [hterminal]
+          unfold tinyQueueTerminalNode
           cases eager <;> decide
         · simp [tinyQueueRemote]
         · simp [ChildrenUseOriginSequence, tinyQueueTransitionResult,
@@ -616,6 +619,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
           tinyQueueSwitchNode tinyQueueSwitchNode_mem
           tinyQueueCompletion (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_ ?_
         · rw [hswitch]
+          unfold tinyQueueSwitchNode
           cases eager <;> decide
         · intro _
           rw [hswitch]
@@ -642,6 +646,7 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
         tinyQueueCompletion hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
       · rw [hswitch]
+        unfold tinyQueueSwitchNode
         cases eager <;> decide
       · intro _
         rw [hswitch]

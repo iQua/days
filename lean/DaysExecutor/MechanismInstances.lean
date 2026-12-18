@@ -160,20 +160,26 @@ private def arrival : Event := ⟨⟨13064, 0, 3, 26⟩, 1, .remoteArrival, 5, f
 theorem pause_without_service :
     let r := result .switch [pause] [5]
     ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image controller admission r ∧
-      RemoteChildrenCertified image controller admission r := by decide
+      RemoteChildrenCertified image controller admission r := by
+  unfold controller
+  decide
 
 /-- The StageNotify lane adds 133 ns, even though serializing 8000 bytes would take only 80 ns. -/
 theorem notify_without_service :
     let r := result .host [notify]
     ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image sender timer r ∧
-      RemoteChildrenCertified image sender timer r := by decide
+      RemoteChildrenCertified image sender timer r := by
+  unfold sender
+  decide
 
 /-- RESUME precedes the selected packet's service pair (`scalar.rs:5906–5931`).
 The ready token names packet 10 while packet 5 is the selected packet. -/
 theorem resume_with_service :
     let r := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
     ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image controller ready r ∧
-      RemoteChildrenCertified image controller ready r := by decide
+      RemoteChildrenCertified image controller ready r := by
+  unfold controller
+  decide
 
 private def rekey (e : Event) (seq : Nat) : Event :=
   { e with key := { e.key with originSeq := seq } }
@@ -193,6 +199,7 @@ theorem resume_order :
     ServiceDecisionChildrenMatch image late ∧ RemoteChildrenCertified image controller ready late ∧
     ¬ OutOfBandChildrenValid image controller ready late ∧
     ¬ OutOfBandChildrenValid image controller ready swapped := by
+  unfold controller
   refine ⟨?_, ?_, ?_, by decide⟩ <;>
     simp [ChildrenUseOriginSequence, result, rekey, resume, completion, arrival]
 
@@ -215,6 +222,7 @@ theorem control_before_local_successor :
     OutOfBandChildrenValid image sender timer released ∧
     RemoteChildrenCertified image sender timer reversed ∧
     ¬ OutOfBandChildrenValid image sender timer reversed := by
+  unfold controller sender
   refine ⟨?_, ?_, ?_, ?_, by decide⟩ <;>
     simp [ChildrenUseOriginSequence, result, rekey, pause, notify]
 
@@ -237,7 +245,7 @@ theorem imported_payload_reservation :
     ¬ InitialOriginSequencesReserved collision ∧
     ¬ InitialOriginSequencesReserved
       { imported 113 with pinnedPayloads := fun n => if n = 2 then [128] else [] } := by
-  unfold InitialOriginSequencesReserved
+  unfold InitialOriginSequencesReserved controller
   decide
 
 /-- Each rejected mutation has a matching valid control. The sibling lane,
@@ -258,7 +266,7 @@ theorem invalid_controls_rejected :
     RemoteChildrenCertified image sender timer (result .host [notify]) ∧
     ¬ RemoteChildrenCertified image sender timer
       (result .host [{ notify with key := { notify.key with timeNs := 2135 } }]) := by
-  unfold UniqueChannelRoutes
+  unfold UniqueChannelRoutes controller sender
   decide
 
 end DeliveryProbe

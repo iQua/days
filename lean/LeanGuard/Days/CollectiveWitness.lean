@@ -128,7 +128,7 @@ private def isLowerHexChar (c : Char) : Bool :=
 private def parseHexOpt (s : String) : Except String (Option String) := do
   if s.isEmpty then return none
   if !s.startsWith "0x" then throw s!"invalid hex name: '{s}'"
-  let body := (s.drop 2).toList
+  let body := (s.drop 2).chars.toList
   if body.length % 2 != 0 || !body.all isLowerHexChar then
     throw s!"invalid hex name: '{s}'"
   return some s
@@ -146,7 +146,7 @@ private def parseChannels (s : String) : Except String (List (List Nat)) := do
     (ring.splitOn ";").mapM u64
 
 private def parseRail (csv : String) : Except String (Option Rail) := do
-  let firstLine := ((csv.splitOn "\n").headD "").trimRight
+  let firstLine := ((csv.splitOn "\n").headD "").trimAsciiEnd.copy
   let withModel := firstLine == "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns,nvlink_delay_model"
   let header :=
     if withModel then "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns,nvlink_delay_model"

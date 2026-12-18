@@ -12,7 +12,7 @@ def usage : String :=
   "Bits encode f64 seconds. Defaults assume whole-ns intervals and matching frame and simulator clocks."
 
 private def secondsFromBits (s : String) : Except String Float := do
-  let some bits := s.toNat? | throw "expected f64 bits as a decimal u64"
+  let some bits := parseDecimal? s | throw "expected f64 bits as a decimal u64"
   if bits ≥ UInt64.size then throw "f64 bits exceed u64"
   let t := Float.ofBits bits.toUInt64
   if !t.isFinite || t < 0 then throw "expected nonnegative finite seconds"
@@ -30,14 +30,14 @@ private def parseClock (args : List String) : Except String (Clock × ParsedArgs
       go { clock with refreshSeconds := some interval } tail
     | "--pause-clock-ns" :: value :: tail =>
       let [id, times] := value.splitOn "=" | throw "expected frame_id=cx_ns[,frame_bits]"
-      let some frame := id.toNat? | throw "invalid frame ID"
+      let some frame := parseDecimal? id | throw "invalid frame ID"
       if frame ≥ UInt64.size then throw "frame ID exceeds u64"
       if clock.launches.contains frame then throw "duplicate launch clock"
       let (ns, seconds) ← match times.splitOn "," with
         | [ns] => pure (ns, none)
         | [ns, bits] => pure (ns, some (← secondsFromBits bits))
         | _ => throw "invalid launch clock"
-      let some cx := ns.toNat? | throw "invalid simulator time"
+      let some cx := parseDecimal? ns | throw "invalid simulator time"
       if cx ≥ UInt64.size then throw "simulator time exceeds u64 nanoseconds"
       go { clock with launches := clock.launches.insert frame ⟨cx, seconds⟩ } tail
     | _ => return (clock, ← parseCoverageOut args)

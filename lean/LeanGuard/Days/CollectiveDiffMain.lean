@@ -17,6 +17,7 @@ import LeanGuard.Days.Test.Rng
   most `<max-ratio-percent>` percent of the row ratio, and every input to stay within
   `<max-per-row>` heartbeats per row. -/
 
+open LeanGuard.Shared (parseDecimal?)
 open LeanGuard.Days
 open LeanGuard.Days.CollectiveEventLog
 open LeanGuard.Days.Test
@@ -401,13 +402,13 @@ def main (args : List String) : IO UInt32 := do
               IO.eprintln s!"REJECT: {error}"
               pure 1
   | "mutate" :: seed :: perKind :: paths =>
-      match seed.toNat?, perKind.toNat? with
+      match parseDecimal? seed, parseDecimal? perKind with
       | some seed, some perKind => runMutate seed perKind paths
       | _, _ =>
           IO.eprintln usage
           pure 2
   | ["budget", ratio, perRow, small, large] =>
-      match ratio.toNat?, perRow.toNat? with
+      match parseDecimal? ratio, parseDecimal? perRow with
       | some ratio, some perRow => runBudget ratio perRow small large
       | _, _ =>
           IO.eprintln usage
