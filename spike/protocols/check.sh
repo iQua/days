@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 export CI=1 CARGO_TARGET_DIR="$PWD/target/cargo"
 
 ./prepare.sh
+./Proof/Tcp/reference.sh >target/TcpTotal.lean
+cmp target/TcpTotal.lean Proof/Tcp/Total.lean
 (cd "$(rustc --print sysroot)/lib/rustlib/src/rust/library" &&
   shasum -a 256 -c -) <rust-library.sha256
 (cd target/source && cargo test --locked -p days-executor -p days --lib)
