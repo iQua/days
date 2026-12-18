@@ -8,7 +8,27 @@ This is the PFC projection of a host or switch egress step. The input is
 an arriving control descriptor on the port's own validated reverse lane.
 The origin identifies its controller. The frame is consumed out of band.
 
-Sources for the executable contract
+[IEEE Std 802.1Qbb-2011](https://standards.ieee.org/ieee/802.1Qbb/4361/),
+§§36.1.2 and 36.1.3.2, Figure 36-2, defines the receiver. Each selected,
+enabled priority has its own pause timer. A nonzero time inhibits that
+priority until expiry or a zero-time indication. Transmission selection
+observes the resulting per-priority pause state.
+
+## Differences from the standard
+
+* Days sends an edge-triggered XOFF or XON for a single priority. There
+  are no pause quanta on the wire, expiry, refresh or drain timers. A
+  configured zero `pause_quanta` disables that priority at lowering.
+* A downstream egress monitors queued bytes per input link and priority.
+  Its 64-byte control message uses a dedicated reverse lane with
+  serialization and propagation delay and no contention with data.
+  Host links participate only when configured.
+* A PAUSE holds until that controller's RESUME. A priority is blocked
+  while any controller holds it. The last release may wake an idle port
+  at the same instant. Service in progress continues. A parked host RoCE
+  pacer restarts on its own grid, independently of PFC timing.
+
+## Days sources for the executable contract
 
 * Under `docs/content/docs/`, see `configuration/l2.mdx`, “Days PFC” and
   “Host links”, `components/packet.mdx`, “Time and order”, and
