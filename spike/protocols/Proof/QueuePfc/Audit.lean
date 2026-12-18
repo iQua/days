@@ -1,0 +1,67 @@
+import Proof
+import Proof.QueuePfc.Result
+
+#print axioms QueuePfcProof.switch_access_refines
+#print axioms QueuePfcProof.control_access_refines
+#print axioms QueuePfcProof.host_access_refines
+#print axioms QueuePfcProof.host_picked_iff
+#print axioms QueuePfcProof.host_mode_refines
+#print axioms QueuePfcProof.priority_refines
+#print axioms QueuePfcProof.occupancy_label_refines
+#print axioms QueuePfcProof.control_label_refines
+#print axioms QueuePfcProof.bit_refines
+#print axioms QueuePfcProof.phase_refines
+#print axioms QueuePfcProof.overflow_refines
+#print axioms QueuePfcProof.admission_refines
+#print axioms QueuePfcProof.checked_refines
+#print axioms QueuePfcProof.edge_refines_iff
+#print axioms QueuePfcProof.threshold_refines
+#print axioms QueuePfcProof.consistent_preserved
+#print axioms QueuePfcProof.check_threshold_iff
+#print axioms QueuePfcProof.threshold_trace_iff
+#print axioms QueuePfcProof.ingress_refines
+#print axioms QueuePfcProof.cell_after
+#print axioms QueuePfcProof.ingress_trace_iff
+#print axioms QueuePfcProof.disabled_monitor_refines
+#print axioms QueuePfcProof.monitor_refines
+#print axioms QueuePfcProof.first_port_iff
+#print axioms QueuePfcProof.no_port_refines
+#print axioms QueuePfcProof.write_port_refines
+#print axioms QueuePfcProof.port_refines
+#print axioms QueuePfcProof.port_monitor_refines
+#print axioms QueuePfcProof.controllers_refine
+#print axioms QueuePfcProof.resumed_iff
+#print axioms QueuePfcProof.wakeup_refines
+#print axioms QueuePfcProof.check_control_iff
+#print axioms QueuePfcProof.control_trace_iff
+#print axioms QueuePfcProof.host_paused_refines
+#print axioms QueuePfcProof.switch_paused_refines
+#print axioms QueuePfcProof.host_control_refines
+#print axioms QueuePfcProof.switch_control_refines
+#print axioms QueuePfcProof.control_step_refines
+#print axioms QueuePfcProof.no_control_refines
+#print axioms QueuePfcProof.switch_frame_refines
+#print axioms QueuePfcProof.host_frame_refines
+#print axioms QueuePfcProof.apply_frame_refines
+#print axioms QueuePfcProof.frame_accepted_iff
+#print axioms QueuePfcProof.park_refines
+#print axioms QueuePfcProof.switch_replay_refines
+#print axioms QueuePfcProof.threshold_step_iff
+#print axioms QueuePfcProof.control_step_iff
+#print axioms QueuePfcProof.checked_pair_iff
+#print axioms QueuePfcProof.emitted_frame_refines
+#print axioms QueuePfcProof.emitted_pair_iff
+#print axioms QueuePfcProof.cursor_refines
+#print axioms QueuePfcProof.child_order_refines
+#print axioms QueuePfcProof.child_refines
+#print axioms QueuePfcProof.observed_child_refines
+#print axioms QueuePfcProof.monitor_child_refines
+#print axioms QueuePfcProof.class_word_refines
+#print axioms QueuePfcProof.class_tag_refines
+#print axioms QueuePfcProof.decode_class_refines
+#print axioms QueuePfcProof.device_priority_refines
+#print axioms QueuePfcProof.row_access_refines
+#print axioms QueuePfcProof.row_eligibility_refines
+#print axioms QueuePfcProof.device_eligibility_refines
+
+audit_protocols
