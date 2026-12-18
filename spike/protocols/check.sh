@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 export CI=1 CARGO_TARGET_DIR="$PWD/target/cargo"
 
 ./prepare.sh
+./Proof/DcqcnHost/reuse.sh
 ./Proof/Tcp/reference.sh >target/TcpTotal.lean
 cmp target/TcpTotal.lean Proof/Tcp/Total.lean
 (cd "$(rustc --print sysroot)/lib/rustlib/src/rust/library" &&
