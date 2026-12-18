@@ -1,0 +1,9 @@
+days-executor
+--no-dedup-serialized-ast
+--no-code-duplication
+--include=core::option::_::eq
+scalar::TransitionState::switch_credit_tx_ready
+validate::validate_credit_conservation
+scalar::TransitionState::switch_credit_return_arrival
+scalar::TransitionState::host_credit_return_arrival
+scalar::TransitionState::switch_credit_remote_arrival

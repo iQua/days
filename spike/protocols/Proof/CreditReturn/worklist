@@ -1,0 +1,18 @@
+# Complete callbacks of the switch, host and credit validator. Their parent
+# handlers contain unsupported loops and mutable iterator borrows.
+PruneUnselectedFunctions
+Type 0 5 20 22 28 33 34 38 39 40 46 48 54 56 57 64 66 77 80 81 83 87 92 122 132 145
+TraitDecl 3 10 12 14 19
+TraitImpl 21 42 44 96
+# Result::branch, FromResidual, ok_or, integer, clone and Option methods.
+Fun 29 31 32 67 74 81 93 104 145 243 282 283 311
+# LinkId::eq and both packet_units methods.
+Fun 385 52 144
+# find and map at scalar.rs:7646,7648–7674.
+Fun 234 235
+# validate_credit_conservation at validate.rs:2387,2413–2414.
+Fun 345 347 348
+# Switch and host return cap checks at scalar.rs:3707,4008.
+Fun 364 377
+# Matching delivery selector at scalar.rs:3587.
+Fun 422
