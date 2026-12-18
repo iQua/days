@@ -137,6 +137,7 @@ structure Manifest where
   topology : TopologyParams
   hosts : List HostDecl
   links : List LinkDecl
+  emptyRandomSets : Nat
   flows : List FlowDecl
 
 -- Exact SplitMix64 fold mirroring `src/scenario/compile.rs:4113-4119,6779-6932`.
@@ -388,6 +389,7 @@ private inductive ManifestRow
   | config (policy : Policy) (seed : Nat) (topology : TopologyParams) (line : Nat)
   | host (decl : HostDecl)
   | link (decl : LinkDecl)
+  | emptyRandomSet
   | flow (decl : FlowDecl)
 
 private def parseManifestRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -428,6 +430,10 @@ private def parseManifestRow (line : Nat) (idx : Std.HashMap String Nat) (fields
           dst := ← parseEndpoint (← read "dst_endpoint")
           sendingLp := ← parseU64 idx fields "sending_lp"
           line })
+    | "empty_random_set" =>
+      unless fields.size == idx.size && fields.countP (· != "") == 1 do
+        throw "empty_random_set requires an empty field in every column except kind"
+      pure .emptyRandomSet
     | "flow" =>
       let flowId ← parseU64 idx fields "flow_id"
       let routed ← Witness.bit (← read "routed")
@@ -457,6 +463,7 @@ def parseManifestCsv (content : String) : Except String Manifest := do
   let mut cfg : Option (Policy × Nat × TopologyParams) := none
   let mut hostsRev : List HostDecl := []
   let mut linksRev : List LinkDecl := []
+  let mut emptyRandomSets := 0
   let mut flowsRev : List FlowDecl := []
   for row in rows do
     match row with
@@ -465,10 +472,12 @@ def parseManifestCsv (content : String) : Except String Manifest := do
       cfg := some (p, s, t)
     | .host h => hostsRev := h :: hostsRev
     | .link l => linksRev := l :: linksRev
+    | .emptyRandomSet => emptyRandomSets := emptyRandomSets + 1
     | .flow f => flowsRev := f :: flowsRev
   let some (policy, seed, topology) := cfg
     | throw "manifest missing config row"
-  pure { policy, seed, topology, hosts := hostsRev.reverse, links := linksRev.reverse, flows := flowsRev.reverse }
+  pure { policy, seed, topology, hosts := hostsRev.reverse, links := linksRev.reverse,
+         emptyRandomSets, flows := flowsRev.reverse }
 
 -- Event witness CSV parsing.
 inductive EventRowKind
@@ -887,8 +896,23 @@ def Pairing.ordTag : Pairing → Nat
 private def flowSetOrdKey (fc prio : Nat) (t : TrafficInputs) (p : Pairing) : List Nat :=
   [fc, prio] ++ t.ordKey ++ [p.ordTag]
 
--- Exact `rand 0.10.2` 64-bit `SmallRng` (`Xoshiro256PlusPlus`), `IncreasingUniform` shuffle,
--- and Floyd 2-sample mirroring `src/scenario/compile.rs:5843-5867` and `src/topos/build.rs:132-284`.
+/-
+LeanGuard replays rand 0.10.2 on 64-bit targets. Workload generation is outside
+the protocol theorems, which range over all admitted inputs.
+https://github.com/rust-random/rand/tree/1540ea327e8beaf0694ea64f6d9eb8eaadd47bd5/src
+* rngs/small.rs:14–17,94–111 and rngs/xoshiro256plusplus.rs:44–95 define the stream.
+* seq/slice.rs:469–510 defines a full shuffle. Below u32::MAX hosts it uses
+  seq/increasing_uniform.rs:21–108 with distr/uniform_int.rs:160–216.
+* seq/index.rs:240–282,435–458 selects Floyd sampling for two indices.
+
+Differences from the standard
+* Days orders declarations by count first and shares one seeded stream across random sets.
+* If any switch has multiple hosts, each random set shuffles the sorted host IDs and takes
+  a prefix. Source i in that permutation targets (i + ⌊n/2⌋) mod n. Even an empty prefix
+  consumes that shuffle.
+* With one host per switch, each member takes a separate two-index sample, so an empty
+  set consumes nothing. Structural pairings leave the stream unchanged.
+-/
 private def rotl64 (x r : UInt64) : UInt64 :=
   (x <<< r) ||| (x >>> (64 - r))
 
@@ -1007,7 +1031,7 @@ private def checkFlowSets (m : Manifest) : Except String Unit := do
     require f.line (s ≥ sec) s!"manifest flow {f.flowId} out of canonical key-kind order"
     sec := s
     if s == 1 then setFlows := setFlows.push f
-  if setFlows.isEmpty then return
+  if setFlows.isEmpty && m.emptyRandomSets == 0 then return
   if m.hosts.length < 2 then
     throw "flow sets require at least two configured host attachments"
   -- Build sorted host list and attachment grid `[switch rank][rack ordinal]`.
@@ -1019,6 +1043,10 @@ private def checkFlowSets (m : Manifest) : Except String Unit := do
   let grid := switchIds.map fun sw => (bySwitch.getD sw #[]).qsort (· < ·)
   let distinctSource := grid.any (·.size > 1)
   let mut rng := Xoshiro256.seedFromU64 m.seed
+  -- Empty declarations have no member rows. All of them sort before the first member.
+  for _ in [:m.emptyRandomSets] do
+    let (_, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng 0
+    rng := rng'
   let mut prevKey : Option (List Nat) := none
   let mut prevDup : Nat := 0
   let mut idx : Nat := 0
