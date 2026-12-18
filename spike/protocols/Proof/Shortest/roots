@@ -1,0 +1,16 @@
+days
+--start-from={impl core::cmp::Ord for crate::topos::route::MinScoredNode}::cmp
+--start-from={impl core::cmp::PartialOrd for crate::topos::route::MinScoredNode}::partial_cmp
+--start-from={impl core::cmp::PartialEq for crate::topos::route::MinScoredNode}::eq
+--include=petgraph::graph_impl::NodeIndex
+--include=core::tuple::_::eq
+-filter-trait-methods
+--include=core::tuple::_::partial_cmp
+--include=core::cmp::_::eq
+--no-dedup-serialized-ast
+topos::route::FatTreeSearch::serves
+topos::route::FatTreeSearch::search
+--include=petgraph::graph_impl::_::index
+--include=petgraph::graph_impl::_::max
+--include=petgraph::graph_impl::_::new
+topos::route::FatTreeSearch::path_from_came_from

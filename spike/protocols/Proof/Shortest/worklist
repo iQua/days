@@ -1,0 +1,8 @@
+# Production search. Preserve the neighbor callback and path recovery,
+# score ordering and endpoint guard. No outer traversal loop.
+Fun 8 9 12 13 14 15 17 18 19 20 21 30 31 32 39 40 41 42 47 51 52 55 63 67 68 73 75 83 84 90 91 99 100 101 105 106 109 224 225 226 229 230 234 236 237 239 243 266 267
+TraitDecl 1 3 4 5 6 7 8 10 11 19 20 21 33
+TraitImpl 4 6 7 8 9 11 12 14 15 19 20 23 24 29 40 41 42 43 44 48 49
+Type 0 2 3 6 8 9 13 14 15 16 17 19 25 57 58
+Fun 97 107 273
+Global 8 9 30
