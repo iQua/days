@@ -1,0 +1,11 @@
+days-executor
+-filter-trait-methods
+--opaque=crate::scalar::_::slices_mut
+--opaque=crate::scalar::_::host_pfc_first_eligible
+--include=core::convert::num::_::try_from
+--include=core::num::error::IntErrorKind
+--include=core::num::error::TryFromIntError
+--start-from=crate::scalar::TransitionState::host_pfc_claim_ready
+--start-from=crate::scalar::TransitionState::emit_from_host
+--start-from=crate::image::HostPfcState::is_paused
+--start-from=crate::image::FlowDescriptor::packet_priority
