@@ -1,3 +1,4 @@
+import Proof.Candidates
 import Proof.QueueSnapshot.Funs
 import Proof.QueueOrder.Iterator
 import Batteries.Tactic.OpenPrivate
@@ -95,40 +96,6 @@ theorem replay_candidates_refines (xs : Slice PacketDescriptor)
     simp [found, LeanGuard.Days.LinkReplay.candidate, packet,
       id, flow, bytes, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-private def allowed (retired : Std.HashSet (Nat × Nat)) (node : Nat)
-    (seen : Std.HashSet Nat) (p : Semantics.Packet) : Bool :=
-  0 < p.sizeBytes && p.sizeBytes < 2^64 && !seen.contains p.id && !retired.contains (node, p.id)
-
-private def valid (retired : Std.HashSet (Nat × Nat)) (node : Nat)
-    (seen : Std.HashSet Nat) (ps : List Semantics.Packet) : Prop :=
-  (ps.map (·.id)).Nodup ∧ ∀ p ∈ ps, allowed retired node seen p
-
-private theorem valid_cons (retired : Std.HashSet (Nat × Nat)) (node : Nat)
-    (seen : Std.HashSet Nat) (p : Semantics.Packet) (ps : List Semantics.Packet) :
-    valid retired node seen (p :: ps) ↔
-      allowed retired node seen p ∧ valid retired node (seen.insert p.id) ps := by
-  simp only [valid, List.map_cons, List.nodup_cons, List.mem_map, List.forall_mem_cons,
-    allowed, Std.HashSet.contains_insert, Bool.and_eq_true, Bool.not_eq_true',
-    Bool.or_eq_false_iff, beq_eq_false_iff_ne]
-  grind
-
-private theorem check_loop (retired : Std.HashSet (Nat × Nat)) (node selected : Nat)
-    (seen : Std.HashSet Nat) (ps : List Semantics.Packet)
-    (f : Semantics.Packet → Std.HashSet Nat → Except String (ForInStep (Std.HashSet Nat)))
-    (law : ∀ p seen, ∃ err, f p seen = if allowed retired node seen p then
-      .ok (.yield (seen.insert p.id)) else .error err) :
-    (forIn ps seen f >>= fun _ => pure (retired.insert (node, selected))) =
-      .ok (retired.insert (node, selected)) ↔ valid retired node seen ps := by
-  induction ps generalizing seen with
-  | nil => simp [valid, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  | cons p ps ih =>
-    obtain ⟨err, step⟩ := law p seen
-    rw [valid_cons, List.forIn_cons, step]
-    cases ok : allowed retired node seen p with
-    | false => simp [Bind.bind, Except.bind]
-    | true =>
-      simpa [Bind.bind, Except.bind, Pure.pure, Except.pure] using ih (seen.insert p.id)
-
 /-- Exact acceptance of the shared DRR/WRR candidate checker, including
     duplicate, retired and zero-byte descriptors. The checker records the
     selection and leaves the service decision to the separate scheduler. -/
@@ -142,18 +109,10 @@ theorem candidate_check_refines (xs : Slice PacketDescriptor) (out : Vec Schedul
   obtain ⟨actual, generate, vals⟩ := scheduler_packets_refines xs
   rw [run] at generate
   have eq : out = actual := by simpa using generate
-  rw [eq, vals, LeanGuard.Days.MechanismEventLog.checkRowCandidates]
-  refine Iff.trans (check_loop retired node selected ∅ (xs.val.map packet) _ ?_) ?_
-  · intro p seen
-    rcases Bool.eq_false_or_eq_true (decide (0 < p.sizeBytes) && decide (p.sizeBytes < 2^64))
-      with sz | sz <;>
-      rcases Bool.eq_false_or_eq_true (seen.contains p.id) with dup | dup <;>
-      rcases Bool.eq_false_or_eq_true (retired.contains (node, p.id)) with old | old <;>
-      simp only [allowed, LeanGuard.Shared.require, sz, dup, old] <;>
-      first | exact ⟨"", rfl⟩ | exact ⟨_, rfl⟩
-  · have upper (d : PacketDescriptor) : d.size_bytes.val < 18446744073709551616 := by
-      have := U64.le_max d.size_bytes
-      omega
-    simp [valid, allowed, packet, Function.comp_def, upper]
+  rw [eq, vals, Protocols.Candidates.check_iff]
+  have upper (d : PacketDescriptor) : d.size_bytes.val < 18446744073709551616 := by
+    have := U64.le_max d.size_bytes
+    omega
+  simp [packet, Function.comp_def, upper]
 
 end QueueSnapshotProof
