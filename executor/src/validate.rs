@@ -5741,7 +5741,15 @@ fn validate_packets_and_derive_delays(
     let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
     let mut required = BTreeSet::<(LinkId, NodeId)>::new();
     for packet in &image.initial_packets {
-        if flow_index.is_compute_flow(image, packet.flow) {
+        // Reuse the compute check's sender for tokens and feedback. Without
+        // stages the flow index has no generator table, so look up only the
+        // packet kinds that still need one.
+        let indexed = if flow_index.has_stage_generators() {
+            flow_index.generator_for_flow(image, packet.flow)
+        } else {
+            None
+        };
+        if indexed.is_some_and(is_compute_generator) {
             // A compute timer token names its timer event; it is never enqueued or transmitted.
             if packet.size_bytes != 0 || packet.kind != PacketKind::Data || packet.ecn_marked {
                 return Err(ValidationError::new(format!(
@@ -5769,17 +5777,22 @@ fn validate_packets_and_derive_delays(
                 packet.id, packet.kind
             )));
         }
-        if packet.kind.is_timer_token() {
+        let sender = || {
+            if let Some(sender) = indexed {
+                return Some(sender.generator);
+            }
             let source =
                 node(image, flow.source).expect("flow validation established the source node");
+            ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
+        };
+        if packet.kind.is_timer_token() {
             let owns_token =
-                ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
-                    .is_some_and(|generator| match (packet.kind, generator.kind) {
-                        (PacketKind::RocePacingTimer, FlowGeneratorKind::Roce(roce)) => {
-                            roce.pacing_timer_payload == packet.id
-                        }
-                        _ => false,
-                    });
+                sender().is_some_and(|generator| match (packet.kind, generator.kind) {
+                    (PacketKind::RocePacingTimer, FlowGeneratorKind::Roce(roce)) => {
+                        roce.pacing_timer_payload == packet.id
+                    }
+                    _ => false,
+                });
             if packet.size_bytes != 0 || !owns_token {
                 return Err(ValidationError::new(format!(
                     "timer token {:?} must be zero-byte NotECT state owned by its queue pair",
@@ -5789,11 +5802,8 @@ fn validate_packets_and_derive_delays(
             continue;
         }
         if matches!(packet.kind, PacketKind::DcqcnCnp(_)) {
-            let source =
-                node(image, flow.source).expect("flow validation established the source node");
-            let is_dcqcn =
-                ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
-                    .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
+            let is_dcqcn = sender()
+                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
             // A queue pair echoes ECN on its ACKs and never sends a CNP.
             if packet.size_bytes != 64 || !is_dcqcn {
                 return Err(ValidationError::new(format!(
@@ -5834,19 +5844,30 @@ fn validate_packets_and_derive_delays(
             }
             continue;
         }
-        if packet.kind.is_feedback() {
-            let source =
-                node(image, flow.source).expect("flow validation established the source node");
-            let state = &image.host_states[source.state_slot as usize];
-            if ascending_generator(state, flow.id).is_none() {
-                return Err(ValidationError::new(format!(
-                    "feedback packet {:?} for flow {:?} has no generator at source node {:?}",
-                    packet.id, flow.id, flow.source
-                )));
-            }
+        // validate_generators already bound TCP and RoCE replies to their
+        // senders. CNPs were checked above. Generic feedback still needs an owner.
+        if packet.kind == PacketKind::Feedback && sender().is_none() {
+            return Err(ValidationError::new(format!(
+                "feedback packet {:?} for flow {:?} has no generator at source node {:?}",
+                packet.id, flow.id, flow.source
+            )));
+        }
+        // Even a zero-frontier NACK can arm an unreleased stage's pacer.
+        if packet.kind.is_feedback()
+            && indexed.is_some_and(|sender| {
+                sender.stage.is_some_and(|stage| !stage.activated)
+                    && matches!(sender.kind, FlowGeneratorKind::Roce(_))
+            })
+        {
+            return Err(ValidationError::new(format!(
+                "feedback packet {:?} targets unreleased RoCE stage of flow {:?}",
+                packet.id, flow.id
+            )));
         }
         let mut cumulative_delay = 0_u64;
         let route = packet_route(flow, packet.kind);
+        // Liveness belongs to the packet. Every hop requires the same answer.
+        let live = !route.is_empty() && live_payloads.contains(&packet.id);
         let terminal = packet_terminal(flow, packet.kind);
         for (index, link_id) in route.iter().enumerate() {
             let link = link(image, *link_id).expect("validated flow route names an existing link");
@@ -5868,7 +5889,7 @@ fn validate_packets_and_derive_delays(
                     .expect("validated route has a direct target"),
             );
             insert_derived_delay(&mut possible, route, delay);
-            if live_payloads.contains(&packet.id) {
+            if live {
                 required.insert(route);
             }
         }

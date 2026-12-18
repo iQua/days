@@ -71,6 +71,7 @@ The checks that do exist each name the invariant they enforce. Some of them:
 | A pacing timer has the generator, payload and deadline it was armed with. | `PacingTimer has no matching generator` |
 | A pacing token not yet sent carries no ECN mark. | `flow ... unissued pacing token is ECN-marked` |
 | TCP and RoCE flows carry typed data packets. | `packet ... is generic Data on a ... flow ...` |
+| A RoCE stage awaiting dependencies has no resident ACK, NACK or generic feedback packet. PFC and credit returns act on the link and may still arrive. | `feedback packet ... targets unreleased RoCE stage of flow ...` |
 | A scheduled compute stage has its timer event and token, and its deadline is at least its duration. The release instant itself is not reconstructed. | `flow ... compute deadline precedes its duration`; `flow ... compute timer state ... is inconsistent with its release` |
 | An unreliable DCQCN receiver's CNPs are 64 bytes. | `flow ... DCQCN receiver requires a 64-byte CNP` |
 | WFQ finish tags are positive and ordered, and name exactly the waiting and in-service packets. | `... WFQ finish tag for waiting packet ... must be positive`, and related messages |
