@@ -1,0 +1,28 @@
+# Select complete callbacks at scalar.rs:2168,2179 and the payload allocator.
+PruneUnselectedFunctions
+# Tuple, options, identifiers, constant configuration, termination and next emission.
+Type 0 5 20 28 41 42 43 46 47 48 49 116 117
+TraitDecl 12
+TraitImpl 29 31 78 79 80
+# Duration then, stop filter and both actual call_once bodies.
+Fun 44 45 54 55
+# Payload allocation, checked address expression and constructor.
+Fun 13 52 57 84 104 283 284 285
+# Checked and saturating primitives.
+Fun 41 43 417
+# Actual derived equality used in the generator guard.
+TraitDecl 11
+TraitImpl 26 27
+Fun 40 81 82
+# Packet and event inputs and possible packet descriptors.
+Type 21 22 32 39 50 53 83 93 94 95 96 97 98
+# Generator, status and execution-error types with their field dependencies.
+Type 44 54 69 92 103 106 107 108 125 126 134 165 169 172 173 217
+Type 34 51 65 84
+# Source timer phase, child ordering and checked append.
+Type 9 11 33 198
+TraitDecl 22 30 32
+TraitImpl 129 164
+Fun 102 103 147 282 309 349 388 415 453 454 473 474
+# Labels consumed by LeanGuard's source checker and snapshot parser.
+Fun 14 15 16

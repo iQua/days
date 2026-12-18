@@ -1,0 +1,11 @@
+days-executor
+--no-dedup-serialized-ast
+scalar::TransitionState::host_packet_arrival
+scalar::allocate_payload_id
+--include=core::option::_::and_then
+--include=core::option::_::filter
+--include=core::bool::_::then
+-filter-trait-methods
+certificate_capture::witnesses::event_kind
+certificate_capture::packet_kind_name
+mechanism_trace::status
