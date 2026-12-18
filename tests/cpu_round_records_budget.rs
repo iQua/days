@@ -88,7 +88,7 @@ const MAX_MARGINAL_BYTES: u64 = 64 * 1024;
 fn open_loop_20ms_k4() -> PathBuf {
     let text =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
-            .expect("read the E1-long fixture");
+            .expect("read the 20 ms open-loop fixture");
     let substitutions = [
         ("\nk = 32\n", format!("\nk = {K}\n")),
         (
@@ -105,7 +105,7 @@ fn open_loop_20ms_k4() -> PathBuf {
         text.replace(from, to)
     });
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p18_cpu_round_records_budget_k{K}_{}.toml",
+        "cpu_round_records_budget_k{K}_{}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write the derived scenario");

@@ -8,7 +8,7 @@
 //!
 //! [topology]
 //! category = "SpectrumX"
-//! [topology.spectrum_x]            # H2's schema
+//! [topology.spectrum_x]
 //! # ...
 //!
 //! [workload.aicb]

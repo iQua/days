@@ -194,7 +194,7 @@ fn bits(totals: &CpuRunTotals) -> String {
 fn open_loop_20ms_k4() -> PathBuf {
     let text =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
-            .expect("read the E1-long fixture");
+            .expect("read the 20 ms open-loop fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -205,10 +205,8 @@ fn open_loop_20ms_k4() -> PathBuf {
         assert_eq!(text.matches(from).count(), 1, "{from:?}");
         text.replace(from, to)
     });
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p18_cpu_round_totals_k4_{}.toml",
-        std::process::id()
-    ));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cpu_round_totals_k4_{}.toml", std::process::id()));
     fs::write(&path, text).expect("write the derived scenario");
     path
 }
@@ -297,7 +295,7 @@ fn round_totals_equal_the_cli_fold_on_a_k4_open_loop_20ms_fabric() {
     let path = open_loop_20ms_k4();
     let image = lower(&path);
     let _ = fs::remove_file(&path);
-    check(&image, Some(300_000), "e1long_k4_300us");
+    check(&image, Some(300_000), "open_loop_20ms_k4_300us");
 }
 
 #[test]

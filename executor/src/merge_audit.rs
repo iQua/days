@@ -114,8 +114,8 @@ pub(crate) fn record(words: &[u64]) {
     let entries = rows.iter().map(|row| row.stream_entries).sum::<u64>();
     assert!(
         mismatches == 0 && nonempty == entries,
-        "P17 merge audit: the active lists are not the full rebuild's sets: {mismatches} \
-         mismatches; {entries} active stream entries against {nonempty} non-empty streams",
+        "active lists failed the full rebuild check with {mismatches} mismatches \
+         and {entries} active stream entries for {nonempty} non-empty streams",
     );
     let visibility = rows
         .iter()
@@ -123,7 +123,7 @@ pub(crate) fn record(words: &[u64]) {
         .sum::<u64>();
     assert!(
         visibility == 0,
-        "P18 ring-write audit: {visibility} channel rounds broke the visibility rule",
+        "ring writes violated the visibility rule in {visibility} channel rounds",
     );
     MERGE_AUDIT.with(|audit| *audit.borrow_mut() = Some(rows));
 }

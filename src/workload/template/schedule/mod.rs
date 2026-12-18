@@ -814,7 +814,7 @@ fn emit_optimizer<const CAPTURE: bool>(
         true,
     )?;
 
-    // Retain the exact counts and order of post-update child gathers (ruling 2).
+    // Retain the exact counts and order of post-update child gathers.
     let children = if expert_ag > 0 { 2 } else { 1 };
     for _ in 0..children {
         emitter.delay(1)?;

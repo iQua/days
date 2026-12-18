@@ -482,10 +482,9 @@ fn assert_0695_initial_plan(
             - shared_route_savings_bytes
             - wfq_state_bytes
             - unused_ledger_bytes,
-        "{backend} initial plan bytes, pre-T21 anchor plus the derived round-scratch region, \
-         the P14 PFC-offset params word, the P15 RoCE-offset params word and the P16 \
-         stage-offset params word, less the P17 generator stream ids, P18 staging and \
-         repeated routes, P21 WFQ metadata and unused TCP segment records",
+        "{backend} initial plan bytes must match the baseline plus round scratch and the \
+         PFC, RoCE and stage offset words, minus generator stream IDs, staging, \
+         duplicate routes, WFQ metadata and unused TCP segment records",
     );
 }
 

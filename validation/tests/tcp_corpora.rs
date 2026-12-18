@@ -390,7 +390,7 @@ fn a_campaign_filter_matching_no_corpus_selects_nothing() {
 }
 
 #[test]
-#[ignore = "explicit T24 corpus lowering; run before device conformance campaigns"]
+#[ignore = "lower all TCP corpora before device conformance campaigns"]
 fn full_tcp_corpora_lower_to_exact_tcp_images() {
     let mut lowered = Vec::new();
     for corpus in CAMPAIGN_CORPORA {
@@ -442,7 +442,7 @@ fn full_tcp_corpora_lower_to_exact_tcp_images() {
 }
 
 #[test]
-#[ignore = "explicit T24 four-backend execution campaign"]
+#[ignore = "compare full TCP corpus runs on all available backends"]
 fn full_tcp_corpora_are_byte_identical_across_available_backends() {
     let corpora = selected_campaign_corpora();
     let mut compared = Vec::new();
@@ -493,7 +493,7 @@ fn full_tcp_corpora_are_byte_identical_across_available_backends() {
 
         // Report only backends that completed the comparison for this fixture.
         eprintln!(
-            "T24 campaign: {} byte-identical across {} \
+            "TCP campaign: {} byte-identical across {} \
              (flows={} observed_packets={} departures={} arrivals={} pending_events={})",
             corpus.file,
             backends.join("/"),
@@ -515,7 +515,7 @@ fn full_tcp_corpora_are_byte_identical_across_available_backends() {
         "the campaign must compare at least one corpus"
     );
     eprintln!(
-        "T24 campaign: compared {} corpora: {}",
+        "TCP campaign: compared {} corpora: {}",
         compared.len(),
         compared.join(", ")
     );

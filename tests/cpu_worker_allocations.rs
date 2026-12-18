@@ -31,7 +31,7 @@ edges = [[0, 1], [1, 2]]
 hosts = [0, 2]
 duration = 0.004
 threading = "single"
-log_path = "logs/p18/one_way_chain"
+log_path = "logs/cpu/one_way_chain"
 
 [switch]
 port_rate = 10000000000
@@ -56,7 +56,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 
 fn write_scenario(name: &str, text: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p18_cpu_worker_allocations_{name}_{}.toml",
+        "cpu_worker_allocations_{name}_{}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write the scenario");
@@ -74,7 +74,7 @@ fn lower(name: &str, text: &str) -> SimulationImage {
 fn open_loop_20ms_k4() -> SimulationImage {
     let text =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
-            .expect("read the E1-long fixture");
+            .expect("read the 20 ms open-loop fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -85,7 +85,7 @@ fn open_loop_20ms_k4() -> SimulationImage {
         assert_eq!(text.matches(from).count(), 1, "{from:?}");
         text.replace(from, to)
     });
-    lower("e1long_k4", &text)
+    lower("open_loop_20ms_k4", &text)
 }
 
 /// Apply separate pool-wide limits to fresh and dropped buffers at each horizon.
@@ -106,7 +106,7 @@ fn check(label: &str, image: &SimulationImage, config: CpuConfig, short_ns: u64)
 #[test]
 fn batch_buffers_come_back_to_their_senders() {
     check(
-        "e1long k4, 2 workers",
+        "20 ms open-loop k4, 2 workers",
         &open_loop_20ms_k4(),
         CpuConfig {
             workers: 2,

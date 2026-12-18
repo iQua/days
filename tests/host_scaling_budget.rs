@@ -567,7 +567,7 @@ fn frontier_metal_plan_at_ci_sizes() {
 }
 
 #[test]
-#[ignore = "explicit P14 perf frontier-scale host budget: run with --release"]
+#[ignore = "frontier-scale host budget requires --release"]
 fn full_frontier_host_phases() {
     run_frontier(
         &FULL_FRONTIER,

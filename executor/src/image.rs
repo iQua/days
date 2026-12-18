@@ -1713,7 +1713,7 @@ mod tests {
         };
         assert!(
             !format!("{host:#?}").contains("pfc"),
-            "a host without host-link PFC keeps its pre-P15 Debug bytes"
+            "Debug output must omit the PFC field when host-link PFC is disabled"
         );
     }
 

@@ -40,7 +40,7 @@ fn gate_toml(k: usize, classes: &[u8], rto_ns: u64) -> String {
         format!("[{}]", words.join(", "))
     };
     let mut text = format!(
-        "# P16 H4 RESUME-scan gate: {k} RingAllReduce collectives, {} stage queue pairs per host.\n\
+        "# PFC RESUME scans with {k} RingAllReduce collectives and {} stage queue pairs per host.\n\
          seed = 42\n\
          edges = [[0, 1], [1, 2], [2, 3], [3, 4]]\n\
          hosts = [0, 1, 2, 3, 4]\n\
@@ -83,7 +83,7 @@ fn gate(k: usize, classes: &[u8]) -> SimulationImage {
 
 /// The gate image with a retransmission timeout of `rto_ns` on every queue pair (0: none).
 fn gate_with_timeout(k: usize, classes: &[u8], rto_ns: u64) -> SimulationImage {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p16_resume_bitsets");
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pfc_resume_bitsets");
     std::fs::create_dir_all(&directory).expect("scratch directory");
     let label = classes
         .iter()

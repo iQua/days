@@ -404,7 +404,7 @@ pub fn derive_fabric(
     )?;
     conf.require_value("L2_BACK_TO_ZERO", 0, "queue pairs are Go-back-N")?;
     conf.require_value("RATE_BOUND", 1, "queue pairs are paced at their rate")?;
-    conf.require_value("ACK_HIGH_PRIO", 0, "feedback rides the data class (D16)")?;
+    conf.require_value("ACK_HIGH_PRIO", 0, "ACKs and NACKs use the data class")?;
     let (line, error_rate) = conf.required("ERROR_RATE_PER_LINK")?;
     if !is_zero_decimal(error_rate) {
         return Err(AicbError::at(

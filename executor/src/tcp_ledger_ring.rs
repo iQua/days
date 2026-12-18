@@ -428,8 +428,8 @@ pub(crate) mod mirror {
                 let span = capacity.max(1);
                 debug_assert!(
                     head + keep < 2 * span,
-                    "R7 head {head} + keep {keep} exceeds the kernels' \
-                     single-conditional-subtraction bound {} at capacity {capacity}",
+                    "advancing the ledger head from {head} by {keep} exceeds the kernels' \
+                     single-subtraction bound of {} at capacity {capacity}",
                     2 * span - 1
                 );
                 words[LEDGER_META_HEAD] = ((head + keep) % span) as u64;

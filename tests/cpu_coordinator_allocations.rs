@@ -82,7 +82,7 @@ const MAX_MARGINAL_ALLOCATIONS: u64 = 64;
 fn open_loop_20ms_k4() -> PathBuf {
     let text =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
-            .expect("read the E1-long fixture");
+            .expect("read the 20 ms open-loop fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -94,7 +94,7 @@ fn open_loop_20ms_k4() -> PathBuf {
         text.replace(from, to)
     });
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p18_cpu_coordinator_allocations_k4_{}.toml",
+        "cpu_coordinator_allocations_k4_{}.toml",
         std::process::id()
     ));
     fs::write(&path, text).expect("write the derived scenario");

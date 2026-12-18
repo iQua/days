@@ -2161,7 +2161,7 @@ fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
     let image = switched_tcp_image(TcpCongestionControl::reno(MSS), SchedulerKind::Fifo, 1);
     let prefix =
         run_scalar_with_observations(&image, Some(exclusive_horizon_ns), ObservationMode::Summary)
-            .expect("reviewer scalar prefix must run");
+            .expect("Scalar must run the prefix for the stale RTO checkpoint");
     let mut checkpoint = checkpoint_image(&image, &prefix);
     // Execution removes superseded timers before the checkpoint.
     assert_eq!(
@@ -2174,14 +2174,14 @@ fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
         .iter()
         .copied()
         .find(|event| event.kind == EventKind::RetransmissionTimeout)
-        .expect("the reviewer prefix checkpoint arms one timer");
+        .expect("the prefix checkpoint must contain a live RTO");
     let state = &mut checkpoint.host_states[SOURCE.0 as usize];
     let mut residue = live;
     residue.key.time_ns = live
         .key
         .time_ns
         .checked_sub(1)
-        .expect("the reviewer timer deadline follows time zero");
+        .expect("the live RTO deadline must be after time zero");
     residue.key.origin_seq = state.next_origin_seq;
     residue.payload = PayloadId(
         checkpoint
@@ -2195,7 +2195,7 @@ fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
     state.next_origin_seq = state
         .next_origin_seq
         .checked_add(1)
-        .expect("the reviewer checkpoint leaves origin-sequence capacity");
+        .expect("the checkpoint needs an origin sequence for the stale RTO");
     checkpoint.initial_events.push(residue);
     checkpoint
         .initial_events
@@ -2203,7 +2203,7 @@ fn scalar_checkpoint_with_reclaimed_stale_rto_payload(
     assert_eq!(
         packetless_rto_count(&checkpoint),
         1,
-        "the reviewer checkpoint must carry one packetless legacy residue"
+        "the checkpoint must carry exactly one packetless stale RTO"
     );
     validate(&checkpoint, Backend::Scalar).expect("Scalar must accept its own checkpoint");
 
@@ -2243,13 +2243,13 @@ fn reclaimed_stale_rto(checkpoint: &SimulationImage) -> Event {
                     .iter()
                     .any(|packet| packet.id == event.payload)
         })
-        .expect("reviewer checkpoint retains its packetless stale RTO")
+        .expect("the checkpoint must retain its packetless stale RTO")
 }
 
 #[test]
 fn device_validators_accept_scalar_checkpoint_with_reclaimed_stale_rto_payload() {
     let checkpoint = scalar_checkpoint_with_reclaimed_stale_rto_payload(10_000);
-    validate_stale_rto_checkpoint_on_devices(&checkpoint, "the reviewer stale RTO checkpoint");
+    validate_stale_rto_checkpoint_on_devices(&checkpoint, "a packetless stale RTO checkpoint");
 }
 
 #[test]
@@ -2302,14 +2302,14 @@ fn device_validators_accept_stale_rto_horizon_multiplicity_and_resident_boundari
         .key
         .time_ns
         .checked_sub(1)
-        .expect("reviewer RTO follows time zero");
+        .expect("the stale RTO deadline must be after time zero");
 
     let mut past_exclusive_horizon = checkpoint.clone();
     past_exclusive_horizon.stop_time_ns = stale_rto
         .key
         .time_ns
         .checked_sub(2)
-        .expect("reviewer RTO follows the past-horizon boundary");
+        .expect("the stale RTO deadline must be at least 2 ns");
 
     let mut inside_horizon = checkpoint.clone();
     inside_horizon.stop_time_ns = stale_rto.key.time_ns;
@@ -2321,7 +2321,7 @@ fn device_validators_accept_stale_rto_horizon_multiplicity_and_resident_boundari
         .key
         .time_ns
         .checked_add(1)
-        .expect("reviewer RTO leaves room for a second timer");
+        .expect("the second stale RTO must fit 1 ns after the first");
     second_stale_rto.key.origin_seq = source_state.next_origin_seq;
     source_state.next_origin_seq = source_state
         .next_origin_seq
@@ -2379,7 +2379,7 @@ fn metal_executes_reclaimed_stale_rto_as_a_scalar_identical_noop() {
     let stale_rto_time = reclaimed_stale_rto(&checkpoint).key.time_ns;
     let exclusive_horizon = stale_rto_time
         .checked_add(1)
-        .expect("reviewer RTO can execute below u64::MAX");
+        .expect("the exclusive horizon must fit 1 ns after the stale RTO");
     let scalar = run_scalar_with_observations(
         &checkpoint,
         Some(exclusive_horizon),
@@ -2403,7 +2403,7 @@ fn cuda_executes_reclaimed_stale_rto_as_a_scalar_identical_noop() {
     let stale_rto_time = reclaimed_stale_rto(&checkpoint).key.time_ns;
     let exclusive_horizon = stale_rto_time
         .checked_add(1)
-        .expect("reviewer RTO can execute below u64::MAX");
+        .expect("the exclusive horizon must fit 1 ns after the stale RTO");
     let scalar = run_scalar_with_observations(
         &checkpoint,
         Some(exclusive_horizon),
@@ -2492,7 +2492,7 @@ fn tcp_images_validate_for_device_backends() {
     let image = tcp_image(TcpCongestionControl::reno(MSS), 8 * MSS);
     for backend in [Backend::Metal, Backend::Cuda] {
         validate(&image, backend)
-            .unwrap_or_else(|error| panic!("T24 {backend} TCP image must validate: {error}"));
+            .unwrap_or_else(|error| panic!("{backend} TCP Reno image must validate: {error}"));
     }
 }
 
@@ -3179,11 +3179,11 @@ fn ack_service_siblings_do_not_double_count_timer_installations() {
     };
     tcp.timer_generation = u64::MAX - 3;
 
-    validate(&image, Backend::Scalar).expect("reviewer ACK-sibling probe must validate for Scalar");
+    validate(&image, Backend::Scalar).expect("ACK service siblings must validate for Scalar");
     validate(&image, Backend::Cpu { workers: 2 })
-        .expect("reviewer ACK-sibling probe must validate for CPU");
+        .expect("ACK service siblings must validate for CPU");
     let scalar = run_scalar_with_observations(&image, Some(2), ObservationMode::Full)
-        .expect("reviewer ACK-sibling Scalar prefix must execute");
+        .expect("Scalar must execute the ACK service prefix");
     let cpu = run_cpu_with_observations(
         &image,
         Some(2),
@@ -3193,9 +3193,9 @@ fn ack_service_siblings_do_not_double_count_timer_installations() {
         },
         ObservationMode::Full,
     )
-    .expect("reviewer ACK-sibling CPU prefix must execute")
+    .expect("CPU must execute the ACK service prefix")
     .result;
-    assert_eq!(cpu, scalar, "reviewer ACK-sibling byte identity");
+    assert_eq!(cpu, scalar, "ACK service prefix byte identity");
     let FlowGeneratorKind::Tcp(tcp) = scalar.host_states[0].generators[0].kind else {
         unreachable!()
     };
@@ -3203,9 +3203,9 @@ fn ack_service_siblings_do_not_double_count_timer_installations() {
 
     let checkpoint = checkpoint_image(&image, &scalar);
     validate(&checkpoint, Backend::Scalar)
-        .expect("reviewer ACK-sibling checkpoint must validate for Scalar");
+        .expect("the ACK service checkpoint must validate for Scalar");
     validate(&checkpoint, Backend::Cpu { workers: 2 })
-        .expect("reviewer ACK-sibling checkpoint must validate for CPU");
+        .expect("the ACK service checkpoint must validate for CPU");
 }
 
 #[test]
