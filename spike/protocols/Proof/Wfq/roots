@@ -1,0 +1,11 @@
+days-executor
+scalar::wfq_complete
+scalar::wfq_record
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+--include=core::convert::num::_::try_from
+--include=core::num::error::TryFromIntError
+--include=core::option::_::branch
+--include=core::option::_::from_residual
+--opaque=crate::scalar::wfq_advance_virtual_time::{core::ops::function::FnOnce<_,_>}::call_once
+--include=core::option::_::map_or
+-filter-trait-methods
