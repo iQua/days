@@ -1729,6 +1729,7 @@ fn validate_pfc<'image>(
     }
 
     let mut missing_tags = BTreeMap::new();
+    let mut monitored_sp = false;
     for owner in image
         .nodes
         .iter()
@@ -1742,6 +1743,7 @@ fn validate_pfc<'image>(
             let (Some(egress_link), Some(pfc)) = (queue.egress_link, queue.pfc_state()) else {
                 continue;
             };
+            monitored_sp |= matches!(queue.scheduler, SchedulerKind::StaticPriority { .. });
             if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
                 if !wfq.packet_finish_times.is_empty() {
                     let switch = &image.switch_states[owner.state_slot as usize];
@@ -1774,6 +1776,9 @@ fn validate_pfc<'image>(
         }
     }
 
+    if monitored_sp {
+        validate_sp_pfc_priorities(image, flow_index)?;
+    }
     if !missing_tags.is_empty() {
         // A departed packet has no descriptor. Check all historical gaps in one route
         // pass, requiring another priority of the same WFQ class on this egress.
@@ -2870,6 +2875,64 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
             {
                 return Err(invalid());
             }
+        }
+    }
+    Ok(())
+}
+
+/// SP rows do not carry packet kind. On a split-priority flow, the writer
+/// assigns the feedback class to every monitored reverse egress. No data-class
+/// packet may be served there, including service already in progress at a cut.
+fn validate_sp_pfc_priorities(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+) -> Result<(), ValidationError> {
+    let mut forward = Vec::new();
+    for flow in &image.flows {
+        if flow.priority == flow.feedback_priority || flow.reverse_route.len() < 2 {
+            continue;
+        }
+        // One byte per link, reused across flows. Do not rescan a route per hop.
+        forward.resize(image.links.len(), false);
+        for link in &flow.route {
+            forward[link.0 as usize] = true;
+        }
+        // Generic feedback follows the reverse route but uses the data class.
+        // Ordinary out-of-band control arrivals never enter the scheduler.
+        let generic_from = flow_index
+            .packets_for_flow(image, flow.id)
+            .filter(|p| p.kind == PacketKind::Feedback)
+            .map(|p| flow_index.position(image, p.id).first_selection)
+            .min()
+            .unwrap_or(usize::MAX);
+        // Route validation establishes that all hops after the host are switch LPs.
+        for (hop, &link) in flow.reverse_route.iter().enumerate().skip(1) {
+            let source = image.links[link.0 as usize].source;
+            let slot = image.nodes[source.0 as usize].state_slot;
+            let Some(queue) = image.switch_states[slot as usize].queues.first() else {
+                continue;
+            };
+            if queue.egress_link != Some(link)
+                || queue.pfc_state().is_none()
+                || !matches!(queue.scheduler, SchedulerKind::StaticPriority { .. })
+            {
+                continue;
+            }
+            let serving_data = queue
+                .in_service
+                .and_then(|id| packet(image, id))
+                .is_some_and(|p| {
+                    p.flow == flow.id && flow.packet_priority(p.kind) == flow.priority
+                });
+            if forward[link.0 as usize] || hop >= generic_from || serving_data {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} has ambiguous SP PFC priority on reverse egress {link:?} (data {}, feedback {})",
+                    flow.id, flow.priority, flow.feedback_priority
+                )));
+            }
+        }
+        for link in &flow.route {
+            forward[link.0 as usize] = false;
         }
     }
     Ok(())
