@@ -1,0 +1,22 @@
+import Proof
+import Proof.Scheduler.Result
+
+#print axioms SchedulerProof.scheduler_packet_refines
+#print axioms SchedulerProof.scheduler_class_refines
+#print axioms SchedulerProof.scheduler_serves_head_refines
+#print axioms SchedulerProof.queue_serves_head_refines
+#print axioms SchedulerProof.head_selection_refines
+#print axioms SchedulerProof.sp_record_refines
+#print axioms SchedulerProof.sp_class_config_refines
+#print axioms SchedulerProof.packet_name_refines
+#print axioms SchedulerProof.packet_kind_refines
+#print axioms SchedulerProof.packet_priority_refines
+#print axioms SchedulerProof.switch_control_refines
+#print axioms SchedulerProof.host_control_refines
+#print axioms SchedulerProof.switch_paused_refines
+#print axioms SchedulerProof.host_paused_refines
+#print axioms SchedulerProof.switch_eligible_refines
+#print axioms SchedulerProof.host_eligible_refines
+#print axioms SchedulerProof.replay_eligible_refines
+
+audit_protocols

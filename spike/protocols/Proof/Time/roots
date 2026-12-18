@@ -1,0 +1,8 @@
+days-executor
+time::serialization_time_ns
+time::link_arrival_time_ns
+image::LinkDescriptor::delay_ns
+image::LinkDescriptor::arrival_time_ns
+--include=core::convert::num::_::try_from
+--extract-foreign-types
+--include=core::option::_::and_then
