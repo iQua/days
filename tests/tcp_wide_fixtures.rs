@@ -141,7 +141,7 @@ fn assert_primary_anchor(actual: Fingerprint) {
             bytes: PRIMARY_ANCHOR_BYTES,
             fnv1a64: PRIMARY_ANCHOR_FNV1A64,
         },
-        "E5 primary completion fingerprint moved (got bytes={} fnv1a64={:016x})",
+        "Reno q200 completion fingerprint moved (got bytes={} fnv1a64={:016x})",
         actual.bytes,
         actual.fnv1a64
     );
@@ -154,7 +154,7 @@ fn assert_cubic_anchor(actual: Fingerprint) {
             bytes: CUBIC_ANCHOR_BYTES,
             fnv1a64: CUBIC_ANCHOR_FNV1A64,
         },
-        "E5 CUBIC completion fingerprint moved (got bytes={} fnv1a64={:016x})",
+        "CUBIC q200 completion fingerprint moved (got bytes={} fnv1a64={:016x})",
         actual.bytes,
         actual.fnv1a64
     );
@@ -373,7 +373,7 @@ fn protocol_golden_csv(image: &SimulationImage, result: &RunResult) -> String {
                 row.ack_packets += 1;
                 row.ack_bytes += packet.size_bytes;
             }
-            _ => panic!("E5 contains only TCP data and ACK packets"),
+            _ => panic!("wide TCP fixtures contain only data and ACK packets"),
         }
     }
     for arrival in &result.arrivals {
@@ -398,7 +398,7 @@ fn protocol_golden_csv(image: &SimulationImage, result: &RunResult) -> String {
                 row.ack_drop_packets += 1;
                 row.ack_drop_bytes += packet.size_bytes;
             }
-            _ => panic!("E5 contains only TCP data and ACK packets"),
+            _ => panic!("wide TCP fixtures contain only data and ACK packets"),
         }
     }
     let diagnostics = result
@@ -622,17 +622,17 @@ final_cwnd_bytes,final_ssthresh_bytes,final_rto_ns\n",
             .per_flow
             .iter()
             .all(|observed| *observed <= FROZEN_PRIMARY_LEDGER_RECORDS_PER_FLOW_CAP),
-        "Scalar E5 per-flow ledger high-water exceeded the capped plan's \
+        "Scalar Reno q200 per-flow ledger high-water exceeded the capped plan's \
          {FROZEN_PRIMARY_LEDGER_RECORDS_PER_FLOW_CAP}-record capacity: max={max_per_flow}"
     );
     let aggregate_capacity = FLOW_COUNT * FROZEN_PRIMARY_LEDGER_RECORDS_PER_FLOW_CAP;
     assert!(
         ledger.aggregate <= aggregate_capacity,
-        "Scalar E5 aggregate ledger high-water {} exceeded capped-plan capacity {aggregate_capacity}",
+        "Scalar Reno q200 aggregate ledger high-water {} exceeded capped-plan capacity {aggregate_capacity}",
         ledger.aggregate
     );
     println!(
-        "E5 PRIMARY Scalar ledger high-water: maxPerFlow={max_per_flow} \
+        "Reno q200 Scalar ledger high-water: maxPerFlow={max_per_flow} \
          sumOfPerFlowPeaks={} perFlowCapacity={FROZEN_PRIMARY_LEDGER_RECORDS_PER_FLOW_CAP} \
          aggregateCapacity={aggregate_capacity}",
         ledger.aggregate
@@ -648,10 +648,10 @@ fn tcp_wide_generator_reproduces_committed_flow_set_fixtures() {
         .arg("--out-dir")
         .arg(output_dir.path())
         .output()
-        .expect("E5 generator must run");
+        .expect("wide TCP Reno generator must run");
     assert!(
         output.status.success(),
-        "E5 generator failed:\nstdout:\n{}\nstderr:\n{}",
+        "wide TCP Reno generator failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -670,10 +670,10 @@ fn tcp_wide_generator_reproduces_committed_flow_set_fixtures() {
         .arg("--out-dir")
         .arg(output_dir.path())
         .output()
-        .expect("E5 CUBIC generator must run");
+        .expect("wide TCP CUBIC generator must run");
     assert!(
         output.status.success(),
-        "E5 CUBIC generator failed:\nstdout:\n{}\nstderr:\n{}",
+        "wide TCP CUBIC generator failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -687,17 +687,23 @@ fn tcp_wide_generator_reproduces_committed_flow_set_fixtures() {
 #[test]
 fn tcp_wide_uses_generated_flow_sets() {
     for fixture in [PRIMARY_FIXTURE, CUBIC_FIXTURE, BACKUP_FIXTURE] {
-        let text =
-            std::fs::read_to_string(evaluation_path(fixture)).expect("E5 fixture must be readable");
-        let table = text.parse::<toml::Table>().expect("E5 fixture must parse");
+        let text = std::fs::read_to_string(evaluation_path(fixture))
+            .expect("wide TCP fixture must be readable");
+        let table = text
+            .parse::<toml::Table>()
+            .expect("wide TCP fixture must parse");
         assert!(
             !table.contains_key("flow"),
             "{fixture} must not use the round-1 explicit-flow form"
         );
         let flow_sets = table["flow_set"]
             .as_array()
-            .expect("E5 must use `[[flow_set]]`");
-        assert_eq!(flow_sets.len(), 1, "E5 needs one semantic flow set");
+            .expect("wide TCP fixtures must use `[[flow_set]]`");
+        assert_eq!(
+            flow_sets.len(),
+            1,
+            "each wide TCP fixture needs one semantic flow set"
+        );
         assert_eq!(flow_sets[0]["flow_count"].as_integer(), Some(8_192));
         assert_eq!(flow_sets[0]["pairing"].as_str(), Some("SwitchOffsetHalf"));
     }
@@ -714,7 +720,7 @@ rto_fires,final_cwnd_bytes,final_ssthresh_bytes,final_rto_ns";
 894219,5899120,235964800,549,698963,479,696163,70,2800,317,2,,,";
 
     let text = std::fs::read_to_string(evaluation_path(GOLDEN_VECTORS))
-        .expect("E5 protocol golden vectors must be committed");
+        .expect("Reno protocol golden vectors must be committed");
     let records = text
         .lines()
         .filter(|line| !line.starts_with('#'))
@@ -787,9 +793,11 @@ fn tcp_wide_fixtures_pin_the_frozen_contract() {
         (CUBIC_FIXTURE, 200, "CUBIC"),
         (BACKUP_FIXTURE, 256, "TCPReno"),
     ] {
-        let text =
-            std::fs::read_to_string(evaluation_path(fixture)).expect("E5 fixture must be readable");
-        let table = text.parse::<toml::Table>().expect("E5 fixture must parse");
+        let text = std::fs::read_to_string(evaluation_path(fixture))
+            .expect("wide TCP fixture must be readable");
+        let table = text
+            .parse::<toml::Table>()
+            .expect("wide TCP fixture must parse");
         assert_eq!(table["seed"].as_integer(), Some(51_001));
         assert_eq!(table["duration"].as_float(), Some(3.0));
         assert_eq!(table["topology"]["category"].as_str(), Some("FatTree"));
@@ -883,7 +891,7 @@ fn tcp_wide_projected_device_plans_fit_memory_budget() {
             derived_total as f64 / GIB_BYTES as f64
         );
         println!(
-            "E5 conservative host projection {fixture}: bytes={derived_total} gib={:.9} \
+            "wide TCP conservative host projection {fixture}: bytes={derived_total} gib={:.9} \
              headroom_bytes={}",
             derived_total as f64 / GIB_BYTES as f64,
             DEVICE_CAP_BYTES - derived_total
@@ -949,7 +957,7 @@ fn tcp_wide_exact_capped_metal_plans_match_the_frozen_classes() {
             .planes
             .iter()
             .find(|plane| plane.name == "remote_staging")
-            .expect("E5 Metal plan must report remote staging")
+            .expect("wide TCP Metal plan must report remote staging")
             .words as u128;
         // Streams write directly to rings, leaving a one-word staging placeholder.
         // Recover the original slot count from the heap plan, which uses the same
@@ -969,7 +977,7 @@ fn tcp_wide_exact_capped_metal_plans_match_the_frozen_classes() {
         .planes
         .iter()
         .find(|plane| plane.name == "remote_staging")
-        .expect("E5 legacy Metal plan must report remote staging")
+        .expect("wide TCP legacy Metal plan must report remote staging")
         .words as u128;
         assert_eq!(legacy_staging_words % 14, 0);
         let staging_slots = legacy_staging_words / 14;
@@ -1011,7 +1019,7 @@ fn tcp_wide_exact_capped_metal_plans_match_the_frozen_classes() {
             - shared_route_savings_bytes
             - wfq_state_bytes;
         println!(
-            "E5 exact capped Metal plan {fixture}: bytes={derived_total} gib={:.9} \
+            "wide TCP exact capped Metal plan {fixture}: bytes={derived_total} gib={:.9} \
              channel_slots={} service_slots={} generator_slots={} staging_slots={} \
              compact_reduction_bytes={compact_reduction_bytes} headroom_bytes={}",
             derived_total as f64 / GIB_BYTES as f64,
@@ -1027,7 +1035,7 @@ fn tcp_wide_exact_capped_metal_plans_match_the_frozen_classes() {
             .planes
             .iter()
             .find(|plane| plane.name == "tcp_state")
-            .expect("E5 Metal plan must report tcp_state")
+            .expect("wide TCP Metal plan must report tcp_state")
             .bytes as u128;
         assert_eq!(tcp_state_bytes % 8, 0);
         let tcp_words_per_flow = (tcp_state_bytes / 8) / FLOW_COUNT as u128;
@@ -1048,11 +1056,11 @@ fn tcp_wide_exact_capped_metal_plans_match_the_frozen_classes() {
 }
 
 #[test]
-#[ignore = "E5 primary flow-set scalar count/width gate: 8,192 x 1 MiB TCP flows to completion"]
+#[ignore = "check Scalar counts and width for 8,192 one-MiB Reno flows with 200-packet queues"]
 fn tcp_reno_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
     let image = lower(PRIMARY_FIXTURE);
     let run = run_scalar_rounds_with_observations(&image, None, ObservationMode::Summary)
-        .expect("primary E5 scalar round run must succeed");
+        .expect("Reno q200 Scalar round run must succeed");
 
     // Report the full Reno trajectory before the first comparison so a mismatch
     // leaves all counters available for diagnosis.
@@ -1106,11 +1114,11 @@ fn tcp_reno_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
     let last_round = run
         .rounds
         .last()
-        .expect("E5 must execute at least one round");
+        .expect("Reno q200 must execute at least one round");
     let anchor = fingerprint(&run.result);
 
     println!(
-        "E5 PRIMARY flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
+        "Reno q200 flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
          acked={acked} drops={} dataAttemptExcess={data_attempt_excess} rounds={} \
          transitions={transitions} weightedWidthNumerator={weighted_width_numerator} \
          weightedWidthCeiling={weighted_width_ceiling} wideTransitions={wide_transitions} \
@@ -1127,21 +1135,32 @@ fn tcp_reno_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
         anchor.fnv1a64,
     );
 
-    assert_eq!(completed, FLOW_COUNT, "every E5 flow must complete");
-    assert_eq!(demanded, TOTAL_BYTES, "E5 demand changed");
-    assert_eq!(acked, TOTAL_BYTES, "E5 ACKed bytes changed");
-    assert_eq!(bytes_in_flight, 0, "completed E5 must have no flight");
-    assert_eq!(armed_timers, 0, "completed E5 must have no armed timer");
-    assert!(run.result.resident_packets.is_empty(), "E5 must drain");
-    assert!(run.result.pending_events.is_empty(), "E5 must drain");
+    assert_eq!(completed, FLOW_COUNT, "every Reno q200 flow must complete");
+    assert_eq!(demanded, TOTAL_BYTES, "Reno q200 demand changed");
+    assert_eq!(acked, TOTAL_BYTES, "Reno q200 ACKed bytes changed");
+    assert_eq!(
+        bytes_in_flight, 0,
+        "completed Reno q200 flows must have no bytes in flight"
+    );
+    assert_eq!(
+        armed_timers, 0,
+        "completed Reno q200 flows must have no armed timers"
+    );
+    assert!(
+        run.result.resident_packets.is_empty(),
+        "Reno q200 must leave no resident packets"
+    );
+    assert!(
+        run.result.pending_events.is_empty(),
+        "Reno q200 must leave no pending events"
+    );
     assert_eq!(
         run.result.summary.dropped_packets, FROZEN_PRIMARY_DROPS,
-        "E5 flow-set fixture does not reproduce the frozen probe drops; stop and report"
+        "Reno q200 drop count differs from the frozen probe"
     );
     assert_eq!(
         data_attempt_excess, FROZEN_PRIMARY_DATA_ATTEMPT_EXCESS,
-        "E5 flow-set fixture does not reproduce the frozen inferred data-attempt excess; \
-         stop and report"
+        "Reno q200 inferred excess data attempts differ from the frozen probe"
     );
     assert_eq!(run.rounds.len(), FROZEN_PRIMARY_ROUNDS);
     assert_eq!(last_round.frontier_ns, PRIMARY_COMPLETION_NS);
@@ -1167,11 +1186,11 @@ fn tcp_reno_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
 }
 
 #[test]
-#[ignore = "E5 CUBIC scalar trajectory/width gate: 8,192 x 1 MiB TCP flows to completion"]
+#[ignore = "check Scalar trajectory and width for 8,192 one-MiB CUBIC flows with 200-packet queues"]
 fn tcp_cubic_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
     let image = lower(CUBIC_FIXTURE);
     let run = run_scalar_rounds_with_observations(&image, None, ObservationMode::Summary)
-        .expect("CUBIC E5 scalar round run must succeed");
+        .expect("CUBIC q200 Scalar round run must succeed");
 
     // Report the full CUBIC trajectory before comparing the frozen counters.
     let mut completed = 0_usize;
@@ -1217,11 +1236,11 @@ fn tcp_cubic_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
         .sourced_packets
         .saturating_sub(run.result.summary.received_packets);
     let data_attempt_excess = data_attempts.saturating_sub(original_segments);
-    let last_round = run.rounds.last().expect("CUBIC E5 must execute");
+    let last_round = run.rounds.last().expect("CUBIC q200 must execute");
     let anchor = fingerprint(&run.result);
 
     println!(
-        "E5 CUBIC flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
+        "CUBIC q200 flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
          acked={acked} drops={} dataAttemptExcess={data_attempt_excess} rounds={} \
          transitions={transitions} weightedWidthNumerator={weighted_width_numerator} \
          weightedWidthCeiling={weighted_width_ceiling} wideTransitions={wide_transitions} \
@@ -1238,16 +1257,25 @@ fn tcp_cubic_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
         anchor.fnv1a64,
     );
 
-    assert_eq!(completed, FLOW_COUNT, "every CUBIC E5 flow must complete");
-    assert_eq!(demanded, TOTAL_BYTES, "CUBIC E5 demand changed");
-    assert_eq!(acked, TOTAL_BYTES, "CUBIC E5 ACKed bytes changed");
-    assert_eq!(bytes_in_flight, 0, "completed CUBIC E5 must have no flight");
-    assert_eq!(armed_timers, 0, "completed CUBIC E5 must have no timer");
+    assert_eq!(completed, FLOW_COUNT, "every CUBIC q200 flow must complete");
+    assert_eq!(demanded, TOTAL_BYTES, "CUBIC q200 demand changed");
+    assert_eq!(acked, TOTAL_BYTES, "CUBIC q200 ACKed bytes changed");
+    assert_eq!(
+        bytes_in_flight, 0,
+        "completed CUBIC q200 flows must have no bytes in flight"
+    );
+    assert_eq!(
+        armed_timers, 0,
+        "completed CUBIC q200 flows must have no armed timers"
+    );
     assert!(
         run.result.resident_packets.is_empty(),
-        "CUBIC E5 must drain"
+        "CUBIC q200 must leave no resident packets"
     );
-    assert!(run.result.pending_events.is_empty(), "CUBIC E5 must drain");
+    assert!(
+        run.result.pending_events.is_empty(),
+        "CUBIC q200 must leave no pending events"
+    );
     assert_eq!(run.result.summary.dropped_packets, FROZEN_CUBIC_DROPS);
     assert_eq!(data_attempt_excess, FROZEN_CUBIC_DATA_ATTEMPT_EXCESS);
     assert_eq!(run.rounds.len(), FROZEN_CUBIC_ROUNDS);
@@ -1260,7 +1288,7 @@ fn tcp_cubic_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
     assert_eq!(weighted_width_ceiling, FROZEN_CUBIC_WEIGHTED_WIDTH_CEILING);
     assert!(
         weighted_width_ceiling >= 10_000,
-        "CUBIC E5 collapsed below the approved wide-row floor: {weighted_width_ceiling}"
+        "CUBIC q200 weighted width fell below the minimum: {weighted_width_ceiling}"
     );
     assert_eq!(wide_transitions, FROZEN_CUBIC_WIDE_TRANSITIONS);
     assert_eq!(
@@ -1275,11 +1303,11 @@ fn tcp_cubic_q200_flow_set_fixture_reproduces_the_frozen_scalar_probe() {
 }
 
 #[test]
-#[ignore = "E5 CUBIC Full-observation explicit retransmission gate"]
+#[ignore = "check CUBIC retransmissions with full observations and 200-packet queues"]
 fn tcp_cubic_q200_full_observation_retransmissions_are_frozen() {
     let run =
         run_scalar_rounds_with_observations(&lower(CUBIC_FIXTURE), None, ObservationMode::Full)
-            .expect("CUBIC E5 Full-observation scalar run must succeed");
+            .expect("CUBIC q200 Scalar run with full observations must succeed");
     let retransmissions = run
         .result
         .observed_packets
@@ -1291,7 +1319,7 @@ fn tcp_cubic_q200_full_observation_retransmissions_are_frozen() {
             )
         })
         .count() as u128;
-    let last_round = run.rounds.last().expect("CUBIC E5 must execute");
+    let last_round = run.rounds.last().expect("CUBIC q200 must execute");
     let completed = run
         .result
         .host_states
@@ -1305,7 +1333,7 @@ fn tcp_cubic_q200_full_observation_retransmissions_are_frozen() {
         })
         .count();
     println!(
-        "E5 CUBIC Full diagnostic: completed={completed}/{FLOW_COUNT} drops={} \
+        "CUBIC q200 Full diagnostic: completed={completed}/{FLOW_COUNT} drops={} \
          explicitRetransmissions={retransmissions} rounds={} completionNs={}",
         run.result.summary.dropped_packets,
         run.rounds.len(),
@@ -1320,10 +1348,10 @@ fn tcp_cubic_q200_full_observation_retransmissions_are_frozen() {
 }
 
 #[test]
-#[ignore = "E5 CUBIC completion anchor on CPU with 2 workers"]
+#[ignore = "CUBIC q200 completion anchor on CPU with 2 workers"]
 fn tcp_cubic_q200_completion_anchor_is_identical_on_cpu_x2() {
     let image = lower(CUBIC_FIXTURE);
-    validate(&image, Backend::Cpu { workers: 2 }).expect("E5 CUBIC CPU x2 validation failed");
+    validate(&image, Backend::Cpu { workers: 2 }).expect("CUBIC q200 CPU x2 validation failed");
     let run = run_cpu_with_observations(
         &image,
         None,
@@ -1334,16 +1362,19 @@ fn tcp_cubic_q200_completion_anchor_is_identical_on_cpu_x2() {
         },
         ObservationMode::Summary,
     )
-    .expect("E5 CUBIC CPU x2 run failed");
+    .expect("CUBIC q200 CPU x2 run failed");
     let anchor = fingerprint(&run.result);
-    let last_round = run.rounds().last().expect("E5 CUBIC CPU run must execute");
+    let last_round = run
+        .rounds()
+        .last()
+        .expect("CUBIC q200 CPU run must execute");
     let transitions = run
         .rounds()
         .iter()
         .map(|round| u128::from(round.semantic.events_processed))
         .sum::<u128>();
     println!(
-        "E5 CUBIC CPU x2 anchor: bytes={} fnv1a64={:016x} rounds={} \
+        "CUBIC q200 CPU x2 anchor: bytes={} fnv1a64={:016x} rounds={} \
          transitions={transitions} completionNs={}",
         anchor.bytes,
         anchor.fnv1a64,
@@ -1358,12 +1389,12 @@ fn tcp_cubic_q200_completion_anchor_is_identical_on_cpu_x2() {
 
 #[test]
 #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
-#[ignore = "E5 CUBIC completion anchor on production Metal with the capped device plan"]
+#[ignore = "CUBIC q200 completion anchor on production Metal with the capped device plan"]
 fn tcp_cubic_q200_completion_anchor_is_identical_on_metal() {
     use days_executor::{MetalConfig, MetalExecutor};
 
     let image = lower(CUBIC_FIXTURE);
-    validate(&image, Backend::Metal).expect("E5 CUBIC Metal validation failed");
+    validate(&image, Backend::Metal).expect("CUBIC q200 Metal validation failed");
     let executor = MetalExecutor::new().expect("Metal executor must initialize");
     let run = executor
         .run_with_observations(
@@ -1375,10 +1406,10 @@ fn tcp_cubic_q200_completion_anchor_is_identical_on_metal() {
             },
             ObservationMode::Summary,
         )
-        .expect("E5 CUBIC Metal completion run failed");
+        .expect("CUBIC q200 Metal completion run failed");
     let anchor = fingerprint(&run.result);
     println!(
-        "E5 CUBIC Metal anchor: bytes={} fnv1a64={:016x} rounds={} transitions={} \
+        "CUBIC q200 Metal anchor: bytes={} fnv1a64={:016x} rounds={} transitions={} \
          capacityRetries={}",
         anchor.bytes,
         anchor.fnv1a64,
@@ -1391,18 +1422,18 @@ fn tcp_cubic_q200_completion_anchor_is_identical_on_metal() {
     assert_eq!(run.transitions, FROZEN_CUBIC_TRANSITIONS as u64);
     assert!(
         run.capacity_retry_trace.is_empty(),
-        "E5 CUBIC's frozen capped plan must run without capacity repair: {:?}",
+        "CUBIC q200's frozen capped plan must run without capacity repair: {:?}",
         run.capacity_retry_trace
     );
 }
 
 #[test]
-#[ignore = "E5 primary completion anchor on CPU with 2 and 4 workers"]
+#[ignore = "Reno q200 completion anchor on CPU with 2 and 4 workers"]
 fn tcp_reno_q200_completion_anchor_is_identical_on_cpu_x2_and_x4() {
     let image = lower(PRIMARY_FIXTURE);
     for workers in [2_usize, 4] {
         validate(&image, Backend::Cpu { workers })
-            .unwrap_or_else(|error| panic!("E5 CPU x{workers} validation failed: {error}"));
+            .unwrap_or_else(|error| panic!("Reno q200 CPU x{workers} validation failed: {error}"));
         let run = run_cpu_with_observations(
             &image,
             None,
@@ -1413,11 +1444,11 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_cpu_x2_and_x4() {
             },
             ObservationMode::Summary,
         )
-        .unwrap_or_else(|error| panic!("E5 CPU x{workers} run failed: {error}"));
+        .unwrap_or_else(|error| panic!("Reno q200 CPU x{workers} run failed: {error}"));
         let anchor = fingerprint(&run.result);
-        let last_round = run.rounds().last().expect("E5 CPU run must execute");
+        let last_round = run.rounds().last().expect("Reno q200 CPU run must execute");
         println!(
-            "E5 PRIMARY CPU x{workers} anchor: bytes={} fnv1a64={:016x} rounds={} \
+            "Reno q200 CPU x{workers} anchor: bytes={} fnv1a64={:016x} rounds={} \
              transitions={} completionNs={}",
             anchor.bytes,
             anchor.fnv1a64,
@@ -1436,7 +1467,7 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_cpu_x2_and_x4() {
 
 #[test]
 #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
-#[ignore = "E5 primary completion anchor on production Metal with the capped device plan"]
+#[ignore = "Reno q200 completion anchor on production Metal with the capped device plan"]
 fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
     use days_executor::{
         ArenaOccupancyHighWater, MetalConfig, MetalExecutor,
@@ -1455,7 +1486,7 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
         );
         assert!(
             occupancy.high_water.iter().any(|observed| *observed > 0),
-            "{arena}: E5 must exercise the arena"
+            "{arena}: Reno q200 must exercise the arena"
         );
         for (entity, (&observed, &capacity)) in occupancy
             .high_water
@@ -1479,16 +1510,16 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
             .iter()
             .enumerate()
             .max_by_key(|(_, observed)| *observed)
-            .expect("E5 arena must have entities");
+            .expect("Reno q200 arena must have entities");
         println!(
-            "E5 PRIMARY capped Metal {arena} high-water: peak={peak} entity={peak_entity} \
+            "Reno q200 capped Metal {arena} high-water: peak={peak} entity={peak_entity} \
              capacityAtPeak={}",
             occupancy.capacities[peak_entity]
         );
     }
 
     let image = lower(PRIMARY_FIXTURE);
-    validate(&image, Backend::Metal).expect("E5 Metal validation failed");
+    validate(&image, Backend::Metal).expect("Reno q200 Metal validation failed");
     let executor = MetalExecutor::new().expect("Metal executor must initialize");
     let run = executor
         .run_with_observations(
@@ -1500,9 +1531,9 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
             },
             ObservationMode::Summary,
         )
-        .unwrap_or_else(|error| panic!("E5 Metal completion run failed: {error}"));
+        .unwrap_or_else(|error| panic!("Reno q200 Metal completion run failed: {error}"));
     let high_water = take_dominant_arena_high_water_for_testing()
-        .expect("completed E5 Metal attempt must publish arena high-water vectors");
+        .expect("completed Reno q200 Metal attempt must publish arena high-water vectors");
     assert_eq!(
         high_water.stream_records.high_water.len(),
         image.channels.len() + image.nodes.len() + image.flows.len()
@@ -1532,16 +1563,16 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
     );
     let channel_cap = TCP_WIDE_CAPACITY_CAPS
         .channel_events_per_stream
-        .expect("E5 capped plan must cap channel streams") as u64;
+        .expect("Reno q200 plan must bound channel streams") as u64;
     assert!(
         high_water.stream_records.capacities[..image.channels.len()]
             .iter()
             .all(|capacity| *capacity <= channel_cap),
-        "E5 channel-stream plan exceeded the authored cap"
+        "Reno q200 channel streams exceeded the configured cap"
     );
     let anchor = fingerprint(&run.result);
     println!(
-        "E5 PRIMARY Metal anchor: bytes={} fnv1a64={:016x} rounds={} transitions={} \
+        "Reno q200 Metal anchor: bytes={} fnv1a64={:016x} rounds={} transitions={} \
          capacityRetries={}",
         anchor.bytes,
         anchor.fnv1a64,
@@ -1554,17 +1585,17 @@ fn tcp_reno_q200_completion_anchor_is_identical_on_metal() {
     assert_eq!(run.transitions, FROZEN_PRIMARY_TRANSITIONS as u64);
     assert!(
         run.capacity_retry_trace.is_empty(),
-        "E5's frozen capped plan must run without capacity repair: {:?}",
+        "Reno q200's frozen capped plan must run without capacity repair: {:?}",
         run.capacity_retry_trace
     );
 }
 
 #[test]
-#[ignore = "E5 backup flow-set scalar count gate: 8,192 x 1 MiB TCP flows to completion"]
+#[ignore = "check Scalar counts for 8,192 one-MiB Reno flows with 256-packet queues"]
 fn tcp_reno_q256_flow_set_fixture_reproduces_the_frozen_counts() {
     let run =
         run_scalar_rounds_with_observations(&lower(BACKUP_FIXTURE), None, ObservationMode::Summary)
-            .expect("backup E5 scalar round run must succeed");
+            .expect("Reno q256 Scalar round run must succeed");
 
     let mut completed = 0_usize;
     let mut demanded = 0_u128;
@@ -1586,14 +1617,14 @@ fn tcp_reno_q256_flow_set_fixture_reproduces_the_frozen_counts() {
         .sourced_packets
         .saturating_sub(run.result.summary.received_packets);
     let data_attempt_excess = data_attempts.saturating_sub(original_segments);
-    let last_round = run.rounds.last().expect("E5 backup must execute");
+    let last_round = run.rounds.last().expect("Reno q256 must execute");
     let transitions = run
         .rounds
         .iter()
         .map(|round| u128::from(round.events_processed))
         .sum::<u128>();
     println!(
-        "E5 BACKUP flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
+        "Reno q256 flow-set diagnostic: completed={completed}/{FLOW_COUNT} demanded={demanded} \
          acked={acked} drops={} dataAttemptExcess={data_attempt_excess} rounds={} transitions={} \
          finalFrontierNs={} finalExclusiveHorizonNs={} residentPackets={} pendingEvents={}",
         run.result.summary.dropped_packets,
@@ -1617,11 +1648,11 @@ fn tcp_reno_q256_flow_set_fixture_reproduces_the_frozen_counts() {
 }
 
 #[test]
-#[ignore = "E5 primary Full-observation protocol golden-vector generation/identity gate"]
+#[ignore = "compare Reno protocol vectors for 200-packet queues with full observations"]
 fn tcp_reno_q200_protocol_golden_vectors_match() {
     let image = lower(PRIMARY_FIXTURE);
     let run = run_scalar_rounds_with_observations(&image, None, ObservationMode::Full)
-        .expect("E5 primary Full-observation scalar run must succeed");
+        .expect("Reno q200 Scalar run with full observations must succeed");
     let csv = protocol_golden_csv(&image, &run.result);
     let path = evaluation_path(GOLDEN_VECTORS);
     if std::env::var_os("DAYS_UPDATE_TCP_PROTOCOL_GOLDEN").is_some() {
@@ -1632,8 +1663,8 @@ fn tcp_reno_q200_protocol_golden_vectors_match() {
         csv.as_bytes(),
         std::fs::read(&path)
             .unwrap_or_else(|error| panic!("{} must be readable: {error}", path.display())),
-        "E5 protocol vectors moved; inspect the endpoint/work delta before regenerating"
+        "Reno protocol vectors changed. Inspect endpoint and work counts before regenerating"
     );
     let aggregate = csv.lines().last().expect("aggregate line");
-    println!("E5 protocol golden {aggregate}");
+    println!("Reno q200 protocol golden {aggregate}");
 }

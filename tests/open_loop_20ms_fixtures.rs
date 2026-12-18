@@ -212,8 +212,8 @@ fn the_emission_model_reproduces_the_frozen_open_loop_sourced_anchors() {
         assert_eq!(
             u128::from(per_flow) * u128::from(short.hosts),
             frozen_sourced,
-            "{name}: floor(20000/{interval_ns}) + 1 = {per_flow} per flow does not reproduce the \
-             frozen anchor; the model that authored E1-LONG's budgets is wrong"
+            "{name}: over 20 us the budget formula predicts floor(20000/{interval_ns}) + 1 = \
+             {per_flow} packets per flow, inconsistent with the frozen 20 us count"
         );
     }
 }
@@ -232,7 +232,7 @@ fn open_loop_20ms_changes_only_horizon_budget_and_log_path() {
             assert_eq!(
                 short.get(key),
                 long.get(key),
-                "{long_name}: must share E1's {key}"
+                "{long_name}: {key} must match the 20 us fixture"
             );
         }
         assert_eq!(
@@ -247,15 +247,14 @@ fn open_loop_20ms_changes_only_horizon_budget_and_log_path() {
             assert_eq!(
                 short_set.get(key),
                 long_set.get(key),
-                "{long_name}: must share E1's flow_set {key}"
+                "{long_name}: flow_set {key} must match the 20 us fixture"
             );
         }
         for key in ["initial_delay", "arr_dist", "pkt_size_dist"] {
             assert_eq!(
                 short_set["traffic"].get(key),
                 long_set["traffic"].get(key),
-                "{long_name}: must share E1's traffic {key} -- the interval especially, since the \
-                 achieved offered load is a property of it alone"
+                "{long_name}: traffic {key} must match the 20 us fixture to preserve pacing"
             );
         }
 
@@ -359,11 +358,11 @@ fn open_loop_20ms_stays_active_after_short_budget_drains() {
         let long_last = (long.packets_per_flow - 1) * long.interval_ns;
         assert!(
             open_loop_last * 100 < HORIZON_NS * 7,
-            "{name}: E1's budget was expected to drain inside 7% of the span, got {open_loop_last} ns"
+            "{name}: the 1,000-packet budget must drain before 7% of the span, got {open_loop_last} ns"
         );
         assert!(
             long_last * 1_000 >= HORIZON_NS * 999,
-            "{name}: E1-LONG traffic must persist past 99.9% of the span, got {long_last} ns"
+            "{name}: the last emission must reach at least 99.9% of the 20 ms span, got {long_last} ns"
         );
     }
 }
@@ -477,8 +476,8 @@ fn static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point() {
         } else {
             assert!(
                 overloaded > 0,
-                "{name}: this point is EXPECTED to overload under hash ECMP; if it no longer does, \
-                 the routing policy changed and the E1-LONG drop disclosure must be revisited"
+                "{name}: expected overloaded links under hash ECMP. Check the routing policy \
+                 and the measured drop counts for the 200 us prefixes"
             );
         }
     }
@@ -497,20 +496,26 @@ macro_rules! open_loop_20ms_anchor {
         $sourced:literal, $percent:literal, $dropped:literal, $bytes:literal, $fnv:literal
     ) => {
         #[test]
-        #[ignore = "explicit P12 E1-LONG anchor: see ANCHOR HORIZONS below"]
+        #[ignore = "checks 20 ms at 10% load and 200 us prefixes at higher loads"]
         fn $test() {
             let image = lower($fixture);
             let horizon: Option<u64> = $horizon;
             let scalar = scalar_run(&image, horizon);
-            assert_eq!(scalar.summary.sourced_packets, $sourced, "{} sourced", $fixture);
+            assert_eq!(
+                scalar.summary.sourced_packets, $sourced,
+                "{} sourced",
+                $fixture
+            );
             open_loop::Traffic::read($fixture).check_window(
-                &image, scalar.summary, horizon.unwrap_or(image.stop_time_ns), $percent,
+                &image,
+                scalar.summary,
+                horizon.unwrap_or(image.stop_time_ns),
+                $percent,
             );
             assert_eq!(
                 scalar.summary.dropped_packets, $dropped,
-                "{}: frozen drop count moved -- E1-LONG's loss is a structural property of static \
-                 ECMP on this matrix (see static_ecmp_cannot_sustain_this_matrix_above_the_ten_\
-                 percent_point), so a move here is a semantics change, not noise",
+                "{}: frozen drop count changed. Check static ECMP link pressure for this matrix \
+                 (see static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point)",
                 $fixture
             );
             assert_anchor(

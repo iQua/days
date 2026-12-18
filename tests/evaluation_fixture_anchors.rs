@@ -178,7 +178,8 @@ fn open_loop_load_sweep_varies_the_packet_interval() {
         assert_eq!(
             config["routing"]["policy"].as_str(),
             Some("FatTreeEcmp"),
-            "{name}: single-path routing concentrates cross-pod flows onto few cores (E1 k=32: 6 of 256, busiest 53%) — ECMP required for comparability"
+            "{name}: ECMP required for comparison. With k=32, single-path routing used \
+             6 of 256 cores and sent 53% of edge-switch pairs through one core"
         );
 
         let flow_set = &config["flow_set"][0];
@@ -216,7 +217,7 @@ fn open_loop_achieved_offered_load_matches_the_disclosed_values() {
 /// No packets drop in the first 20 us at any load. The longer run tests how
 /// the same static ECMP routes behave after queues have had time to fill.
 #[test]
-#[ignore = "explicit P12 E1 anchor: full 20 us horizon on all four points"]
+#[ignore = "runs all four open-loop loads for the full 20 us"]
 fn open_loop_anchors_are_drop_free_and_identical_across_local_backends() {
     const ANCHORS: [(&str, u64, u64, u128); 4] = [
         (
@@ -258,7 +259,8 @@ fn open_loop_anchors_are_drop_free_and_identical_across_local_backends() {
         );
         assert_eq!(
             scalar.summary.dropped_packets, 0,
-            "{name}: E1 must be drop-free; GeDES reports no queue overflow on this matrix"
+            "{name}: the 20 us open-loop run must be drop-free. GeDES reports no queue \
+             overflow on this matrix"
         );
         assert_anchor(
             name,
@@ -280,14 +282,14 @@ fn closed_reno_reuses_open_loop_fabric_and_pairing() {
     for key in ["topology", "switch", "link", "routing"] {
         assert_eq!(
             open_loop_90[key], closed_reno[key],
-            "E2 must share E1's {key}"
+            "closed-loop Reno must match the open-loop {key}"
         );
     }
     assert_eq!(closed_reno["seed"], open_loop_90["seed"]);
     assert_eq!(
         closed_reno["duration"].as_float(),
         Some(0.001_152),
-        "E2 needs the standing k=32 closed-loop horizon: 20 us is under two round trips"
+        "the k=32 Reno horizon is 1.152 ms because 20 us covers fewer than two round trips"
     );
     let flow_set = &closed_reno["flow_set"][0];
     assert_eq!(flow_set["flow_type"].as_str(), Some("TCP"));
@@ -296,7 +298,7 @@ fn closed_reno_reuses_open_loop_fabric_and_pairing() {
     assert_eq!(
         flow_set["traffic"]["pkt_size_dist"]["low"].as_integer(),
         Some(1_460),
-        "GeDES's as-shipped TCP payload, and E1's wire packet minus the same 80 B header"
+        "GeDES uses a 1,460 B TCP payload, the open-loop wire size minus the 80 B header"
     );
     assert_eq!(
         flow_set["traffic"]["size"].as_integer(),
@@ -306,7 +308,7 @@ fn closed_reno_reuses_open_loop_fabric_and_pairing() {
 }
 
 #[test]
-#[ignore = "explicit P12 E2 anchor: 50 us probe horizon, not the fixture's 1.152 ms"]
+#[ignore = "checks the first 50 us of the 1.152 ms closed-loop Reno run"]
 fn closed_reno_anchor_is_identical_across_local_backends() {
     let name = "tcp_reno_closed_k32.toml";
     let image = lower(name);
@@ -515,7 +517,7 @@ fn aqm_fixture_marks_below_a_tight_threshold_under_a_32_to_1_incast() {
 macro_rules! showcase_anchor {
     ($test:ident, $fixture:literal, $bytes:literal, $fnv:literal) => {
         #[test]
-        #[ignore = "explicit P12 showcase anchor: full horizon"]
+        #[ignore = "compares complete backend results over the full fixture horizon"]
         fn $test() {
             let image = lower($fixture);
             assert_anchor(
@@ -564,7 +566,7 @@ fn rack_local_matrix_uses_byte_limits_and_default_routing() {
         let config = fixture_table(&name);
         assert!(
             config.get("routing").is_none(),
-            "{name}: legacy has no equal-cost multipath, so E3 must stay on default routing"
+            "{name}: rack-local fixtures require default routing because legacy lacks ECMP"
         );
         assert_eq!(config["topology"]["fat_tree"]["k"].as_integer(), Some(32));
         assert_eq!(config["switch"]["port_rate"].as_integer(), Some(3_200_000));
@@ -592,7 +594,7 @@ fn rack_local_matrix_uses_byte_limits_and_default_routing() {
 /// Regeneration must preserve the exact rack-local traffic matrix.
 #[test]
 fn rack_local_generator_reproduces_the_committed_fixtures_byte_for_byte() {
-    let directory = std::env::temp_dir().join(format!("days-t21-e3-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("days-rack-local-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary output directory");
     let generator = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("configs/benchmarks/evaluation/gen_rack_local.py");
@@ -601,8 +603,8 @@ fn rack_local_generator_reproduces_the_committed_fixtures_byte_for_byte() {
         .arg("--out-dir")
         .arg(&directory)
         .status()
-        .expect("python3 must be available to regenerate E3");
-    assert!(status.success(), "E3 generator failed");
+        .expect("python3 must be available to regenerate the rack-local fixtures");
+    assert!(status.success(), "rack-local fixture generator failed");
     for arm in ["st", "mt"] {
         let name = format!("rack_local_{arm}.toml");
         let regenerated = std::fs::read(directory.join(&name)).expect("regenerated fixture");
@@ -616,7 +618,7 @@ fn rack_local_generator_reproduces_the_committed_fixtures_byte_for_byte() {
 }
 
 #[test]
-#[ignore = "explicit P12 E3 anchor: full 18 s simulated horizon, ~16.9k flows"]
+#[ignore = "runs the 16,896-flow rack-local matrix for all 18 simulated seconds"]
 fn rack_local_anchor_is_identical_across_local_backends() {
     let name = "rack_local_st.toml";
     let image = lower(name);
@@ -631,7 +633,7 @@ fn rack_local_anchor_is_identical_across_local_backends() {
 /// The rack-local fixtures differ only in the legacy threading settings.
 /// Days ignores these keys, so both inputs must lower to the same image.
 #[test]
-#[ignore = "explicit P12 E3 gate: lowers two 3.8 MB fixtures"]
+#[ignore = "lowers two 3.8 MiB rack-local fixtures"]
 fn rack_local_arms_lower_to_the_same_image() {
     let st = lower("rack_local_st.toml");
     let mt = lower("rack_local_mt.toml");
