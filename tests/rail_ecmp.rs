@@ -139,6 +139,21 @@ fn murmur3_matches_simais_hash() {
 }
 
 #[test]
+fn node_addresses_use_simais_unsigned_word_arithmetic() {
+    // The address sum crosses 2^32 first, then the shifted id itself wraps.
+    assert_eq!(simai_node_ip(0x00f4_ffff), 0xffff_ff01);
+    assert_eq!(simai_node_ip(0x00f5_0000), 1);
+    assert_eq!(simai_node_ip(0x0100_0000), 0x0b00_0001);
+    assert_eq!(simai_node_ip(u32::MAX), 0x0aff_ff01);
+
+    // One complete segment beyond the boundary. No host or graph allocation.
+    let rail = profile(0x00f5_0200);
+    let sport = RailProfile::simai_sport(0);
+    assert_eq!(rail.data_psw(0x00f5_0000, 0, sport), Some(20));
+    assert_eq!(rail.feedback_psw(0x00f5_0000, 0, sport), Some(35));
+}
+
+#[test]
 fn source_ports_wrap_as_simais_counter_does() {
     assert_eq!(RailProfile::simai_sport(0), 10_000);
     assert_eq!(RailProfile::simai_sport(55_535), 65_535);

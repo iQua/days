@@ -102,7 +102,8 @@ pub const fn simai_ecmp_hash(words: [u32; 3], seed: u32) -> u32 {
 
 /// SimAI's address of node `id` (`node_id_to_ip`, astra-sim frontend `common.h:146-149`).
 pub const fn simai_node_ip(id: u32) -> u32 {
-    0x0b00_0001 + (id / 256) * 0x0001_0000 + (id % 256) * 0x0000_0100
+    // SimAI's two octet terms sum to 256 * id in uint32_t arithmetic.
+    0x0b00_0001_u32.wrapping_add(id << 8)
 }
 
 /// SimAI's destination port of every RDMA flow (`entry.h:115`).
