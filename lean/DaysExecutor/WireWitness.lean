@@ -112,7 +112,7 @@ theorem illegal_ce_changes_rejected :
     ¬ WireEffectsValid image receiver delivered empty { delivery with observedPackets := [data] } ∧
     ¬ WireEffectsValid image receiver { delivered with ecnMarked := false } empty delivery ∧
     ¬ EventMarkValid image { wakeup with ecnMarked := true } := by
-  unfold RemoteEnvelope.Coherent EventMarkValid
+  unfold RemoteEnvelope.Coherent EventMarkValid service port
   decide
 
 /-- At import, a remote arrival and its transmission completion must agree.

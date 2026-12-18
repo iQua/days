@@ -228,7 +228,7 @@ theorem TimerUpdateValid.otherArms {image : SimulationImage State} {node : NodeD
     (others result.nextState).Perm (others state ++ emitted.map fun child =>
       ((image.packetIdentity child.payload).flow, ArmedTimer.mk (.tcp child.payload) child.key.timeNs)) := by
   have effect := h.1
-  simp only [FeedbackTimerEffect, if_pos hfeedback, Bool.and_eq_true, releasedTcpTimersMatch,
+  simp only [FeedbackTimerEffect, ite_eq_left hfeedback, Bool.and_eq_true, releasedTcpTimersMatch,
     decide_eq_true_eq] at effect
   exact effect.2.2.2.1.1
 

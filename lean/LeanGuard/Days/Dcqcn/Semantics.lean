@@ -188,8 +188,8 @@ decreasing_by
       cases h : state.increaseArmed
       · simp [increaseDue, h] at _hstop _hinc; omega
       · rfl
-    simp only [increaseDue, harmed, if_true] at _hstop _hinc ⊢
-    simp only [increaseFire, harmed, if_true, later]
+    simp only [increaseDue, harmed, ite_true] at _hstop _hinc ⊢
+    simp only [increaseFire, harmed, ite_true, later]
     split <;> omega
   · -- A decrease check: it was pending, and it clears the flag.
     have hpending : state.decreasePending = true := by
@@ -197,7 +197,7 @@ decreasing_by
       · simp [decreaseDue, h] at _hstop _hinc
         omega
       · rfl
-    simp only [hpending, if_true, decreaseCheck, Bool.false_eq_true, if_false]
+    simp only [hpending, ite_true, decreaseCheck, Bool.false_eq_true, ite_false]
     omega
 
 /-- The first instant of the decrease grid at or after `time`. -/

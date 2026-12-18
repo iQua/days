@@ -778,7 +778,7 @@ private theorem orderedQueueReachableShape_initial
   rcases hinitial with
     ⟨hpending, _, _, _, _, hcursor, _, _, hnodes, _⟩
   apply OrderedQueueReachableShape.initial
-  · simpa [orderedQueueImage] using hpending
+  · simpa [orderedQueueImage] using! hpending
   · have hstate := (hnodes orderedQueueNode orderedQueueNode_mem).1
     simpa [stateAt?, listGet?, orderedQueueImage, orderedQueueNode,
       orderedQueueInitialState] using (Option.some.inj hstate).symm

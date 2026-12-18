@@ -244,15 +244,6 @@ private theorem privatePayload_privateRelevant :
         privatePayloadWitnessState)
       privatePayload_witnessTransition rfl
       privatePayloadAlternateState.privateState
-  have halternateState :
-      ({ privateState := privatePayloadAlternateState.privateState
-         serviceQueue := privatePayloadWitnessState.serviceQueue
-         committedService := privatePayloadWitnessState.committedService
-         marked := privatePayloadWitnessState.marked } :
-        RoleState TinyQueueStateFamily .switch) =
-        privatePayloadAlternateState := by
-    rfl
-  rw [halternateState] at halternate
   rw [privatePayload_alternateTransition alternateResult halternate] at hsame
   exact (by decide : ¬ SameServiceSelectionResult
     (tinyQueuePrivatePayloadResult
@@ -355,14 +346,8 @@ private theorem erasure_notNonPreemptive :
       (tinyQueueErasurePreemptingResult
         erasureWitnessNode erasureWitnessEvent erasureWitnessState)
       erasure_witnessTransition
-  exact (by decide : ¬ CommittedServiceTransitionValid
-    erasureWitnessEvent
-    (tinyQueueErasurePreemptingResult
-      erasureWitnessNode erasureWitnessEvent erasureWitnessState).decisions
-    erasureWitnessState
-    (tinyQueueErasurePreemptingResult
-      erasureWitnessNode erasureWitnessEvent
-      erasureWitnessState).nextState) hwitness
+  have hcommitted : ([] : List PayloadId) = [12] := hwitness.2
+  cases hcommitted
 
 private theorem erasure_incomplete :
     ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage

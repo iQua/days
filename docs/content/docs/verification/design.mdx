@@ -135,21 +135,21 @@ declaration may use only Lean's three standard axioms, `propext`, `Classical.cho
 bash lean/scripts/audit-days-executor-axioms.sh
 ```
 
-Its summary lines on the current tree:
+The Lean 4.36 audit includes compiler-generated declarations in the following counts.
 
 ```text
 PASS forbidden-token scan
 MODULE_COUNT modules=40
-ROOT_COUNT root=DaysExecutor.remoteLowerBound_proved declarations=670
-ROOT_COUNT root=DaysExecutor.roundSerializability_proved declarations=842
-ROOT_COUNT root=DaysExecutor.runComposition_proved declarations=870
-ROOT_COUNT root=DaysExecutor.decisionPointScope_proved declarations=1341
-ROOT_COUNT root=DaysExecutor.intraRoundReordering_proved declarations=1005
-FIVE_ROOT_UNION declarations=1412
-KIND_COUNTS theorem=1375 def=1459 inductive=65 constructor=118 recursor=65 axiom=0 opaque=0 quotient=0 missing=0
-THEOREM_ROOT_COUNT roots=1024
+ROOT_COUNT root=DaysExecutor.remoteLowerBound_proved declarations=681
+ROOT_COUNT root=DaysExecutor.roundSerializability_proved declarations=862
+ROOT_COUNT root=DaysExecutor.runComposition_proved declarations=890
+ROOT_COUNT root=DaysExecutor.decisionPointScope_proved declarations=1370
+ROOT_COUNT root=DaysExecutor.intraRoundReordering_proved declarations=1025
+FIVE_ROOT_UNION declarations=1441
+KIND_COUNTS theorem=1336 def=1470 inductive=65 constructor=118 recursor=65 axiom=0 opaque=0 quotient=0 missing=0
+THEOREM_ROOT_COUNT roots=1022
 AXIOM_UNION [propext, Classical.choice, Quot.sound]
-PASS audited_declarations=3082
+PASS audited_declarations=3054
 ```
 
 This proof surface and trace replay answer different questions: the former reasons about the

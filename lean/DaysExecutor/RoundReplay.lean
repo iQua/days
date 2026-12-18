@@ -293,7 +293,7 @@ theorem descriptorStoreSorted_of_ownedStoresEquivalent
   have hdescriptors :
       (left.map fun entry => entry.descriptor.id) =
         right.map fun entry => entry.descriptor.id := by
-    simpa only [List.map_map, Function.comp_apply] using hdescriptorsRaw
+    simpa only [List.map_map] using! hdescriptorsRaw
   have hleft :
       (left.map fun entry => entry.descriptor.id).Pairwise (· < ·) := by
     exact List.pairwise_map.mpr hsorted
@@ -338,7 +338,7 @@ theorem descriptorStoreCoherent_of_ownedStoresEquivalent
     have hids :
         (left.map fun entry => entry.descriptor.id) =
           right.map fun entry => entry.descriptor.id := by
-      simpa only [List.map_map, Function.comp_apply] using hidsRaw
+      simpa only [List.map_map] using! hidsRaw
     rw [← hids]
     exact hcoherent.2.1
   · intro rightEntry hright

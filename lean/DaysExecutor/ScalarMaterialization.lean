@@ -165,7 +165,7 @@ theorem materializeScalarResult_available
       · simp [after, materializeScalarResult, hne]
       · unfold after materializeScalarResult
         simp only
-        rw [if_neg hid]
+        rw [ite_eq_right hid]
   have hcore :
       AvailableEventStepCore image transition event before after :=
     ⟨hevent, node, hnode, result, htarget, htransition,

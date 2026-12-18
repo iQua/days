@@ -1,4 +1,5 @@
 import LeanGuard.Shared.Cli
+import LeanGuard.Shared.Csv
 
 namespace LeanGuard.Legacy.LegacyClock
 
@@ -8,7 +9,7 @@ an observed deadline. Zero is the simulator's default (no quantization). -/
 def parseQuantum (args : List String) : Except String (Nat × List String) := do
   match args with
   | "--time-quantum-ns" :: value :: rest =>
-      let some q := value.toNat? | throw "invalid time quantum"
+      let some q := Shared.parseDecimal? value | throw "invalid time quantum"
       if q > 18446744073709551615 then throw "time quantum exceeds u64"
       pure (q, rest)
   | _ => pure (0, args)

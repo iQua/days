@@ -4,7 +4,7 @@ namespace LeanGuard.Shared
 
 def stripCR (s : String) : String :=
   if s.endsWith "\r" then
-    s.dropRight 1
+    (s.dropEnd 1).copy
   else
     s
 
@@ -20,7 +20,7 @@ private def mkIndex (header : String) : Except String (Std.HashMap String Nat) :
     throw "line 1: unsupported CSV header: use unquoted printable ASCII or tabs"
   let mut idx : Std.HashMap String Nat := ∅
   for column in splitCsvLine header do
-    let name := column.trim
+    let name := column.trimAscii.copy
     let (duplicate, next) := idx.containsThenInsertIfNew name idx.size
     if duplicate then throw s!"line 1: duplicate column: {name}"
     idx := next
@@ -54,7 +54,7 @@ Required columns may have blank values when the family parser permits them. -/
   let missing := required.filter (fun name => !idx.contains name)
   unless missing.isEmpty do
     throw s!"line 1: {missingMessage}: {", ".intercalate missing}"
-  let data := data.map String.trim |>.filter (· != "")
+  let data := data.map (·.trimAscii.copy) |>.filter (· != "")
   if data.isEmpty && !allowEmpty then throw "line 1: expected at least one data row"
   parseDataRows parseRow idx 2 data []
 
@@ -65,7 +65,7 @@ def getField (idx : Std.HashMap String Nat) (fields : Array String) (name : Stri
   | some i =>
       match fields[i]? with
       | none => throw s!"row has no column index {i} for {name}"
-      | some v => pure v.trim
+      | some v => pure v.trimAscii.copy
 
 def getOptionalField (idx : Std.HashMap String Nat) (fields : Array String) (name : String) :
     Except String String := do
@@ -74,10 +74,19 @@ def getOptionalField (idx : Std.HashMap String Nat) (fields : Array String) (nam
   | some i =>
       match fields[i]? with
       | none => throw s!"row has no column index {i} for {name}"
-      | some v => pure v.trim
+      | some v => pure v.trimAscii.copy
+
+/-- Trace fields and numeric options use decimal digits without Lean's digit separators. -/
+def parseDecimal? (s : String) : Option Nat := do
+  guard (!s.isEmpty)
+  let mut n := 0
+  for c in s do
+    guard c.isDigit
+    n := n * 10 + (c.toNat - '0'.toNat)
+  return n
 
 def parseNat (s : String) : Except String Nat :=
-  match s.toNat? with
+  match parseDecimal? s with
   | some n => pure n
   | none => throw s!"invalid Nat: '{s}'"
 

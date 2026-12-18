@@ -93,7 +93,7 @@ theorem appearsBefore_erase_other
         · exact False.elim (hleft hremovedLeft)
         · exact hbeforeTail
       · simp only [List.erase_cons]
-        rw [if_neg (by simpa using hhead)]
+        rw [ite_eq_right (by simpa using hhead)]
         rw [appearsBefore_cons_iff]
         rcases hbefore with hfirst | htail
         · exact Or.inl ⟨hfirst.1,

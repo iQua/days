@@ -3,6 +3,7 @@ import LeanGuard.Days.DcqcnEventLog
 import LeanGuard.Days.RoceEventLog
 import LeanGuard.Days.RoceStages
 
+open LeanGuard.Shared (parseDecimal?)
 open LeanGuard.Days.RoceEventLog
 
 def usage : String :=
@@ -41,11 +42,11 @@ def parseOptions : List String → Option Options
       let options ← parseOptions rest
       if options.collective.isSome then none else some { options with collective := some path }
   | "--horizon-ns" :: value :: rest => do
-      let horizon ← value.toNat?
+      let horizon ← parseDecimal? value
       let options ← parseOptions rest
       if options.horizon.isSome then none else some { options with horizon := some horizon }
   | value :: rest => do
-      let stop ← value.toNat?
+      let stop ← parseDecimal? value
       let options ← parseOptions rest
       if options.stop.isSome then none else some { options with stop := some stop }
 

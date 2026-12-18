@@ -555,7 +555,7 @@ theorem releaseOwnedReference_preserves_sorted
       by_cases hid : first.descriptor.id = reference.descriptor.id
       · let remaining := first.owners.erase reference.owner
         by_cases hempty : remaining.isEmpty
-        · simpa [releaseOwnedReference, hid, remaining, hempty] using htail
+        · simpa [releaseOwnedReference, hid, remaining, hempty, DescriptorStoreSorted] using htail
         · simpa [releaseOwnedReference, hid, remaining, hempty,
             DescriptorStoreSorted] using hsorted
       · simp only [releaseOwnedReference, hid, ↓reduceIte]

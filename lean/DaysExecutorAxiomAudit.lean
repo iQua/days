@@ -1,6 +1,6 @@
 import DaysExecutor
 import Lean.Elab.Command
-import Lean.Util.CollectAxioms
+import Lean.Util.FoldConsts
 import Lean.Util.Path
 
 /-!
@@ -50,37 +50,66 @@ def declarationKind : ConstantInfo → String
   | .inductInfo _ => "inductive"
   | .quotInfo _ => "quotient"
 
+private structure DependencyGraph where
+  edges : Std.HashMap Name NameSet := {}
+  axioms : NameSet := {}
+  deriving Inhabited
+
+/-- Imported axiom summaries can omit dependencies through recursive constructors.
+Read the direct edges once from checked types, bodies and constructors. -/
+private partial def DependencyGraph.add (graph : DependencyGraph) (env : Kernel.Environment)
+    (name : Name) : Except Name DependencyGraph := do
+  if graph.edges.contains name then return graph
+  let some info := env.find? name | throw name
+  let deps := info.getUsedConstantsAsSet
+  let mut graph := { graph with edges := graph.edges.insert name deps }
+  if info.isAxiom then graph := { graph with axioms := graph.axioms.insert name }
+  for dep in deps do
+    graph ← graph.add env dep
+  return graph
+
+private partial def DependencyGraph.closure (graph : DependencyGraph) (name : Name)
+    (seen : NameSet := {}) : NameSet := Id.run do
+  if seen.contains name then return seen
+  let mut seen := seen.insert name
+  for dep in graph.edges[name]! do
+    seen := graph.closure dep seen
+  return seen
+
 run_cmd do
   let env ← getEnv
   let declarations ← projectDeclarations env
+  let mut graph : DependencyGraph := {}
+  for name in declarations do
+    match graph.add env.checked.get name with
+    | .ok next => graph := next
+    | .error dep => throwError m!"MISSING_DEPENDENCY declaration={name} dependency={dep}"
 
-  -- Use the same kernel traversal as #print axioms for both the old counts and the full audit.
   let mut familyClosure := NameSet.empty
   for root in familyRoots do
     unless declarations.contains root do
       throwError m!"MISSING_ROOT name={root}"
-    let (_, state) := ((CollectAxioms.collect root).run env).run {}
-    let closure := declarations ∩ state.visited
+    let closure := declarations ∩ graph.closure root
     familyClosure := familyClosure ∪ closure
     logInfo m!"ROOT_COUNT root={root} declarations={closure.toArray.size}"
   logInfo m!"FIVE_ROOT_UNION declarations={familyClosure.toArray.size}"
 
   let allowed := NameSet.ofList [``propext, ``Quot.sound, ``Classical.choice]
   let mut axiomUnion := NameSet.empty
-  let mut axiomDecls := 0
-  let mut defDecls := 0
-  let mut theoremDecls := 0
-  let mut publicRoots := 0
-  let mut opaqueDecls := 0
-  let mut constructorDecls := 0
-  let mut recursorDecls := 0
-  let mut inductiveDecls := 0
-  let mut quotientDecls := 0
+  let mut axiomDecls : Nat := 0
+  let mut defDecls : Nat := 0
+  let mut theoremDecls : Nat := 0
+  let mut publicRoots : Nat := 0
+  let mut opaqueDecls : Nat := 0
+  let mut constructorDecls : Nat := 0
+  let mut recursorDecls : Nat := 0
+  let mut inductiveDecls : Nat := 0
+  let mut quotientDecls : Nat := 0
   let sortedDeclarations := declarations.toArray.qsort Name.lt
   for name in sortedDeclarations do
     let some info := env.checked.get.find? name
       | throwError m!"MISSING_DECLARATION name={name}"
-    let axioms := (← collectAxioms name).qsort Name.lt
+    let axioms := (graph.axioms ∩ graph.closure name).toArray.qsort Name.lt
     for usedAxiom in axioms do
       unless allowed.contains usedAxiom do
         throwError m!"FORBIDDEN_AXIOM declaration={name} axiom={usedAxiom}; \

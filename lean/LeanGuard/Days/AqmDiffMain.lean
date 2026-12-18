@@ -10,6 +10,7 @@ import LeanGuard.Days.Test.Rng
   mutations for each input and mutation kind. Both checkers receive the same parsed rows,
   so this comparison excludes their shared CSV parser. -/
 
+open LeanGuard.Shared (parseDecimal?)
 open LeanGuard.Days.AqmEventLog
 open LeanGuard.Days.Test
 open LeanGuard.Days.Semantics
@@ -205,7 +206,7 @@ def main (args : List String) : IO UInt32 := do
               IO.eprintln s!"REJECT: {error}"
               pure 1
   | "mutate" :: seed :: perKind :: paths =>
-      match seed.toNat?, perKind.toNat? with
+      match parseDecimal? seed, parseDecimal? perKind with
       | some seed, some perKind => runMutate seed perKind paths
       | _, _ =>
           IO.eprintln usage

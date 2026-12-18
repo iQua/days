@@ -28,9 +28,9 @@ jobs:
           path: |
             ~/.elan
             lean/.lake
-          key: ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
+          key: ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain') }}-${{ hashFiles('lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
           restore-keys: |
-            ${{ runner.os }}-leanguard-
+            ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain') }}-
 
       - name: Install elan
         run: |

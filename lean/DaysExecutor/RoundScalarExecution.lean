@@ -43,7 +43,7 @@ theorem childReferencesAvailable_of_wellFormed
   have hcount :
       (machineOwnedReferencesFor image machine target).count
         (ownedEventReference image child) = 1 := by
-    rw [hnodup.count, if_pos howned]
+    rw [hnodup.count, ite_eq_left howned]
   have hmatch := hwellFormed.2.2.2.2.2.1 target htarget
   refine ⟨target, htarget, htargetEq.symm, ?_⟩
   rw [← hmatch.1 (ownedEventReference image child) howned]
@@ -185,7 +185,7 @@ theorem localRoundStep_materializes_scalar
         exact (hcpuOther other hother hid).1.trans (hlocal other hother)
       · unfold scalarAfter materializeLocalScalarStep
         simp only
-        rw [if_neg hid]
+        rw [ite_eq_right hid]
     · rcases hcpuOutput with
         ⟨hcpuSummary, hcpuObserved, hcpuDepartures, hcpuArrivals⟩
       refine ⟨?_, ?_, ?_, ?_⟩
