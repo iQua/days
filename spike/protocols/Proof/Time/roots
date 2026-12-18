@@ -6,3 +6,5 @@ image::LinkDescriptor::arrival_time_ns
 --include=core::convert::num::_::try_from
 --extract-foreign-types
 --include=core::option::_::and_then
+image::RemoteChannel::for_packet_link
+image::RemoteChannel::for_packet_link_to

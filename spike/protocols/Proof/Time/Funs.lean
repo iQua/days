@@ -164,4 +164,37 @@ def image.LinkDescriptor.arrival_time_ns
   time.link_arrival_time_ns start_time_ns bytes self.rate_bps
     self.propagation_ns
 
+/-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link_to]:
+    Source: 'executor/src/image.rs', lines 1435:4-1447:5
+    Visibility: public -/
+def image.RemoteChannel.for_packet_link_to
+  (link : image.LinkDescriptor) (target : event.NodeId)
+  (min_packet_size_bytes : Std.U64) :
+  Result (core.result.Result image.RemoteChannel time.TimeError)
+  := do
+  let r ← image.LinkDescriptor.delay_ns link min_packet_size_bytes
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok
+      {
+        source := link.source,
+        target,
+        link := link.id,
+        event_kind := event.EventKind.RemoteArrival,
+        min_delay_ns := val
+      })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      image.RemoteChannel (core.convert.FromSame time.TimeError) residual
+
+/-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link]:
+    Source: 'executor/src/image.rs', lines 1427:4-1432:5
+    Visibility: public -/
+def image.RemoteChannel.for_packet_link
+  (link : image.LinkDescriptor) (min_packet_size_bytes : Std.U64) :
+  Result (core.result.Result image.RemoteChannel time.TimeError)
+  := do
+  image.RemoteChannel.for_packet_link_to link link.target min_packet_size_bytes
+
 end RustTime

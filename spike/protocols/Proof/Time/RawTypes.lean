@@ -45,6 +45,18 @@ def event.NodeId := Std.U64
 @[reducible]
 def event.LinkId := Std.U64
 
+/-- [days_executor::event::EventKind]
+    Source: 'executor/src/event.rs', lines 67:0-83:1
+    Visibility: public -/
+@[discriminant u16]
+inductive event.EventKind where
+| PacketArrival : event.EventKind
+| TxReady : event.EventKind
+| TxComplete : event.EventKind
+| RemoteArrival : event.EventKind
+| RetransmissionTimeout : event.EventKind
+| PacingTimer : event.EventKind
+
 /-- [days_executor::image::LinkDescriptor]
     Source: 'executor/src/image.rs', lines 1389:0-1398:1
     Visibility: public -/
@@ -73,5 +85,15 @@ inductive time.TimeError where
 | ZeroRate : time.TimeError
 | SerializationOverflow : time.TimeError
 | ArrivalOverflow : time.TimeError
+
+/-- [days_executor::image::RemoteChannel]
+    Source: 'executor/src/image.rs', lines 1415:0-1423:1
+    Visibility: public -/
+structure image.RemoteChannel where
+  source : event.NodeId
+  target : event.NodeId
+  link : event.LinkId
+  event_kind : event.EventKind
+  min_delay_ns : Std.U64
 
 end RustTime
