@@ -108,7 +108,7 @@ pub fn check_load(name: &str, nominal: u32, horizon_ns: u64, budget_packets: u64
         30 => (411, 29.975_669_1, 30.8),
         60 => (205, 60.097_561_0, 61.6),
         90 => (137, 89.927_007_3, 92.4),
-        _ => panic!("unknown E1 load {nominal}"),
+        _ => panic!("unknown open-loop load {nominal}%"),
     };
     assert_eq!(traffic.interval_ns, interval, "{name}");
     let paced = traffic.pacing_percent();
