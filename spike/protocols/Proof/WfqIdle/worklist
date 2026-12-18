@@ -1,0 +1,7 @@
+# Select the entire zero-active closure in wfq_enqueue at scalar.rs:8701.
+# Tuple, closure environment, FnMut / FnOnce declarations and impls.
+Type 0 20
+TraitDecl 13 24
+TraitImpl 24 48
+Fun 83 236
+PruneUnselectedFunctions
