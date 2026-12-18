@@ -18,7 +18,7 @@ fn scheduler_and_aqm_lowering_cartesian_matrix_is_explicit() {
             ),
         ] {
             let path = std::env::temp_dir().join(format!(
-                "days-t25-{}-{discipline}-{drop_policy}.toml",
+                "days-scheduler-aqm-{}-{discipline}-{drop_policy}.toml",
                 std::process::id()
             ));
             let config = format!(
@@ -48,11 +48,11 @@ arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
 pkt_size_dist = {{ type = "Uniform", low = 1000, high = 1000 }}
 "#
             );
-            fs::write(&path, config).expect("temporary T25 fixture must be writable");
+            fs::write(&path, config).expect("temporary scheduler and AQM fixture must be writable");
             let image = compile_config(&path).unwrap_or_else(|error| {
                 panic!("{discipline}/{drop_policy} lowering failed: {error}")
             });
-            fs::remove_file(&path).expect("temporary T25 fixture must be removable");
+            fs::remove_file(&path).expect("temporary scheduler and AQM fixture must be removable");
 
             assert_eq!(image.flows[0].priority, 3);
             for queue in image.switch_states.iter().flat_map(|state| &state.queues) {
@@ -84,7 +84,7 @@ pkt_size_dist = {{ type = "Uniform", low = 1000, high = 1000 }}
         }
     }
 
-    let path = std::env::temp_dir().join(format!("days-t25-vc-{}.toml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("days-scheduler-vc-{}.toml", std::process::id()));
     fs::write(
         &path,
         r#"
@@ -110,7 +110,7 @@ drop = "TailDrop"
 
 #[test]
 fn pfc_lowering_builds_typed_reverse_lanes_and_matches_cpu() {
-    let path = std::env::temp_dir().join(format!("days-t25-pfc-{}.toml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("days-pfc-lowering-{}.toml", std::process::id()));
     let config = r#"
 seed = 25
 edges = [[0, 1], [1, 2]]
@@ -200,7 +200,7 @@ pkt_size_dist = { type = "Uniform", low = 1000, high = 1000 }
 #[test]
 fn pfc_frame_bound_is_shared_by_link_and_priority_across_branches() {
     let path = std::env::temp_dir().join(format!(
-        "days-t25-pfc-branch-frame-scope-{}.toml",
+        "days-pfc-lowering-branch-frame-scope-{}.toml",
         std::process::id()
     ));
     let config = r#"
@@ -257,7 +257,7 @@ pkt_size_dist = { type = "Uniform", low = 2000, high = 2000 }
 #[test]
 fn pfc_lowering_uses_the_executor_tcp_ack_size_on_reverse_routes() {
     let path = std::env::temp_dir().join(format!(
-        "days-t25-pfc-tcp-ack-frame-{}.toml",
+        "days-pfc-lowering-tcp-ack-frame-{}.toml",
         std::process::id()
     ));
     let config = r#"

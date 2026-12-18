@@ -92,7 +92,7 @@ fn phase(name: &'static str, device_bytes: usize) {
 fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
-    compile_config(&path).expect("b4 lowers")
+    compile_config(&path).expect("GPT-13B scenario lowers")
 }
 
 /// `(host plan bytes, device plan bytes)` of one run of `run`.
@@ -159,13 +159,13 @@ fn a_metal_plan_holds_no_all_zero_plane_on_the_host() {
         config,
         ObservationMode::Summary,
     )
-    .expect("b4 plans on Metal");
+    .expect("GPT-13B plans on Metal");
     check(
         "metal",
         plan_bytes(|| {
             executor
                 .run_with_observations(&image, Some(29_000_000), config, ObservationMode::Summary)
-                .expect("Metal runs b4");
+                .expect("Metal runs GPT-13B");
         }),
         zero_bytes(&report),
     );
@@ -187,13 +187,13 @@ fn a_cuda_plan_holds_no_all_zero_plane_on_the_host() {
         config,
         ObservationMode::Summary,
     )
-    .expect("b4 plans on CUDA");
+    .expect("GPT-13B plans on CUDA");
     check(
         "cuda",
         plan_bytes(|| {
             executor
                 .run_with_observations(&image, Some(29_000_000), config, ObservationMode::Summary)
-                .expect("CUDA runs b4");
+                .expect("CUDA runs GPT-13B");
         }),
         zero_bytes(&report),
     );

@@ -112,7 +112,7 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
     let image = lower(relative);
     let result = run_full(&image);
     let rows = sender_rows(&result);
-    let mut f2_restarted = 0;
+    let mut reanchored_restarts = 0;
     for (floor, park, end) in window_park_ends(&rows) {
         let feedback = matches!(end.kind, RoceSenderKind::Ack | RoceSenderKind::Nack);
         let moved = end.after.snd_una > end.before.snd_una
@@ -126,7 +126,7 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
                 end.after.next_tick_ns,
                 Some(now),
                 "{relative}: the {:?} at {now} (> floor {floor}) reopening the window of the \
-                 pacer parked at {} restarts it at its own instant (F2)",
+                 pacer parked at {} restarts it at its own instant",
                 end.kind,
                 park.key.time_ns
             );
@@ -143,7 +143,7 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
                     "{relative}: {tick:?}"
                 );
             }
-            f2_restarted += 1;
+            reanchored_restarts += 1;
         } else {
             // An early restart keeps the original anchor and schedules the tick at the floor.
             assert_eq!(
@@ -160,7 +160,7 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
             assert_eq!(tick.key.time_ns, floor, "{relative}: {tick:?}");
         }
     }
-    f2_restarted
+    reanchored_restarts
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_checkpoint_after_a_reanchored_restart_resumes_exactly() {
                     && end.key.time_ns > *floor
             })
             .min_by_key(|(_, _, end)| end.key)
-            .expect("an F2 feedback restart");
+            .expect("feedback restarts the pacer after the floor");
         // Between the restart and its tick nothing else runs at the pair; the checkpoint lands
         // after both, one nanosecond past the restart instant.
         let horizon = end.key.time_ns + 1;

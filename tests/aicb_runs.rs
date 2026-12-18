@@ -162,7 +162,7 @@ fn cpu_runs_the_full_traces_to_their_cutoffs_as_scalar() {
 
 /// The dense SimAI run processes 51.8 million data packets. Every stage must finish.
 #[test]
-#[ignore = "acceptance: b4 to completion (51.8 M data packets); run explicitly in release"]
+#[ignore = "run GPT-13B to completion in release mode (51.8 million data packets)"]
 fn gpt13b_runs_to_completion() {
     let image = lower(GPT13B);
     let expected = scalar(&image, None, ObservationMode::Summary);
@@ -176,7 +176,7 @@ fn gpt13b_runs_to_completion() {
         },
         ObservationMode::Summary,
     )
-    .expect("CPU runs b4")
+    .expect("CPU runs GPT-13B")
     .result;
     assert_eq!(actual, expected);
 }
@@ -342,14 +342,14 @@ mod cuda {
     }
 
     #[test]
-    #[ignore = "acceptance: b4 to completion on CUDA; run explicitly in release"]
+    #[ignore = "run GPT-13B to completion on CUDA in release mode"]
     fn cuda_runs_gpt13b_to_completion_as_scalar() {
         let image = lower(GPT13B);
         let expected = scalar(&image, None, ObservationMode::Summary);
         assert_eq!(unfinished(&expected), 0);
         let actual =
             run_cuda_with_observations(&image, None, cuda_config(), ObservationMode::Summary)
-                .expect("CUDA runs b4")
+                .expect("CUDA runs GPT-13B")
                 .result;
         assert_eq!(actual, without_diagnostics(expected));
     }
@@ -412,14 +412,14 @@ mod metal {
     }
 
     #[test]
-    #[ignore = "acceptance: b4 to completion on Metal; run explicitly in release"]
+    #[ignore = "run GPT-13B to completion on Metal in release mode"]
     fn metal_runs_gpt13b_to_completion_as_scalar() {
         let image = lower(GPT13B);
         let expected = scalar(&image, None, ObservationMode::Summary);
         assert_eq!(unfinished(&expected), 0);
         let actual =
             run_metal_with_observations(&image, None, metal_config(), ObservationMode::Summary)
-                .expect("Metal runs b4")
+                .expect("Metal runs GPT-13B")
                 .result;
         assert_eq!(actual, without_diagnostics(expected));
     }

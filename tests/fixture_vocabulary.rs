@@ -13,7 +13,7 @@ use days::topos::build::{PairingPolicy, TopologyProfile, build_graph_with_profil
 fn scenario_path(body: &str, tag: &str) -> PathBuf {
     static FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-t21-{tag}-{}-{}.toml",
+        "days-topology-{tag}-{}-{}.toml",
         std::process::id(),
         FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
     ));
@@ -552,7 +552,7 @@ fn single_path_routing_concentrates_every_pod_on_one_aggregation_group_and_one_c
         assert_eq!(
             (aggregation_groups.len(), pod_cores.len()),
             (1, 1),
-            "under E1's permutation pod {pod} must collapse onto exactly one aggregation group \
+            "with the half-fabric offset, pod {pod} must use exactly one aggregation group \
              and one core switch, got {aggregation_groups:?} / {pod_cores:?}"
         );
     }

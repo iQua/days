@@ -42,7 +42,7 @@ fn phase(name: &'static str, bytes: usize) {
 fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
-    compile_config(&path).expect("b4 lowers")
+    compile_config(&path).expect("GPT-13B scenario lowers")
 }
 
 fn check(backend: &str, run: impl FnOnce()) {
@@ -79,7 +79,7 @@ fn metal_readback_releases_the_device_plan() {
                 },
                 ObservationMode::Summary,
             )
-            .expect("Metal runs b4");
+            .expect("Metal runs GPT-13B");
     });
 }
 
@@ -100,6 +100,6 @@ fn cuda_readback_releases_the_device_plan() {
                 },
                 ObservationMode::Summary,
             )
-            .expect("CUDA runs b4");
+            .expect("CUDA runs GPT-13B");
     });
 }

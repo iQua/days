@@ -22,7 +22,7 @@ use days_executor::{
 fn lower_text(label: &str, config: &str) -> Result<SimulationImage, String> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p16-collops-{label}-{}-{}.toml",
+        "days-collective-operations-{label}-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));
@@ -934,7 +934,7 @@ fn a_workload_lowers_as_its_toml_rendering() {
     };
     let base = star(4, "");
     let path = std::env::temp_dir().join(format!(
-        "days-p16-collops-workload-{}.toml",
+        "days-collective-operations-workload-{}.toml",
         std::process::id()
     ));
     std::fs::write(&path, &base).unwrap();

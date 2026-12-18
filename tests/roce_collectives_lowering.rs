@@ -18,7 +18,7 @@ fn lower(name: &str) -> SimulationImage {
 fn lower_text(label: &str, text: &str) -> Result<SimulationImage, String> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "days-p15-r3-{label}-{}-{}.toml",
+        "days-roce-collectives-lowering-{label}-{}-{}.toml",
         std::process::id(),
         ID.fetch_add(1, Ordering::Relaxed)
     ));

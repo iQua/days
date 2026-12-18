@@ -290,11 +290,14 @@ fn assert_reject(label: &str, res: (i32, String, String)) {
 
 fn assert_all_accept(label: &str, bundle: &Bundle) {
     assert_accept(
-        &format!("{label} L"),
+        &format!("{label} (mechanisms checker)"),
         run_l(&bundle.routing_path, &bundle.windows),
     );
-    assert_accept(&format!("{label} T"), run_t(&bundle.joined));
-    assert_accept(&format!("{label} C"), run_c(&bundle.joined));
+    assert_accept(&format!("{label} (RoCE checker)"), run_t(&bundle.joined));
+    assert_accept(
+        &format!("{label} (collective checker)"),
+        run_c(&bundle.joined),
+    );
 }
 
 fn mutate_file(path: &Path, edit: impl FnOnce(&str) -> String) -> String {
@@ -371,19 +374,19 @@ fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
     assert_eq!(flow_endpoints(&rand_fresh.joined), vec![(7, 3)]);
 
     // All valid producer traces must ACCEPT fresh and checkpointed.
-    assert_all_accept("gap1 SameSwitchNext fresh", &same_fresh);
-    assert_all_accept("gap1 SameSwitchNext ckpt", &same_ckpt);
-    assert_all_accept("gap1 SwitchOffsetHalf fresh", &half_fresh);
-    assert_all_accept("gap1 SwitchOffsetHalf ckpt", &half_ckpt);
-    assert_all_accept("gap1 Random fresh", &rand_fresh);
-    assert_all_accept("gap1 Random ckpt", &rand_ckpt);
+    assert_all_accept("flow set SameSwitchNext fresh", &same_fresh);
+    assert_all_accept("flow set SameSwitchNext checkpoint", &same_ckpt);
+    assert_all_accept("flow set SwitchOffsetHalf fresh", &half_fresh);
+    assert_all_accept("flow set SwitchOffsetHalf checkpoint", &half_ckpt);
+    assert_all_accept("flow set Random fresh", &rand_fresh);
+    assert_all_accept("flow set Random checkpoint", &rand_ckpt);
 
     // Changing `same_switch_next` to `switch_offset_half` in routing.csv invalidates the endpoints.
     let orig = mutate_file(&same_fresh.routing_path, |s| {
         s.replacen("same_switch_next", "switch_offset_half", 1)
     });
     assert_reject(
-        "gap1 mutated pairing fresh L",
+        "mutated flow pairing fresh (mechanisms checker)",
         run_l(&same_fresh.routing_path, &same_fresh.windows),
     );
     fs::write(&same_fresh.routing_path, orig).unwrap();
@@ -392,7 +395,7 @@ fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
         s.replacen("same_switch_next", "switch_offset_half", 1)
     });
     assert_reject(
-        "gap1 mutated pairing chained L",
+        "mutated flow pairing chained (mechanisms checker)",
         run_l(&same_ckpt.routing_path, &same_ckpt.windows),
     );
     fs::write(&same_ckpt.routing_path, orig).unwrap();
@@ -400,7 +403,10 @@ fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
     let orig = mutate_file(&same_fresh.joined.join("routing.csv"), |s| {
         s.replacen("same_switch_next", "switch_offset_half", 1)
     });
-    assert_reject("gap1 mutated pairing fresh C", run_c(&same_fresh.joined));
+    assert_reject(
+        "mutated flow pairing fresh (collective checker)",
+        run_c(&same_fresh.joined),
+    );
     fs::write(same_fresh.joined.join("routing.csv"), orig).unwrap();
 
     // Random pairing negative control: mutating pairing from random -> same_switch_next must reject.
@@ -408,7 +414,7 @@ fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
         s.replacen(";random;", ";same_switch_next;", 1)
     });
     assert_reject(
-        "gap1 random->same_switch_next L",
+        "Random changed to SameSwitchNext (mechanisms checker)",
         run_l(&rand_fresh.routing_path, &rand_fresh.windows),
     );
     fs::write(&rand_fresh.routing_path, orig).unwrap();
@@ -434,14 +440,14 @@ traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low
 "#;
     let (graph_fresh, _) = capture_toml(graph_rand, &[None]);
     let (graph_ckpt, _) = capture_toml(graph_rand, &[Some(2000), None]);
-    assert_all_accept("gap1 graph Random fresh", &graph_fresh);
-    assert_all_accept("gap1 graph Random ckpt", &graph_ckpt);
+    assert_all_accept("graph Random fresh", &graph_fresh);
+    assert_all_accept("graph Random checkpoint", &graph_ckpt);
     let orig = mutate_file(&graph_fresh.routing_path, |s| {
         s.replacen(";random;0;0", ";switch_offset_half;0;0", 1)
             .replacen(";random;0;1", ";switch_offset_half;0;1", 1)
     });
     assert_reject(
-        "gap1 graph random->switch_offset_half L",
+        "graph Random changed to SwitchOffsetHalf (mechanisms checker)",
         run_l(&graph_fresh.routing_path, &graph_fresh.windows),
     );
     fs::write(&graph_fresh.routing_path, orig).unwrap();
@@ -456,13 +462,13 @@ traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low
     );
     let (multi_fresh, _) = capture_toml(&multi_set, &[None]);
     let (multi_ckpt, _) = capture_toml(&multi_set, &[Some(501), None]);
-    assert_all_accept("gap1 multi-set fresh", &multi_fresh);
-    assert_all_accept("gap1 multi-set ckpt", &multi_ckpt);
+    assert_all_accept("multiple flow sets fresh", &multi_fresh);
+    assert_all_accept("multiple flow sets checkpoint", &multi_ckpt);
     let orig = mutate_file(&multi_fresh.routing_path, |s| {
         s.replacen(";random;0;0", ";random;1;0", 1)
     });
     assert_reject(
-        "gap1 multi-set bad duplicate_ordinal L",
+        "multiple flow sets with invalid duplicate_ordinal (mechanisms checker)",
         run_l(&multi_fresh.routing_path, &multi_fresh.windows),
     );
     fs::write(&multi_fresh.routing_path, orig).unwrap();
@@ -597,10 +603,10 @@ fn simai_per_pair_order_derives_from_collective_issue_order() {
     assert_eq!(r1[&0], (0, 4, "0;11;30;16".to_owned()));
     assert_eq!(r2[&4], (0, 4, "0;10;26;16".to_owned()));
 
-    assert_all_accept("gap2 issue=(1,3) fresh", &b1_fresh);
-    assert_all_accept("gap2 issue=(1,3) ckpt", &b1_ckpt);
-    assert_all_accept("gap2 issue=(4,3) fresh", &b2_fresh);
-    assert_all_accept("gap2 issue=(4,3) ckpt", &b2_ckpt);
+    assert_all_accept("collective issue=(1,3) fresh", &b1_fresh);
+    assert_all_accept("collective issue=(1,3) checkpoint", &b1_ckpt);
+    assert_all_accept("collective issue=(4,3) fresh", &b2_fresh);
+    assert_all_accept("collective issue=(4,3) checkpoint", &b2_ckpt);
 
     // Moving the all-to-all from issue 1 to 4 in groups.csv puts it after the ring.
     // The recorded routes still reflect the original order.
@@ -612,7 +618,7 @@ fn simai_per_pair_order_derives_from_collective_issue_order() {
         )
     });
     assert_reject(
-        "gap2 mutated groups.issue 1->4 fresh C",
+        "mutated groups.issue 1->4 fresh (collective checker)",
         run_c(&b1_fresh.joined),
     );
     fs::write(b1_fresh.joined.join("groups.csv"), orig).unwrap();
@@ -626,14 +632,14 @@ fn simai_per_pair_order_derives_from_collective_issue_order() {
         )
     });
     assert_reject(
-        "gap2 mutated groups.issue 1->3 fresh C",
+        "mutated groups.issue 1->3 fresh (collective checker)",
         run_c(&b1_fresh.joined),
     );
     fs::write(b1_fresh.joined.join("groups.csv"), orig).unwrap();
 
     // The order must also hold for ungated collectives across a checkpoint.
     let (ungated_ckpt, _) = capture_toml(&issue_order_toml(1, 3, false), &[Some(2_000), None]);
-    assert_all_accept("gap2 ungated ckpt", &ungated_ckpt);
+    assert_all_accept("collective ungated checkpoint", &ungated_ckpt);
     let orig = mutate_file(&ungated_ckpt.joined.join("groups.csv"), |s| {
         s.replacen(
             ",all_to_all,uniform_floor,roce,1,",
@@ -642,7 +648,7 @@ fn simai_per_pair_order_derives_from_collective_issue_order() {
         )
     });
     assert_reject(
-        "gap2 ungated mutated groups.issue 1->4 rejoined C",
+        "ungated mutated groups.issue 1->4 rejoined (collective checker)",
         run_c(&ungated_ckpt.joined),
     );
     fs::write(ungated_ckpt.joined.join("groups.csv"), orig).unwrap();
@@ -680,23 +686,23 @@ fn ordinary_tcp_first_send_binds_to_declared_delay() {
     assert_eq!(d10_ckpt.iter().sum::<u64>(), 0);
 
     // Valid runs must ACCEPT fresh and checkpointed (including full completion).
-    assert_all_accept("gap3 delay=0 fresh", &r0_fresh);
-    assert_all_accept("gap3 delay=0 ckpt", &r0_ckpt);
-    assert_all_accept("gap3 delay=10us fresh", &r10_fresh);
-    assert_all_accept("gap3 delay=10us ckpt", &r10_ckpt);
+    assert_all_accept("TCP delay=0 fresh", &r0_fresh);
+    assert_all_accept("TCP delay=0 checkpoint", &r0_ckpt);
+    assert_all_accept("TCP delay=10us fresh", &r10_fresh);
+    assert_all_accept("TCP delay=10us checkpoint", &r10_ckpt);
     let (r10_full, _) = capture_toml(&tcp_initial_delay_toml("0.00001"), &[Some(50_000), None]);
-    assert_all_accept("gap3 delay=10us full ckpt", &r10_full);
+    assert_all_accept("TCP delay=10us full checkpoint", &r10_full);
 
     // Pair the zero-delay routing.csv with the 10 us run's tables. At the 9,001 ns
     // cutoff the delayed run has no dispatches, while the immediate run has six.
     let r0_routing = fs::read_to_string(&r0_fresh.routing_path).unwrap();
 
     assert_reject(
-        "gap3 mismatched routing.csv fresh L",
+        "TCP mismatched routing.csv fresh (mechanisms checker)",
         run_l(&r0_fresh.routing_path, &r10_fresh.windows),
     );
     assert_reject(
-        "gap3 mismatched routing.csv chained L",
+        "TCP mismatched routing.csv chained (mechanisms checker)",
         run_l(&r0_fresh.routing_path, &r10_ckpt.windows),
     );
 
@@ -704,14 +710,14 @@ fn ordinary_tcp_first_send_binds_to_declared_delay() {
         r0_routing.clone()
     });
     assert_reject(
-        "gap3 mismatched routing.csv fresh C",
+        "TCP mismatched routing.csv fresh (collective checker)",
         run_c(&r10_fresh.joined),
     );
     fs::write(r10_fresh.joined.join("routing.csv"), orig).unwrap();
 
     let orig = mutate_file(&r10_ckpt.joined.join("routing.csv"), |_| r0_routing);
     assert_reject(
-        "gap3 mismatched routing.csv joined C",
+        "TCP mismatched routing.csv joined (collective checker)",
         run_c(&r10_ckpt.joined),
     );
     fs::write(r10_ckpt.joined.join("routing.csv"), orig).unwrap();
@@ -721,11 +727,11 @@ fn ordinary_tcp_first_send_binds_to_declared_delay() {
         s.replacen(",tcp,10000,,", ",tcp,0,,", 1)
     });
     assert_reject(
-        "gap3 mutated sources.first_ns fresh T",
+        "TCP mutated sources.first_ns fresh (RoCE checker)",
         run_t(&r10_fresh.joined),
     );
     assert_reject(
-        "gap3 mutated sources.first_ns fresh C",
+        "TCP mutated sources.first_ns fresh (collective checker)",
         run_c(&r10_fresh.joined),
     );
     fs::write(r10_fresh.joined.join("sources.csv"), orig).unwrap();
@@ -777,23 +783,29 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     );
 
     // All valid producer runs must ACCEPT fresh and checkpointed.
-    assert_all_accept("gap4 1.0G fresh", &r1_fresh);
-    assert_all_accept("gap4 1.0G ckpt", &r1_ckpt);
-    assert_all_accept("gap4 1.0001G fresh", &r2_fresh);
-    assert_all_accept("gap4 1.0001G ckpt", &r2_ckpt);
-    assert_all_accept("gap4 1.5G fresh", &r3_fresh);
-    assert_all_accept("gap4 1.5G ckpt", &r3_ckpt);
+    assert_all_accept("RoCE 1.0G fresh", &r1_fresh);
+    assert_all_accept("RoCE 1.0G checkpoint", &r1_ckpt);
+    assert_all_accept("RoCE 1.0001G fresh", &r2_fresh);
+    assert_all_accept("RoCE 1.0001G checkpoint", &r2_ckpt);
+    assert_all_accept("RoCE 1.5G fresh", &r3_fresh);
+    assert_all_accept("RoCE 1.5G checkpoint", &r3_ckpt);
 
     // Changing only link 2 to 1.0001 Gbit/s invalidates the rate even though the tick interval fits.
     let orig = mutate_file(&r1_fresh.joined.join("links.csv"), |s| {
         s.replacen("2,2,9,1000000000,", "2,2,9,1000100000,", 1)
     });
     assert_reject(
-        "gap4 mutated link 2 rate fresh L",
+        "RoCE mutated link 2 rate fresh (mechanisms checker)",
         run_l(&r1_fresh.routing_path, &r1_fresh.windows),
     );
-    assert_reject("gap4 mutated link 2 rate fresh T", run_t(&r1_fresh.joined));
-    assert_reject("gap4 mutated link 2 rate fresh C", run_c(&r1_fresh.joined));
+    assert_reject(
+        "RoCE mutated link 2 rate fresh (RoCE checker)",
+        run_t(&r1_fresh.joined),
+    );
+    assert_reject(
+        "RoCE mutated link 2 rate fresh (collective checker)",
+        run_c(&r1_fresh.joined),
+    );
     fs::write(r1_fresh.joined.join("links.csv"), orig).unwrap();
 
     // Repeat the mutation in both checkpoint windows and in the joined tables.
@@ -804,7 +816,7 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
         s.replacen("2,2,9,1000000000,", "2,2,9,1000100000,", 1)
     });
     assert_reject(
-        "gap4 mutated link 2 rate chained L",
+        "RoCE mutated link 2 rate chained (mechanisms checker)",
         run_l(&r1_ckpt.routing_path, &r1_ckpt.windows),
     );
     fs::write(r1_ckpt.windows[0].join("links.csv"), orig_w0).unwrap();
@@ -813,23 +825,29 @@ fn nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     let orig_j = mutate_file(&r1_ckpt.joined.join("links.csv"), |s| {
         s.replacen("2,2,9,1000000000,", "2,2,9,1000100000,", 1)
     });
-    assert_reject("gap4 mutated link 2 rate joined T", run_t(&r1_ckpt.joined));
-    assert_reject("gap4 mutated link 2 rate joined C", run_c(&r1_ckpt.joined));
+    assert_reject(
+        "RoCE mutated link 2 rate joined (RoCE checker)",
+        run_t(&r1_ckpt.joined),
+    );
+    assert_reject(
+        "RoCE mutated link 2 rate joined (collective checker)",
+        run_c(&r1_ckpt.joined),
+    );
     fs::write(r1_ckpt.joined.join("links.csv"), orig_j).unwrap();
 
     // Replacing the entire links.csv with the 1.0001 Gbit/s version must also fail.
     let links2 = fs::read_to_string(r2_fresh.joined.join("links.csv")).unwrap();
     let orig = mutate_file(&r1_fresh.joined.join("links.csv"), |_| links2);
     assert_reject(
-        "gap4 complete links2 on Run 1 fresh L",
+        "1.0001 Gbit/s links.csv on a fresh 1 Gbit/s run (mechanisms checker)",
         run_l(&r1_fresh.routing_path, &r1_fresh.windows),
     );
     assert_reject(
-        "gap4 complete links2 on Run 1 fresh T",
+        "1.0001 Gbit/s links.csv on a fresh 1 Gbit/s run (RoCE checker)",
         run_t(&r1_fresh.joined),
     );
     assert_reject(
-        "gap4 complete links2 on Run 1 fresh C",
+        "1.0001 Gbit/s links.csv on a fresh 1 Gbit/s run (collective checker)",
         run_c(&r1_fresh.joined),
     );
     fs::write(r1_fresh.joined.join("links.csv"), orig).unwrap();

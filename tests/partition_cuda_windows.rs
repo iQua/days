@@ -313,7 +313,7 @@ fn moe_128_gbs64_window_device_partitions_equal_scalar() {
     }
     std::fs::copy(Path::new(&source), directory.path().join("m2s_tp2ep32.txt")).expect("copy");
     let image = compile_config(directory.path().join("moe-w128-tp2-ep32-gbs64-simai.toml"))
-        .expect("M2s lowers");
+        .expect("128-rank MoE GBS64 scenario lowers");
     const START: u64 = 3_267_228;
     let image = resumed_at(&image, START);
     gate("m2s-w0", &image, Some(START + 4_000_000));
