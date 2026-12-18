@@ -360,6 +360,44 @@ fn flow_set_toml(pairing: &str) -> String {
 
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
+fn empty_random_sets_advance_the_shuffle_in_canonical_order() {
+    let one = flow_set_toml("Random");
+    let (_, fields) = one.split_once("[[flow_set]]").unwrap();
+    let member = format!("\n[[flow_set]]{fields}");
+    let empty = member.replace("flow_count = 1", "flow_count = 0");
+    let marker = format!("empty_random_set{}\n", ",".repeat(17));
+    // Both empty sets sort first, even when interleaved with positive sets.
+    let text = format!("{one}{empty}{member}{empty}");
+    for cuts in [&[None][..], &[Some(501), None]] {
+        let (bundle, _) = capture_toml(&text, cuts);
+        assert_eq!(flow_endpoints(&bundle.joined), [(8, 12), (8, 13)]);
+        assert_all_accept("two empty shuffles", &bundle);
+
+        mutate_file(&bundle.routing_path, |s| s.replacen(&marker, "", 1));
+        assert_reject(
+            "missing empty random set",
+            run_l(&bundle.routing_path, &bundle.windows),
+        );
+    }
+
+    // With one host per switch there is no shuffle and zero pair draws consume no RNG.
+    let single = format!("{one}{empty}").replace("hosts_per_edge = 2", "hosts_per_edge = 1");
+    let (bundle, _) = capture_toml(&single, &[None]);
+    assert_eq!(flow_endpoints(&bundle.joined), [(6, 2)]);
+    assert_all_accept("empty pair sample", &bundle);
+    let csv = fs::read_to_string(&bundle.routing_path).unwrap();
+    assert_eq!(csv.matches(&marker).count(), 1);
+    for malformed in ["empty_random_set\n", &marker.replacen(',', ",1", 1)] {
+        fs::write(&bundle.routing_path, csv.replace(&marker, malformed)).unwrap();
+        assert_reject(
+            "malformed empty random set",
+            run_l(&bundle.routing_path, &bundle.windows),
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
 fn flow_set_endpoints_derive_from_pairing_seed_and_membership() {
     // Pin the endpoint pair selected by each policy for the same seed and host grid.
     let (same_fresh, _) = capture_toml(&flow_set_toml("SameSwitchNext"), &[None]);

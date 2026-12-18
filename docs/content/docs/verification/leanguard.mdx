@@ -548,6 +548,12 @@ that depend on them, so an edited lowering table is rejected rather than trusted
 - a RoCE queue pair without congestion control: its rate, from its host link, and its pacing
   interval, `ceil(8 * MTU * 10^9 / rate)` ns.
 
+Both `routing.csv` and `ecmp_manifest.csv` carry one `empty_random_set` row per
+[empty random flow set](/docs/configuration/flows), including duplicates. Only the `kind`
+column is populated. LeanGuard replays these declarations before the first set member.
+The checker takes the declarations from the manifest. Two successive shuffles can give
+the same endpoints, so the endpoints alone cannot establish which sets were declared.
+
 The resolved queue policies, link rates, PFC and ECN settings, and the controller and source
 declarations are inputs to replay, not derived from the TOML.
 
