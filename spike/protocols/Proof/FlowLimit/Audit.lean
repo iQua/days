@@ -16,5 +16,9 @@ import Proof.FlowLimit.Result
 #print axioms FlowLimitProof.exact_ticks
 #print axioms FlowLimitProof.no_ticks
 #print axioms FlowLimitProof.remaining_iff
+#print axioms FlowLimitProof.link_state
+#print axioms FlowLimitProof.checked_effect
+#print axioms FlowLimitProof.accepted_prefix
+#print axioms FlowLimitProof.accepted_count
 
 audit_protocols
