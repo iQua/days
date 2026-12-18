@@ -1,0 +1,9 @@
+rand
+--start-from={impl rand_core::TryRng for crate::rngs::small::SmallRng}::try_next_u64
+--start-from={impl rand_core::TryRng for crate::rngs::small::SmallRng}::try_next_u32
+--start-from={impl rand_core::SeedableRng for crate::rngs::small::SmallRng}::seed_from_u64
+--include=crate::rngs::small
+--include=crate::rngs::xoshiro256plusplus
+--include=core::result::_::map
+--no-dedup-serialized-ast
+-filter-trait-methods

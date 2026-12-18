@@ -11,6 +11,8 @@ cmp target/TcpTotal.lean Proof/Tcp/Total.lean
 (cd "$(rustc --print sysroot)/lib/rustlib/src/rust/library" &&
   shasum -a 256 -c -) <rust-library.sha256
 (cd target/source && cargo test --locked -p days-executor -p days --lib)
+(cd "${CARGO_HOME:-$HOME/.cargo}/registry/src" &&
+  shasum -a 256 -c -) <registry-library.sha256
 
 set --
 for dir in Proof/*/; do

@@ -1,0 +1,11 @@
+days
+-filter-trait-methods
+--no-dedup-serialized-ast
+topos::build::HostAttachments::structural_flow_pairs
+topos::build::HostAttachments::sample_flow_pairs_from
+--exclude=rand::seq::slice::IndexedRandom
+--exclude=rand::seq::slice::SliceRandom
+--exclude=rand::seq::slice::IndexedMutRandom
+--exclude={impl rand::seq::slice::IndexedRandom for _}
+--exclude={impl rand::seq::slice::SliceRandom for _}
+--exclude={impl rand::seq::slice::IndexedMutRandom for _}

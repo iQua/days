@@ -1,0 +1,16 @@
+rand
+--start-from={impl crate::distr::uniform::UniformSampler for crate::distr::uniform::int::UniformInt<u32>}::sample_single_inclusive
+--no-dedup-serialized-ast
+-filter-trait-methods
+--opaque=crate::rng::RngExt::random_bool
+--opaque=crate::rng::RngExt::random_ratio
+--opaque=crate::rng::RngExt::sample_iter
+--opaque=crate::rng::RngExt::random_iter
+--opaque=crate::rng::RngExt::random_range
+--opaque=crate::rng::RngExt::sample
+--opaque=crate::rng::RngExt::fill
+--opaque=crate::distr::distribution::Distribution::sample_iter
+--opaque=crate::distr::distribution::Distribution::map
+--opaque=crate::distr::distribution::Map
+--include=core::num::_::wrapping_neg
+--opaque=crate::distr::distribution::Iter

@@ -1,0 +1,8 @@
+# Complete structural, post-shuffle, uniform-width and grid-position callbacks.
+# Exclude unselected outer iterators from Aeneas preprocessing.
+Fun 8 9 14 15 16 17 28 29 51 68 69 77 175 205 206 209 216 243 250 291 295
+Global 51
+TraitDecl 1 3 5 10 13 26 27 28 36
+TraitImpl 4 7 15 17 18 22 52 53 68 72
+Type 0 5 7 9 10 11 12 14 16 17 20 23 31 33 37
+PruneUnselectedFunctions

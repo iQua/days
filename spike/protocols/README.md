@@ -112,15 +112,16 @@ gmake -C charon charon-ml/src/CharonVersion.ml
   `-filter-trait-methods` omits methods absent from its trait model.
 * `worklist.py` selects whole Charon declarations for callbacks that
   cannot be named as standalone roots. It rejects Charon errors, unknown
-  or repeated IDs and incomplete recursive groups. Host and Shortest
-  keep every declaration and narrow the translation order. Constant,
-  CreditReturn, Depth, DepthStore, Round and WfqIdle additionally mark
-  unselected non-opaque functions `NotUsed` before Aeneas preprocessing.
+  or repeated IDs and incomplete recursive groups. Host, Shortest,
+  FlowRng and FlowRange keep every declaration and narrow the translation
+  order. Constant, CreditReturn, Depth, DepthStore, Pairing, Round and
+  WfqIdle mark unselected non-opaque functions `NotUsed` before Aeneas
+  preprocessing.
   Selected bodies are never rewritten. No claim covers a skipped parent.
 * `Types.lean` and `Funs.lean` are regenerated and compared. For a type
-  wrapper, `RawTypes.lean` is the generated file. QueueHop, QueuePark,
-  QueueValidate, Roce, RoceGrid, TcpTimer and Wakeup need explicit
-  namespace qualifiers. Erasing them must recover the raw bytes.
+  wrapper, `RawTypes.lean` is the generated file. FlowRange, QueueHop,
+  QueuePark, QueueValidate, Roce, RoceGrid, TcpTimer and Wakeup need
+  explicit namespace qualifiers. Erasing them must recover the raw bytes.
   Wakeup also uses reversible qualifiers on mutable calls of `ok_or`,
   `branch` and `from_residual`. Their explicit writebacks wrap the
   Aeneas forward operations in `Proof/Wakeup/FunsExternal.lean`.
@@ -133,6 +134,15 @@ gmake -C charon charon-ml/src/CharonVersion.ml
   and `host_pfc_first_eligible`. See each group's `FunsExternal.lean`.
   These and Aeneas's library semantics are assumptions of translation.
   `rust-library.sha256` pins the relevant Rust library sources.
+  `registry-library.sha256` pins Cargo sources under the standard
+  `index.crates.io-1949cf8c6b5b557f` registry directory.
+* FlowRng, FlowBound and FlowRange extract the locked rand 0.10.2
+  library from the Days dependency graph. FlowRange supplies the
+  infallible RNG and u32 borrow dictionaries by hand. Unsupported
+  methods, including the generic random_range wrapper, fail explicitly.
+  The theorem targets the actual inclusive u32 sampler. The two-draw
+  loop is hand-composed. The distinct-source result in Pairing takes a
+  vector already aligned with the checker's shuffle as input.
 * `target/source/lean` stays intact. The Lean 4.36 build view adds
   `import Proof.String426` to `LeanGuard/Shared/Csv.lean` for older APIs.
   `Proof/Tcp/reference.sh` reproduces a separate total mirror for
