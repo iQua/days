@@ -92,6 +92,7 @@ long-running gates.
 - `src/`: scenario compiler, topologies, and runners
 - `executor/`: the Days executor and its four backends
 - `lean/`: executor theorems and LeanGuard protocol checkers
+- [`proofs/`](proofs/README.md) covers extraction and Lean proofs for Rust link timing and event ordering
 - `legacy/`: the retired engine, unsupported; it is documented in the Legacy Days section of the docs
 - `validation/`: cross-backend validation tests
 - `configs/`: scenarios, benchmarks, and fixtures

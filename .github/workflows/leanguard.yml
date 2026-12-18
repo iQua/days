@@ -14,6 +14,38 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  protocol-proofs:
+    name: Rust protocol proofs
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install proof prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan jq libgmp-dev m4 opam pkg-config ripgrep rsync
+          cd proofs
+          rustup toolchain install --no-self-update
+          lean --version
+
+      - name: Cache pinned extraction tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: proofs/target/bin
+          key: ubuntu-24.04-${{ runner.arch }}-proof-tools-${{ hashFiles('proofs/build-tools.sh', 'proofs/pins.sh', 'proofs/rust-toolchain.toml', 'proofs/lake-manifest.json') }}
+
+      - name: Build Charon and Aeneas
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: ./proofs/build-tools.sh
+
+      - name: Fetch Lean dependencies
+        run: ./proofs/cache.sh
+
+      - name: Extract the live executor and replay the proofs
+        run: ./proofs/check.sh
+
   lean-fixtures:
     name: Lean checker fixtures
     runs-on: ubuntu-latest
