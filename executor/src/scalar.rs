@@ -1,6 +1,7 @@
 //! Canonical serial priority-queue execution.
 
 mod host;
+mod pfc;
 mod switch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1431,23 +1432,6 @@ impl PfcClassOrder {
     fn pop(&mut self, class: usize) -> Option<u64> {
         self.classes[class].pop_front()
     }
-
-    /// The queue position of the first queued packet whose class `pfc` does not pause.
-    fn first_unpaused_position(&self, pfc: &crate::PfcQueueState) -> Option<usize> {
-        let first = self
-            .classes
-            .iter()
-            .enumerate()
-            .filter(|(class, _)| !pfc.is_paused(*class))
-            .filter_map(|(_, keys)| keys.front().copied())
-            .min()?;
-        Some(
-            self.classes
-                .iter()
-                .map(|keys| keys.partition_point(|key| *key < first))
-                .sum(),
-        )
-    }
 }
 
 /// The class orders of a `TransitionState`'s FIFO PFC queues, by (state slot, queue slot); boxed
@@ -1968,7 +1952,7 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
-        self.packet_incoming_link_at(packet, node)
+        self.packet_incoming_link_at(self.flow(packet.flow)?, packet.kind, node)
     }
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
@@ -2589,6 +2573,7 @@ impl<'image> TransitionState<'image> {
                 .flat_map(|(class, keys)| keys.iter().map(move |key| (*key, class)))
                 .collect::<Vec<_>>();
             keyed.sort_unstable();
+            debug_assert!(keyed.windows(2).all(|pair| pair[0].0 < pair[1].0));
             debug_assert!(
                 order
                     .classes
@@ -2627,72 +2612,6 @@ impl<'image> TransitionState<'image> {
         Ok(usize::from(
             self.flow(packet.flow)?.packet_priority(packet.kind),
         ))
-    }
-
-    /// The queue position and payload of the first queued packet whose PFC class `pfc` does not
-    /// pause, with the number of queued entries read to find it.
-    ///
-    /// This is the packet the eligible-packet plan's position zero names. With no class paused it
-    /// is the head, and nothing is read. A FIFO queue with a paused class keeps a
-    /// `PfcClassOrder`, which answers without reading the queue. Static priority and WFQ insert
-    /// by rank, so queue order is not arrival order there; their search reads from the head up to
-    /// the packet, as their admission already does. DRR and WRR choose from the whole eligible
-    /// list on `TxReady`; after a transmission or a resume they search from the head likewise.
-    fn pfc_first_eligible(
-        &self,
-        node: NodeDescriptor,
-        queue: &crate::SwitchQueueState,
-        pfc: &crate::PfcQueueState,
-        order: Option<&PfcClassOrder>,
-    ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
-        let Some(head) = queue.queue.front().copied() else {
-            return Ok((None, 0));
-        };
-        if !pfc_any_paused(pfc) {
-            return Ok((Some((0, head)), 0));
-        }
-        let Some(order) = order else {
-            debug_assert!(
-                !matches!(queue.scheduler, SchedulerKind::Fifo),
-                "switch {:?}: a FIFO PFC queue with a paused class keeps a class order",
-                node.id,
-            );
-            return self.pfc_first_eligible_by_search(queue, pfc);
-        };
-        let first = order
-            .first_unpaused_position(pfc)
-            .map(|position| {
-                queue
-                    .queue
-                    .get(position)
-                    .map(|payload| (position, *payload))
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))
-            })
-            .transpose()?;
-        #[cfg(debug_assertions)]
-        debug_assert_eq!(
-            Some(first),
-            self.pfc_first_eligible_by_search(queue, pfc)
-                .ok()
-                .map(|(search, _)| search),
-            "switch {:?}: the class order and the search disagree on the first eligible packet",
-            node.id,
-        );
-        Ok((first, 0))
-    }
-
-    /// `pfc_first_eligible` by reading the queue from the head.
-    fn pfc_first_eligible_by_search(
-        &self,
-        queue: &crate::SwitchQueueState,
-        pfc: &crate::PfcQueueState,
-    ) -> Result<(Option<(usize, PayloadId)>, usize), ExecutionError> {
-        for (position, payload) in queue.queue.iter().enumerate() {
-            if !pfc.is_paused(self.packet_pfc_class(self.packet(*payload)?)?) {
-                return Ok((Some((position, *payload)), position + 1));
-            }
-        }
-        Ok((None, queue.queue.len()))
     }
 
     /// The class order of a FIFO PFC queue that has had a class paused.
@@ -2802,11 +2721,11 @@ impl<'image> TransitionState<'image> {
 
     fn packet_incoming_link_at(
         &self,
-        packet: PacketDescriptor,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        let route = if packet.kind.is_data() {
+        let route = if kind.is_data() {
             &flow.route
         } else {
             &flow.reverse_route
@@ -2814,7 +2733,7 @@ impl<'image> TransitionState<'image> {
         for (index, link_id) in route.iter().enumerate() {
             let remote_target = if let Some(next) = route.get(index + 1) {
                 self.link(*next)?.source
-            } else if packet.kind.is_data() {
+            } else if kind.is_data() {
                 flow.target
             } else {
                 flow.source
@@ -4090,6 +4009,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pfc_ingress_uses_the_flow_resolved_for_priority() {
+        use super::{ExecutionError, LinkId, NodeId, ObservationMode, PacketKind};
+
+        let image = crate::cpu::target_interleaved_outbox_image();
+        let mut flow = image.flows[0].clone();
+        flow.reverse_route = vec![LinkId(4)];
+        let mut missing = image.clone();
+        missing.flows.clear();
+        let mut state = TransitionState::new(&image, ObservationMode::Summary).unwrap();
+        // A missing flow table catches a second lookup after class resolution.
+        state.image = &missing;
+        // The next hop's source identifies this switch, even on a split physical link.
+        assert_eq!(
+            state.packet_incoming_link_at(&flow, PacketKind::Data, NodeId(2)),
+            Ok(Some(LinkId(0)))
+        );
+        assert_eq!(
+            state.packet_incoming_link_at(&flow, PacketKind::Data, NodeId(1)),
+            Ok(None)
+        );
+        assert_eq!(
+            state.packet_incoming_link_at(&flow, PacketKind::Feedback, flow.source),
+            Ok(Some(LinkId(4)))
+        );
+        assert_eq!(
+            state.packet_incoming_link(image.initial_packets[0], NodeId(2)),
+            Err(ExecutionError::UnknownFlow(flow.id))
+        );
+    }
+
     /// See `switch_pfc_remote_arrival`: the PFC and credit handlers stay out of `dispatch`.
     #[test]
     fn switch_pfc_remote_arrival_stays_out_of_line() {
@@ -4099,6 +4049,7 @@ mod tests {
             "`switch_pfc_remote_arrival` must be #[inline(never)]"
         );
         for sig in [
+            "    #[inline(never)]\n    fn pfc_eligible_while_paused(",
             "    #[inline(never)]\n    fn switch_credit_remote_arrival(",
             "    #[inline(never)]\n    fn switch_credit_return_arrival(",
             "    #[inline(never)]\n    fn switch_credit_next_eligible(",

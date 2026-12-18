@@ -111,6 +111,14 @@ structure event.Event where
 @[reducible]
 def event.is_same_time_tx_ready_continuation.closure := event.EventKey
 
+/-- [days_executor::image::PfcHeader]
+    Source: 'executor/src/image.rs', lines 1183:0-1187:1
+    Visibility: public -/
+structure image.PfcHeader where
+  controlled_link : event.LinkId
+  priority : Std.U8
+  pause : Bool
+
 /-- [days_executor::image::LinkDescriptor]
     Source: 'executor/src/image.rs', lines 1389:0-1398:1
     Visibility: public -/
@@ -150,6 +158,28 @@ structure image.RemoteChannel where
   event_kind : event.EventKind
   min_delay_ns : Std.U64
 
+/-- [days_executor::mechanism_trace::PfcControlAction]
+    Source: 'executor/src/mechanism_trace.rs', lines 50:0-53:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.PfcControlAction where
+| Pause : mechanism_trace.PfcControlAction
+| Resume : mechanism_trace.PfcControlAction
+
+/-- [days_executor::mechanism_trace::PfcControlTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 75:0-85:1
+    Visibility: public -/
+structure mechanism_trace.PfcControlTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  controlled_link : event.LinkId
+  controller : event.NodeId
+  priority : Std.U8
+  action : mechanism_trace.PfcControlAction
+  before_controllers : alloc.vec.Vec event.NodeId
+  after_controllers : alloc.vec.Vec event.NodeId
+
 /-- [days_executor::model::NodeKind]
     Source: 'executor/src/model.rs', lines 13:0-16:1
     Visibility: public -/
@@ -173,8 +203,18 @@ inductive model.TransitionHandler where
 | HostRetransmissionTimeout : model.TransitionHandler
 | HostPacingTimer : model.TransitionHandler
 
+/-- [days_executor::scalar::pfc::Port]
+    Source: 'executor/src/scalar/pfc.rs', lines 11:0-18:1 -/
+structure scalar.pfc.Port where
+  queue_id : Std.U64
+  controllers : alloc.vec.Vec event.NodeId
+  paused : Array Bool 8#usize
+  in_service : Option event.PayloadId
+  ready : Bool
+  cursor : Std.U64
+
 /-- [days_executor::scalar::ExecutionError]
-    Source: 'executor/src/scalar.rs', lines 178:0-310:1
+    Source: 'executor/src/scalar.rs', lines 179:0-311:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ExecutionError where
@@ -278,5 +318,33 @@ inductive scalar.ExecutionError where
 | InvalidPartition : Str → scalar.ExecutionError
 | InvalidFrame : Str → scalar.ExecutionError
 | Time : time.TimeError → scalar.ExecutionError
+
+/-- [days_executor::scalar::pfc::Step]
+    Source: 'executor/src/scalar/pfc.rs', lines 22:0-29:1 -/
+structure scalar.pfc.Step where
+  record : mechanism_trace.PfcControlTransitionRecord
+  terminal : event.PayloadId
+  ready : Bool
+  cursor : Std.U64
+  reads : Std.Usize
+  emission : core.result.Result Unit scalar.ExecutionError
+
+/-- [days_executor::scalar::ChildEmission]
+    Source: 'executor/src/scalar.rs', lines 1341:0-1346:1 -/
+structure scalar.ChildEmission where
+  target : event.NodeId
+  kind : event.EventKind
+  payload : event.PayloadId
+  time_ns : Std.U64
+
+/-- [days_executor::scalar::pfc::Keys]
+    Source: 'executor/src/scalar/pfc.rs', lines 117:0-117:38 -/
+def scalar.pfc.Keys := Slice Std.U64 × Slice Std.U64
+
+/-- [days_executor::scalar::pfc::Waiting]
+    Source: 'executor/src/scalar/pfc.rs', lines 121:0-124:1 -/
+structure scalar.pfc.Waiting where
+  payloads : ((Slice event.PayloadId) × (Slice event.PayloadId))
+  order : Option (Array scalar.pfc.Keys 8#usize)
 
 end RustTime

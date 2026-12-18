@@ -44,10 +44,19 @@ semantics. The file lists its sources and inputs. The audit also checks
   It requires a matching parent and cursor, bounded payloads and positive
   pacing intervals.
 
-The PFC proofs start with the resolved frame, queue classes and parked
-inventory. Proving that the Rust handlers compute this step, including
-packet lookup, controller materialization and storage effects, remains open.
-The row and origin checks do not establish full trace replay.
+[Switch control reception](Proof/Pfc/Receive.lean) adds 15 audited results.
+The Time extraction includes the [shipped switch step](../executor/src/scalar/pfc.rs)
+so it shares the event types and insertion code. `receive_refines` proves
+the controller edit and ordered record, terminal payload, pending state and
+exact child writes, including origin exhaustion. [Indexed selection](Proof/Pfc/Index.lean)
+and [physical search](Proof/Pfc/Scan.lean) agree on the first eligible waiter.
+The proof assumes the resolved frame, matching local state and strictly
+increasing controller IDs. Class lookup must succeed with the correct class
+for every queued payload. A FIFO index, when present, must reflect the
+queue. The proof needs room for one more controller and one more child.
+
+The host implementation, persistent storage and cache maintenance, packet
+lookup, control generation, admission and complete trace replay remain open.
 
 ## Reproduce
 

@@ -9,7 +9,8 @@ def stamped (parent proposal : Event) (seq : U64) (phase : U16) : Event :=
 
 /-- Compose the shared operations in emit_from_host and emit_from_switch after
     the local state lookup. The proposed child supplies its time, kind, target
-    and payload. The two Rust callers remain outside this extraction. -/
+    and payload. PfcControl.Switch.emit_eq connects this composition to
+    the extracted switch emitter. The host caller remains separate. -/
 def emit (parent proposal : Event) (seq : U64) (before : Children) :
     Result ((core.result.Result Unit ExecutionError) × U64 × Children) := do
   match U64.checked_add seq 1#u64 with

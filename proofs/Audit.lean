@@ -113,7 +113,22 @@ private def results : Array Name := #[
   ``PfcControl.check_row_iff,
   ``PfcControl.step_row_iff,
   ``PfcControl.step_local,
-  ``PfcControl.step_terminal
+  ``PfcControl.step_terminal,
+  ``PfcControl.Switch.assign_refines,
+  ``PfcControl.Switch.at_refines,
+  ``PfcControl.Switch.rank_refines,
+  ``PfcControl.Switch.rank_sum,
+  ``PfcControl.Switch.minimum_refines,
+  ``PfcControl.Switch.index_refines,
+  ``PfcControl.Switch.Rows.length,
+  ``PfcControl.Switch.Rows.payload,
+  ``PfcControl.Switch.scan_refines,
+  ``PfcControl.Switch.waiting_refines,
+  ``PfcControl.Switch.emit_eq,
+  ``PfcControl.Switch.append_ready,
+  ``PfcControl.Switch.receive_refines,
+  ``PfcControl.Switch.Output.controller_edit,
+  ``PfcControl.Switch.Output.success_iff
 ]
 
 run_cmd do

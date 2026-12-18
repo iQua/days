@@ -17,3 +17,4 @@ event::is_same_time_tx_ready_continuation
 certificate_capture::witnesses::event_kind
 model::resolve_transition
 scalar::TransitionState::insert_child
+scalar::pfc::Port::receive
