@@ -1,0 +1,8 @@
+days-executor
+scalar::scheduler_packets
+--include=core::iter::traits::iterator::Iterator::map
+--include=core::iter::traits::iterator::Iterator::collect
+--include=core::iter::adapters::map::_::new
+--include=core::iter::adapters::map::_::next
+--include=core::iter::adapters::map::Map
+-filter-trait-methods
