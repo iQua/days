@@ -1,0 +1,10 @@
+import Proof
+import Proof.QueueHeadroom.Result
+
+#print axioms QueueHeadroomProof.line_rate_bytes_refines
+#print axioms QueueHeadroomProof.required_headroom_refines
+#print axioms QueueHeadroomProof.reaction_window_refines
+#print axioms QueueHeadroomProof.minimum_headroom
+#print axioms QueueHeadroomProof.replay_gate_refines
+
+audit_protocols
