@@ -33,7 +33,8 @@ Core representation and semantics:
 - `executor/src/image.rs`: immutable image descriptors and owned host/switch/flow state.
 - `executor/src/event.rs`: fixed event payloads, phases, and canonical `EventKey` ordering.
 - `executor/src/model.rs`: schedulers, admission policies, queue units, and protocol state types.
-- `executor/src/scalar.rs`: shared transition semantics, global scalar calendar, observations, and `RunResult`.
+- `executor/src/scalar.rs` owns the Scalar event loop, shared dispatch, observations and `RunResult`.
+- Scalar and CPU share the host handlers in `executor/src/scalar/host.rs` and the switch egress handlers in `executor/src/scalar/switch.rs`.
 - `executor/src/validate.rs`: image invariants and backend capability rejection.
 - `executor/src/time.rs`: checked integer-nanosecond arithmetic.
 

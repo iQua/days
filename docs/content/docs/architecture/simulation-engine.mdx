@@ -7,7 +7,7 @@ Days consumes a compiled `SimulationImage`.
 
 ## Exact transition engine
 
-The exact image is a closed data structure: model kinds, event kinds, state ownership, initial payloads, and channels are known before execution. An event identifies its target LP and carries a fixed payload rather than a callback. The transition code in `executor/src/scalar.rs` updates the target's owned state and emits local or remote events with canonical keys.
+The image fixes the model kinds, event kinds, state ownership, initial payloads and channels before execution. Each event identifies its target LP and carries a fixed payload. Scalar and CPU share the dispatcher in `executor/src/scalar.rs`. It selects a handler in `scalar/host.rs` or `scalar/switch.rs` by role and event kind. The handler updates the target's owned state and emits local or remote events with canonical keys.
 
 The same transition contract is used by five entry paths:
 
