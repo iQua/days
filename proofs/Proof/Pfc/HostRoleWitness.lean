@@ -164,14 +164,17 @@ private theorem inactive :
 
 def Gated (s : Sender) : Prop :=
   s.before = stateRow asserted emptyIndex original sender ∧
-  ∃ row out, pfc.host.tick OrderedSet.ops PositionSet.ops PhysicalQueue.flows tick
-      original.flow 0#usize (single original) (some ⟨asserted, emptyIndex, none⟩) [source] true =
-      ok (.Ok (.Blocked row, none), single parked, fun t => t, some ⟨asserted, out, none⟩) ∧
+  ∃ before step row out,
+    TickPrefix (single original) 0#usize original tick sender true before controller none ∧
+    pfc.host.tick OrderedSet.ops PositionSet.ops PhysicalQueue.flows original.flow 0#usize
+      original pausedSender (some ⟨asserted, emptyIndex, none⟩) [source] =
+      ok (.Ok (some step), parked, some ⟨asserted, out, none⟩) ∧
+    step.record tick parked pausedSender (some before) = ok row ∧
     row.bind traceRow = s.rows.head? ∧ Observed out parked pausedSender s.parked ∧
     Inventory PositionSet.entries out (single parked) stages classes paused
 
 private theorem gated : Gated captured.sender := by
-  obtain ⟨before, dc, advance, result, table, out, run, _, phase, _, effect, inv⟩ :=
+  obtain ⟨before, dc, advance, result, t, out, pre, run, _, phase, _, effect, inv⟩ :=
     tick_refines (flows := PhysicalQueue.flows) (image := [source]) (parent := tick)
       laws ctrl initial start ⟨rfl, rfl, rfl⟩ (by simp [Host.activeAt, stages])
       rfl (by decide) rfl (fun _ due => False.elim ((Nat.not_lt_of_ge notDue) due)) true
@@ -179,15 +182,15 @@ private theorem gated : Gated captured.sender := by
   obtain ⟨rfl, rfl⟩ := phase
   have pausedClass : Pfc.eligible paused source.priority.val = false := closed
   simp only [TickEffect, gate, pausedClass, Bool.false_eq_true, ↓reduceIte] at effect
-  obtain ⟨t, step, row, rfl, answer, rfl, update, record, _, _⟩ := effect
+  obtain ⟨step, row, rfl, answer, update, record, _, _⟩ := effect
   have actual : t.next_emission.status = .Blocked :=
     status (congrArg (fun x : Roce.SenderResult => x.state.status) answer.symm)
   have outstanding : t.feedback.outstanding_bytes = 22000#u64 :=
     (UScalar.eq_equiv _ _).mpr update.outstanding
   have installed : t = parked := by rw [update.generator, actual, outstanding]; rfl
   subst t
-  rw [install] at run inv
-  refine ⟨rfl, row, out, run, ?_, matches_capture inv blocked, inv⟩
+  rw [install] at inv
+  refine ⟨rfl, before, step, row, out, pre, run, record, ?_, matches_capture inv blocked, inv⟩
   obtain ⟨_, _, _, _, typed⟩ := update.trace
   have actual := record.symm.trans typed
   rw [ok.injEq] at actual

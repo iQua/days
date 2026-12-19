@@ -23,15 +23,15 @@ private theorem mismatch (a b : PayloadId) :
 payload and departure instant, even before any class lookup. -/
 theorem unexpected_tick (slot : table.items.val[i.val]? = some g)
     (invalid : ∀ r, g.kind = .Roce r → ¬ Armed parent g r)
-    (controllers : pfc.reception.Controllers C) (ops : pfc.reception.Parked W)
-    (flows : FlowRead F) (image : F) (id : FlowId) (link : Option (pfc.host.Link C W))
-    (full : Bool) :
-    pfc.host.tick controllers ops flows parent id i table link image full =
-      ok (.Err (.UnexpectedGeneratorEmission parent.target id parent.payload),
-        table, fun t => t, link) := by
-  obtain ⟨get, _, _⟩ := Host.at_index table.items i g slot
-  cases table
-  simp only [pfc.host.tick, get, bind_ok]
+    (id : FlowId) :
+    table.items.index_mut_usize i = ok (g, table.items.set i) ∧
+    pfc.host.armed parent id g =
+      ok (.Err (.UnexpectedGeneratorEmission parent.target id parent.payload)) ∧
+    table.items.set i g = table.items := by
+  obtain ⟨_, same, _⟩ := Host.at_index table.items i g slot
+  refine ⟨?_, ?_, same⟩
+  · simp [Slice.index_mut_usize, Slice.index_usize, Slice.getElem?_Usize_eq, slot]
+  unfold pfc.host.armed
   cases kind : g.kind <;> try rfl
   rename_i r
   by_cases on : r.pacer_armed = true
@@ -51,16 +51,17 @@ theorem missing_tick_flow (slot : table.items.val[i.val]? = some g)
     (lookup : flows.call image g.flow = ok (.Err e))
     (controllers : pfc.reception.Controllers C) (ops : pfc.reception.Parked W)
     (link : pfc.host.Link C W) (full : Bool) :
-    pfc.host.tick controllers ops flows parent g.flow i table (some link) image full =
-      ok (.Err e, table, fun t => t, some link) := by
-  obtain ⟨get, _, _⟩ := Host.at_index table.items i g slot
-  obtain ⟨_, snapshot, _⟩ := snapshot_refines full g r
-  obtain ⟨_, _, advance, _⟩ := phase_one_refines parent g.flow full (frozen r) r.controller valid
-  unfold frozen at advance
-  cases table
-  simp [pfc.host.tick, get, kind, armed.tick, mismatch, armed.token, armed.time,
-    snapshot, ge_iff_le, UScalar.le_equiv, advance, lookup,
-    core.result.Result.Insts.CoreOpsTry.branch,
+    ∃ before ctrl advance, TickPrefix table i g parent r full before ctrl advance ∧
+      pfc.host.tick controllers ops flows g.flow i g
+        {r with controller := ctrl, pacer_armed := false} (some link) image =
+        ok (.Err e, g, some link) ∧
+      table.items.set i g = table.items := by
+  obtain ⟨_, same, _⟩ := Host.at_index table.items i g slot
+  obtain ⟨before, view, _⟩ := snapshot_refines full g r
+  obtain ⟨ctrl, advance, phase, _⟩ :=
+    phase_one_refines parent g.flow full (frozen r) r.controller valid
+  refine ⟨before, ctrl, advance, tick_prefix slot kind armed view phase, ?_, same⟩
+  simp [pfc.host.tick, lookup, core.result.Result.Insts.CoreOpsTry.branch,
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
 
 end PfcControl.HostRole

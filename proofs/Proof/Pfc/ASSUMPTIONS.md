@@ -105,8 +105,17 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
   binding, queue-pair and controller states, positive pacing intervals,
   and the outcomes of ordinary transport, feedback and timeout steps.
   The PFC decisions cover eligibility, park, release, settlement,
-  inventory edits and the resulting ordered observations. The
-  [wake count](HostWake.lean) requires chronological delivery without
+  inventory edits and the resulting ordered observations.
+  [TickPrefix](HostRoleTick.lean) uses the keyed generator position
+  and the slice read and writeback at that position. The caller supplies
+  the same slot through `ProbedTable::index_mut`, calls `armed`,
+  `snapshot`, `activate` and `tick` in order and passes their results
+  to the next call. This wiring is reviewed. The equations cover the
+  extracted calls, including `Blocked::record` on the blocked branch.
+  Hosts share the [service suffix](SwitchSuffix.lean) with switches.
+  Success uses the event's target as the host, strictly later completion
+  and delivery instants, and space for both children and their ordinals.
+  The [wake count](HostWake.lean) requires chronological delivery without
   duplication, retention of the pending opportunity and the ordinary
   queue effects between controls. It derives the distinct competing
   PAUSEs charged for lost opportunities.

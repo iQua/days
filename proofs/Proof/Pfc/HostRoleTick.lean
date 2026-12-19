@@ -21,22 +21,32 @@ structure Armed (parent : Event) (g : FlowGeneratorState) (r : RoceGenerator) : 
 /-- A phase-one tick freezes a completed controller. -/
 def frozen (r : RoceGenerator) := decide (r.pacer.total_bytes.val ≤ r.snd_una.val)
 
+/-- These are the concrete slot operation and the three calls on the local
+sender before the pause test. Only the subsequent link step can commit. -/
+structure TickPrefix (table : Host.Generators) (i : Usize) (g : FlowGeneratorState)
+    (parent : Event) (r : RoceGenerator) (full : Bool) (before : RoceSenderView)
+    (ctrl : DcqcnController) (advance : Option DcqcnTransitionRecord) : Prop where
+  slot : table.items.index_mut_usize i = ok (g, table.items.set i)
+  token : pfc.host.armed parent g.flow g = ok (.Ok r)
+  view : pfc.host.snapshot full g r = ok (if full then some before else none)
+  consumed : pfc.host.activate parent g.flow full r =
+    ok (advance, {r with controller := ctrl, pacer_armed := false})
+
 def TickEffect {W : Type} (entries : W → List Nat) (parent : Event) (full : Bool)
-    (mask : Pfc.PauseMask) (priority : U8) (i : Usize) (table final : Host.Generators)
+    (mask : Pfc.PauseMask) (priority : U8) (i : Usize) (table : Host.Generators)
     (sets out : Sets W) (g : FlowGeneratorState) (prior : RoceGenerator)
     (before : RoceSenderView) (ctrl : DcqcnController) (advance : Option DcqcnTransitionRecord)
-    (result : pfc.host.Tick) : Prop :=
+    (choice : Option pfc.park.Blocked) (post : FlowGeneratorState) : Prop :=
   let initial := if full then some before else none
   let r := {prior with controller := ctrl, pacer_armed := false}
   match gate mask priority.val (Grid.senderConfig prior) ctrl.current_rate_bps.val
       (Grid.senderState g prior) with
-  | none => result = .Open r initial ∧ final = table ∧ out = sets
+  | none => choice = none ∧ post = g ∧ table.items.set i post = table.items ∧ out = sets
   | some response =>
-    ∃ t step row, result = .Blocked row ∧
-      response = ⟨Grid.senderState t r, none, none⟩ ∧
-      final = ⟨table.items.set i t⟩ ∧
-      Park.Output parent priority i g t prior r initial step ∧
-      step.record parent t r initial = ok row ∧ Published full advance row ∧
+    ∃ step row, choice = some step ∧
+      response = ⟨Grid.senderState post r, none, none⟩ ∧
+      Park.Output parent priority i g post prior r initial step ∧
+      step.record parent post r initial = ok row ∧ Published full advance row ∧
       ∀ c j, Contains entries out c j ↔ Contains entries sets c j ∨
         (priority.val = c ∧ step.parked.map UScalar.val = some j)
 
@@ -84,6 +94,22 @@ private theorem data_gate (counts : Counts controllers holders mask)
   exact ⟨n, by simp [pfc.host.data_gate, lift, Array.index_usize,
     core.convert.num.FromUsizeU8.from_val_eq, hit, get], eq⟩
 
+theorem tick_prefix {full : Bool} {before : RoceSenderView}
+    {ctrl : DcqcnController} {advance : Option DcqcnTransitionRecord}
+    (slot : table.items.val[i.val]? = some g) (kind : g.kind = .Roce prior)
+    (armed : Armed parent g prior)
+    (view : pfc.host.snapshot full g prior = ok (if full then some before else none))
+    (phase : pfc.host.phase_one parent g.flow full (frozen prior) prior.controller =
+      ok (advance, ctrl)) :
+    TickPrefix table i g parent prior full before ctrl advance := by
+  refine ⟨?_, ?_, view, ?_⟩
+  · simp [Slice.index_mut_usize, Slice.index_usize, Slice.getElem?_Usize_eq, slot]
+  · simp [pfc.host.armed, kind, armed.tick, armed.token, armed.time,
+      core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+      PayloadId.Insts.CoreCmpPartialEqPayloadId.eq]
+  · unfold frozen at phase
+    simp only [pfc.host.activate, ge_iff_le, UScalar.le_equiv, phase, bind_ok, uncurry]
+
 /-- A valid tick reads only its own data class. The pause test is the
 actual branch to the terminal blocked result or to ordinary transport.
 The resulting index remains exact for all priorities and positions. -/
@@ -97,17 +123,19 @@ theorem tick_refines (laws : SetLaws ops entries)
     (valid : frozen prior = false →
       Host.WhenDue prior.controller (Dcqcn.later parent.key.time_ns.val 1))
     (full : Bool) :
-    ∃ before ctrl advance result final out,
-      pfc.host.tick controllers ops flows parent g.flow i table
-        (some ⟨holders, sets, none⟩) image full =
-        ok (.Ok (result, advance), final, fun x => x, some ⟨holders, out, none⟩) ∧
+    ∃ before ctrl advance choice post out,
+      TickPrefix table i g parent prior full before ctrl advance ∧
+      pfc.host.tick controllers ops flows g.flow i g
+        {prior with controller := ctrl, pacer_armed := false}
+        (some ⟨holders, sets, none⟩) image =
+        ok (.Ok choice, post, some ⟨holders, out, none⟩) ∧
       Grid.senderView before = Grid.senderState g prior ∧
       pfc.host.phase_one parent g.flow full (frozen prior) prior.controller = ok (advance, ctrl) ∧
       Advanced parent g.flow full (frozen prior) prior.controller ctrl advance ∧
-      TickEffect entries parent full mask flow.priority i table final sets out g prior
-        before ctrl advance result ∧
-      Inventory entries out final stages classes mask := by
-  obtain ⟨get, _, write⟩ := Host.at_index table.items i g source.slot
+      TickEffect entries parent full mask flow.priority i table sets out g prior
+        before ctrl advance choice post ∧
+      Inventory entries out ⟨table.items.set i post⟩ stages classes mask := by
+  obtain ⟨_, same, _⟩ := Host.at_index table.items i g source.slot
   obtain ⟨ctrl, advance, materialize, applied⟩ :=
     phase_one_refines parent g.flow full (frozen prior) prior.controller valid
   obtain ⟨n, read, count⟩ := data_gate counts flow.priority source.bound
@@ -115,51 +143,45 @@ theorem tick_refines (laws : SetLaws ops entries)
     flow.priority n i g prior ctrl full count window outstanding
   have snapshot : pfc.host.snapshot full g prior = ok (if full then some before else none) := by
     cases full <;> simp [pfc.host.snapshot, view]
-  have token : core.cmp.PartialEq.ne.trait_default PayloadId.Insts.CoreCmpPartialEqPayloadId
-      prior.pacing_timer_payload parent.payload = ok false := by
-    simp [armed.token, core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-      PayloadId.Insts.CoreCmpPartialEqPayloadId.eq]
-  unfold frozen at materialize
-  cases table
-  simp only [pfc.host.tick, get, source.kind, armed.tick, token, armed.time,
-    ↓reduceIte, bne_self_eq_false, Bool.false_eq_true,
-    bind_ok, snapshot, ge_iff_le, UScalar.le_equiv, materialize, uncurry, lookup,
-    core.result.Result.Insts.CoreOpsTry.branch, read, run]
+  have pre := tick_prefix source.slot source.kind armed snapshot materialize
+  refine ⟨before, ctrl, advance, ?_⟩
+  simp only [pfc.host.tick, bind_ok, uncurry, lookup, core.result.Result.Insts.CoreOpsTry.branch,
+    read, run]
   split at effect
   · rename_i openGate
     obtain ⟨rfl, rfl⟩ := effect
-    refine ⟨before, ctrl, advance, _, _, _, rfl, first, materialize, applied, ?_, inv⟩
-    simp [TickEffect, gate, openGate]
+    refine ⟨_, _, _, pre, rfl, first, materialize, applied, ?_, ?_⟩
+    · simp [TickEffect, gate, openGate, same]
+    · rw [same]
+      exact inv
   · rename_i paused
     obtain ⟨step, rfl, outcome, position⟩ := effect
     obtain ⟨out, insert, changed⟩ := insert_refines laws step
       (outcome.dataClass.symm ▸ source.bound) (fun _ row =>
         insert_room laws inv source.slot source.kind armed.tick row)
-    obtain ⟨after, due, _, _, record⟩ := outcome.trace
-    simp only [write, insert, record, bind_ok, uncurry]
-    refine ⟨before, ctrl, advance, _, _, _, rfl, first, materialize, applied, ?_,
+    obtain ⟨_, _, _, _, record⟩ := outcome.trace
+    simp only [insert, bind_ok]
+    refine ⟨_, _, _, pre, rfl, first, materialize, applied, ?_,
       preserved source inv armed.tick active outcome position changed⟩
     simp only [TickEffect, gate, paused]
-    refine ⟨t, step, _, rfl, outcome.sender, rfl, outcome, record,
-      publish_refines full advance _, ?_⟩
+    refine ⟨step, _, rfl, outcome.sender, outcome, record, publish_refines full advance _, ?_⟩
     rw [outcome.dataClass] at changed
     exact changed
 
 /-- Ordinary pacing and window decisions after an open gate can
 replace the sender without editing the pause index. The data class
 is already free, regardless of the resulting pacer or window state. -/
-theorem open_tick_inventory {full : Bool} {final : Host.Generators} {out : Sets W}
+theorem open_tick_inventory {full : Bool} {post : FlowGeneratorState} {out : Sets W}
     {before : RoceSenderView} {ctrl : DcqcnController} {advance : Option DcqcnTransitionRecord}
-    {disarmed : RoceGenerator} {view : Option RoceSenderView}
     (inv : Inventory entries sets table stages classes mask)
     (source : Located table classes i g prior flow)
-    (result : TickEffect entries parent full mask flow.priority i table final sets out g prior
-      before ctrl advance (.Open disarmed view))
+    (result : TickEffect entries parent full mask flow.priority i table sets out g prior
+      before ctrl advance none post)
     (same : t.flow = g.flow) (kind : t.kind = .Roce r) :
-    Inventory entries out ⟨final.items.set i t⟩ stages classes mask := by
+    Inventory entries out ⟨table.items.set i t⟩ stages classes mask := by
   by_cases free : Pfc.eligible mask flow.priority.val
   · simp only [TickEffect, gate, free, ↓reduceIte] at result
-    obtain ⟨_, rfl, rfl⟩ := result
+    obtain ⟨_, _, _, rfl⟩ := result
     refine inventory_write inv source.slot (fun _ _ => rfl) kind (same.symm ▸ source.priority)
       (fun c => ?_) (fun _ _ _ => Iff.rfl)
     rw [inv, selected_at source.slot source.kind source.priority]

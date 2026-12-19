@@ -30,6 +30,8 @@ if [[ $group_to_test == all || $group_to_test == port ]]; then
   mutate receiver-link executor/src/scalar/pfc/reception.rs ReceptionSwitchRead.locate_refines \
     'if id.0 == link.0 {' 'if id.0 != link.0 {' "Tactic \`rfl\` failed"
   host=executor/src/scalar/pfc/host.rs
+  mutate sender-token "$host" HostRoleTick.tick_prefix \
+    'sender.pacer_armed = false;' 'sender.pacer_armed = true;' 'unsolved goals'
   mutate sender-priority "$host" HostRoleTick.tick_refines \
     'let class = flow(id)?.priority;' 'let class = flow(id)?.feedback_priority;' \
     'Application type mismatch'
