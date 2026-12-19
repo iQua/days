@@ -38,8 +38,12 @@ CPU-1 and CPU-16 exercise the same backend.
 - SplitMix64 covers all words. ECN decisions and AQM replay require the
   represented packet, queue and counters to agree with the input, with
   the replay values in the theorem's word domain.
-- [Link timing](README.md) covers serialization, delay, arrival and
-  checked errors. Replay needs the same descriptor and channel inputs.
+- [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
+  arrival and checked errors. Replay needs the same descriptor and
+  channel inputs. There are zero known counterexamples in this domain.
+- [PFC](Proof/Pfc/ASSUMPTIONS.md) remains open. The ordering check
+  covers an active class with resolved pending traffic and port times.
+  The full validator must still supply these inputs and the frame bounds.
 - TailDrop covers the admission decision after the PFC gate, including
   counter errors. FIFO service and trace completeness remain open.
 - [Distinct-source sampling and canonical flow sets](Proof/Endpoints/ASSUMPTIONS.md)
@@ -63,11 +67,12 @@ CPU-1 and CPU-16 exercise the same backend.
 Counts are lower bounds. They count distinct examples or classes of edits,
 not all possible inputs.
 
-- **Five accepted imports.** Two TCP cuts omit a future retransmission
-  or its duplicate ACK from PFC headroom. Generic reverse RoCE feedback
-  on split priorities can exhaust the PFC payload cursor. A delayed
-  PAUSE can arrive after the corresponding RESUME. Separately, an
-  imported stage notification can overflow the duration in Full mode.
+- **One known accepted import.** An imported stage notification can
+  overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
+  cover six earlier gaps in imported states. Validation now accounts
+  for TCP retransmissions, late ACKs and split-priority feedback, and
+  refuses unsafe pending control order, service events on control frames
+  and a stopped RoCE sender with a reachable restart tick.
 - **At least two invalid single logs accepted.** A consistent AQM
   whole-packet relabel can remove a required mark. A PFC control row can
   name a nonexistent controller and link. The [checker limits](../docs/content/docs/verification/leanguard.mdx)

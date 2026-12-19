@@ -8,7 +8,8 @@ from the protocol campaign at `97493f6f`.
 
 - [Link](Proof/Time/Link.lean) and [Channel](Proof/Time/Channel.lean) relate
   checked integer arithmetic, error precedence and channel bounds to
-  [DaysExecutor.Image](../lean/DaysExecutor/Image.lean).
+  [DaysExecutor.Image](../lean/DaysExecutor/Image.lean). The [link ledger](Proof/Time/ASSUMPTIONS.md)
+  gives the assumptions, live witness and mutation checks.
 - [Key](Proof/Time/Key.lean) and [Dispatch](Proof/Time/Dispatch.lean) cover
   phases, order, identifiers, handler selection and child insertion. They use
   [Event](../lean/DaysExecutor/Event.lean), [Transition](../lean/DaysExecutor/Transition.lean)
@@ -73,6 +74,13 @@ stated premises**, including imported checkpoints.
   controller, reverse lane and node count, nondecreasing trigger times
   and increasing origin numbers. The caller must reach emission with
   the original trigger after the intervening checks succeed.
+- [Checkpoint order](Proof/Pfc/InFlightRefinement.lean) proves the
+  validator's decision for each active control lane and priority.
+  [The first request](Proof/Pfc/InFlightTrigger.lean) after a silent
+  prefix and [its transmission](Proof/Pfc/InFlightLink.lean) preserve
+  the order of the imported commands, including delivery-time ties.
+  See the [role ledger](Proof/Pfc/ASSUMPTIONS.md) for the port,
+  in-flight packet, service and cursor assumptions.
 - [Host control](Proof/Pfc/CheckedHost.lean) connects the validated parked
   set to the [host specification](Proof/Pfc/Host.lean). Final release
   scans the queue, advances due DCQCN controllers, restarts pairs in
@@ -90,8 +98,8 @@ stated premises**, including imported checkpoints.
 The role proofs take resolved routes, slots, immutable lookups, generator
 bounds and standard collection operations as inputs. They assume successful
 allocation and transport of the emitted descriptor and event unchanged.
-Deriving the traffic and sequence bounds for every admitted image, ordering
-imported controls, the physical store and its callbacks, other transport
+Deriving traffic, class activity and sequence bounds for every admitted
+image, the physical store and its callbacks, other transport
 transitions, dispatch and end-to-end trace replay remain open. In particular,
 a successful ingress check alone cannot establish losslessness.
 
@@ -197,12 +205,21 @@ Run the same check as CI on every change.
 ./proofs/check.sh
 ```
 
+If local Lean build products exist, the check runs in a temporary copy
+of the tracked and unignored sources. It shares the installed tools
+and third-party packages. The check leaves development builds untouched.
+Run `./proofs/mutate-time.sh` and `./proofs/mutate-pfc.sh` separately for
+the link and PFC sensitivity tests.
+
 The check runs [boundary cases](TestControl.lean) and explicitly enables
 the [Rust integration test](../tests/pfc_control.rs) that the default
 matrix skips. The test replays Scalar checkpoints and sends the observed
 control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
 come from the pre-state and the incoming event. The checks include
 controller sets, sender restarts and the entire ordered child list.
+The same test target supplies a [FIFO checkpoint](CheckInFlight.lean)
+with a pending PAUSE and an in-flight data frame. The witness pins the
+service start, arrival, busy times and monitor fields to the run.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas

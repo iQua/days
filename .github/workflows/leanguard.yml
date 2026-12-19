@@ -69,15 +69,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Cache Lean toolchain and build artifacts
+      - name: Cache Lean toolchain
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.elan
-            lean/.lake
-          key: ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain') }}-${{ hashFiles('lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
-          restore-keys: |
-            ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain') }}-
+          path: ~/.elan
+          key: ${{ runner.os }}-leanguard-toolchain-${{ hashFiles('lean/lean-toolchain') }}
 
       - name: Install elan
         run: |

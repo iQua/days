@@ -1,5 +1,6 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod control;
 mod parked;
 mod pfc;
 
@@ -895,6 +896,7 @@ fn validate_passes(
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
     let future_work = validate_global_time_capacity(image, &flow_index)?;
     validate_service_event_consistency(image)?;
+    control::validate_order(image, &pfc_ingresses, &actions, &future_work)?;
     validate_counters(image, &future_work)?;
     validate_origin_sequences(image, &flow_index, &future_work, &actions, &credit_inflight)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
@@ -1406,19 +1408,29 @@ fn derived_pfc_max_frame_bytes(
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
         let priority = usize::from(flow.priority);
         let feedback_priority = usize::from(flow.feedback_priority);
-        if executable {
-            let size = match generator.kind {
-                FlowGeneratorKind::Constant(constant) => constant.packet_size_bytes,
-                FlowGeneratorKind::Tcp(tcp) => tcp.mss_bytes,
-                FlowGeneratorKind::Rate(rate) => rate
-                    .packet_size_bytes
-                    .min(rate.total_bytes - generator.bytes_emitted),
-                FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn
-                    .rate
-                    .packet_size_bytes
-                    .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
-                FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
-            };
+        let size = match generator.kind {
+            FlowGeneratorKind::Tcp(tcp) => {
+                // Keep the full MSS for fresh sends. Retransmissions use the
+                // imported ledger, even after the last fresh byte was sent.
+                let fresh = if executable { tcp.mss_bytes } else { 0 };
+                if tcp.bytes_in_flight == 0 {
+                    fresh
+                } else {
+                    fresh.max(tcp_future_data_max_frame(image, flow_index, generator, tcp))
+                }
+            }
+            _ if !executable => 0,
+            FlowGeneratorKind::Constant(constant) => constant.packet_size_bytes,
+            FlowGeneratorKind::Rate(rate) => rate
+                .packet_size_bytes
+                .min(rate.total_bytes - generator.bytes_emitted),
+            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn
+                .rate
+                .packet_size_bytes
+                .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
+            FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
+        };
+        if size != 0 {
             for (index, link) in flow.route.iter().enumerate() {
                 if flow.route[..index].contains(link) {
                     continue;
@@ -1429,9 +1441,10 @@ fn derived_pfc_max_frame_bytes(
             }
         }
         let feedback = match generator.kind {
-            FlowGeneratorKind::Tcp(tcp) => {
-                (executable || tcp.bytes_in_flight != 0).then_some(tcp.ack_size_bytes)
-            }
+            FlowGeneratorKind::Tcp(tcp) => (executable
+                || tcp.bytes_in_flight != 0
+                || live_tcp_data(image, flow_index, flow.id))
+            .then_some(tcp.ack_size_bytes),
             FlowGeneratorKind::Dcqcn(dcqcn) => (executable
                 || live_dcqcn_cnp_flows.contains(&flow.id))
             .then_some(dcqcn.cnp_size_bytes),
@@ -1471,7 +1484,13 @@ struct CreditInFlight {
     imported_returns_by_channel: HashMap<u32, u64>,
 }
 /// In-flight assignments per control lane and priority, in ascending event-key order.
-type PfcActions = HashMap<(u32, u8), Vec<bool>>;
+#[derive(Default)]
+struct PendingControls {
+    assignments: Vec<bool>,
+    last_ns: u64,
+}
+
+type PfcActions = HashMap<(u32, u8), PendingControls>;
 
 fn validate_pfc<'image>(
     image: &'image SimulationImage,
@@ -1785,7 +1804,7 @@ fn validate_pfc<'image>(
         }
     }
 
-    validate_pfc_deadlock_scope(image, &controlled_priorities)?;
+    validate_pfc_deadlock_scope(image, flow_index, &controlled_priorities)?;
 
     for packet in image
         .initial_packets
@@ -2679,6 +2698,19 @@ fn validate_roce_generator(
     if status == GeneratorStatus::Stopped && departure <= image.stop_time_ns {
         return Err(invalid("is Stopped at or before the stop time"));
     }
+    // A NACK or timeout can rewind even a stopped sender. Its next grid
+    // point must be beyond stop, as the work forecast reserves no ticks.
+    // Early feedback can also turn a window floor into a stopped departure.
+    if (status == GeneratorStatus::Stopped || roce.window_parked) && departure > image.stop_time_ns
+    {
+        if let Some(first) = flow_index.first_admissible_event_time_ns {
+            let next = crate::roce::restart_time_ns(&roce, first)
+                .ok_or_else(|| invalid("cannot represent its next pacing tick"))?;
+            if next <= image.stop_time_ns {
+                return Err(invalid("can be Stopped with a pacing tick still reachable"));
+            }
+        }
+    }
     // Credit capacity: every remaining tick at the maximum rate stays within u128 (checked
     // arithmetic: exact, and no heap allocation per queue pair).
     let ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
@@ -2791,6 +2823,21 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
     Ok(())
 }
 
+// Generic Feedback follows the reverse route in the data class. Only
+// imported packets can still demand service there in that class.
+fn first_generic_selection(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    flow: crate::FlowId,
+) -> usize {
+    flow_index
+        .packets_for_flow(image, flow)
+        .filter(|p| p.kind == PacketKind::Feedback)
+        .map(|p| flow_index.position(image, p.id).first_selection)
+        .min()
+        .unwrap_or(usize::MAX)
+}
+
 /// SP rows do not carry packet kind. On a split-priority flow, the writer
 /// assigns the feedback class to every monitored reverse egress. No data-class
 /// packet may be served there, including service already in progress at a cut.
@@ -2808,14 +2855,7 @@ fn validate_sp_pfc_priorities(
         for link in &flow.route {
             forward[link.0 as usize] = true;
         }
-        // Generic feedback follows the reverse route but uses the data class.
-        // Ordinary out-of-band control arrivals never enter the scheduler.
-        let generic_from = flow_index
-            .packets_for_flow(image, flow.id)
-            .filter(|p| p.kind == PacketKind::Feedback)
-            .map(|p| flow_index.position(image, p.id).first_selection)
-            .min()
-            .unwrap_or(usize::MAX);
+        let generic_from = first_generic_selection(image, flow_index, flow.id);
         // Route validation establishes that all hops after the host are switch LPs.
         for (hop, &link) in flow.reverse_route.iter().enumerate().skip(1) {
             let source = image.links[link.0 as usize].source;
@@ -2851,8 +2891,12 @@ fn validate_sp_pfc_priorities(
 
 fn validate_pfc_deadlock_scope(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     controlled: &BTreeSet<(LinkId, u8)>,
 ) -> Result<(), ValidationError> {
+    if controlled.is_empty() {
+        return Ok(());
+    }
     let mut edges = BTreeMap::<(LinkId, u8), BTreeSet<(LinkId, u8)>>::new();
     let mut indegree = BTreeMap::<(LinkId, u8), usize>::new();
     for vertex in controlled {
@@ -2860,11 +2904,20 @@ fn validate_pfc_deadlock_scope(
         indegree.entry(*vertex).or_default();
     }
     for flow in &image.flows {
-        // Data holds the flow's class along its route; receiver feedback holds the feedback class
-        // along the reverse route.
+        // A waiter at hop j still holds the incoming link j-1. Once
+        // service starts there, the dependency on that link has ended.
+        let generic = if flow.priority != flow.feedback_priority {
+            let first = first_generic_selection(image, flow_index, flow.id);
+            flow.reverse_route
+                .get(first.saturating_sub(1)..)
+                .unwrap_or_default()
+        } else {
+            &[]
+        };
         for (route, priority) in [
-            (&flow.route, flow.priority),
-            (&flow.reverse_route, flow.feedback_priority),
+            (flow.route.as_slice(), flow.priority),
+            (flow.reverse_route.as_slice(), flow.feedback_priority),
+            (generic, flow.priority),
         ] {
             for pair in route.windows(2) {
                 let from = (pair[0], priority);
@@ -2955,7 +3008,7 @@ fn validate_pfc_causal_consistency(
                     let asserted = ingress.pause_asserted[priority];
                     let pending = actions
                         .get(&(ingress.control_channel_index, priority as u8))
-                        .map_or(&[][..], Vec::as_slice);
+                        .map_or(&[][..], |p| p.assignments.as_slice());
                     let reconciled = pending.last().copied().unwrap_or(upstream_paused);
                     if reconciled != asserted {
                         let pending = pending
@@ -5633,14 +5686,6 @@ fn validate_packets_and_derive_delays(
     flow_index: &FlowIndex,
 ) -> Result<DerivedChannelDelays, ValidationError> {
     let live_payloads = flow_index.live_payloads(image);
-    let live_tcp_data_flows = image
-        .initial_packets
-        .iter()
-        .filter(|packet| {
-            matches!(packet.kind, PacketKind::TcpData(_)) && live_payloads.contains(&packet.id)
-        })
-        .map(|packet| packet.flow)
-        .collect::<BTreeSet<_>>();
     // A CE packet already admitted into the image can still create its CNP after the source has
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
@@ -5820,7 +5865,7 @@ fn validate_packets_and_derive_delays(
                 ),
                 FlowGeneratorKind::Tcp(tcp) => {
                     let ack_can_be_emitted =
-                        generator_can_emit || live_tcp_data_flows.contains(&flow.id);
+                        generator_can_emit || live_tcp_data(image, flow_index, flow.id);
                     for (index, link_id) in flow.reverse_route.iter().enumerate() {
                         let link = link(image, *link_id)
                             .expect("validated reverse route names an existing link");
@@ -6457,6 +6502,15 @@ fn visit_packet_placements(
         };
         record(event.payload, event.target, placement);
     }
+}
+
+// A late duplicate still triggers an ACK. A descriptor kept only for the
+// segment ledger cannot reach the receiver.
+fn live_tcp_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
+    index.packets_for_flow(image, flow).any(|packet| {
+        matches!(packet.kind, PacketKind::TcpData(_))
+            && index.live_payloads(image).contains(&packet.id)
+    })
 }
 
 fn tcp_future_data_max_frame(
@@ -7441,6 +7495,14 @@ fn validate_events(
                 )?;
             }
             EventKind::TxReady | EventKind::TxComplete => {
+                // A reverse control lane delivers a single RemoteArrival.
+                // The tagged flow's reverse route cannot reserve port time.
+                if packet.kind.is_control_frame() {
+                    return Err(ValidationError::new(format!(
+                        "{:?} event {index} cannot serve a control frame {:?}",
+                        event.kind, event.payload
+                    )));
+                }
                 if origin.id != event.target {
                     return Err(ValidationError::new(format!(
                         "{:?} event {index} origin {:?} must equal target owner {:?}",
@@ -7485,10 +7547,9 @@ fn validate_events(
                         )));
                     }
                     // The key-order check above preserves the order used by causal diagnostics.
-                    actions
-                        .entry((channel_index, header.priority))
-                        .or_default()
-                        .push(header.pause);
+                    let pending = actions.entry((channel_index, header.priority)).or_default();
+                    pending.assignments.push(header.pause);
+                    pending.last_ns = event.key.time_ns;
                 } else if let PacketKind::CreditReturn(header) = packet.kind {
                     let Some(ingress) =
                         credit
@@ -8087,7 +8148,8 @@ fn validate_global_time_capacity(
             })?;
         }
     }
-    for (channel_index, frames) in work.pfc_by_channel.iter().copied().enumerate() {
+    for (channel_index, lane) in work.pfc_by_channel.iter().enumerate() {
+        let frames = lane.frames;
         if frames == 0 {
             continue;
         }
@@ -8114,7 +8176,7 @@ fn validate_global_time_capacity(
         .checked_add(service_bound)
         .and_then(|time| time.checked_add(timer_bound))
         .ok_or_else(|| {
-            let service = if work.pfc_by_channel.iter().any(|&frames| frames != 0) {
+            let service = if work.pfc_by_channel.iter().any(|lane| lane.frames != 0) {
                 "service including PFC"
             } else {
                 "service"
@@ -8539,11 +8601,18 @@ fn record_mutable_payloads(
     Ok(())
 }
 
+#[derive(Clone, Default, Eq, PartialEq)]
+struct ControlWork {
+    frames: u64,
+    /// Priorities that could generate a PAUSE or RESUME on this lane.
+    active: [bool; 8],
+}
+
 struct FutureWork {
     data_by_flow: Vec<u64>,
     feedback_by_flow: Vec<u64>,
     pfc_by_node: Vec<u64>,
-    pfc_by_channel: Vec<u64>,
+    pfc_by_channel: Vec<ControlWork>,
 }
 
 /// The flows whose route (data) or reverse route (feedback) enters each PFC controller through
@@ -8650,7 +8719,7 @@ fn future_work(
     // Built at the first PFC monitor, so an image without one never builds it.
     let mut entering = None;
     let mut pfc_by_node = vec![0_u64; image.nodes.len()];
-    let mut pfc_by_channel = vec![0_u64; image.channels.len()];
+    let mut pfc_by_channel = vec![ControlWork::default(); image.channels.len()];
     for owner in image
         .nodes
         .iter()
@@ -8668,42 +8737,49 @@ fn future_work(
                 .map_or((&[][..], &[][..]), |(data, feedback)| {
                     (data.as_slice(), feedback.as_slice())
                 });
-            // The packets of one flow and kind that can still enter the controller.
-            let reachable = |flow: &FlowDescriptor, data: bool| -> Result<u64, ValidationError> {
-                let route = if data {
-                    &flow.route
+            // Future replies use the configured feedback class. Resident
+            // packets already have a kind, including generic Feedback on
+            // the reverse path in the data class. Count each exactly once.
+            let lane = &mut pfc_by_channel[ingress.control_channel_index as usize];
+            let enabled = |priority: u8| ingress.xoff_threshold_bytes[usize::from(priority)] != 0;
+            let mut reachable = |flow: &FlowDescriptor, data: bool| {
+                let index = flow.id.0 as usize;
+                let (route, priority, total) = if data {
+                    (&flow.route, flow.priority, data_by_flow[index])
                 } else {
-                    &flow.reverse_route
+                    (
+                        &flow.reverse_route,
+                        flow.feedback_priority,
+                        feedback_by_flow[index],
+                    )
                 };
-                let past_resident = u64::try_from(
-                    resident_groups
-                        .group(image, &resident_packets, flow.id)
-                        .filter(|packet| {
-                            if data {
-                                packet.kind.is_data()
-                            } else {
-                                packet.kind.is_feedback()
-                            }
-                        })
-                        .filter(|packet| {
-                            route
-                                .iter()
-                                .position(|link| *link == ingress.controlled_link)
-                                .is_none_or(|index| {
-                                    !flow_index.position(image, packet.id).can_cross(index)
-                                })
-                        })
-                        .count(),
-                )
-                .map_err(|_| ValidationError::new("PFC resident packet count exceeds u64"))?;
-                let total = if data {
-                    data_by_flow[flow.id.0 as usize]
+                if !enabled(priority) && !enabled(flow.priority) {
+                    return 0;
+                }
+                let hop = route
+                    .iter()
+                    .position(|link| *link == ingress.controlled_link)
+                    .expect("entering flow crosses this link");
+                let mut generated = total;
+                let mut count = 0;
+                for packet in resident_groups.group(image, &resident_packets, flow.id) {
+                    if packet.kind.is_data() != data {
+                        continue;
+                    }
+                    // The totals above include this very group of residents.
+                    generated -= 1;
+                    let class = flow.packet_priority(packet.kind);
+                    if enabled(class) && flow_index.position(image, packet.id).can_cross(hop) {
+                        lane.active[usize::from(class)] = true;
+                        count += 1;
+                    }
+                }
+                if enabled(priority) && generated != 0 {
+                    lane.active[usize::from(priority)] = true;
+                    count + generated
                 } else {
-                    feedback_by_flow[flow.id.0 as usize]
-                };
-                Ok(total.checked_sub(past_resident).expect(
-                    "resident data and feedback counts are included in the per-flow totals",
-                ))
+                    count
+                }
             };
             // Flow by flow, as the union of the two lists (both in flow order), so the counters
             // see the same additions in the same order as a pass over every flow would.
@@ -8717,16 +8793,11 @@ fn future_work(
             } {
                 let flow = &image.flows[index];
                 let mut monitored_packets = 0_u64;
-                // Data is monitored in the flow's class, receiver feedback in its feedback class.
-                if data_flows.next_if_eq(&index).is_some()
-                    && ingress.xoff_threshold_bytes[usize::from(flow.priority)] != 0
-                {
-                    add_packet_count(&mut monitored_packets, reachable(flow, true)?)?;
+                if data_flows.next_if_eq(&index).is_some() {
+                    add_packet_count(&mut monitored_packets, reachable(flow, true))?;
                 }
-                if feedback_flows.next_if_eq(&index).is_some()
-                    && ingress.xoff_threshold_bytes[usize::from(flow.feedback_priority)] != 0
-                {
-                    add_packet_count(&mut monitored_packets, reachable(flow, false)?)?;
+                if feedback_flows.next_if_eq(&index).is_some() {
+                    add_packet_count(&mut monitored_packets, reachable(flow, false))?;
                 }
                 let frames = monitored_packets
                     .checked_mul(2)
@@ -8735,14 +8806,12 @@ fn future_work(
             }
             for priority in 0..8 {
                 if ingress.xoff_threshold_bytes[priority] != 0 && ingress.pause_asserted[priority] {
+                    lane.active[priority] = true;
                     add_packet_count(&mut controller_frames, 1)?;
                 }
             }
             add_packet_count(&mut pfc_by_node[owner.id.0 as usize], controller_frames)?;
-            add_packet_count(
-                &mut pfc_by_channel[ingress.control_channel_index as usize],
-                controller_frames,
-            )?;
+            add_packet_count(&mut lane.frames, controller_frames)?;
         }
         for ingress in image.switch_states[owner.state_slot as usize]
             .queues
@@ -8814,7 +8883,7 @@ fn future_work(
             }
             add_packet_count(&mut pfc_by_node[owner.id.0 as usize], controller_frames)?;
             add_packet_count(
-                &mut pfc_by_channel[ingress.control_channel_index as usize],
+                &mut pfc_by_channel[ingress.control_channel_index as usize].frames,
                 controller_frames,
             )?;
         }
@@ -9250,15 +9319,15 @@ fn host_pfc_wakeup_bounds(
             continue;
         }
         let (total, largest) = &mut bounds[target];
-        let mut frames = u128::from(work.pfc_by_channel[lane]);
+        let mut frames = u128::from(work.pfc_by_channel[lane].frames);
         if !actions.is_empty() {
             for priority in 0..8 {
                 if let Some(pending) = actions.get(&(lane as u32, priority)) {
-                    let pauses = pending.iter().filter(|&&pause| pause).count();
+                    let pauses = pending.assignments.iter().filter(|&&pause| pause).count();
                     frames += pauses as u128;
                     // Every imported RESUME may need its own wakeup, even
                     // if another PAUSE prevents it from starting service.
-                    *total += (pending.len() - pauses) as u128;
+                    *total += (pending.assignments.len() - pauses) as u128;
                 }
             }
         }
