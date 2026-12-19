@@ -584,7 +584,23 @@ private def results : Array Name := #[
   ``QueueProof.taildrop_spec,
   ``QueueProof.checker_spec,
   ``QueueWitness.applies,
-  ``QueueWitness.admitted
+  ``QueueWitness.admitted,
+  ``QueueRole.decide_spec,
+  ``QueueRole.kept_fits,
+  ``QueueRole.arrive_plain,
+  ``QueueRole.arrive_monitored,
+  ``QueueRole.head_refines,
+  ``QueueRole.head_is_first,
+  ``QueueRole.aqm_record_spec,
+  ``QueueRole.ready_plain,
+  ``QueueRole.complete_plain,
+  ``QueueRole.admit_depth,
+  ``QueueRole.admit_payloads,
+  ``QueueRole.admit_dropped,
+  ``QueueRole.arrived_agrees,
+  ``QueueRole.Witness.listLine,
+  ``QueueRole.Witness.fifo_decision,
+  ``QueueRole.Witness.monitored
 ]
 
 run_cmd do

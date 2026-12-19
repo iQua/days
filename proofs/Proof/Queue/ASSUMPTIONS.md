@@ -31,6 +31,37 @@ applies. The remaining obligations are listed last.
   matches every row. The writer's labels round-trip
   (`action_round_trip`, `bit_round_trip`, `packet_kind_refines`).
 
+## Proved at the switch and host steps
+
+- **The shipped decision step.** `QueueRole.decide_spec` gives
+  `scalar::queue::decide`, which both switch arrival paths call, as the
+  specification's policy on the waiting count and bytes, the arrival and
+  the variate of the event's switch, queue slot and payload.
+- **Arrival at an egress.** `scalar::queue::arrive` reads the waiting
+  count and the counter the buffer charges, passes a decision-only closure
+  to the M10 egress step and places an admitted packet through the
+  `Waiting` trait. Without a PFC monitor, `QueueRole.arrive_plain` gives
+  the decision, the request, the charge, the drop count, placement at the
+  tail or the static-priority rank and every failure prefix, and
+  `QueueRole.arrived_agrees` identifies the result with `Port.admit` and
+  `Port.wake`. `kept_fits` shows that an admitted packet never overflows
+  the counter. With a monitor, `QueueRole.arrive_monitored` instantiates
+  the M10 admission result (`Switch.AdmissionView`) with this decision as
+  its answer and adds the placement. WFQ (`Place::Ranked`) inserts the
+  packet itself after the step; that insertion belongs to its row.
+- **Head service.** `QueueRole.head_refines` gives `scalar::queue::head`:
+  remove the head, run the discipline's check, commit it to service and
+  debit its bytes, with each failure prefix. `head_is_first` is the
+  specification's first eligible waiter when all are eligible.
+- **The AQM row.** `QueueRole.aqm_record_spec` shows that
+  `scalar::queue::aqm_record` writes the specification's observation: the
+  waiting bytes before, the size, the CE bit before and after a mark, the
+  policy and the action.
+- **Host service without PFC or credit.** `QueueRole.ready_plain` and
+  `QueueRole.complete_plain` cover `pfc::host::{ready,complete}` with no
+  control: the head is served, and a completion reserves a request when a
+  packet waits and none is pending.
+
 ## Inputs and models
 
 - Words have 64 bits. The specification counts in ℕ and ℚ. The marking
@@ -40,10 +71,22 @@ applies. The remaining obligations are listed last.
 - The variate is Days' documented function of the image seed, the switch
   egress, its queue slot and the arrival's payload identity. The
   specification reads it as `u / 2^64`; it does not claim uniformity.
-- `ecn_ramp_policy_check` is the premise. The validator calls it for every
-  queue in `validate_drop_mark_policy` and lowering calls it for every
-  compiled ramp. That every queue reaches this check is a reviewed caller
-  obligation, not a theorem.
+- `ecn_ramp_policy_check` is the premise of the ramp results. The validator
+  calls it for every queue in `validate_drop_mark_policy` and lowering
+  calls it for every compiled ramp. That every queue reaches this check is
+  a reviewed caller obligation, not a theorem.
+- The `Waiting` trait (`count`, `append`, `put`) and the host queue's
+  `pop` are contracts of `VecDeque<PayloadId>`: the count is the length,
+  below `isize::MAX`, and the writes edit the sequence in place (`Line`,
+  `Pops`). M10's `Deque` gives the others.
+- The caller supplies the byte counter of the same queue (the M10
+  `BufferView` invariant that it equals the waiting bytes), the queue's
+  capacity and policy, the image seed, `Place::Tail` for FIFO, DRR and WRR
+  and the computed rank for static priority. The discipline's check at
+  head service does nothing for FIFO and static priority; for WFQ it
+  requires the finish tag (WFQ row). Switch completion uses the M10
+  `complete_refines`, whose eligible waiter is the head when no class is
+  paused.
 
 ## Vacuity and sensitivity
 
@@ -55,31 +98,29 @@ applies. The remaining obligations are listed last.
   `QueueWitness.applies` proves that the shipped policy meets the premise
   and that each recorded action and CE bit is the specification's.
   `check.sh` pins `PASS 6 ECN decisions`.
-- `proofs/mutate-queue.sh` changes the shipped decisions and requires the
-  fresh check to fail.
+- `QueueRole.Witness.monitored` applies the arrival step to the FIFO
+  arrival that the PFC switch capture (`tests/pfc_switch_role.rs`) records
+  on a TailDrop queue of capacity 100 holding four packets, with the
+  shipped decision. `fifo_decision` shows that its answer is the enqueue
+  the run produced. The unmonitored and host statements have only
+  structural premises (the trait contracts and an admitted policy).
+- `proofs/mutate-queue.sh` changes the shipped decisions and the queue
+  step and requires the fresh check to fail in the named theorem.
 
 ## Open in this row
 
 These parts of the row are not proved. Each needs extraction of the
 shipped step, not a new assumption.
 
-1. **The queue-policy callback.** `scalar/switch.rs::switch_remote_arrival`
-   passes a closure to `pfc::egress::arrive` that selects TailDrop or the
-   ramp, then inserts the packet by discipline. Aeneas models a generic
-   `FnOnce` without the captured queue, so the FIFO insertion and the
-   binding of the waiting count, bytes, seed, switch, slot and payload to
-   the decision are unproved. The credit arrival path repeats them inline.
-2. **Unmonitored ports.** The M10 switch and host theorems are stated for
-   PFC ports (`some sets`). The plain FIFO egress and the plain host queue
-   need their own statements.
-3. **Head service.** `switch_tx_ready` serves a queue without PFC monitor
-   inline (`SwitchServicePlan::Head`): the pop, WFQ tag check, busy write
-   and byte debit are not extracted.
-4. **Marking, records and totals.** The CE write (`set_packet_marked`),
-   the AQM row, `record_arrival`, `record_departure`, the FIFO rows and
-   the summary counters live on `TransitionState`.
-5. **Residency.** `mark_terminal`, `start_transmission` and
+1. **Marking in the store and the run's records.** The CE write
+   (`set_packet_marked`), `record_arrival`, `record_departure`,
+   `record_sourced`, the FIFO rows and the summary counters live on
+   `TransitionState`.
+2. **Residency.** `mark_terminal`, `start_transmission` and
    `finish_transmission` use `packet_store.rs`, whose open-addressing slab
    does not extract (`Iter::find`, `mem::take`, `swap_remove`).
-6. **Host injection order.** `enqueue_source_packet` (shared with row H1).
-7. **Trace completeness** across events depends on dispatch (D1).
+3. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
+   rank and incoming link, and passing the results to the extracted steps
+   in `scalar/switch.rs` and `scalar/host.rs`, is reviewed wiring.
+4. **Host injection order.** `enqueue_source_packet` (shared with row H1).
+5. **Trace completeness** across events depends on dispatch (D1).

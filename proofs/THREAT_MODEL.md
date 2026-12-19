@@ -37,10 +37,12 @@ CPU-1 and CPU-16 exercise the same backend.
 
 - [Queue admission](Proof/Queue/ASSUMPTIONS.md) has zero known
   counterexamples for the tail-drop and ECN-ramp decisions, the policy
-  check, SplitMix64 and LeanGuard's AQM decision. The ramp theorem needs a
-  validated policy. The callback that binds the queue's count, bytes and
-  identities to the decision, FIFO insertion and service at unmonitored
-  ports, marking, records, totals and packet residency are not yet proved.
+  check, SplitMix64, LeanGuard's AQM decision, the switch arrival step
+  with and without a PFC monitor, head service, the AQM row and plain host
+  service. The ramp results need a validated policy, and the queue trait
+  must behave as a sequence. Marking in the packet store, the run's
+  records and totals, packet residency and the handler wiring are not yet
+  proved.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.

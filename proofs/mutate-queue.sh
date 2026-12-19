@@ -2,8 +2,8 @@
 # Change one shipped admission expression at a time. Only the named queue proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:taildrop|1:ramp) ;;
-  *) echo "usage: $0 [taildrop|ramp]" >&2; exit 2 ;;
+  0:|1:taildrop|1:ramp|1:step) ;;
+  *) echo "usage: $0 [taildrop|ramp|step]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -11,6 +11,7 @@ selected=${1-all}
 source "$(dirname "$0")/compiler-mutation.sh" Time Queue
 scalar=executor/src/scalar.rs
 ramp=executor/src/ecn_ramp.rs
+queue=executor/src/scalar/queue.rs
 
 if [[ $selected == all || $selected == taildrop ]]; then
   mutate taildrop-capacity "$scalar" TailDrop.taildrop_action_refines \
@@ -41,4 +42,19 @@ if [[ $selected == all || $selected == ramp ]]; then
     'if policy.kmin_bytes == policy.kmax_bytes && numerator != denominator {' \
     'if policy.kmin_bytes == policy.kmax_bytes && numerator == denominator {' \
     "${QUEUE_REASON_STEP:-unsolved goals}"
+fi
+
+if [[ $selected == all || $selected == step ]]; then
+  mutate tail-front "$queue" Arrival.arrive_plain \
+    'Place::Tail => waiting.append(parent.payload),' 'Place::Tail => waiting.put(0, parent.payload),' \
+    "${QUEUE_REASON_TAIL:-unsolved goals}"
+  mutate decide-bytes "$queue" Arrival.decide_spec \
+    'taildrop_action(capacity, waiting, bytes, packet.size_bytes, parent.target)' \
+    'taildrop_action(capacity, waiting, 0, packet.size_bytes, parent.target)' \
+    "${QUEUE_REASON_DECIDE:-unsolved goals}"
+  mutate head-debit "$queue" Service.head_refines \
+    '.checked_sub(size)' '.checked_sub(0)' "${QUEUE_REASON_HEAD:-unsolved goals}"
+  mutate aqm-ce "$queue" Service.aqm_record_spec \
+    'QueueAdmissionAction::Enqueue => (packet.ecn_marked, AqmTransitionAction::Enqueue),' \
+    'QueueAdmissionAction::Enqueue => (true, AqmTransitionAction::Enqueue),' "${QUEUE_REASON_AQM:-unsolved goals}"
 fi

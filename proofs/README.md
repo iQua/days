@@ -248,12 +248,23 @@ actions equal to the specification: tail drop on every input, the ramp on
 every policy the validator admits, including the actual draw closure.
 LeanGuard's AQM decision is the same function, and
 [the replay results](Proof/Queue/Replay.lean) characterize a whole AQM
-certificate. CI checks [six live ramp decisions](Proof/Queue/Witness.lean),
-one per branch. The [ledger](Proof/Queue/ASSUMPTIONS.md) lists the
-premises and the parts of the row that remain open: the queue-policy
-callback and FIFO insertion, unmonitored ports, head service, marking,
-records and totals, residency in the packet store and host injection
-order. Run `./proofs/mutate-queue.sh` separately for the mutation tests.
+certificate.
+
+[The queue step](../executor/src/scalar/queue.rs) binds that decision to
+the waiting count and bytes the switch charges and places an admitted
+packet. [Arrival](Proof/Queue/Arrival.lean) covers an unmonitored egress
+and [the PFC case](Proof/Queue/Monitored.lean) instantiates the M10
+admission result with the shipped decision. [Service](Proof/Queue/Service.lean)
+covers head service and the AQM row, [the host](Proof/Queue/Host.lean)
+its plain service and completion, and [agreement](Proof/Queue/Role.lean)
+the specification's `Port.admit`. CI checks
+[six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
+the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
+[ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts of
+the row that remain open: marking in the store, the run's records and
+totals, packet residency, the handler wiring, host injection order and
+trace completeness. Run `./proofs/mutate-queue.sh` separately for the
+mutation tests.
 
 ## Reproduce
 

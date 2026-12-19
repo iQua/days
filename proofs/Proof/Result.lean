@@ -41,3 +41,5 @@ import Proof.Pfc.SwitchCapacity
 import Proof.Pfc.SwitchWitness
 import Proof.Queue.Replay
 import Proof.Queue.Witness
+import Proof.Queue.Role
+import Proof.Queue.WitnessRole
