@@ -112,7 +112,7 @@ def scenario.compile.flow_sets.duplicate_ordinal
   else ok 0#u64
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TcpAlgorithm> for days::scenario::compile::TcpAlgorithm}::eq]:
-    Source: 'src/scenario/compile.rs', lines 639:38-639:47
+    Source: 'src/scenario/compile.rs', lines 636:38-636:47
     Visibility: public -/
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm.eq
   (self : scenario.compile.TcpAlgorithm)
@@ -124,7 +124,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TcpAlgorithm> for days::scenario::compile::TcpAlgorithm}]
-    Source: 'src/scenario/compile.rs', lines 639:38-639:47 -/
+    Source: 'src/scenario/compile.rs', lines 636:38-636:47 -/
 @[reducible]
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm :
   core.cmp.PartialEq scenario.compile.TcpAlgorithm
@@ -133,7 +133,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm :
 }
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::KeyFlag> for days::scenario::compile::KeyFlag}::eq]:
-    Source: 'src/scenario/compile.rs', lines 569:33-569:42
+    Source: 'src/scenario/compile.rs', lines 566:33-566:42
     Visibility: public -/
 def scenario.compile.KeyFlag.Insts.CoreCmpPartialEqKeyFlag.eq
   (self : scenario.compile.KeyFlag) (other : scenario.compile.KeyFlag) :
@@ -142,7 +142,7 @@ def scenario.compile.KeyFlag.Insts.CoreCmpPartialEqKeyFlag.eq
   ok (self = other)
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::DcqcnTrafficKey> for days::scenario::compile::DcqcnTrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 620:38-620:47
+    Source: 'src/scenario/compile.rs', lines 617:38-617:47
     Visibility: public -/
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey.eq
   (self : scenario.compile.DcqcnTrafficKey)
@@ -192,7 +192,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::DcqcnTrafficKey> for days::scenario::compile::DcqcnTrafficKey}]
-    Source: 'src/scenario/compile.rs', lines 620:38-620:47 -/
+    Source: 'src/scenario/compile.rs', lines 617:38-617:47 -/
 @[reducible]
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey :
   core.cmp.PartialEq scenario.compile.DcqcnTrafficKey
@@ -202,7 +202,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey :
 }
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TrafficKind> for days::scenario::compile::TrafficKind}::eq]:
-    Source: 'src/scenario/compile.rs', lines 554:38-554:47
+    Source: 'src/scenario/compile.rs', lines 551:38-551:47
     Visibility: public -/
 def scenario.compile.TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq
   (self : scenario.compile.TrafficKind) (other : scenario.compile.TrafficKind)
@@ -241,7 +241,7 @@ def scenario.compile.TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::Termination> for days::scenario::compile::Termination}::eq]:
-    Source: 'src/scenario/compile.rs', lines 548:38-548:47
+    Source: 'src/scenario/compile.rs', lines 545:38-545:47
     Visibility: public -/
 def scenario.compile.Termination.Insts.CoreCmpPartialEqTermination.eq
   (self : scenario.compile.Termination) (other : scenario.compile.Termination)
@@ -266,7 +266,7 @@ def scenario.compile.Termination.Insts.CoreCmpPartialEqTermination.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TrafficKey> for days::scenario::compile::TrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 683:38-683:47
+    Source: 'src/scenario/compile.rs', lines 706:38-706:47
     Visibility: public -/
 def scenario.compile.TrafficKey.Insts.CoreCmpPartialEqTrafficKey.eq
   (self : scenario.compile.TrafficKey) (other : scenario.compile.TrafficKey) :
@@ -291,7 +291,7 @@ def scenario.compile.TrafficKey.Insts.CoreCmpPartialEqTrafficKey.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 797:38-797:47
+    Source: 'src/scenario/compile.rs', lines 823:38-823:47
     Visibility: public -/
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey.eq
   (self : scenario.compile.ExplicitFlowKey)
@@ -311,7 +311,7 @@ def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}]
-    Source: 'src/scenario/compile.rs', lines 797:38-797:47 -/
+    Source: 'src/scenario/compile.rs', lines 823:38-823:47 -/
 @[reducible]
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey :
   core.cmp.PartialEq scenario.compile.ExplicitFlowKey
@@ -445,13 +445,13 @@ def scenario.compile.flow_sets.append_members
     duplicate_ordinal pairs 0#usize
 
 /-- [days::topos::build::{days::topos::build::HostAttachments}::distinct_sources]:
-    Source: 'src/topos/build.rs', lines 138:4-140:5 -/
+    Source: 'src/topos/build.rs', lines 139:4-141:5 -/
 def topos.build.HostAttachments.distinct_sources
   (self : topos.build.HostAttachments) : Result Bool := do
   ok self.distinct_source_sampling
 
 /-- [days::topos::build::{days::topos::build::HostAttachments}::entries]:
-    Source: 'src/topos/build.rs', lines 134:4-136:5 -/
+    Source: 'src/topos/build.rs', lines 135:4-137:5 -/
 def topos.build.HostAttachments.impl.entries
   (self : topos.build.HostAttachments) :
   Result (Slice topos.build.HostAttachment)
@@ -774,14 +774,14 @@ def scenario.compile.flow_sets.endpoints_for
       ok (r1, rng)
 
 /-- [days::topos::build::{days::topos::build::HostAttachments}::host_ids]:
-    Source: 'src/topos/build.rs', lines 110:4-112:5
+    Source: 'src/topos/build.rs', lines 111:4-113:5
     Visibility: public -/
 def topos.build.HostAttachments.impl.host_ids
   (self : topos.build.HostAttachments) : Result (Slice Std.Usize) := do
   ok (alloc.vec.Vec.deref self.host_ids)
 
 /-- [days::topos::build::{impl core::cmp::PartialEq<days::topos::build::PairingPolicy> for days::topos::build::PairingPolicy}::eq]:
-    Source: 'src/topos/build.rs', lines 46:60-46:69
+    Source: 'src/topos/build.rs', lines 47:60-47:69
     Visibility: public -/
 def topos.build.PairingPolicy.Insts.CoreCmpPartialEqPairingPolicy.eq
   (self : topos.build.PairingPolicy) (other : topos.build.PairingPolicy) :
@@ -792,7 +792,7 @@ def topos.build.PairingPolicy.Insts.CoreCmpPartialEqPairingPolicy.eq
   ok (self1 = other1)
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 807:38-807:47
+    Source: 'src/scenario/compile.rs', lines 833:38-833:47
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey.eq
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -814,7 +814,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}]
-    Source: 'src/scenario/compile.rs', lines 807:38-807:47 -/
+    Source: 'src/scenario/compile.rs', lines 833:38-833:47 -/
 @[reducible]
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey :
   core.cmp.PartialEq scenario.compile.FlowSetKey scenario.compile.FlowSetKey
@@ -939,7 +939,7 @@ def scenario.compile.flow_sets.assemble
     ok (r1, explicit1, sets1, rng)
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::RoceControlKey> for days::scenario::compile::RoceControlKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 600:38-600:47
+    Source: 'src/scenario/compile.rs', lines 597:38-597:47
     Visibility: public -/
 def scenario.compile.RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq
   (self : scenario.compile.RoceControlKey)
@@ -965,7 +965,7 @@ def scenario.compile.RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::RoceTrafficKey> for days::scenario::compile::RoceTrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 586:38-586:47
+    Source: 'src/scenario/compile.rs', lines 583:38-583:47
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq
   (self : scenario.compile.RoceTrafficKey)
@@ -1039,7 +1039,7 @@ def scenario.compile.roce_keys.intern
   scenario.compile.roce_keys.intern_loop recorded key 0#usize
 
 /-- [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::RoceTrafficKey}::clone]:
-    Source: 'src/scenario/compile.rs', lines 586:9-586:14
+    Source: 'src/scenario/compile.rs', lines 583:9-583:14
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone.clone
   (self : scenario.compile.RoceTrafficKey) :
@@ -1048,7 +1048,7 @@ def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::RoceTrafficKey}]
-    Source: 'src/scenario/compile.rs', lines 586:9-586:14 -/
+    Source: 'src/scenario/compile.rs', lines 583:9-583:14 -/
 @[reducible]
 def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.RoceTrafficKey := {
@@ -1210,7 +1210,7 @@ def scenario.compile.roce_keys.canonical
     ok (sorted, explicit1, sets1, collectives1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::Termination}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 548:33-548:36
+    Source: 'src/scenario/compile.rs', lines 545:33-545:36
     Visibility: public -/
 def scenario.compile.Termination.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.Termination) (other : scenario.compile.Termination)
@@ -1236,7 +1236,7 @@ def scenario.compile.Termination.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU64.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TcpAlgorithm}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 639:33-639:36
+    Source: 'src/scenario/compile.rs', lines 636:33-636:36
     Visibility: public -/
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TcpAlgorithm)
@@ -1248,7 +1248,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdIsize.cmp self1 other1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::KeyFlag}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 573:4-575:5
+    Source: 'src/scenario/compile.rs', lines 570:4-572:5
     Visibility: public -/
 def scenario.compile.KeyFlag.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.KeyFlag) (other : scenario.compile.KeyFlag) :
@@ -1259,7 +1259,7 @@ def scenario.compile.KeyFlag.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdU8.cmp i i1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::DcqcnTrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 620:33-620:36
+    Source: 'src/scenario/compile.rs', lines 617:33-617:36
     Visibility: public -/
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.DcqcnTrafficKey)
@@ -1359,7 +1359,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TrafficKind}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 554:33-554:36
+    Source: 'src/scenario/compile.rs', lines 551:33-551:36
     Visibility: public -/
 def scenario.compile.TrafficKind.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TrafficKind) (other : scenario.compile.TrafficKind)
@@ -1421,7 +1421,7 @@ def scenario.compile.TrafficKind.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU64.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::RoceControlKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 600:33-600:36
+    Source: 'src/scenario/compile.rs', lines 597:33-597:36
     Visibility: public -/
 def scenario.compile.RoceControlKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.RoceControlKey)
@@ -1447,7 +1447,7 @@ def scenario.compile.RoceControlKey.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU8.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::RoceTrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 586:33-586:36
+    Source: 'src/scenario/compile.rs', lines 583:33-583:36
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.RoceTrafficKey)
@@ -1507,7 +1507,7 @@ def scenario.compile.RoceTrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::RoceTrafficKey> for days::scenario::compile::RoceTrafficKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 586:49-586:59
+    Source: 'src/scenario/compile.rs', lines 583:49-583:59
     Visibility: public -/
 def
   scenario.compile.RoceTrafficKey.Insts.CoreCmpPartialOrdRoceTrafficKey.partial_cmp
@@ -1518,8 +1518,26 @@ def
   let o ← scenario.compile.RoceTrafficKey.Insts.CoreCmpOrd.cmp self other
   ok (some o)
 
+/-- [days::scenario::compile::entry]:
+    Source: 'src/scenario/compile.rs', lines 681:0-687:1 -/
+def scenario.compile.entry
+  {T : Type _} (table : Slice T) (ordinal : Std.U64) : Result T := do
+  let i := Slice.len table
+  let i1 ← lift (UScalar.cast .U64 i)
+  massert (ordinal < i1)
+  let i2 ← lift (UScalar.cast .Usize ordinal)
+  Slice.index_usize table i2
+
+/-- [days::scenario::compile::roce_key]:
+    Source: 'src/scenario/compile.rs', lines 676:0-678:1 -/
+def scenario.compile.roce_key
+  (roce_keys : Slice scenario.compile.RoceTrafficKey) (ordinal : Std.U64) :
+  Result scenario.compile.RoceTrafficKey
+  := do
+  scenario.compile.entry roce_keys ordinal
+
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 683:33-683:36
+    Source: 'src/scenario/compile.rs', lines 706:33-706:36
     Visibility: public -/
 def scenario.compile.TrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TrafficKey) (other : scenario.compile.TrafficKey) :
@@ -1556,7 +1574,7 @@ def scenario.compile.TrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::ExplicitFlowKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 797:33-797:36
+    Source: 'src/scenario/compile.rs', lines 823:33-823:36
     Visibility: public -/
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.ExplicitFlowKey)
@@ -1582,7 +1600,7 @@ def scenario.compile.ExplicitFlowKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 797:49-797:59
+    Source: 'src/scenario/compile.rs', lines 823:49-823:59
     Visibility: public -/
 def
   scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialOrdExplicitFlowKey.partial_cmp
@@ -1594,7 +1612,7 @@ def
   ok (some o)
 
 /-- [days::topos::build::{impl core::cmp::Ord for days::topos::build::PairingPolicy}::cmp]:
-    Source: 'src/topos/build.rs', lines 46:55-46:58
+    Source: 'src/topos/build.rs', lines 47:55-47:58
     Visibility: public -/
 def topos.build.PairingPolicy.Insts.CoreCmpOrd.cmp
   (self : topos.build.PairingPolicy) (other : topos.build.PairingPolicy) :
@@ -1605,7 +1623,7 @@ def topos.build.PairingPolicy.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdIsize.cmp self1 other1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::FlowSetKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 807:33-807:36
+    Source: 'src/scenario/compile.rs', lines 833:33-833:36
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -1632,7 +1650,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 807:49-807:59
+    Source: 'src/scenario/compile.rs', lines 833:49-833:59
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialOrdFlowSetKey.partial_cmp
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -1641,8 +1659,277 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpPartialOrdFlowSetKey.partial_cmp
   let o ← scenario.compile.FlowSetKey.Insts.CoreCmpOrd.cmp self other
   ok (some o)
 
+/-- [days::scenario::compile::{days::scenario::compile::DcqcnTrafficKey}::seed_words]:
+    Source: 'src/scenario/compile.rs', lines 3044:4-3061:5 -/
+def scenario.compile.DcqcnTrafficKey.seed_words
+  (self : scenario.compile.DcqcnTrafficKey) :
+  Result (Array Std.U64 14#usize)
+  := do
+  let i ← lift (UScalar.cast .U64 self.fast_recovery_steps)
+  let b := self.clamp_target_rate
+  let i1 ← lift (UScalar.cast_fromBool .U64 b)
+  let i2 ← lift (UScalar.cast .U64 self.cnp_priority)
+  ok
+    (Array.make 14#usize [
+      self.initial_rate_bps, self.minimum_rate_bps, self.maximum_rate_bps,
+      self.additive_rate_bps, self.hyper_rate_bps, self.g_q63,
+      self.alpha_interval_ns, self.decrease_interval_ns,
+      self.increase_interval_ns, i, i1, self.cnp_interval_ns,
+      self.pacing_interval_ns, i2
+      ])
+
+/-- [days::scenario::compile::mix_seed]:
+    Source: 'src/scenario/compile.rs', lines 7705:0-7710:1 -/
+def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
+  let value1 ←
+    lift (core.num.U64.wrapping_add value 11400714819323198485#u64)
+  let i ← value1 >>> 30#i32
+  let i1 ← lift (value1 ^^^ i)
+  let value2 ← lift (core.num.U64.wrapping_mul i1 13787848793156543929#u64)
+  let i2 ← value2 >>> 27#i32
+  let i3 ← lift (value2 ^^^ i2)
+  let value3 ← lift (core.num.U64.wrapping_mul i3 10723151780598845931#u64)
+  let i4 ← value3 >>> 31#i32
+  ok (value3 ^^^ i4)
+
+/-- [days::scenario::compile::mix_bytes]: loop 0:
+    Source: 'src/scenario/compile.rs', lines 7698:4-7701:5 -/
+@[rust_loop]
+def scenario.compile.mix_bytes_loop
+  (state : Std.U64) (bytes : Slice Std.U8) (index : Std.Usize) :
+  Result Std.U64
+  := do
+  let i := Slice.len bytes
+  if index < i
+  then
+    let i1 ← Slice.index_usize bytes index
+    let i2 ← lift (core.convert.num.FromU64U8.from i1)
+    let i3 ← lift (state ^^^ i2)
+    let state1 ← scenario.compile.mix_seed i3
+    let index1 ← index + 1#usize
+    scenario.compile.mix_bytes_loop state1 bytes index1
+  else ok state
+partial_fixpoint
+
+/-- [days::scenario::compile::mix_bytes]:
+    Source: 'src/scenario/compile.rs', lines 7696:0-7703:1 -/
+@[reducible]
+def scenario.compile.mix_bytes
+  (state : Std.U64) (bytes : Slice Std.U8) : Result Std.U64 := do
+  scenario.compile.mix_bytes_loop state bytes 0#usize
+
+/-- [days::scenario::compile::mix_words]: loop 0:
+    Source: 'src/scenario/compile.rs', lines 7688:4-7691:5 -/
+@[rust_loop]
+def scenario.compile.mix_words_loop
+  (state : Std.U64) (words : Slice Std.U64) (index : Std.Usize) :
+  Result Std.U64
+  := do
+  let i := Slice.len words
+  if index < i
+  then
+    let i1 ← Slice.index_usize words index
+    let i2 ← lift (state ^^^ i1)
+    let state1 ← scenario.compile.mix_seed i2
+    let index1 ← index + 1#usize
+    scenario.compile.mix_words_loop state1 words index1
+  else ok state
+partial_fixpoint
+
+/-- [days::scenario::compile::mix_words]:
+    Source: 'src/scenario/compile.rs', lines 7686:0-7693:1 -/
+@[reducible]
+def scenario.compile.mix_words
+  (state : Std.U64) (words : Slice Std.U64) : Result Std.U64 := do
+  scenario.compile.mix_words_loop state words 0#usize
+
+/-- [days::scenario::compile::mix_traffic_seed]:
+    Source: 'src/scenario/compile.rs', lines 7626:0-7683:1 -/
+def scenario.compile.mix_traffic_seed
+  (state : Std.U64) (traffic : scenario.compile.TrafficKey)
+  (roce_keys : Slice scenario.compile.RoceTrafficKey) :
+  Result Std.U64
+  := do
+  let i ← lift (state ^^^ traffic.initial_delay_ns)
+  let state1 ← scenario.compile.mix_seed i
+  let i1 ← lift (state1 ^^^ traffic.interval_ns)
+  let state2 ← scenario.compile.mix_seed i1
+  let i2 ← lift (state2 ^^^ traffic.packet_size_bytes)
+  let state3 ← scenario.compile.mix_seed i2
+  let state4 ←
+    match traffic.termination with
+    | scenario.compile.Termination.Bytes bytes =>
+      do
+      let i3 ← lift (state3 ^^^ 4780945136152477696#u64)
+      let state5 ← scenario.compile.mix_seed i3
+      let i4 ← lift (state5 ^^^ bytes)
+      scenario.compile.mix_seed i4
+    | scenario.compile.Termination.DurationNs duration_ns =>
+      do
+      let i3 ← lift (state3 ^^^ 4923932208139947854#u64)
+      let state5 ← scenario.compile.mix_seed i3
+      let i4 ← lift (state5 ^^^ duration_ns)
+      scenario.compile.mix_seed i4
+  match traffic.kind with
+  | scenario.compile.TrafficKind.Constant => ok state4
+  | scenario.compile.TrafficKind.Tcp ta =>
+    match ta with
+    | scenario.compile.TcpAlgorithm.Reno =>
+      let i3 ← lift (state4 ^^^ 6075429974004026959#u64)
+      scenario.compile.mix_seed i3
+    | scenario.compile.TcpAlgorithm.Cubic =>
+      let i3 ← lift (state4 ^^^ 6075429973753414217#u64)
+      scenario.compile.mix_seed i3
+  | scenario.compile.TrafficKind.Dcqcn dcqcn =>
+    let i3 ← lift (state4 ^^^ 4918864567531995136#u64)
+    let state5 ← scenario.compile.mix_seed i3
+    let a ← scenario.compile.DcqcnTrafficKey.seed_words dcqcn
+    let s ← lift (Array.to_slice a)
+    scenario.compile.mix_words state5 s
+  | scenario.compile.TrafficKind.Roce ordinal =>
+    let roce ← scenario.compile.roce_key roce_keys ordinal
+    let i3 ← lift (state4 ^^^ 5931033199501201408#u64)
+    let state5 ← scenario.compile.mix_seed i3
+    let state6 ←
+      match roce.control with
+      | scenario.compile.RoceControlKey.Dcqcn dcqcn =>
+        do
+        let a ← scenario.compile.DcqcnTrafficKey.seed_words dcqcn
+        let s ← lift (Array.to_slice a)
+        scenario.compile.mix_words state5 s
+      | scenario.compile.RoceControlKey.LineRate feedback_priority =>
+        do
+        let i4 ← lift (core.convert.num.FromU64U8.from feedback_priority)
+        let s ←
+          lift (Array.to_slice
+            (Array.make 2#usize [ 5642802814440263237#u64, i4 ]))
+        scenario.compile.mix_words state5 s
+    let b := roce.duplicate_ack
+    let i4 ← lift (core.convert.num.FromU64Bool.from b)
+    let s ←
+      lift (Array.to_slice
+        (Array.make 5#usize [
+          roce.retransmit_timeout_ns, roce.ack_every_packets,
+          roce.nack_interval_ns, i4, roce.ack_size_bytes
+          ]))
+    let state7 ← scenario.compile.mix_words state6 s
+    if roce.window_bytes != 0#u64
+    then
+      let b1 := roce.variable_window
+      let i5 ← lift (core.convert.num.FromU64Bool.from b1)
+      let s1 ←
+        lift (Array.to_slice (Array.make 2#usize [ roce.window_bytes, i5 ]))
+      scenario.compile.mix_words state7 s1
+    else ok state7
+
+/-- [days::scenario::compile::generator_seed]:
+    Source: 'src/scenario/compile.rs', lines 7548:0-7624:1 -/
+def scenario.compile.generator_seed
+  {C : Type _} (ComputeNamesInst : scenario.compile.ComputeNames C)
+  (image_seed : Std.U64) (key : scenario.compile.FlowKey)
+  (collectives : Slice scenario.compile.CollectiveKey) (computes : C)
+  (roce_keys : Slice scenario.compile.RoceTrafficKey) :
+  Result Std.U64
+  := do
+  let i ← lift (image_seed ^^^ 7640891576956012809#u64)
+  let state ← scenario.compile.mix_seed i
+  match key with
+  | scenario.compile.FlowKey.Explicit semantic duplicate_ordinal =>
+    let i1 ← lift (state ^^^ 4996832075144448340#u64)
+    let state1 ← scenario.compile.mix_seed i1
+    let i2 ← lift (state1 ^^^ semantic.source)
+    let state2 ← scenario.compile.mix_seed i2
+    let i3 ← lift (state2 ^^^ semantic.target)
+    let state3 ← scenario.compile.mix_seed i3
+    let state4 ←
+      if semantic.priority != 0#u8
+      then
+        do
+        let i4 ← lift (core.convert.num.FromU64U8.from semantic.priority)
+        let i5 ← lift (state3 ^^^ i4)
+        scenario.compile.mix_seed i5
+      else ok state3
+    let state5 ←
+      scenario.compile.mix_traffic_seed state4 semantic.traffic roce_keys
+    let i4 ← lift (state5 ^^^ duplicate_ordinal)
+    scenario.compile.mix_seed i4
+  | scenario.compile.FlowKey.SetMember semantic duplicate_ordinal
+    member_ordinal source target =>
+    let i1 ← lift (state ^^^ 6000294846836067650#u64)
+    let state1 ← scenario.compile.mix_seed i1
+    let i2 ← lift (state1 ^^^ semantic.flow_count)
+    let state2 ← scenario.compile.mix_seed i2
+    let state3 ←
+      if semantic.priority != 0#u8
+      then
+        do
+        let i3 ← lift (core.convert.num.FromU64U8.from semantic.priority)
+        let i4 ← lift (state2 ^^^ i3)
+        scenario.compile.mix_seed i4
+      else ok state2
+    let state4 ←
+      match semantic.pairing with
+      | topos.build.PairingPolicy.Random => ok state3
+      | topos.build.PairingPolicy.SwitchOffsetHalf =>
+        do
+        let i3 ← lift (state3 ^^^ 5782984014655604294#u64)
+        scenario.compile.mix_seed i3
+      | topos.build.PairingPolicy.SameSwitchNext =>
+        do
+        let i3 ← lift (state3 ^^^ 5782984014655799619#u64)
+        scenario.compile.mix_seed i3
+    let state5 ←
+      scenario.compile.mix_traffic_seed state4 semantic.traffic roce_keys
+    let s ←
+      lift (Array.to_slice
+        (Array.make 4#usize [
+          duplicate_ordinal, member_ordinal, source, target
+          ]))
+    scenario.compile.mix_words state5 s
+  | scenario.compile.FlowKey.CollectiveStage collective duplicate_ordinal stage
+    =>
+    let semantic ← scenario.compile.entry collectives collective
+    let i1 ← lift (state ^^^ 4850179214164579401#u64)
+    let state1 ← scenario.compile.mix_seed i1
+    let i2 ← lift (state1 ^^^ semantic.flow_count)
+    let state2 ← scenario.compile.mix_seed i2
+    let i3 ← lift (state2 ^^^ duplicate_ordinal)
+    let state3 ← scenario.compile.mix_seed i3
+    let i4 := read_discriminant stage.phase
+    let i5 ← lift (UScalar.cast .U8 i4)
+    let i6 ← lift (core.convert.num.FromU64U8.from i5)
+    let i7 ← lift (state3 ^^^ i6)
+    let state4 ← scenario.compile.mix_seed i7
+    let state5 ←
+      if stage.channel != 0#u32
+      then
+        do
+        let i8 ← lift (core.convert.num.FromU64U32.from stage.channel)
+        let i9 ← i8 <<< 32#i32
+        let i10 ← lift (state4 ^^^ i9)
+        scenario.compile.mix_seed i10
+      else ok state4
+    let i8 ← lift (core.convert.num.FromU64U32.from stage.rank)
+    let i9 ← lift (state5 ^^^ i8)
+    let state6 ← scenario.compile.mix_seed i9
+    let i10 ← lift (core.convert.num.FromU64U32.from stage.step)
+    let i11 ← lift (state6 ^^^ i10)
+    let state7 ← scenario.compile.mix_seed i11
+    scenario.compile.mix_traffic_seed state7 semantic.traffic roce_keys
+  | scenario.compile.FlowKey.ComputeStage compute rank =>
+    let i1 ← lift (state ^^^ 4850180331125622016#u64)
+    let state1 ← scenario.compile.mix_seed i1
+    let s ← ComputeNamesInst.«name» computes compute
+    let state2 ← scenario.compile.mix_bytes state1 s
+    let i2 ← ComputeNamesInst.duration_ns computes compute
+    let i3 ← lift (state2 ^^^ i2)
+    let state3 ← scenario.compile.mix_seed i3
+    let i4 ← lift (core.convert.num.FromU64U32.from rank)
+    let i5 ← lift (state3 ^^^ i4)
+    scenario.compile.mix_seed i5
+
 /-- [days::topos::build::uniform_host_count]:
-    Source: 'src/topos/build.rs', lines 562:0-567:1 -/
+    Source: 'src/topos/build.rs', lines 489:0-494:1 -/
 def topos.build.uniform_host_count
   (switches : Std.Usize) (hosts_per_switch : Std.Usize) :
   Result (Option Std.Usize)

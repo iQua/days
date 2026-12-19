@@ -73,6 +73,13 @@ CPU-1 and CPU-16 exercise the same backend.
   Tables must return the last value written and marking a flow must not
   change its message. Copying the results into generators and channels,
   the fold's names and the serving lane floors are glue outside it.
+- [Fat-tree ECMP](Proof/FatTree/ASSUMPTIONS.md) has zero known
+  counterexamples for the FatTree builder's admission, cables and hosts,
+  the fat-tree classifier, each flow's semantic hash and selected path and
+  its forward and feedback links. Graph reads must describe the switch
+  graph, link IDs must be a function of the key, and the hash reader must
+  return `generator_seed` of the flow's key. Descriptor fields other than
+  the routes and the public table's key handling are outside it.
 - [ShortestPath](Proof/Shortest/ASSUMPTIONS.md) has zero known
   counterexamples for published switch paths. Graph reads must describe
   the original topology. Any search or proposed label vector may be wrong.
@@ -98,6 +105,10 @@ not all possible inputs.
   start times, delays and packet classes, and missing joins, sender
   bindings or zero-send gates in isolated collective logs. Witness
   modes check additional inputs.
+- **One fat-tree capture falsely refused.** A fresh custom graph with the
+  k = 2 fat tree's cables and a host on an aggregation switch that routes
+  no flow lowers and runs; LeanGuard's ECMP checker rejects its manifest
+  because every host must attach to an edge switch.
 - **One collective witness falsely refused.** A fresh one-rank TCP
   AllGather with `channels = [[0]]` and implicit `EqualRemainderLast`
   produces no stages. The collective checker rejects its group row.
