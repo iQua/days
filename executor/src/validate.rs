@@ -2744,12 +2744,11 @@ fn first_generic_selection(
     flow_index: &FlowIndex,
     flow: crate::FlowId,
 ) -> usize {
-    flow_index
-        .packets_for_flow(image, flow)
-        .filter(|p| p.kind == PacketKind::Feedback)
-        .map(|p| flow_index.position(image, p.id).first_selection)
-        .min()
-        .unwrap_or(usize::MAX)
+    let mut packets = flow_index.packets_for_flow(image, flow);
+    pfc::scope::first(
+        || packets.next(),
+        |id| flow_index.position(image, id).first_selection,
+    )
 }
 
 /// SP rows do not carry packet kind. On a split-priority flow, the writer
@@ -2811,58 +2810,18 @@ fn validate_pfc_deadlock_scope(
     if controlled.is_empty() {
         return Ok(());
     }
-    let mut edges = BTreeMap::<(LinkId, u8), BTreeSet<(LinkId, u8)>>::new();
-    let mut indegree = BTreeMap::<(LinkId, u8), usize>::new();
-    for vertex in controlled {
-        edges.entry(*vertex).or_default();
-        indegree.entry(*vertex).or_default();
+    let mut edges = pfc::scope::Edges::new();
+    let mut indegree = pfc::scope::Degrees::new();
+    for &vertex in controlled {
+        edges.insert(vertex, BTreeSet::new());
+        indegree.insert(vertex, 0);
     }
     for flow in &image.flows {
-        // A waiter at hop j still holds the incoming link j-1. Once
-        // service starts there, the dependency on that link has ended.
-        let generic = if flow.priority != flow.feedback_priority {
-            let first = first_generic_selection(image, flow_index, flow.id);
-            flow.reverse_route
-                .get(first.saturating_sub(1)..)
-                .unwrap_or_default()
-        } else {
-            &[]
-        };
-        for (route, priority) in [
-            (flow.route.as_slice(), flow.priority),
-            (flow.reverse_route.as_slice(), flow.feedback_priority),
-            (generic, flow.priority),
-        ] {
-            for pair in route.windows(2) {
-                let from = (pair[0], priority);
-                let to = (pair[1], priority);
-                if controlled.contains(&from)
-                    && controlled.contains(&to)
-                    && edges.entry(from).or_default().insert(to)
-                {
-                    *indegree.entry(to).or_default() += 1;
-                }
-            }
-        }
+        pfc::scope::declare(&mut edges, &mut indegree, flow, || {
+            first_generic_selection(image, flow_index, flow.id)
+        });
     }
-    let mut ready = indegree
-        .iter()
-        .filter_map(|(vertex, degree)| (*degree == 0).then_some(*vertex))
-        .collect::<BTreeSet<_>>();
-    let mut visited = 0_usize;
-    while let Some(vertex) = ready.pop_first() {
-        visited += 1;
-        for target in edges.get(&vertex).into_iter().flatten() {
-            let degree = indegree
-                .get_mut(target)
-                .expect("PFC graph contains every edge target");
-            *degree -= 1;
-            if *degree == 0 {
-                ready.insert(*target);
-            }
-        }
-    }
-    if visited != indegree.len() {
+    if !pfc::scope::solve(&edges, &mut indegree) {
         let cycle = indegree
             .iter()
             .filter_map(|(vertex, degree)| (*degree != 0).then_some(*vertex))
@@ -5965,15 +5924,21 @@ fn validate_owned_service_state(
                     })
                 })
             }
-            Some(pfc) => state.queue.iter().any(|payload| {
-                packet(image, *payload)
-                    .and_then(|packet| {
-                        flow(image, packet.flow).map(|flow| flow.packet_priority(packet.kind))
-                    })
-                    .is_none_or(|priority| !pfc.is_paused(usize::from(priority)))
-            }),
+            Some(pfc) => pfc::ready::eligible(
+                state.queue.as_slices(),
+                Some(&pfc.paused_by_controller),
+                BTreeSet::is_empty,
+                |id| {
+                    let packet = packet(image, id)?;
+                    Some((flow(image, packet.flow)?, packet))
+                },
+            ),
         };
-        if has_eligible_packet && state.in_service.is_none() && !state.tx_ready_pending {
+        if pfc::ready::missing(
+            has_eligible_packet,
+            state.in_service,
+            state.tx_ready_pending,
+        ) {
             return Err(ValidationError::new(format!(
                 "host node {:?} has queued packets but neither active service nor TxReady pending",
                 owner.id
@@ -6132,18 +6097,24 @@ fn validate_owned_service_state(
                     !queue.queue.is_empty()
                 }
             } else {
-                queue.queue.iter().any(|payload| {
-                    let packet = packet(image, *payload)
-                        .expect("owned-state validation established queue payloads");
-                    let priority = usize::from(
-                        flow(image, packet.flow)
-                            .expect("packet validation established flow")
-                            .packet_priority(packet.kind),
-                    );
-                    !queue.pfc_state().is_some_and(|pfc| pfc.is_paused(priority))
-                })
+                pfc::ready::eligible(
+                    queue.queue.as_slices(),
+                    queue.pfc_state().map(|pfc| &pfc.paused_by_controller),
+                    BTreeSet::is_empty,
+                    |id| {
+                        let packet = packet(image, id)
+                            .expect("owned-state validation established queue payloads");
+                        let flow =
+                            flow(image, packet.flow).expect("packet validation established flow");
+                        Some((flow, packet))
+                    },
+                )
             };
-            if has_eligible_packet && queue.in_service.is_none() && !queue.tx_ready_pending {
+            if pfc::ready::missing(
+                has_eligible_packet,
+                queue.in_service,
+                queue.tx_ready_pending,
+            ) {
                 return Err(ValidationError::new(format!(
                     "switch node {:?} queue {queue_index} has eligible packets but neither active service nor TxReady pending",
                     owner.id

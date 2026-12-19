@@ -48,6 +48,12 @@ validate::pfc::reserve::host
 validate::pfc::reserve::origin
 validate::pfc::reserve::owner
 validate::pfc::reserve::payload
+validate::pfc::ready::eligible
+validate::pfc::ready::missing
+validate::pfc::scope::first
+validate::pfc::scope::declare
+validate::pfc::scope::seed
+validate::pfc::scope::strip
 scalar::pfc::host::ready
 scalar::pfc::host::complete
 scalar::pfc::host::Completion::issue

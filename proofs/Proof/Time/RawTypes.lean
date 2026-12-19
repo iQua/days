@@ -1635,7 +1635,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 8491:0-8495:1 -/
+    Source: 'executor/src/validate.rs', lines 8462:0-8466:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -1698,13 +1698,13 @@ structure validate.pfc.forecast.Limits (Self : Type _) where
     × (Option (Array Std.U64 8#usize) → Self))
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 6302:0-6305:1 -/
+    Source: 'executor/src/validate.rs', lines 6273:0-6276:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 9115:0-9118:1 -/
+    Source: 'executor/src/validate.rs', lines 9086:0-9089:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
@@ -1752,8 +1752,27 @@ inductive validate.pfc.reserve.PayloadError where
 | Reservation : validate.pfc.reserve.PayloadError
 | Collision : Std.U64 → event.PayloadId → validate.pfc.reserve.PayloadError
 
+/-- Trait declaration: [days_executor::validate::pfc::scope::Adjacency]
+    Source: 'executor/src/validate/pfc/scope.rs', lines 30:0-33:1 -/
+structure validate.pfc.scope.Adjacency (Self : Type _) where
+  controlled : Self → (event.LinkId × Std.U8) → Result Bool
+  connect : Self → (event.LinkId × Std.U8) → (event.LinkId × Std.U8) →
+    Result (Bool × Self)
+
+/-- Trait declaration: [days_executor::validate::pfc::scope::Counts]
+    Source: 'executor/src/validate/pfc/scope.rs', lines 45:0-47:1 -/
+structure validate.pfc.scope.Counts (Self : Type _) where
+  degree : Self → (event.LinkId × Std.U8) → Result (Std.Usize ×
+    (Std.Usize → Self))
+
+/-- Trait declaration: [days_executor::validate::pfc::scope::Frontier]
+    Source: 'executor/src/validate/pfc/scope.rs', lines 100:0-103:1 -/
+structure validate.pfc.scope.Frontier (Self : Type _) where
+  schedule : Self → (event.LinkId × Std.U8) → Result Self
+  next : Self → Result ((Option (event.LinkId × Std.U8)) × Self)
+
 /-- [days_executor::validate::pfc::IngressError]
-    Source: 'executor/src/validate/pfc.rs', lines 123:0-134:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 125:0-136:1 -/
 @[discriminant isize]
 inductive validate.pfc.IngressError where
 | Arithmetic : Str → validate.pfc.IngressError
@@ -1773,14 +1792,14 @@ inductive validate.pfc.IngressError where
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 
 /-- [days_executor::validate::pfc::Upstream]
-    Source: 'executor/src/validate/pfc.rs', lines 188:0-191:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 190:0-193:1 -/
 @[discriminant isize]
 inductive validate.pfc.Upstream where
 | Host : event.LinkId → Bool → validate.pfc.Upstream
 | Switch : Option event.LinkId → Bool → validate.pfc.Upstream
 
 /-- [days_executor::validate::pfc::LaneError]
-    Source: 'executor/src/validate/pfc.rs', lines 204:0-217:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 206:0-219:1 -/
 @[discriminant isize]
 inductive validate.pfc.LaneError where
 | Unknown : validate.pfc.LaneError
@@ -1804,7 +1823,7 @@ inductive validate.PhysicalLocation where
 | Switch : Std.U64 → validate.PhysicalLocation
 
 /-- [days_executor::validate::pfc::monitor::{closure}]
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 def validate.pfc.monitor.closure (T1 : Type _) (T2 : Type _) :=
   T1 × image.PfcIngressState
 

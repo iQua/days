@@ -7,7 +7,9 @@ use crate::{
 };
 
 pub(super) mod forecast;
+pub(super) mod ready;
 pub(super) mod reserve;
+pub(super) mod scope;
 
 #[cfg(test)]
 mod tests;

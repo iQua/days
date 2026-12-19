@@ -6880,7 +6880,7 @@ def validate.parked.inventory
     priority paused visit 0#usize
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6317:4-6320:5 -/
+    Source: 'executor/src/validate.rs', lines 6288:4-6291:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -6933,7 +6933,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7901:0-7905:1 -/
+    Source: 'executor/src/validate.rs', lines 7872:0-7876:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -7038,7 +7038,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9670:0-9682:1 -/
+    Source: 'executor/src/validate.rs', lines 9641:0-9653:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -7061,7 +7061,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6308:4-6313:5
+    Source: 'executor/src/validate.rs', lines 6279:4-6284:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -7357,7 +7357,7 @@ def validate.pfc.forecast.reachable
   else ok (0#u64, active)
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 9129:0-9132:1 -/
+    Source: 'executor/src/validate.rs', lines 9100:0-9103:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -7600,6 +7600,101 @@ def validate.pfc.forecast.work
       coreopsfunctionFnT4TuplePayloadIdPacketPositionInst 0#usize ingress owner
       lane flow group position data feedback 0#u64 0#usize
   ok (r, owner1, { frames := i, active := a })
+
+/-- [days_executor::validate::pfc::ready::missing]:
+    Source: 'executor/src/validate/pfc/ready.rs', lines 9:0-15:1 -/
+def validate.pfc.ready.missing
+  (eligible : Bool) (in_service : Option event.PayloadId) (pending : Bool) :
+  Result Bool
+  := do
+  if eligible
+  then
+    let b := core.option.Option.is_none in_service
+    if b
+    then ok (¬ pending)
+    else ok false
+  else ok false
+
+/-- [days_executor::validate::pfc::ready::any]: loop 0:
+    Source: 'executor/src/validate/pfc/ready.rs', lines 33:4-48:1 -/
+@[rust_loop]
+def validate.pfc.ready.any_loop
+  {T : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT2TupleSharedTBoolInst : core.ops.function.Fn T2 T Bool)
+  (coreopsfunctionFnT3TuplePayloadIdOptionPairSharedFlowDescriptorSharedPacketDescriptorInst
+  : core.ops.function.Fn T3 event.PayloadId (Option (image.FlowDescriptor ×
+  image.PacketDescriptor))) (waiting : Slice event.PayloadId)
+  (controllers : Option (Array T 8#usize)) (empty : T2) (read : T3)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len waiting
+  if i < i1
+  then
+    let pi ← Slice.index_usize waiting i
+    let o ←
+      coreopsfunctionFnT3TuplePayloadIdOptionPairSharedFlowDescriptorSharedPacketDescriptorInst.call
+        read pi
+    match o with
+    | none => ok true
+    | some p =>
+      let (flow, packet) := p
+      let i2 ← image.FlowDescriptor.packet_priority flow packet.kind
+      let priority ← lift (core.convert.num.FromUsizeU8.from i2)
+      match controllers with
+      | none => ok true
+      | some sets =>
+        let t ← Array.index_usize sets priority
+        let b ← coreopsfunctionFnT2TupleSharedTBoolInst.call empty t
+        if b
+        then ok true
+        else
+          let i3 ← i + 1#usize
+          validate.pfc.ready.any_loop coreopsfunctionFnT2TupleSharedTBoolInst
+            coreopsfunctionFnT3TuplePayloadIdOptionPairSharedFlowDescriptorSharedPacketDescriptorInst
+            waiting controllers empty read i3
+  else ok false
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::ready::any]:
+    Source: 'executor/src/validate/pfc/ready.rs', lines 26:0-48:1 -/
+@[reducible]
+def validate.pfc.ready.any
+  {T : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT2TupleSharedATBoolInst : core.ops.function.Fn T2 T Bool)
+  (coreopsfunctionFnT3TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
+  : core.ops.function.Fn T3 event.PayloadId (Option (image.FlowDescriptor ×
+  image.PacketDescriptor))) (waiting : Slice event.PayloadId)
+  (controllers : Option (Array T 8#usize)) (empty : T2) (read : T3) :
+  Result Bool
+  := do
+  validate.pfc.ready.any_loop coreopsfunctionFnT2TupleSharedATBoolInst
+    coreopsfunctionFnT3TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
+    waiting controllers empty read 0#usize
+
+/-- [days_executor::validate::pfc::ready::eligible]:
+    Source: 'executor/src/validate/pfc/ready.rs', lines 17:0-24:1 -/
+def validate.pfc.ready.eligible
+  {T : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT2TupleSharedATBoolInst : core.ops.function.Fn T2 T Bool)
+  (coreopsfunctionFnT3TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
+  : core.ops.function.Fn T3 event.PayloadId (Option (image.FlowDescriptor ×
+  image.PacketDescriptor)))
+  (waiting : ((Slice event.PayloadId) × (Slice event.PayloadId)))
+  (controllers : Option (Array T 8#usize)) (empty : T2) (read : T3) :
+  Result Bool
+  := do
+  let (s, s1) := waiting
+  let b ←
+    validate.pfc.ready.any coreopsfunctionFnT2TupleSharedATBoolInst
+      coreopsfunctionFnT3TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
+      s controllers empty read
+  if b
+  then ok true
+  else
+    validate.pfc.ready.any coreopsfunctionFnT2TupleSharedATBoolInst
+      coreopsfunctionFnT3TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
+      s1 controllers empty read
 
 /-- [days_executor::validate::pfc::reserve::time]: loop 0:
     Source: 'executor/src/validate/pfc/reserve.rs', lines 25:4-52:1 -/
@@ -8184,6 +8279,298 @@ def validate.pfc.reserve.payload
           Unit (core.convert.FromSame validate.pfc.reserve.PayloadError)
           residual
 
+/-- [days_executor::validate::pfc::scope::first]: loop 0:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 18:4-25:5 -/
+@[rust_loop]
+def validate.pfc.scope.first_loop
+  {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
+  core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT2TuplePayloadIdUsizeInst : core.ops.function.Fn T2
+  event.PayloadId Std.Usize) (next : T1) (position : T2) (first : Std.Usize) :
+  Result Std.Usize
+  := do
+  let (o, next1) ←
+    coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst.call_mut next
+      ()
+  match o with
+  | none => ok first
+  | some packet =>
+    match packet.kind with
+    | image.PacketKind.Data =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.Feedback =>
+      let hop ←
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst.call position packet.id
+      if hop < first
+      then
+        validate.pfc.scope.first_loop
+          coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+          coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position hop
+      else
+        validate.pfc.scope.first_loop
+          coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+          coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.TcpData _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.TcpAck _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.Pfc _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.DcqcnCnp _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RoceData _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RoceAck _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RoceNack _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RocePacingTimer =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.StageNotify =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.CreditReturn _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::scope::first]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 13:0-27:1 -/
+@[reducible]
+def validate.pfc.scope.first
+  {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
+  core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT2TuplePayloadIdUsizeInst : core.ops.function.Fn T2
+  event.PayloadId Std.Usize) (next : T1) (position : T2) :
+  Result Std.Usize
+  := do
+  validate.pfc.scope.first_loop
+    coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst
+    coreopsfunctionFnT2TuplePayloadIdUsizeInst next position core.num.Usize.MAX
+
+/-- [days_executor::validate::pfc::scope::path]: loop 0:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 65:4-72:5 -/
+@[rust_loop]
+def validate.pfc.scope.path_loop
+  {T0 : Type _} {T1 : Type _} (AdjacencyInst : validate.pfc.scope.Adjacency T0)
+  (CountsInst : validate.pfc.scope.Counts T1) (edges : T0) (degrees : T1)
+  (route : Slice event.LinkId) (priority : Std.U8) (j : Std.Usize) :
+  Result (T0 × T1)
+  := do
+  let i := Slice.len route
+  if j < i
+  then
+    let i1 ← j - 1#usize
+    let li ← Slice.index_usize route i1
+    let li1 ← Slice.index_usize route j
+    let b ← AdjacencyInst.controlled edges (li, priority)
+    let (edges1, degrees1) ←
+      if b
+      then
+        do
+        let b1 ← AdjacencyInst.controlled edges (li1, priority)
+        if b1
+        then
+          let (b2, edges2) ←
+            AdjacencyInst.connect edges (li, priority) (li1, priority)
+          let t ←
+            if b2
+            then
+              do
+              let (i2, degree_back) ←
+                CountsInst.degree degrees (li1, priority)
+              let i3 ← i2 + 1#usize
+              ok (degree_back i3)
+            else ok degrees
+          ok (edges2, t)
+        else ok (edges, degrees)
+      else ok (edges, degrees)
+    let j1 ← j + 1#usize
+    validate.pfc.scope.path_loop AdjacencyInst CountsInst edges1 degrees1 route
+      priority j1
+  else ok (edges, degrees)
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::scope::path]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 57:0-73:1 -/
+def validate.pfc.scope.path
+  {T0 : Type _} {T1 : Type _} (AdjacencyInst : validate.pfc.scope.Adjacency T0)
+  (CountsInst : validate.pfc.scope.Counts T1) (edges : T0) (degrees : T1)
+  (route : Slice event.LinkId) (priority : Std.U8) (first : Std.Usize) :
+  Result (T0 × T1)
+  := do
+  let j ← if first = 0#usize
+            then ok 1#usize
+            else ok first
+  validate.pfc.scope.path_loop AdjacencyInst CountsInst edges degrees route
+    priority j
+
+/-- [days_executor::validate::pfc::scope::declare]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 75:0-98:1 -/
+def validate.pfc.scope.declare
+  {T0 : Type _} {T1 : Type _} {T2 : Type _} (AdjacencyInst :
+  validate.pfc.scope.Adjacency T0) (CountsInst : validate.pfc.scope.Counts T1)
+  (coreopsfunctionFnOnceT2TupleUsizeInst : core.ops.function.FnOnce T2 Unit
+  Std.Usize) (edges : T0) (degrees : T1) (flow : image.FlowDescriptor)
+  (first_generic : T2) :
+  Result (T0 × T1)
+  := do
+  let s := alloc.vec.Vec.deref flow.route
+  let (edges1, degrees1) ←
+    validate.pfc.scope.path AdjacencyInst CountsInst edges degrees s
+      flow.priority 0#usize
+  let s1 := alloc.vec.Vec.deref flow.reverse_route
+  let (edges2, degrees2) ←
+    validate.pfc.scope.path AdjacencyInst CountsInst edges1 degrees1 s1
+      flow.feedback_priority 0#usize
+  if flow.priority != flow.feedback_priority
+  then
+    let s2 := alloc.vec.Vec.deref flow.reverse_route
+    let i ← coreopsfunctionFnOnceT2TupleUsizeInst.call_once first_generic ()
+    validate.pfc.scope.path AdjacencyInst CountsInst edges2 degrees2 s2
+      flow.priority i
+  else ok (edges2, degrees2)
+
+/-- [days_executor::validate::pfc::scope::seed]: loop 0:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 116:4-120:5 -/
+@[rust_loop]
+def validate.pfc.scope.seed_loop
+  {T0 : Type _} {T1 : Type _} (FrontierInst : validate.pfc.scope.Frontier T0)
+  (coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst :
+  core.ops.function.FnMut T1 Unit (Option ((event.LinkId × Std.U8) ×
+  Std.Usize))) (ready : T0) (rows : T1) :
+  Result T0
+  := do
+  let (o, rows1) ←
+    coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst.call_mut rows ()
+  match o with
+  | none => ok ready
+  | some p =>
+    let (v, degree) := p
+    if degree = 0#usize
+    then
+      let ready1 ← FrontierInst.schedule ready v
+      validate.pfc.scope.seed_loop FrontierInst
+        coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst ready1 rows1
+    else
+      validate.pfc.scope.seed_loop FrontierInst
+        coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst ready rows1
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::scope::seed]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 115:0-121:1 -/
+@[reducible]
+def validate.pfc.scope.seed
+  {T0 : Type _} {T1 : Type _} (FrontierInst : validate.pfc.scope.Frontier T0)
+  (coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst :
+  core.ops.function.FnMut T1 Unit (Option ((event.LinkId × Std.U8) ×
+  Std.Usize))) (ready : T0) (rows : T1) :
+  Result T0
+  := do
+  validate.pfc.scope.seed_loop FrontierInst
+    coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst ready rows
+
+/-- [days_executor::validate::pfc::scope::strip]: loop 1:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 133:8-139:9 -/
+@[rust_loop]
+def validate.pfc.scope.strip_loop0_loop0
+  {I : Type _} {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst : core.ops.function.FnMut I
+  Unit (Option (event.LinkId × Std.U8))) (FrontierInst :
+  validate.pfc.scope.Frontier T1) (CountsInst : validate.pfc.scope.Counts T2)
+  (ready : T1) (degrees : T2) (next : I) :
+  Result (T1 × T2)
+  := do
+  let (o, next1) ←
+    coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst.call_mut next ()
+  match o with
+  | none => ok (ready, degrees)
+  | some w =>
+    let (degree, degree_back) ← CountsInst.degree degrees w
+    let degree1 ← degree - 1#usize
+    if degree1 = 0#usize
+    then
+      let ready1 ← FrontierInst.schedule ready w
+      let degrees1 := degree_back degree1
+      validate.pfc.scope.strip_loop0_loop0
+        coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst FrontierInst
+        CountsInst ready1 degrees1 next1
+    else
+      let degrees1 := degree_back degree1
+      validate.pfc.scope.strip_loop0_loop0
+        coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst FrontierInst
+        CountsInst ready degrees1 next1
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::scope::strip]: loop 0:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 130:4-140:5 -/
+@[rust_loop]
+def validate.pfc.scope.strip_loop0
+  {I : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst : core.ops.function.FnMut I
+  Unit (Option (event.LinkId × Std.U8))) (FrontierInst :
+  validate.pfc.scope.Frontier T1) (CountsInst : validate.pfc.scope.Counts T2)
+  (coreopsfunctionFnT3TuplePairLinkIdU8IInst : core.ops.function.Fn T3
+  (event.LinkId × Std.U8) I) (ready : T1) (degrees : T2) (outgoing : T3)
+  (visited : Std.Usize) :
+  Result (T1 × T2 × Std.Usize)
+  := do
+  let (o, ready1) ← FrontierInst.next ready
+  match o with
+  | none => ok (ready1, degrees, visited)
+  | some v =>
+    let visited1 ← visited + 1#usize
+    let next ← coreopsfunctionFnT3TuplePairLinkIdU8IInst.call outgoing v
+    let (ready2, degrees1) ←
+      validate.pfc.scope.strip_loop0_loop0
+        coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst FrontierInst
+        CountsInst ready1 degrees next
+    validate.pfc.scope.strip_loop0
+      coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst FrontierInst CountsInst
+      coreopsfunctionFnT3TuplePairLinkIdU8IInst ready2 degrees1 outgoing
+      visited1
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::scope::strip]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 123:0-142:1 -/
+def validate.pfc.scope.strip
+  {I : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst : core.ops.function.FnMut I
+  Unit (Option (event.LinkId × Std.U8))) (FrontierInst :
+  validate.pfc.scope.Frontier T1) (CountsInst : validate.pfc.scope.Counts T2)
+  (coreopsfunctionFnT3TuplePairLinkIdU8IInst : core.ops.function.Fn T3
+  (event.LinkId × Std.U8) I) (vertices : Std.Usize) (ready : T1)
+  (degrees : T2) (outgoing : T3) :
+  Result (Bool × T1 × T2)
+  := do
+  let (ready1, degrees1, visited) ←
+    validate.pfc.scope.strip_loop0
+      coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst FrontierInst CountsInst
+      coreopsfunctionFnT3TuplePairLinkIdU8IInst ready degrees outgoing 0#usize
+  ok (visited = vertices, ready1, degrees1)
+
 /-- [days_executor::validate::pfc_line_rate_bytes]:
     Source: 'executor/src/validate.rs', lines 2325:0-2340:1
     Visibility: public -/
@@ -8229,7 +8616,7 @@ def validate.pfc_line_rate_bytes
       Std.U128 (core.convert.FromSame Str) residual
 
 /-- [days_executor::validate::pfc::count_waiting]: loop 0:
-    Source: 'executor/src/validate/pfc.rs', lines 64:4-76:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 66:4-78:1 -/
 @[rust_loop]
 def validate.pfc.count_waiting_loop
   {T1 : Type _}
@@ -8288,7 +8675,7 @@ def validate.pfc.count_waiting_loop
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::count_waiting]:
-    Source: 'executor/src/validate/pfc.rs', lines 57:0-76:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 59:0-78:1 -/
 @[reducible]
 def validate.pfc.count_waiting
   {T1 : Type _}
@@ -8345,7 +8732,7 @@ def validate.pfc_required_headroom_bytes
     core.option.Option.ok_or o1 (toStr "PFC required headroom overflows u128")
 
 /-- [days_executor::validate::pfc::validate_priority]:
-    Source: 'executor/src/validate/pfc.rs', lines 78:0-120:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 80:0-122:1 -/
 def validate.pfc.validate_priority
   (ingress : image.PfcIngressState) (priority : Std.Usize)
   (reachable : Std.U64) (line : Std.U128) :
@@ -8482,7 +8869,7 @@ def validate.pfc.validate_priority
                       (validate.pfc.IngressError.Arithmetic message))
 
 /-- [days_executor::validate::pfc::validate_limits]: loop 0:
-    Source: 'executor/src/validate/pfc.rs', lines 50:4-55:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 52:4-57:1 -/
 @[rust_loop]
 def validate.pfc.validate_limits_loop
   (ingress : image.PfcIngressState) (reachable : Array Std.U64 8#usize)
@@ -8505,7 +8892,7 @@ def validate.pfc.validate_limits_loop
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::validate_limits]:
-    Source: 'executor/src/validate/pfc.rs', lines 44:0-55:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 46:0-57:1 -/
 @[reducible]
 def validate.pfc.validate_limits
   (ingress : image.PfcIngressState) (reachable : Array Std.U64 8#usize)
@@ -8515,7 +8902,7 @@ def validate.pfc.validate_limits
   validate.pfc.validate_limits_loop ingress reachable line 0#usize
 
 /-- [days_executor::validate::pfc::validate_ingress]:
-    Source: 'executor/src/validate/pfc.rs', lines 17:0-42:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 19:0-44:1 -/
 def validate.pfc.validate_ingress
   {T1 : Type _}
   (coreopsfunctionFnT1TuplePayloadIdOptionPairSharedAFlowDescriptorSharedAPacketDescriptorInst
@@ -8566,7 +8953,7 @@ def validate.pfc.validate_ingress
     ok (core.result.Result.Err (validate.pfc.IngressError.Arithmetic message))
 
 /-- [days_executor::validate::pfc::{days_executor::validate::pfc::Upstream}::check]:
-    Source: 'executor/src/validate/pfc.rs', lines 194:4-201:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 196:4-203:5 -/
 def validate.pfc.Upstream.check
   (self : validate.pfc.Upstream) (controlled : image.LinkDescriptor) :
   Result (core.result.Result Unit validate.pfc.LaneError)
@@ -8638,7 +9025,7 @@ impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
 }
 
 /-- [days_executor::validate::pfc::lane]:
-    Source: 'executor/src/validate/pfc.rs', lines 221:0-269:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 223:0-271:1 -/
 def validate.pfc.lane
   {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _} {T5 : Type _}
   (coreopsfunctionFnT1TupleLinkIdOptionSharedALinkDescriptorInst :
@@ -8798,7 +9185,7 @@ def validate.pfc.lane
           claim)
 
 /-- [days_executor::validate::pfc::monitor::{impl core::ops::function::Fn<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}::call]:
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor.call
   {T1 : Type _} {T2 : Type _}
@@ -8824,7 +9211,7 @@ def
     else ok none
 
 /-- [days_executor::validate::pfc::monitor::{impl core::ops::function::FnMut<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}::call_mut]:
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnMutTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor.call_mut
   {T1 : Type _} {T2 : Type _}
@@ -8844,7 +9231,7 @@ def
   ok (o, state)
 
 /-- [days_executor::validate::pfc::monitor::{impl core::ops::function::FnOnce<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}::call_once]:
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnOnceTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor.call_once
   {T1 : Type _} {T2 : Type _}
@@ -8863,7 +9250,7 @@ def
   ok o
 
 /-- Trait implementation: [days_executor::validate::pfc::monitor::{impl core::ops::function::FnOnce<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}]
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 @[reducible]
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnOnceTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor
@@ -8882,7 +9269,7 @@ def
 }
 
 /-- Trait implementation: [days_executor::validate::pfc::monitor::{impl core::ops::function::FnMut<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}]
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 @[reducible]
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnMutTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor
@@ -8905,7 +9292,7 @@ def
 }
 
 /-- Trait implementation: [days_executor::validate::pfc::monitor::{impl core::ops::function::Fn<(days_executor::event::PayloadId,), core::option::Option<(&'_7 days_executor::image::FlowDescriptor, &'_8 days_executor::image::PacketDescriptor)>> for days_executor::validate::pfc::monitor::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, T1, T2>}]
-    Source: 'executor/src/validate/pfc.rs', lines 332:69-338:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 @[reducible]
 def
   validate.pfc.monitor.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionPairShared6FlowDescriptorShared7PacketDescriptor
@@ -8928,7 +9315,7 @@ def
 }
 
 /-- [days_executor::validate::pfc::monitor]: loop 0:
-    Source: 'executor/src/validate/pfc.rs', lines 340:4-345:5 -/
+    Source: 'executor/src/validate/pfc.rs', lines 342:4-347:5 -/
 @[rust_loop]
 def validate.pfc.monitor_loop
   {T2 : Type _} (coreopsfunctionFnMutT2TupleLinkIdU8NodeIdTupleInst :
@@ -8959,7 +9346,7 @@ def validate.pfc.monitor_loop
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::monitor]:
-    Source: 'executor/src/validate/pfc.rs', lines 323:0-347:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 325:0-349:1 -/
 def validate.pfc.monitor
   {T1 : Type _} {T2 : Type _}
   (coreopsfunctionFnT1TuplePayloadIdTupleSharedAFlowDescriptorSharedAPacketDescriptorOptionLinkIdInst
@@ -8996,7 +9383,7 @@ def validate.pfc.monitor
     ok (r1, declare)
 
 /-- [days_executor::validate::pfc::undeclared]: loop 0:
-    Source: 'executor/src/validate/pfc.rs', lines 354:4-360:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 356:4-362:1 -/
 @[rust_loop]
 def validate.pfc.undeclared_loop
   {T0 : Type _} {T1 : Type _}
@@ -9021,7 +9408,7 @@ def validate.pfc.undeclared_loop
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::undeclared]:
-    Source: 'executor/src/validate/pfc.rs', lines 350:0-360:1 -/
+    Source: 'executor/src/validate/pfc.rs', lines 352:0-362:1 -/
 @[reducible]
 def validate.pfc.undeclared
   {T0 : Type _} {T1 : Type _}
@@ -9036,7 +9423,7 @@ def validate.pfc.undeclared
     coreopsfunctionFnT1PairUsizeNodeIdBoolInst held declared
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6433:4-6442:5 -/
+    Source: 'executor/src/validate.rs', lines 6404:4-6413:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -9124,7 +9511,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6424:0-6444:1 -/
+    Source: 'executor/src/validate.rs', lines 6395:0-6415:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
