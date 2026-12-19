@@ -97,4 +97,7 @@ results = [
   "QueueRecord.fifo_spec",
   "QueueRecord.Witness.model_ops",
   "QueueRecord.Witness.applies",
+  "QueueRecord.fifo_moment",
+  "QueueRecord.Witness.mark_captured",
+  "QueueRecord.Witness.marked_step",
 ]

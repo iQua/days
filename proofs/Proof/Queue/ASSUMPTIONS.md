@@ -90,7 +90,8 @@ and the FIFO row kinds in its own commit. [Record.lean](Record.lean) proves:
   later CE bits added), then the arrival or departure row, then the queue's
   scheduler row of an admitted arrival or a completion, whose status is the
   step's. Summary observation writes no descriptor and no row. A dropped,
-  delivered or feedback arrival writes no scheduler row.
+  delivered or feedback arrival writes no scheduler row (`fifo_moment`:
+  the specification's `Disposition.fifo`).
 - **The CE write.** `decided_marked`: a marked switch arrival first sets
   the CE bit of the resident packet, then records the arrival with the
   marked descriptor. `decided_missing` is the unknown-packet error with
@@ -101,10 +102,12 @@ and the FIFO row kinds in its own commit. [Record.lean](Record.lean) proves:
   and the totals are `Totals.arrive`.
 - **FIFO rows.** `fifo_spec`: `record::fifo`, which `fifo_record` calls
   for the enqueue, schedule and depart rows, is the specification's
-  `fifoRow`: the queue slot, the packet's payload, flow and size, and
-  under a monitor its priority and the paused priorities in ascending
-  order (from M10's `reception::mask`); without one, priority zero and
-  none paused.
+  `fifoRow` for every kind, slot, monitor and packet: the queue slot, the
+  packet's payload, flow and size, and under a monitor its priority and the
+  paused priorities in ascending order (from M10's `reception::mask`);
+  without one, priority zero and none paused. Which kind each call site
+  passes, and the priority and mask it reads, are in the unextracted
+  `observe_scheduler_{enqueue,completion}` and `observe_service_start`.
 
 The `Sink` contract (`SinkOps`) and the callers:
 
@@ -194,8 +197,13 @@ The `Sink` contract (`SinkOps`) and the callers:
   keeps it. These cuts run the shipped record functions through
   `TransitionState`'s sink with no overflow and a resident marked packet,
   the premises of `decided_marked` and `arrival_refines`.
-  `QueueRecord.Witness.model_ops` gives a sink that meets `SinkOps`.
-  `check.sh` pins `PASS 5 record steps`.
+  `QueueRecord.Witness.model_ops` gives a sink that meets `SinkOps`, and
+  `QueueRecord.Witness.marked_step` applies both theorems on it to the
+  captured mark (`mark_captured`: the run's totals before the step and the
+  unmarked 1,000-byte packet 169): `decided` succeeds, sets the resident CE
+  bit, counts `Totals.arrive`, retains `Packet.after`, and writes the
+  admitted row and the enqueue moment. The [manifest](group.toml) pins
+  `PASS 5 record steps`.
 - `proofs/mutate-queue.sh` changes the shipped decisions and the queue
   step, and `proofs/mutate-record.sh` the totals, the CE write, the rows
   and the FIFO row; each requires the fresh check to fail in the named

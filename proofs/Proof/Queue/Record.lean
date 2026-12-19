@@ -516,6 +516,12 @@ theorem decided_spec (a : QueueSpec.Action) (p : PacketDescriptor) (s : RunSumma
     simp [QueueRole.packetOf, QueueSpec.recorded, QueueSpec.Packet.after, dispOf, dispOfKept,
       QueueSpec.kept, QueueSpec.Disposition.ofAction, QueueSpec.Totals.arrive]
 
+/-- The scheduler row `arrived_spec` writes is the specification's
+`Disposition.fifo`: an admitted packet enqueues, the others write none. -/
+theorem fifo_moment (d : ArrivalDisposition) :
+    (dispOf d).fifo = some .enqueue ↔ d = .Admitted := by
+  cases d <;> simp [dispOf, QueueSpec.Disposition.fifo]
+
 theorem mark_totals {B : Type} (r : Records B) (id : PayloadId) (x : ResidentPacket) :
     (r.mark id x).totals = r.totals ∧ (r.mark id x).full = r.full := ⟨rfl, rfl⟩
 
