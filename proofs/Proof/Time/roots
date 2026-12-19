@@ -18,3 +18,16 @@ certificate_capture::witnesses::event_kind
 model::resolve_transition
 scalar::TransitionState::insert_child
 scalar::pfc::Port::receive
+scalar::pfc::threshold::arrive
+scalar::pfc::threshold::drain
+scalar::pfc::threshold::deliver
+validate::pfc::validate_ingress
+validate::parked::inventory
+scalar::pfc::Port::receive_host
+scalar::pfc::park::tick
+scalar::pfc::park::Blocked::record
+scalar::pfc::Response::finish
+--include=core::bool::_::then_some
+--include=num_bigint::biguint::BigUint
+--include=num_bigint::big_digit::BigDigits
+--include=num_rational::Ratio

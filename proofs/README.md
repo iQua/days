@@ -55,8 +55,53 @@ increasing controller IDs. Class lookup must succeed with the correct class
 for every queued payload. A FIFO index, when present, must reflect the
 queue. The proof needs room for one more controller and one more child.
 
-The host implementation, persistent storage and cache maintenance, packet
-lookup, control generation, admission and complete trace replay remain open.
+The same extraction covers these PFC steps on **all inputs meeting their
+stated premises**, including imported checkpoints.
+
+- [Ingress admission](Proof/Pfc/AdmissionRefinement.lean) checks all eight
+  classes against the [headroom rule](Proof/Pfc/Admission.lean), a supplied
+  frame bound and the waiting bytes on the controlled link. The proof uses
+  the actual packet classifier and the 64-byte reverse-link delay.
+- [Arrival and drain](Proof/Pfc/ThresholdMonitor.lean) refine the
+  [threshold rules](Proof/Pfc/Threshold.lean), including overflow before
+  queue policy, both edges and disabled classes. The [typed threshold
+  row](Proof/Pfc/ThresholdCertificate.lean) feeds LeanGuard for positive
+  packet sizes at phase 0 on arrival or phase 2 on service.
+  [Delivery](Proof/Pfc/ThresholdDelivery.lean) accounts for the control
+  descriptor, child, cursor and errors. [Reception](Proof/Pfc/ThresholdLink.lean)
+  uses that same descriptor and event. Strict event-key order assumes one
+  controller, reverse lane and node count, nondecreasing trigger times
+  and increasing origin numbers. The caller must reach emission with
+  the original trigger after the intervening checks succeed.
+- [Host control](Proof/Pfc/CheckedHost.lean) connects the validated parked
+  set to the [host specification](Proof/Pfc/Host.lean). Final release
+  scans the queue, advances due DCQCN controllers, restarts pairs in
+  flow order and emits the ready child before timers. The result includes
+  the exact state and child prefixes on grid or origin overflow.
+  [Preservation](Proof/Pfc/Preservation.lean) shows that clearing the
+  released set matches a fresh inventory, assuming the sender gates.
+  [Pacing](Proof/Pfc/Park.lean) and [responses](Proof/Pfc/Response.lean)
+  prove the insertion and removal decisions given the transport state.
+- [Selection](Proof/Pfc/CheckedQueue.lean) preserves the paused prefix.
+  [FIFO storage](Proof/Pfc/StorageService.lean) relates a split class index
+  to the physical queue across append and removal, using the two child
+  emissions on successful service to bound the next index key.
+
+The role proofs take resolved routes, slots, immutable lookups, generator
+bounds and standard collection operations as inputs. They assume successful
+allocation and transport of the emitted descriptor and event unchanged.
+Deriving the traffic and sequence bounds for every admitted image, ordering
+imported controls, the physical store and its callbacks, other transport
+transitions, dispatch and end-to-end trace replay remain open. In particular,
+a successful ingress check alone cannot establish losslessness.
+
+The kernel, Charon, Aeneas and their library models, rustc and the cited
+specifications form the trust boundary. The shared trace type contains
+WFQ data. The extracted PFC decisions perform no arithmetic on those
+fields. The queue-policy callback may run WFQ. The arithmetic model for
+`num-bigint` and `num-rational` uses ℕ and nonnegative rationals. Parsing,
+workload generation and serialization are outside the claim. Metal and
+CUDA implementations receive identity tests.
 
 ## Flow sets and endpoint sampling
 

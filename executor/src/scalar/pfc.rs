@@ -1,7 +1,11 @@
-//! Control reception at a switch egress.
+//! Control reception at a host or switch egress.
 
 use super::*;
 use crate::{PfcControlAction, PfcControlTransitionRecord, PfcHeader};
+
+pub(super) mod park;
+pub(super) mod resume;
+pub(super) mod threshold;
 
 #[cfg(test)]
 mod tests;
@@ -37,30 +41,11 @@ impl Port {
         class: impl Fn(PayloadId) -> Result<usize, ExecutionError>,
         children: &mut Vec<Event>,
     ) -> Result<Step, ExecutionError> {
-        let controller = parent.key.origin_node;
-        let after = assign(&self.controllers, controller, header.pause);
-        let released = !self.controllers.is_empty() && after.is_empty();
-        let mut paused = self.paused;
-        paused[usize::from(header.priority)] = !after.is_empty();
-        let (first, reads) = if released && self.in_service.is_none() && !self.ready {
-            waiting.first(parent.target, &paused, class)?
+        let change = apply(self.controllers, self.paused, self.queue_id, parent, header);
+        let (first, reads) = if change.released && self.in_service.is_none() && !self.ready {
+            waiting.first(parent.target, &change.paused, class)?
         } else {
             (None, 0)
-        };
-        let record = PfcControlTransitionRecord {
-            key: parent.key,
-            node: parent.target,
-            queue_id: self.queue_id,
-            controlled_link: header.controlled_link,
-            controller,
-            priority: header.priority,
-            action: if header.pause {
-                PfcControlAction::Pause
-            } else {
-                PfcControlAction::Resume
-            },
-            before_controllers: self.controllers,
-            after_controllers: after,
         };
         let mut cursor = self.cursor;
         let (ready, emission) = match first {
@@ -77,7 +62,7 @@ impl Port {
             None => (self.ready, Ok(())),
         };
         Ok(Step {
-            record,
+            record: change.record,
             terminal: parent.payload,
             ready,
             cursor,
@@ -85,6 +70,66 @@ impl Port {
             emission,
         })
     }
+}
+
+struct Change {
+    record: PfcControlTransitionRecord,
+    paused: [bool; 8],
+    released: bool,
+}
+
+/// Assign one controller bit. Only a nonempty-to-empty transition can wake an egress.
+fn apply(
+    controllers: Vec<NodeId>,
+    mut paused: [bool; 8],
+    queue_id: u64,
+    parent: Event,
+    header: PfcHeader,
+) -> Change {
+    let controller = parent.key.origin_node;
+    let after = assign(&controllers, controller, header.pause);
+    let released = !controllers.is_empty() && after.is_empty();
+    paused[usize::from(header.priority)] = !after.is_empty();
+    let record = PfcControlTransitionRecord {
+        key: parent.key,
+        node: parent.target,
+        queue_id,
+        controlled_link: header.controlled_link,
+        controller,
+        priority: header.priority,
+        action: if header.pause {
+            PfcControlAction::Pause
+        } else {
+            PfcControlAction::Resume
+        },
+        before_controllers: controllers,
+        after_controllers: after,
+    };
+    Change {
+        record,
+        paused,
+        released,
+    }
+}
+
+/// Apply the record's one edit to persistent storage. A switch builds
+/// its FIFO index on a PAUSE, including a duplicate PAUSE.
+pub(super) fn commit(
+    controllers: &mut BTreeSet<NodeId>,
+    record: &PfcControlTransitionRecord,
+) -> bool {
+    let pause = match record.action {
+        PfcControlAction::Pause => {
+            controllers.insert(record.controller);
+            true
+        }
+        PfcControlAction::Resume => {
+            controllers.remove(&record.controller);
+            false
+        }
+    };
+    debug_assert!(controllers.iter().eq(&record.after_controllers));
+    pause
 }
 
 /// Copy the sorted prefix and suffix once, replacing the controller's slot.
@@ -171,6 +216,7 @@ impl<'a> Waiting<'a> {
 
 /// Static priority and WFQ insert by rank. DRR and WRR defer the actual
 /// choice to TxReady. The ready token always names the first physical waiter.
+#[inline(always)]
 pub(super) fn scan(
     left: &[PayloadId],
     right: &[PayloadId],
@@ -264,5 +310,62 @@ fn first_position(lanes: [Keys<'_>; 8], paused: &[bool; 8]) -> Option<usize> {
         Some(position)
     } else {
         None
+    }
+}
+
+/// A sender can restart or complete before its class receives a RESUME.
+pub(super) enum Response {
+    Ack(crate::RoceAckHeader),
+    Nack(crate::RoceAckHeader),
+    Timeout,
+}
+
+impl Response {
+    /// Install the settled sender, release its parked slot if necessary and
+    /// report the same post-state. Only hosts with link flow control track
+    /// positions. A stale reply can leave a pair parked.
+    #[inline(always)]
+    pub(super) fn finish(
+        self,
+        event: Event,
+        data_class: u8,
+        tracked: Option<usize>,
+        generator: &mut crate::FlowGeneratorState,
+        sender: &crate::RoceGenerator,
+        before: Option<crate::RoceSenderView>,
+    ) -> (Option<usize>, Option<crate::MechanismTransitionRecord>) {
+        settle_roce_sender(generator, sender, generator.next_emission.status);
+        generator.kind = FlowGeneratorKind::Roce(*sender);
+        let remove = if !sender.pacer_armed
+            && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
+            && sender.next_psn < sender.pacer.total_bytes
+            && sender.snd_una < sender.pacer.total_bytes
+        {
+            None
+        } else {
+            tracked
+        };
+        let record = before.map(|before| {
+            let (kind, input) = match self {
+                Self::Ack(header) => (crate::RoceSenderKind::Ack, Some(header)),
+                Self::Nack(header) => (crate::RoceSenderKind::Nack, Some(header)),
+                Self::Timeout => (crate::RoceSenderKind::Timeout, None),
+            };
+            roce_sender_record(
+                event.key,
+                event.target,
+                generator.flow,
+                kind,
+                None,
+                data_class,
+                sender,
+                None,
+                input,
+                None,
+                before,
+                crate::roce::RoceSenderView::of(generator, sender),
+            )
+        });
+        (remove, record)
     }
 }

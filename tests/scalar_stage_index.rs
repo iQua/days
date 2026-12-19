@@ -334,3 +334,55 @@ fn stage_fixtures_stay_scalar_cpu_byte_identical() {
         }
     }
 }
+
+/// An unchecked table can put the generator that selects the handler
+/// after the one that handler will inspect. Preserve both scan orders.
+#[test]
+fn pacing_timer_uses_the_first_owner_after_selecting_the_handler() {
+    use days_executor::{ExecutionError, FlowGeneratorKind};
+
+    let mut image = compile_config(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("configs/dcqcn_controller/dcqcn_mlx_blocked.toml"),
+    )
+    .unwrap();
+    image.initial_events.truncate(1);
+    let event = image.initial_events[0];
+    let slot = image.nodes[event.target.0 as usize].state_slot as usize;
+    let first = image.host_states[slot].generators[0];
+    let FlowGeneratorKind::Dcqcn(sender) = first.kind else {
+        unreachable!()
+    };
+    let run = |image: &SimulationImage| {
+        run_scalar_with_observations(image, Some(event.key.time_ns + 1), ObservationMode::Full)
+    };
+    let mut rate = first;
+    rate.kind = FlowGeneratorKind::Rate(sender.rate);
+    let mut stale = first;
+    stale.next_emission.departure_time_ns += 1;
+    for owners in [vec![], vec![rate, first], vec![stale, first]] {
+        image.host_states[slot].generators = owners.clone();
+        let result = run(&image).unwrap();
+        assert_eq!(result.host_states[slot].generators, owners);
+        assert!(result.pending_events.is_empty());
+    }
+
+    // A later compute stage must take precedence over the DCQCN sender.
+    let compute = tcp::compile_text("compute", &compute_chain_config())
+        .host_states
+        .into_iter()
+        .flat_map(|host| host.stages)
+        .flatten()
+        .find(|stage| matches!(stage.role, StageRole::Compute(_)))
+        .unwrap();
+    image.host_states[slot].generators = vec![first, first];
+    image.host_states[slot].stages = vec![None, Some(compute)];
+    assert_eq!(
+        run(&image).unwrap_err(),
+        ExecutionError::UnexpectedGeneratorEmission {
+            node: event.target,
+            flow: first.flow,
+            payload: event.payload,
+        }
+    );
+}
