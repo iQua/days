@@ -28,11 +28,11 @@ pub type ExactRational = Ratio<BigUint>;
 /// common `rate_bps` denominator from packet finish increments while retaining the exact
 /// mathematical ordering of the legacy recurrence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WfqSchedulerState<Tags = BTreeMap<PayloadId, ExactRational>> {
+pub struct WfqSchedulerState<Tags = BTreeMap<PayloadId, ExactRational>, Fraction = ExactRational> {
     pub weights: Vec<u64>,
-    pub virtual_time: ExactRational,
+    pub virtual_time: Fraction,
     pub last_updated_ns: u64,
-    pub finish_times: Vec<ExactRational>,
+    pub finish_times: Vec<Fraction>,
     /// Queued plus in-service packets by class, matching legacy active-set accounting.
     pub active_packets: Vec<u64>,
     /// Finish tags for waiting plus in-service packets. Selection retains the chosen packet's tag

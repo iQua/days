@@ -11,25 +11,31 @@ use std::collections::BTreeMap;
 /// Operations supplied by num-bigint and num-rational. The caller chooses
 /// the units, comparisons, nonzero divisors and bounds on subtraction.
 pub(crate) trait Arithmetic {
-    fn zero() -> Q;
-    fn copy(x: &Q) -> Q;
-    fn repeated(x: Q, count: usize) -> Vec<Q>;
-    fn fill(xs: &mut [Q], x: Q);
-    fn copy_slice(xs: &[Q]) -> Vec<Q>;
-    fn fraction(a: u64, b: u64, divisor: u64) -> Q;
-    fn less(x: &Q, y: &Q) -> bool;
-    fn equal(x: &Q, y: &Q) -> bool;
-    fn add(x: &Q, y: Q) -> Q;
-    fn sub(x: &Q, y: &Q) -> Q;
-    fn mul(x: Q, n: &BigUint) -> Q;
-    fn div(x: Q, n: BigUint) -> Q;
-    fn natural(n: u64) -> BigUint;
-    fn increase(n: &mut BigUint, w: u64);
+    type Fraction;
+    type Natural;
+
+    fn zero() -> Self::Fraction;
+    fn copy(x: &Self::Fraction) -> Self::Fraction;
+    fn repeated(x: Self::Fraction, count: usize) -> Vec<Self::Fraction>;
+    fn fill(xs: &mut [Self::Fraction], x: Self::Fraction);
+    fn copy_slice(xs: &[Self::Fraction]) -> Vec<Self::Fraction>;
+    fn fraction(a: u64, b: u64, divisor: u64) -> Self::Fraction;
+    fn less(x: &Self::Fraction, y: &Self::Fraction) -> bool;
+    fn equal(x: &Self::Fraction, y: &Self::Fraction) -> bool;
+    fn add(x: &Self::Fraction, y: Self::Fraction) -> Self::Fraction;
+    fn sub(x: &Self::Fraction, y: &Self::Fraction) -> Self::Fraction;
+    fn mul(x: Self::Fraction, n: &Self::Natural) -> Self::Fraction;
+    fn div(x: Self::Fraction, n: Self::Natural) -> Self::Fraction;
+    fn natural(n: u64) -> Self::Natural;
+    fn increase(n: &mut Self::Natural, w: u64);
 }
 
 pub(crate) struct Exact;
 
 impl Arithmetic for Exact {
+    type Fraction = Q;
+    type Natural = BigUint;
+
     #[inline]
     fn zero() -> Q {
         Q::from_integer(0_u8.into())
@@ -89,11 +95,11 @@ impl Arithmetic for Exact {
 }
 
 /// Finish tags stay keyed by payload from admission through completion.
-pub(crate) trait Tags {
+pub(crate) trait Tags<Fraction = Q> {
     fn empty() -> Self;
-    fn read(&self, id: PayloadId) -> Option<&Q>;
-    fn store(&mut self, id: PayloadId, finish: Q) -> Option<Q>;
-    fn erase(&mut self, id: PayloadId) -> Option<Q>;
+    fn read(&self, id: PayloadId) -> Option<&Fraction>;
+    fn store(&mut self, id: PayloadId, finish: Fraction) -> Option<Fraction>;
+    fn erase(&mut self, id: PayloadId) -> Option<Fraction>;
 }
 
 impl Tags for BTreeMap<PayloadId, Q> {
@@ -114,7 +120,9 @@ impl Tags for BTreeMap<PayloadId, Q> {
     }
 }
 
-pub(crate) fn initial<A: Arithmetic, T: Tags>(weights: Vec<u64>) -> WfqSchedulerState<T> {
+pub(crate) fn initial<A: Arithmetic, T: Tags<A::Fraction>>(
+    weights: Vec<u64>,
+) -> WfqSchedulerState<T, A::Fraction> {
     WfqSchedulerState {
         finish_times: A::repeated(A::zero(), weights.len()),
         active_packets: vec![0; weights.len()],
@@ -140,7 +148,11 @@ fn idle(counts: &[u64]) -> bool {
 /// Sum the weights of the fluid backlog and locate its next departure.
 /// A class can still contribute after its last physical packet departed.
 #[inline(always)]
-fn frontier<A: Arithmetic>(weights: &[u64], finishes: &[Q], time: &Q) -> (BigUint, Option<usize>) {
+fn frontier<A: Arithmetic>(
+    weights: &[u64],
+    finishes: &[A::Fraction],
+    time: &A::Fraction,
+) -> (A::Natural, Option<usize>) {
     let mut weight = A::natural(0);
     let mut next: Option<usize> = None;
     let mut i = 0;
@@ -160,8 +172,8 @@ fn frontier<A: Arithmetic>(weights: &[u64], finishes: &[Q], time: &Q) -> (BigUin
 #[inline(always)]
 fn advance<A: Arithmetic>(
     weights: &[u64],
-    finishes: &[Q],
-    time: &mut Q,
+    finishes: &[A::Fraction],
+    time: &mut A::Fraction,
     previous_ns: u64,
     now: u64,
     rate: u64,
@@ -199,7 +211,12 @@ fn advance<A: Arithmetic>(
 }
 
 #[inline(always)]
-fn stamp<A: Arithmetic>(time: &Q, previous: &Q, bytes: u64, weight: u64) -> Q {
+fn stamp<A: Arithmetic>(
+    time: &A::Fraction,
+    previous: &A::Fraction,
+    bytes: u64,
+    weight: u64,
+) -> A::Fraction {
     let service = A::fraction(bytes, 8, weight);
     if A::less(time, previous) {
         A::add(previous, service)
@@ -212,9 +229,9 @@ fn stamp<A: Arithmetic>(time: &Q, previous: &Q, bytes: u64, weight: u64) -> Q {
 /// An unchecked missing tag matters only if the search reaches it.
 #[inline(always)]
 fn rank<A: Arithmetic>(
-    tags: &impl Tags,
+    tags: &impl Tags<A::Fraction>,
     block: &[PayloadId],
-    finish: &Q,
+    finish: &A::Fraction,
     node: NodeId,
 ) -> Result<usize, ExecutionError> {
     let mut i = 0;
@@ -233,10 +250,10 @@ fn rank<A: Arithmetic>(
 
 #[inline(always)]
 fn place<A: Arithmetic>(
-    tags: &mut impl Tags,
+    tags: &mut impl Tags<A::Fraction>,
     queue: &mut (impl pfc::host::Queue + queue::Waiting),
     id: PayloadId,
-    finish: Q,
+    finish: A::Fraction,
     node: NodeId,
 ) -> Result<(), ExecutionError> {
     let (left, right) = queue.slices();
@@ -253,7 +270,7 @@ fn place<A: Arithmetic>(
 
 #[inline(always)]
 pub(super) fn enqueue<A: Arithmetic>(
-    state: &mut WfqSchedulerState<impl Tags>,
+    state: &mut WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     waiting: &mut (impl pfc::host::Queue + queue::Waiting),
     packet: PacketDescriptor,
     now: u64,
@@ -311,8 +328,8 @@ pub(super) fn enqueue<A: Arithmetic>(
 }
 
 #[inline(always)]
-pub(super) fn selected(
-    tags: &impl Tags,
+pub(super) fn selected<Fraction>(
+    tags: &impl Tags<Fraction>,
     payload: PayloadId,
     node: NodeId,
 ) -> Result<(), ExecutionError> {
@@ -323,7 +340,7 @@ pub(super) fn selected(
 
 #[inline(always)]
 pub(super) fn complete<A: Arithmetic>(
-    state: &mut WfqSchedulerState<impl Tags>,
+    state: &mut WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     packet: PacketDescriptor,
     now: u64,
     rate: u64,
@@ -364,9 +381,10 @@ pub(super) fn complete<A: Arithmetic>(
 }
 
 /// Snapshot after an arrival, selection or completion, or at a cut.
+#[inline(always)]
 pub(crate) fn snapshot<A: Arithmetic>(
-    state: &WfqSchedulerState<impl Tags>,
-) -> crate::WfqReplayState {
+    state: &WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
+) -> crate::WfqReplayState<A::Fraction> {
     crate::WfqReplayState {
         virtual_time: A::copy(&state.virtual_time),
         last_updated_ns: state.last_updated_ns,
@@ -375,7 +393,11 @@ pub(crate) fn snapshot<A: Arithmetic>(
     }
 }
 
-fn tag<A: Arithmetic>(tags: &impl Tags, id: PayloadId, node: NodeId) -> Result<Q, ExecutionError> {
+fn tag<A: Arithmetic>(
+    tags: &impl Tags<A::Fraction>,
+    id: PayloadId,
+    node: NodeId,
+) -> Result<A::Fraction, ExecutionError> {
     let tag = tags
         .read(id)
         .ok_or(ExecutionError::MissingWfqFinishTag { node, payload: id })?;
@@ -383,11 +405,11 @@ fn tag<A: Arithmetic>(tags: &impl Tags, id: PayloadId, node: NodeId) -> Result<Q
 }
 
 pub(crate) fn listed<A: Arithmetic>(
-    tags: &impl Tags,
+    tags: &impl Tags<A::Fraction>,
     packet: PacketDescriptor,
     priority: u8,
     node: NodeId,
-) -> Result<crate::WfqQueuedPacket, ExecutionError> {
+) -> Result<crate::WfqQueuedPacket<A::Fraction>, ExecutionError> {
     Ok(crate::WfqQueuedPacket {
         packet: super::scheduler_packet(packet),
         pfc_priority: priority,
@@ -396,11 +418,11 @@ pub(crate) fn listed<A: Arithmetic>(
 }
 
 fn append<A: Arithmetic>(
-    tags: &impl Tags,
+    tags: &impl Tags<A::Fraction>,
     node: NodeId,
     block: &[PayloadId],
     read: &impl Fn(PayloadId) -> Result<(PacketDescriptor, u8), ExecutionError>,
-    result: &mut Vec<crate::WfqQueuedPacket>,
+    result: &mut Vec<crate::WfqQueuedPacket<A::Fraction>>,
 ) -> Result<(), ExecutionError> {
     let mut i = 0;
     while i < block.len() {
@@ -414,12 +436,12 @@ fn append<A: Arithmetic>(
 /// At selection the winner comes first, followed by the physical queue.
 /// At a checkpoint service is reported separately.
 pub(crate) fn listing<A: Arithmetic>(
-    tags: &impl Tags,
+    tags: &impl Tags<A::Fraction>,
     node: NodeId,
     selected: Option<(PacketDescriptor, u8)>,
     waiting: (&[PayloadId], &[PayloadId]),
     read: impl Fn(PayloadId) -> Result<(PacketDescriptor, u8), ExecutionError>,
-) -> Result<Vec<crate::WfqQueuedPacket>, ExecutionError> {
+) -> Result<Vec<crate::WfqQueuedPacket<A::Fraction>>, ExecutionError> {
     let (left, right) = waiting;
     let mut result = Vec::with_capacity(left.len() + right.len() + usize::from(selected.is_some()));
     if let Some((packet, priority)) = selected {
@@ -463,18 +485,19 @@ pub(crate) fn lookup(
 /// Full observation from the state after this transition. A completion
 /// carries no tag. The CSV pairs it with its service by payload.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub(super) fn record<A: Arithmetic>(
     kind: crate::WfqTransitionKind,
     key: super::EventKey,
     node: NodeId,
     queue_slot: usize,
     rate_bps: u64,
-    state: &WfqSchedulerState<impl Tags>,
+    state: &WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     packet: PacketDescriptor,
     pfc_priority: u8,
-    queued_packets: Vec<crate::WfqQueuedPacket>,
+    queued_packets: Vec<crate::WfqQueuedPacket<A::Fraction>>,
     paused_priorities: Vec<u8>,
-) -> Result<crate::WfqTransitionRecord, ExecutionError> {
+) -> Result<crate::WfqTransitionRecord<A::Fraction>, ExecutionError> {
     use crate::WfqTransitionKind;
     let (virtual_start, finish) = match kind {
         WfqTransitionKind::Enqueue => {

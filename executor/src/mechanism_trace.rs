@@ -139,12 +139,12 @@ pub enum WfqTransitionKind {
 /// The exact WFQ scheduler state a transition reads and writes. Virtual time and finish tags are
 /// normalized by the queue's link rate (bits, not seconds), as in [`WfqSchedulerState`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WfqReplayState {
-    pub virtual_time: ExactRational,
+pub struct WfqReplayState<Fraction = ExactRational> {
+    pub virtual_time: Fraction,
     pub last_updated_ns: u64,
     /// During a busy period a class contributes weight exactly while its last
     /// finish tag exceeds virtual time. Equal virtual departures leave together.
-    pub finish_times: Vec<ExactRational>,
+    pub finish_times: Vec<Fraction>,
     /// Physical counts (waiting plus in service), used for the idle reset.
     pub active_packets: Vec<u64>,
 }
@@ -157,12 +157,12 @@ impl WfqReplayState {
 
 /// One packet waiting at a WFQ service decision.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WfqQueuedPacket {
+pub struct WfqQueuedPacket<Fraction = ExactRational> {
     pub packet: SchedulerPacket,
     /// The packet's PFC class (its flow's packet priority), which decides whether a paused
     /// priority holds it back. Zero on a queue without a PFC monitor.
     pub pfc_priority: u8,
-    pub finish: ExactRational,
+    pub finish: Fraction,
 }
 
 /// One exact WFQ transition of a switch egress queue, recorded after the event for the
@@ -174,7 +174,7 @@ pub struct WfqQueuedPacket {
 /// change made between two rows would show in the second row's `after`, which the checker
 /// recomputes from `before`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WfqTransitionRecord {
+pub struct WfqTransitionRecord<Fraction = ExactRational> {
     pub key: EventKey,
     pub node: NodeId,
     pub queue_id: u64,
@@ -185,14 +185,14 @@ pub struct WfqTransitionRecord {
     /// The packet enqueued, served, or completed.
     pub packet: SchedulerPacket,
     /// The enqueued packet's virtual start, `max(virtual time, its class's last finish tag)`.
-    pub virtual_start: Option<ExactRational>,
+    pub virtual_start: Option<Fraction>,
     /// The packet's finish tag; `None` at a completion, whose tag the executor has dropped (the
     /// CSV writes the tag of the packet's selection).
-    pub finish: Option<ExactRational>,
-    pub after: WfqReplayState,
+    pub finish: Option<Fraction>,
+    pub after: WfqReplayState<Fraction>,
     /// At a selection: every packet waiting before it, the served one first and then the rest in
     /// queue order.
-    pub queued_packets: Vec<WfqQueuedPacket>,
+    pub queued_packets: Vec<WfqQueuedPacket<Fraction>>,
     /// At a selection: the PFC priorities paused at the queue's egress, ascending.
     pub paused_priorities: Vec<u8>,
     /// At an enqueue: the packet's PFC class (its flow's packet priority), zero on a queue

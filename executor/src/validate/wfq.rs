@@ -13,7 +13,7 @@ pub(super) enum Refusal {
 /// A last tag in service can explain earlier waiters, but only after
 /// checking that those priorities really could have been paused.
 fn resident<A: Arithmetic>(
-    state: &WfqSchedulerState<impl Tags>,
+    state: &WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     id: PayloadId,
     read: &impl Fn(PayloadId) -> (PacketDescriptor, u8),
 ) -> (usize, u8, bool) {
@@ -27,7 +27,7 @@ fn resident<A: Arithmetic>(
 }
 
 fn waiting<A: Arithmetic>(
-    state: &WfqSchedulerState<impl Tags>,
+    state: &WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     block: &[PayloadId],
     read: &impl Fn(PayloadId) -> (PacketDescriptor, u8),
     skipped: &mut [u8],
@@ -86,7 +86,7 @@ fn check(
 }
 
 pub(super) fn bypassed_priorities<A: Arithmetic>(
-    state: &WfqSchedulerState<impl Tags>,
+    state: &WfqSchedulerState<impl Tags<A::Fraction>, A::Fraction>,
     serving: Option<PayloadId>,
     queue: (&[PayloadId], &[PayloadId]),
     read: impl Fn(PayloadId) -> (PacketDescriptor, u8),
