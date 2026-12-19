@@ -10,7 +10,8 @@ if [[ -e .lake/build || -e ../lean/.lake/build ]]; then
   exit 0
 fi
 export CI=true
-bash ../lean/scripts/scan-proof-sources.sh CheckInFlight.lean
+bash ../lean/scripts/scan-proof-sources.sh CheckInFlight.lean CheckValidated.lean CheckReception.lean \
+  CheckHostRole.lean CheckSwitchRole.lean
 bash ../lean/scripts/scan-proof-sources.sh Proof Audit.lean TestControl.lean CheckControl.lean CheckEndpoints.lean \
   CheckShortest.lean CheckSeeded.lean ../lean/KernelAudit.lean
 ./extract.sh
@@ -38,5 +39,16 @@ echo "$routes"
 grep -Fxq 'PASS 7 shortest paths' <<< "$routes"
 
 grep -Fxq 'PASS PFC checkpoint order' <<< "$result"
+grep -Fxq 'PASS PFC switch and host reception witnesses' <<< "$result"
+if ! roles=$(cargo test --locked -p days --test pfc_validated --test pfc_host_role \
+    --test pfc_switch_role -- --ignored --show-output); then
+  echo "$roles" >&2
+  exit 1
+fi
+echo "$roles"
+grep -Fxq 'PASS PFC checkpoint admission' <<< "$roles"
+grep -Fxq 'PASS PFC host role' <<< "$roles"
+grep -Fxq 'PASS PFC switch role' <<< "$roles"
+
 lake env leanchecker --fresh --verbose Proof.Result
 echo "PASS fresh kernel replay of Proof.Result"

@@ -6,10 +6,11 @@ use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
-    FlowGeneratorKind, HostState, MechanismTransitionRecord, NodeKind, ObservationMode,
-    PacketDescriptor, PacketKind, PfcControlAction, PfcControlTransitionRecord, RocePacerState,
-    RoceSenderKind, RoceSenderView, RoceTransitionRecord, SimulationImage, packet_kind_name,
-    run_scalar, run_scalar_with_observations, run_scalar_with_witnesses,
+    FlowGeneratorKind, GeneratorStatus, HostState, MechanismTransitionRecord, NodeKind,
+    ObservationMode, PacketDescriptor, PacketKind, PfcControlAction, PfcControlTransitionRecord,
+    RocePacerState, RoceSenderKind, RoceSenderView, RoceTransitionRecord, SchedulerKind,
+    SimulationImage, packet_kind_name, run_scalar, run_scalar_with_observations,
+    run_scalar_with_witnesses,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,10 +38,15 @@ fn waiting_packet(image: &SimulationImage, packet: &PacketDescriptor) -> Value {
     let kind = packet_kind_name(packet.kind);
     json!({
         "payload": packet.id.0, "kind": kind, "data": flow.priority, "feedback": flow.feedback_priority,
+        "flow": packet.flow.0, "bytes": packet.size_bytes,
     })
 }
 
-fn parked_and_released(before: &HostState, after: &HostState) -> (Vec<Value>, Vec<Value>) {
+fn parked_and_released(
+    image: &SimulationImage,
+    before: &HostState,
+    after: &HostState,
+) -> (Vec<Value>, Vec<Value>) {
     // Merge the per-class sets in generator (FlowId) order for Lean's flat inventory.
     let mut classes = BTreeMap::new();
     for (priority, positions) in before.pfc_state().unwrap().pause_parked.iter().enumerate() {
@@ -55,9 +61,17 @@ fn parked_and_released(before: &HostState, after: &HostState) -> (Vec<Value>, Ve
         let FlowGeneratorKind::Roce(qp) = &generator.kind else {
             panic!("parked non-RoCE generator")
         };
+        let flow = &image.flows[generator.flow.0 as usize];
         parked.push(json!({
             "flow": generator.flow.0, "priority": priority, "token": qp.pacing_timer_payload.0,
             "anchor": qp.pacer.first_pacing_time_ns, "interval": qp.pacer.pacing_interval_ns,
+            "position": pos, "data": flow.priority, "count": before.generators.len(),
+            "stages": before.stages.len(), "blocked": generator.next_emission.status == GeneratorStatus::Blocked,
+            "armed": qp.pacer_armed, "window": qp.window_parked, "variable": qp.variable_window,
+            "next": qp.next_psn, "una": qp.snd_una, "sent": generator.bytes_emitted,
+            "total": qp.pacer.total_bytes, "controllerArmed": qp.controller.armed,
+            "increaseArmed": qp.controller.increase_armed,
+            "decreasePending": qp.controller.decrease_pending,
         }));
         if !after.pfc_state().unwrap().pause_parked[priority].contains(&pos) {
             let current = &after.generators[pos];
@@ -172,7 +186,7 @@ fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Val
     let (parked, released, final_cursor) = match owner.kind {
         NodeKind::Host => {
             let h = &post.host_states[slot];
-            let (parked, released) = parked_and_released(&cut.host_states[slot], h);
+            let (parked, released) = parked_and_released(&cut, &cut.host_states[slot], h);
             (parked, released, h.next_origin_seq)
         }
         NodeKind::Switch => (
@@ -245,7 +259,14 @@ fn capture(image: &SimulationImage, control: &PfcControlTransitionRecord) -> Val
         })).collect();
     let resumes = sender_rows(&post.diagnostics.unwrap().mechanism_transitions, control);
     assert_eq!(resumes, released);
+    let fifo = owner.kind == NodeKind::Switch
+        && matches!(
+            cut.switch_states[slot].queues[0].scheduler,
+            SchedulerKind::Fifo
+        );
     json!({
+        "slot": slot, "phase": event.event_phase, "fifo": fifo,
+        "frameFlow": packets[&frame].flow.0, "frameBytes": packets[&frame].size_bytes,
         "host": owner.kind == NodeKind::Host, "node": owner.id.0, "link": link.0, "stop": cut.stop_time_ns,
         "now": now, "controller": event.event_origin_node, "seq": event.event_origin_sequence,
         "payload": event.payload, "priority": header.priority, "pause": header.pause,
@@ -293,6 +314,11 @@ fn pfc_control_arrivals() {
         "CheckControl.lean",
         input.path(),
         &format!("PASS {n} PFC control arrivals"),
+    );
+    check_lean(
+        "CheckReception.lean",
+        input.path(),
+        "PASS PFC switch and host reception witnesses",
     );
 }
 
