@@ -1,0 +1,25 @@
+imports = [
+  "Proof.Wfq.Enqueue",
+  "Proof.Wfq.Complete",
+  "Proof.Wfq.Inventory",
+]
+checks = []
+
+results = [
+  "WfqProof.reference_advance",
+  "WfqProof.frontier_refines",
+  "WfqProof.advance_refines",
+  "WfqProof.class_refines",
+  "WfqProof.idle_refines",
+  "WfqProof.initial_refines",
+  "WfqProof.stamp_refines",
+  "WfqProof.rank_refines",
+  "WfqProof.place_refines",
+  "WfqProof.enqueue_refines",
+  "WfqProof.selected_refines",
+  "WfqProof.complete_refines",
+  "WfqProof.Disciplined.enqueued",
+  "WfqProof.eligible_head",
+  "WfqProof.Disciplined.select",
+  "WfqProof.Disciplined.complete",
+]
