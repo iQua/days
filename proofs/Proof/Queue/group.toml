@@ -3,9 +3,12 @@ imports = [
   "Proof.Queue.Witness",
   "Proof.Queue.Role",
   "Proof.Queue.WitnessRole",
+  "Proof.Queue.Record",
+  "Proof.Queue.RecordWitness",
 ]
 checks = [
   { test = "queue_witness", expect = ["PASS 6 ECN decisions"] },
+  { test = "record_witness", expect = ["PASS 5 record steps"] },
 ]
 
 results = [
@@ -73,4 +76,25 @@ results = [
   "QueueRole.Witness.listLine",
   "QueueRole.Witness.fifo_decision",
   "QueueRole.Witness.monitored",
+  "QueueRecord.max_eq",
+  "QueueRecord.add_spec",
+  "QueueRecord.count_spec",
+  "QueueRecord.observe_spec",
+  "QueueRecord.merge_spec",
+  "QueueRecord.sourced_refines",
+  "QueueRecord.departure_refines",
+  "QueueRecord.receive_none",
+  "QueueRecord.receive_some",
+  "QueueRecord.arrived_spec",
+  "QueueRecord.arrival_eq",
+  "QueueRecord.arrival_refines",
+  "QueueRecord.decided_unmarked",
+  "QueueRecord.decided_missing",
+  "QueueRecord.decided_marked",
+  "QueueRecord.decided_spec",
+  "QueueRecord.mark_totals",
+  "QueueRecord.usize_fits",
+  "QueueRecord.fifo_spec",
+  "QueueRecord.Witness.model_ops",
+  "QueueRecord.Witness.applies",
 ]
