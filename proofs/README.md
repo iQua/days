@@ -216,6 +216,22 @@ ordinal-table and flow-reader contracts and the serving and descriptor
 glue. CI checks a [live eight-GPU workload](Proof/Rail/Witness.lean). Run
 `./proofs/mutate-rail.sh` separately for the mutation tests.
 
+## NVLink
+
+The [specification](Proof/Nvlink/Spec.lean) defines the delay of a collective message between
+two GPUs of one server. It follows SimAI's NVLink path through the server's NVSwitch and ns-3's
+store-and-forward transmission, derives the two-hop arrival from a packet recurrence and lists
+Days' differences, including the omitted start latency and the port and load sharing rules.
+
+[The delays](Proof/Nvlink/Delay.lean) cover every input, including each refusal.
+[The plan](Proof/Nvlink/Plan.lean) covers every flow sequence on an admitted rail fabric: the
+per-rank send counts or per-host loads, every same-server message's delay, every ordered pair's
+lane (the smallest delay minus 1 ns) and the first refusal. [The notify timer and the
+single-server fold](Proof/Nvlink/Fold.lean) cover every lead, start and folded ring. The
+[ledger](Proof/Nvlink/ASSUMPTIONS.md) lists the flow, table and ring-reader contracts and the
+`emit`, fold and serving glue. CI checks [two live workloads](Proof/Nvlink/Witness.lean), one
+per delay model. Run `./proofs/mutate-nvlink.sh` separately for the mutation tests.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -267,6 +283,7 @@ in this checkout, with default features and checked arithmetic. Aeneas
 translates the [Time](Proof/Time/roots), [Seeded](Proof/Seeded/roots),
 [Endpoints](Proof/Endpoints/roots), [Shortest](Proof/Shortest/roots),
 [AllToAll](Proof/AllToAll/roots) and [Rail](Proof/Rail/roots) roots. The
+Rail roots include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink). The
 check rejects translation errors and external templates.
 
 Time and Endpoints both extract the four collective enums from

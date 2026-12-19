@@ -21,6 +21,600 @@ set_option maxRecDepth 2048
 
 namespace RustRail
 
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::new]:
+    Source: 'src/topos/rail.rs', lines 449:4-451:5
+    Visibility: public -/
+def topos.rail.ServerLocality.new
+  (profile : topos.rail.RailProfile) : Result topos.rail.ServerLocality := do
+  ok { profile }
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::server_of]:
+    Source: 'src/topos/rail.rs', lines 458:4-464:5
+    Visibility: public -/
+def topos.rail.ServerLocality.server_of
+  (self : topos.rail.ServerLocality) (host : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let i ← lift (core.convert.num.FromU64U32.from self.profile.gpus)
+  if host < i
+  then
+    let i1 ←
+      lift (core.convert.num.FromU64U32.from self.profile.gpus_per_server)
+    let i2 ← host / i1
+    ok (some i2)
+  else ok none
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::same_server]:
+    Source: 'src/topos/rail.rs', lines 467:4-475:5
+    Visibility: public -/
+def topos.rail.ServerLocality.same_server
+  (self : topos.rail.ServerLocality) (left : Std.U64) (right : Std.U64) :
+  Result Bool
+  := do
+  if left = right
+  then ok false
+  else
+    let o ← topos.rail.ServerLocality.server_of self left
+    let o1 ← topos.rail.ServerLocality.server_of self right
+    match o with
+    | none => ok false
+    | some left1 =>
+      match o1 with
+      | none => ok false
+      | some right1 => ok (left1 = right1)
+
+/-- [days::topos::rail::NANOS_PER_SECOND]
+    Source: 'src/topos/rail.rs', lines 26:0-26:45 -/
+@[global_simps, irreducible]
+def topos.rail.NANOS_PER_SECOND : Std.U128 := 1000000000#u128
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::serialize_ns]:
+    Source: 'src/topos/rail.rs', lines 529:4-534:5 -/
+def topos.rail.ServerLocality.serialize_ns
+  (self : topos.rail.ServerLocality) (bytes : Std.U128) : Result Std.U128 := do
+  let i ← 8#u128 * topos.rail.NANOS_PER_SECOND
+  let o ← lift (U128.checked_mul bytes i)
+  match o with
+  | none => ok core.num.U128.MAX
+  | some bits_ns =>
+    let i1 ←
+      lift (core.convert.num.FromU128U64.from self.profile.nvlink_rate_bps)
+    core.num.U128.div_ceil bits_ns i1
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::port_and_switch_delay_ns]:
+    Source: 'src/topos/rail.rs', lines 516:4-525:5 -/
+def topos.rail.ServerLocality.port_and_switch_delay_ns
+  (self : topos.rail.ServerLocality) (port_bytes : Std.U128)
+  (last_packet : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let i ←
+    lift (core.convert.num.FromU128U64.from self.profile.nvlink_delay_ns)
+  let i1 ← 2#u128 * i
+  let i2 ← topos.rail.ServerLocality.serialize_ns self port_bytes
+  let i3 ← lift (core.num.U128.saturating_add i1 i2)
+  let i4 ← lift (core.convert.num.FromU128U64.from last_packet)
+  let i5 ← topos.rail.ServerLocality.serialize_ns self i4
+  let total ← lift (core.num.U128.saturating_add i3 i5)
+  let i6 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+  if total > i6
+  then ok none
+  else let i7 ← lift (UScalar.cast .U64 total)
+       ok (some i7)
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::nvlink_load_message_delay_ns]:
+    Source: 'src/topos/rail.rs', lines 502:4-514:5
+    Visibility: public -/
+def topos.rail.ServerLocality.nvlink_load_message_delay_ns
+  (self : topos.rail.ServerLocality) (bytes : Std.U64) (row_bytes : Std.U128)
+  (col_bytes : Std.U128) (mtu : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let min_load ← lift (core.convert.num.FromU128U64.from bytes)
+  if bytes = 0#u64
+  then ok none
+  else
+    if mtu = 0#u64
+    then ok none
+    else
+      if row_bytes < min_load
+      then ok none
+      else
+        if col_bytes < min_load
+        then ok none
+        else
+          let i ← lift (core.cmp.impls.OrdU128.max row_bytes col_bytes)
+          let i1 ← lift (core.cmp.impls.OrdU64.min bytes mtu)
+          topos.rail.ServerLocality.port_and_switch_delay_ns self i i1
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::nvlink_message_delay_ns]:
+    Source: 'src/topos/rail.rs', lines 488:4-493:5
+    Visibility: public -/
+def topos.rail.ServerLocality.nvlink_message_delay_ns
+  (self : topos.rail.ServerLocality) (bytes : Std.U64) (concurrency : Std.U64)
+  (mtu : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  if bytes = 0#u64
+  then ok none
+  else
+    if concurrency = 0#u64
+    then ok none
+    else
+      if mtu = 0#u64
+      then ok none
+      else
+        let i ← lift (core.convert.num.FromU128U64.from bytes)
+        let i1 ← lift (core.convert.num.FromU128U64.from concurrency)
+        let i2 ← i * i1
+        let i3 ← lift (core.cmp.impls.OrdU64.min bytes mtu)
+        topos.rail.ServerLocality.port_and_switch_delay_ns self i2 i3
+
+/-- [days::scenario::compile::notify::delay_of]:
+    Source: 'src/scenario/compile/notify.rs', lines 180:0-208:1 -/
+def scenario.compile.notify.delay_of
+  {P : Type _} {L : Type _} (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (locality : topos.rail.ServerLocality) (load : Bool)
+  (peers : P) (loads : scenario.compile.notify.Loads L)
+  (message : scenario.compile.notify.Message) :
+  Result (Option Std.U64)
+  := do
+  if message.all_to_all
+  then
+    if load
+    then
+      let o ←
+        TableLPairU64U64U128Inst.get loads.outgoing (message.collective,
+          message.source)
+      let outgoing ← lift (core.option.Option.unwrap_or o 0#u128)
+      let o1 ←
+        TableLPairU64U64U128Inst.get loads.incoming (message.collective,
+          message.target)
+      let incoming ← lift (core.option.Option.unwrap_or o1 0#u128)
+      topos.rail.ServerLocality.nvlink_load_message_delay_ns locality
+        message.bytes outgoing incoming message.mtu
+    else
+      let o ←
+        TablePPairU64U32U64Inst.get peers (message.collective, message.rank)
+      let sends ← lift (core.option.Option.unwrap_or o 1#u64)
+      topos.rail.ServerLocality.nvlink_message_delay_ns locality message.bytes
+        sends message.mtu
+  else
+    topos.rail.ServerLocality.nvlink_message_delay_ns locality message.bytes
+      1#u64 message.mtu
+
+/-- [days::scenario::compile::notify::lower]: loop 0:
+    Source: 'src/scenario/compile/notify.rs', lines 139:4-157:1 -/
+@[rust_loop]
+def scenario.compile.notify.lower_loop
+  {F : Type _} {P : Type _} {L : Type _} {N : Type _} (MessagesInst :
+  scenario.compile.notify.Messages F) (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (TableNPairU64U64U64Inst : scenario.compile.notify.Table N
+  (Std.U64 × Std.U64) Std.U64) (locality : topos.rail.ServerLocality)
+  (load : Bool) (flows : F) (peers : P)
+  (loads : scenario.compile.notify.Loads L) (lanes : N) (count : Std.Usize)
+  (index : Std.Usize) :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) × F × N)
+  := do
+  if index < count
+  then
+    let o ← MessagesInst.message flows index
+    match o with
+    | none =>
+      let index1 ← index + 1#usize
+      scenario.compile.notify.lower_loop MessagesInst TablePPairU64U32U64Inst
+        TableLPairU64U64U128Inst TableNPairU64U64U64Inst locality load flows
+        peers loads lanes count index1
+    | some message =>
+      let b ←
+        topos.rail.ServerLocality.same_server locality message.source
+          message.target
+      if b
+      then
+        let o1 ←
+          scenario.compile.notify.delay_of TablePPairU64U32U64Inst
+            TableLPairU64U64U128Inst locality load peers loads message
+        match o1 with
+        | none =>
+          ok (core.result.Result.Err (scenario.compile.notify.Refusal.Delay
+            index), flows, lanes)
+        | some delay =>
+          let flows1 ← MessagesInst.notify flows index delay
+          let o2 ←
+            TableNPairU64U64U64Inst.get lanes (message.source, message.target)
+          let lane ←
+            match o2 with
+            | none => delay - 1#u64
+            | some lane1 =>
+              do
+              let i ← delay - 1#u64
+              ok (core.cmp.impls.OrdU64.min lane1 i)
+          let lanes1 ←
+            TableNPairU64U64U64Inst.put lanes (message.source, message.target)
+              lane
+          let index1 ← index + 1#usize
+          scenario.compile.notify.lower_loop MessagesInst
+            TablePPairU64U32U64Inst TableLPairU64U64U128Inst
+            TableNPairU64U64U64Inst locality load flows1 peers loads lanes1
+            count index1
+      else
+        let index1 ← index + 1#usize
+        scenario.compile.notify.lower_loop MessagesInst TablePPairU64U32U64Inst
+          TableLPairU64U64U128Inst TableNPairU64U64U64Inst locality load flows
+          peers loads lanes count index1
+  else ok (core.result.Result.Ok (), flows, lanes)
+partial_fixpoint
+
+/-- [days::scenario::compile::notify::lower]:
+    Source: 'src/scenario/compile/notify.rs', lines 123:0-157:1 -/
+def scenario.compile.notify.lower
+  {F : Type _} {P : Type _} {L : Type _} {N : Type _} (MessagesInst :
+  scenario.compile.notify.Messages F) (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (TableNPairU64U64U64Inst : scenario.compile.notify.Table N
+  (Std.U64 × Std.U64) Std.U64) (locality : topos.rail.ServerLocality)
+  (load : Bool) (flows : F) (peers : P)
+  (loads : scenario.compile.notify.Loads L) (lanes : N) :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) × F × N)
+  := do
+  let count ← MessagesInst.count flows
+  scenario.compile.notify.lower_loop MessagesInst TablePPairU64U32U64Inst
+    TableLPairU64U64U128Inst TableNPairU64U64U64Inst locality load flows peers
+    loads lanes count 0#usize
+
+/-- [days::scenario::compile::notify::add_load]:
+    Source: 'src/scenario/compile/notify.rs', lines 160:0-177:1 -/
+def scenario.compile.notify.add_load
+  {L : Type _} (TableLPairU64U64U128Inst : scenario.compile.notify.Table L
+  (Std.U64 × Std.U64) Std.U128) (loads : scenario.compile.notify.Loads L)
+  (index : Std.Usize) (message : scenario.compile.notify.Message) :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) ×
+    (scenario.compile.notify.Loads L))
+  := do
+  let bytes ← lift (core.convert.num.FromU128U64.from message.bytes)
+  let o ←
+    TableLPairU64U64U128Inst.get loads.outgoing (message.collective,
+      message.source)
+  let i ← lift (core.option.Option.unwrap_or o 0#u128)
+  let o1 ← lift (U128.checked_add i bytes)
+  match o1 with
+  | none =>
+    ok (core.result.Result.Err (scenario.compile.notify.Refusal.Outgoing
+      index), loads)
+  | some outgoing =>
+    let t ←
+      TableLPairU64U64U128Inst.put loads.outgoing (message.collective,
+        message.source) outgoing
+    let o2 ←
+      TableLPairU64U64U128Inst.get loads.incoming (message.collective,
+        message.target)
+    let i1 ← lift (core.option.Option.unwrap_or o2 0#u128)
+    let o3 ← lift (U128.checked_add i1 bytes)
+    match o3 with
+    | none =>
+      ok (core.result.Result.Err (scenario.compile.notify.Refusal.Incoming
+        index), { loads with outgoing := t })
+    | some incoming =>
+      let t1 ←
+        TableLPairU64U64U128Inst.put loads.incoming (message.collective,
+          message.target) incoming
+      ok (core.result.Result.Ok (), { outgoing := t, incoming := t1 })
+
+/-- [days::scenario::compile::notify::aggregate]: loop 0:
+    Source: 'src/scenario/compile/notify.rs', lines 104:4-119:1 -/
+@[rust_loop]
+def scenario.compile.notify.aggregate_loop
+  {F : Type _} {P : Type _} {L : Type _} (MessagesInst :
+  scenario.compile.notify.Messages F) (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (locality : topos.rail.ServerLocality) (load : Bool)
+  (flows : F) (peers : P) (loads : scenario.compile.notify.Loads L)
+  (count : Std.Usize) (index : Std.Usize) :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) × P ×
+    (scenario.compile.notify.Loads L))
+  := do
+  if index < count
+  then
+    let o ← MessagesInst.message flows index
+    match o with
+    | none =>
+      let index1 ← index + 1#usize
+      scenario.compile.notify.aggregate_loop MessagesInst
+        TablePPairU64U32U64Inst TableLPairU64U64U128Inst locality load flows
+        peers loads count index1
+    | some message =>
+      if message.all_to_all
+      then
+        let b ←
+          topos.rail.ServerLocality.same_server locality message.source
+            message.target
+        if b
+        then
+          if load
+          then
+            let (r, loads1) ←
+              scenario.compile.notify.add_load TableLPairU64U64U128Inst loads
+                index message
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue _ =>
+              let index1 ← index + 1#usize
+              scenario.compile.notify.aggregate_loop MessagesInst
+                TablePPairU64U32U64Inst TableLPairU64U64U128Inst locality load
+                flows peers loads1 count index1
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r1 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame scenario.compile.notify.Refusal)
+                  residual
+              ok (r1, peers, loads1)
+          else
+            let o1 ←
+              TablePPairU64U32U64Inst.get peers (message.collective,
+                message.rank)
+            let sends ← lift (core.option.Option.unwrap_or o1 0#u64)
+            let i ← sends + 1#u64
+            let peers1 ←
+              TablePPairU64U32U64Inst.put peers (message.collective,
+                message.rank) i
+            let index1 ← index + 1#usize
+            scenario.compile.notify.aggregate_loop MessagesInst
+              TablePPairU64U32U64Inst TableLPairU64U64U128Inst locality load
+              flows peers1 loads count index1
+        else
+          let index1 ← index + 1#usize
+          scenario.compile.notify.aggregate_loop MessagesInst
+            TablePPairU64U32U64Inst TableLPairU64U64U128Inst locality load
+            flows peers loads count index1
+      else
+        let index1 ← index + 1#usize
+        scenario.compile.notify.aggregate_loop MessagesInst
+          TablePPairU64U32U64Inst TableLPairU64U64U128Inst locality load flows
+          peers loads count index1
+  else ok (core.result.Result.Ok (), peers, loads)
+partial_fixpoint
+
+/-- [days::scenario::compile::notify::aggregate]:
+    Source: 'src/scenario/compile/notify.rs', lines 90:0-119:1 -/
+def scenario.compile.notify.aggregate
+  {F : Type _} {P : Type _} {L : Type _} (MessagesInst :
+  scenario.compile.notify.Messages F) (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (locality : topos.rail.ServerLocality) (load : Bool)
+  (flows : F) (peers : P) (loads : scenario.compile.notify.Loads L) :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) × P ×
+    (scenario.compile.notify.Loads L))
+  := do
+  let count ← MessagesInst.count flows
+  scenario.compile.notify.aggregate_loop MessagesInst TablePPairU64U32U64Inst
+    TableLPairU64U64U128Inst locality load flows peers loads count 0#usize
+
+/-- [days::scenario::compile::notify::plan]:
+    Source: 'src/scenario/compile/notify.rs', lines 66:0-86:1 -/
+def scenario.compile.notify.plan
+  {F : Type _} {P : Type _} {L : Type _} {N : Type _} (MessagesInst :
+  scenario.compile.notify.Messages F) (TablePPairU64U32U64Inst :
+  scenario.compile.notify.Table P (Std.U64 × Std.U32) Std.U64)
+  (TableLPairU64U64U128Inst : scenario.compile.notify.Table L (Std.U64 ×
+  Std.U64) Std.U128) (TableNPairU64U64U64Inst : scenario.compile.notify.Table N
+  (Std.U64 × Std.U64) Std.U64) (profile : topos.build.TopologyProfile)
+  (flows : F) (peers : P) (loads : scenario.compile.notify.Loads L) (lanes : N)
+  :
+  Result ((core.result.Result Unit scenario.compile.notify.Refusal) × F × P
+    × (scenario.compile.notify.Loads L) × N)
+  := do
+  match profile with
+  | topos.build.TopologyProfile.FatTree _ _ _ =>
+    ok (core.result.Result.Ok (), flows, peers, loads, lanes)
+  | topos.build.TopologyProfile.Torus =>
+    ok (core.result.Result.Ok (), flows, peers, loads, lanes)
+  | topos.build.TopologyProfile.Dragonfly _ _ =>
+    ok (core.result.Result.Ok (), flows, peers, loads, lanes)
+  | topos.build.TopologyProfile.Rail rail =>
+    let locality ← topos.rail.ServerLocality.new rail
+    let load ←
+      match rail.nvlink_delay_model with
+      | topos.config.NvlinkDelayModel.Port => ok false
+      | topos.config.NvlinkDelayModel.Load => ok true
+    let (r, peers1, loads1) ←
+      scenario.compile.notify.aggregate MessagesInst TablePPairU64U32U64Inst
+        TableLPairU64U64U128Inst locality load flows peers loads
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let (r1, flows1, lanes1) ←
+        scenario.compile.notify.lower MessagesInst TablePPairU64U32U64Inst
+          TableLPairU64U64U128Inst TableNPairU64U64U64Inst locality load flows
+          peers1 loads1 lanes
+      ok (r1, flows1, peers1, loads1, lanes1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scenario.compile.notify.Refusal) residual
+      ok (r1, flows, peers1, loads1, lanes)
+  | topos.build.TopologyProfile.Custom =>
+    ok (core.result.Result.Ok (), flows, peers, loads, lanes)
+
+/-- [days::scenario::compile::notify::timer]:
+    Source: 'src/scenario/compile/notify.rs', lines 224:0-238:1 -/
+def scenario.compile.notify.timer
+  (delay_ns : Std.U64) (lane_ns : Std.U64) (offset_ns : Std.U64) (root : Bool)
+  (stop_ns : Std.U64) :
+  Result (Option (Std.U64 × scenario.compile.notify.Start))
+  := do
+  let lead ← delay_ns - lane_ns
+  let o ← lift (U64.checked_add offset_ns lead)
+  match o with
+  | none => ok none
+  | some due =>
+    if root
+    then
+      if due > stop_ns
+      then ok (some (lead, scenario.compile.notify.Start.Stopped due))
+      else ok (some (lead, scenario.compile.notify.Start.Scheduled due))
+    else ok (some (lead, scenario.compile.notify.Start.Blocked))
+
+/-- [days::scenario::compile::notify::together]: loop 0:
+    Source: 'src/scenario/compile/notify.rs', lines 285:4-292:1 -/
+@[rust_loop]
+def scenario.compile.notify.together_loop
+  (locality : topos.rail.ServerLocality) (hosts : Slice Std.U64)
+  (first : Std.U64) (rank : Std.Usize) :
+  Result Bool
+  := do
+  let i := Slice.len hosts
+  if rank < i
+  then
+    let i1 ← Slice.index_usize hosts rank
+    let b ← topos.rail.ServerLocality.same_server locality first i1
+    if b
+    then
+      let rank1 ← rank + 1#usize
+      scenario.compile.notify.together_loop locality hosts first rank1
+    else ok false
+  else ok true
+partial_fixpoint
+
+/-- [days::scenario::compile::notify::together]:
+    Source: 'src/scenario/compile/notify.rs', lines 282:0-292:1 -/
+def scenario.compile.notify.together
+  (locality : topos.rail.ServerLocality) (hosts : Slice Std.U64) :
+  Result Bool
+  := do
+  let first ← Slice.index_usize hosts 0#usize
+  scenario.compile.notify.together_loop locality hosts first 1#usize
+
+/-- [days::scenario::compile::notify::single_server]:
+    Source: 'src/scenario/compile/notify.rs', lines 277:0-279:1 -/
+def scenario.compile.notify.single_server
+  (locality : topos.rail.ServerLocality) (ring : scenario.compile.notify.Ring)
+  :
+  Result Bool
+  := do
+  if ring.ring
+  then
+    let i := Slice.len ring.hosts
+    if i > 1#usize
+    then scenario.compile.notify.together locality ring.hosts
+    else ok false
+  else ok false
+
+/-- [days::topos::rail::{days::topos::rail::ServerLocality}::single_server_collective_delay_ns]:
+    Source: 'src/topos/rail.rs', lines 560:4-571:5
+    Visibility: public -/
+def topos.rail.ServerLocality.single_server_collective_delay_ns
+  (self : topos.rail.ServerLocality) (steps : Std.U64)
+  (message_bytes : Std.U64) (channels : Std.U64) (mtu : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let o ←
+    topos.rail.ServerLocality.nvlink_message_delay_ns self message_bytes
+      channels mtu
+  match o with
+  | none => ok none
+  | some delay => ok (U64.checked_mul steps delay)
+
+/-- [days::scenario::compile::notify::ring_steps]:
+    Source: 'src/scenario/compile/notify.rs', lines 321:0-327:1 -/
+def scenario.compile.notify.ring_steps
+  (all_reduce : Bool) (ranks : Std.U64) : Result Std.U64 := do
+  if all_reduce
+  then let i ← ranks - 1#u64
+       2#u64 * i
+  else ranks - 1#u64
+
+/-- [days::scenario::compile::notify::ring_channels]:
+    Source: 'src/scenario/compile/notify.rs', lines 312:0-318:1 -/
+def scenario.compile.notify.ring_channels
+  (declared : Std.Usize) (ranks : Std.U64) : Result Std.U64 := do
+  if declared = 0#usize
+  then ok ranks
+  else ok (UScalar.cast .U64 declared)
+
+/-- [days::scenario::compile::notify::fold_one]:
+    Source: 'src/scenario/compile/notify.rs', lines 332:0-360:1 -/
+def scenario.compile.notify.fold_one
+  (locality : topos.rail.ServerLocality) (index : Std.Usize)
+  (ring : scenario.compile.notify.Ring) :
+  Result (core.result.Result (Option Std.U64)
+    scenario.compile.notify.FoldRefusal)
+  := do
+  let b ← scenario.compile.notify.single_server locality ring
+  if b
+  then
+    let i := Slice.len ring.hosts
+    let n ← lift (UScalar.cast .U64 i)
+    let channels ← scenario.compile.notify.ring_channels ring.channels n
+    let steps ← scenario.compile.notify.ring_steps ring.all_reduce n
+    let i1 ← ring.bytes / n
+    let message ← i1 / channels
+    let o ←
+      topos.rail.ServerLocality.single_server_collective_delay_ns locality
+        steps message channels ring.mtu
+    match o with
+    | none =>
+      ok (core.result.Result.Err (scenario.compile.notify.FoldRefusal.Delay
+        index channels message))
+    | some delay =>
+      if ring.gated
+      then ok (core.result.Result.Ok o)
+      else
+        let o1 ← lift (U64.checked_add ring.offset delay)
+        match o1 with
+        | none =>
+          ok (core.result.Result.Err
+            (scenario.compile.notify.FoldRefusal.Completion index))
+        | some _ => ok (core.result.Result.Ok o1)
+  else ok (core.result.Result.Ok none)
+
+/-- [days::scenario::compile::notify::fold]: loop 0:
+    Source: 'src/scenario/compile/notify.rs', lines 303:4-309:1 -/
+@[rust_loop]
+def scenario.compile.notify.fold_loop
+  {R : Type _} (RingsInst : scenario.compile.notify.Rings R)
+  (locality : topos.rail.ServerLocality) (rings : R) (count : Std.Usize)
+  (delays : alloc.vec.Vec (Option Std.U64)) (index : Std.Usize) :
+  Result (core.result.Result (alloc.vec.Vec (Option Std.U64))
+    scenario.compile.notify.FoldRefusal)
+  := do
+  if index < count
+  then
+    let ring ← RingsInst.ring rings index
+    let r ← scenario.compile.notify.fold_one locality index ring
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let delays1 ← alloc.vec.Vec.push delays val
+      let index1 ← index + 1#usize
+      scenario.compile.notify.fold_loop RingsInst locality rings count delays1
+        index1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec (Option Std.U64)) (core.convert.FromSame
+        scenario.compile.notify.FoldRefusal) residual
+  else ok (core.result.Result.Ok delays)
+partial_fixpoint
+
+/-- [days::scenario::compile::notify::fold]:
+    Source: 'src/scenario/compile/notify.rs', lines 296:0-309:1 -/
+def scenario.compile.notify.fold
+  {R : Type _} (RingsInst : scenario.compile.notify.Rings R)
+  (locality : topos.rail.ServerLocality) (rings : R) :
+  Result (core.result.Result (alloc.vec.Vec (Option Std.U64))
+    scenario.compile.notify.FoldRefusal)
+  := do
+  let count ← RingsInst.count rings
+  let delays := alloc.vec.Vec.with_capacity (Option Std.U64) count
+  scenario.compile.notify.fold_loop RingsInst locality rings count delays
+    0#usize
+
 /-- [days::scenario::compile::routes::{impl days::scenario::compile::routes::Switch for u32}::index]:
     Source: 'src/scenario/compile/routes.rs', lines 26:4-28:5 -/
 def U32.Insts.DaysScenarioCompileRoutesSwitch.index

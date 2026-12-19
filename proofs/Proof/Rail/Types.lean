@@ -20,6 +20,124 @@ set_option maxRecDepth 2048
 
 namespace RustRail
 
+/-- [days::scenario::compile::notify::Message]
+    Source: 'src/scenario/compile/notify.rs', lines 17:0-28:1 -/
+structure scenario.compile.notify.Message where
+  source : Std.U64
+  target : Std.U64
+  all_to_all : Bool
+  collective : Std.U64
+  rank : Std.U32
+  bytes : Std.U64
+  mtu : Std.U64
+
+/-- Trait declaration: [days::scenario::compile::notify::Messages]
+    Source: 'src/scenario/compile/notify.rs', lines 31:0-37:1 -/
+structure scenario.compile.notify.Messages (Self : Type _) where
+  count : Self → Result Std.Usize
+  message : Self → Std.Usize → Result (Option
+    scenario.compile.notify.Message)
+  notify : Self → Std.Usize → Std.U64 → Result Self
+
+/-- Trait declaration: [days::scenario::compile::notify::Table]
+    Source: 'src/scenario/compile/notify.rs', lines 40:0-43:1 -/
+structure scenario.compile.notify.Table (Self : Type _) (K : Type _) (V :
+  Type _) where
+  get : Self → K → Result (Option V)
+  put : Self → K → V → Result Self
+
+/-- [days::scenario::compile::notify::Loads]
+    Source: 'src/scenario/compile/notify.rs', lines 46:0-49:1 -/
+structure scenario.compile.notify.Loads (L : Type _) where
+  outgoing : L
+  incoming : L
+
+/-- [days::scenario::compile::notify::Refusal]
+    Source: 'src/scenario/compile/notify.rs', lines 53:0-60:1 -/
+@[discriminant isize]
+inductive scenario.compile.notify.Refusal where
+| Outgoing : Std.Usize → scenario.compile.notify.Refusal
+| Incoming : Std.Usize → scenario.compile.notify.Refusal
+| Delay : Std.Usize → scenario.compile.notify.Refusal
+
+/-- [days::topos::config::NvlinkDelayModel]
+    Source: 'src/topos/config.rs', lines 143:0-149:1
+    Visibility: public -/
+@[discriminant isize]
+inductive topos.config.NvlinkDelayModel where
+| Port : topos.config.NvlinkDelayModel
+| Load : topos.config.NvlinkDelayModel
+
+/-- [days::topos::rail::RailProfile]
+    Source: 'src/topos/rail.rs', lines 30:0-42:1
+    Visibility: public -/
+structure topos.rail.RailProfile where
+  gpus : Std.U32
+  gpus_per_server : Std.U32
+  nics_per_asw : Std.U32
+  asws : Std.U32
+  psws : Std.U32
+  nic_rate_bps : Std.U64
+  uplink_rate_bps : Std.U64
+  nvlink_rate_bps : Std.U64
+  link_delay_ns : Std.U64
+  nvlink_delay_ns : Std.U64
+  nvlink_delay_model : topos.config.NvlinkDelayModel
+
+/-- [days::topos::rail::ServerLocality]
+    Source: 'src/topos/rail.rs', lines 444:0-446:1
+    Visibility: public -/
+structure topos.rail.ServerLocality where
+  profile : topos.rail.RailProfile
+
+/-- [days::topos::build::TopologyProfile]
+    Source: 'src/topos/build.rs', lines 26:0-40:1
+    Visibility: public -/
+@[discriminant isize]
+inductive topos.build.TopologyProfile where
+| FatTree : Std.U64 → Std.U64 → Std.U64 → topos.build.TopologyProfile
+| Torus : topos.build.TopologyProfile
+| Dragonfly : Std.U64 → Std.U64 → topos.build.TopologyProfile
+| Rail : topos.rail.RailProfile → topos.build.TopologyProfile
+| Custom : topos.build.TopologyProfile
+
+/-- [days::scenario::compile::notify::Start]
+    Source: 'src/scenario/compile/notify.rs', lines 212:0-219:1 -/
+@[discriminant isize]
+inductive scenario.compile.notify.Start where
+| Blocked : scenario.compile.notify.Start
+| Stopped : Std.U64 → scenario.compile.notify.Start
+| Scheduled : Std.U64 → scenario.compile.notify.Start
+
+/-- [days::scenario::compile::notify::Ring]
+    Source: 'src/scenario/compile/notify.rs', lines 241:0-255:1 -/
+structure scenario.compile.notify.Ring where
+  ring : Bool
+  all_reduce : Bool
+  hosts : Slice Std.U64
+  channels : Std.Usize
+  bytes : Std.U64
+  mtu : Std.U64
+  offset : Std.U64
+  gated : Bool
+
+/-- Trait declaration: [days::scenario::compile::notify::Rings]
+    Source: 'src/scenario/compile/notify.rs', lines 258:0-261:1 -/
+structure scenario.compile.notify.Rings (Self : Type _) where
+  count : Self → Result Std.Usize
+  ring : Self → Std.Usize → Result scenario.compile.notify.Ring
+
+/-- [days::scenario::compile::notify::FoldRefusal]
+    Source: 'src/scenario/compile/notify.rs', lines 265:0-274:1 -/
+@[discriminant isize]
+inductive scenario.compile.notify.FoldRefusal where
+| Delay :
+  Std.Usize →
+  Std.U64 →
+  Std.U64 →
+  scenario.compile.notify.FoldRefusal
+| Completion : Std.Usize → scenario.compile.notify.FoldRefusal
+
 /-- [days::scenario::ids::PhysicalNodeKey]
     Source: 'src/scenario/ids.rs', lines 12:0-15:1
     Visibility: public -/
@@ -71,41 +189,6 @@ structure scenario.compile.routes.Routed (Self : Type _) (I : Type _) where
 inductive scenario.compile.routes.Refusal where
 | NotRail : scenario.compile.routes.Refusal
 | Endpoint : scenario.compile.routes.Refusal
-
-/-- [days::topos::config::NvlinkDelayModel]
-    Source: 'src/topos/config.rs', lines 143:0-149:1
-    Visibility: public -/
-@[discriminant isize]
-inductive topos.config.NvlinkDelayModel where
-| Port : topos.config.NvlinkDelayModel
-| Load : topos.config.NvlinkDelayModel
-
-/-- [days::topos::rail::RailProfile]
-    Source: 'src/topos/rail.rs', lines 30:0-42:1
-    Visibility: public -/
-structure topos.rail.RailProfile where
-  gpus : Std.U32
-  gpus_per_server : Std.U32
-  nics_per_asw : Std.U32
-  asws : Std.U32
-  psws : Std.U32
-  nic_rate_bps : Std.U64
-  uplink_rate_bps : Std.U64
-  nvlink_rate_bps : Std.U64
-  link_delay_ns : Std.U64
-  nvlink_delay_ns : Std.U64
-  nvlink_delay_model : topos.config.NvlinkDelayModel
-
-/-- [days::topos::build::TopologyProfile]
-    Source: 'src/topos/build.rs', lines 26:0-40:1
-    Visibility: public -/
-@[discriminant isize]
-inductive topos.build.TopologyProfile where
-| FatTree : Std.U64 → Std.U64 → Std.U64 → topos.build.TopologyProfile
-| Torus : topos.build.TopologyProfile
-| Dragonfly : Std.U64 → Std.U64 → topos.build.TopologyProfile
-| Rail : topos.rail.RailProfile → topos.build.TopologyProfile
-| Custom : topos.build.TopologyProfile
 
 /-- [days::topos::build::HostAttachment]
     Source: 'src/topos/build.rs', lines 60:0-63:1

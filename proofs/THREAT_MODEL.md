@@ -64,6 +64,12 @@ CPU-1 and CPU-16 exercise the same backend.
   the key, and the ordinal table must return the last count written. The
   next-hop order is SimAI's measured descending order. Descriptor fields
   other than the routes and the serving table handoff are outside it.
+- [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
+  locality, both message delays, the per-rank counts and per-host loads,
+  every lane, lead and notify start, and the single-server ring fold.
+  Tables must return the last value written and marking a flow must not
+  change its message. Copying the results into generators and channels,
+  the fold's names and the serving lane floors are glue outside it.
 - [ShortestPath](Proof/Shortest/ASSUMPTIONS.md) has zero known
   counterexamples for published switch paths. Graph reads must describe
   the original topology. Any search or proposed label vector may be wrong.
