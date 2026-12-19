@@ -22,6 +22,7 @@ Standing invariants for any change:
 ## Project Structure & Module Organization
 - `src/` contains shared/current lowering, topology, utility, and harness code; `executor/` contains the current engine; `legacy/` contains the Nexosim process models, schedulers, switches, and optional layer-2 protocols.
 - `lean/` contains Lean code that checks several protocols, including DCQCN and PFC, for conformance to their protocol specifications.
+- `proofs/` proves that the shipped Rust protocol code equals Lean specifications (Charon and Aeneas; `./proofs/check.sh`). Before extending it, read the skill `proofs/skills/prove-protocol/SKILL.md`.
 - `legacy/src/main.rs` is the legacy CLI entry point; `src/lib.rs` exposes shared/current APIs.
 - `tests/`, `legacy/tests/`, and `validation/tests/` hold current, legacy, and cross-engine integration tests respectively.
 - `configs/` stores example simulation configs; `legacy/examples/` and the documentation show runnable scenarios.
