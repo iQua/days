@@ -1,0 +1,6 @@
+days
+topos::rail::RailProfile::admission
+topos::rail::RailProfile::cables
+topos::rail::RailProfile::attachments
+scenario::compile::routes::simai
+scenario::compile::routes::image_route

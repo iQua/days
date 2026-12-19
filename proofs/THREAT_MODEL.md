@@ -55,6 +55,12 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof models reservations as an empty vector or a refusal. Stage
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
+- [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
+  for rail admission, the fabric's cables and attachments, port ordinals,
+  both PSW choices and each flow's links. Link IDs must be a function of
+  the key, and the ordinal table must return the last count written. The
+  next-hop order is SimAI's measured descending order. Descriptor fields
+  other than the routes and the serving table handoff are outside it.
 - [ShortestPath](Proof/Shortest/ASSUMPTIONS.md) has zero known
   counterexamples for published switch paths. Graph reads must describe
   the original topology. Any search or proposed label vector may be wrong.

@@ -163,82 +163,197 @@ pub struct RailTopology {
     gpu_type: String,
 }
 
-impl RailTopology {
-    /// Checks the configuration and fixes the structure. Refuses a ragged last segment (SimAI pads
-    /// the ASW count to whole segments but would leave ports unused), a server count that does not
-    /// divide, and identities beyond `u32`.
-    pub fn new(config: &SpectrumXConfig) -> Result<Self, TopologyError> {
-        let invalid = |message: String| TopologyError::InvalidConfig(message);
-        let positive = [
-            ("gpus", config.gpus),
-            ("gpus_per_server", config.gpus_per_server),
-            ("nics_per_asw", config.nics_per_asw),
-            ("psws", config.psws),
-            ("nic_rate_bps", config.nic_rate_bps),
-            ("uplink_rate_bps", config.uplink_rate_bps),
-            ("nvlink_rate_bps", config.nvlink_rate_bps),
-            ("link_delay_ns", config.link_delay_ns),
-            ("nvlink_delay_ns", config.nvlink_delay_ns),
-        ];
-        if let Some((name, _)) = positive.iter().find(|(_, value)| *value == 0) {
-            return Err(invalid(format!("spectrum_x.{name} must be positive")));
-        }
-        if config.gpu_type.is_empty() || config.gpu_type.contains(char::is_whitespace) {
-            return Err(invalid(
-                "spectrum_x.gpu_type must be one SimAI header token".to_owned(),
-            ));
-        }
-        if !config.gpus.is_multiple_of(config.gpus_per_server) {
-            return Err(invalid(format!(
+/// The configuration fields that must be positive, in the order [`RailProfile::admission`] checks
+/// them.
+const POSITIVE: [&str; 9] = [
+    "gpus",
+    "gpus_per_server",
+    "nics_per_asw",
+    "psws",
+    "nic_rate_bps",
+    "uplink_rate_bps",
+    "nvlink_rate_bps",
+    "link_delay_ns",
+    "nvlink_delay_ns",
+];
+
+/// Why [`RailProfile::admission`] refuses a configuration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RailRefusal {
+    /// Field `POSITIVE[index]` is zero.
+    Zero(usize),
+    /// `gpu_type` is not one SimAI header token.
+    Token,
+    /// `gpus` is not a multiple of `gpus_per_server`.
+    Servers,
+    /// More than one segment of this many GPUs, the last one partial.
+    Ragged(u32),
+    /// A count beyond `u32`.
+    Overflow(RailCount),
+}
+
+/// The counts that must fit in `u32`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RailCount {
+    Gpus,
+    GpusPerServer,
+    NicsPerAsw,
+    Psws,
+    Segment,
+    Asws,
+    Nodes,
+    Cables,
+}
+
+impl RailRefusal {
+    fn error(self, config: &SpectrumXConfig) -> TopologyError {
+        let invalid = TopologyError::InvalidConfig;
+        match self {
+            Self::Zero(field) => {
+                invalid(format!("spectrum_x.{} must be positive", POSITIVE[field]))
+            }
+            Self::Token => invalid("spectrum_x.gpu_type must be one SimAI header token".to_owned()),
+            Self::Servers => invalid(format!(
                 "spectrum_x.gpus {} is not a multiple of gpus_per_server {}",
                 config.gpus, config.gpus_per_server
-            )));
-        }
-        let gpus = u32::try_from(config.gpus)
-            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus".into()))?;
-        let gpus_per_server = u32::try_from(config.gpus_per_server)
-            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus_per_server".into()))?;
-        let nics_per_asw = u32::try_from(config.nics_per_asw)
-            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.nics_per_asw".into()))?;
-        let psws = u32::try_from(config.psws)
-            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.psws".into()))?;
-        let segment = gpus_per_server
-            .checked_mul(nics_per_asw)
-            .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x segment size".into()))?;
-        let segment_u64 = u64::from(segment);
-        if !config.gpus.is_multiple_of(segment_u64) && config.gpus > segment_u64 {
-            return Err(invalid(format!(
+            )),
+            Self::Ragged(segment) => invalid(format!(
                 "spectrum_x.gpus {} leaves a partial segment of {segment} GPUs; Days refuses a \
                  ragged last segment",
                 config.gpus
-            )));
+            )),
+            Self::Overflow(count) => TopologyError::NumericOverflow(
+                match count {
+                    RailCount::Gpus => "spectrum_x.gpus",
+                    RailCount::GpusPerServer => "spectrum_x.gpus_per_server",
+                    RailCount::NicsPerAsw => "spectrum_x.nics_per_asw",
+                    RailCount::Psws => "spectrum_x.psws",
+                    RailCount::Segment => "spectrum_x segment size",
+                    RailCount::Asws => "spectrum_x ASW count",
+                    RailCount::Nodes => "spectrum_x node identities",
+                    RailCount::Cables => "spectrum_x ASW-PSW cables",
+                }
+                .into(),
+            ),
         }
-        let segments = config.gpus.div_ceil(segment_u64);
-        let asws = segments
-            .checked_mul(config.gpus_per_server)
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x ASW count".into()))?;
-        let servers = config.gpus / config.gpus_per_server;
-        let nodes = [config.gpus, servers, u64::from(asws), config.psws]
-            .into_iter()
-            .try_fold(0_u64, u64::checked_add)
-            .filter(|nodes| *nodes <= u64::from(u32::MAX))
-            .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x node identities".into()))?;
-        debug_assert!(nodes > 0);
+    }
+}
+
+/// `value` as a `u32`, or the refusal of `count`.
+const fn narrow(value: u64, count: RailCount) -> Result<u32, RailRefusal> {
+    if value > u32::MAX as u64 {
+        Err(RailRefusal::Overflow(count))
+    } else {
+        Ok(value as u32)
+    }
+}
+
+impl RailProfile {
+    /// The structure of `config`, whose `gpu_type` is one SimAI header token when `token` holds.
+    ///
+    /// Refuses, in this order: a zero field of [`POSITIVE`], a bad token, a server count that does
+    /// not divide, a count beyond `u32`, a ragged last segment (SimAI pads the ASW count to whole
+    /// segments but would leave ports unused), and node identities or ASW-PSW cables beyond `u32`.
+    /// One short segment is legal. The switch graph numbers its cables in `u32`, and node
+    /// identities alone would allow about 2^62 of them.
+    pub fn admission(config: &SpectrumXConfig, token: bool) -> Result<Self, RailRefusal> {
+        let positive = [
+            config.gpus,
+            config.gpus_per_server,
+            config.nics_per_asw,
+            config.psws,
+            config.nic_rate_bps,
+            config.uplink_rate_bps,
+            config.nvlink_rate_bps,
+            config.link_delay_ns,
+            config.nvlink_delay_ns,
+        ];
+        let mut field = 0;
+        while field < positive.len() {
+            if positive[field] == 0 {
+                return Err(RailRefusal::Zero(field));
+            }
+            field += 1;
+        }
+        if !token {
+            return Err(RailRefusal::Token);
+        }
+        if !config.gpus.is_multiple_of(config.gpus_per_server) {
+            return Err(RailRefusal::Servers);
+        }
+        let gpus = narrow(config.gpus, RailCount::Gpus)?;
+        let gpus_per_server = narrow(config.gpus_per_server, RailCount::GpusPerServer)?;
+        let nics_per_asw = narrow(config.nics_per_asw, RailCount::NicsPerAsw)?;
+        let psws = narrow(config.psws, RailCount::Psws)?;
+        let Some(segment) = gpus_per_server.checked_mul(nics_per_asw) else {
+            return Err(RailRefusal::Overflow(RailCount::Segment));
+        };
+        let ragged = gpus > segment && !gpus.is_multiple_of(segment);
+        if ragged {
+            return Err(RailRefusal::Ragged(segment));
+        }
+        let segments = gpus.div_ceil(segment);
+        let asws = narrow(segments as u64 * gpus_per_server as u64, RailCount::Asws)?;
+        let servers = gpus / gpus_per_server;
+        let nodes = gpus as u64 + servers as u64 + asws as u64 + psws as u64;
+        if nodes > u32::MAX as u64 {
+            return Err(RailRefusal::Overflow(RailCount::Nodes));
+        }
+        if asws as u64 * psws as u64 > u32::MAX as u64 {
+            return Err(RailRefusal::Overflow(RailCount::Cables));
+        }
         Ok(Self {
-            profile: RailProfile {
-                gpus,
-                gpus_per_server,
-                nics_per_asw,
-                asws,
-                psws,
-                nic_rate_bps: config.nic_rate_bps,
-                uplink_rate_bps: config.uplink_rate_bps,
-                nvlink_rate_bps: config.nvlink_rate_bps,
-                link_delay_ns: config.link_delay_ns,
-                nvlink_delay_ns: config.nvlink_delay_ns,
-                nvlink_delay_model: config.nvlink_delay_model,
-            },
+            gpus,
+            gpus_per_server,
+            nics_per_asw,
+            asws,
+            psws,
+            nic_rate_bps: config.nic_rate_bps,
+            uplink_rate_bps: config.uplink_rate_bps,
+            nvlink_rate_bps: config.nvlink_rate_bps,
+            link_delay_ns: config.link_delay_ns,
+            nvlink_delay_ns: config.nvlink_delay_ns,
+            nvlink_delay_model: config.nvlink_delay_model,
+        })
+    }
+
+    /// Every ASW–PSW cable as a pair of Days switch indices, in SimAI's file order.
+    pub fn cables(&self) -> Vec<(u32, u32)> {
+        let mut cables = Vec::with_capacity(self.asws as usize * self.psws as usize);
+        let mut asw = 0;
+        while asw < self.asws {
+            let mut psw = 0;
+            while psw < self.psws {
+                cables.push((asw, self.psw_index(psw)));
+                psw += 1;
+            }
+            asw += 1;
+        }
+        cables
+    }
+
+    /// Each GPU host attached to its ASW, in GPU order.
+    pub fn attachments(&self) -> Vec<HostAttachment> {
+        let mut entries = Vec::with_capacity(self.gpus as usize);
+        let mut gpu = 0;
+        while gpu < self.gpus {
+            entries.push(HostAttachment {
+                host_id: gpu as usize,
+                switch_id: self.asw_of(gpu) as usize,
+            });
+            gpu += 1;
+        }
+        entries
+    }
+}
+
+impl RailTopology {
+    /// Checks the configuration and fixes the structure ([`RailProfile::admission`]).
+    pub fn new(config: &SpectrumXConfig) -> Result<Self, TopologyError> {
+        let token = !config.gpu_type.is_empty() && !config.gpu_type.contains(char::is_whitespace);
+        Ok(Self {
+            profile: RailProfile::admission(config, token)
+                .map_err(|refusal| refusal.error(config))?,
             gpu_type: config.gpu_type.clone(),
         })
     }
@@ -249,27 +364,14 @@ impl RailTopology {
 
     /// The switch graph (ASWs then PSWs), every ASW–PSW edge in SimAI's file order.
     pub fn graph(&self) -> UnGraph<usize, ()> {
-        let profile = self.profile;
-        let mut edges = Vec::with_capacity(profile.asws as usize * profile.psws as usize);
-        for asw in 0..profile.asws {
-            for psw in 0..profile.psws {
-                edges.push((asw, profile.psw_index(psw)));
-            }
-        }
-        UnGraph::<usize, ()>::from_edges(&edges)
+        UnGraph::<usize, ()>::from_edges(self.profile.cables())
     }
 
     /// Each GPU host attached to its ASW, in GPU order.
     pub fn host_attachments(&self) -> Result<HostAttachments, TopologyError> {
         let profile = self.profile;
-        let entries = (0..profile.gpus)
-            .map(|gpu| HostAttachment {
-                host_id: gpu as usize,
-                switch_id: profile.asw_of(gpu) as usize,
-            })
-            .collect();
         let gpus_per_asw = profile.gpus.min(profile.segment_gpus()) / profile.gpus_per_server;
-        HostAttachments::new(entries, gpus_per_asw > 1)
+        HostAttachments::new(profile.attachments(), gpus_per_asw > 1)
     }
 
     pub fn topology_profile(&self) -> TopologyProfile {

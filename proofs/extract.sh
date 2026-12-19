@@ -73,3 +73,4 @@ extract Seeded days-executor Types
 extract Endpoints days Types
 extract Shortest days Types
 extract AllToAll days Types
+extract Rail days Types

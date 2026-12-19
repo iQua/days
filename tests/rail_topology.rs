@@ -123,6 +123,121 @@ fn rail_configuration_errors_are_refused() {
     assert!(RailTopology::new(&spaced).is_err());
 }
 
+/// Every refusal message, and which check wins when several fail. The `gpu_type` check sits
+/// between the positivity checks and the divisibility check.
+#[test]
+fn rail_refusals_keep_their_messages_and_precedence() {
+    let refusal = |edit: &dyn Fn(&mut SpectrumXConfig)| {
+        let mut config = shape_128g();
+        edit(&mut config);
+        RailTopology::new(&config).expect_err("refused").to_string()
+    };
+    let zero =
+        |name: &str| format!("Invalid topology configuration: spectrum_x.{name} must be positive");
+    type Edit = fn(&mut SpectrumXConfig);
+    let fields: [(&str, Edit); 9] = [
+        ("gpus", |c| c.gpus = 0),
+        ("gpus_per_server", |c| c.gpus_per_server = 0),
+        ("nics_per_asw", |c| c.nics_per_asw = 0),
+        ("psws", |c| c.psws = 0),
+        ("nic_rate_bps", |c| c.nic_rate_bps = 0),
+        ("uplink_rate_bps", |c| c.uplink_rate_bps = 0),
+        ("nvlink_rate_bps", |c| c.nvlink_rate_bps = 0),
+        ("link_delay_ns", |c| c.link_delay_ns = 0),
+        ("nvlink_delay_ns", |c| c.nvlink_delay_ns = 0),
+    ];
+    for (name, edit) in fields {
+        assert_eq!(refusal(&edit), zero(name));
+    }
+    // The first zero field in that order wins, and any zero wins over the token.
+    assert_eq!(
+        refusal(&|c| {
+            c.psws = 0;
+            c.gpus = 0;
+            c.gpu_type = String::new();
+        }),
+        zero("gpus")
+    );
+    let token =
+        "Invalid topology configuration: spectrum_x.gpu_type must be one SimAI header token";
+    assert_eq!(
+        refusal(&|c| {
+            c.gpu_type = "A\t100".to_owned();
+            c.gpus = 130;
+        }),
+        token
+    );
+    assert_eq!(refusal(&|c| c.gpu_type = String::new()), token);
+    assert_eq!(
+        refusal(&|c| c.gpus = 130),
+        "Invalid topology configuration: spectrum_x.gpus 130 is not a multiple of gpus_per_server 8"
+    );
+    let overflow = |what: &str| format!("Numeric overflow in calculation: {what}");
+    assert_eq!(refusal(&|c| c.gpus = 1 << 35), overflow("spectrum_x.gpus"));
+    assert_eq!(
+        refusal(&|c| c.nics_per_asw = 1 << 32),
+        overflow("spectrum_x.nics_per_asw")
+    );
+    assert_eq!(refusal(&|c| c.psws = 1 << 32), overflow("spectrum_x.psws"));
+    assert_eq!(
+        refusal(&|c| {
+            c.gpus = 1 << 16;
+            c.gpus_per_server = 1 << 16;
+            c.nics_per_asw = 1 << 16;
+        }),
+        overflow("spectrum_x segment size")
+    );
+    assert_eq!(
+        refusal(&|c| c.gpus = 640),
+        "Invalid topology configuration: spectrum_x.gpus 640 leaves a partial segment of 512 \
+         GPUs; Days refuses a ragged last segment"
+    );
+    assert_eq!(
+        refusal(&|c| {
+            c.gpus = 1 << 31;
+            c.gpus_per_server = 1;
+            c.nics_per_asw = 1;
+            c.psws = 1;
+        }),
+        overflow("spectrum_x node identities")
+    );
+}
+
+/// The switch graph holds one cable per ASW and PSW, and petgraph's default index type numbers
+/// them in `u32`. Node identities alone allow about 2^62 cables, so the cable count has its own
+/// limit. A short single segment stays legal.
+#[test]
+fn rail_cable_count_fits_the_switch_graph() {
+    let shape = |gpus: u64, psws: u64| {
+        let mut config = shape_128g();
+        (
+            config.gpus,
+            config.gpus_per_server,
+            config.nics_per_asw,
+            config.psws,
+        ) = (gpus, 1, 1, psws);
+        RailTopology::new(&config)
+    };
+    // 65,535 ASWs and 65,537 PSWs make exactly u32::MAX cables.
+    let full = shape(65_535, 65_537).expect("u32::MAX cables").profile();
+    assert_eq!(
+        u64::from(full.asws) * u64::from(full.psws),
+        u64::from(u32::MAX)
+    );
+    assert_eq!(
+        shape(65_536, 65_537)
+            .expect_err("one cable too many")
+            .to_string(),
+        "Numeric overflow in calculation: spectrum_x ASW-PSW cables"
+    );
+    let mut short = shape_1024g();
+    short.gpus = 8;
+    let short = RailTopology::new(&short)
+        .expect("one short segment")
+        .profile();
+    assert_eq!((short.asws, short.psws, short.servers()), (8, 64, 1));
+}
+
 #[test]
 fn a_scenario_file_builds_the_rail_profile() {
     let mut file = tempfile::NamedTempFile::new().expect("temp file");
