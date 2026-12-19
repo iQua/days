@@ -99,8 +99,8 @@ fn round_robin_service() {
         "resume": sample(&image, 10_000, wrr),
     });
     check(
-        "CheckRoundRobin.lean",
-        "PASS DRR and WRR switch service",
+        "../tests/CheckRoundRobin.lean",
+        "PASS 2 round-robin switch services",
         &data,
     );
 }

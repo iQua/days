@@ -334,6 +334,21 @@ with [the proof inputs](Proof/Sp/Witness.lean). The [ledger](Proof/Sp/ASSUMPTION
 states the queue, packet store, control, credit and dispatch boundaries.
 Run `./proofs/mutate-sp.sh` separately for the sensitivity tests.
 
+## Deficit and weighted round robin
+
+The [switch service proof](Proof/RoundRobin/Service.lean) connects the
+[shipped DRR and WRR loops](../executor/src/scalar/round_robin.rs) to the
+[independent schedules](Proof/RoundRobin/Spec.lean). It covers every
+admitted cursor, counter vector and physical queue. The selected rank
+in the eligible list locates the physical slot to remove. A paused class
+retains its DRR grant without receiving extra bytes, and the transition
+row records the actual states before selection and after drain.
+
+CI checks [two imported Scalar cuts](../tests/round_robin_witness.rs).
+The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
+conditions, PFC and storage contracts, and the boundary with credit and
+dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger
