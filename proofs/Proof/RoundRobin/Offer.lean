@@ -93,6 +93,23 @@ def Frames (kind : RoundSpec.Kind) (q : Vec U64) (xs : Packets) : Prop :=
     (values q).toArray[packetClass (packet v.2) (values q).length]! +
       (v.2.size_bytes.val - 1) < 2^64
 
+/-- The per-class maximum need only dominate the physical waiters. A
+zero maximum cannot be used by a positive-size packet of that class. -/
+theorem frames_of_maxima (q d : Vec U64) (u : U64) (wf : Shape q d u)
+    (xs : Packets) (positive : ∀ v ∈ xs, 0 < v.2.size_bytes.val) (maximum : Nat → Nat)
+    (covers : ∀ v ∈ xs,
+      v.2.size_bytes.val ≤ maximum (packetClass (packet v.2) (values q).length))
+    (checked : ∀ i < (values q).length, maximum i ≠ 0 →
+      (values q).toArray[i]! + (maximum i - 1) < 2^64) :
+    Frames .drr q xs := by
+  intro _ v mem
+  have inside : packetClass (packet v.2) (values q).length < (values q).length :=
+    Nat.mod_lt _ (Nat.zero_lt_of_lt wf.1)
+  have bound := covers v mem
+  have live := positive v mem
+  have fit := checked _ inside (by omega)
+  omega
+
 theorem Offers.capacity {kind : RoundSpec.Kind} {q : Vec U64} {indexed : Bool}
     (aligned : Offers indexed m hop xs input) (bounds : Frames kind q xs) (d : Vec U64) (u : U64) :
     Capacity kind q d u input.packets.deref := by

@@ -11,7 +11,7 @@ required.
 
 | Step | Result in `RoundProof` | Observable consequence |
 | --- | --- | --- |
-| Initialize | `startup_refines`, `drr_fresh`, `wrr_fresh` | Positive nonempty weights give floor(1500 × weight / minimum) for DRR if every product fits. Overflow gives no state. Both constructors initialize every counter and the cursor to zero. |
+| Initialize | `startup_refines`, `drr_starts_ready`, `wrr_starts_ready` | Positive nonempty weights give floor(1500 × weight / minimum) for DRR if every product fits. Overflow gives no state. Both constructors initialize every counter and the cursor to zero and establish the service guard. Successful scaling grants each class at least 1500 bytes. |
 | Arrive | `plain_tail`, `monitored_tail`, `offered_after` | Q1's placement appends only a kept packet. The mask at service decides if that packet enters the eligible list. |
 | Project | `scheduler_class_refines`, `head_refines`, `scheduler_packets_refines` | Flow modulo the number of classes, first eligible packet of that class and the exact ordered packet list. Zero classes have no class projection. |
 | Scan | `scheduler_select_position_refines`, `select_idle`, `select_reject` | The live scan agrees with `RoundSpec.choose` after applying its drain rule. Empty input returns no selection before the guard. Invalid shape on nonempty input rejects the state. |
@@ -40,7 +40,9 @@ casts and counter updates use the extracted finite-word operations.
   grants against waiting backlog. `Frames` is the per-packet consequence
   of the DRR maximum-frame guard in `executor/src/validate.rs`. For each
   physical waiter of size b in class i, quantum[i] + (b − 1) fits in a
-  64-bit word. `Offers.capacity` derives the bound on the filtered heads.
+  64-bit word. `frames_of_maxima` derives this fact given the per-class
+  maximum check and a bound on each resident size. `Offers.capacity`
+  transfers it to the filtered heads.
   `Drr.drr_refines` also covers a checked-add rejection when the grant
   would overflow. It leaves the post-error counter prefix unspecified.
 - The caller supplies the switch's single egress, a phase-two event,

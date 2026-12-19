@@ -17,6 +17,8 @@ def wrap (Fair : Type) (kind : RoundSpec.Kind) (q d : Vec U64) (u : U64) : Sched
 def profile (kind : RoundSpec.Kind) (q d : Vec U64) (u : U64) : RoundSpec.State :=
   ⟨kind, values q, u.val, values d⟩
 
+def Shape (q d : Vec U64) (u : U64) : Prop := Drr.WellFormed (values q) (values d) u.val
+
 def drrState (s : DrrSchedulerState) : RoundSpec.State :=
   profile .drr s.quanta_bytes s.deficits_bytes s.current_class
 

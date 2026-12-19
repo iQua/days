@@ -25,8 +25,6 @@ def afterDrain (kind : RoundSpec.Kind) (q d : Vec U64) (u : U64)
 def Drainable (kind : RoundSpec.Kind) (q d : Vec U64) (u : U64) : Prop :=
   kind = .drr → u.val < q.len.val ∧ d.len.val = q.len.val
 
-def Shape (q d : Vec U64) (u : U64) : Prop := Drr.WellFormed (values q) (values d) u.val
-
 theorem select_idle {Fair : Type} (scheduler : SchedulerKind Fair)
     (xs : Slice PacketDescriptor) (node : U64) (empty : xs.val = []) :
     scheduler_select_position scheduler xs node = ok (.Ok none, scheduler) := by

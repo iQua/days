@@ -135,4 +135,44 @@ theorem startup_refines (w : Vec U64) (live : values w ≠ []) (pos : ∀ x ∈ 
   · rw [state]
     simp [scaled, RoundSpec.quanta, actual]
 
+private theorem fresh_shape {kind : RoundSpec.Kind} {q d : Vec U64} {u : U64}
+    {ys : List Nat} (state : profile kind q d u = RoundSpec.fresh kind ys)
+    (live : ys ≠ []) (pos : ∀ x ∈ ys, 0 < x) : Shape q d u := by
+  have shares : values q = ys := congrArg RoundSpec.State.shares state
+  have cursor : u.val = 0 := congrArg RoundSpec.State.cursor state
+  have counters : values d = List.replicate ys.length 0 :=
+    congrArg RoundSpec.State.counters state
+  rw [Shape, Drr.WellFormed, shares, cursor, counters, List.length_replicate]
+  exact ⟨List.length_pos_iff.mpr live, rfl, pos⟩
+
+/-- Successful conversion of admitted weights establishes the service
+guard. Even the smallest class receives at least one 1500-byte unit. -/
+theorem drr_starts_ready (w : Vec U64) (live : values w ≠ []) (pos : ∀ x ∈ values w, 0 < x)
+    (s : DrrSchedulerState) (run : DrrSchedulerState.from_weights w = ok (some s)) :
+    Shape s.quanta_bytes s.deficits_bytes s.current_class ∧
+      ∀ q ∈ values s.quanta_bytes, 1500 ≤ q := by
+  obtain ⟨result, built, state⟩ := startup_refines w live pos
+  rw [run, ok.injEq] at built
+  subst result
+  have minimum := List.min?_eq_some_min live
+  rw [RoundSpec.quanta, minimum] at state
+  split at state
+  · simp only [Option.map_some, Option.some.injEq, Option.getD_some] at state
+    have lower : ∀ q ∈ (values w).map (fun x => 1500 * x / (values w).min live), 1500 ≤ q := by
+      intro q member
+      obtain ⟨x, mem, rfl⟩ := List.mem_map.mp member
+      have small := List.min?_eq_some_iff.mp minimum
+      exact (Nat.le_div_iff_mul_le (pos _ small.1)).mpr (Nat.mul_le_mul_left _ (small.2 _ mem))
+    refine ⟨fresh_shape state (by simpa using live) (fun q h => lt_of_lt_of_le (by decide) (lower q h)), ?_⟩
+    have shares : values s.quanta_bytes = (values w).map (fun x => 1500 * x / (values w).min live) :=
+      congrArg RoundSpec.State.shares state
+    rwa [shares]
+  · cases state
+
+theorem wrr_starts_ready (w : Vec U64) (live : values w ≠ []) (pos : ∀ x ∈ values w, 0 < x) :
+    ∃ s, WrrSchedulerState.new w = ok s ∧
+      Shape s.weights s.packets_sent_in_round s.current_class := by
+  obtain ⟨s, run, state⟩ := wrr_fresh w
+  exact ⟨s, run, fresh_shape state live pos⟩
+
 end RoundProof
