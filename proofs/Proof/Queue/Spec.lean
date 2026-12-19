@@ -1,0 +1,291 @@
+import Mathlib.Algebra.Order.Field.Rat
+import LeanGuard.Days.SplitMix
+
+/-!
+# Admission, ECN marking and FIFO service at one egress queue
+
+This file states what one Days egress queue does with its packets. It is
+written from the definitions below and from the documented Days rules,
+not from the Rust handlers.
+
+* **Tail drop.** RFC 7567 (IETF recommendations regarding active queue
+  management), §2 "The Need for Active Queue Management": a queue has a
+  maximum length in packets, arrivals are accepted until it is reached and
+  "the packet that arrived most recently (i.e., the one on the tail of the
+  queue) is dropped when the queue is full". This technique "is known as
+  'tail drop'".
+* **ECN marking.** RFC 3168, §5: a router that would drop an ECN-capable
+  packet for incipient congestion "MAY instead set the CE codepoint", the
+  CE codepoint "SHOULD only be set if the router would otherwise have
+  dropped the packet", and "Routers that have a packet arriving at a full
+  queue drop the packet, just as they do in the absence of ECN".
+* **The marking ramp.** Y. Zhu et al., "Congestion Control for Large-Scale
+  RDMA Deployments", SIGCOMM 2015, §3.1 "CP Algorithm" and Figure 5
+  ("Switch packet marking algorithm"): an arriving packet at an egress
+  queue is ECN-marked using RED functionality with thresholds `Kmin` and
+  `Kmax` and maximum probability `Pmax`; "to mimic DCTCP, we can set
+  Kmin = Kmax = K, and Pmax = 1". The RED probability is linear between the
+  thresholds: S. Floyd and V. Jacobson, "Random Early Detection Gateways for
+  Congestion Avoidance", IEEE/ACM Trans. Networking 1(4), 1993
+  (`p_b = max_p (avg − min_th) / (max_th − min_th)`).
+* **First come, first served.** Waiting packets leave in arrival order.
+  Under PFC a paused priority is skipped (IEEE 802.1Qbb §8.6.8; see
+  `Proof/Pfc/SwitchRole.lean`), so service takes the first eligible packet.
+* **Days rules.** `docs/content/docs/configuration/switches.mdx`, "Drop and
+  ECN policies" and "Days: the ECN ramp"; `components/schedulers.mdx`,
+  "Service sequence" and "Admission and ECN"; `components/packet.mdx`,
+  "Time and order" (service time and event phases).
+
+## Differences from the standard
+
+* The ramp reads the **instantaneous** byte depth after admission,
+  `d = waiting bytes + packet bytes`, not RED's moving average, and it has
+  no RED `count` correction. The bytes in service are not waiting.
+* The random variate is a fixed function of the scenario seed, the switch
+  egress, its queue slot and the packet's payload identity, SplitMix64's
+  output function applied as in `switches.mdx`. It is read as `u / 2^64`.
+* An ECN queue tail-drops at a **byte** capacity. A TailDrop queue counts
+  packets, and capacity zero means unlimited.
+* Only data (plain, TCP and RoCE data) is ECN-capable. Feedback and control
+  packets are never marked and never draw, at any depth.
+* Words have 64 bits. An arrival whose byte total exceeds `2^64 − 1` is
+  dropped. A TailDrop count with no 64-bit successor is a checked error.
+* The decision is taken at enqueue, once, after any PFC veto. A vetoed
+  arrival has no policy decision and no AQM row. A policy drop has one.
+* Service is nonpreemptive. A ready event reserves one selection and is
+  spent even when nothing is eligible. Its payload label does not choose
+  the packet: service accounts for the packet it actually removes.
+* A dropped packet becomes terminal. A resident packet is released when it
+  is terminal and no transmission of it is in progress.
+-/
+
+namespace QueueSpec
+
+/-- `2^64`. -/
+def word : Nat := 2 ^ 64
+
+/-- The largest 64-bit word. -/
+def maxWord : Nat := word - 1
+
+/-- A packet as the queue sees it. `capable` is ECN-capable data. -/
+structure Packet where
+  payload : Nat
+  bytes : Nat
+  capable : Bool
+  ce : Bool
+  deriving DecidableEq, Repr
+
+inductive Action
+  | enqueue
+  | mark
+  | drop
+  deriving DecidableEq, Repr
+
+/-! ## Admission -/
+
+/-- RFC 7567 §2 tail drop on a packet count: admit while the queue would
+hold at most `capacity` packets, where zero is unlimited. Days also drops
+an arrival whose byte total is not a word, and a count without a successor
+word is an error (`none`). -/
+def tailDrop (capacity waiting waitingBytes bytes : Nat) : Option Action :=
+  if maxWord < waiting + 1 then none
+  else if maxWord < waitingBytes + bytes then some .drop
+  else if capacity ≠ 0 ∧ capacity < waiting + 1 then some .drop
+  else some .enqueue
+
+/-- An ECN ramp in bytes with `Pmax = num / den`. -/
+structure Ramp where
+  capacity : Nat
+  kmin : Nat
+  kmax : Nat
+  num : Nat
+  den : Nat
+  deriving DecidableEq, Repr
+
+def Ramp.pmax (r : Ramp) : ℚ := (r.num : ℚ) / r.den
+
+/-- The configurations lowering accepts (`switches.mdx`): a positive
+capacity, `1 ≤ kmin ≤ kmax ≤ capacity`, `0 < Pmax ≤ 1` in lowest terms,
+`Pmax = 1` on a step, and the span `den · (kmax − kmin)` within a word. -/
+def Ramp.admissible (r : Ramp) : Prop :=
+  0 < r.capacity ∧ 1 ≤ r.kmin ∧ r.kmin ≤ r.kmax ∧ r.kmax ≤ r.capacity ∧
+    0 < r.num ∧ r.num ≤ r.den ∧ Nat.gcd r.num r.den = 1 ∧
+    (r.kmin = r.kmax → r.num = r.den) ∧ r.den * (r.kmax - r.kmin) ≤ maxWord
+
+/-- DCQCN Figure 5: no marking below `Kmin`, certain marking from `Kmax`,
+and a linear ramp from zero to `Pmax` in between. -/
+def Ramp.probability (r : Ramp) (d : Nat) : ℚ :=
+  if d < r.kmin then 0
+  else if r.kmax ≤ d then 1
+  else r.pmax * ((d - r.kmin : Nat) : ℚ) / ((r.kmax - r.kmin : Nat) : ℚ)
+
+/-- One arrival of `bytes` at a queue holding `waitingBytes`, with variate
+`u < 2^64`. Past the byte capacity, or past a word, the packet drops.
+ECN-capable data is marked when `u / 2^64` falls below the probability at
+the depth after admission. Nothing else is ever marked. -/
+def Ramp.decide (r : Ramp) (capable : Bool) (waitingBytes bytes u : Nat) : Action :=
+  let d := waitingBytes + bytes
+  if maxWord < d ∨ r.capacity < d then .drop
+  else if capable ∧ (u : ℚ) / (word : ℚ) < r.probability d then .mark
+  else .enqueue
+
+/-- Days' variate for one arrival (`switches.mdx`): the payload identity
+mixed with a key of the seed, the switch egress and the queue slot. -/
+def domain : Nat := 0x45434e5f52414d50
+
+def variate (seed node queue payload : Nat) : Nat :=
+  open LeanGuard.Days.SplitMix in
+  mix (mix (mix (mix (seed ^^^ domain) ^^^ node) ^^^ queue) ^^^ payload)
+
+/-- A queue's policy. A ramp ignores the packet capacity. -/
+inductive Policy
+  | tailDrop (capacity : Nat)
+  | ramp (r : Ramp)
+  deriving DecidableEq, Repr
+
+/-- The decision for a non-vetoed arrival, or `none` for the count error. -/
+def Policy.decide (p : Policy) (waiting waitingBytes : Nat) (x : Packet) (u : Nat) :
+    Option Action :=
+  match p with
+  | .tailDrop capacity => QueueSpec.tailDrop capacity waiting waitingBytes x.bytes
+  | .ramp r => some (r.decide x.capable waitingBytes x.bytes u)
+
+/-! ## The waiting queue -/
+
+/-- One egress queue. `waiting` is in arrival order. `ready` is a pending
+selection request. The counters count drops and completed services. -/
+structure Port where
+  waiting : List Packet
+  busy : Option Packet
+  ready : Bool
+  dropped : Nat
+  departed : Nat
+  deriving DecidableEq, Repr
+
+/-- Waiting bytes. The packet in service is not waiting. -/
+def Port.depth (p : Port) : Nat := (p.waiting.map Packet.bytes).sum
+
+def Packet.after (x : Packet) : Action → Packet
+  | .mark => { x with ce := true }
+  | _ => x
+
+/-- Apply a decision. An admitted packet joins the tail, marked when the
+decision marks. A dropped packet leaves the queue unchanged. -/
+def Port.admit (p : Port) (x : Packet) : Action → Port
+  | .drop => { p with dropped := p.dropped + 1 }
+  | a => { p with waiting := p.waiting ++ [x.after a] }
+
+def kept : Action → Bool
+  | .drop => false
+  | _ => true
+
+/-- The observation of a ramp decision. TailDrop records none, and a
+PFC veto (no decision) records none. -/
+structure AqmRow where
+  depthBefore : Nat
+  bytes : Nat
+  ceBefore : Bool
+  ceAfter : Bool
+  action : Action
+  deriving DecidableEq, Repr
+
+def aqmRow (p : Policy) (depth : Nat) (x : Packet) (a : Action) : Option AqmRow :=
+  match p with
+  | .tailDrop _ => none
+  | .ramp _ => some ⟨depth, x.bytes, x.ce, (x.after a).ce, a⟩
+
+/-- A ready request accompanies an admitted packet that the idle,
+attached port can serve now, unless one is already pending. -/
+def Port.wake (p : Port) (attached : Bool) (open_ : Packet → Bool) (x : Packet)
+    (a : Action) : Bool :=
+  kept a && attached && p.busy.isNone && !p.ready && open_ x
+
+/-- One arrival after the PFC gate. A vetoed arrival (`veto`) is dropped
+without a decision or an AQM row. Otherwise the policy decides on the
+waiting count and bytes before the arrival; `none` is the count error. -/
+def arrival (pol : Policy) (p : Port) (x : Packet) (u : Nat) (veto : Bool) :
+    Option (Port × Action × Option AqmRow) :=
+  if veto then some (p.admit x .drop, .drop, none)
+  else (pol.decide p.waiting.length p.depth x u).map fun a =>
+    (p.admit x a, a, aqmRow pol p.depth x a)
+
+/-! ## Service -/
+
+/-- The first waiting packet that is eligible, with its position. -/
+def first (open_ : Packet → Bool) : List Packet → Option (Nat × Packet)
+  | [] => none
+  | x :: xs => if open_ x then some (0, x) else (first open_ xs).map fun (i, y) => (i + 1, y)
+
+/-- A ready event spends the request. An idle port moves the first
+eligible waiter into service. A busy port is an error (`none`). -/
+def Port.serve (p : Port) (open_ : Packet → Bool) : Option (Port × Option Packet) :=
+  match p.busy with
+  | some _ => none
+  | none =>
+    let spent := { p with ready := false }
+    match first open_ p.waiting with
+    | none => some (spent, none)
+    | some (i, x) => some ({ spent with busy := some x, waiting := p.waiting.eraseIdx i }, some x)
+
+/-- `components/packet.mdx`: serialization `⌈8 · bytes · 10^9 / rate⌉`,
+then propagation. The completion is at the departure, the delivery after
+propagation. -/
+def serviceTimes (now bytes rate propagation : Nat) : Nat × Nat :=
+  let departure := now + (8 * bytes * 1000000000 + rate - 1) / rate
+  (departure, departure + propagation)
+
+/-- Completion of the packet in service. The server becomes idle, the
+departure is counted, and a request is raised when some waiter is
+eligible and none is pending. Completing another packet is an error. -/
+def Port.complete (p : Port) (open_ : Packet → Bool) (payload : Nat) :
+    Option (Port × Bool) :=
+  match p.busy with
+  | some x =>
+    if x.payload = payload then
+      let raise := (first open_ p.waiting).isSome && !p.ready
+      some ({ p with busy := none, departed := p.departed + 1, ready := p.ready || raise }, raise)
+    else none
+  | none => none
+
+/-! ## Residency -/
+
+/-- The store's bookkeeping for one resident packet. -/
+structure Resident where
+  transmitters : Nat
+  terminal : Bool
+  deriving DecidableEq, Repr
+
+/-- A resident packet stays until it is terminal and idle. A partitioned
+owner releases a packet once it leaves, since its next hop owns a copy. -/
+def Resident.released (r : Resident) (partitioned : Bool) : Bool :=
+  r.transmitters = 0 && (r.terminal || partitioned)
+
+def Resident.start (r : Resident) : Resident := { r with transmitters := r.transmitters + 1 }
+
+/-- A completion without a transmission in progress is an error. -/
+def Resident.finish (r : Resident) : Option Resident :=
+  if r.transmitters = 0 then none else some { r with transmitters := r.transmitters - 1 }
+
+/-- A drop makes the packet terminal. -/
+def Resident.drop (r : Resident) : Resident := { r with terminal := true }
+
+/-! ## Totals -/
+
+/-- Run totals of packets and bytes by disposition. -/
+structure Totals where
+  admitted : Nat × Nat
+  dropped : Nat × Nat
+  departed : Nat × Nat
+  deriving DecidableEq, Repr
+
+def add (c : Nat × Nat) (bytes : Nat) : Nat × Nat := (c.1 + 1, c.2 + bytes)
+
+/-- An arrival counts once, as admitted or as dropped. -/
+def Totals.arrive (t : Totals) (x : Packet) (a : Action) : Totals :=
+  if kept a then { t with admitted := add t.admitted x.bytes }
+  else { t with dropped := add t.dropped x.bytes }
+
+def Totals.depart (t : Totals) (x : Packet) : Totals :=
+  { t with departed := add t.departed x.bytes }
+
+end QueueSpec
