@@ -549,6 +549,16 @@ fn run_audits(workspace: &Path) {
         ),
         ("executor/src/scalar/pfc.rs", &["finish"][..], &[][..]),
         ("executor/src/scalar/pfc/park.rs", &["tick"][..], &[][..]),
+        (
+            "executor/src/scalar/pfc/host.rs",
+            &["snapshot", "phase_one", "tick", "respond", "publish"][..],
+            &[][..],
+        ),
+        (
+            "executor/src/scalar/pfc/reception.rs",
+            &["host", "store", "finish"][..],
+            &[][..],
+        ),
     ] {
         if let Err(error) =
             audit_scalar_table_access(&workspace.join(file), stage_functions, scanners)
@@ -558,6 +568,8 @@ fn run_audits(workspace: &Path) {
     }
     for (file, allow_list) in [
         ("executor/src/scalar/switch.rs", &[][..]),
+        ("executor/src/scalar/pfc/order.rs", &[][..]),
+        ("executor/src/scalar/pfc/egress.rs", &[][..]),
         ("executor/src/cpu.rs", CPU_TABLE_SCANNERS),
         ("executor/src/stage_index.rs", STAGE_INDEX_TABLE_SCANNERS),
     ] {

@@ -21,6 +21,8 @@ from the protocol campaign at `97493f6f`.
   host and switch handlers, scheduling refinement and GPU kernels remain
   outside this extraction.
 
+## Priority flow control
+
 [PFC control reception](Proof/Pfc/Control.lean) specifies one resolved
 control arrival at a host or switch egress. It computes the pause state,
 local wakeup, sender restarts and ordered children from the documented Days
@@ -95,13 +97,29 @@ stated premises**, including imported checkpoints.
   to the physical queue across append and removal, using the two child
   emissions on successful service to bound the next index key.
 
-The role proofs take resolved routes, slots, immutable lookups, generator
-bounds and standard collection operations as inputs. They assume successful
-allocation and transport of the emitted descriptor and event unchanged.
-Deriving traffic, class activity and sequence bounds for every admitted
-image, the physical store and its callbacks, other transport
-transitions, dispatch and end-to-end trace replay remain open. In particular,
-a successful ingress check alone cannot establish losslessness.
+The **PFC row** joins those results at the shipped validator and port
+operations. See the [assumption ledger](Proof/Pfc/ASSUMPTIONS.md) for the
+inputs to each statement.
+
+- [Checkpoint admission](Proof/Pfc/Validated.lean) derives frame bounds,
+  active classes, pending assignments and cursor reservations from the
+  supplied image enumerations and traffic inventory. The [static graph
+  check](Proof/Pfc/ScopeValidation.lean) decides the dependency rule.
+  [Readiness](Proof/Pfc/ReadyRefinement.lean) covers both idle ports.
+- [Reception](Proof/Pfc/Reception.lean) connects the controller, queue,
+  index, sender and output stores. [Host service](Proof/Pfc/HostRole.lean)
+  covers the actual class gates, parking, settlement and restart state.
+  [Competing controls](Proof/Pfc/HostWake.lean) account for lost host
+  service opportunities.
+- [Switch service](Proof/Pfc/SwitchRole.lean) connects admission, queue
+  selection, service and completion to [occupancy](Proof/Pfc/SwitchAccounting.lean)
+  and [control publication](Proof/Pfc/SwitchCapacity.lean). The
+  [receiver](Proof/Pfc/ReceptionTransmission.lean) requires delivery of
+  that same event and descriptor.
+
+Ordinary protocol decisions, collection contracts, complete enumeration
+and the execution history are inputs. Dispatch and end-to-end replay
+remain open. There is no global losslessness or progress theorem.
 
 The kernel, Charon, Aeneas and their library models, rustc and the cited
 specifications form the trust boundary. The shared trace type contains
@@ -230,14 +248,19 @@ Run `./proofs/mutate-time.sh` and `./proofs/mutate-pfc.sh` separately for
 the link and PFC sensitivity tests.
 
 The check runs [boundary cases](TestControl.lean) and explicitly enables
-the [Rust integration test](../tests/pfc_control.rs) that the default
-matrix skips. The test replays Scalar checkpoints and sends the observed
+the PFC witness tests skipped by the default matrix. The
+[control test](../tests/pfc_control.rs) replays Scalar checkpoints and sends the observed
 control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
 come from the pre-state and the incoming event. The checks include
 controller sets, sender restarts and the entire ordered child list.
 The same test target supplies a [FIFO checkpoint](CheckInFlight.lean)
 with a pending PAUSE and an in-flight data frame. The witness pins the
 service start, arrival, busy times and monitor fields to the run.
+The [reception check](CheckReception.lean) reads both owner types.
+[Admission](CheckValidated.lean) uses a fresh image and a cut with
+traffic still in flight. [Host](CheckHostRole.lean) and
+[switch](CheckSwitchRole.lean) captures exercise a parked sender,
+feedback, threshold changes and service past a paused packet.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas

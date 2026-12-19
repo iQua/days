@@ -45,7 +45,7 @@ extract() {
   )
   # Charon can report translation errors while returning a zero exit status.
   jq -e '.has_errors == false' "$scratch/$1.llbc" > /dev/null
-  aeneas -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
+  aeneas -sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
   # No external templates or omitted functions.

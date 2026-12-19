@@ -3,7 +3,11 @@
 use super::*;
 use crate::{PfcControlAction, PfcControlTransitionRecord, PfcHeader};
 
+pub(super) mod egress;
+pub(super) mod host;
+pub(super) mod order;
 pub(super) mod park;
+pub(super) mod reception;
 pub(super) mod resume;
 pub(super) mod threshold;
 
@@ -115,7 +119,7 @@ fn apply(
 /// Apply the record's one edit to persistent storage. A switch builds
 /// its FIFO index on a PAUSE, including a duplicate PAUSE.
 pub(super) fn commit(
-    controllers: &mut BTreeSet<NodeId>,
+    controllers: &mut impl reception::Controllers,
     record: &PfcControlTransitionRecord,
 ) -> bool {
     let pause = match record.action {
@@ -124,11 +128,11 @@ pub(super) fn commit(
             true
         }
         PfcControlAction::Resume => {
-            controllers.remove(&record.controller);
+            controllers.remove(record.controller);
             false
         }
     };
-    debug_assert!(controllers.iter().eq(&record.after_controllers));
+    debug_assert!(controllers.matches(&record.after_controllers));
     pause
 }
 
@@ -169,22 +173,6 @@ pub(super) struct Waiting<'a> {
 }
 
 impl<'a> Waiting<'a> {
-    #[inline]
-    pub(super) fn new(
-        queue: &'a crate::SwitchQueueState,
-        order: Option<&'a PfcClassOrder>,
-    ) -> Self {
-        Self {
-            payloads: queue.queue.as_slices(),
-            order: order.map(|index| {
-                std::array::from_fn(|p| {
-                    let (left, right) = index.classes[p].as_slices();
-                    Keys(left, right)
-                })
-            }),
-        }
-    }
-
     pub(super) fn first(
         self,
         node: NodeId,

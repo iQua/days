@@ -5,7 +5,7 @@ namespace PfcControl.Host
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.stage_index
 open RustTime.scalar.pfc.resume
 
-private theorem at_index (s : Table) (i : Usize) (g : FlowGeneratorState)
+theorem at_index (s : Table) (i : Usize) (g : FlowGeneratorState)
     (atSlot : s.val[i.val]? = some g) :
     ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index ⟨s⟩ i = ok g ∧ s.set i g = s ∧
     ∀ t, ProbedTable.set ⟨s⟩ i t = ok (⟨s.set i t⟩, fun table => table) := by
