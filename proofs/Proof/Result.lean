@@ -17,3 +17,4 @@ import Proof.Pfc.Response
 import Proof.Pfc.Preservation
 import Proof.Pfc.InFlightLink
 import Proof.Pfc.InFlightTrigger
+import Proof.Pfc.InFlightWitness

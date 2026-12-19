@@ -1,21 +1,11 @@
 #!/usr/bin/env bash
-# Sourced by each compiler mutation script. Work only in a private copy.
+# Sourced by each mutation script. Work only in a private copy.
 set -euo pipefail
 group=${1:?expected an extraction group}
-cd "$(dirname "$0")/.."
-root=$(pwd -P)
-work=$(mktemp -d "${TMPDIR:-/tmp}/days-compiler.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
-git ls-files -z --cached --others --exclude-standard |
-  tar -cf - --null -T - | tar -xf - -C "$work/tree"
-mkdir -p "$work/tree/proofs/.lake"
-ln -s "$root/proofs/.lake/packages" "$work/tree/proofs/.lake/packages"
-export PATH="$root/proofs/target/bin:$PATH"
-export CARGO_TARGET_DIR="$work/target"
-echo "snapshot base $(git rev-parse HEAD), group $group"
-test -d "$root/proofs/.lake/packages"
-cd "$work/tree"
+proof_dir=${2:-$group}
+# shellcheck source=snapshot.sh
+source "$(dirname "${BASH_SOURCE[0]}")/snapshot.sh"
+echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
 cp "$generated" "$work/original.lean"
 
@@ -24,7 +14,7 @@ mutate() {
   echo "MUTATE $label in $file: $old -> $new"
   test -f "$file" && test ! -L "$file" || exit 1
   cp "$file" "$work/original.rs"
-  echo "proof    $(git hash-object "proofs/Proof/$group/${proof%.*}.lean") $proof"
+  echo "proof    $(git hash-object "proofs/Proof/$proof_dir/${proof%.*}.lean") $proof"
   echo "original $(git hash-object "$file")"
   python3 - "$file" "$old" "$new" <<'PY'
 from pathlib import Path
@@ -52,16 +42,17 @@ PY
     exit 1
   fi
   # Check Lake's failed target, compiler diagnostic and enclosing theorem.
-  python3 - "$log" "$proof" "$group" "$reason" <<'PY'
+  python3 - "$log" "$proof" "$group" "$reason" "$proof_dir" <<'PY'
 from pathlib import Path
 import re, sys
 log = Path(sys.argv[1]).read_text()
 module, lemma = sys.argv[2].split(".")
-group, reason = sys.argv[3:]
-source = f"Proof/{group}/{module}.lean"
-failure = f"Some required targets logged failures:\n- Proof.{group}.{module}\nerror: build failed"
+group, reason, proof_dir = sys.argv[3:]
+source = f"Proof/{proof_dir}/{module}.lean"
+failure = f"Some required targets logged failures:\n- Proof.{proof_dir}.{module}\nerror: build failed"
 error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
-if (f"PASS extraction of Proof/{group} from days\n" not in log or failure not in log
+package = Path("proofs", "Proof", group, "roots").read_text().split()[0]
+if (f"PASS extraction of Proof/{group} from {package}\n" not in log or failure not in log
     or not error or error[1] != source
     or not error[3].startswith(reason)):
     sys.exit(f"Expected proof failure in {source}\n" + log[-5000:])

@@ -303,7 +303,9 @@ private def results : Array Name := #[
   ``PfcControl.InFlight.drain_possible,
   ``PfcControl.InFlight.checked_refines,
   ``PfcControl.InFlight.checkClass_iff,
-  ``PfcControl.InFlight.checked_before_transmission
+  ``PfcControl.InFlight.checked_before_transmission,
+  ``PfcControl.InFlight.Witness.onWire,
+  ``PfcControl.InFlight.Witness.applies
 ]
 
 run_cmd do

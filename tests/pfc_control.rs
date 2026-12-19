@@ -289,21 +289,146 @@ fn pfc_control_arrivals() {
     for case in cases {
         writeln!(input, "{case}").unwrap();
     }
+    check_lean(
+        "CheckControl.lean",
+        input.path(),
+        &format!("PASS {n} PFC control arrivals"),
+    );
+}
+
+fn check_lean(script: &str, input: impl AsRef<std::ffi::OsStr>, expected: &str) {
     let result = Command::new("lake")
         .current_dir("proofs")
-        .args(["env", "lean", "--run", "CheckControl.lean"])
-        .arg(input.path())
+        .args(["env", "lean", "--run", script])
+        .arg(input)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(
-        result.status.success(),
+        result.status.success() && stdout.lines().any(|line| line == expected),
         "{stdout}\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(
-        stdout.contains(&format!("PASS {n} PFC control arrivals")),
-        "{stdout}"
-    );
     print!("{stdout}");
+}
+
+// Replay a real FIFO checkpoint with a PAUSE on the wire. Unlike a
+// producer cut, an external schedule may also exercise the busy interval.
+#[test]
+#[ignore = "run by proofs/check.sh with the Lean proof package"]
+fn pfc_inflight() {
+    use days_executor::{Backend, EventKind, validate};
+
+    let image = compile_config("configs/leanguard/fifo_pfc.toml").unwrap();
+    let (prefix, log) = run_scalar_with_witnesses(&image, Some(6_001)).unwrap();
+    let cut = SimulationImage {
+        host_states: prefix.host_states,
+        switch_states: prefix.switch_states,
+        initial_events: prefix.pending_events,
+        initial_packets: prefix.resident_packets,
+        ..image
+    };
+    validate(&cut, Backend::Scalar).unwrap();
+    let pending = cut.initial_events[0];
+    let packet = |id| cut.initial_packets.iter().find(|p| p.id == id).unwrap();
+    let PacketKind::Pfc(header) = packet(pending.payload).kind else {
+        panic!("expected the first PAUSE")
+    };
+    let controller = pending.key.origin_node;
+    let state = &cut.switch_states[cut.nodes[controller.0 as usize].state_slot as usize];
+    let ingress = state.queues[0]
+        .pfc_state()
+        .unwrap()
+        .ingresses
+        .iter()
+        .find(|m| m.controlled_link == header.controlled_link)
+        .unwrap();
+    let p = usize::from(header.priority);
+    assert!(header.pause && ingress.pause_asserted[p]);
+    let link = cut.links[header.controlled_link.0 as usize];
+    let lane = cut.channels[ingress.control_channel_index as usize];
+    assert_eq!((lane.source, lane.target), (controller, link.source));
+    let free = |port| {
+        cut.initial_events
+            .iter()
+            .find(|e| e.target == port && e.kind == EventKind::TxComplete)
+            .unwrap()
+            .key
+            .time_ns
+    };
+    let arrivals: Vec<_> = cut
+        .initial_events
+        .iter()
+        .filter(|e| {
+            e.target == controller
+                && e.kind == EventKind::RemoteArrival
+                && e.key.origin_node == link.source
+        })
+        .collect();
+    let [arrival] = arrivals.as_slice() else {
+        panic!("expected one frame in flight")
+    };
+    let data = packet(arrival.payload);
+    assert_eq!(
+        cut.flows[data.flow.0 as usize].packet_priority(data.kind),
+        header.priority
+    );
+    // Pin the original service start independently of the arrival formula.
+    let events: Vec<EventRow> = csv::Reader::from_reader(log.events.as_bytes())
+        .deserialize()
+        .map(Result::unwrap)
+        .collect();
+    let frame = events
+        .iter()
+        .find(|e| {
+            e.action == "child"
+                && e.target == controller.0
+                && e.event_origin_node == link.source.0
+                && e.event_origin_sequence == arrival.key.origin_seq
+                && e.payload == data.id.0
+                && e.time_ns == arrival.key.time_ns
+        })
+        .unwrap();
+    let start = events
+        .iter()
+        .find(|e| e.action == "dispatch" && e.at == frame.at)
+        .unwrap();
+    assert_eq!(start.target, link.source.0);
+    let time = pending.key.time_ns;
+    let boundary = free(controller) + lane.min_delay_ns;
+    let capture = json!({
+        "link": [link.id.0, link.source.0, link.target.0, link.rate_bps, link.propagation_ns],
+        "channel": ingress.control_channel_index, "delay": lane.min_delay_ns,
+        "down": free(controller), "up": free(link.source), "priority": p,
+        "xoff": ingress.xoff_threshold_bytes[p], "xon": ingress.xon_threshold_bytes[p],
+        "capacity": ingress.buffer_capacity_bytes[p], "depth": ingress.occupancy_bytes[p],
+        "maxFrame": ingress.max_frame_bytes[p], "asserted": ingress.pause_asserted[p],
+        "wire": [[arrival.key.time_ns, data.size_bytes]], "start": start.time_ns,
+        "pause": [time, pending.key.phase, controller.0, pending.key.origin_seq],
+        "cursor": state.next_origin_seq,
+    });
+    for late in [false, true] {
+        let mut schedule = cut.clone();
+        schedule.initial_events[0].key.time_ns = boundary + u64::from(late);
+        schedule
+            .initial_events
+            .sort_unstable_by_key(|event| event.key);
+        assert_eq!(schedule.initial_events[0].key.time_ns, free(controller));
+        let verdict = validate(&schedule, Backend::Scalar);
+        if late {
+            assert!(
+                verdict
+                    .unwrap_err()
+                    .to_string()
+                    .contains("PFC control can be overtaken")
+            );
+        } else {
+            verdict.unwrap();
+        }
+    }
+    check_lean(
+        "CheckInFlight.lean",
+        capture.to_string(),
+        "PASS PFC checkpoint order",
+    );
 }
