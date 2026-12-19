@@ -37,6 +37,22 @@ not from the Rust handlers.
   ECN policies" and "Days: the ECN ramp"; `components/schedulers.mdx`,
   "Service sequence" and "Admission and ECN"; `components/packet.mdx`,
   "Time and order" (service time and event phases).
+* **Counters.** RFC 2863 (The Interfaces Group MIB), §3.1.6 "Interface
+  Numbering" (64-bit packet and octet counters) and §6, `ifInDiscards`:
+  "The number of inbound packets which were chosen to be discarded even
+  though no errors had been detected", and `ifHCOutOctets`: "The total
+  number of octets transmitted out of the interface". A run keeps packets
+  and bytes by disposition.
+* **A mark persists.** RFC 3168, §5: "When a CE packet (i.e., a packet that
+  has the CE codepoint set) is received by a router, the CE codepoint is
+  left unchanged".
+* **Records.** `docs/content/docs/reference/output-files.mdx`, "Packet
+  files" (`departures.csv`, `arrivals.csv` with its four dispositions,
+  `packets.csv` with "the retained descriptor") and "FIFO and switch
+  delivery" (`fifo.csv` event kinds `enqueue`, `schedule` and `depart`;
+  "Unmonitored FIFO events use priority zero"). LeanGuard's
+  `FifoEventLog.lean` reads the same rows: paused priorities strictly
+  increase, lie below 8 and are empty without a monitor.
 
 ## Differences from the standard
 
@@ -59,6 +75,12 @@ not from the Rust handlers.
   the packet: service accounts for the packet it actually removes.
 * A dropped packet becomes terminal. A resident packet is released when it
   is terminal and no transmission of it is in progress.
+* Totals cover the whole run, not one interface, and count in 128 bits. A
+  total that would exceed `2^128 − 1` is a checked error, not a wrap.
+* Totals are kept in every observation mode. Descriptors and rows are kept
+  only under full observation.
+* A retained descriptor is the first copy observed of its payload. A later
+  observation can only add its congestion mark.
 -/
 
 namespace QueueSpec
@@ -271,23 +293,150 @@ def Resident.finish (r : Resident) : Option Resident :=
 /-- A drop makes the packet terminal. -/
 def Resident.drop (r : Resident) : Resident := { r with terminal := true }
 
-/-! ## Totals -/
+/-! ## Totals
 
-/-- Run totals of packets and bytes by disposition. -/
+RFC 2863 keeps packets and octets per interface, discards among them. A
+Days run keeps network-wide packets and bytes: sourced at a host,
+departed from a link, and each processed arrival under its disposition. -/
+
+/-- Where an arrival ends (`arrivals.csv`): admitted to a switch queue,
+dropped at admission, delivered to the destination, or feedback received
+at the source. -/
+inductive Disposition
+  | admitted
+  | dropped
+  | delivered
+  | feedback
+  deriving DecidableEq, Repr
+
+/-- A switch arrival is admitted when its decision keeps it. -/
+def Disposition.ofAction (a : Action) : Disposition :=
+  if kept a then .admitted else .dropped
+
+/-- Counters hold 128 bits. -/
+def counterMax : Nat := 2 ^ 128 - 1
+
+/-- Run totals: packets and bytes. -/
 structure Totals where
+  sourced : Nat × Nat
+  departed : Nat × Nat
   admitted : Nat × Nat
   dropped : Nat × Nat
-  departed : Nat × Nat
+  delivered : Nat × Nat
+  feedback : Nat × Nat
   deriving DecidableEq, Repr
 
 def add (c : Nat × Nat) (bytes : Nat) : Nat × Nat := (c.1 + 1, c.2 + bytes)
 
-/-- An arrival counts once, as admitted or as dropped. -/
-def Totals.arrive (t : Totals) (x : Packet) (a : Action) : Totals :=
-  if kept a then { t with admitted := add t.admitted x.bytes }
-  else { t with dropped := add t.dropped x.bytes }
+/-- One more packet of `bytes`, or the error `none` when either total would
+exceed 128 bits. -/
+def count (c : Nat × Nat) (bytes : Nat) : Option (Nat × Nat) :=
+  if counterMax < c.1 + 1 ∨ counterMax < c.2 + bytes then none else some (add c bytes)
 
-def Totals.depart (t : Totals) (x : Packet) : Totals :=
-  { t with departed := add t.departed x.bytes }
+/-- An arrival counts once, under its disposition. -/
+def Totals.receive (t : Totals) (d : Disposition) (bytes : Nat) : Option Totals :=
+  match d with
+  | .admitted => (count t.admitted bytes).map fun c => { t with admitted := c }
+  | .dropped => (count t.dropped bytes).map fun c => { t with dropped := c }
+  | .delivered => (count t.delivered bytes).map fun c => { t with delivered := c }
+  | .feedback => (count t.feedback bytes).map fun c => { t with feedback := c }
+
+/-- At a switch the decision chooses admitted or dropped. -/
+def Totals.arrive (t : Totals) (x : Packet) (a : Action) : Option Totals :=
+  t.receive (.ofAction a) x.bytes
+
+def Totals.depart (t : Totals) (x : Packet) : Option Totals :=
+  (count t.departed x.bytes).map fun c => { t with departed := c }
+
+def Totals.source (t : Totals) (x : Packet) : Option Totals :=
+  (count t.sourced x.bytes).map fun c => { t with sourced := c }
+
+/-! ## Records under full observation
+
+`output-files.mdx`: full observation also keeps the observed descriptors,
+one row per processed arrival and per completed transmission, and the
+events of each FIFO switch queue. -/
+
+/-- `arrivals.csv`: the payload, its arrival time and its disposition. -/
+structure ArrivalRow where
+  payload : Nat
+  time : Nat
+  disposition : Disposition
+  deriving DecidableEq, Repr
+
+/-- `departures.csv`: the payload and the end of its serialization. -/
+structure DepartureRow where
+  payload : Nat
+  time : Nat
+  deriving DecidableEq, Repr
+
+/-- `packets.csv` keeps one descriptor per payload, the first copy
+observed. A later observation only adds its congestion mark, and a mark
+is never removed (RFC 3168 §5). -/
+def retain (old : Option Packet) (x : Packet) : Packet :=
+  match old with
+  | some y => { y with ce := y.ce || x.ce }
+  | none => x
+
+/-- The kept descriptors and rows. `retained` is indexed by payload. -/
+structure Log where
+  retained : Nat → Option Packet
+  arrivals : List ArrivalRow
+  departures : List DepartureRow
+
+def Log.observe (l : Log) (x : Packet) : Log :=
+  { l with retained := fun id =>
+      if id = x.payload then some (retain (l.retained id) x) else l.retained id }
+
+/-- A processed arrival at `time`: its descriptor and its row. -/
+def Log.arrive (l : Log) (x : Packet) (time : Nat) (d : Disposition) : Log :=
+  { l.observe x with arrivals := l.arrivals ++ [⟨x.payload, time, d⟩] }
+
+/-- A completed transmission at `time`: its descriptor and its row. -/
+def Log.depart (l : Log) (x : Packet) (time : Nat) : Log :=
+  { l.observe x with departures := l.departures ++ [⟨x.payload, time⟩] }
+
+/-- A switch arrival records the descriptor after its decision: a marked
+packet carries the CE bit in the store and in every record of it. -/
+def recorded (x : Packet) (a : Action) : Packet := x.after a
+
+/-! ## FIFO rows -/
+
+/-- `fifo.csv` events at a FIFO queue: an admitted packet's enqueue, a
+service start with its departure time, and the completion. -/
+inductive FifoKind
+  | enqueue
+  | schedule (departure : Nat)
+  | depart
+  deriving DecidableEq, Repr
+
+/-- The FIFO row an arrival writes: an admitted packet enqueues, and the
+other dispositions write none. -/
+def Disposition.fifo : Disposition → Option FifoKind
+  | .admitted => some .enqueue
+  | _ => none
+
+/-- The monitor's view at the event: the packet's PFC priority and which
+priorities are paused. -/
+structure Monitor where
+  priority : Nat
+  paused : Nat → Bool
+
+/-- A FIFO row names the queue and the packet (payload, flow and size).
+A monitored queue adds the packet's priority and the paused priorities in
+ascending order. An unmonitored queue uses priority zero and pauses none. -/
+structure FifoRow where
+  kind : FifoKind
+  queue : Nat
+  payload : Nat
+  flow : Nat
+  bytes : Nat
+  priority : Nat
+  paused : List Nat
+  deriving DecidableEq, Repr
+
+def fifoRow (kind : FifoKind) (queue flow : Nat) (x : Packet) : Option Monitor → FifoRow
+  | none => ⟨kind, queue, x.payload, flow, x.bytes, 0, []⟩
+  | some m => ⟨kind, queue, x.payload, flow, x.bytes, m.priority, (List.range 8).filter m.paused⟩
 
 end QueueSpec
