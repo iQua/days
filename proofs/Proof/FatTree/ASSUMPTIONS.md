@@ -62,6 +62,11 @@ produced.
   the scenario seed XOR the `ECMP_HAS` tag, the flow's key and the
   lowered collective, compute and RoCE tables, so `hash_val` gives its
   value. The shipped `switch` reads the attachment map built by `prepare`.
+  Its premises, that every routed flow's key ordinals index the lowered
+  tables and that its hosts are attached, are invariants of canonical flow
+  construction (the Flow sets and Collectives rows). If either fails,
+  `generator_seed` panics (`seed_fail`) or the attachment map index panics,
+  so every input that yields an image satisfies them.
 - **`Links`** (`StableIds::link`). For every key naming a routed flow's
   host attachment or a cable of the tree, in either direction, the lookup
   returns an ID that is a function of the key (`Lookup` with domain

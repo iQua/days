@@ -24,6 +24,10 @@ mutate even-step "$route" Shape.even_root_loop_spec \
   'unsolved goals'
 mutate reversal "$routes" Route.reversed_loop \
   'reverse.push(path[position]);' 'reverse.push(path[0]);' 'unsolved goals'
+mutate unrouted "$routes" Route.loop_refines \
+  $'if flows.routed(index) {\n            let source = flows.source(index);\n            let target = flows.target(index);\n            let Some(path)' \
+  $'if !flows.routed(index) {\n            let source = flows.source(index);\n            let target = flows.target(index);\n            let Some(path)' \
+  'unsolved goals'
 mutate feedback-path "$routes" Route.loop_refines \
   'image_route(links, target, source, &reversed(&path));' 'image_route(links, target, source, &path);' \
   'unsolved goals'
