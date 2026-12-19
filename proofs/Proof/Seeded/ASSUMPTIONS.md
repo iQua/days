@@ -83,4 +83,5 @@ the [instance](Witness.lean) for which `SeededWitness.applies` runs the
 shipped admission, both projections and the walker. It uses a concrete
 reservation model in which every reservation succeeds. Run
 `./proofs/mutate-seeded.sh` separately for the mutation tests. See
-[Audit.lean](../../Audit.lean) for the named results and per-result axioms.
+the [manifest](group.toml) for the named results. The [audit](../../Audit.lean.in)
+prints each result's axioms.

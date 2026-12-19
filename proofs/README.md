@@ -3,7 +3,7 @@
 [Packets & Events, “Time and order”](../docs/content/docs/components/packet.mdx#time-and-order)
 specifies the link formula, event ordering and payload IDs. The Time group checks
 the Rust entries in [roots](Proof/Time/roots) against the live Days Lean
-libraries. [Audit.lean](Audit.lean) lists the 75 selected results carried over
+libraries. [Time's manifest](Proof/Time/group.toml) lists the 75 selected results carried over
 from the protocol campaign at `97493f6f`.
 
 - [Link](Proof/Time/Link.lean) and [Channel](Proof/Time/Channel.lean) relate
@@ -266,9 +266,52 @@ totals, packet residency, the handler wiring, host injection order and
 trace completeness. Run `./proofs/mutate-queue.sh` separately for the
 mutation tests.
 
+## Register a proof group
+
+Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger
+and a `group.toml`. Only the group's tests need to live elsewhere. For
+example, a group extracting a new `days` entry could use this manifest.
+
+```toml
+crate = "days"
+imports = ["Proof.Example.Witness"]
+checks = [
+  { test = "example_witness", expect = ["PASS 3 examples"] },
+]
+results = [
+  "ExampleProof.step_refines",
+  "ExampleWitness.applies",
+]
+```
+
+- For a new extraction, add `roots` with the same crate on line one and
+  one entry per subsequent line. Plain paths start at `crate::`. See
+  [Endpoints](Proof/Endpoints/roots) for explicit Charon selectors.
+  Run `./proofs/extract.sh --write` and review and commit `Types.lean`
+  and `Funs.lean`. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
+  because its handwritten `Types.lean` wraps the generated file.
+  If an existing extraction supplies the types and functions, omit both
+  `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
+- List the modules that transitively import every proof in the group.
+  List each published theorem once by its full Lean name in `results`.
+- Put ignored Rust integration tests in `tests/` and new standalone Lean
+  adapters alongside the tests. Each `test` selects a Cargo test target.
+  Use `lib` for an exact ignored unit test as in [Shortest](Proof/Shortest/group.toml).
+  Every `expect` pattern must match a whole output line. Pin the positive
+  count from the live run. [Pfc](Proof/Pfc/group.toml) also shows a
+  `lean` check, run relative to `proofs/`. Use `checks = []` when another
+  group runs the shared witness.
+
+`./proofs/check.sh` visits groups in directory name order and runs checks
+in manifest order. It regenerates the ignored `Proof/Result.lean` imports
+and `Audit.lean` from the manifests and [audit template](Audit.lean.in)
+before scanning and building. For interactive Lean work, run
+`(cd proofs && python3 -I groups.py generate)` to refresh those two files.
+Run `python3 -I proofs/test_groups.py` to test registration in isolation.
+
 ## Reproduce
 
-Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
+Use Python 3.11 or newer, Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
 the extraction tools also needs opam, GNU Make, m4, rsync, pkg-config and
 GMP headers. See the [Ubuntu job](../.github/workflows/leanguard.yml) for
 the packages. On macOS put Homebrew’s GNU Make directory first on `PATH`
@@ -314,11 +357,9 @@ feedback, threshold changes and service past a paused packet.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas
-translates the [Time](Proof/Time/roots), [Seeded](Proof/Seeded/roots),
-[Endpoints](Proof/Endpoints/roots), [Shortest](Proof/Shortest/roots),
-[AllToAll](Proof/AllToAll/roots) and [Rail](Proof/Rail/roots) roots. The
-Rail roots include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink). The
-check rejects translation errors and external templates.
+translates each registered set of roots. The [Rail roots](Proof/Rail/roots)
+include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink).
+The check rejects translation errors and external templates.
 
 Time and Endpoints both extract the four collective enums from
 `executor/src/image.rs`, and Seeded and Endpoints both extract

@@ -4,7 +4,8 @@ These claims quantify over all admitted inputs, however produced. They
 use the Lean kernel with `propext`, `Classical.choice` and `Quot.sound`,
 Charon and Aeneas with their Rust library models, rustc, and the cited
 specifications. These results do not use the bignum arithmetic models. The
-[audit](../../Audit.lean) prints the axioms of each named theorem.
+[audit](../../Audit.lean.in) prints the axioms of each theorem in the
+[manifest](group.toml).
 
 ## Distinct-source shuffle
 
