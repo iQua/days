@@ -40,8 +40,23 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: ./proofs/build-tools.sh
 
+      - name: Cache Lean dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            proofs/.lake/packages
+            ~/.cache/mathlib
+          key: ubuntu-24.04-${{ runner.arch }}-proof-lake-${{ hashFiles('proofs/lake-manifest.json', 'proofs/lean-toolchain') }}
+
       - name: Fetch Lean dependencies
-        run: ./proofs/cache.sh
+        # A cold fetch clones several repositories from GitHub; retry transient failures.
+        run: |
+          for attempt in 1 2 3; do
+            ./proofs/cache.sh && exit 0
+            echo "Lean dependency fetch failed (attempt $attempt); retrying"
+            sleep $((30 * attempt))
+          done
+          exit 1
 
       - name: Extract the live executor and replay the proofs
         run: ./proofs/check.sh
