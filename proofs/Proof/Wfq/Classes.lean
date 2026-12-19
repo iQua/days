@@ -80,7 +80,7 @@ theorem idle_refines (xs : Vec U64) :
     wfq.idle xs.deref = ok ((xs.val.map UScalar.val).all (· = 0)) := by
   simpa [wfq.idle, Vec.deref] using idle_loop xs.deref 0#usize
 
-variable {A T : Type} {a : wfq.Arithmetic A} {table : wfq.Tags T} {get : Lookup T}
+variable {A T : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
 
 theorem initial_refines (ex : Exact a) (map : Table table get) (ws : Vec U64) :
     ∃ s, wfq.initial a table ws = ok s ∧

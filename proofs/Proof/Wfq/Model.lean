@@ -1,7 +1,7 @@
 import Proof.Time.Funs
 import Proof.Wfq.Spec
 
-/-! Interpret the extracted words and big integers. These library
+/-! Interpret the extracted words with unbounded big integers. These library
 contracts do not choose a class, advance time, compute a rank or select
 a packet. The proofs below the boundary must justify every partial
 operation, including subtraction of unsigned rationals. -/
@@ -11,20 +11,15 @@ namespace WfqProof
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.scalar
 open LeanGuard.Days.Semantics
 
-abbrev Big := num_bigint.biguint.BigUint
+/-- Only the arithmetic carrier is abstract. A ratio remains the
+extracted pair of numerator and denominator. No normalization premise. -/
+abbrev Big := Nat
 abbrev Q := num_rational.Ratio Big
-abbrev State := model.WfqSchedulerState
+abbrev State (T : Type) := model.WfqSchedulerState T Q
 
-/-- Least significant 64-bit limb first, including the small-value case. -/
-def nat (n : Big) : Nat :=
-  match n.data with
-  | .Inline none => 0
-  | .Inline (some d) => d.val
-  | .Heap ds => ds.val.foldr (fun d acc => d.val + 2^64 * acc) 0
+def rat (q : Q) : Rat := (q.numer : Rat) / q.denom
 
-def rat (q : Q) : Rat := (nat q.numer : Rat) / nat q.denom
-
-def Good (q : Q) : Prop := 0 < nat q.denom
+def Good (q : Q) : Prop := 0 < q.denom
 
 theorem nonneg (q : Q) : 0 ≤ rat q :=
   div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
@@ -36,7 +31,7 @@ def Represents (r : Result Q) (v : Rat) : Prop :=
 /-- The operations in the production Exact implementation, including the
 collection operations on non-Copy values. Comparisons see rational values,
 even on a raw checkpoint with common factors. -/
-structure Exact {A : Type} (a : wfq.Arithmetic A) : Prop where
+structure Exact {A : Type} (a : wfq.Arithmetic A Q Nat) : Prop where
   zero : Represents a.zero 0
   copy : ∀ x, a.copy x = ok x
   repeated : ∀ x (n : Usize), ∃ xs, a.repeated x n = ok xs ∧ xs.val = List.replicate n.val x
@@ -49,16 +44,16 @@ structure Exact {A : Type} (a : wfq.Arithmetic A) : Prop where
   add : ∀ {x y}, Good x → Good y → Represents (a.add x y) (rat x + rat y)
   sub : ∀ {x y}, Good x → Good y → rat y ≤ rat x →
     Represents (a.sub x y) (rat x - rat y)
-  mul : ∀ {x}, Good x → ∀ n, Represents (a.mul x n) (rat x * nat n)
-  div : ∀ {x n}, Good x → 0 < nat n → Represents (a.div x n) (rat x / nat n)
-  natural : ∀ n, ∃ b, a.natural n = ok b ∧ nat b = n.val
-  increase : ∀ n w, ∃ b, a.increase n w = ok b ∧ nat b = nat n + w.val
+  mul : ∀ {x}, Good x → ∀ n, Represents (a.mul x n) (rat x * n)
+  div : ∀ {x n}, Good x → 0 < n → Represents (a.div x n) (rat x / n)
+  natural : ∀ n, ∃ b, a.natural n = ok b ∧ b = n.val
+  increase : ∀ n w, ∃ b, a.increase n w = ok b ∧ b = n + w.val
 
 abbrev Lookup (T : Type) := T → Nat → Option Q
 
 /-- A finite map operation changes only its key and reports the previous
 binding. The tree representation and allocation are library boundaries. -/
-structure Table {T : Type} (ops : wfq.Tags T) (get : Lookup T) : Prop where
+structure Table {T : Type} (ops : wfq.Tags T Q) (get : Lookup T) : Prop where
   empty : ∃ t, ops.empty = ok t ∧ ∀ i, get t i = none
   read : ∀ t (id : PayloadId), ops.read t id = ok (get t id.val)
   store : ∀ t (id : PayloadId) tag,

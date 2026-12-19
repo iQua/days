@@ -10,7 +10,7 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 open LeanGuard.Days.Semantics
 open alloc.vec
 
-variable {A T D : Type} {a : wfq.Arithmetic A} {table : wfq.Tags T} {get : Lookup T}
+variable {A T D : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
   {s : State T} {p : PacketDescriptor} {q : D}
   {read : pfc.host.Queue D} {write : queue.Waiting D} {values : D → List PayloadId}
 

@@ -9,7 +9,7 @@ namespace WfqProof
 
 open Aeneas Aeneas.Std Result RustTime.scalar
 
-variable {A : Type} {a : wfq.Arithmetic A}
+variable {A : Type} {a : wfq.Arithmetic A Q Nat}
 
 def records (ws : Slice U64) (fs : Slice Q) : List Class :=
   (fs.val.map rat).zip (ws.val.map UScalar.val)
@@ -65,10 +65,10 @@ private theorem total_append (xs ys : List Class) : total (xs ++ ys) = total xs 
 private theorem scan (ex : Exact a) (ws : Slice U64) (fs : Slice Q)
     (same : fs.val.length = ws.val.length) (good : ∀ x ∈ fs.val, Good x)
     {v : Q} (time : Good v) (i : Usize) (xs : List Class) (n : Big) (j : Option Usize)
-    (sum : nat n = total xs) (least : Minimum fs xs j) :
+    (sum : n = total xs) (least : Minimum fs xs j) :
     ∃ m k, wfq.frontier_loop a ws fs v n j i = ok (m, k) ∧
       let all := xs ++ active (rat v) ((records ws fs).drop i.val)
-      nat m = total all ∧ Minimum fs all k := by
+      m = total all ∧ Minimum fs all k := by
   rw [wfq.frontier_loop.eq_def]
   simp only [UScalar.lt_equiv, Slice.len_val, Slice.length]
   split
@@ -96,7 +96,7 @@ private theorem scan (ex : Exact a) (ws : Slice U64) (fs : Slice Q)
     by_cases live : rat v < rat f
     · obtain ⟨b, incw, bw⟩ := ex.increase n w
       obtain ⟨k, chooseK, minK⟩ := choose ex least entry gf w.val
-      have sumK : nat b = total (xs ++ [(rat f,w.val)]) := by
+      have sumK : b = total (xs ++ [(rat f,w.val)]) := by
         rw [bw, sum, total_append]; simp [total]
       obtain ⟨m, l, run, rest⟩ := scan ex ws fs same good time p _ b _ sumK minK
       refine ⟨m, l, ?_, ?_⟩
@@ -119,7 +119,7 @@ theorem frontier_refines (ex : Exact a) (ws : Slice U64) (fs : Slice Q)
     (same : fs.val.length = ws.val.length) (good : ∀ x ∈ fs.val, Good x)
     {v : Q} (time : Good v) :
     ∃ m k, wfq.frontier a ws fs v = ok (m, k) ∧
-      nat m = total (active (rat v) (records ws fs)) ∧
+      m = total (active (rat v) (records ws fs)) ∧
       Minimum fs (active (rat v) (records ws fs)) k := by
   obtain ⟨z, init, zero⟩ := ex.natural 0#u64
   obtain ⟨m, k, run, spec⟩ := scan ex ws fs same good time 0#usize [] z none zero rfl

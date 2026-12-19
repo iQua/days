@@ -9,7 +9,7 @@ namespace WfqProof
 open Aeneas Aeneas.Std Result RustTime.event RustTime.scalar
 open LeanGuard.Days.Semantics
 
-variable {A T : Type} {a : wfq.Arithmetic A} {s : State T}
+variable {A T : Type} {a : wfq.Arithmetic A Q Nat} {s : State T}
 
 abbrev rates (s : State T) := alloc.vec.Vec.deref s.weights
 abbrev ends (s : State T) := alloc.vec.Vec.deref s.finish_times
@@ -31,7 +31,7 @@ private theorem first (ex : Exact a) (valid : Valid s) {v : Q} (time : Good v)
     (x : Class) (xs : List Class) (live : rat v < x.1)
     (least : ∀ y ∈ xs, x.1 ≤ y.1) (future : Future s (rat v) (x :: xs)) :
     ∃ n i f, wfq.frontier a (rates s) (ends s) v = ok (n, some i) ∧
-      nat n = total (x :: xs) ∧ 0 < nat n ∧ (ends s).val[i.val]? = some f ∧
+      n = total (x :: xs) ∧ 0 < n ∧ (ends s).val[i.val]? = some f ∧
       Good f ∧ rat f = x.1 := by
   have lower : ∀ y ∈ x :: xs, x.1 ≤ y.1 := by
     intro y hy

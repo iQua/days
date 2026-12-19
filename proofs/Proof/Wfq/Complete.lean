@@ -8,7 +8,7 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 open LeanGuard.Days.Semantics
 open alloc.vec
 
-variable {A T : Type} {a : wfq.Arithmetic A} {table : wfq.Tags T} {get : Lookup T}
+variable {A T : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
   {s : State T} {p : PacketDescriptor}
 
 /-- The service callback looks up the winner, without consuming its tag. -/

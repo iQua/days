@@ -9,7 +9,7 @@ namespace WfqProof
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.scalar
 
-variable {A T D : Type} {a : wfq.Arithmetic A} {table : wfq.Tags T} {get : Lookup T}
+variable {A T D : Type} {a : wfq.Arithmetic A Q Nat} {table : wfq.Tags T Q} {get : Lookup T}
   {t : T} {f : Q} {q : D} {read : pfc.host.Queue D} {write : queue.Waiting D}
   {values : D → List PayloadId}
 
