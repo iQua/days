@@ -98,3 +98,9 @@ scalar::queue::decide
 scalar::queue::arrive
 scalar::queue::head
 scalar::queue::aqm_record
+scalar::record::add
+scalar::record::sourced
+scalar::record::departure
+scalar::record::arrival
+scalar::record::decided
+scalar::record::fifo

@@ -2061,7 +2061,7 @@ def scalar.pfc.egress.record
       ok (true, sink1)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2052:4-2065:5 -/
+    Source: 'executor/src/scalar.rs', lines 2053:4-2066:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -2080,7 +2080,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1289:4-1315:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1279:4-1305:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :
@@ -2979,7 +2979,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3630:0-3652:1 -/
+    Source: 'executor/src/scalar.rs', lines 3486:0-3508:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -2990,7 +2990,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3616:0-3626:1 -/
+    Source: 'executor/src/scalar.rs', lines 3472:0-3482:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -3125,7 +3125,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3655:0-3664:1 -/
+    Source: 'executor/src/scalar.rs', lines 3511:0-3520:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -3261,7 +3261,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3900:37-3900:60 -/
+    Source: 'executor/src/scalar.rs', lines 3756:37-3756:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -3271,7 +3271,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3900:37-3900:60 -/
+    Source: 'executor/src/scalar.rs', lines 3756:37-3756:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -3282,7 +3282,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3899:44-3899:74 -/
+    Source: 'executor/src/scalar.rs', lines 3755:44-3755:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -3291,7 +3291,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3899:44-3899:74 -/
+    Source: 'executor/src/scalar.rs', lines 3755:44-3755:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -3302,7 +3302,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3866:0-3907:1 -/
+    Source: 'executor/src/scalar.rs', lines 3722:0-3763:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -4628,7 +4628,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3755:0-3809:1 -/
+    Source: 'executor/src/scalar.rs', lines 3611:0-3665:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -6431,7 +6431,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3523:0-3542:1 -/
+    Source: 'executor/src/scalar.rs', lines 3386:0-3405:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -6461,7 +6461,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3513:8-3513:69 -/
+    Source: 'executor/src/scalar.rs', lines 3376:8-3376:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -6470,7 +6470,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3513:8-3513:69 -/
+    Source: 'executor/src/scalar.rs', lines 3376:8-3376:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -6479,7 +6479,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3498:0-3519:1 -/
+    Source: 'executor/src/scalar.rs', lines 3361:0-3382:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -6683,6 +6683,455 @@ def scalar.queue.aqm_record
         policy,
         action := scalar.AqmTransitionAction.Drop
       }
+
+/-- [days_executor::scalar::record::add]:
+    Source: 'executor/src/scalar/record.rs', lines 37:0-46:1 -/
+def scalar.record.add
+  (total : Std.U128) (value : Std.U64) (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U128)
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from value)
+  let o ← lift (U128.checked_add total i)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok (), val)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, total)
+
+/-- [days_executor::scalar::record::count]:
+    Source: 'executor/src/scalar/record.rs', lines 50:0-58:1 -/
+def scalar.record.count
+  (packets : Std.U128) (bytes : Std.U128) (size : Std.U64)
+  (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U128 ×
+    Std.U128)
+  := do
+  let (r, packets1) ← scalar.record.add packets 1#u64 node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let (r1, bytes1) ← scalar.record.add bytes size node
+    ok (r1, packets1, bytes1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, packets1, bytes)
+
+/-- [days_executor::scalar::record::observe]:
+    Source: 'executor/src/scalar/record.rs', lines 64:0-70:1 -/
+def scalar.record.observe
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (packet : image.PacketDescriptor) :
+  Result T0
+  := do
+  let (o, retained_back) ← SinkInst.retained sink packet.id
+  match o with
+  | none => let sink1 := retained_back none
+            SinkInst.retain sink1 packet
+  | some observed =>
+    ok (retained_back (some
+      { observed with ecn_marked := (observed.ecn_marked || packet.ecn_marked)
+      }))
+
+/-- [days_executor::scalar::record::sourced]:
+    Source: 'executor/src/scalar/record.rs', lines 74:0-89:1 -/
+def scalar.record.sourced
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (packet : image.PacketDescriptor) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let b ← SinkInst.full sink
+  let sink1 ←
+    if b
+    then scalar.record.observe SinkInst sink packet
+    else ok sink
+  let (totals, totals_back) ← SinkInst.totals sink1
+  let (r, i, i1) ←
+    scalar.record.count totals.sourced_packets totals.sourced_bytes
+      packet.size_bytes node
+  let sink2 :=
+    totals_back { totals with sourced_packets := i, sourced_bytes := i1 }
+  ok (r, sink2)
+
+/-- [days_executor::scalar::record::departed]:
+    Source: 'executor/src/scalar/record.rs', lines 119:0-133:1 -/
+def scalar.record.departed
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (packet : image.PacketDescriptor)
+  (key : event.EventKey) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let sink1 ←
+    SinkInst.departed sink key { payload := packet.id, time_ns := key.time_ns }
+  SinkInst.completed sink1 node key packet
+
+/-- [days_executor::scalar::record::departure]:
+    Source: 'executor/src/scalar/record.rs', lines 93:0-114:1 -/
+def scalar.record.departure
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (packet : image.PacketDescriptor)
+  (key : event.EventKey) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let full ← SinkInst.full sink
+  let sink1 ←
+    if full
+    then scalar.record.observe SinkInst sink packet
+    else ok sink
+  let (totals, totals_back) ← SinkInst.totals sink1
+  let (r, i, i1) ←
+    scalar.record.count totals.departed_packets totals.departed_bytes
+      packet.size_bytes node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    if full
+    then
+      let sink2 :=
+        totals_back { totals with departed_packets := i, departed_bytes := i1 }
+      let (r1, sink3) ← scalar.record.departed SinkInst sink2 node packet key
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        ok (core.result.Result.Ok (), sink3)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, sink3)
+    else
+      let sink2 :=
+        totals_back { totals with departed_packets := i, departed_bytes := i1 }
+      ok (core.result.Result.Ok (), sink2)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    let sink2 :=
+      totals_back { totals with departed_packets := i, departed_bytes := i1 }
+    ok (r1, sink2)
+
+/-- [days_executor::scalar::record::arrived]:
+    Source: 'executor/src/scalar/record.rs', lines 185:0-204:1 -/
+def scalar.record.arrived
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (packet : image.PacketDescriptor)
+  (key : event.EventKey) (disposition : scalar.ArrivalDisposition) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let sink1 ←
+    SinkInst.arrived sink key
+      { payload := packet.id, time_ns := key.time_ns, disposition }
+  match disposition with
+  | scalar.ArrivalDisposition.Admitted =>
+    let (r, sink2) ← SinkInst.enqueued sink1 node key packet
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      ok (core.result.Result.Ok (), sink2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, sink2)
+  | scalar.ArrivalDisposition.Dropped => ok (core.result.Result.Ok (), sink1)
+  | scalar.ArrivalDisposition.Delivered => ok (core.result.Result.Ok (), sink1)
+  | scalar.ArrivalDisposition.Feedback => ok (core.result.Result.Ok (), sink1)
+
+/-- [days_executor::scalar::record::arrival]:
+    Source: 'executor/src/scalar/record.rs', lines 137:0-180:1 -/
+def scalar.record.arrival
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (packet : image.PacketDescriptor)
+  (key : event.EventKey) (disposition : scalar.ArrivalDisposition) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let full ← SinkInst.full sink
+  let sink1 ←
+    if full
+    then scalar.record.observe SinkInst sink packet
+    else ok sink
+  let (totals, totals_back) ← SinkInst.totals sink1
+  match disposition with
+  | scalar.ArrivalDisposition.Admitted =>
+    let (r, i, i1) ←
+      scalar.record.count totals.admitted_packets totals.admitted_bytes
+        packet.size_bytes node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      if full
+      then
+        let sink2 :=
+          totals_back
+            { totals with admitted_packets := i, admitted_bytes := i1 }
+        let (r1, sink3) ←
+          scalar.record.arrived SinkInst sink2 node packet key
+            scalar.ArrivalDisposition.Admitted
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok (), sink3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, sink3)
+      else
+        let sink2 :=
+          totals_back
+            { totals with admitted_packets := i, admitted_bytes := i1 }
+        ok (core.result.Result.Ok (), sink2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      let sink2 :=
+        totals_back { totals with admitted_packets := i, admitted_bytes := i1 }
+      ok (r1, sink2)
+  | scalar.ArrivalDisposition.Dropped =>
+    let (r, i, i1) ←
+      scalar.record.count totals.dropped_packets totals.dropped_bytes
+        packet.size_bytes node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      if full
+      then
+        let sink2 :=
+          totals_back { totals with dropped_packets := i, dropped_bytes := i1 }
+        let (r1, sink3) ←
+          scalar.record.arrived SinkInst sink2 node packet key
+            scalar.ArrivalDisposition.Dropped
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok (), sink3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, sink3)
+      else
+        let sink2 :=
+          totals_back { totals with dropped_packets := i, dropped_bytes := i1 }
+        ok (core.result.Result.Ok (), sink2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      let sink2 :=
+        totals_back { totals with dropped_packets := i, dropped_bytes := i1 }
+      ok (r1, sink2)
+  | scalar.ArrivalDisposition.Delivered =>
+    let (r, i, i1) ←
+      scalar.record.count totals.received_packets totals.received_bytes
+        packet.size_bytes node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      if full
+      then
+        let sink2 :=
+          totals_back
+            { totals with received_packets := i, received_bytes := i1 }
+        let (r1, sink3) ←
+          scalar.record.arrived SinkInst sink2 node packet key
+            scalar.ArrivalDisposition.Delivered
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok (), sink3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, sink3)
+      else
+        let sink2 :=
+          totals_back
+            { totals with received_packets := i, received_bytes := i1 }
+        ok (core.result.Result.Ok (), sink2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      let sink2 :=
+        totals_back { totals with received_packets := i, received_bytes := i1 }
+      ok (r1, sink2)
+  | scalar.ArrivalDisposition.Feedback =>
+    let (r, i, i1) ←
+      scalar.record.count totals.feedback_packets totals.feedback_bytes
+        packet.size_bytes node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      if full
+      then
+        let sink2 :=
+          totals_back
+            { totals with feedback_packets := i, feedback_bytes := i1 }
+        let (r1, sink3) ←
+          scalar.record.arrived SinkInst sink2 node packet key
+            scalar.ArrivalDisposition.Feedback
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok (), sink3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, sink3)
+      else
+        let sink2 :=
+          totals_back
+            { totals with feedback_packets := i, feedback_bytes := i1 }
+        ok (core.result.Result.Ok (), sink2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      let sink2 :=
+        totals_back { totals with feedback_packets := i, feedback_bytes := i1 }
+      ok (r1, sink2)
+
+/-- [days_executor::scalar::record::marked]:
+    Source: 'executor/src/scalar/record.rs', lines 233:0-248:1 -/
+def scalar.record.marked
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (payload : event.PayloadId) (packet : image.PacketDescriptor) :
+  Result ((core.result.Result image.PacketDescriptor scalar.ExecutionError) ×
+    T0)
+  := do
+  let (o, resident_back) ← SinkInst.resident sink payload
+  match o with
+  | none =>
+    let sink1 := resident_back none
+    ok (core.result.Result.Err (scalar.ExecutionError.UnknownPacket payload),
+      sink1)
+  | some resident =>
+    let sink1 :=
+      resident_back (some
+        {
+          resident
+            with
+            descriptor := { resident.descriptor with ecn_marked := true }
+        })
+    ok (core.result.Result.Ok { packet with ecn_marked := true }, sink1)
+
+/-- [days_executor::scalar::record::decided]:
+    Source: 'executor/src/scalar/record.rs', lines 210:0-229:1 -/
+def scalar.record.decided
+  {T0 : Type _} (SinkInst : scalar.record.Sink T0) (sink : T0)
+  (node : event.NodeId) (parent : event.Event)
+  (packet : image.PacketDescriptor) (kept : Bool) (mark : Bool) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  if mark
+  then
+    let (r, sink1) ← scalar.record.marked SinkInst sink parent.payload packet
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let disposition ←
+        if kept
+        then ok scalar.ArrivalDisposition.Admitted
+        else ok scalar.ArrivalDisposition.Dropped
+      scalar.record.arrival SinkInst sink1 node val parent.key disposition
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, sink1)
+  else
+    let disposition ←
+      if kept
+      then ok scalar.ArrivalDisposition.Admitted
+      else ok scalar.ArrivalDisposition.Dropped
+    scalar.record.arrival SinkInst sink node packet parent.key disposition
+
+/-- [days_executor::scalar::scheduler_packet]:
+    Source: 'executor/src/scalar.rs', lines 1496:0-1502:1 -/
+def scalar.scheduler_packet
+  (packet : image.PacketDescriptor) :
+  Result mechanism_trace.SchedulerPacket
+  := do
+  ok
+    {
+      payload := packet.id,
+      flow := packet.flow,
+      size_bytes := packet.size_bytes
+    }
+
+/-- [days_executor::scalar::record::fifo]: loop 0:
+    Source: 'executor/src/scalar/record.rs', lines 265:12-270:13 -/
+@[rust_loop]
+def scalar.record.fifo_loop
+  (paused : Array Bool 8#usize) (listed : alloc.vec.Vec Std.U8) (p : Std.Usize)
+  :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  if p < 8#usize
+  then
+    let b ← Array.index_usize paused p
+    let listed1 ←
+      if b
+      then do
+           let i ← lift (UScalar.cast .U8 p)
+           alloc.vec.Vec.push listed i
+      else ok listed
+    let p1 ← p + 1#usize
+    scalar.record.fifo_loop paused listed1 p1
+  else ok listed
+partial_fixpoint
+
+/-- [days_executor::scalar::record::fifo]:
+    Source: 'executor/src/scalar/record.rs', lines 253:0-284:1 -/
+def scalar.record.fifo
+  (kind : mechanism_trace.FifoTransitionKind) (key : event.EventKey)
+  (node : event.NodeId) (queue_slot : Std.Usize)
+  (monitor : Option (Std.U8 × (Array Bool 8#usize)))
+  (packet : image.PacketDescriptor) :
+  Result mechanism_trace.MechanismTransitionRecord
+  := do
+  match monitor with
+  | none =>
+    let i ← lift (UScalar.cast .U64 queue_slot)
+    let sp ← scalar.scheduler_packet packet
+    ok (mechanism_trace.MechanismTransitionRecord.Fifo
+      {
+        key,
+        node,
+        queue_id := i,
+        kind,
+        packet := sp,
+        pfc_priority := 0#u8,
+        paused_priorities := (alloc.vec.Vec.new Std.U8)
+      })
+  | some p =>
+    let (priority, paused) := p
+    let listed ←
+      scalar.record.fifo_loop paused (alloc.vec.Vec.new Std.U8) 0#usize
+    let i ← lift (UScalar.cast .U64 queue_slot)
+    let sp ← scalar.scheduler_packet packet
+    ok (mechanism_trace.MechanismTransitionRecord.Fifo
+      {
+        key,
+        node,
+        queue_id := i,
+        kind,
+        packet := sp,
+        pfc_priority := priority,
+        paused_priorities := listed
+      })
 
 /-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
     Source: 'executor/src/validate/control.rs', lines 24:4-42:5 -/
