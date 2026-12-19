@@ -43,7 +43,7 @@ applies. The remaining obligations are listed last.
   `Waiting` trait. Without a PFC monitor, `QueueRole.arrive_plain` gives
   the decision, the request, the charge, the drop count, placement at the
   tail or the static-priority rank and every failure prefix, and
-  `QueueRole.arrived_agrees` identifies the result with `Port.admit` and
+  `QueueRole.arrived_agrees` identifies the result with `Port.accept` and
   `Port.wake`. `kept_fits` shows that an admitted packet never overflows
   the counter. With a monitor, `QueueRole.arrive_monitored` instantiates
   the M10 admission result (`Switch.AdmissionView`) with this decision as

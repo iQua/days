@@ -1,6 +1,5 @@
 import Proof.Queue.Chain
 import Proof.Queue.Csv
-import Proof.Queue.Link
 import Proof.Queue.Sort
 
 namespace EcnProof

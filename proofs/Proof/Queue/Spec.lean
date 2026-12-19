@@ -85,7 +85,7 @@ inductive Action
 
 /-! ## Admission -/
 
-/-- RFC 7567 §2 tail drop on a packet count: admit while the queue would
+/-- RFC 7567 §2 tail drop on a packet count: accept while the queue would
 hold at most `capacity` packets, where zero is unlimited. Days also drops
 an arrival whose byte total is not a word, and a count without a successor
 word is an error (`none`). -/
@@ -173,7 +173,7 @@ def Packet.after (x : Packet) : Action → Packet
 
 /-- Apply a decision. An admitted packet joins the tail, marked when the
 decision marks. A dropped packet leaves the queue unchanged. -/
-def Port.admit (p : Port) (x : Packet) : Action → Port
+def Port.accept (p : Port) (x : Packet) : Action → Port
   | .drop => { p with dropped := p.dropped + 1 }
   | a => { p with waiting := p.waiting ++ [x.after a] }
 
@@ -207,9 +207,9 @@ without a decision or an AQM row. Otherwise the policy decides on the
 waiting count and bytes before the arrival; `none` is the count error. -/
 def arrival (pol : Policy) (p : Port) (x : Packet) (u : Nat) (veto : Bool) :
     Option (Port × Action × Option AqmRow) :=
-  if veto then some (p.admit x .drop, .drop, none)
+  if veto then some (p.accept x .drop, .drop, none)
   else (pol.decide p.waiting.length p.depth x u).map fun a =>
-    (p.admit x a, a, aqmRow pol p.depth x a)
+    (p.accept x a, a, aqmRow pol p.depth x a)
 
 /-! ## Service -/
 

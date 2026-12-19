@@ -257,7 +257,7 @@ and [the PFC case](Proof/Queue/Monitored.lean) instantiates the M10
 admission result with the shipped decision. [Service](Proof/Queue/Service.lean)
 covers head service and the AQM row, [the host](Proof/Queue/Host.lean)
 its plain service and completion, and [agreement](Proof/Queue/Role.lean)
-the specification's `Port.admit`. CI checks
+the specification's `Port.accept`. CI checks
 [six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
 [ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts of
