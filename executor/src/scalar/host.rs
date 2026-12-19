@@ -750,26 +750,24 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let (egress_link, payload) = {
-            let state = self.host_state_mut(node)?;
-            state.tx_ready_pending = false;
-            if state.in_service.is_some() {
-                return Err(ExecutionError::HostAlreadyTransmitting(node.id));
-            }
-
-            if state.pfc.is_none() {
-                let Some(payload) = state.queue.pop_front() else {
-                    return Ok(());
-                };
-                state.in_service = Some(payload);
-                (state.egress_link, payload)
-            } else {
-                // Host-link PFC: the first queued packet whose class is not paused.
-                let Some(selected) = self.host_pfc_start_eligible(node)? else {
-                    return Ok(());
-                };
-                selected
-            }
+        let image = self.image;
+        let (state, _) = self.host_parts_mut(node)?;
+        let control = state
+            .pfc
+            .as_deref_mut()
+            .map(|link| (&link.paused_by_controller, link.credit.as_deref_mut()));
+        let Some((egress_link, payload)) = pfc::host::ready(
+            node.id,
+            state.egress_link,
+            state.queue,
+            state.in_service,
+            state.tx_ready_pending,
+            control,
+            |id| resident_packet(state.packets, id),
+            |flow| image_flow(image, flow),
+        )?
+        else {
+            return Ok(());
         };
 
         let link = self.link(egress_link)?;
@@ -818,138 +816,32 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let schedule_ready = {
-            let state = self.host_state_mut(node)?;
-            if state.in_service != Some(event.payload) {
-                return Err(ExecutionError::UnexpectedTxComplete {
-                    node: node.id,
-                    expected: state.in_service,
-                    actual: event.payload,
-                });
-            }
-
-            state.in_service = None;
-            state.departed_packets = state
-                .departed_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-
-            if state.pfc.is_some() {
-                None
-            } else if !state.queue.is_empty() && !state.tx_ready_pending {
-                state.tx_ready_pending = true;
-                Some(true)
-            } else {
-                Some(false)
-            }
-        };
-        // Host-link PFC: service resumes only for a packet whose class is not paused.
-        let schedule_ready = match schedule_ready {
-            Some(schedule_ready) => schedule_ready,
-            None => self.host_pfc_claim_ready(node)?,
-        };
-
-        let packet = self.packet(event.payload)?;
-        self.record_departure(node.id, packet, event.key)?;
-        self.finish_transmission(node.id, event.payload)?;
-
-        if schedule_ready {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload: event.payload,
-                    time_ns: event.key.time_ns,
-                },
-                children,
-            )?;
-        }
-
-        Ok(())
-    }
-
-    /// The queue position of the first packet a host may send under host-link PFC or credit flow
-    /// control: under PFC, the first whose class (`packet_priority`) is not paused; under credits,
-    /// the queue head iff `available_credits >= units(head)`.
-    fn host_pfc_first_eligible(
-        &self,
-        node: NodeDescriptor,
-    ) -> Result<Option<usize>, ExecutionError> {
-        let state = self.host_state(node)?;
-        let Some(&payload) = state.queue.front() else {
-            return Ok(None);
-        };
-        let Some(pfc) = state.pfc.as_deref() else {
-            return Ok(Some(0));
-        };
-        if let Some(credit) = pfc.credit.as_deref().copied() {
-            let packet = self.packet(payload)?;
-            return Ok(
-                (credit.available_credits >= credit.packet_units(packet.size_bytes)).then_some(0),
-            );
-        }
-        let (left, right) = state.queue.as_slices();
-        let paused = pfc
-            .paused_by_controller
-            .each_ref()
-            .map(|set| !set.is_empty());
-        let (first, _) = pfc::scan(left, right, &paused, |id| {
-            self.packet_pfc_class(self.packet(id)?)
-        })?;
-        Ok(first.map(|(position, _)| position))
-    }
-
-    /// Starts serving the first eligible packet of a host with host-link PFC or credit flow
-    /// control; `None` when paused or short of credits.
-    #[inline(never)]
-    fn host_pfc_start_eligible(
-        &mut self,
-        node: NodeDescriptor,
-    ) -> Result<Option<(LinkId, PayloadId)>, ExecutionError> {
-        let Some(position) = self.host_pfc_first_eligible(node)? else {
-            return Ok(None);
-        };
-        if self
-            .host_state(node)?
+        let image = self.image;
+        let (state, _) = self.host_parts_mut(node)?;
+        let control = state
             .pfc
             .as_deref()
-            .is_some_and(|pfc| pfc.has_credit())
-        {
-            let payload = self.host_state(node)?.queue[position];
-            let packet_size = self.packet(payload)?.size_bytes;
-            let state = self.host_state_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref_mut()
-                .and_then(|pfc| pfc.credit.as_deref_mut())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            let needed = credit.packet_units(packet_size);
-            credit.available_credits = credit
-                .available_credits
-                .checked_sub(needed)
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-        }
-        let state = self.host_state_mut(node)?;
-        let payload = state
-            .queue
-            .remove(position)
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-        state.in_service = Some(payload);
-        Ok(Some((state.egress_link, payload)))
+            .map(|link| (&link.paused_by_controller, link.credit.as_deref().copied()));
+        let completion = pfc::host::complete(
+            event,
+            state.queue,
+            state.in_service,
+            state.tx_ready_pending,
+            state.departed_packets,
+            control,
+            |id| resident_packet(state.packets, id),
+            |flow| image_flow(image, flow),
+        )?;
+        let departure = self.host_departure(node.id, event);
+        let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
+        completion.issue(event, departure, cursor, children)
     }
-    /// Claim the next host TxReady after completion when PFC allows service.
-    #[inline(never)]
-    fn host_pfc_claim_ready(&mut self, node: NodeDescriptor) -> Result<bool, ExecutionError> {
-        let eligible = self.host_pfc_first_eligible(node)?.is_some();
-        let state = self.host_state_mut(node)?;
-        if eligible && !state.tx_ready_pending {
-            state.tx_ready_pending = true;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+
+    #[inline(always)]
+    fn host_departure(&mut self, node: NodeId, event: Event) -> Result<(), ExecutionError> {
+        let packet = self.packet(event.payload)?;
+        self.record_departure(node, packet, event.key)?;
+        self.finish_transmission(node, event.payload)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).
@@ -970,50 +862,33 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let pause = state
-            .pfc
-            .as_deref_mut()
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-        let priority = usize::from(header.priority);
-        let mask = &mut pause.paused_by_controller;
-        let port = pfc::Port {
-            queue_id: 0,
-            controllers: mask[priority].iter().copied().collect(),
-            paused: mask.each_ref().map(|set| !set.is_empty()),
-            in_service: *state.in_service,
-            ready: *state.tx_ready_pending,
-            cursor: *state.next_origin_seq,
-        };
-        let mut positions = pause.pause_parked[priority].iter().copied();
-        let step = port.receive_host(
+        let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
+        let step = pfc::reception::host(
             event,
             header,
             image.stop_time_ns,
-            state.queue.as_slices(),
-            |id| {
-                let packet = resident_packet(state.packets, id)?;
-                Ok(usize::from(
-                    image_flow(image, packet.flow)?.packet_priority(packet.kind),
-                ))
+            &pause.paused_by_controller,
+            &pause.pause_parked,
+            |set| {
+                let mut positions = set.iter().copied();
+                move || positions.next()
             },
+            *state.in_service,
+            *state.tx_ready_pending,
+            *state.next_origin_seq,
+            state.queue.as_slices(),
             state.generators,
-            || positions.next(),
-            |flow| image_flow_priority(image, flow),
+            |id| resident_packet(state.packets, id),
+            |id| image_flow(image, id),
             children,
         );
-        pfc::commit(&mut mask[priority], &step.record);
-        if step.drained {
-            pause.pause_parked[priority].clear();
-        }
-        *state.tx_ready_pending = step.ready;
-        *state.next_origin_seq = step.cursor;
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions
-                .push(crate::MechanismTransitionRecord::PfcControl(step.record));
-            self.mechanism_transitions.extend(step.records);
-        }
-        self.mark_terminal(step.terminal)?;
-        step.result
+        step.store(
+            &mut pause.paused_by_controller,
+            &mut pause.pause_parked,
+            state.tx_ready_pending,
+            state.next_origin_seq,
+        )
+        .finish(self)
     }
 
     /// Hop-by-hop credit return arriving at a host's egress. Reuses the host-link PFC
@@ -1033,7 +908,7 @@ impl TransitionState<'_> {
         }
         let stop_time_ns = self.image.stop_time_ns;
         let image = self.image;
-        let available_credits = {
+        let credit = {
             let (state, _) = self.host_parts_mut(node)?;
             if state.egress_link != header.controlled_link {
                 return Err(ExecutionError::InvalidSchedulerState(node.id));
@@ -1049,20 +924,21 @@ impl TransitionState<'_> {
                 .filter(|&credits| credits <= credit.initial_credits)
                 .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             credit.available_credits = updated;
-            updated
+            *credit
         };
         self.mark_terminal(event.payload)?;
-        let ready_payload = match self.host_pfc_first_eligible(node)? {
-            Some(position) => {
-                let (state, _) = self.host_parts_mut(node)?;
-                if state.in_service.is_none() && !*state.tx_ready_pending {
+        let ready_payload = {
+            let (state, _) = self.host_parts_mut(node)?;
+            let first = pfc::host::credit_head(state.queue, credit, |id| {
+                resident_packet(state.packets, id)
+            })?;
+            match first {
+                Some((payload, _)) if state.in_service.is_none() && !*state.tx_ready_pending => {
                     *state.tx_ready_pending = true;
-                    Some(state.queue[position])
-                } else {
-                    None
+                    Some(payload)
                 }
+                _ => None,
             }
-            None => None,
         };
         // Restart every credit-parked RoCE queue pair whose next packet now fits available_credits,
         // in canonical generator-position (`FlowId`) order across all classes.
@@ -1070,11 +946,6 @@ impl TransitionState<'_> {
         let mut records = Vec::new();
         {
             let (mut state, _) = self.host_parts_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref()
-                .and_then(|pfc| pfc.credit.as_deref().copied())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             let mut eligible = Vec::new();
             {
                 let pfc = state
@@ -1092,7 +963,7 @@ impl TransitionState<'_> {
                         } else {
                             0
                         };
-                        if available_credits >= needed {
+                        if credit.available_credits >= needed {
                             eligible.push((position, class));
                         }
                     }
@@ -2267,58 +2138,28 @@ impl TransitionState<'_> {
         let (emission, next_tick_ns, timer_ns, dcqcn_transition, record) = 'tick: {
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index.first_generator(packet.flow).ok_or(unexpected)?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(unexpected);
-            };
-            if !roce.pacer_armed
-                || roce.pacing_timer_payload != event.payload
-                || generator.next_emission.departure_time_ns != now
-            {
-                return Err(unexpected);
-            }
-            let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
-            roce.pacer_armed = false;
-            // A phase-1 transition: the controller instants at or before `now` apply before the
-            // tick reads the rate or settles its prediction.
-            let bound = now.saturating_add(1);
-            let complete = roce.snd_una >= roce.pacer.total_bytes;
-            let dcqcn_transition = dcqcn_materialize(&mut roce.controller, complete, bound)
-                .filter(|(_, advance)| full && advance.applied_rate_change())
-                .map(|(controller_before, advance)| {
-                    dcqcn_record(
-                        event.key,
-                        node.id,
-                        packet.flow,
-                        crate::DcqcnTransitionKind::Advance,
-                        bound,
-                        advance,
-                        false,
-                        controller_before,
-                        roce.controller,
-                    )
-                });
-            let total = roce.pacer.total_bytes;
-            // Check link flow control before the window. A PFC pause or insufficient link
-            // credits blocks the tick before it sends or earns pacing credit. Pacers with data
-            // left join the class's parked list (see `leanguard.md` §12 for the PFC contract).
-            // A host without either form of link flow control pays one `None` test.
-            if let Some(pfc) = state.pfc.as_deref_mut() {
-                let class = image_flow_priority(image, packet.flow)?;
-                let gate = match pfc.credit.as_deref() {
-                    Some(credit) => pfc::park::Gate::Credit(*credit),
-                    None => pfc::park::Gate::Controllers(
-                        pfc.paused_by_controller[usize::from(class)].len(),
-                    ),
-                };
-                if let Some(step) = pfc::park::tick(gate, class, position, generator, &roce) {
-                    if let Some(index) = step.parked {
-                        pfc.pause_parked[usize::from(step.class)].insert(index);
-                    }
-                    let record = step.record(event, generator, &roce, before);
+            let link = state.pfc.as_deref_mut().map(|port| pfc::host::Link {
+                controllers: &port.paused_by_controller,
+                parked: &mut port.pause_parked,
+                credit: port.credit.as_deref().copied(),
+            });
+            let (step, dcqcn_transition) = pfc::host::tick(
+                event,
+                packet.flow,
+                position,
+                &mut state.generators,
+                link,
+                |id| image_flow(image, id),
+                full,
+            )?;
+            let (mut roce, before) = match step {
+                pfc::host::Tick::Open(sender, before) => (sender, before),
+                pfc::host::Tick::Blocked(record) => {
                     break 'tick (None, None, None, dcqcn_transition, record);
                 }
-            }
+            };
+            let total = roce.pacer.total_bytes;
+            let generator = &mut state.generators[position];
             // At the current rate, a closed window blocks the tick before it sends or earns
             // pacing credit. Feedback or a retransmission timeout can restart the pacer.
             // A windowless pair pays one zero test.
@@ -2453,11 +2294,12 @@ impl TransitionState<'_> {
             };
             (emission, next_tick_ns, timer_ns, dcqcn_transition, record)
         };
-        if full {
-            self.mechanism_transitions
-                .extend(dcqcn_transition.map(crate::MechanismTransitionRecord::Dcqcn));
-            self.mechanism_transitions.extend(record);
-        }
+        pfc::host::publish(
+            full,
+            dcqcn_transition,
+            record,
+            &mut self.mechanism_transitions,
+        );
         if let Some(time_ns) = next_tick_ns {
             self.emit_from_host(
                 node,
@@ -2531,34 +2373,33 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        let data_class = flow.priority;
         let full = self.observation_mode == ObservationMode::Full;
         self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Feedback)?;
         self.mark_terminal(packet.id)?;
         let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
-        let (superseded_ns, timer_ns, tick_ns, token, record, dcqcn_transition, completed_stage) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position =
-                index
-                    .first_generator(packet.flow)
-                    .ok_or(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
+        let (mut state, index) = self.host_parts_mut(node)?;
+        let position =
+            index
+                .first_generator(packet.flow)
+                .ok_or(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow: packet.flow,
-                });
-            };
-            generator.feedback.arrivals = generator
-                .feedback
-                .arrivals
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
+                })?;
+        let generator = &mut state.generators[position];
+        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+            return Err(ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow: packet.flow,
+            });
+        };
+        generator.feedback.arrivals = generator
+            .feedback
+            .arrivals
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        let before = pfc::host::snapshot(full, generator, &roce);
+        let update = (|| {
             // The ACK runs before same-time timers. Apply controller updates strictly before `now`,
             // then freeze the controller if this ACK completes the pair.
             let total = roce.pacer.total_bytes;
@@ -2665,40 +2506,36 @@ impl TransitionState<'_> {
                         roce.controller,
                     )
                 });
-            let action = if nack {
-                pfc::Response::Nack(header)
-            } else {
-                pfc::Response::Ack(header)
-            };
-            let (remove, record) = action.finish(
-                event,
-                data_class,
-                state.pfc.is_some().then_some(position),
-                generator,
-                &roce,
-                before,
-            );
-            if let (Some(pfc), Some(index)) = (state.pfc.as_deref_mut(), remove) {
-                pfc.pause_parked[usize::from(data_class)].remove(&index);
-            }
-            // A collective stage completes on the ACK that brings the cumulative acknowledgment
-            // to its total; a NACK carries the receiver's frontier, which stays
-            // below the total, and later ACKs at the total are stale, so exactly one ACK does.
-            // The stage record is read only then, once per pair.
-            let completed_stage = (snd_una_before < total
-                && roce.snd_una >= total
-                && state.stages.stage(position).is_some())
-            .then_some(acknowledgment);
-            (
+            Ok((
                 superseded_ns,
                 timer_ns,
                 tick_ns,
-                roce.pacing_timer_payload,
-                record,
                 dcqcn_transition,
-                completed_stage,
-            )
-        };
+                snd_una_before,
+            ))
+        })();
+        let ((superseded_ns, timer_ns, tick_ns, dcqcn_transition, snd_una_before), record) =
+            pfc::host::respond(
+                event,
+                flow,
+                Some((nack, header)),
+                position,
+                &mut state.generators,
+                state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
+                &roce,
+                before,
+                update,
+            )?;
+        // A collective stage completes on the ACK that brings the cumulative acknowledgment
+        // to its total; a NACK carries the receiver's frontier, which stays
+        // below the total, and later ACKs at the total are stale, so exactly one ACK does.
+        // The stage record is read only then, once per pair.
+        let total = roce.pacer.total_bytes;
+        let completed_stage = (snd_una_before < total
+            && roce.snd_una >= total
+            && state.stages.stage(position).is_some())
+        .then_some(header.acknowledgment);
+        let token = roce.pacing_timer_payload;
         if let Some(deadline_ns) = superseded_ns {
             self.superseded_timers.push(SupersededTimer {
                 target: node.id,
@@ -2706,11 +2543,12 @@ impl TransitionState<'_> {
                 deadline_ns,
             });
         }
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions
-                .extend(dcqcn_transition.map(crate::MechanismTransitionRecord::Dcqcn));
-            self.mechanism_transitions.extend(record);
-        }
+        pfc::host::publish(
+            full,
+            dcqcn_transition,
+            record,
+            &mut self.mechanism_transitions,
+        );
         self.emit_roce_timers(node, event, token, tick_ns, timer_ns, children)?;
         if let Some(acknowledgment) = completed_stage {
             // The ACK echoes the send time and size of the data packet it answers, so the stage
@@ -2759,7 +2597,7 @@ impl TransitionState<'_> {
         let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
-        let data_class = image_flow_priority(self.image, flow)?;
+        let descriptor = image_flow(self.image, flow)?;
         let (timer_ns, tick_ns, record, dcqcn_transition) = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index
@@ -2790,50 +2628,40 @@ impl TransitionState<'_> {
                 );
                 return Ok(());
             }
-            let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
+            let before = pfc::host::snapshot(full, generator, &roce);
             // A phase-1 transition: the controller instants at or before `now` apply before the
             // restart settles the pacer's prediction. An armed timeout implies an
             // incomplete pair.
-            let bound = now.saturating_add(1);
-            let dcqcn_transition = dcqcn_materialize(&mut roce.controller, false, bound)
-                .filter(|(_, advance)| full && advance.applied_rate_change())
-                .map(|(controller_before, advance)| {
-                    dcqcn_record(
-                        event.key,
-                        node.id,
-                        flow,
-                        crate::DcqcnTransitionKind::Advance,
-                        bound,
-                        advance,
-                        false,
-                        controller_before,
-                        roce.controller,
-                    )
-                });
+            let dcqcn_transition =
+                pfc::host::phase_one(event, flow, full, false, &mut roce.controller);
             roce.next_psn = roce.snd_una;
-            let deadline = now
+            let update = now
                 .checked_add(roce.rto_ns)
-                .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-            roce.rto_deadline_ns = deadline;
-            let tick_ns = restart_roce_pacer(generator, &mut roce, now, stop_time_ns, false)?;
-            let (remove, record) = pfc::Response::Timeout.finish(
+                .ok_or(ExecutionError::GeneratorTimeOverflow(flow))
+                .and_then(|deadline| {
+                    roce.rto_deadline_ns = deadline;
+                    restart_roce_pacer(generator, &mut roce, now, stop_time_ns, false)
+                        .map(|tick| (deadline, tick))
+                });
+            let ((deadline, tick_ns), record) = pfc::host::respond(
                 event,
-                data_class,
-                state.pfc.is_some().then_some(position),
-                generator,
+                descriptor,
+                None,
+                position,
+                &mut state.generators,
+                state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
                 &roce,
                 before,
-            );
-            if let (Some(pfc), Some(index)) = (state.pfc.as_deref_mut(), remove) {
-                pfc.pause_parked[usize::from(data_class)].remove(&index);
-            }
+                update,
+            )?;
             (Some(deadline), tick_ns, record, dcqcn_transition)
         };
-        if full {
-            self.mechanism_transitions
-                .extend(dcqcn_transition.map(crate::MechanismTransitionRecord::Dcqcn));
-            self.mechanism_transitions.extend(record);
-        }
+        pfc::host::publish(
+            full,
+            dcqcn_transition,
+            record,
+            &mut self.mechanism_transitions,
+        );
         self.emit_roce_timers(node, event, event.payload, tick_ns, timer_ns, children)
     }
 

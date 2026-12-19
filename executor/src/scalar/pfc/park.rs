@@ -54,6 +54,14 @@ pub(in crate::scalar) fn tick(
 }
 
 impl Blocked {
+    /// Index only a sender that can still restart on a release.
+    #[inline(always)]
+    pub(super) fn insert(&self, sets: &mut [impl reception::Parked; 8]) {
+        if let Some(index) = self.parked {
+            sets[usize::from(self.class)].insert(index);
+        }
+    }
+
     /// Keep the sender views and the full trace row off the open path.
     /// Read the after-view from the generator installed by the blocked tick.
     #[inline]

@@ -10,6 +10,7 @@ use std::fmt;
 
 use num_bigint::BigUint;
 use num_rational::Ratio;
+use pfc::order::PfcClassOrder;
 
 use crate::fel::ScalarFutureEvents;
 use crate::packet_store::{PacketStore, Resident};
@@ -484,6 +485,7 @@ struct HostView<'a> {
     next_origin_seq: &'a mut u64,
     packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
+    departed_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
     egress_link: LinkId,
@@ -1374,11 +1376,7 @@ struct CreditReturnPlan {
 enum SwitchServicePlan {
     Head(Option<PacketDescriptor>),
     PfcFirst(Option<PfcSelection>),
-    Eligible {
-        // Queue position, priority and ingress aligned with the scheduler's packet slice.
-        slots: Vec<(usize, usize, Option<LinkId>)>,
-        packets: Vec<PacketDescriptor>,
-    },
+    Eligible(pfc::order::Eligible),
 }
 
 /// One route lookup supplies the flow, the ingress monitor's link and
@@ -1399,55 +1397,20 @@ struct PfcSelection {
     incoming_link: Option<LinkId>,
 }
 
-/// The packets of one FIFO PFC queue by PFC class, in queue order, keyed by arrival order.
-///
-/// A FIFO queue appends every admitted packet (`switch_remote_arrival`) and removes only the
-/// packet it serves, so queue order is arrival order. Numbering the packets in arrival order
-/// (`next_seq`) therefore gives every queued packet a key that increases along the queue, and each
-/// class's keys, kept in queue order, form a sorted sequence. Then:
-/// - the first queued packet whose class is not paused is the smallest front key among the
-///   classes that are not paused: one comparison per class, with no queued packet read;
-/// - its queue position is the number of keys below its own, summed over the classes by binary
-///   search, so the queue itself is not scanned either.
-///
-/// It is built from the queue when a class of the queue is first paused (a PFC PAUSE frame, or a
-/// paused class in the state the run starts from), so a queue that is never paused pays nothing;
-/// from then on every admission appends to it and every service removes the served packet. The
-/// served packet is always the front of its class: it is either the queue head, whose key is the
-/// smallest of all, or the packet the order itself selected.
-struct PfcClassOrder {
-    /// Key of the next admitted packet.
-    next_seq: u64,
-    /// Keys of each class's queued packets, in queue order.
-    classes: [std::collections::VecDeque<u64>; 8],
-}
-
-impl PfcClassOrder {
-    /// The order of an empty queue; `push` each queued packet's class, in queue order, to derive
-    /// the order of a nonempty one.
-    fn new() -> Self {
-        Self {
-            next_seq: 0,
-            classes: Default::default(),
-        }
-    }
-
-    /// Appends one admitted packet of `class`.
-    fn push(&mut self, class: usize) {
-        self.classes[class].push_back(self.next_seq);
-        self.next_seq += 1;
-    }
-
-    /// Removes the served packet, the first queued packet of `class`, and returns its key.
-    fn pop(&mut self, class: usize) -> Option<u64> {
-        self.classes[class].pop_front()
-    }
-}
-
 /// The class orders of a `TransitionState`'s FIFO PFC queues, by (state slot, queue slot); boxed
 /// behind one pointer so that `TransitionState` does not grow (`transition_state_keeps_main_size`).
 #[derive(Default)]
 struct PfcClassOrders(BTreeMap<(usize, usize), PfcClassOrder>);
+
+impl PfcClassOrders {
+    fn entry_mut(
+        orders: &mut Option<Box<Self>>,
+        state_slot: usize,
+        queue_slot: usize,
+    ) -> Option<&mut PfcClassOrder> {
+        orders.as_deref_mut()?.0.get_mut(&(state_slot, queue_slot))
+    }
+}
 
 /// What construction derives from the switch queues it is given.
 struct DerivedSwitchQueues {
@@ -1456,13 +1419,6 @@ struct DerivedSwitchQueues {
     /// The (state slot, queue slot) of each FIFO PFC queue that starts with a class paused, whose
     /// class order construction then builds (`ensure_pfc_order`).
     paused_fifo_queues: Vec<(usize, usize)>,
-}
-
-/// Whether any PFC class of a queue is paused.
-fn pfc_any_paused(pfc: &crate::PfcQueueState) -> bool {
-    pfc.paused_by_controller
-        .iter()
-        .any(|controllers| !controllers.is_empty())
 }
 
 /// Test-only count of the service decisions made at PFC switch queues and of the queued entries
@@ -2156,6 +2112,7 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
+            departed_packets,
             received_packets,
             pfc,
             roce_receivers,
@@ -2172,6 +2129,7 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
+            departed_packets,
             received_packets,
             egress_link: *egress_link,
             pfc,
@@ -2602,6 +2560,7 @@ impl<'image> TransitionState<'image> {
 
     /// A packet's PFC class: its flow's priority, or the flow's feedback class for a CNP, ACK or
     /// NACK (`FlowDescriptor::packet_priority`).
+    #[cfg(debug_assertions)]
     fn packet_pfc_class(&self, packet: PacketDescriptor) -> Result<usize, ExecutionError> {
         Ok(usize::from(
             self.flow(packet.flow)?.packet_priority(packet.kind),
@@ -2616,47 +2575,23 @@ impl<'image> TransitionState<'image> {
             .get(&(state_slot, queue_slot))
     }
 
-    fn pfc_order_mut(
-        &mut self,
-        state_slot: usize,
-        queue_slot: usize,
-    ) -> Option<&mut PfcClassOrder> {
-        self.switch_pfc_orders
-            .as_deref_mut()?
-            .0
-            .get_mut(&(state_slot, queue_slot))
-    }
-
     /// Gives a FIFO PFC queue its class order if it has none; returns the queued entries read.
     fn ensure_pfc_order(
         &mut self,
         state_slot: usize,
         queue_slot: usize,
     ) -> Result<usize, ExecutionError> {
-        let Some(queue) = self
+        if self
             .switch_states
             .get(state_slot)
             .and_then(|state| state.queues.get(queue_slot))
-        else {
-            return Ok(0);
-        };
-        if queue.pfc_state().is_none()
-            || !matches!(queue.scheduler, SchedulerKind::Fifo)
-            || self.pfc_order(state_slot, queue_slot).is_some()
+            .is_none()
         {
             return Ok(0);
         }
-        let mut order = PfcClassOrder::new();
-        for payload in &queue.queue {
-            order.push(self.packet_pfc_class(self.packet(*payload)?)?);
-        }
-        let reads = queue.queue.len();
-        self.switch_pfc_orders
-            .get_or_insert_with(Box::default)
-            .0
-            .insert((state_slot, queue_slot), order);
-        Ok(reads)
+        pfc::reception::ensure(self, state_slot, queue_slot)
     }
+
     #[cfg_attr(feature = "viz", inline(always))]
     fn link(&self, id: LinkId) -> Result<&'image crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
@@ -3526,21 +3461,19 @@ fn derive_switch_queue_bytes(
                 .iter()
                 .enumerate()
                 .map(|(queue_slot, queue)| {
-                    if matches!(queue.scheduler, SchedulerKind::Fifo)
-                        && queue.pfc_state().is_some_and(pfc_any_paused)
-                    {
+                    let (bytes, build) = pfc::order::restore(
+                        node,
+                        matches!(queue.scheduler, SchedulerKind::Fifo),
+                        queue.pfc_state().map(|state| &state.paused_by_controller),
+                        queue.queue.as_slices(),
+                        |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
+                    )?;
+                    if build {
                         paused_fifo_queues.push((state_slot, queue_slot));
                     }
-                    queue.queue.iter().try_fold(0_u64, |total, payload| {
-                        let packet = packets
-                            .get(payload)
-                            .ok_or(ExecutionError::UnknownPacket(*payload))?;
-                        total
-                            .checked_add(packet.descriptor.size_bytes)
-                            .ok_or(ExecutionError::CounterOverflow(node))
-                    })
+                    Ok(bytes)
                 })
-                .collect()
+                .collect::<Result<Vec<_>, ExecutionError>>()
         })
         .collect::<Result<_, _>>()?;
     Ok(DerivedSwitchQueues {
@@ -4020,8 +3953,11 @@ mod tests {
             switch.contains("    #[inline(never)]\n    fn switch_pfc_remote_arrival("),
             "`switch_pfc_remote_arrival` must be #[inline(never)]"
         );
+        assert!(
+            include_str!("scalar/pfc/order.rs").contains("#[inline(never)]\nfn paused<"),
+            "the paused queue search must stay #[inline(never)]"
+        );
         for sig in [
-            "    #[inline(never)]\n    fn pfc_eligible_while_paused(",
             "    #[inline(never)]\n    fn switch_credit_remote_arrival(",
             "    #[inline(never)]\n    fn switch_credit_return_arrival(",
             "    #[inline(never)]\n    fn switch_credit_next_eligible(",

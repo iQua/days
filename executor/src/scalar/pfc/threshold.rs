@@ -17,7 +17,7 @@ pub(in crate::scalar) struct Trigger {
     pub bytes: u64,
 }
 
-type Update = (Option<PfcFramePlan>, Option<PfcThresholdTransitionRecord>);
+pub(in crate::scalar) type Update = (Option<PfcFramePlan>, Option<PfcThresholdTransitionRecord>);
 
 /// The monitor can veto a packet before any queue work. A policy drop is
 /// still a queue decision (and may have an AQM row), unlike that veto.
