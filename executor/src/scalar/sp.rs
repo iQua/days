@@ -3,8 +3,8 @@
 use super::{ExecutionError, FlowId, NodeId, PayloadId, scheduler_class};
 
 /// Equal priorities stay ahead, including ties between different classes.
-/// Read a payload only up to the first lower priority, in physical order.
-#[inline(always)]
+// Keep this loop out of the large dispatcher so both lookups can inline.
+#[inline(never)]
 pub(super) fn rank(
     node: NodeId,
     priorities: &[u64],
@@ -50,9 +50,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rank_scans_stay_inline() {
+    fn rank_keeps_the_lookup_inline_and_the_loop_out_of_dispatch() {
         let source = include_str!("sp.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(source.contains("#[inline(always)]\npub(super) fn rank("));
+        assert!(source.contains("#[inline(never)]\npub(super) fn rank("));
         assert!(source.contains("#[inline(always)]\nfn scan("));
         let (_, rank) = include_str!("../scalar.rs")
             .split_once("sp::rank(")
