@@ -180,6 +180,24 @@ walker's size limit and the stage construction left to the Collectives
 row. CI checks a [live four-rank Zipf(1) case](Proof/Seeded/Witness.lean).
 Run `./proofs/mutate-seeded.sh` separately for the mutation tests.
 
+## SimAI ECMP
+
+The [specification](Proof/Rail/Spec.lean) defines SimAI's rail-optimized
+Spectrum-X fabric and its equal-cost routes. It follows SimAI's topology
+generator, node addresses and per-pair source ports, and ns-3's
+MurmurHash3 next-hop choice for data and for the swapped ACK tuple.
+It lists Days' differences from SimAI.
+
+[Admission](Proof/Rail/Admit.lean) covers every configuration, including
+each refusal and its order. [The router](Proof/Rail/Flows.lean) covers
+every flow sequence on an admitted fabric. It proves the port ordinals,
+both PSW choices and each flow's directed links through the shared
+[switch-path conversion](Proof/Rail/Route.lean). Every link belongs to the
+built fabric. The [ledger](Proof/Rail/ASSUMPTIONS.md) lists the link-ID,
+ordinal-table and flow-reader contracts and the serving and descriptor
+glue. CI checks a [live eight-GPU workload](Proof/Rail/Witness.lean). Run
+`./proofs/mutate-rail.sh` separately for the mutation tests.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -224,9 +242,9 @@ service start, arrival, busy times and monitor fields to the run.
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas
 translates the [Time](Proof/Time/roots), [Seeded](Proof/Seeded/roots),
-[Endpoints](Proof/Endpoints/roots), [Shortest](Proof/Shortest/roots) and
-[AllToAll](Proof/AllToAll/roots) roots. The check rejects translation
-errors and external templates.
+[Endpoints](Proof/Endpoints/roots), [Shortest](Proof/Shortest/roots),
+[AllToAll](Proof/AllToAll/roots) and [Rail](Proof/Rail/roots) roots. The
+check rejects translation errors and external templates.
 
 Time and Endpoints both extract the four collective enums from
 `executor/src/image.rs`, and Seeded and Endpoints both extract

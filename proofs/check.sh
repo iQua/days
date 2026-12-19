@@ -12,7 +12,7 @@ fi
 export CI=true
 bash ../lean/scripts/scan-proof-sources.sh CheckInFlight.lean
 bash ../lean/scripts/scan-proof-sources.sh Proof Audit.lean TestControl.lean CheckControl.lean CheckEndpoints.lean \
-  CheckShortest.lean CheckSeeded.lean ../lean/KernelAudit.lean
+  CheckShortest.lean CheckSeeded.lean CheckRail.lean ../lean/KernelAudit.lean
 ./extract.sh
 lake --no-cache build +Proof.Result +KernelAudit
 lake env lean Audit.lean
@@ -20,7 +20,7 @@ lake env lean TestControl.lean
 
 # The default Rust matrix does not require a built proof package.
 if ! result=$(cargo test --locked -p days --test pfc_control --test endpoint_witness --test seeded_witness \
-    -- --ignored --show-output); then
+    --test rail_witness -- --ignored --show-output); then
   echo "$result" >&2
   exit 1
 fi
@@ -28,6 +28,7 @@ echo "$result"
 grep -Eq '^PASS [1-9][0-9]* PFC control arrivals$' <<< "$result"
 grep -Fxq 'PASS 16 CUBIC endpoints' <<< "$result"
 grep -Fxq 'PASS 9 seeded stages' <<< "$result"
+grep -Fxq 'PASS 14 SimAI flows' <<< "$result"
 
 if ! routes=$(cargo test --locked -p days --lib -- --ignored --exact \
     topos::route::shortest::tests::shortest_witness --show-output); then
