@@ -2016,6 +2016,45 @@ pub fn fifo_transitions_csv(
     Ok(csv)
 }
 
+fn sp_scheduler_id(node: NodeId, slot: u64) -> u128 {
+    (u128::from(node.0) << 32) + u128::from(slot)
+}
+
+fn sp_changed(control: &PfcControlTransitionRecord) -> bool {
+    control.before_controllers.is_empty() != control.after_controllers.is_empty()
+}
+
+/// Validation reserves monitored reverse egresses of a split-priority flow
+/// for its feedback class. The certificate has no packet-kind column.
+fn sp_physical(flow: &crate::FlowDescriptor, link: LinkId) -> u8 {
+    if flow.feedback_priority == flow.priority {
+        return flow.priority;
+    }
+    let mut i = 0;
+    while i < flow.reverse_route.len() {
+        if flow.reverse_route[i].0 == link.0 {
+            return flow.feedback_priority;
+        }
+        i += 1;
+    }
+    flow.priority
+}
+
+fn sp_departure(events: &[crate::Event], node: NodeId, payload: PayloadId) -> Option<u64> {
+    let mut i = 0;
+    while i < events.len() {
+        let entry = &events[i];
+        if matches!(entry.kind, EventKind::TxComplete)
+            && entry.target.0 == node.0
+            && entry.payload.0 == payload.0
+        {
+            return Some(entry.key.time_ns);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The Static Priority certificate `days_sp_check` reads for a run of `image`: one row per enqueue,
 /// schedule and depart at an SP egress queue, in canonical event-key order. `days_sp_check` keys a
 /// scheduler by one natural, so `scheduler_id` is `node_id * 2^32 + queue_id`; the `node_id` and
@@ -2030,9 +2069,7 @@ pub fn sp_transitions_csv(
     image: &SimulationImage,
 ) -> Result<String, SchedulerTraceError> {
     let monitored: BTreeMap<_, _> = image_switch_queues(image)
-        .filter(|(_, _, q)| {
-            q.pfc_state().is_some() && matches!(q.scheduler, SchedulerKind::StaticPriority { .. })
-        })
+        .filter(|(_, _, q)| q.pfc_state().is_some() && q.scheduler.sp_priorities().is_some())
         .filter_map(|(node, slot, q)| {
             let link = image.links.get(q.egress_link?.0 as usize)?;
             Some(((node, slot), link))
@@ -2045,8 +2082,7 @@ pub fn sp_transitions_csv(
             .filter_map(|r| match r {
                 MechanismTransitionRecord::Sp(_) => Some((r.key(), r)),
                 MechanismTransitionRecord::PfcControl(c)
-                    if monitored.contains_key(&(c.node, c.queue_id))
-                        && c.before_controllers.is_empty() != c.after_controllers.is_empty() =>
+                    if monitored.contains_key(&(c.node, c.queue_id)) && sp_changed(c) =>
                 {
                     Some((r.key(), r))
                 }
@@ -2072,7 +2108,7 @@ pub fn sp_transitions_csv(
         } else {
             csv.push_str(",,,");
         }
-        let id = (u128::from(node.0) << 32) + u128::from(slot);
+        let id = sp_scheduler_id(node, slot);
         write!(csv, ",{kind},{id}").expect("writing to String cannot fail");
     };
     let pause = |csv: &mut String, key, kind: &str, node, slot, class| {
@@ -2103,16 +2139,8 @@ pub fn sp_transitions_csv(
         )
         .expect("writing to String cannot fail");
         if let Some(link) = monitored.get(&(node, queue_id)) {
-            // Validation reserves monitored SP reverse egresses of a split-priority
-            // flow for packets carrying that flow's feedback class.
             let flow = &image.flows[packet.flow.0 as usize];
-            let pfc = if flow.feedback_priority != flow.priority
-                && flow.reverse_route.contains(&link.id)
-            {
-                flow.feedback_priority
-            } else {
-                flow.priority
-            };
+            let pfc = sp_physical(flow, link.id);
             write!(csv, ",{pfc},{}", link.rate_bps).expect("writing to String cannot fail");
         } else if !monitored.is_empty() {
             csv.push_str(",,");
@@ -2120,37 +2148,18 @@ pub fn sp_transitions_csv(
         csv.push('\n');
     };
     for (node, queue_id, queue) in image_switch_queues(image) {
-        let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
+        let Some(priorities) = queue.scheduler.sp_priorities() else {
             continue;
         };
         for priority in paused_priorities(queue) {
             pause(&mut csv, None, "initial_pause", node, queue_id, priority);
         }
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
-        let class_count = u64::try_from(priorities.len()).unwrap_or(u64::MAX);
-        let class_of = |packet: &PacketDescriptor| {
-            let class = packet.flow.0.checked_rem(class_count).ok_or(invalid)?;
-            Ok::<_, SchedulerTraceError>((class, priorities[class as usize]))
-        };
-        let scheduler_packet = |packet: PacketDescriptor| SchedulerPacket {
-            payload: packet.id,
-            flow: packet.flow,
-            size_bytes: packet.size_bytes,
-        };
         if let Some(payload) = queue.in_service {
             let (packet, _) = initial_packet(image, queue, payload).ok_or(invalid)?;
-            let departure = image
-                .initial_events
-                .iter()
-                .find(|event| {
-                    event.kind == EventKind::TxComplete
-                        && event.target == node
-                        && event.payload == payload
-                })
-                .ok_or(invalid)?
-                .key
-                .time_ns;
-            let (class, priority) = class_of(&packet)?;
+            let departure = sp_departure(&image.initial_events, node, payload).ok_or(invalid)?;
+            let (packet, class, priority) =
+                crate::scalar::sp_packet(node, priorities, packet).map_err(|_| invalid)?;
             row(
                 &mut csv,
                 None,
@@ -2158,7 +2167,7 @@ pub fn sp_transitions_csv(
                 node,
                 queue_id,
                 priorities.len(),
-                scheduler_packet(packet),
+                packet,
                 class,
                 priority,
                 Some(departure),
@@ -2166,7 +2175,8 @@ pub fn sp_transitions_csv(
         }
         for payload in &queue.queue {
             let (packet, _) = initial_packet(image, queue, *payload).ok_or(invalid)?;
-            let (class, priority) = class_of(&packet)?;
+            let (packet, class, priority) =
+                crate::scalar::sp_packet(node, priorities, packet).map_err(|_| invalid)?;
             row(
                 &mut csv,
                 None,
@@ -2174,7 +2184,7 @@ pub fn sp_transitions_csv(
                 node,
                 queue_id,
                 priorities.len(),
-                scheduler_packet(packet),
+                packet,
                 class,
                 priority,
                 None,

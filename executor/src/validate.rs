@@ -3,6 +3,7 @@
 mod control;
 mod parked;
 mod pfc;
+mod sp;
 
 use pfc::reserve;
 
@@ -2765,39 +2766,26 @@ fn validate_sp_pfc_priorities(
         }
         // One byte per link, reused across flows. Do not rescan a route per hop.
         forward.resize(image.links.len(), false);
-        for link in &flow.route {
-            forward[link.0 as usize] = true;
-        }
+        sp::mark(&mut forward, &flow.route, true);
         let generic_from = first_generic_selection(image, flow_index, flow.id);
-        // Route validation establishes that all hops after the host are switch LPs.
-        for (hop, &link) in flow.reverse_route.iter().enumerate().skip(1) {
+        if let Some(link) = sp::ambiguous(flow, &forward, generic_from, |link| {
             let source = image.links[link.0 as usize].source;
             let slot = image.nodes[source.0 as usize].state_slot;
-            let Some(queue) = image.switch_states[slot as usize].queues.first() else {
-                continue;
-            };
+            let queue = image.switch_states[slot as usize].queues.first()?;
             if queue.egress_link != Some(link)
                 || queue.pfc_state().is_none()
                 || !matches!(queue.scheduler, SchedulerKind::StaticPriority { .. })
             {
-                continue;
+                return None;
             }
-            let serving_data = queue
-                .in_service
-                .and_then(|id| packet(image, id))
-                .is_some_and(|p| {
-                    p.flow == flow.id && flow.packet_priority(p.kind) == flow.priority
-                });
-            if forward[link.0 as usize] || hop >= generic_from || serving_data {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} has ambiguous SP PFC priority on reverse egress {link:?} (data {}, feedback {})",
-                    flow.id, flow.priority, flow.feedback_priority
-                )));
-            }
+            Some(queue.in_service.and_then(|id| packet(image, id)))
+        }) {
+            return Err(ValidationError::new(format!(
+                "flow {:?} has ambiguous SP PFC priority on reverse egress {link:?} (data {}, feedback {})",
+                flow.id, flow.priority, flow.feedback_priority
+            )));
         }
-        for link in &flow.route {
-            forward[link.0 as usize] = false;
-        }
+        sp::mark(&mut forward, &flow.route, false);
     }
     Ok(())
 }
@@ -6657,23 +6645,21 @@ fn validate_scheduler_state(
     match &queue.scheduler {
         SchedulerKind::Fifo => Ok(()),
         SchedulerKind::StaticPriority { priorities } => {
-            if priorities.is_empty() {
-                return Err(ValidationError::new(format!(
-                    "switch node {owner:?} queue {queue_index} SP priorities must contain at least one class"
-                )));
-            }
-            let mut previous = None;
-            for payload in &queue.queue {
-                let priority = scheduler_class_value(image, *payload, priorities)
+            let mut waiting = queue.queue.iter();
+            sp::ordered(priorities, || {
+                let id = *waiting.next()?;
+                let entry = packet(image, id)
                     .expect("packet and flow validation precede scheduler-state validation");
-                if previous.is_some_and(|previous| previous < priority) {
-                    return Err(ValidationError::new(format!(
-                        "switch node {owner:?} queue {queue_index} SP waiting queue is not ordered by descending priority at packet {payload:?}"
-                    )));
-                }
-                previous = Some(priority);
-            }
-            Ok(())
+                Some((id, entry.flow))
+            })
+            .map_err(|error| match error {
+                sp::OrderError::Empty => ValidationError::new(format!(
+                    "switch node {owner:?} queue {queue_index} SP priorities must contain at least one class"
+                )),
+                sp::OrderError::Inversion(payload) => ValidationError::new(format!(
+                    "switch node {owner:?} queue {queue_index} SP waiting queue is not ordered by descending priority at packet {payload:?}"
+                )),
+            })
         }
         SchedulerKind::WeightedFairQueue(state) => {
             if state.weights.is_empty() {
@@ -7032,14 +7018,6 @@ fn scheduler_class(
     let packet = packet(image, payload)?;
     let class_count = u64::try_from(class_count).ok()?;
     usize::try_from(packet.flow.0 % class_count).ok()
-}
-
-fn scheduler_class_value(
-    image: &SimulationImage,
-    payload: PayloadId,
-    values: &[u64],
-) -> Option<u64> {
-    scheduler_class(image, payload, values.len()).map(|class| values[class])
 }
 
 fn validate_payload_egress(
