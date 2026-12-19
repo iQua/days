@@ -4120,6 +4120,17 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<(SimulationImage, BTreeMap<PhysicalNodeKey, NodeDisplay>), CompileError> {
     let mut model = model;
+    // Empty random sets have no member keys to record their place in the shared RNG stream.
+    // Count them only for the routing witness, before preparation consumes the declarations.
+    let empty_random_sets = if ROUTES {
+        model
+            .flow_sets
+            .iter()
+            .filter(|set| set.flow_count == 0 && set.pairing == PairingPolicy::Random)
+            .count()
+    } else {
+        0
+    };
     let (fabric, workload) = prepare::<STAGES>(
         &mut model,
         graph,
@@ -4134,7 +4145,7 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         &fabric,
         workload,
         route_workers,
-        inputs,
+        (inputs, empty_random_sets),
         #[cfg(feature = "serving")]
         None,
     )?;
@@ -4466,7 +4477,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     fabric: &Fabric,
     workload: PreparedWorkload,
     route_workers: RouteWorkers,
-    inputs: &mut Option<LoweringWitnesses>,
+    (inputs, empty_random_sets): (&mut Option<LoweringWitnesses>, usize),
     #[cfg(feature = "serving")] mut serving: Option<&mut serving::Emission<'_>>,
 ) -> Result<SimulationImage, CompileError> {
     let Fabric {
@@ -4508,6 +4519,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             &flows,
             &collective_table,
             &roce_keys,
+            empty_random_sets,
         )?;
         let (stages_csv, rail_csv) = if STAGES {
             (
@@ -5844,6 +5856,7 @@ fn build_routing_inputs(
     flows: &[FlowInput],
     collectives: &[CollectiveKey],
     roce_keys: &[RoceTrafficKey],
+    empty_random_sets: usize,
 ) -> Result<super::ecmp_manifest::EcmpInputManifest, CompileError> {
     use super::ecmp_manifest::{
         EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
@@ -6044,6 +6057,7 @@ fn build_routing_inputs(
         topology,
         hosts,
         links,
+        empty_random_sets,
         flows: flow_inputs,
     })
 }

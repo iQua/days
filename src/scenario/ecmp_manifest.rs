@@ -2,8 +2,8 @@
 //!
 //! The manifest carries only scenario inputs and physical-fabric LP ownership: policy, seed,
 //! topology parameters, host attachments, directed physical packet links (excluding virtual
-//! notify lanes), and canonical per-flow semantic key inputs. It NEVER carries Rust-computed
-//! hashes, chosen routes, or precomputed valid-next-hop lists.
+//! notify lanes), empty random flow sets, and canonical per-flow semantic key inputs. It NEVER
+//! carries Rust-computed hashes, chosen routes, or precomputed valid-next-hop lists.
 
 use std::fmt::Write;
 
@@ -184,6 +184,8 @@ pub struct EcmpInputManifest {
     pub topology: EcmpTopologyParams,
     pub hosts: Vec<EcmpHostAttachment>,
     pub links: Vec<EcmpPhysicalLink>,
+    /// Zero-member random declarations, including duplicates, in the count-zero prefix.
+    pub empty_random_sets: usize,
     pub flows: Vec<EcmpFlowInputs>,
 }
 
@@ -241,6 +243,10 @@ impl EcmpInputManifest {
                 link.link_id.0, link.sending_lp.0
             )
             .expect("writing to String cannot fail");
+        }
+
+        for _ in 0..self.empty_random_sets {
+            csv.push_str("empty_random_set,,,,,,,,,,,,,,,,,\n");
         }
 
         for flow in &self.flows {

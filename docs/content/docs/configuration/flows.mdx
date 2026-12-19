@@ -51,6 +51,12 @@ pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 - `SwitchOffsetHalf`
 - `SameSwitchNext`
 
+Random sets share one stream. Days sorts the sets by `flow_count` first, so an empty set runs
+before any nonempty set, regardless of TOML order. If any switch has more than one host, each
+random set shuffles all the hosts before selecting its sources. Even `flow_count = 0` consumes a
+shuffle and can change later endpoints. With one host per switch, Days draws one pair per member,
+so an empty set consumes no draws. Structural pairings never use the stream.
+
 See [Topology and routing](/docs/configuration/topology) for structural-pairing constraints.
 
 ## Traffic

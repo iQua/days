@@ -218,7 +218,7 @@ impl Compiler {
             &fabric,
             workload,
             RouteWorkers::serial(),
-            &mut None,
+            (&mut None, 0),
             Some(&mut plan),
         )?)?;
         let Emission {
@@ -358,7 +358,7 @@ impl Compiler {
                 groups_csv: String::new(),
             },
             RouteWorkers::serial(),
-            &mut None,
+            (&mut None, 0),
             Some(&mut plan),
         )?;
         debug_assert_eq!(plan.controls, self.controls);

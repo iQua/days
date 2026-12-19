@@ -83,6 +83,33 @@ fn ecmp_exports_keep_their_existing_input_bytes() {
     }
 }
 
+#[test]
+fn both_routing_exports_keep_each_empty_random_set_without_adding_flows() {
+    let base = include_str!("../configs/leanguard/ecmp_fattree_short.toml");
+    let empty = r#"
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 0
+traffic = { size = 1000, arr_dist = { type = "Uniform", low = 1, high = 1 }, pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 } }
+"#;
+    let structural = empty.replace(
+        "flow_count = 0",
+        "flow_count = 0\npairing = \"SameSwitchNext\"",
+    );
+    let text = format!("{base}{empty}{structural}{empty}");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &text).unwrap();
+    let (image, routing) = compile_config_with_ecmp_manifest(file.path()).unwrap();
+    assert_eq!(image, compile_config(file.path()).unwrap());
+    assert_eq!(routing, capture(&text).routing);
+
+    let original = capture(base).routing.to_csv();
+    let marker = format!("empty_random_set{}\n", ",".repeat(17));
+    let csv = routing.to_csv();
+    assert_eq!(csv.matches(&marker).count(), 2);
+    assert_eq!(csv.replace(&marker, ""), original);
+}
+
 const RAIL: &str = include_str!("../configs/rail/rail_mini_tcp_allgather.toml");
 const SINKS: &str = "sinks = [1, 2, 3, 4, 5, 6, 7, 0]";
 
