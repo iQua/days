@@ -219,7 +219,7 @@ pub use scalar::{
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use scalar::{ControlInsertScans, take_control_insert_scans_for_testing};
-pub use seeded_matrix::{RoutingSkew, SeededAllToAll};
+pub use seeded_matrix::{Inadmissible, RoutingSkew, SeededAllToAll};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;

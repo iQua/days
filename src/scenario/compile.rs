@@ -1,3 +1,4 @@
+mod all_to_all;
 mod flow_sets;
 mod roce_keys;
 #[cfg(feature = "serving")]
@@ -45,6 +46,7 @@ use crate::topos::route::{
     EcmpFlow, RouteTableError, RouteWorkers, compute_fat_tree_ecmp_route_table,
     compute_shortest_path_route_table_with,
 };
+use days_executor::Inadmissible;
 
 /// Failure while lowering supported Days source configuration.
 #[derive(Debug, Error)]
@@ -2502,22 +2504,20 @@ fn shape_collective(
                 "`[collective.alltoall]` sizes apply to an AllToAll only".to_owned(),
             ));
         }
-        if seeded.experts == 0 || seeded.experts % n != 0 {
-            return Err(CompileError::Invalid(format!(
-                "all-to-all experts {} must be a positive multiple of the {n} ranks",
-                seeded.experts
-            )));
-        }
-        if seeded.topk > seeded.experts {
-            return Err(CompileError::Invalid(format!(
-                "all-to-all topk {} exceeds the {} distinct experts",
-                seeded.topk, seeded.experts
-            )));
-        }
-        if seeded.routed_bytes_per_source() != Some(total_bytes) {
-            return Err(CompileError::Invalid(format!(
-                "a seeded all-to-all's size {total_bytes} must equal tokens x topk x bytes_per_copy"
-            )));
+        if let Err(refusal) = seeded.admission(n, total_bytes) {
+            return Err(CompileError::Invalid(match refusal {
+                Inadmissible::Experts => format!(
+                    "all-to-all experts {} must be a positive multiple of the {n} ranks",
+                    seeded.experts
+                ),
+                Inadmissible::Choices => format!(
+                    "all-to-all topk {} exceeds the {} distinct experts",
+                    seeded.topk, seeded.experts
+                ),
+                Inadmissible::Size => format!(
+                    "a seeded all-to-all's size {total_bytes} must equal tokens x topk x bytes_per_copy"
+                ),
+            }));
         }
         key.chunk = CollectiveChunkPolicy::Seeded;
         key.shape.get_or_insert_with(Box::default).seeded = Some(seeded);
@@ -6645,13 +6645,10 @@ fn collective_stage_count(semantic: &CollectiveKey, layout: &CollectiveLayout) -
     }
     let n = semantic.flow_count;
     match semantic.algorithm {
-        CollectiveAlgorithm::AllToAll => {
-            let size = n as usize;
-            (0..size)
-                .flat_map(|rank| (1..size).map(move |step| (rank, (rank + step) % size)))
-                .filter(|&(rank, target)| layout.pair_bytes[rank * size + target] != 0)
-                .count() as u64
-        }
+        CollectiveAlgorithm::AllToAll => all_to_all::count(
+            &layout.pair_bytes,
+            u32::try_from(n).expect("the group size fits u32"),
+        ),
         CollectiveAlgorithm::SendRecv => 1,
         _ => (ring_phases(semantic.algorithm).len() as u64)
             .saturating_mul(layout.channels() as u64)
@@ -6843,24 +6840,17 @@ fn collective_completion(
     };
     match semantic.algorithm {
         CollectiveAlgorithm::AllToAll => {
-            let size = n as usize;
-            let mut sends = false;
-            for step in 1..n {
-                let target = (rank + step) % n;
-                if layout.pair_bytes[rank as usize * size + target as usize] != 0 {
-                    sends = true;
-                    local.insert(key(CollectivePhase::AllToAll, 0, rank, step), dedup);
-                }
-            }
-            for step in 1..n {
-                let source = (rank + n - step) % n;
-                let pair = layout.pair_bytes[source as usize * size + rank as usize];
-                if pair != 0
-                    && inbound.insert(key(CollectivePhase::AllToAll, 0, source, step), dedup)
-                {
+            let stage = |rank, step| key(CollectivePhase::AllToAll, 0, rank, step);
+            let sends = all_to_all::sends(&layout.pair_bytes, n, rank, &mut |rank, step, _, _| {
+                local.insert(stage(rank, step), dedup);
+                Ok::<_, CompileError>(())
+            })?;
+            all_to_all::receipts(&layout.pair_bytes, n, rank, &mut |source, step, _, pair| {
+                if inbound.insert(stage(source, step), dedup) {
                     add(pair)?;
                 }
-            }
+                Ok::<_, CompileError>(())
+            })?;
             if !sends {
                 let after = semantic.after.as_ref();
                 let ranks = AfterRanks::new(plan, after, &semantic.sources);
@@ -7100,7 +7090,6 @@ fn expand_collective(
     };
     match semantic.algorithm {
         CollectiveAlgorithm::AllToAll => {
-            let size = usize::try_from(n).expect("the group size fits usize");
             for rank in 0..group_size {
                 let entry = entry_predecessors(
                     plan,
@@ -7108,26 +7097,18 @@ fn expand_collective(
                     &after_ranks,
                     (rank, semantic.sources[rank as usize]),
                 )?;
-                for step in 1..group_size {
-                    let target = (rank + step) % group_size;
-                    let bytes = layout.pair_bytes[rank as usize * size + target as usize];
-                    if bytes == 0 {
-                        continue;
-                    }
+                let pairs = &layout.pair_bytes;
+                all_to_all::sends(pairs, group_size, rank, &mut |rank, step, target, bytes| {
                     let position = CollectiveStagePosition {
                         phase: CollectivePhase::AllToAll,
                         channel: 0,
                         rank,
                         step,
                     };
-                    push(
-                        flows,
-                        position,
-                        semantic.sources[target as usize],
-                        (0, bytes),
-                        entry.clone(),
-                    );
-                }
+                    let target = semantic.sources[target as usize];
+                    push(flows, position, target, (0, bytes), entry.clone());
+                    Ok::<_, CompileError>(())
+                })?;
             }
         }
         CollectiveAlgorithm::SendRecv => {

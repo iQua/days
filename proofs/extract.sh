@@ -55,7 +55,8 @@ extract() {
   fi
   # Check both fresh outputs before sharing declarations across crates.
   if [[ $1 == Endpoints ]]; then
-    python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/$dir/Types.lean"
+    python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/Seeded/Types.lean" \
+      "$scratch/$dir/Types.lean"
   fi
   if [[ $mode == --write ]]; then
     cp "$scratch/$dir/Types.lean" "$dir/$3.lean"
@@ -68,5 +69,7 @@ extract() {
 }
 
 extract Time days-executor RawTypes
+extract Seeded days-executor Types
 extract Endpoints days Types
 extract Shortest days Types
+extract AllToAll days Types
