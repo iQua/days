@@ -70,6 +70,10 @@ fn wfq_bypass() {
             WfqTransitionKind::Complete => 1,
             WfqTransitionKind::Select => 2,
         };
+        if r.kind != WfqTransitionKind::Select {
+            assert!(r.queued_packets.is_empty());
+            assert!(r.paused_priorities.is_empty());
+        }
         let mut row = vec![
             r.key.time_ns,
             u64::from(r.key.phase),
@@ -115,7 +119,7 @@ fn wfq_bypass() {
     }
     let check = Command::new("lake")
         .current_dir("proofs")
-        .args(["env", "lean", "--run", "CheckWfq.lean"])
+        .args(["env", "lean", "--run", "../tests/CheckWfq.lean"])
         .arg(input.path())
         .output()
         .unwrap();
