@@ -80,13 +80,15 @@ variable {Q C P F H : Type} {ops : pfc.host.Queue Q} {ctrl : pfc.reception.Contr
 
 private theorem collect (queue : Deque ops values q)
     (ds : Descriptors read flows store image (values q) xs)
-    (counts : Counts ctrl sets m)
+    {controllers : Option (Sets C)}
+    (gateAt : ∀ p : Usize, p.val < 8 →
+      pfc.order.open ctrl controllers p = ok (Pfc.eligible m p.val))
     (routes : ∀ x ∈ xs, incoming.call links (x.1, x.2.kind) = ok (.Ok (hop x.1 x.2.kind)))
     {l r : Slice PayloadId} (pieces : l.val ++ r.val = values q)
     {slots : Vec Slot} {packets : Vec PacketDescriptor}
     (i : Usize) (bound : i.val ≤ xs.length)
     (done : Aligned m hop (xs.take i.val) slots packets) :
-    ∃ e, pfc.order.candidates_loop ctrl read flows incoming (some sets) store image links
+    ∃ e, pfc.order.candidates_loop ctrl read flows incoming controllers store image links
       l r slots packets i = ok (.Ok e) ∧ Aligned m hop xs e.slots e.packets := by
   rw [pfc.order.candidates_loop.eq_def]
   have len : l.len.val + r.len.val = xs.length := by
@@ -114,7 +116,7 @@ private theorem collect (queue : Deque ops values q)
     obtain ⟨c, call, cls, _⟩ := Admission.packet_priority_refines x.1 x.2.kind
     let p := core.convert.num.FromUsizeU8.from c
     have same : p.val = (waiter x).priority := (core.convert.num.FromUsizeU8.from_val_eq c).trans cls
-    have gate := open_refines counts p (by rw [same]; exact priority_lt x (ds.classes x mem))
+    have gate := gateAt p (by rw [same]; exact priority_lt x (ds.classes x mem))
     rw [same] at gate
     dsimp only [p] at gate
     obtain ⟨j, add, step⟩ :=
@@ -126,7 +128,7 @@ private theorem collect (queue : Deque ops values q)
       core.result.Result.Insts.CoreOpsTry.branch, call, lift, gate, add, routes x mem]
     cases free : Pfc.eligible m (waiter x).priority with
     | false =>
-      exact collect queue ds counts routes pieces j (by omega) (extend.symm ▸ done.skip x free)
+      exact collect queue ds gateAt routes pieces j (by omega) (extend.symm ▸ done.skip x free)
     | true =>
       have length : i.val = (xs.take i.val).length := by
         rw [List.length_take, Nat.min_eq_left bound]
@@ -140,7 +142,7 @@ private theorem collect (queue : Deque ops values q)
         exact done.append x free length same s_ok a_ok
       dsimp only [p] at put_s
       simp only [↓reduceIte, put_s, put_a, bind_ok]
-      exact collect queue ds counts routes pieces j (by omega) aligned
+      exact collect queue ds gateAt routes pieces j (by omega) aligned
 termination_by xs.length - i.val
 decreasing_by all_goals omega
 
@@ -152,6 +154,20 @@ theorem candidates_refines (queue : Deque ops values q)
       ok (.Ok e) ∧ Aligned m hop xs e.slots e.packets := by
   obtain ⟨l, r, run, ids⟩ := queue.slices
   simp only [pfc.order.candidates, run, bind_ok, uncurry]
-  exact collect queue ds counts routes ids 0#usize (by simp) ⟨rfl, rfl, rfl⟩
+  exact collect queue ds (open_refines counts) routes ids 0#usize (by simp) ⟨rfl, rfl, rfl⟩
+
+/-- The same physical scan with no PFC controller table passes every
+descriptor. It still resolves the ingress of each selected candidate. -/
+theorem candidates_unmonitored (ctrl : pfc.reception.Controllers C)
+    (queue : Deque ops values q) (ds : Descriptors read flows store image (values q) xs)
+    (routes : ∀ x ∈ xs, incoming.call links (x.1, x.2.kind) = ok (.Ok (hop x.1 x.2.kind))) :
+    ∃ e, pfc.order.candidates ops ctrl read flows incoming q none store image links =
+      ok (.Ok e) ∧ Aligned {} hop xs e.slots e.packets := by
+  obtain ⟨l, r, run, ids⟩ := queue.slices
+  simp only [pfc.order.candidates, run, bind_ok, uncurry]
+  have gate (p : Usize) (_ : p.val < 8) :
+      pfc.order.open ctrl none p = ok (Pfc.eligible {} p.val) := by
+    simp [pfc.order.open, Pfc.eligible]
+  exact collect queue ds gate routes ids 0#usize (by simp) ⟨rfl, rfl, rfl⟩
 
 end PfcControl.Switch
