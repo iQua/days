@@ -11,7 +11,8 @@ cannot establish that it came from a particular simulation.
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
 - The [shared-type check](share-types.py) that identifies the compiler's
-  four collective enums with the executor's after comparing both extractions.
+  four collective enums and `RoutingSkew` with the executor's after
+  comparing both extractions.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
@@ -45,6 +46,11 @@ CPU-1 and CPU-16 exercise the same backend.
   have zero known counterexamples within their two theorem domains.
   They rely on unique host IDs, matching attachments, valid RoCE indices
   and the selected mode. Deriving the mode and final emission are separate.
+- [Seeded all-to-all](Proof/Seeded/ASSUMPTIONS.md) has zero known
+  counterexamples for the matrix, its receipts and its nonempty stages.
+  The proof models reservations as an empty vector or a refusal. Stage
+  construction, zero-send releases and collective IDs belong to the
+  Collectives row.
 - [ShortestPath](Proof/Shortest/ASSUMPTIONS.md) has zero known
   counterexamples for published switch paths. Graph reads must describe
   the original topology. Any search or proposed label vector may be wrong.

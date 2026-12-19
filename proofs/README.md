@@ -153,6 +153,25 @@ from the additional evidence sufficient for acceptance. CI checks a
 `./proofs/mutate-shortest.sh` separately for the route mutations.
 See the [threat model](THREAT_MODEL.md) for project-wide limits.
 
+## Seeded all-to-all
+
+The [specification](Proof/Seeded/Spec.lean) defines an imbalanced
+expert-routing matrix. It covers SplitMix64 streams, Knuth's shuffle,
+integer Zipf(1) or uniform popularity and draws without replacement by
+inversion over the remaining experts. It also defines the dispatch counts,
+wire bytes, receipts, admission and the nonempty all-to-all stages.
+
+[The matrix proofs](Proof/Seeded/Matrix.lean) cover the shipped `bytes`
+and `received_copies` for every input. A returned matrix is always the
+specified one. With unbounded memory the result equals the specification,
+including each refusal. [Lowering](Proof/Seeded/Lowering.lean) connects
+the matrix to the compiler's [pair walker](../src/scenario/compile/all_to_all.rs),
+which feeds the stage count, expansion and completion. The
+[ledger](Proof/Seeded/ASSUMPTIONS.md) lists the reservation boundary, the
+walker's size limit and the stage construction left to the Collectives
+row. CI checks a [live four-rank Zipf(1) case](Proof/Seeded/Witness.lean).
+Run `./proofs/mutate-seeded.sh` separately for the mutation tests.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -187,17 +206,19 @@ controller sets, sender restarts and the entire ordered child list.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas
-translates the [Time](Proof/Time/roots), [Endpoints](Proof/Endpoints/roots)
-and [Shortest](Proof/Shortest/roots) roots. The check rejects translation
+translates the [Time](Proof/Time/roots), [Seeded](Proof/Seeded/roots),
+[Endpoints](Proof/Endpoints/roots), [Shortest](Proof/Shortest/roots) and
+[AllToAll](Proof/AllToAll/roots) roots. The check rejects translation
 errors and external templates.
 
 Time and Endpoints both extract the four collective enums from
-`executor/src/image.rs`. Aeneas gives their discriminant instances the same
-Lean names. [The extraction check](share-types.py) compares the two fresh
-declarations by Rust path, source start, `u8` representation and ordered
-fieldless variants. It rejects any disagreement or unsupported syntax,
-then replaces only those four Endpoints definitions with aliases of the
-Time types. The linked file records the SHA-256 of the raw compiler output.
+`executor/src/image.rs`, and Seeded and Endpoints both extract
+`RoutingSkew` from `executor/src/seeded_matrix.rs`. Aeneas gives their
+discriminant instances the same Lean names. [The extraction check](share-types.py)
+compares each pair of fresh declarations by Rust path, source start,
+representation (`u8` or `isize`) and ordered fieldless variants. It
+rejects any disagreement or unsupported syntax, then replaces only those
+five Endpoints definitions with aliases of the executor types. The linked file records the SHA-256 of the raw compiler output.
 
 CI compares the resulting type files and the unmodified function files
 byte for byte, including source locations. When Rust changes, run

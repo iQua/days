@@ -61,7 +61,8 @@ group, reason = sys.argv[3:]
 source = f"Proof/{group}/{module}.lean"
 failure = f"Some required targets logged failures:\n- Proof.{group}.{module}\nerror: build failed"
 error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
-if (f"PASS extraction of Proof/{group} from days\n" not in log or failure not in log
+package = Path("proofs", "Proof", group, "roots").read_text().split()[0]
+if (f"PASS extraction of Proof/{group} from {package}\n" not in log or failure not in log
     or not error or error[1] != source
     or not error[3].startswith(reason)):
     sys.exit(f"Expected proof failure in {source}\n" + log[-5000:])

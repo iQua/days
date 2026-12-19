@@ -1,0 +1,38 @@
+# A seeded Zipf(1) all-to-all with three distinct choices among eight experts per token,
+# the parameters of executor/tests/seeded_experts.rs. Bound to the Lean matrix proof by
+# tests/seeded_witness.rs.
+seed = 26
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
+hosts = [0, 1, 2, 3]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+name = "dispatch"
+collective_type = "AllToAll"
+flow_type = "TCP"
+flow_count = 4
+sources = [0, 1, 2, 3]
+
+[collective.alltoall]
+seed = 11
+matrix = 3
+group = 1
+experts = 8
+topk = 3
+tokens = 2
+bytes_per_copy = 2
+
+[collective.traffic]
+initial_delay = 0.0
+size = 12
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

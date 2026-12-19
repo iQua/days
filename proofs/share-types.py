@@ -1,4 +1,4 @@
-"""Link the compiler's fieldless collective enums to the executor's definitions."""
+"""Link the compiler's fieldless executor enums to the executor's own definitions."""
 
 import re
 import sys
@@ -6,9 +6,9 @@ from hashlib import sha256
 from pathlib import Path
 
 
-def read_enum(text, name, *, external):
-    rust = f"days_executor::image::{name}"
-    ty = f"days_executor.image.{name}" if external else f"image.{name}"
+def read_enum(text, module, name, repr, *, external):
+    rust = f"days_executor::{module}::{name}"
+    ty = f"days_executor.{module}.{name}" if external else f"{module}.{name}"
     marker = f"/-- [{rust}]\n"
     if text.count(marker) != 1:
         sys.exit(f"Expected one declaration of {rust}")
@@ -20,9 +20,9 @@ def read_enum(text, name, *, external):
     # same declaration, with the same representation and implicit ordinals.
     pattern = f"    Name pattern: [{rust}]\n" if external else ""
     attr = f', rust_type "{rust}"' if external else ""
-    header = f"@[discriminant u8{attr}]\ninductive {ty} where\n"
+    header = f"@[discriminant {repr}{attr}]\ninductive {ty} where\n"
     match = re.fullmatch(
-        r"    Source: 'executor/src/image\.rs', lines (\d+:\d+)-\d+:\d+\n"
+        rf"    Source: 'executor/src/{module}\.rs', lines (\d+:\d+)-\d+:\d+\n"
         + re.escape(pattern + "    Visibility: public -/\n" + header)
         + rf"((?:\| \w+ : {re.escape(ty)}\n)+)",
         block + "\n",
@@ -33,25 +33,27 @@ def read_enum(text, name, *, external):
     return (match[1], variants), header + match[2].removesuffix("\n")
 
 
-time, endpoints = map(Path, sys.argv[1:])
-owner = time.read_bytes().decode()
+time, seeded, endpoints = map(Path, sys.argv[1:])
+owners = {"Time": time.read_bytes().decode(), "Seeded": seeded.read_bytes().decode()}
 raw = endpoints.read_bytes()
 compiler = raw.decode()
 anchor = "public import Aeneas\n"
 if compiler.count(anchor) != 1:
     sys.exit("Expected the Aeneas import in Endpoints")
-link = f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\npublic import Proof.Time.RawTypes\n"
+link = (f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\n"
+        "public import Proof.Time.RawTypes\npublic import Proof.Seeded.Types\n")
 compiler = compiler.replace(anchor, anchor + link)
-for name in (
-    "CollectiveAlgorithm",
-    "CollectivePhase",
-    "CollectiveChunkPolicy",
-    "CollectiveChannelPolicy",
+for owner, module, name, repr in (
+    ("Time", "image", "CollectiveAlgorithm", "u8"),
+    ("Time", "image", "CollectivePhase", "u8"),
+    ("Time", "image", "CollectiveChunkPolicy", "u8"),
+    ("Time", "image", "CollectiveChannelPolicy", "u8"),
+    ("Seeded", "seeded_matrix", "RoutingSkew", "isize"),
 ):
-    original, _ = read_enum(owner, name, external=False)
-    imported, body = read_enum(compiler, name, external=True)
+    original, _ = read_enum(owners[owner], module, name, repr, external=False)
+    imported, body = read_enum(compiler, module, name, repr, external=True)
     if original != imported or compiler.count(body) != 1:
-        sys.exit(f"Conflicting declarations of days_executor::image::{name}")
-    alias = f"abbrev days_executor.image.{name} := RustTime.image.{name}"
+        sys.exit(f"Conflicting declarations of days_executor::{module}::{name}")
+    alias = f"abbrev days_executor.{module}.{name} := Rust{owner}.{module}.{name}"
     compiler = compiler.replace(body, alias)
 endpoints.write_bytes(compiler.encode())
