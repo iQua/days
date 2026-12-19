@@ -45,6 +45,14 @@ CPU-1 and CPU-16 exercise the same backend.
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
   rows. Packet residency and the handler wiring are not yet proved.
+- [Strict priority](Proof/Sp/ASSUMPTIONS.md) has zero known
+  counterexamples to the local order, admission, service and typed
+  observation statements. The caller binds immutable descriptors,
+  validated routes and positions, sequence operations, current PFC
+  state and the same egress throughout a step. A split-priority flow
+  must pass the reverse-egress check for the kind-free SP projection.
+  Credit grants, scheduler dispatch and complete trace joins remain
+  separate obligations.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.

@@ -1,0 +1,85 @@
+import Proof.Sp.Capture
+import Proof.Sp.Physical
+
+/-! At the 753 ns checkpoint the only resident packet is a CNP.
+Link 5 has no transmission in progress. Link 2 is already serving the
+CNP, so neither the data class nor an empty busy slot would suffice. -/
+namespace SpProof.Witness
+
+open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.mechanism_trace
+open RustTime.validate.sp RustTime.scalar
+open PfcControl.Validated.Witness (reader items enumeration)
+
+def switches : Slots := fun l =>
+  if l = 5#u64 then some none else if l = 2#u64 then some (some cnp) else none
+def monitors : Monitor Unit := reader fun _ => switches
+def scratch := Slice.from [false, false, false, false, false, false] (by simp; scalar_tac)
+def position : PfcControl.Scope.Position Unit := reader fun _ _ => 3#usize
+def events := Slice.from [complete] (by simp; scalar_tac)
+
+private theorem reverse : Reverse split scratch monitors () switches := by
+  refine ⟨?_, fun _ _ _ => rfl⟩
+  intro l h
+  change l ∈ [1#u64, 5#u64, 2#u64] at h
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl <;> decide
+
+private theorem reserved : ReservedFrom split switches [] 1 := by
+  intro j pos bound
+  change j < 3 at bound
+  have idx : j = 1 ∨ j = 2 := by omega
+  rcases idx with rfl | rfl
+  · change Safe split switches [] 1 5#u64
+    rw [Safe, show switches 5#u64 = some none from rfl]
+    intro b h
+    cases h
+    exact Or.inr ⟨by decide, by simp, by simp [serving]⟩
+  · change Safe split switches [] 2 2#u64
+    rw [Safe, show switches 2#u64 = some (some cnp) from rfl]
+    intro b h
+    cases h
+    refine Or.inr ⟨by decide, by simp, ?_⟩
+    change ∀ c ∈ some 1, c = 1
+    simp
+
+def FeedbackChecked : Prop :=
+  (∃ marked start reset,
+    mark scratch split.route.deref true = ok marked ∧
+    RustTime.validate.pfc.scope.first items position [cnp] () = ok start ∧
+    ambiguous monitors split marked start () = ok none ∧
+    mark marked split.route.deref false = ok reset ∧ reset.val = scratch.val) ∧
+  ReservedFrom split switches [] 1 ∧
+  sp_physical split 2#u64 = ok 1#u8 ∧ split.packet_priority cnp.kind = ok 1#u8 ∧
+  sp_departure events 2#u64 cnp.id = ok (some 758#u64) ∧
+  ∃ q c v, sp_packet 2#u64 feedbackTable cnp = ok (.Ok (q, c, v)) ∧
+    fields q c v 1 = project feedbackTable (split, cnp)
+
+theorem feedback_checked : FeedbackChecked := by
+  have empty : Marks scratch [] := by
+    intro j h
+    rw [List.getElem?_eq_getElem h]
+    change j < 6 at h
+    have cases' : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 := by omega
+    rcases cases' with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+  have bounds : ∀ l ∈ split.route.val, l.val < scratch.val.length := by
+    intro l h
+    change l ∈ [0#u64, 3#u64, 4#u64] at h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with rfl | rfl | rfl <;> decide
+  obtain ⟨marked, start, out, reset, set, first, run, iff, clear, clean⟩ :=
+    check_m4 (location := position) (index := ()) (pos := fun _ => 3#usize)
+      (by decide) empty bounds reverse (enumeration [cnp]) (fun _ _ => rfl)
+  have passed : out = none := iff.mpr reserved
+  have source : SwitchLink split 2#u64 := fun _ => ⟨2, by decide, rfl⟩
+  have atLink : TrafficAt split switches [] cnp 2#u64 := by
+    change 2#u64 ∈ [1#u64, 5#u64, 2#u64]
+    simp
+  obtain ⟨c, get, kind, eq⟩ := physical_refines reserved source ⟨some cnp, rfl⟩ rfl atLink
+  have physical : c = 1#u8 := UScalar.eq_of_val_eq eq
+  obtain ⟨q, k, v, row, _, _, view⟩ :=
+    packet_refines (t := feedbackTable) 2#u64 cnp (by simp [feedbackTable])
+  exact ⟨⟨marked, start, reset, set, first, passed ▸ run, clear, clean⟩, reserved,
+    physical ▸ get, physical ▸ kind, departure_refines events 2#u64 cnp.id,
+    q, k, v, row, view 1⟩
+
+end SpProof.Witness

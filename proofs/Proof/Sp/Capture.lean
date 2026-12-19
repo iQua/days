@@ -1,0 +1,108 @@
+import Proof.Sp.Record
+import Proof.Sp.Select
+import Proof.Pfc.SwitchCapture
+import Proof.Pfc.ValidatedCapture
+
+/-! Raw cut inputs and their observations. The checked-in Rust witness
+restarts unedited Scalar state and emits this data for comparison.
+The packet columns are computed from the specification and typed
+descriptors, independently of the CSV writer. -/
+namespace SpProof.Witness
+
+open Aeneas Aeneas.Std RustTime.event RustTime.image
+open PfcControl.Switch.Witness
+open PfcControl.Reception.Witness.Fifo (flow0 flow1)
+open PfcControl.HostRole.Witness (EventRow eventRow FlowRow flowRow)
+
+structure Bypass where
+  priorities : List Nat
+  slot : Nat
+  seed : Nat
+  flows : List FlowRow
+  before : Snapshot
+  after : Snapshot
+  arrivals : List (List Nat)
+  events : List EventRow
+  rows : List (List String)
+  deriving DecidableEq
+
+structure Feedback where
+  flow : FlowRow
+  priorities : List Nat
+  links : Nat
+  slots : List (List Nat)
+  pending : List (List Nat)
+  cnp : List Nat
+  rows : List (List String)
+  deriving DecidableEq
+
+structure Capture where
+  bypass : Bypass
+  feedback : Feedback
+  deriving DecidableEq
+
+def priorities := Slice.from [2#u64, 1#u64] (by simp; scalar_tac)
+def initialQueue := [inputB 1#u64, inputB 19#u64, inputB 37#u64, inputB 55#u64, inputB 73#u64]
+def high := inputA 90#u64
+def low := inputB 91#u64
+def physical := high :: (initialQueue ++ [low])
+def history := initialQueue ++ [high, low]
+def finalQueue := high :: (initialQueue.tail ++ [low])
+
+def firstIn := owner 7000#u64 0#u16 5#u64 17#u64 .RemoteArrival 90#u64
+def secondIn := owner 7000#u64 0#u16 7#u64 17#u64 .RemoteArrival 91#u64
+def doneEvent := owner 7000#u64 1#u16 14#u64 13#u64 .TxComplete 72#u64
+def ready := owner 7000#u64 2#u16 14#u64 15#u64 .TxReady 1#u64
+
+def split : FlowDescriptor :=
+  ⟨0#u64, 0#u64, 1#u64, 0#u8, 1#u8,
+    alloc.vec.Vec.from [0#u64, 3#u64, 4#u64] (by simp; scalar_tac),
+    alloc.vec.Vec.from [1#u64, 5#u64, 2#u64] (by simp; scalar_tac)⟩
+def trigger := 0#u64
+def cnp : PacketDescriptor := ⟨1#u64, 0#u64, 64#u64, false, .DcqcnCnp ⟨trigger⟩⟩
+def feedbackTable := Slice.from [7#u64] (by simp; scalar_tac)
+def complete : Event := ⟨⟨758#u64, 1#u16, 2#u64, 1#u64⟩, 2#u64, .TxComplete, cnp.id⟩
+
+private def columns (e : Option Event) : List String :=
+  match e with
+  | none => ["", "", "", ""]
+  | some a => [a.key.time_ns.val, a.key.phase.val, a.key.origin_node.val,
+      a.key.origin_seq.val].map toString
+
+private def row (node rate : Nat) (t : Slice U64) (e : Option Event) (kind : String)
+    (deadline : Option Nat) (x : Entry) : List String :=
+  let p := project t x
+  columns e ++ [kind, toString (SpSpec.schedulerId node 0), toString (table t).length,
+    toString p.key.2, toString p.key.1, toString p.classId, toString p.priority,
+    toString p.sizeBytes, (deadline.map toString).getD "", toString node, "0",
+    toString p.pfcPriority, toString rate]
+
+def pausedRows : List (List String) :=
+  let data := row 14 8000000000 priorities
+  [["", "", "", "", "initial_pause", toString (SpSpec.schedulerId 14 0),
+      "", "", "", "", "", "", "", "14", "0", "3", "8000000000"],
+    data none "initial_in_service" (some 7000) crossed] ++
+    initialQueue.map (data none "initial_queued" none) ++
+    [data (some firstIn) "enqueue" none high, data (some secondIn) "enqueue" none low,
+      data (some doneEvent) "depart" (some 7000) crossed,
+      data (some ready) "schedule" (some 8000) (inputB 1#u64)]
+
+def bypassCut : Bypass :=
+  ⟨table priorities, 10, 16, [flowRow flow0, flowRow flow1],
+    snapshot initialQueue 72#u64 4#u64 15#u64 held (meters 0#u64 false),
+    snapshot finalQueue 1#u64 5#u64 18#u64 held (meters 1000#u64 false),
+    [dataRow high, dataRow low], [firstIn, secondIn, doneEvent, ready].map eventRow, pausedRows⟩
+
+def feedbackCut : Feedback :=
+  let data := row 2 100000000000 feedbackTable
+  let time := complete.key.time_ns.val
+  ⟨flowRow split, table feedbackTable, 6, [[5, 5, 0], [2, 2, cnp.id.val + 1]],
+    [[complete.target.val, complete.payload.val, time, complete.key.phase.val,
+      complete.key.origin_node.val, complete.key.origin_seq.val]],
+    [cnp.id.val, cnp.flow.val, cnp.size_bytes.val, trigger.val],
+    [data none "initial_in_service" (some time) (split, cnp),
+      data (some complete) "depart" (some time) (split, cnp)]⟩
+
+def captured : Capture := ⟨bypassCut, feedbackCut⟩
+
+end SpProof.Witness
