@@ -1659,7 +1659,7 @@ structure scalar.queue.Waiting (Self : Type _) where
 def scalar.ecn_ramp_action.closure := Std.U64 × Std.U64 × Std.U64 × Std.U64
 
 /-- [days_executor::scalar::queue::arrive::{closure}]
-    Source: 'executor/src/scalar/queue.rs', lines 106:8-110:9 -/
+    Source: 'executor/src/scalar/queue.rs', lines 107:8-111:9 -/
 def scalar.queue.arrive.closure (K : Type _) (C : Type _) (T2 : Type _) :=
   model.DropMarkPolicy × Std.U64 × Std.U64 × Std.U64 ×
   image.PacketDescriptor × Std.U64 × event.Event × Std.U64

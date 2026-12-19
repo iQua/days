@@ -6515,7 +6515,7 @@ def scalar.queue.decide
     ok (core.result.Result.Ok qaa)
 
 /-- [days_executor::scalar::queue::arrive::{impl core::ops::function::FnOnce<(), core::result::Result<days_executor::scalar::QueueAdmissionAction, days_executor::scalar::ExecutionError>> for days_executor::scalar::queue::arrive::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, K, C, T2>}::call_once]:
-    Source: 'executor/src/scalar/queue.rs', lines 106:8-110:9 -/
+    Source: 'executor/src/scalar/queue.rs', lines 107:8-111:9 -/
 def
   scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once
   {K : Type _} {C : Type _} {T2 : Type _} (pfcorderLaneInst :
@@ -6528,7 +6528,7 @@ def
   scalar.queue.decide dmp i i1 i2 pd i3 e i4
 
 /-- Trait implementation: [days_executor::scalar::queue::arrive::{impl core::ops::function::FnOnce<(), core::result::Result<days_executor::scalar::QueueAdmissionAction, days_executor::scalar::ExecutionError>> for days_executor::scalar::queue::arrive::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, K, C, T2>}]
-    Source: 'executor/src/scalar/queue.rs', lines 106:8-110:9 -/
+    Source: 'executor/src/scalar/queue.rs', lines 107:8-111:9 -/
 @[reducible]
 def
   scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError
@@ -6543,7 +6543,7 @@ def
 }
 
 /-- [days_executor::scalar::queue::arrive]:
-    Source: 'executor/src/scalar/queue.rs', lines 78:0-121:1 -/
+    Source: 'executor/src/scalar/queue.rs', lines 78:0-122:1 -/
 def scalar.queue.arrive
   {K : Type _} {C : Type _} {T2 : Type _} (pfcorderLaneInst :
   scalar.pfc.order.Lane K) (pfcreceptionControllersInst :
@@ -6582,7 +6582,7 @@ def scalar.queue.arrive
   | core.result.Result.Err _ => ok (admission, b, pending1, dropped1, waiting)
 
 /-- [days_executor::scalar::queue::head]:
-    Source: 'executor/src/scalar/queue.rs', lines 126:0-143:1 -/
+    Source: 'executor/src/scalar/queue.rs', lines 127:0-144:1 -/
 def scalar.queue.head
   {T0 : Type _} {T1 : Type _} (pfchostQueueInst : scalar.pfc.host.Queue T0)
   (coreopsfunctionFnOnceT1TuplePayloadIdResultTupleExecutionErrorInst :
@@ -6633,7 +6633,7 @@ def scalar.queue.head
     ok (r1, waiting1, busy, bytes)
 
 /-- [days_executor::scalar::queue::aqm_record]:
-    Source: 'executor/src/scalar/queue.rs', lines 147:0-172:1 -/
+    Source: 'executor/src/scalar/queue.rs', lines 148:0-173:1 -/
 def scalar.queue.aqm_record
   (parent : event.Event) (queue_id : Std.U64) (bytes : Std.U64)
   (packet : image.PacketDescriptor) (policy : model.EcnRampPolicy)

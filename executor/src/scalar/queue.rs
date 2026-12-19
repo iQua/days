@@ -103,6 +103,7 @@ pub(in crate::scalar) fn arrive<K: order::Lane, C: reception::Controllers>(
         port,
         pending,
         dropped,
+        #[inline(always)]
         move || {
             decide(
                 policy, capacity, count, bytes, packet, seed, parent, queue_id,
