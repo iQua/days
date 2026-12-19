@@ -7,8 +7,8 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, Event, EventKey, EventKind, FlowGeneratorKind, NodeKind, ObservationMode,
-    SimulationImage, StageRole, run_scalar_with_observations, validate,
+    Backend, Event, EventKey, EventKind, FlowGeneratorKind, NodeKind, ObservationMode, PacketKind,
+    SimulationImage, StageRole, ValidatedImage, run_scalar_with_observations, validate,
 };
 
 fn lower(name: &str) -> SimulationImage {
@@ -160,6 +160,79 @@ fn a_pause_parked_pair_owns_no_tick_at_any_time() {
         }
     }
     assert!(parked > 0, "no checkpoint held a pause-parked pair");
+}
+
+/// A zero-frontier NACK can restart an idle pacer. Even a stale ACK or generic
+/// feedback changes the sender's arrival count before the stage is released.
+#[test]
+fn feedback_requires_a_released_roce_stage() {
+    // The first ACK is in flight. The next stage uses the same reverse route.
+    let mut image = checkpoint(&lower("roce/roce_compute_dag.toml"), 36_001);
+    let (index, active, mut header) = image
+        .initial_packets
+        .iter()
+        .enumerate()
+        .find_map(|(i, packet)| match packet.kind {
+            PacketKind::RoceAck(header) => Some((i, packet.flow, header)),
+            _ => None,
+        })
+        .unwrap();
+    let flow = &image.flows[active.0 as usize];
+    let host = &image.host_states[image.nodes[flow.source.0 as usize].state_slot as usize];
+    let (gated, _) = host
+        .generators_with_stages()
+        .find(|(g, stage)| {
+            matches!(g.kind, FlowGeneratorKind::Roce(_))
+                && stage.is_some_and(|s| !s.activated)
+                && image.flows[g.flow.0 as usize].reverse_route == flow.reverse_route
+        })
+        .unwrap();
+    header.acknowledgment = 0;
+    for kind in [
+        PacketKind::RoceAck(header),
+        PacketKind::RoceNack(header),
+        PacketKind::Feedback,
+    ] {
+        image.initial_packets[index].kind = kind;
+        for backend in [
+            Backend::Scalar,
+            Backend::Cpu { workers: 1 },
+            Backend::Cpu { workers: 16 },
+            Backend::Metal,
+            Backend::Cuda,
+        ] {
+            image.initial_packets[index].flow = active;
+            validate(&image, backend).expect("the released stage may receive feedback");
+            image.initial_packets[index].flow = gated.flow;
+            let error =
+                validate(&image, backend).expect_err("the gated stage cannot receive feedback");
+            assert!(
+                error.to_string().contains("unreleased RoCE stage"),
+                "{error}"
+            );
+            assert_eq!(
+                ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                error
+            );
+        }
+    }
+}
+
+/// A PAUSE addresses a link, even when the frame names a gated flow.
+#[test]
+fn pfc_can_name_an_unreleased_roce_stage() {
+    let mut image = checkpoint(&lower("roce/roce_ring_release_paused.toml"), 335_827);
+    let (slot, position, _) = roce_stage_slots(&image)
+        .into_iter()
+        .find(|&(_, _, activated)| !activated)
+        .unwrap();
+    let frame = image
+        .initial_packets
+        .iter_mut()
+        .find(|p| matches!(p.kind, PacketKind::Pfc(header) if header.pause))
+        .unwrap();
+    frame.flow = image.host_states[slot].generators[position].flow;
+    validate(&image, Backend::Scalar).expect("the PAUSE never reaches the sender's feedback path");
 }
 
 /// A gated stage retains its pristine state until release.

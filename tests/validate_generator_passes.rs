@@ -9,7 +9,9 @@
 use std::path::PathBuf;
 
 use days::scenario::compile_config;
-use days_executor::{Backend, SimulationImage, take_generator_passes_for_testing, validate};
+use days_executor::{
+    Backend, PacketKind, SimulationImage, run_scalar, take_generator_passes_for_testing, validate,
+};
 
 /// Each of the `k` RoCE RingAllReduce collectives spans five hosts and adds `2 × (5 − 1) = 8`
 /// stage queue pairs per host, for `40 × k` receivers in total.
@@ -57,25 +59,40 @@ fn roce_receivers(image: &SimulationImage) -> usize {
         .sum()
 }
 
+fn validation_passes(image: &SimulationImage) -> usize {
+    take_generator_passes_for_testing();
+    validate(image, Backend::Metal).expect("the image validates");
+    take_generator_passes_for_testing()
+}
+
 #[test]
 fn validation_passes_over_each_host_generator_table_a_fixed_number_of_times() {
     let mut passes = Vec::new();
     for k in [2, 8] {
-        let image = ring_image(k);
+        let mut image = ring_image(k);
         assert_eq!(roce_receivers(&image), 40 * k, "8k receivers per host");
-        take_generator_passes_for_testing();
-        validate(&image, Backend::Metal).expect("the image validates");
-        passes.push((
-            k,
-            image.host_states.len(),
-            take_generator_passes_for_testing(),
-        ));
+        let fresh = validation_passes(&image);
+
+        // Only a running ring exercises the per-reply sender lookup.
+        let run = run_scalar(&image, Some(100_000)).unwrap();
+        image.host_states = run.host_states;
+        image.switch_states = run.switch_states;
+        image.initial_packets = run.resident_packets;
+        image.initial_events = run.pending_events;
+        assert!(
+            image
+                .initial_packets
+                .iter()
+                .any(|p| matches!(p.kind, PacketKind::RoceAck(_)))
+        );
+        let running = validation_passes(&image);
+        passes.push((k, image.host_states.len(), fresh, running));
     }
     eprintln!("record=validate_generator_passes {passes:?}");
     assert!(
-        passes
-            .iter()
-            .all(|(_, hosts, count)| *count == PASSES_PER_HOST * hosts),
+        passes.iter().all(
+            |(_, hosts, fresh, running)| *fresh == PASSES_PER_HOST * hosts && fresh == running
+        ),
         "{PASSES_PER_HOST} passes per host, independent of the receivers: {passes:?}"
     );
 }
