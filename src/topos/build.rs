@@ -15,6 +15,7 @@ use crate::topos::config::{
 use crate::topos::rail::{RailProfile, RailTopology};
 
 pub(crate) mod endpoints;
+pub(crate) mod fat_tree;
 pub(crate) mod grid;
 
 /// Structural identity of a built topology.
@@ -199,28 +200,46 @@ trait TopologyBuilder {
 
 impl TopologyBuilder for FatTreeConfig {
     fn build(&self) -> Result<(UnGraph<usize, ()>, HostAttachments, TopologyProfile)> {
-        let k = u32::try_from(self.k)
-            .map_err(|_| TopologyError::NumericOverflow("FatTree k parameter overflow".into()))?;
-
-        validate_fattree_params(k)?;
         let hosts_per_edge = self.hosts_per_edge.unwrap_or(1);
-        validate_hosts_per_edge(k, hosts_per_edge)?;
+        let (leaves, cores, cables) =
+            fat_tree::admission(self.k, hosts_per_edge).map_err(|refusal| match refusal {
+                fat_tree::Refusal::Wide => {
+                    TopologyError::NumericOverflow("FatTree k parameter overflow".into())
+                }
+                fat_tree::Refusal::Odd => TopologyError::InvalidConfig("k must be even".into()),
+                fat_tree::Refusal::Zero => {
+                    TopologyError::InvalidConfig("k must be positive".into())
+                }
+                fat_tree::Refusal::Hosts => TopologyError::InvalidConfig(format!(
+                    "hosts_per_edge must be in 1..={} for k = {}, got {hosts_per_edge}",
+                    self.k / 2,
+                    self.k
+                )),
+                fat_tree::Refusal::Layer => {
+                    TopologyError::NumericOverflow("FatTree layer size".into())
+                }
+                fat_tree::Refusal::Switches => {
+                    TopologyError::NumericOverflow("FatTree switch count".into())
+                }
+                fat_tree::Refusal::Cables => {
+                    TopologyError::NumericOverflow("FatTree edge count".into())
+                }
+            })?;
         info!(
             "Building a FatTree topology with k = {} and {} host(s) per edge switch.",
-            k, hosts_per_edge
+            self.k, hosts_per_edge
         );
 
-        let (num_layer_switches, cores, edge_count) = calculate_fattree_params(k)?;
-        let edges = build_fattree_edges(num_layer_switches, k / 2, edge_count);
+        let edges = fat_tree::cables(leaves, self.k as u32 / 2, cables as usize);
         let graph = UnGraph::<usize, ()>::from_edges(&edges);
-        let hosts = create_fattree_host_list(num_layer_switches, hosts_per_edge)?;
+        let hosts = create_uniform_host_list(leaves as usize, hosts_per_edge)?;
 
         Ok((
             graph,
             hosts,
             TopologyProfile::FatTree {
-                edge_switches: u64::from(num_layer_switches),
-                aggregation_switches: u64::from(num_layer_switches),
+                edge_switches: u64::from(leaves),
+                aggregation_switches: u64::from(leaves),
                 core_switches: u64::from(cores),
             },
         ))
@@ -443,89 +462,6 @@ fn build_custom_graph(
     ))
 }
 
-fn validate_fattree_params(k: u32) -> Result<()> {
-    if !k.is_multiple_of(2) {
-        return Err(TopologyError::InvalidConfig("k must be even".into()));
-    }
-    if k == 0 {
-        return Err(TopologyError::InvalidConfig("k must be positive".into()));
-    }
-    Ok(())
-}
-
-fn validate_hosts_per_edge(k: u32, hosts_per_edge: usize) -> Result<()> {
-    let maximum = usize::try_from(k / 2)
-        .map_err(|_| TopologyError::NumericOverflow("FatTree k/2 overflow".into()))?;
-    if !(1..=maximum).contains(&hosts_per_edge) {
-        return Err(TopologyError::InvalidConfig(format!(
-            "hosts_per_edge must be in 1..={maximum} for k = {k}, got {hosts_per_edge}"
-        )));
-    }
-    Ok(())
-}
-
-/// Switches per non-core layer, cores, and undirected edges. Both graph index
-/// domains are u32. Check the complete ranges before constructing any edges.
-fn calculate_fattree_params(k: u32) -> Result<(u32, u32, usize)> {
-    let square = k
-        .checked_pow(2)
-        .ok_or_else(|| TopologyError::NumericOverflow("FatTree layer size".into()))?;
-    let cores = square / 4;
-    square
-        .checked_add(cores)
-        .ok_or_else(|| TopologyError::NumericOverflow("FatTree switch count".into()))?;
-    let layer = square / 2;
-    let edges = layer
-        .checked_mul(k)
-        .ok_or_else(|| TopologyError::NumericOverflow("FatTree edge count".into()))?;
-    Ok((layer, cores, edges as usize))
-}
-
-fn build_fattree_edges(
-    num_layer_switches: u32,
-    layer_switches_per_pod: u32,
-    edge_count: usize,
-) -> Vec<(u32, u32)> {
-    let mut edges = Vec::with_capacity(edge_count);
-
-    // Edge to aggregation layer connections
-    build_edge_to_aggregation_connections(&mut edges, num_layer_switches, layer_switches_per_pod);
-
-    // Aggregation to core layer connections
-    build_aggregation_to_core_connections(&mut edges, num_layer_switches, layer_switches_per_pod);
-
-    edges
-}
-
-fn build_edge_to_aggregation_connections(
-    edges: &mut Vec<(u32, u32)>,
-    num_layer_switches: u32,
-    layer_switches_per_pod: u32,
-) {
-    for edge_id in 0..num_layer_switches {
-        let pod_id = edge_id / layer_switches_per_pod;
-        let agg_start = num_layer_switches + pod_id * layer_switches_per_pod;
-        edges.extend(
-            (agg_start..agg_start + layer_switches_per_pod).map(|agg_id| (edge_id, agg_id)),
-        );
-    }
-}
-
-fn build_aggregation_to_core_connections(
-    edges: &mut Vec<(u32, u32)>,
-    num_layer_switches: u32,
-    layer_switches_per_pod: u32,
-) {
-    let core_switches_per_agg = layer_switches_per_pod;
-    for agg_id in num_layer_switches..2 * num_layer_switches {
-        let core_group = agg_id % layer_switches_per_pod;
-        let core_start = 2 * num_layer_switches + core_group * core_switches_per_agg;
-        edges.extend(
-            (core_start..core_start + core_switches_per_agg).map(|core_id| (agg_id, core_id)),
-        );
-    }
-}
-
 fn validate_torus_params(dimension: u32, nodes_per_dim: u32) -> Result<()> {
     if !(1..=3).contains(&dimension) {
         return Err(TopologyError::UnsupportedDimension(dimension));
@@ -546,15 +482,6 @@ fn torus_counts(dimension: u32, nodes_per_dim: u32) -> Result<(usize, usize)> {
         .checked_mul(dimension)
         .ok_or_else(|| TopologyError::NumericOverflow("Torus edge count".into()))?;
     Ok((nodes as usize, edges as usize))
-}
-
-fn create_fattree_host_list(
-    edge_switch_count: u32,
-    hosts_per_edge: usize,
-) -> Result<HostAttachments> {
-    let edge_switch_count = usize::try_from(edge_switch_count)
-        .map_err(|_| TopologyError::NumericOverflow("Edge switch count overflow".into()))?;
-    create_uniform_host_list(edge_switch_count, hosts_per_edge)
 }
 
 // At u32::MAX hosts, even one switch link pushes the egress slots beyond u32.
@@ -581,17 +508,7 @@ fn create_uniform_host_list(
     hosts.try_reserve_exact(host_count).map_err(|error| {
         TopologyError::NumericOverflow(format!("Host list allocation: {error}"))
     })?;
-    for host_ordinal in 0..hosts_per_switch {
-        let host_base = host_ordinal
-            .checked_mul(switch_count)
-            .ok_or_else(|| TopologyError::NumericOverflow("Host identity overflow".into()))?;
-        for switch_id in 0..switch_count {
-            let host_id = host_base
-                .checked_add(switch_id)
-                .ok_or_else(|| TopologyError::NumericOverflow("Host identity overflow".into()))?;
-            hosts.push(HostAttachment { host_id, switch_id });
-        }
-    }
+    let hosts = fat_tree::attachments(hosts, switch_count, hosts_per_switch);
     HostAttachments::new(hosts, hosts_per_switch > 1)
 }
 
@@ -692,11 +609,8 @@ mod tests {
     #[test]
     fn graph_edge_counts_must_fit_even_when_vertices_fit() {
         // Check the arithmetic alone, without building multi-billion-edge graphs.
-        assert!(calculate_fattree_params(2046).is_ok());
-        assert!(matches!(
-            calculate_fattree_params(2048),
-            Err(TopologyError::NumericOverflow(_))
-        ));
+        assert!(fat_tree::admission(2046, 1).is_ok());
+        assert_eq!(fat_tree::admission(2048, 1), Err(fat_tree::Refusal::Cables));
         assert!(torus_counts(2, 46340).is_ok());
         assert!(matches!(
             torus_counts(2, 46341),

@@ -29,6 +29,7 @@ use petgraph::graph::{NodeIndex, UnGraph};
 use petgraph::visit::EdgeRef;
 use serde::Deserialize;
 
+pub(crate) mod fat_tree;
 mod shortest;
 
 #[cfg(test)]
@@ -246,77 +247,6 @@ impl ShortestPath {
         ShortestPath { graph }
     }
 
-    fn has_fat_tree_layout(
-        graph: &UnGraph<usize, ()>,
-        num_layer_switches: usize,
-        switches_per_pod: usize,
-        num_pods: usize,
-    ) -> bool {
-        let expected_edge_count = num_layer_switches
-            .checked_mul(switches_per_pod)
-            .and_then(|edge_to_agg| edge_to_agg.checked_mul(2));
-        if graph.edge_count() != expected_edge_count.unwrap_or(usize::MAX) {
-            return false;
-        }
-
-        let core_start = 2 * num_layer_switches;
-
-        for edge_id in 0..num_layer_switches {
-            let pod = edge_id / switches_per_pod;
-            let agg_base = num_layer_switches + pod * switches_per_pod;
-
-            for agg_offset in 0..switches_per_pod {
-                if !graph.contains_edge(
-                    NodeIndex::new(edge_id),
-                    NodeIndex::new(agg_base + agg_offset),
-                ) {
-                    return false;
-                }
-            }
-        }
-
-        for agg_id in num_layer_switches..core_start {
-            let agg_rel = agg_id - num_layer_switches;
-            let pod = agg_rel / switches_per_pod;
-            let group = agg_rel % switches_per_pod;
-            let edge_base = pod * switches_per_pod;
-
-            for edge_offset in 0..switches_per_pod {
-                if !graph.contains_edge(
-                    NodeIndex::new(agg_id),
-                    NodeIndex::new(edge_base + edge_offset),
-                ) {
-                    return false;
-                }
-            }
-
-            for core_offset in 0..switches_per_pod {
-                if !graph.contains_edge(
-                    NodeIndex::new(agg_id),
-                    NodeIndex::new(core_start + group * switches_per_pod + core_offset),
-                ) {
-                    return false;
-                }
-            }
-        }
-
-        for core_id in core_start..graph.node_count() {
-            let core_rel = core_id - core_start;
-            let group = core_rel / switches_per_pod;
-
-            for pod in 0..num_pods {
-                if !graph.contains_edge(
-                    NodeIndex::new(core_id),
-                    NodeIndex::new(num_layer_switches + pod * switches_per_pod + group),
-                ) {
-                    return false;
-                }
-            }
-        }
-
-        true
-    }
-
     fn fat_tree_params(graph: &UnGraph<usize, ()>) -> Option<(usize, usize, usize)> {
         #[cfg(test)]
         if FILLING_ROUTE_CHUNK.with(std::cell::Cell::get) {
@@ -325,24 +255,7 @@ impl ShortestPath {
             FAT_TREE_LAYOUT_CHECKS.with(|checks| checks.set(checks.get() + 1));
         }
 
-        let total_nodes = graph.node_count();
-        if total_nodes == 0 || !total_nodes.is_multiple_of(5) {
-            return None;
-        }
-
-        let num_layer_switches = total_nodes.checked_mul(2)? / 5;
-        let doubled = num_layer_switches.checked_mul(2)?;
-        let k = (doubled as f64).sqrt() as usize;
-        if k == 0 || k * k != doubled || !k.is_multiple_of(2) {
-            return None;
-        }
-
-        let switches_per_pod = k / 2;
-        if !Self::has_fat_tree_layout(graph, num_layer_switches, switches_per_pod, k) {
-            return None;
-        }
-
-        Some((num_layer_switches, switches_per_pod, k))
+        fat_tree::shape(graph)
     }
 
     pub fn try_compute_route_in(
@@ -928,47 +841,21 @@ pub fn compute_fat_tree_ecmp_route_table<K>(
 where
     K: Ord,
 {
-    let graph = canonical_routing_graph(graph);
-    let Some((num_layer_switches, switches_per_pod, _)) = ShortestPath::fat_tree_params(&graph)
-    else {
+    let Some((leaves, width, _)) = fat_tree::shape(graph) else {
         return Err(RouteTableError::UnsupportedTopology);
     };
-    let core_start = 2 * num_layer_switches;
-    let groups = switches_per_pod as u64;
 
     let mut ordered = Vec::new();
     for flow in flows {
-        let source = flow.source_switch.index();
-        let target = flow.target_switch.index();
-        if source >= num_layer_switches || target >= num_layer_switches {
-            ordered.push((flow.key, None));
-            continue;
-        }
-        let route = if source == target {
-            vec![NodeIndex::new(source)]
-        } else {
-            let group = (flow.flow_hash % groups) as usize;
-            let source_pod = source / switches_per_pod;
-            let target_pod = target / switches_per_pod;
-            let source_aggregation = num_layer_switches + source_pod * switches_per_pod + group;
-            if source_pod == target_pod {
-                vec![
-                    NodeIndex::new(source),
-                    NodeIndex::new(source_aggregation),
-                    NodeIndex::new(target),
-                ]
-            } else {
-                let core = ((flow.flow_hash >> 32) % groups) as usize;
-                vec![
-                    NodeIndex::new(source),
-                    NodeIndex::new(source_aggregation),
-                    NodeIndex::new(core_start + group * switches_per_pod + core),
-                    NodeIndex::new(num_layer_switches + target_pod * switches_per_pod + group),
-                    NodeIndex::new(target),
-                ]
-            }
-        };
-        ordered.push((flow.key, Some(route)));
+        let route = fat_tree::select(
+            leaves,
+            width,
+            flow.source_switch.index(),
+            flow.target_switch.index(),
+            flow.flow_hash,
+        )
+        .map(|path| path.into_iter().map(NodeIndex::new).collect::<Vec<_>>());
+        ordered.push((flow.key, route));
     }
 
     let first_duplicate = {

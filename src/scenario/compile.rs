@@ -44,10 +44,7 @@ use crate::topos::build::{
     build_graph_with_profile_from_str,
 };
 use crate::topos::rail::ServerLocality;
-use crate::topos::route::{
-    EcmpFlow, RouteTableError, RouteWorkers, compute_fat_tree_ecmp_route_table,
-    compute_shortest_path_route_table_with,
-};
+use crate::topos::route::{RouteTableError, RouteWorkers, compute_shortest_path_route_table_with};
 use days_executor::Inadmissible;
 
 /// Failure while lowering supported Days source configuration.
@@ -677,7 +674,33 @@ impl TrafficKey {
 
 /// The RoCE key a lowered `TrafficKind::Roce` ordinal names.
 fn roce_key(roce_keys: &[RoceTrafficKey], ordinal: u64) -> RoceTrafficKey {
-    roce_keys[usize::try_from(ordinal).expect("RoCE key ordinals index the key table")]
+    *entry(roce_keys, ordinal)
+}
+
+/// The entry a lowered ordinal names. Every lowered ordinal indexes its table.
+fn entry<T>(table: &[T], ordinal: u64) -> &T {
+    assert!(
+        ordinal < table.len() as u64,
+        "a lowered ordinal indexes its table"
+    );
+    &table[ordinal as usize]
+}
+
+/// The names and durations of the compute keys, as the flow seed reads them.
+trait ComputeNames {
+    /// The UTF-8 bytes of compute `compute`'s name.
+    fn name(&self, compute: u64) -> &[u8];
+    fn duration_ns(&self, compute: u64) -> u64;
+}
+
+impl ComputeNames for [ComputeKey] {
+    fn name(&self, compute: u64) -> &[u8] {
+        entry(self, compute).name.as_bytes()
+    }
+
+    fn duration_ns(&self, compute: u64) -> u64 {
+        entry(self, compute).duration_ns
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -745,6 +768,9 @@ impl From<FatTreeEcmpTrafficKey> for TrafficKey {
     }
 }
 
+/// The compute table of a key that is not a compute stage.
+const NO_COMPUTES: &[ComputeKey] = &[];
+
 /// Selects the compiler-identical fat-tree ECMP hash for an explicit flow.
 pub fn fat_tree_ecmp_explicit_flow_hash(
     seed: u64,
@@ -763,7 +789,7 @@ pub fn fat_tree_ecmp_explicit_flow_hash(
         },
         duplicate_ordinal,
     };
-    generator_seed(seed ^ 0x4543_4d50_5f48_4153, &key, &[], &[], &[])
+    generator_seed(seed ^ 0x4543_4d50_5f48_4153, &key, &[], NO_COMPUTES, &[])
 }
 
 /// Selects the compiler-identical fat-tree ECMP hash for one flow-set member.
@@ -791,7 +817,7 @@ pub fn fat_tree_ecmp_flow_set_member_hash(
         source,
         target,
     };
-    generator_seed(seed ^ 0x4543_4d50_5f48_4153, &key, &[], &[], &[])
+    generator_seed(seed ^ 0x4543_4d50_5f48_4153, &key, &[], NO_COMPUTES, &[])
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -951,6 +977,41 @@ impl routes::Flows for [FlowInput] {
     fn target(&self, index: usize) -> u64 {
         self[index].target
     }
+}
+
+/// The canonical flows' attachment switches and ECMP hashes, as the fat-tree router reads them.
+struct EcmpHashes<'a> {
+    flows: &'a [FlowInput],
+    attachments: &'a BTreeMap<u64, u64>,
+    /// The scenario seed with the ECMP tag mixed in.
+    seed: u64,
+    collectives: &'a [CollectiveKey],
+    computes: &'a [ComputeKey],
+    roce_keys: &'a [RoceTrafficKey],
+}
+
+impl routes::Hashes for EcmpHashes<'_> {
+    fn switch(&self, host: u64) -> usize {
+        self.attachments[&host] as usize
+    }
+
+    fn hash(&self, index: usize) -> u64 {
+        generator_seed(
+            self.seed,
+            &self.flows[index].key,
+            self.collectives,
+            self.computes,
+            self.roce_keys,
+        )
+    }
+}
+
+/// The refusal of a routed flow that no static route serves.
+fn unreachable_flow(flow: &FlowInput) -> CompileError {
+    CompileError::Unsupported(format!(
+        "unsupported unreachable flow {} -> {}; no static topology route exists",
+        flow.source, flow.target
+    ))
 }
 
 impl routes::Ordinals for BTreeMap<(u64, u64), u64> {
@@ -4524,14 +4585,13 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
     let flow_ids = CanonicalFlowIds::new(&flows)?;
     let routed_flows = flows.iter().enumerate().filter(|(_, flow)| flow.routed());
-    // SimAI hashes the feedback tuple independently, so it routes each flow itself once the
-    // descriptors exist. Other policies consume their route tables in flow order and reverse the
-    // forward switch path for feedback.
-    let simai = model.routing == RoutingPolicy::SimAiEcmp;
-    let route_table = match model.routing {
-        RoutingPolicy::ShortestPath => compute_shortest_path_route_table_with(
+    // ShortestPath consumes its route table in flow order and reverses the forward switch path for
+    // feedback. The ECMP policies route each flow themselves once the descriptors exist.
+    let shortest = model.routing == RoutingPolicy::ShortestPath;
+    let route_table = if shortest {
+        compute_shortest_path_route_table_with(
             graph,
-            routed_flows.clone().map(|(index, flow)| {
+            routed_flows.map(|(index, flow)| {
                 (
                     index,
                     NodeIndex::new(host_attachment_switches[&flow.source] as usize),
@@ -4539,54 +4599,26 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 )
             }),
             route_workers,
-        ),
-        // SimAI fills in the routes after the descriptors exist.
-        RoutingPolicy::SimAiEcmp => Ok(BTreeMap::new()),
-        RoutingPolicy::FatTreeEcmp => compute_fat_tree_ecmp_route_table(
-            graph,
-            routed_flows.map(|(index, flow)| EcmpFlow {
-                key: index,
-                source_switch: NodeIndex::new(host_attachment_switches[&flow.source] as usize),
-                target_switch: NodeIndex::new(host_attachment_switches[&flow.target] as usize),
-                // The hash stands in for a switch's header hash. It is taken from the flow's own
-                // semantic key, so it is a pure function of the scenario text.
-                flow_hash: generator_seed(
-                    model.seed ^ 0x4543_4d50_5f48_4153,
-                    &flow.key,
-                    &collective_table,
-                    &compute_table,
-                    &roce_keys,
-                ),
-            }),
-        ),
-    }
-    .map_err(|error| match error {
-        RouteTableError::Unreachable(index) => {
-            let flow = &flows[index];
-            CompileError::Unsupported(format!(
-                "unsupported unreachable flow {} -> {}; no static topology route exists",
-                flow.source, flow.target
-            ))
-        }
-        RouteTableError::DuplicateKey(_) => {
-            CompileError::Invalid("duplicate internal flow route key".to_string())
-        }
-        RouteTableError::UnsupportedTopology if model.routing == RoutingPolicy::ShortestPath => {
-            CompileError::Invalid("shortest-path certificate failed on the switch graph".to_owned())
-        }
-        RouteTableError::UnsupportedTopology => CompileError::Unsupported(
-            "unsupported `routing.policy = \"FatTreeEcmp\"` on a topology that is not a canonical \
-             fat tree; equal-cost multipath selection is defined only for the FatTree profile"
-                .to_owned(),
-        ),
-    })?;
+        )
+        .map_err(|error| match error {
+            RouteTableError::Unreachable(index) => unreachable_flow(&flows[index]),
+            RouteTableError::DuplicateKey(_) => {
+                CompileError::Invalid("duplicate internal flow route key".to_string())
+            }
+            RouteTableError::UnsupportedTopology => CompileError::Invalid(
+                "shortest-path certificate failed on the switch graph".to_owned(),
+            ),
+        })?
+    } else {
+        BTreeMap::new()
+    };
     let mut table_routes = route_table.into_iter();
     let mut flow_descriptors = flows
         .iter()
         .enumerate()
         .map(|(index, flow)| {
             let routed = flow.routed();
-            let (route, reverse_route) = if routed && !simai {
+            let (route, reverse_route) = if routed && shortest {
                 let (routed, switch_path) = table_routes
                     .next()
                     .expect("the route table holds every routed flow");
@@ -4614,34 +4646,61 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }
         })
         .collect::<Vec<_>>();
-    if simai {
-        // A serving fragment continues the ports of its private ordinal copy.
-        let mut ordinals = BTreeMap::new();
-        #[cfg(feature = "serving")]
-        if let Some(plan) = serving.as_deref_mut() {
-            ordinals = std::mem::take(&mut plan.ordinals);
+    let refused = |refusal| match refusal {
+        routes::Refusal::NotRail => CompileError::Unsupported(
+            "unsupported `routing.policy = \"SimAiEcmp\"` on a topology that is not the \
+             SpectrumX rail fabric"
+                .to_owned(),
+        ),
+        routes::Refusal::Endpoint => {
+            CompileError::Invalid("SimAI routes connect GPUs of the rail fabric".to_owned())
         }
-        routes::simai(
-            profile,
+        routes::Refusal::NotFatTree => CompileError::Unsupported(
+            "unsupported `routing.policy = \"FatTreeEcmp\"` on a topology that is not a canonical \
+             fat tree; equal-cost multipath selection is defined only for the FatTree profile"
+                .to_owned(),
+        ),
+        routes::Refusal::Unreachable(index) => unreachable_flow(&flows[index]),
+    };
+    match model.routing {
+        RoutingPolicy::ShortestPath => {}
+        RoutingPolicy::SimAiEcmp => {
+            // A serving fragment continues the ports of its private ordinal copy.
+            let mut ordinals = BTreeMap::new();
+            #[cfg(feature = "serving")]
+            if let Some(plan) = serving.as_deref_mut() {
+                ordinals = std::mem::take(&mut plan.ordinals);
+            }
+            routes::simai(
+                profile,
+                flows.as_slice(),
+                &mut ordinals,
+                ids,
+                flow_descriptors.as_mut_slice(),
+            )
+            .map_err(refused)?;
+            #[cfg(feature = "serving")]
+            if let Some(plan) = serving.as_deref_mut() {
+                plan.ordinals = ordinals;
+            }
+        }
+        RoutingPolicy::FatTreeEcmp => routes::fat_tree(
+            graph,
             flows.as_slice(),
-            &mut ordinals,
+            &EcmpHashes {
+                flows: &flows,
+                attachments: host_attachment_switches,
+                // The hash stands in for a switch's header hash. It is taken from the flow's own
+                // semantic key, so it is a pure function of the scenario text.
+                seed: model.seed ^ 0x4543_4d50_5f48_4153,
+                collectives: &collective_table,
+                computes: &compute_table,
+                roce_keys: &roce_keys,
+            },
             ids,
             flow_descriptors.as_mut_slice(),
         )
-        .map_err(|refusal| match refusal {
-            routes::Refusal::NotRail => CompileError::Unsupported(
-                "unsupported `routing.policy = \"SimAiEcmp\"` on a topology that is not the \
-                 SpectrumX rail fabric"
-                    .to_owned(),
-            ),
-            routes::Refusal::Endpoint => {
-                CompileError::Invalid("SimAI routes connect GPUs of the rail fabric".to_owned())
-            }
-        })?;
-        #[cfg(feature = "serving")]
-        if let Some(plan) = serving.as_deref_mut() {
-            plan.ordinals = ordinals;
-        }
+        .map_err(refused)?,
     }
     validate_input_bounds(&flows)?;
 
@@ -4767,7 +4826,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                             model.seed,
                             &flow.key,
                             &collective_table,
-                            &compute_table,
+                            compute_table.as_slice(),
                             &roce_keys,
                         ),
                         feedback: GeneratorFeedbackState {
@@ -4855,7 +4914,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                             model.seed,
                             &flow.key,
                             &collective_table,
-                            &compute_table,
+                            compute_table.as_slice(),
                             &roce_keys,
                         ),
                         feedback: GeneratorFeedbackState {
@@ -5055,7 +5114,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         model.seed,
                         &flow.key,
                         &collective_table,
-                        &compute_table,
+                        compute_table.as_slice(),
                         &roce_keys,
                     ),
                     feedback: GeneratorFeedbackState {
@@ -7484,12 +7543,13 @@ fn allocate_payload_id(
     })
 }
 
-/// `collectives` is the table a `FlowKey::CollectiveStage` indexes; other keys never read it.
-fn generator_seed(
+/// `collectives` is the table a `FlowKey::CollectiveStage` indexes and `computes` the one a
+/// `FlowKey::ComputeStage` indexes; other keys read neither.
+fn generator_seed<C: ComputeNames + ?Sized>(
     image_seed: u64,
     key: &FlowKey,
     collectives: &[CollectiveKey],
-    computes: &[ComputeKey],
+    computes: &C,
     roce_keys: &[RoceTrafficKey],
 ) -> u64 {
     let mut state = mix_seed(image_seed ^ 0x6a09_e667_f3bc_c909);
@@ -7505,7 +7565,7 @@ fn generator_seed(
                 state = mix_seed(state ^ u64::from(semantic.priority));
             }
             state = mix_traffic_seed(state, &semantic.traffic, roce_keys);
-            state = mix_seed(state ^ duplicate_ordinal);
+            state = mix_seed(state ^ *duplicate_ordinal);
         }
         FlowKey::SetMember {
             semantic,
@@ -7530,21 +7590,20 @@ fn generator_seed(
                 }
             }
             state = mix_traffic_seed(state, &semantic.traffic, roce_keys);
-            state = mix_seed(state ^ duplicate_ordinal);
-            state = mix_seed(state ^ member_ordinal);
-            state = mix_seed(state ^ source);
-            state = mix_seed(state ^ target);
+            state = mix_words(
+                state,
+                &[*duplicate_ordinal, *member_ordinal, *source, *target],
+            );
         }
         FlowKey::CollectiveStage {
             collective,
             duplicate_ordinal,
             stage,
         } => {
-            let semantic = &collectives[usize::try_from(*collective)
-                .expect("a collective ordinal indexes the in-memory collective table")];
+            let semantic = entry(collectives, *collective);
             state = mix_seed(state ^ 0x434f_4c4c_4543_5449);
             state = mix_seed(state ^ semantic.flow_count);
-            state = mix_seed(state ^ duplicate_ordinal);
+            state = mix_seed(state ^ *duplicate_ordinal);
             state = mix_seed(state ^ u64::from(stage.phase as u8));
             // Channel 0 mixes nothing, so every single-ring stage keeps its seed.
             if stage.channel != 0 {
@@ -7555,13 +7614,9 @@ fn generator_seed(
             state = mix_traffic_seed(state, &semantic.traffic, roce_keys);
         }
         FlowKey::ComputeStage { compute, rank } => {
-            let semantic = &computes[*compute as usize];
             state = mix_seed(state ^ 0x434f_4d50_5554_4500);
-            state = semantic
-                .name
-                .bytes()
-                .fold(state, |state, byte| mix_seed(state ^ u64::from(byte)));
-            state = mix_seed(state ^ semantic.duration_ns);
+            state = mix_bytes(state, computes.name(*compute));
+            state = mix_seed(state ^ computes.duration_ns(*compute));
             state = mix_seed(state ^ u64::from(*rank));
         }
     }
@@ -7588,10 +7643,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Tcp(TcpAlgorithm::Cubic) => mix_seed(state ^ 0x5450_435f_4355_4249),
         TrafficKind::Dcqcn(dcqcn) => {
             state = mix_seed(state ^ 0x4443_5143_4e00_0000);
-            for value in dcqcn.seed_words() {
-                state = mix_seed(state ^ value);
-            }
-            state
+            mix_words(state, &dcqcn.seed_words())
         }
         // The key's content, not its ordinal, so a queue pair's seed and ECMP route do not
         // depend on the other RoCE keys of the scenario.
@@ -7600,36 +7652,54 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
             state = mix_seed(state ^ 0x524f_4345_5f51_5000);
             // Mix the DCQCN controller words for a controlled pair. A line-rate pair contributes a
             // distinct tag and its feedback class.
-            match roce.control {
-                RoceControlKey::Dcqcn(dcqcn) => {
-                    for value in dcqcn.seed_words() {
-                        state = mix_seed(state ^ value);
-                    }
-                }
-                RoceControlKey::LineRate { feedback_priority } => {
-                    state = mix_seed(state ^ 0x4e4f_4343_4c49_4e45);
-                    state = mix_seed(state ^ u64::from(feedback_priority));
-                }
-            }
-            for value in [
-                roce.retransmit_timeout_ns,
-                roce.ack_every_packets,
-                roce.nack_interval_ns,
-                u64::from(roce.duplicate_ack.0),
-                roce.ack_size_bytes,
-            ] {
-                state = mix_seed(state ^ value);
-            }
+            state = match roce.control {
+                RoceControlKey::Dcqcn(dcqcn) => mix_words(state, &dcqcn.seed_words()),
+                RoceControlKey::LineRate { feedback_priority } => mix_words(
+                    state,
+                    &[0x4e4f_4343_4c49_4e45, u64::from(feedback_priority)],
+                ),
+            };
+            state = mix_words(
+                state,
+                &[
+                    roce.retransmit_timeout_ns,
+                    roce.ack_every_packets,
+                    roce.nack_interval_ns,
+                    u64::from(roce.duplicate_ack.0),
+                    roce.ack_size_bytes,
+                ],
+            );
             // Mix window parameters only for an active window so a disabled window leaves seeds
             // and ECMP routes unchanged.
             if roce.window_bytes != 0 {
-                for value in [roce.window_bytes, u64::from(roce.variable_window.0)] {
-                    state = mix_seed(state ^ value);
-                }
+                state = mix_words(
+                    state,
+                    &[roce.window_bytes, u64::from(roce.variable_window.0)],
+                );
             }
             state
         }
     }
+}
+
+/// Absorbs each word in turn with [`mix_seed`].
+fn mix_words(mut state: u64, words: &[u64]) -> u64 {
+    let mut index = 0;
+    while index < words.len() {
+        state = mix_seed(state ^ words[index]);
+        index += 1;
+    }
+    state
+}
+
+/// Absorbs each byte in turn with [`mix_seed`].
+fn mix_bytes(mut state: u64, bytes: &[u8]) -> u64 {
+    let mut index = 0;
+    while index < bytes.len() {
+        state = mix_seed(state ^ u64::from(bytes[index]));
+        index += 1;
+    }
+    state
 }
 
 fn mix_seed(mut value: u64) -> u64 {
