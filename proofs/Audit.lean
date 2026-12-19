@@ -586,6 +586,8 @@ private def results : Array Name := #[
   ``QueueRole.kept_fits,
   ``QueueRole.arrive_plain,
   ``QueueRole.arrive_monitored,
+  ``QueueRole.first_head,
+  ``QueueRole.complete_unmonitored,
   ``QueueRole.head_refines,
   ``QueueRole.head_is_first,
   ``QueueRole.aqm_record_spec,

@@ -1,5 +1,6 @@
 import Proof.Queue.Arrival
 import Proof.Pfc.SwitchArrival
+import Proof.Pfc.SwitchComplete
 
 /-! A FIFO arrival at an egress with a PFC monitor. The M10 admission
 result takes the policy's answer as an input. Here that answer is the
@@ -94,5 +95,43 @@ theorem arrive_monitored (line : Line ops values) (w : Q) (pol : model.DropMarkP
           by simp [after, hko, placed]⟩
         simp [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
           core.result.Result.Insts.CoreOpsTry.branch, hko]
+
+end QueueRole
+
+namespace QueueRole
+
+open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.scalar
+open PfcControl.Switch PfcControl.SwitchRole PfcControl.Reception
+open LeanGuard.Days.Semantics
+
+/-- Without a monitor nothing is paused, so the first eligible waiter
+is the head, at position zero. -/
+theorem first_head (q : List Traffic) (id : PayloadId) (same : q.head?.map Traffic.payload = some id.val) :
+    First ({} : Pfc.PauseMask) (q.map Traffic.waiter) 0 (some (0#usize, id)) := by
+  cases q with
+  | nil => simp at same
+  | cons x rest =>
+    simp only [List.head?_cons, Option.map_some, Option.some.injEq] at same
+    simp [First, Pfc.eligible, Traffic.waiter, same]
+
+theorem first_empty : First ({} : Pfc.PauseMask) (([] : List Traffic).map Traffic.waiter) 0 none := by
+  simp [First]
+
+/-- Completion at an unmonitored egress: the caller offers the head as the
+next eligible waiter, and the M10 completion result applies with nothing
+paused. The discipline's finish step is that of the scheduler. -/
+theorem complete_unmonitored {T : Type} {finish : Finish T} {ctx : T} (q : List Traffic)
+    (head : Option PayloadId) (same : q.head?.map Traffic.payload = head.map UScalar.val)
+    (e : Event) (busy : Option PayloadId) (pending : Bool) (cursor departed : U64)
+    (answer : PfcControl.Switch.Status) (work : busy = some e.payload → finish.call_once ctx () = ok answer) :
+    ∃ result, pfc.egress.complete finish e head busy pending departed ctx = ok result ∧
+      CompletionView e (port {} q busy pending cursor) busy departed answer result := by
+  cases head with
+  | none =>
+    cases q with
+    | nil => exact complete_refines first_empty e busy pending cursor departed answer work
+    | cons x rest => simp at same
+  | some id =>
+    exact complete_refines (first_head q id same) e busy pending cursor departed answer work
 
 end QueueRole

@@ -84,9 +84,10 @@ applies. The remaining obligations are listed last.
   capacity and policy, the image seed, `Place::Tail` for FIFO, DRR and WRR
   and the computed rank for static priority. The discipline's check at
   head service does nothing for FIFO and static priority; for WFQ it
-  requires the finish tag (WFQ row). Switch completion uses the M10
-  `complete_refines`, whose eligible waiter is the head when no class is
-  paused.
+  requires the finish tag (WFQ row). Switch completion at an
+  unmonitored egress is `QueueRole.complete_unmonitored`, the M10
+  `complete_refines` with nothing paused, where the offered waiter is the
+  head (`first_head`).
 
 ## Vacuity and sensitivity
 
