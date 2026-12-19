@@ -65,3 +65,4 @@ extract() {
 
 extract Time days-executor RawTypes
 extract Endpoints days Types
+extract Shortest days Types

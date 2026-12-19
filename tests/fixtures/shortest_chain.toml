@@ -1,0 +1,28 @@
+seed = 101
+duration = 0.000050
+
+edges = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]
+hosts = [0, 6]
+
+[routing]
+policy = "ShortestPath"
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 128
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 7
+pairing = "Random"
+
+[flow_set.traffic]
+initial_delay = 0.0
+size = 6000
+arr_dist = { type = "Uniform", low = 0.000002, high = 0.000002 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }

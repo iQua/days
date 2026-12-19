@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export CI=true
 bash ../lean/scripts/scan-proof-sources.sh Proof Audit.lean TestControl.lean CheckControl.lean CheckEndpoints.lean \
-  ../lean/KernelAudit.lean
+  CheckShortest.lean ../lean/KernelAudit.lean
 ./extract.sh
 lake --no-cache build +Proof.Result +KernelAudit
 lake env lean Audit.lean
@@ -17,6 +17,14 @@ fi
 echo "$result"
 grep -Eq '^PASS [1-9][0-9]* PFC control arrivals$' <<< "$result"
 grep -Fxq 'PASS 16 CUBIC endpoints' <<< "$result"
+
+if ! routes=$(cargo test --locked -p days --lib -- --ignored --exact \
+    topos::route::shortest::tests::shortest_witness --show-output); then
+  echo "$routes" >&2
+  exit 1
+fi
+echo "$routes"
+grep -Fxq 'PASS 7 shortest paths' <<< "$routes"
 
 lake env leanchecker --fresh --verbose Proof.Result
 echo "PASS fresh kernel replay of Proof.Result"

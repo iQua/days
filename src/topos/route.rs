@@ -29,6 +29,8 @@ use petgraph::graph::{NodeIndex, UnGraph};
 use petgraph::visit::EdgeRef;
 use serde::Deserialize;
 
+mod shortest;
+
 #[cfg(test)]
 std::thread_local! {
     /// Fat-tree classifications taken on this thread *outside* per-flow route filling.
@@ -343,23 +345,18 @@ impl ShortestPath {
         Some((num_layer_switches, switches_per_pod, k))
     }
 
-    fn try_compute_route_in_canonical_graph(
-        graph: &UnGraph<usize, ()>,
-        start: NodeIndex,
-        end: NodeIndex,
-    ) -> Option<Vec<NodeIndex>> {
-        Self::fat_tree_params(graph)
-            .and_then(|params| FatTreeSearch::new(graph.node_count(), params).route(start, end))
-            .or_else(|| astar_route(graph, start, end))
-    }
-
     pub fn try_compute_route_in(
         graph: &UnGraph<usize, ()>,
         start: NodeIndex,
         end: NodeIndex,
     ) -> Option<Vec<NodeIndex>> {
-        let graph = canonical_routing_graph(graph);
-        Self::try_compute_route_in_canonical_graph(&graph, start, end)
+        let canonical = canonical_routing_graph(graph);
+        let params = Self::fat_tree_params(&canonical);
+        let candidate = params
+            .and_then(|p| FatTreeSearch::new(canonical.node_count(), p).route(start, end))
+            .or_else(|| astar_route(&canonical, start, end));
+        let (leaves, width, _) = params.unwrap_or_default();
+        shortest::publish_one(graph, &start, &end, candidate, leaves, width).flatten()
     }
 
     pub fn compute_route_in(
@@ -616,7 +613,7 @@ fn canonical_routing_graph(graph: &UnGraph<usize, ()>) -> UnGraph<usize, ()> {
 pub enum RouteTableError<K> {
     DuplicateKey(K),
     Unreachable(K),
-    /// A policy that is defined only for one topology family was asked for on another.
+    /// The routing policy could not certify its result on this topology.
     UnsupportedTopology,
 }
 
@@ -1038,8 +1035,8 @@ pub fn compute_shortest_path_route_table_with<K>(
 where
     K: Ord,
 {
-    let graph = canonical_routing_graph(graph);
-    let fat_tree_params = ShortestPath::fat_tree_params(&graph);
+    let canonical = canonical_routing_graph(graph);
+    let fat_tree_params = ShortestPath::fat_tree_params(&canonical);
 
     let flows = flows.into_iter();
     let (lower_bound, _) = flows.size_hint();
@@ -1055,15 +1052,18 @@ where
     // error identical and stops the scatter from routing flows the caller never sees.
     let first_duplicate = first_repeated_key(&keys);
     let routed = first_duplicate.unwrap_or(keys.len());
+    let requests = &endpoints[..routed];
     let routes = match fat_tree_params {
         Some(params) => {
-            let (routes, probe) =
-                scatter_fat_tree_routes(&graph, params, &endpoints[..routed], workers);
+            let (routes, probe) = scatter_fat_tree_routes(&canonical, params, requests, workers);
             probe.record_on_submitting_thread();
             routes
         }
-        None => scatter_routes(&graph, &endpoints[..routed], workers),
+        None => scatter_routes(&canonical, requests, workers),
     };
+    let (leaves, width, _) = fat_tree_params.unwrap_or_default();
+    let routes = shortest::publish(graph, requests, routes, leaves, width)
+        .ok_or(RouteTableError::UnsupportedTopology)?;
 
     if let Some(index) = routes.iter().position(Option::is_none) {
         return Err(RouteTableError::Unreachable(keys.swap_remove(index)));
