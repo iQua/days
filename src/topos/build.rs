@@ -5,7 +5,6 @@ use std::fs;
 use log::{debug, info};
 
 use petgraph::graph::{NodeIndex, UnGraph};
-use rand::prelude::{IndexedRandom, SliceRandom};
 use rand::rngs::SmallRng;
 use serde::Deserialize;
 use thiserror::Error;
@@ -14,6 +13,8 @@ use crate::topos::config::{
     DragonflyConfig, FatTreeConfig, SpectrumXConfig, TopoCategory, TopoConfig, TorusConfig,
 };
 use crate::topos::rail::{RailProfile, RailTopology};
+
+mod endpoints;
 
 /// Structural identity of a built topology.
 ///
@@ -125,7 +126,8 @@ impl HostAttachments {
         rng: &mut SmallRng,
         count: usize,
     ) -> std::result::Result<Vec<(usize, usize)>, String> {
-        Self::sample_flow_pairs_from(&self.host_ids, self.distinct_source_sampling, rng, count)
+        endpoints::sample(&self.host_ids, self.distinct_source_sampling, rng, count)
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn sample_canonical_flow_pairs(
@@ -138,7 +140,7 @@ impl HostAttachments {
         }
         let mut host_ids = self.host_ids.clone();
         host_ids.sort_unstable();
-        Self::sample_flow_pairs_from(&host_ids, false, rng, count)
+        endpoints::sample(&host_ids, false, rng, count).map_err(|e| e.to_string())
     }
 
     /// Deterministic structural endpoint pairs, drawn from the attachment grid rather than the RNG.
@@ -243,43 +245,6 @@ impl HostAttachments {
                     .map(move |(ordinal, host)| (*host, (switch, ordinal)))
             })
             .collect()
-    }
-
-    fn sample_flow_pairs_from(
-        host_ids: &[usize],
-        distinct_source_sampling: bool,
-        rng: &mut SmallRng,
-        count: usize,
-    ) -> std::result::Result<Vec<(usize, usize)>, String> {
-        if host_ids.len() < 2 {
-            return Err("flow sets require at least two configured host attachments".to_owned());
-        }
-        if !distinct_source_sampling {
-            return Ok((0..count)
-                .map(|_| {
-                    let pair = host_ids.sample(rng, 2).copied().collect::<Vec<_>>();
-                    (pair[0], pair[1])
-                })
-                .collect());
-        }
-        if count > host_ids.len() {
-            return Err(format!(
-                "flow count {count} exceeds the {} distinct source hosts available",
-                host_ids.len()
-            ));
-        }
-
-        let mut sources = host_ids.to_vec();
-        sources.shuffle(rng);
-        let target_offset = sources.len() / 2;
-        Ok((0..count)
-            .map(|index| {
-                (
-                    sources[index],
-                    sources[(index + target_offset) % sources.len()],
-                )
-            })
-            .collect())
     }
 }
 
@@ -687,6 +652,15 @@ fn create_fattree_host_list(
     create_uniform_host_list(edge_switch_count, hosts_per_edge)
 }
 
+// At u32::MAX hosts, even one switch link pushes the egress slots beyond u32.
+// This is also where rand switches to a different shuffle for distinct sources.
+fn uniform_host_count(switches: usize, hosts_per_switch: usize) -> Option<usize> {
+    match switches.checked_mul(hosts_per_switch) {
+        Some(count) if count < u32::MAX as usize => Some(count),
+        _ => None,
+    }
+}
+
 /// Ordinal-major host attachment: `host = ordinal * switch_count + switch`.
 ///
 /// Shared by every builder that attaches a uniform number of hosts to a set of leaf switches, so
@@ -696,16 +670,8 @@ fn create_uniform_host_list(
     switch_count: usize,
     hosts_per_switch: usize,
 ) -> Result<HostAttachments> {
-    // At u32::MAX hosts, even one switch link pushes the egress slots beyond u32.
-    // This is also where rand switches to a different shuffle for distinct sources.
-    let host_count = match switch_count.checked_mul(hosts_per_switch) {
-        Some(count) if count < u32::MAX as usize => count,
-        _ => {
-            return Err(TopologyError::NumericOverflow(
-                "Uniform grid switch port count".into(),
-            ));
-        }
-    };
+    let host_count = uniform_host_count(switch_count, hosts_per_switch)
+        .ok_or_else(|| TopologyError::NumericOverflow("Uniform grid switch port count".into()))?;
     let mut hosts = Vec::new();
     hosts.try_reserve_exact(host_count).map_err(|error| {
         TopologyError::NumericOverflow(format!("Host list allocation: {error}"))

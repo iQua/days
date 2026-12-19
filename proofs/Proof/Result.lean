@@ -1,3 +1,5 @@
+import Proof.Endpoints.Grid
+import Proof.Endpoints.Sample
 import Proof.Time.Certificate
 import Proof.Pfc.Certificate
 import Proof.Pfc.Emission
