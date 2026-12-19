@@ -294,7 +294,16 @@ private def results : Array Name := #[
   ``PfcControl.Host.eligible_service,
   ``PfcControl.Host.checked_host,
   ``PfcControl.Host.Applied.flow,
-  ``PfcControl.Host.Output.inventory
+  ``PfcControl.Host.Output.inventory,
+  ``PfcControl.InFlight.accepts_iff_ordered,
+  ``PfcControl.InFlight.imported_lt_delivery,
+  ``PfcControl.InFlight.serialized_le_lineBytes,
+  ``PfcControl.InFlight.Silent.conserved,
+  ``PfcControl.InFlight.arrival_possible,
+  ``PfcControl.InFlight.drain_possible,
+  ``PfcControl.InFlight.checked_refines,
+  ``PfcControl.InFlight.checkClass_iff,
+  ``PfcControl.InFlight.checked_before_transmission
 ]
 
 run_cmd do

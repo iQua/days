@@ -1381,6 +1381,12 @@ def scalar.pfc.Response.finish.closure :=
   scalar.pfc.Response × event.EventKey × event.NodeId ×
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
+/-- [days_executor::validate::control::Window]
+    Source: 'executor/src/validate/control.rs', lines 10:0-15:1 -/
+structure validate.control.Window where
+  before_ns : Std.U64
+  missing : Option Std.U64
+
 /-- [days_executor::validate::parked::visit_parked::{closure}]
     Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
 @[reducible]
@@ -1404,7 +1410,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2421:18-2421:76 -/
+    Source: 'executor/src/validate.rs', lines 2440:18-2440:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 

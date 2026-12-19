@@ -3235,6 +3235,57 @@ def scalar.pfc.Response.finish
         next_emission := se, kind := (image.FlowGeneratorKind.Roce sender)
     })
 
+/-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
+    Source: 'executor/src/validate/control.rs', lines 18:4-36:5 -/
+def validate.control.Window.new
+  (first_ns : Std.U64) (last_ns : Std.U64) (delay_ns : Std.U64)
+  (asserted : Bool) (xoff : Std.U64) (occupancy : Std.U64) :
+  Result (Option validate.control.Window)
+  := do
+  let before_ns ← lift (core.num.U64.saturating_sub last_ns delay_ns)
+  if before_ns <= first_ns
+  then ok none
+  else
+    if asserted
+    then ok (some { before_ns, missing := none })
+    else
+      let i ← lift (core.num.U64.saturating_sub xoff occupancy)
+      ok (some { before_ns, missing := (some i) })
+
+/-- [days_executor::validate::control::{days_executor::validate::control::Window}::arrival]:
+    Source: 'executor/src/validate/control.rs', lines 38:4-45:5 -/
+def validate.control.Window.arrival
+  (self : validate.control.Window) (time_ns : Std.U64) (bytes : Std.U64) :
+  Result validate.control.Window
+  := do
+  match self.missing with
+  | none => ok self
+  | some missing =>
+    if time_ns < self.before_ns
+    then
+      let i ← lift (core.num.U64.saturating_sub missing bytes)
+      ok { self with missing := (some i) }
+    else ok self
+
+/-- [days_executor::validate::control::{days_executor::validate::control::Window}::ordered]:
+    Source: 'executor/src/validate/control.rs', lines 47:4-68:5 -/
+def validate.control.Window.ordered
+  (self : validate.control.Window) (controlled : image.LinkDescriptor)
+  (controller_free : Std.U64) (upstream_free : Std.U64) :
+  Result Bool
+  := do
+  match self.missing with
+  | none => ok (self.before_ns <= controller_free)
+  | some bytes =>
+    if bytes = 0#u64
+    then ok false
+    else
+      let r ←
+        image.LinkDescriptor.arrival_time_ns controlled upstream_free bytes
+      match r with
+      | core.result.Result.Ok time_ns => ok (self.before_ns <= time_ns)
+      | core.result.Result.Err _ => ok true
+
 /-- [days_executor::validate::parked::visit_parked::{impl core::ops::function::FnOnce<(days_executor::image::CollectiveStage,), bool> for days_executor::validate::parked::visit_parked::{closure}<'_0, '_1, '_2, '_3, '_4, T0, T1, T2>}::call_once]:
     Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
 def
@@ -3461,7 +3512,7 @@ def validate.parked.inventory
     priority paused visit 0#usize
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2392:0-2407:1
+    Source: 'executor/src/validate.rs', lines 2411:0-2426:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -3581,7 +3632,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2421:18-2421:76 -/
+    Source: 'executor/src/validate.rs', lines 2440:18-2440:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -3591,7 +3642,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2421:18-2421:76 -/
+    Source: 'executor/src/validate.rs', lines 2440:18-2440:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -3602,7 +3653,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2412:0-2423:1
+    Source: 'executor/src/validate.rs', lines 2431:0-2442:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :

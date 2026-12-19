@@ -22,6 +22,9 @@ scalar::pfc::threshold::arrive
 scalar::pfc::threshold::drain
 scalar::pfc::threshold::deliver
 validate::pfc::validate_ingress
+validate::control::Window::new
+validate::control::Window::arrival
+validate::control::Window::ordered
 validate::parked::inventory
 scalar::pfc::Port::receive_host
 scalar::pfc::park::tick
