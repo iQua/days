@@ -203,7 +203,7 @@ theorem lane_below (fs : List (Option Message)) (ds : List (Option Nat)) (j : Na
   | none => rw [List.min?_eq_none_iff] at e; rw [e] at mem; simp at mem
   | some l =>
     refine ⟨l, rfl, ?_⟩
-    have := (List.min?_eq_some_iff' .. |>.mp e).2 _ mem
+    have := (List.min?_eq_some_iff.mp e).2 _ mem
     omega
 
 end NvlinkProof

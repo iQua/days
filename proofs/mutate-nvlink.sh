@@ -17,7 +17,7 @@ mutate rank-count "$notify" Aggregate.aggregate_loop_refines \
   'peers.put(key, sends + 1);' 'peers.put(key, sends);' 'unsolved goals'
 mutate incoming-key "$notify" Aggregate.add_load_refines \
   'let target = (message.collective, message.target);' \
-  'let target = (message.collective, message.source);' 'unsolved goals'
+  'let target = (message.collective, message.source);' "\`simp\` made no progress"
 mutate lane-min "$notify" Lower.lower_loop_refines \
   'Some(lane) => lane.min(delay - 1),' 'Some(lane) => lane.max(delay - 1),' 'unsolved goals'
 mutate stop-bound "$notify" Fold.timer_refines \

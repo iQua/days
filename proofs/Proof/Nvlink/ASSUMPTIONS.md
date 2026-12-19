@@ -27,8 +27,10 @@ however produced.
   first message without a delay (`lower_loop_refines`).
 - [The plan](Plan.lean). `notify::plan` with empty tables gives the specification's delays for
   every flow and lanes for every pair, or its first refusal (`plan_rail`); off the rail fabric
-  it changes nothing (`plan_not_rail`). Every carried message's lane is below its delay
-  (`lane_below`), so each lead is at least 1 ns and `timer_refines` applies.
+  it changes nothing (`plan_not_rail`). Every delay is at least 2 ns (`delayOf_ge`), so every
+  lane is at least 1 ns (`lane_ge_one`). [Each marked flow](Notify.lean) has a lane on its pair
+  below its delay, and the shipped timer refines the specification for that lane and any lower
+  one (`plan_timers`): every lead is at least 1 ns.
 - [The timer and the fold](Fold.lean). `notify::timer` returns the lead and the
   Blocked/Stopped/Scheduled start of the specification, refusing a due time beyond `u64`
   (`timer_refines`). `notify::fold` keeps every collective that is not a single-server ring and
@@ -65,8 +67,8 @@ The theorems take each boundary as a contract on a small trait in
   sorting belong to the Collectives row.
 - Serving (`compile/serving.rs`, feature `serving`, not extracted) predeclares each instance's
   lanes at the floor of its smallest EP message and `Declarations::apply` lowers a training
-  lane to that floor or refuses a lane below it. A lane only decreases, so each lead stays
-  positive. The `serving_graft` tests check this.
+  lane to that floor or refuses a lane below it. A lane only decreases, so `plan_timers` still
+  applies to each lead. The `serving_declarations` tests check the floors.
 - Producers outside the claim: the expert-TP delays (`local_expert_tp_delay_ns`, AICB and
   Chakra adapters) and SimAI's window (`max_bdp_bytes`). Runtime notification progress and
   imported timer overflow belong to the role report.
@@ -87,7 +89,8 @@ ranks send one or two same-server messages, a spanning ring whose same-server ho
 with a shorter all-to-all message (lead 19 ns), a send/recv, a stopped send/recv, a root
 single-server ring with two declared channels and an offset, and a gated single-server
 all-reduce. The [kernel instance](Witness.lean) proves the premises for exactly these inputs,
-evaluates the specification and invokes the plan and fold theorems; it requires every flow's
-delay, every lane, every notify's lead, lane and start and every fold to match the image.
+evaluates the specification and invokes the plan, timer and fold theorems; it requires every
+flow's delay, every lane, every notify's lead, lane and start and every folded ring's compute
+delay to match the image.
 [Mutation tests](../../mutate-nvlink.sh) rerun extraction and require the affected theorem to
 fail.

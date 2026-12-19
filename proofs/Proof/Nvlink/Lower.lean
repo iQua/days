@@ -82,44 +82,51 @@ theorem delays_take_succ (R : Rail) (fs : List (Option Message)) (i : Nat) (hi :
   rw [List.take_add_one]
   simp [delays, List.getElem?_range hi]
 
-/-- A delay of a message with bytes and an MTU is at least one nanosecond. -/
-theorem delay_pos (R : Rail) (hr : 0 < R.rate) (work packet : Nat) (hp : 0 < packet) :
-    0 < R.delay work packet := by
-  have h : 0 < R.serialize packet := by
-    simp only [Rail.serialize, ceilDiv]
-    apply Nat.div_pos _ hr
-    have : 1 ≤ scale * packet := Nat.one_le_iff_ne_zero.mpr (by simp [scale]; omega)
-    omega
+/-- A serialization of at least one byte takes at least one nanosecond. -/
+theorem serialize_pos (R : Rail) (hr : 0 < R.rate) (bytes : Nat) (hb : 0 < bytes) :
+    0 < R.serialize bytes := by
+  simp only [Rail.serialize, ceilDiv]
+  apply Nat.div_pos _ hr
+  have : 1 ≤ scale * bytes := Nat.one_le_iff_ne_zero.mpr (by simp [scale]; omega)
+  omega
+
+/-- A delay with port work and a packet takes at least 2 ns: each lane is at least 1 ns. -/
+theorem delay_ge_two (R : Rail) (hr : 0 < R.rate) (work packet : Nat) (hw : 0 < work)
+    (hp : 0 < packet) : 2 ≤ R.delay work packet := by
+  have := serialize_pos R hr work hw
+  have := serialize_pos R hr packet hp
   simp only [Rail.delay]
   omega
 
-theorem fits_pos {x d : Nat} (hx : 0 < x) (h : fits x = some d) : 0 < d := by
+theorem fits_ge {x d : Nat} (hx : 2 ≤ x) (h : fits x = some d) : 2 ≤ d := by
   simp only [fits] at h
   split at h <;> simp at h
   omega
 
-theorem portDelay_pos (R : Rail) (hr : 0 < R.rate) {b k mtu d : Nat}
-    (h : R.portDelay b k mtu = some d) : 0 < d := by
+theorem portDelay_ge (R : Rail) (hr : 0 < R.rate) {b k mtu d : Nat}
+    (h : R.portDelay b k mtu = some d) : 2 ≤ d := by
   simp only [Rail.portDelay] at h
   split at h
   · simp at h
-  · exact fits_pos (delay_pos R hr _ _ (by omega)) h
+  · rename_i hz
+    exact fits_ge (delay_ge_two R hr _ _ (Nat.mul_pos (by omega) (by omega)) (by omega)) h
 
-theorem loadDelay_pos (R : Rail) (hr : 0 < R.rate) {b row col mtu d : Nat}
-    (h : R.loadDelay b row col mtu = some d) : 0 < d := by
+theorem loadDelay_ge (R : Rail) (hr : 0 < R.rate) {b row col mtu d : Nat}
+    (h : R.loadDelay b row col mtu = some d) : 2 ≤ d := by
   simp only [Rail.loadDelay] at h
   split at h
   · simp at h
-  · exact fits_pos (delay_pos R hr _ _ (by omega)) h
+  · exact fits_ge (delay_ge_two R hr _ _ (by omega) (by omega)) h
 
-theorem delayOf_pos (R : Rail) (hr : 0 < R.rate) (fs : List (Option Message)) (m : Message)
-    (d : Nat) (h : R.delayOf fs m = some d) : 0 < d := by
+/-- Every NVLink delay is at least 2 ns. -/
+theorem delayOf_ge (R : Rail) (hr : 0 < R.rate) (fs : List (Option Message)) (m : Message)
+    (d : Nat) (h : R.delayOf fs m = some d) : 2 ≤ d := by
   simp only [Rail.delayOf] at h
   split at h
   · split at h
-    · exact loadDelay_pos R hr h
-    · exact portDelay_pos R hr h
-  · exact portDelay_pos R hr h
+    · exact loadDelay_ge R hr h
+    · exact portDelay_ge R hr h
+  · exact portDelay_ge R hr h
 
 theorem except_ok_bind {ε α β : Type} (x : α) (f : α → Except ε β) :
     ((Except.ok x : Except ε α) >>= f) = f x := rfl
@@ -264,7 +271,7 @@ theorem lower_loop_refines {F P L N : Type} (MI : scenario.compile.notify.Messag
           have st : stepAt (railOf p) (specOf ms) ((specOf ms)[i.val]!, i.val) =
               .ok (some d.val) := by simp only [stepAt]; rw [car]; simp [some']
           rw [st, except_ok_bind]
-          have pos := delayOf_pos (railOf p) hr _ _ _ some'
+          have pos := delayOf_ge (railOf p) hr _ _ _ some'
           obtain ⟨f1, hf1, g1, m1⟩ := hv.notify flows hg i d lt
           obtain ⟨d1, hd1, d1v⟩ := success (U64.sub_spec (x := d) (y := 1#u64) (by simp; omega))
           -- The new lane: the delay minus one, or the smaller with the pair's lane so far.

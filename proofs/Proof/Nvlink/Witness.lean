@@ -1,5 +1,4 @@
-import Proof.Nvlink.Plan
-import Proof.Nvlink.Fold
+import Proof.Nvlink.Notify
 import Proof.Nvlink.Profile
 
 /-! CI lowers `tests/fixtures/nvlink_witness_{port,load}.toml`, fresh eight-GPU rail
@@ -9,7 +8,7 @@ share a lane with the all-to-all, two same-server send/recv collectives (one sto
 single-server rings (a root with two declared channels and an offset, a gated all-reduce). The
 test reads every flow's lowering inputs, every notify's generator, every host-to-host lane and
 every collective's fold, and this instance proves the theorems' premises for exactly these
-inputs and invokes them. -/
+inputs and invokes them, including the timer of every marked flow on its plan lane. -/
 
 namespace NvlinkWitness
 
@@ -473,6 +472,17 @@ def checks (c : Case) (ms : List (Option RMsg)) (gs : List scenario.compile.noti
         some (startOfNats x[4]! x[5]!))) &&
   foldIs R (gs.map ringOf) (foldsOf c)
 
+/-- Every flow the plan marks has a lane on its pair of at least 1 ns and below its delay, and the
+shipped timer refines the specification for that lane and any lower one (`plan_timers`). -/
+def TimersHold (ms : List (Option RMsg)) (marks : Nat → Option Nat)
+    (lanes : U64 × U64 → Option U64) : Prop :=
+  ∀ j m d, ms[j]? = some (some m) → marks j = some d →
+    ∃ l : U64, lanes (m.source, m.target) = some l ∧ 1 ≤ l.val ∧ l.val < d ∧
+      ∀ (dU lU off stop : U64) (root : Bool), dU.val = d → lU.val ≤ l.val →
+        ∃ o, scenario.compile.notify.timer dU lU off root stop = ok o ∧
+          o.map (fun x => startOf x.2) = NvlinkSpec.timer d lU.val off.val root stop.val ∧
+          ∀ x, o = some x → x.1.val = lead d lU.val ∧ 0 < x.1.val
+
 /-- Everything the row's theorems say about one captured fixture: the shipped admission of its
 fabric; the shipped NVLink plan over its flows (with empty tables, as the compiler starts) gives
 every flow the image's delay and every pair its lane; the shipped fold gives every collective the
@@ -486,7 +496,8 @@ def Realized (c : Case) (model : topos.config.NvlinkDelayModel) (ms : List (Opti
     (∃ f' p' l' n', scenario.compile.notify.plan (flowsModel ms n) (tbl _ _) (tbl _ _) (tbl _ _)
         (.Rail p) (fun _ => none) (fun _ => none) ⟨fun _ => none, fun _ => none⟩ (fun _ => none) =
         ok (.Ok (), f', p', l', n') ∧ (∀ j, f' j = (delaysOf c).getD j none) ∧
-        ∀ s t, NvlinkProof.vals (n' (s, t)) = lane (specOf ms) (delaysOf c) (s.val, t.val)) ∧
+        (∀ s t, NvlinkProof.vals (n' (s, t)) = lane (specOf ms) (delaysOf c) (s.val, t.val)) ∧
+        TimersHold ms f' n') ∧
     (∃ v, scenario.compile.notify.fold (ringsModel gs m) ⟨p⟩ () = ok (.Ok v) ∧
       v.val.map NvlinkProof.vals = foldsOf c)
 
@@ -517,7 +528,12 @@ theorem realized (c : Case) (model : topos.config.NvlinkDelayModel) (ms : List (
       (fun _ => none) (fun _ => rfl)
     rw [plan_of hplan] at run
     obtain ⟨f', p', l', n', h, -, marks, lanes⟩ := run
-    exact ⟨f', p', l', n', h, marks, lanes⟩
+    refine ⟨f', p', l', n', h, marks, lanes, fun j m d hm hd => ?_⟩
+    exact plan_timers (flowsModel ms n) (tbl _ _) (tbl _ _) (tbl _ _) p pos (fun _ => True) n
+      ms (fun f => f) (flows_reads ms n hn) (fun _ => none) trivial (fun _ => rfl) (fun t => t)
+      (tbl_ok _ _) (fun _ => none) (fun _ => rfl) (fun t => t) (tbl_ok _ _)
+      ⟨fun _ => none, fun _ => none⟩ (fun _ => ⟨rfl, rfl⟩) (fun t => t) (tbl_ok _ _)
+      (fun _ => none) (fun _ => rfl) f' p' l' n' h j m d hm hd
   · have run := fold_refines (ringsModel gs m) p pos () m gs (rings_reads gs m hm small)
     rw [fold_of hfold] at run
     exact run

@@ -98,8 +98,14 @@ fn capture(fixture: &str) -> Value {
 
     // Each stage notify's generator: its lane, lead, collective offset, root flag and start.
     let mut notifies = BTreeMap::new();
+    // Every rank's compute delay, by compute group, from the image.
+    let mut computes = BTreeMap::<u64, u64>::new();
     for host in &image.host_states {
         for (generator, stage) in host.generators_with_stages() {
+            if let Some(StageRole::Compute(compute)) = stage.map(|stage| stage.role) {
+                let previous = computes.insert(compute.compute_id, compute.duration_ns);
+                assert!(previous.is_none_or(|delay| delay == compute.duration_ns));
+            }
             let (FlowGeneratorKind::Constant(timer), Some(stage)) = (generator.kind, stage) else {
                 continue;
             };
@@ -158,7 +164,9 @@ fn capture(fixture: &str) -> Value {
             }
             "folded" => {
                 rings.push(ring(group));
-                folds.push(vec![group["duration_ns"].parse::<u64>().unwrap()]);
+                let delay = computes[&group["group_id"].parse::<u64>().unwrap()];
+                assert_eq!(group["duration_ns"], delay.to_string());
+                folds.push(vec![delay]);
             }
             _ => {}
         }

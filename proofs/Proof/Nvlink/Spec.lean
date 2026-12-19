@@ -21,7 +21,7 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
   packet to the egress device of its destination (`nvswitch-node.cc` lines 80–112 `SendToDev`
   and 166–169 [47b13976]). This is store-and-forward packet switching: one packet over `N`
   links of rate `R` takes `N·L/R` (J. F. Kurose and K. W. Ross, *Computer Networking: A
-  Top-Down Approach*, 8th ed., 2021, §1.3.1, Equation 1.1). For a message of several packets
+  Top-Down Approach*, 8th ed., 2021, store-and-forward transmission). For a message of several packets
   sent back to back, `arrival_eq` below derives the last byte's arrival over the two links:
   the message's serialization, plus the largest packet once more, plus two propagation delays.
 * **A shared sender port.** A GPU's NIC serves its active queue pairs round robin, one packet
@@ -38,8 +38,8 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
   same-server bytes.
 * **Ring collectives.** A ring AllGather or ReduceScatter over `n` ranks takes `n − 1` steps
   and a ring all-reduce `2(n − 1)`, each step sending one `1/n` block (P. Patarasuk and X. Yuan,
-  "Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations", JPDC 69(2), 2009,
-  section 3; R. Thakur, R. Rabenseifner and W. Gropp, "Optimization of Collective Communication
+  "Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations", JPDC 69(2), 2009;
+  R. Thakur, R. Rabenseifner and W. Gropp, "Optimization of Collective Communication
   Operations in MPICH", IJHPCA 19(1), 2005). A `c`-channel ring splits each block over `c`
   channels that start together on the same port (P16 report, section 6).
 * **Start latency.** SimAI starts every flow `AS_SEND_LAT` microseconds after it is issued
@@ -48,7 +48,7 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
   lead, then the notify crosses a host-to-host lane whose latency is the channel's lookahead
   (K. M. Chandy and J. Misra, "Distributed Simulation: A Case Study in Design and Verification
   of Distributed Programs", IEEE TSE SE-5(5), 1979; R. M. Fujimoto, *Parallel and Distributed
-  Simulation Systems*, 2000, chapter 3). Days fixes the split in
+  Simulation Systems*, 2000, conservative synchronization). Days fixes the split in
   `docs/content/docs/configuration/topology.mdx`, "NVLink is delay-only".
 
 ## Differences from the standard
