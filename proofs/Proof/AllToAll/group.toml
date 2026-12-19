@@ -1,0 +1,12 @@
+crate = "days"
+imports = ["Proof.AllToAll.Walk"]
+checks = []
+
+results = [
+  "AllToAllProof.sends_refines",
+  "AllToAllProof.receipts_refines",
+  "AllToAllProof.count_refines",
+  "AllToAllProof.mem_sends",
+  "AllToAllProof.mem_receipts",
+  "AllToAllProof.sends_count",
+]
