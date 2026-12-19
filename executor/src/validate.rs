@@ -4,6 +4,7 @@ mod control;
 mod parked;
 mod pfc;
 mod sp;
+mod wfq;
 
 use pfc::reserve;
 
@@ -1653,10 +1654,7 @@ fn validate_pfc<'image>(
             ] {
                 for link in route {
                     if let Some(masks) = missing_tags.get_mut(link) {
-                        let class = (flow.id.0 % masks.len() as u64) as usize;
-                        if priorities & !masks[class] != 0 {
-                            masks[class] = 0;
-                        }
+                        wfq::route(masks, flow.id, priorities);
                     }
                 }
             }
@@ -6965,49 +6963,28 @@ fn wfq_bypassed_priorities(
     link: LinkId,
     controlled: &BTreeSet<(LinkId, u8)>,
 ) -> Result<Option<Vec<u8>>, ValidationError> {
-    let classes = wfq.weights.len();
-    let mut skipped = vec![0u8; classes];
-    let mut latest_in_service = None;
-    for &id in queue.in_service.iter().chain(&queue.queue) {
-        let packet = packet(image, id).expect("validated queue payload");
-        let class = (packet.flow.0 % classes as u64) as usize;
-        let priority = flow(image, packet.flow)
-            .expect("validated flow")
-            .packet_priority(packet.kind);
-        if wfq.packet_finish_times[&id] < wfq.finish_times[class] {
-            skipped[class] |= 1 << priority;
-        } else if queue.in_service == Some(id) {
-            latest_in_service = Some(class);
-        } else {
-            // Waiting tags are ordered. The last tag is still waiting, so no bypass
-            // is needed to explain the class history.
-            skipped[class] = 0;
-        }
-    }
-    let mut departed = 0;
-    for (class, mask) in skipped.iter_mut().enumerate() {
-        if *mask == 0 {
-            continue;
-        }
-        if (0..8)
-            .any(|priority| *mask & (1 << priority) != 0 && !controlled.contains(&(link, priority)))
-        {
-            return Err(ValidationError::new(format!(
-                "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
-            )));
-        }
-        if latest_in_service == Some(class) {
-            *mask = 0;
-        } else {
-            departed += 1;
-        }
-    }
-    if departed > switch.departed_packets {
-        return Err(ValidationError::new(format!(
+    wfq::bypassed_priorities::<crate::scalar::wfq::Exact>(
+        wfq,
+        queue.in_service,
+        queue.queue.as_slices(),
+        |id| {
+            let p = *packet(image, id).expect("validated queue payload");
+            let priority = flow(image, p.flow)
+                .expect("validated flow")
+                .packet_priority(p.kind);
+            (p, priority)
+        },
+        |priority| controlled.contains(&(link, priority)),
+        switch.departed_packets,
+    )
+    .map_err(|reason| match reason {
+        wfq::Refusal::Uncontrolled(class) => ValidationError::new(format!(
+            "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
+        )),
+        wfq::Refusal::Departures(departed) => ValidationError::new(format!(
             "link {link:?} WFQ history requires at least {departed} prior departures"
-        )));
-    }
-    Ok((departed != 0).then_some(skipped))
+        )),
+    })
 }
 
 fn scheduler_class(

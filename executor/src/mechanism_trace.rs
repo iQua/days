@@ -151,12 +151,7 @@ pub struct WfqReplayState {
 
 impl WfqReplayState {
     pub fn of(state: &WfqSchedulerState) -> Self {
-        Self {
-            virtual_time: state.virtual_time.clone(),
-            last_updated_ns: state.last_updated_ns,
-            finish_times: state.finish_times.clone(),
-            active_packets: state.active_packets.clone(),
-        }
+        crate::scalar::wfq::snapshot::<crate::scalar::wfq::Exact>(state)
     }
 }
 
@@ -1490,27 +1485,31 @@ pub fn wfq_transitions_csv(
             continue;
         }
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
-        let tag = |payload: PayloadId| wfq.packet_finish_times.get(&payload).cloned();
-        let mut queued = Vec::with_capacity(queue.queue.len());
-        for payload in &queue.queue {
-            let (packet, class) = initial_packet(image, queue, *payload).ok_or(invalid)?;
-            queued.push(WfqQueuedPacket {
-                packet: SchedulerPacket {
-                    payload: packet.id,
-                    flow: packet.flow,
-                    size_bytes: packet.size_bytes,
-                },
-                pfc_priority: class,
-                finish: tag(packet.id).ok_or(invalid)?,
-            });
-        }
+        use crate::scalar::wfq;
+        let read = |id| {
+            wfq::lookup(
+                &image.initial_packets,
+                &image.flows,
+                queue.pfc_state().is_some(),
+                id,
+            )
+        };
+        let queued = wfq::listing::<wfq::Exact>(
+            &wfq.packet_finish_times,
+            node,
+            None,
+            queue.queue.as_slices(),
+            read,
+        )
+        .map_err(|_| invalid)?;
         let in_service = match queue.in_service {
             None => None,
             Some(payload) => {
-                let (packet, class) = initial_packet(image, queue, payload).ok_or(invalid)?;
-                let finish = tag(payload).ok_or(invalid)?;
-                served.insert((node, queue_id, payload), finish.clone());
-                Some((packet, class, finish))
+                let (packet, class) = read(payload).map_err(|_| invalid)?;
+                let row = wfq::listed::<wfq::Exact>(&wfq.packet_finish_times, packet, class, node)
+                    .map_err(|_| invalid)?;
+                served.insert((node, queue_id, payload), row.finish.clone());
+                Some((packet, class, row.finish))
             }
         };
         let rate_bps = queue
