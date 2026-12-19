@@ -24,10 +24,12 @@ not from the Rust handlers.
   ("Switch packet marking algorithm"): an arriving packet at an egress
   queue is ECN-marked using RED functionality with thresholds `Kmin` and
   `Kmax` and maximum probability `Pmax`; "to mimic DCTCP, we can set
-  Kmin = Kmax = K, and Pmax = 1". The RED probability is linear between the
-  thresholds: S. Floyd and V. Jacobson, "Random Early Detection Gateways for
-  Congestion Avoidance", IEEE/ACM Trans. Networking 1(4), 1993
-  (`p_b = max_p (avg − min_th) / (max_th − min_th)`).
+  Kmin = Kmax = K, and Pmax = 1". S. Floyd and V. Jacobson, "Random Early
+  Detection Gateways for Congestion Avoidance", IEEE/ACM Trans. Networking
+  1(4), 1993, §4 "The RED algorithm": as the average queue size varies from
+  `min_th` to `max_th`, "the packet-marking probability p_b varies linearly
+  from 0 to max_p", and above the maximum threshold "every arriving packet
+  is marked".
 * **First come, first served.** Waiting packets leave in arrival order.
   Under PFC a paused priority is skipped (IEEE 802.1Qbb §8.6.8; see
   `Proof/Pfc/SwitchRole.lean`), so service takes the first eligible packet.
