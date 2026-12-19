@@ -79,6 +79,11 @@ The proof starts with the configured host list and sampling mode. The caller
 checks identity uniqueness. Ordering and assembling multiple declarations
 and structural pairings are separate from this result.
 
+The [assumption ledger](Proof/Endpoints/ASSUMPTIONS.md) records the exact
+input and library requirements. CI compares a live 16-host CUBIC run with
+a [checked instance](Proof/Endpoints/Witness.lean) of the theorem. Run
+`./proofs/mutate-endpoints.sh sampler` separately for proof sensitivity.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building

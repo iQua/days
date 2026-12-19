@@ -6,6 +6,7 @@ open Lean
 
 /-- Published protocol results. A missing or renamed theorem fails the check. -/
 private def results : Array Name := #[
+  ``EndpointWitness.applies,
   ``EndpointSpec.stride_get,
   ``EndpointSpec.distinct_stride,
   ``EndpointProof.uniform_host_count_refines,
