@@ -116,3 +116,6 @@ mechanism_trace::sp_physical
 mechanism_trace::sp_departure
 model::SchedulerKind::sp_priorities
 scalar::scheduler_serves_head
+model::DrrSchedulerState::from_weights
+model::WrrSchedulerState::new
+scalar::round_robin::serve
