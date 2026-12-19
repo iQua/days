@@ -35,9 +35,14 @@ CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
 
-- SplitMix64 covers all words. ECN decisions and AQM replay require the
-  represented packet, queue and counters to agree with the input, with
-  the replay values in the theorem's word domain.
+- [Queue admission](Proof/Queue/ASSUMPTIONS.md) has zero known
+  counterexamples for the tail-drop and ECN-ramp decisions, the policy
+  check, SplitMix64, LeanGuard's AQM decision, the switch arrival step
+  with and without a PFC monitor, head service, the AQM row and plain host
+  service. The ramp results need a validated policy, and the queue trait
+  must behave as a sequence. Marking in the packet store, the run's
+  records and totals, packet residency and the handler wiring are not yet
+  proved.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
@@ -47,8 +52,6 @@ CPU-1 and CPU-16 exercise the same backend.
   and scheduling inputs, and delivery of the same events and descriptors.
   The static dependency check gives no runtime progress guarantee.
   The typed row results do not authenticate a standalone log.
-- TailDrop covers the admission decision after the PFC gate, including
-  counter errors. FIFO service and trace completeness remain open.
 - [Distinct-source sampling and canonical flow sets](Proof/Endpoints/ASSUMPTIONS.md)
   have zero known counterexamples within their two theorem domains.
   They rely on unique host IDs, matching attachments, valid RoCE indices

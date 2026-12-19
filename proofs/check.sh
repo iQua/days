@@ -14,6 +14,7 @@ bash ../lean/scripts/scan-proof-sources.sh CheckInFlight.lean CheckValidated.lea
   CheckHostRole.lean CheckSwitchRole.lean
 bash ../lean/scripts/scan-proof-sources.sh Proof Audit.lean TestControl.lean CheckControl.lean CheckEndpoints.lean \
   CheckShortest.lean CheckSeeded.lean CheckRail.lean CheckNvlink.lean ../lean/KernelAudit.lean
+bash ../lean/scripts/scan-proof-sources.sh CheckQueue.lean
 ./extract.sh
 lake --no-cache build +Proof.Result +KernelAudit
 lake env lean Audit.lean
@@ -51,6 +52,13 @@ echo "$roles"
 grep -Fxq 'PASS PFC checkpoint admission' <<< "$roles"
 grep -Fxq 'PASS PFC host role' <<< "$roles"
 grep -Fxq 'PASS PFC switch role' <<< "$roles"
+
+if ! queue=$(cargo test --locked -p days --test queue_witness -- --ignored --show-output); then
+  echo "$queue" >&2
+  exit 1
+fi
+echo "$queue"
+grep -Fxq 'PASS 6 ECN decisions' <<< "$queue"
 
 lake env leanchecker --fresh --verbose Proof.Result
 echo "PASS fresh kernel replay of Proof.Result"

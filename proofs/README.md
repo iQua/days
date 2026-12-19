@@ -232,6 +232,40 @@ single-server fold](Proof/Nvlink/Fold.lean) cover every lead, start and folded r
 `emit`, fold and serving glue. CI checks [two live workloads](Proof/Nvlink/Witness.lean), one
 per delay model. Run `./proofs/mutate-nvlink.sh` separately for the mutation tests.
 
+## Queue admission and ECN
+
+The [specification](Proof/Queue/Spec.lean) describes one egress queue:
+RFC 7567 tail drop on a packet count, RFC 3168 marking instead of an early
+drop, DCQCN's Kmin/Kmax/Pmax ramp as an exact rational comparison of the
+variate `u / 2^64` with the marking probability, first-come-first-served
+service, completion, residency and the run totals. It lists Days'
+differences from those sources.
+
+The Time extraction includes `splitmix::mix`, the ramp's key, draw, span,
+policy check and decision, and Scalar's `taildrop_action` and
+`ecn_ramp_action`. [The bridge](Proof/Queue/Bridge.lean) proves both
+actions equal to the specification: tail drop on every input, the ramp on
+every policy the validator admits, including the actual draw closure.
+LeanGuard's AQM decision is the same function, and
+[the replay results](Proof/Queue/Replay.lean) characterize a whole AQM
+certificate.
+
+[The queue step](../executor/src/scalar/queue.rs) binds that decision to
+the waiting count and bytes the switch charges and places an admitted
+packet. [Arrival](Proof/Queue/Arrival.lean) covers an unmonitored egress
+and [the PFC case](Proof/Queue/Monitored.lean) instantiates the M10
+admission result with the shipped decision. [Service](Proof/Queue/Service.lean)
+covers head service and the AQM row, [the host](Proof/Queue/Host.lean)
+its plain service and completion, and [agreement](Proof/Queue/Role.lean)
+the specification's `Port.accept`. CI checks
+[six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
+the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
+[ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts of
+the row that remain open: marking in the store, the run's records and
+totals, packet residency, the handler wiring, host injection order and
+trace completeness. Run `./proofs/mutate-queue.sh` separately for the
+mutation tests.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building

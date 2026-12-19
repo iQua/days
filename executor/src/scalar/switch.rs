@@ -15,7 +15,7 @@ impl TransitionState<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let mut packet = self.packet(event.payload)?;
-        let packet_ecn_before = packet.ecn_marked;
+        let arrived = packet;
         match packet.kind {
             PacketKind::Pfc(header) => {
                 #[cfg(feature = "viz")]
@@ -90,7 +90,15 @@ impl TransitionState<'_> {
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
 
             let queue = &mut state.queues[queue_slot];
-            let queue_len = u64::try_from(queue.queue.len()).unwrap_or(u64::MAX);
+            let place = match &queue.scheduler {
+                SchedulerKind::Fifo
+                | SchedulerKind::DeficitRoundRobin(_)
+                | SchedulerKind::WeightedRoundRobin(_) => queue::Place::Tail,
+                SchedulerKind::StaticPriority { .. } => queue::Place::At(
+                    sp_position.ok_or(ExecutionError::InvalidSchedulerState(node.id))?,
+                ),
+                SchedulerKind::WeightedFairQueue(_) => queue::Place::Ranked,
+            };
             let (sets, ingresses) = match &mut queue.pfc {
                 Some(crate::SwitchLinkControl::Pfc(pfc)) => (
                     Some(&pfc.paused_by_controller),
@@ -103,12 +111,15 @@ impl TransitionState<'_> {
             } else {
                 None
             };
-            let admission = egress::arrive(
+            let admission = queue::arrive(
                 event,
                 queue_id,
                 packet,
                 hop.flow,
                 incoming_link,
+                &queue.drop_mark,
+                queue.queue_capacity_packets,
+                ecn_seed,
                 egress::Buffer {
                     ingresses,
                     order,
@@ -121,58 +132,23 @@ impl TransitionState<'_> {
                 },
                 &mut queue.tx_ready_pending,
                 &mut state.dropped_packets,
-                #[inline(always)]
-                || {
-                    let action = match &queue.drop_mark {
-                        crate::DropMarkPolicy::TailDrop => taildrop_action(
-                            queue.queue_capacity_packets,
-                            queue_len,
-                            queue_bytes,
-                            packet.size_bytes,
-                            node.id,
-                        )?,
-                        crate::DropMarkPolicy::EcnRamp(policy) => ecn_ramp_action(
-                            policy,
-                            queue_bytes,
-                            packet,
-                            ecn_seed,
-                            node.id,
-                            queue_id,
-                            event.payload,
-                        ),
-                    };
-                    if action == QueueAdmissionAction::Drop {
-                        return Ok(action);
-                    }
-                    match &mut queue.scheduler {
-                        SchedulerKind::Fifo => queue.queue.push_back(event.payload),
-                        SchedulerKind::StaticPriority { .. } => {
-                            queue.queue.insert(
-                                sp_position
-                                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?,
-                                event.payload,
-                            );
-                        }
-                        SchedulerKind::WeightedFairQueue(wfq) => {
-                            let rate_bps =
-                                rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                            wfq_enqueue(
-                                wfq,
-                                &mut queue.queue,
-                                packet,
-                                event.key.time_ns,
-                                rate_bps,
-                                node.id,
-                            )?;
-                        }
-                        SchedulerKind::DeficitRoundRobin(_)
-                        | SchedulerKind::WeightedRoundRobin(_) => {
-                            queue.queue.push_back(event.payload);
-                        }
-                    }
-                    Ok(action)
-                },
+                &mut queue.queue,
+                place,
             )?;
+            if admission.kept {
+                if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
+                    let rate_bps =
+                        rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+                    wfq_enqueue(
+                        wfq,
+                        &mut queue.queue,
+                        packet,
+                        event.key.time_ns,
+                        rate_bps,
+                        node.id,
+                    )?;
+                }
+            }
             let aqm_transition = match (&queue.drop_mark, admission.choice) {
                 (crate::DropMarkPolicy::EcnRamp(policy), Some(action)) => Some((*policy, action)),
                 _ => None,
@@ -195,22 +171,14 @@ impl TransitionState<'_> {
         }
         if egress::record(self, pfc_transition) {
             if let Some((policy, action)) = aqm_transition {
-                self.aqm_transitions.push(AqmTransitionRecord {
-                    key: event.key,
-                    node: node.id,
+                self.aqm_transitions.push(queue::aqm_record(
+                    event,
                     queue_id,
-                    payload: event.payload,
-                    queued_bytes_before: queue_bytes,
-                    packet_size_bytes: packet.size_bytes,
-                    ecn_before: packet_ecn_before,
-                    ecn_after: packet.ecn_marked,
+                    queue_bytes,
+                    arrived,
                     policy,
-                    action: match action {
-                        QueueAdmissionAction::Enqueue => AqmTransitionAction::Enqueue,
-                        QueueAdmissionAction::Mark => AqmTransitionAction::Mark,
-                        QueueAdmissionAction::Drop => AqmTransitionAction::Drop,
-                    },
-                });
+                    action,
+                ));
             }
         }
 
@@ -255,7 +223,7 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
         let mut packet = self.packet(event.payload)?;
-        let packet_ecn_before = packet.ecn_marked;
+        let arrived = packet;
         let state_slot = self.local_state_slot(node)?;
         let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
@@ -269,29 +237,19 @@ impl TransitionState<'_> {
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
             let queue = &mut state.queues[queue_slot];
             let queue_len = u64::try_from(queue.queue.len()).unwrap_or(u64::MAX);
-            let (action, aqm_transition) = match &queue.drop_mark {
-                crate::DropMarkPolicy::TailDrop => (
-                    taildrop_action(
-                        queue.queue_capacity_packets,
-                        queue_len,
-                        queue_bytes,
-                        packet.size_bytes,
-                        node.id,
-                    )?,
-                    None,
-                ),
-                crate::DropMarkPolicy::EcnRamp(policy) => {
-                    let action = ecn_ramp_action(
-                        policy,
-                        queue_bytes,
-                        packet,
-                        ecn_seed,
-                        node.id,
-                        queue_id,
-                        event.payload,
-                    );
-                    (action, Some((*policy, action)))
-                }
+            let action = queue::decide(
+                &queue.drop_mark,
+                queue.queue_capacity_packets,
+                queue_len,
+                queue_bytes,
+                packet,
+                ecn_seed,
+                event,
+                queue_id,
+            )?;
+            let aqm_transition = match &queue.drop_mark {
+                crate::DropMarkPolicy::EcnRamp(policy) => Some((*policy, action)),
+                crate::DropMarkPolicy::TailDrop => None,
             };
             if action == QueueAdmissionAction::Drop {
                 state.dropped_packets = state
@@ -387,22 +345,14 @@ impl TransitionState<'_> {
         }
         if self.observation_mode == ObservationMode::Full {
             if let Some((policy, action)) = aqm_transition {
-                self.aqm_transitions.push(AqmTransitionRecord {
-                    key: event.key,
-                    node: node.id,
+                self.aqm_transitions.push(queue::aqm_record(
+                    event,
                     queue_id,
-                    payload: event.payload,
-                    queued_bytes_before: queue_bytes,
-                    packet_size_bytes: packet.size_bytes,
-                    ecn_before: packet_ecn_before,
-                    ecn_after: packet.ecn_marked,
+                    queue_bytes,
+                    arrived,
                     policy,
-                    action: match action {
-                        QueueAdmissionAction::Enqueue => AqmTransitionAction::Enqueue,
-                        QueueAdmissionAction::Mark => AqmTransitionAction::Mark,
-                        QueueAdmissionAction::Drop => AqmTransitionAction::Drop,
-                    },
-                });
+                    action,
+                ));
             }
         }
         self.record_arrival(node.id, packet, event.key, disposition)?;
@@ -723,23 +673,26 @@ impl TransitionState<'_> {
                     let Some(packet) = *head else {
                         return Ok(());
                     };
-                    let payload = queue
-                        .queue
-                        .pop_front()
-                        .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                        wfq.packet_finish_times.get(&payload).ok_or(
-                            ExecutionError::MissingWfqFinishTag {
-                                node: node.id,
-                                payload,
-                            },
-                        )?;
-                    }
-                    queue.in_service = Some(payload);
-                    let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
-                    *bytes = bytes
-                        .checked_sub(packet.size_bytes)
-                        .ok_or(ExecutionError::CounterOverflow(node.id))?;
+                    let scheduler = &queue.scheduler;
+                    let payload = queue::head(
+                        node.id,
+                        &mut queue.queue,
+                        &mut queue.in_service,
+                        &mut self.switch_queue_bytes[state_slot][queue_slot],
+                        packet.size_bytes,
+                        #[inline(always)]
+                        |payload| {
+                            if let SchedulerKind::WeightedFairQueue(wfq) = scheduler {
+                                wfq.packet_finish_times.get(&payload).ok_or(
+                                    ExecutionError::MissingWfqFinishTag {
+                                        node: node.id,
+                                        payload,
+                                    },
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )?;
                     break 'service (payload, packet, None, None, None);
                 }
                 SwitchServicePlan::PfcFirst(selection) => {
