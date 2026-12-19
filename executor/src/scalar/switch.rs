@@ -643,7 +643,7 @@ impl TransitionState<'_> {
         if let Some((entries, served)) = probed_entries {
             self.pfc_service_probe.note_decision(entries, served);
         }
-        let (payload, selected_packet, pfc_plan, pfc_transition, scheduler_transition) = 'service: {
+        let (payload, selected_packet, pfc_plan, pfc_transition, scheduler_transition) = {
             // The plan above checked the slot. Borrow packets separately so DRR
             // can distinguish a drained class from one with only paused waiters.
             let state = &mut self.switch_states[state_slot];
@@ -654,7 +654,22 @@ impl TransitionState<'_> {
                 queue.in_service,
                 &mut queue.tx_ready_pending,
             )?;
-            let (selection, scheduler_before, scan_steps, eligible_packets) = match &plan {
+            let queue_id = queue_slot as u64;
+            let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
+            let monitor = (&mut queue.pfc, &mut self.switch_pfc_orders);
+            let buffer = |bytes| {
+                let (control, orders) = monitor;
+                let ingresses = match control {
+                    Some(crate::SwitchLinkControl::Pfc(pfc)) => pfc.ingresses.as_mut_slice(),
+                    _ => &mut [][..],
+                };
+                egress::Buffer {
+                    ingresses,
+                    order: PfcClassOrders::entry_mut(orders, state_slot, queue_slot),
+                    bytes,
+                }
+            };
+            match &plan {
                 SwitchServicePlan::Head(head) => {
                     // Position zero of a queue whose every packet is eligible. The selection,
                     // the removal and the state updates here are exactly what the
@@ -668,7 +683,7 @@ impl TransitionState<'_> {
                         node.id,
                         &mut queue.queue,
                         &mut queue.in_service,
-                        &mut self.switch_queue_bytes[state_slot][queue_slot],
+                        bytes,
                         packet.size_bytes,
                         #[inline(always)]
                         |payload| {
@@ -683,7 +698,7 @@ impl TransitionState<'_> {
                             Ok(())
                         },
                     )?;
-                    break 'service (payload, packet, None, None, None);
+                    (payload, packet, None, None, None)
                 }
                 SwitchServicePlan::PfcFirst(selection) => {
                     // What the eligible-packet path computes for a head-serving discipline:
@@ -692,122 +707,53 @@ impl TransitionState<'_> {
                     let Some(selection) = *selection else {
                         return Ok(());
                     };
-                    (selection, None, 0, &[][..])
+                    let (payload, (plan, transition)) = egress::start(
+                        event,
+                        queue_id,
+                        selection,
+                        buffer(bytes),
+                        &mut queue.queue,
+                        &mut queue.in_service,
+                        #[inline(always)]
+                        |_, payload| {
+                            if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
+                                wfq.packet_finish_times.get(&payload).ok_or(
+                                    ExecutionError::MissingWfqFinishTag {
+                                        node: node.id,
+                                        payload,
+                                    },
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    (payload, selection.packet, plan, transition, None)
                 }
                 SwitchServicePlan::Eligible(eligible) => {
-                    // This plan serves the two round-robin disciplines. Only the
-                    // full trace uses their before-state and eligible-packet rows.
-                    let scheduler_before = (self.observation_mode == ObservationMode::Full)
-                        .then(|| queue.scheduler.clone());
-                    let Some((eligible_position, scan_steps)) = scheduler_select_position(
+                    let Some(service) = round_robin::serve(
+                        event,
+                        queue_id,
                         &mut queue.scheduler,
-                        &eligible.packets,
-                        node.id,
+                        eligible,
+                        buffer(bytes),
+                        &mut queue.queue,
+                        &mut queue.in_service,
+                        |id| self.packets.get(&id).map(|packet| packet.descriptor.flow),
+                        self.observation_mode == ObservationMode::Full,
                     )?
                     else {
                         return Ok(());
                     };
+                    let (plan, transition) = service.update;
                     (
-                        eligible.winner(eligible_position),
-                        scheduler_before,
-                        scan_steps,
-                        &eligible.packets[..],
+                        service.payload,
+                        service.packet,
+                        plan,
+                        transition,
+                        service.row,
                     )
                 }
-            };
-            let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
-            let ingresses = match &mut queue.pfc {
-                Some(crate::SwitchLinkControl::Pfc(pfc)) => pfc.ingresses.as_mut_slice(),
-                _ => &mut [][..],
-            };
-            let (payload, (pfc_plan, pfc_transition)) = egress::start(
-                event,
-                queue_id,
-                selection,
-                egress::Buffer {
-                    ingresses,
-                    order: PfcClassOrders::entry_mut(
-                        &mut self.switch_pfc_orders,
-                        state_slot,
-                        queue_slot,
-                    ),
-                    bytes: &mut self.switch_queue_bytes[state_slot][queue_slot],
-                },
-                &mut queue.queue,
-                &mut queue.in_service,
-                #[inline(always)]
-                |remaining, payload| {
-                    if let SchedulerKind::DeficitRoundRobin(drr) = &mut queue.scheduler {
-                        let class = drr.current_class as usize;
-                        if drr.deficits_bytes[class] != 0
-                            && !remaining.iter().any(|id| {
-                                self.packets.get(id).is_some_and(|packet| {
-                                    scheduler_class(packet.descriptor.flow, drr.quanta_bytes.len())
-                                        == Some(class)
-                                })
-                            })
-                        {
-                            drr.deficits_bytes[class] = 0;
-                        }
-                    }
-                    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                        wfq.packet_finish_times.get(&payload).ok_or(
-                            ExecutionError::MissingWfqFinishTag {
-                                node: node.id,
-                                payload,
-                            },
-                        )?;
-                    }
-                    Ok(())
-                },
-            )?;
-            let scheduler_transition = match (&scheduler_before, &queue.scheduler) {
-                (
-                    Some(SchedulerKind::DeficitRoundRobin(before)),
-                    SchedulerKind::DeficitRoundRobin(after),
-                ) => Some(crate::MechanismTransitionRecord::Drr(
-                    crate::DrrTransitionRecord {
-                        key: event.key,
-                        node: node.id,
-                        queue_id,
-                        class_count: u64::try_from(before.quanta_bytes.len()).unwrap_or(u64::MAX),
-                        quanta_bytes: before.quanta_bytes.clone(),
-                        before_deficits_bytes: before.deficits_bytes.clone(),
-                        before_current_class: before.current_class,
-                        scan_steps,
-                        eligible_packets: scheduler_packets(eligible_packets),
-                        selected_payload: payload,
-                        after_deficits_bytes: after.deficits_bytes.clone(),
-                        after_current_class: after.current_class,
-                    },
-                )),
-                (
-                    Some(SchedulerKind::WeightedRoundRobin(before)),
-                    SchedulerKind::WeightedRoundRobin(after),
-                ) => Some(crate::MechanismTransitionRecord::Wrr(
-                    crate::WrrTransitionRecord {
-                        key: event.key,
-                        node: node.id,
-                        queue_id,
-                        class_count: u64::try_from(before.weights.len()).unwrap_or(u64::MAX),
-                        weights: before.weights.clone(),
-                        before_packets_sent: before.packets_sent_in_round.clone(),
-                        before_current_class: before.current_class,
-                        eligible_packets: scheduler_packets(eligible_packets),
-                        selected_payload: payload,
-                        after_packets_sent: after.packets_sent_in_round.clone(),
-                        after_current_class: after.current_class,
-                    },
-                )),
-                _ => None,
-            };
-            (
-                payload,
-                selection.packet,
-                pfc_plan,
-                pfc_transition,
-                scheduler_transition,
-            )
+            }
         };
 
         #[cfg(debug_assertions)]
@@ -1015,8 +961,11 @@ impl TransitionState<'_> {
                     .iter()
                     .map(|payload| self.packet(*payload))
                     .collect::<Result<Vec<_>, _>>()?;
-                let before = queue.scheduler.clone();
-                let mut candidate_sched = before.clone();
+                let before = round_robin::snapshot(
+                    &queue.scheduler,
+                    self.observation_mode == ObservationMode::Full,
+                );
+                let mut candidate_sched = queue.scheduler.clone();
                 let Some((position, scan_steps)) =
                     scheduler_select_position(&mut candidate_sched, &packets, node.id)?
                 else {
@@ -1028,7 +977,7 @@ impl TransitionState<'_> {
                 (
                     (position, packet),
                     incoming_link,
-                    Some(before),
+                    before,
                     Some(candidate_sched),
                     scan_steps,
                     packets,
@@ -1057,19 +1006,9 @@ impl TransitionState<'_> {
                 .queue
                 .remove(position)
                 .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            if let SchedulerKind::DeficitRoundRobin(drr) = &mut queue.scheduler {
-                let class = drr.current_class as usize;
-                if drr.deficits_bytes[class] != 0
-                    && !queue.queue.iter().any(|id| {
-                        self.packets.get(id).is_some_and(|packet| {
-                            scheduler_class(packet.descriptor.flow, drr.quanta_bytes.len())
-                                == Some(class)
-                        })
-                    })
-                {
-                    drr.deficits_bytes[class] = 0;
-                }
-            }
+            round_robin::drain(&mut queue.scheduler, &queue.queue, |id| {
+                self.packets.get(&id).map(|packet| packet.descriptor.flow)
+            });
             if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
                 wfq.packet_finish_times.get(&payload).ok_or(
                     ExecutionError::MissingWfqFinishTag {
@@ -1118,46 +1057,15 @@ impl TransitionState<'_> {
                 .transpose()?
                 .flatten();
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
-            let scheduler_transition = match (&scheduler_before, &queue.scheduler) {
-                (
-                    Some(SchedulerKind::DeficitRoundRobin(before)),
-                    SchedulerKind::DeficitRoundRobin(after),
-                ) => Some(crate::MechanismTransitionRecord::Drr(
-                    crate::DrrTransitionRecord {
-                        key: event.key,
-                        node: node.id,
-                        queue_id,
-                        class_count: u64::try_from(before.quanta_bytes.len()).unwrap_or(u64::MAX),
-                        quanta_bytes: before.quanta_bytes.clone(),
-                        before_deficits_bytes: before.deficits_bytes.clone(),
-                        before_current_class: before.current_class,
-                        scan_steps,
-                        eligible_packets: scheduler_packets(&eligible_packets),
-                        selected_payload: payload,
-                        after_deficits_bytes: after.deficits_bytes.clone(),
-                        after_current_class: after.current_class,
-                    },
-                )),
-                (
-                    Some(SchedulerKind::WeightedRoundRobin(before)),
-                    SchedulerKind::WeightedRoundRobin(after),
-                ) => Some(crate::MechanismTransitionRecord::Wrr(
-                    crate::WrrTransitionRecord {
-                        key: event.key,
-                        node: node.id,
-                        queue_id,
-                        class_count: u64::try_from(before.weights.len()).unwrap_or(u64::MAX),
-                        weights: before.weights.clone(),
-                        before_packets_sent: before.packets_sent_in_round.clone(),
-                        before_current_class: before.current_class,
-                        eligible_packets: scheduler_packets(&eligible_packets),
-                        selected_payload: payload,
-                        after_packets_sent: after.packets_sent_in_round.clone(),
-                        after_current_class: after.current_class,
-                    },
-                )),
-                _ => None,
-            };
+            let scheduler_transition = round_robin::record(
+                event,
+                queue_id,
+                scheduler_before,
+                &queue.scheduler,
+                &eligible_packets,
+                payload,
+                scan_steps,
+            );
             (payload, return_plan, scheduler_transition)
         };
 
