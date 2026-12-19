@@ -2,6 +2,7 @@
 
 mod host;
 mod pfc;
+mod queue;
 mod switch;
 
 use std::collections::{BTreeMap, BTreeSet};

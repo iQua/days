@@ -94,3 +94,7 @@ scalar::taildrop_action
 aqm_trace::packet_kind
 aqm_trace::action
 aqm_trace::bit
+scalar::queue::decide
+scalar::queue::arrive
+scalar::queue::head
+scalar::queue::aqm_record

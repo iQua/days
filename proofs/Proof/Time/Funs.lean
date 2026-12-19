@@ -2061,7 +2061,7 @@ def scalar.pfc.egress.record
       ok (true, sink1)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2051:4-2064:5 -/
+    Source: 'executor/src/scalar.rs', lines 2052:4-2065:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -2080,7 +2080,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1336:4-1362:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1289:4-1315:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :
@@ -2979,7 +2979,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3629:0-3651:1 -/
+    Source: 'executor/src/scalar.rs', lines 3630:0-3652:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -2990,7 +2990,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3615:0-3625:1 -/
+    Source: 'executor/src/scalar.rs', lines 3616:0-3626:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -3125,7 +3125,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3654:0-3663:1 -/
+    Source: 'executor/src/scalar.rs', lines 3655:0-3664:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -3261,7 +3261,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3899:37-3899:60 -/
+    Source: 'executor/src/scalar.rs', lines 3900:37-3900:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -3271,7 +3271,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3899:37-3899:60 -/
+    Source: 'executor/src/scalar.rs', lines 3900:37-3900:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -3282,7 +3282,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3898:44-3898:74 -/
+    Source: 'executor/src/scalar.rs', lines 3899:44-3899:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -3291,7 +3291,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3898:44-3898:74 -/
+    Source: 'executor/src/scalar.rs', lines 3899:44-3899:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -3302,7 +3302,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3865:0-3906:1 -/
+    Source: 'executor/src/scalar.rs', lines 3866:0-3907:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -4628,7 +4628,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3754:0-3808:1 -/
+    Source: 'executor/src/scalar.rs', lines 3755:0-3809:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -6430,44 +6430,8 @@ def scalar.pfc.reception.switch
         Unit (core.convert.FromSame scalar.ExecutionError) residual
     ok (r1, store, children1)
 
-/-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3512:8-3512:69 -/
-def
-  scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
-  (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
-  let (i, i1, i2, i3) := c
-  let i4 ← ecn_ramp.ecn_queue_key i i1 i2
-  ecn_ramp.ecn_draw i4 i3
-
-/-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3512:8-3512:69 -/
-@[reducible]
-def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
-  core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
-  call_once :=
-    scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
-}
-
-/-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3497:0-3518:1 -/
-def scalar.ecn_ramp_action
-  (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
-  (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
-  (queue_id : Std.U64) (payload : event.PayloadId) :
-  Result scalar.QueueAdmissionAction
-  := do
-  let b ← image.PacketKind.is_data packet.kind
-  let era ←
-    ecn_ramp.ecn_ramp_decision
-      scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 policy
-      queued_bytes packet.size_bytes b (seed, node, queue_id, payload)
-  match era with
-  | ecn_ramp.EcnRampAction.Enqueue => ok scalar.QueueAdmissionAction.Enqueue
-  | ecn_ramp.EcnRampAction.Mark => ok scalar.QueueAdmissionAction.Mark
-  | ecn_ramp.EcnRampAction.Drop => ok scalar.QueueAdmissionAction.Drop
-
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3522:0-3541:1 -/
+    Source: 'executor/src/scalar.rs', lines 3523:0-3542:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -6495,6 +6459,230 @@ def scalar.taildrop_action
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       scalar.QueueAdmissionAction (core.convert.FromSame scalar.ExecutionError)
       residual
+
+/-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 3513:8-3513:69 -/
+def
+  scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
+  (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
+  let (i, i1, i2, i3) := c
+  let i4 ← ecn_ramp.ecn_queue_key i i1 i2
+  ecn_ramp.ecn_draw i4 i3
+
+/-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
+    Source: 'executor/src/scalar.rs', lines 3513:8-3513:69 -/
+@[reducible]
+def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
+  core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
+  call_once :=
+    scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
+}
+
+/-- [days_executor::scalar::ecn_ramp_action]:
+    Source: 'executor/src/scalar.rs', lines 3498:0-3519:1 -/
+def scalar.ecn_ramp_action
+  (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
+  (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
+  (queue_id : Std.U64) (payload : event.PayloadId) :
+  Result scalar.QueueAdmissionAction
+  := do
+  let b ← image.PacketKind.is_data packet.kind
+  let era ←
+    ecn_ramp.ecn_ramp_decision
+      scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 policy
+      queued_bytes packet.size_bytes b (seed, node, queue_id, payload)
+  match era with
+  | ecn_ramp.EcnRampAction.Enqueue => ok scalar.QueueAdmissionAction.Enqueue
+  | ecn_ramp.EcnRampAction.Mark => ok scalar.QueueAdmissionAction.Mark
+  | ecn_ramp.EcnRampAction.Drop => ok scalar.QueueAdmissionAction.Drop
+
+/-- [days_executor::scalar::queue::decide]:
+    Source: 'executor/src/scalar/queue.rs', lines 47:0-71:1 -/
+def scalar.queue.decide
+  (policy : model.DropMarkPolicy) (capacity : Std.U64) (waiting : Std.U64)
+  (bytes : Std.U64) (packet : image.PacketDescriptor) (seed : Std.U64)
+  (parent : event.Event) (queue_id : Std.U64) :
+  Result (core.result.Result scalar.QueueAdmissionAction scalar.ExecutionError)
+  := do
+  match policy with
+  | model.DropMarkPolicy.TailDrop =>
+    scalar.taildrop_action capacity waiting bytes packet.size_bytes
+      parent.target
+  | model.DropMarkPolicy.EcnRamp ramp =>
+    let qaa ←
+      scalar.ecn_ramp_action ramp bytes packet seed parent.target queue_id
+        parent.payload
+    ok (core.result.Result.Ok qaa)
+
+/-- [days_executor::scalar::queue::arrive::{impl core::ops::function::FnOnce<(), core::result::Result<days_executor::scalar::QueueAdmissionAction, days_executor::scalar::ExecutionError>> for days_executor::scalar::queue::arrive::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, K, C, T2>}::call_once]:
+    Source: 'executor/src/scalar/queue.rs', lines 106:8-110:9 -/
+def
+  scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once
+  {K : Type _} {C : Type _} {T2 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfcreceptionControllersInst :
+  scalar.pfc.reception.Controllers C) (WaitingInst : scalar.queue.Waiting T2)
+  (c : scalar.queue.arrive.closure K C T2) (_ : Unit) :
+  Result (core.result.Result scalar.QueueAdmissionAction scalar.ExecutionError)
+  := do
+  let (dmp, i, i1, i2, pd, i3, e, i4) := c
+  scalar.queue.decide dmp i i1 i2 pd i3 e i4
+
+/-- Trait implementation: [days_executor::scalar::queue::arrive::{impl core::ops::function::FnOnce<(), core::result::Result<days_executor::scalar::QueueAdmissionAction, days_executor::scalar::ExecutionError>> for days_executor::scalar::queue::arrive::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, K, C, T2>}]
+    Source: 'executor/src/scalar/queue.rs', lines 106:8-110:9 -/
+@[reducible]
+def
+  scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError
+  {K : Type _} {C : Type _} {T2 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfcreceptionControllersInst :
+  scalar.pfc.reception.Controllers C) (WaitingInst : scalar.queue.Waiting T2) :
+  core.ops.function.FnOnce (scalar.queue.arrive.closure K C T2) Unit
+  (core.result.Result scalar.QueueAdmissionAction scalar.ExecutionError) := {
+  call_once :=
+    scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError.call_once
+    pfcorderLaneInst pfcreceptionControllersInst WaitingInst
+}
+
+/-- [days_executor::scalar::queue::arrive]:
+    Source: 'executor/src/scalar/queue.rs', lines 78:0-121:1 -/
+def scalar.queue.arrive
+  {K : Type _} {C : Type _} {T2 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfcreceptionControllersInst :
+  scalar.pfc.reception.Controllers C) (WaitingInst : scalar.queue.Waiting T2)
+  (parent : event.Event) (queue_id : Std.U64) (packet : image.PacketDescriptor)
+  (flow : image.FlowDescriptor) (incoming : Option event.LinkId)
+  (policy : model.DropMarkPolicy) (capacity : Std.U64) (seed : Std.U64)
+  (buffer : scalar.pfc.egress.Buffer K) (port : scalar.pfc.egress.PortState C)
+  (pending : Bool) (dropped : Std.U64) (waiting : T2)
+  (place : scalar.queue.Place) :
+  Result ((core.result.Result scalar.pfc.egress.Admission
+    scalar.ExecutionError) × (scalar.pfc.egress.Buffer K) × Bool × Std.U64
+    × T2)
+  := do
+  let count ← WaitingInst.count waiting
+  let (admission, b, pending1, dropped1) ←
+    scalar.pfc.egress.arrive pfcorderLaneInst pfcreceptionControllersInst
+      (scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError
+      pfcorderLaneInst pfcreceptionControllersInst WaitingInst) parent queue_id
+      packet flow incoming buffer port pending dropped (policy, capacity,
+      count, buffer.bytes, packet, seed, parent, queue_id)
+  match admission with
+  | core.result.Result.Ok a =>
+    if a.kept
+    then
+      match place with
+      | scalar.queue.Place.Tail =>
+        let waiting1 ← WaitingInst.append waiting parent.payload
+        ok (admission, b, pending1, dropped1, waiting1)
+      | scalar.queue.Place.At position =>
+        let waiting1 ← WaitingInst.put waiting position parent.payload
+        ok (admission, b, pending1, dropped1, waiting1)
+      | scalar.queue.Place.Ranked =>
+        ok (admission, b, pending1, dropped1, waiting)
+    else ok (admission, b, pending1, dropped1, waiting)
+  | core.result.Result.Err _ => ok (admission, b, pending1, dropped1, waiting)
+
+/-- [days_executor::scalar::queue::head]:
+    Source: 'executor/src/scalar/queue.rs', lines 126:0-143:1 -/
+def scalar.queue.head
+  {T0 : Type _} {T1 : Type _} (pfchostQueueInst : scalar.pfc.host.Queue T0)
+  (coreopsfunctionFnOnceT1TuplePayloadIdResultTupleExecutionErrorInst :
+  core.ops.function.FnOnce T1 event.PayloadId (core.result.Result Unit
+  scalar.ExecutionError)) (node : event.NodeId) (waiting : T0)
+  (busy : Option event.PayloadId) (bytes : Std.U64) (size : Std.U64)
+  (discipline : T1) :
+  Result ((core.result.Result event.PayloadId scalar.ExecutionError) × T0 ×
+    (Option event.PayloadId) × Std.U64)
+  := do
+  let (o, waiting1) ← pfchostQueueInst.pop waiting
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+      node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let r1 ←
+      coreopsfunctionFnOnceT1TuplePayloadIdResultTupleExecutionErrorInst.call_once
+        discipline val
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let o1 ← lift (U64.checked_sub bytes size)
+      let r2 ←
+        core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+          node)
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        ok (core.result.Result.Ok val, waiting1, some val, val1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r3 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            event.PayloadId (core.convert.FromSame scalar.ExecutionError)
+            residual
+        ok (r3, waiting1, some val, bytes)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          event.PayloadId (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r2, waiting1, busy, bytes)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        event.PayloadId (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, waiting1, busy, bytes)
+
+/-- [days_executor::scalar::queue::aqm_record]:
+    Source: 'executor/src/scalar/queue.rs', lines 147:0-172:1 -/
+def scalar.queue.aqm_record
+  (parent : event.Event) (queue_id : Std.U64) (bytes : Std.U64)
+  (packet : image.PacketDescriptor) (policy : model.EcnRampPolicy)
+  (action : scalar.QueueAdmissionAction) :
+  Result scalar.AqmTransitionRecord
+  := do
+  match action with
+  | scalar.QueueAdmissionAction.Enqueue =>
+    ok
+      {
+        key := parent.key,
+        node := parent.target,
+        queue_id,
+        payload := parent.payload,
+        queued_bytes_before := bytes,
+        packet_size_bytes := packet.size_bytes,
+        ecn_before := packet.ecn_marked,
+        ecn_after := packet.ecn_marked,
+        policy,
+        action := scalar.AqmTransitionAction.Enqueue
+      }
+  | scalar.QueueAdmissionAction.Mark =>
+    ok
+      {
+        key := parent.key,
+        node := parent.target,
+        queue_id,
+        payload := parent.payload,
+        queued_bytes_before := bytes,
+        packet_size_bytes := packet.size_bytes,
+        ecn_before := packet.ecn_marked,
+        ecn_after := true,
+        policy,
+        action := scalar.AqmTransitionAction.Mark
+      }
+  | scalar.QueueAdmissionAction.Drop =>
+    ok
+      {
+        key := parent.key,
+        node := parent.target,
+        queue_id,
+        payload := parent.payload,
+        queued_bytes_before := bytes,
+        packet_size_bytes := packet.size_bytes,
+        ecn_before := packet.ecn_marked,
+        ecn_after := packet.ecn_marked,
+        policy,
+        action := scalar.AqmTransitionAction.Drop
+      }
 
 /-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
     Source: 'executor/src/validate/control.rs', lines 24:4-42:5 -/
