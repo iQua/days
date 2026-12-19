@@ -150,7 +150,7 @@ pub(super) struct Before {
     counters: Vec<u64>,
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn snapshot<Fair>(scheduler: &SchedulerKind<Fair>, full: bool) -> Option<Before> {
     if !full {
         return None;
@@ -178,7 +178,7 @@ fn scheduler_packets(packets: &[PacketDescriptor]) -> Vec<crate::SchedulerPacket
     rows
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn record<Fair>(
     parent: Event,
     queue_id: u64,
