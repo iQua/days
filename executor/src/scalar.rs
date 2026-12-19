@@ -2472,13 +2472,22 @@ impl<'image> TransitionState<'image> {
         };
         let read = self.packets.indexed_reader();
         let (left, right) = queue.queue.as_slices();
-        let position = sp::rank(node.id, priorities, incoming_flow, left, right, |id| {
-            let queued = match &read {
-                Some(indexed) => indexed(id),
-                None => self.packets.get(&id),
-            };
-            queued.map(|packet| packet.descriptor.flow)
-        })?;
+        // A call per waiter makes the linear scan expensive on long queues.
+        let position = sp::rank(
+            node.id,
+            priorities,
+            incoming_flow,
+            left,
+            right,
+            #[inline(always)]
+            |id| {
+                let queued = match &read {
+                    Some(indexed) => indexed(id),
+                    None => self.packets.get(&id),
+                };
+                queued.map(|packet| packet.descriptor.flow)
+            },
+        )?;
         Ok(Some(position))
     }
 

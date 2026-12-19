@@ -54,6 +54,11 @@ mod tests {
         let source = include_str!("sp.rs").split("#[cfg(test)]").next().unwrap();
         assert!(source.contains("#[inline(always)]\npub(super) fn rank("));
         assert!(source.contains("#[inline(always)]\nfn scan("));
+        let (_, rank) = include_str!("../scalar.rs")
+            .split_once("sp::rank(")
+            .unwrap();
+        let (lookup, _) = rank.split_once("|id|").unwrap();
+        assert!(lookup.trim_end().ends_with("#[inline(always)]"));
     }
 
     #[test]
