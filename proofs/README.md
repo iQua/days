@@ -58,7 +58,7 @@ queue. The proof needs room for one more controller and one more child.
 The host implementation, persistent storage and cache maintenance, packet
 lookup, control generation, admission and complete trace replay remain open.
 
-## Random endpoints
+## Flow sets and endpoint sampling
 
 [The endpoint specification](Proof/Endpoints/Spec.lean) gives the admission
 rules and half-network stride. [Grid](Proof/Endpoints/Grid.lean) checks the
@@ -75,9 +75,20 @@ positions. Workload generation and seed expansion are outside the claim.
   [Stride](Proof/Endpoints/Stride.lean) gives the exact offset, distinct
   endpoints in each pair and uniqueness in each column for any valid prefix.
 
-The proof starts with the configured host list and sampling mode. The caller
-checks identity uniqueness. Ordering and assembling multiple declarations
-and structural pairings are separate from this result.
+[Canonical assembly](Proof/Endpoints/Canonical.lean) starts with unranked
+declarations and configured attachments. It combines RoCE rank construction,
+ordering by resolved traffic keys, duplicate numbering and
+[structural pairing](Proof/Endpoints/GridSpec.lean) with the sampler above.
+One generator spans all sets, including empty ones. On success the
+[specification](Proof/Endpoints/AssemblySpec.lean) identifies every explicit
+flow and set member by its position before any stage suffix.
+
+The [assumption ledger](Proof/Endpoints/ASSUMPTIONS.md) lists the two
+theorems’ input and library requirements. CI compares a live 16-host CUBIC
+run with checked instances of [sampling](Proof/Endpoints/Witness.lean) and
+[assembly](Proof/Endpoints/FlowWitness.lean). Run
+`./proofs/mutate-endpoints.sh` separately to check proof sensitivity.
+Pass `sampler` or `assembly` to select one row.
 
 ## Reproduce
 

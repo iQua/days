@@ -14,7 +14,8 @@ use crate::topos::config::{
 };
 use crate::topos::rail::{RailProfile, RailTopology};
 
-mod endpoints;
+pub(crate) mod endpoints;
+pub(crate) mod grid;
 
 /// Structural identity of a built topology.
 ///
@@ -130,17 +131,12 @@ impl HostAttachments {
             .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn sample_canonical_flow_pairs(
-        &self,
-        rng: &mut SmallRng,
-        count: usize,
-    ) -> std::result::Result<Vec<(usize, usize)>, String> {
-        if self.distinct_source_sampling {
-            return self.sample_flow_pairs(rng, count);
-        }
-        let mut host_ids = self.host_ids.clone();
-        host_ids.sort_unstable();
-        endpoints::sample(&host_ids, false, rng, count).map_err(|e| e.to_string())
+    pub(crate) fn entries(&self) -> &[HostAttachment] {
+        &self.entries
+    }
+
+    pub(crate) fn distinct_sources(&self) -> bool {
+        self.distinct_source_sampling
     }
 
     /// Deterministic structural endpoint pairs, drawn from the attachment grid rather than the RNG.
@@ -153,98 +149,7 @@ impl HostAttachments {
         policy: PairingPolicy,
         count: usize,
     ) -> std::result::Result<Vec<(usize, usize)>, String> {
-        let grid = self.attachment_grid()?;
-        let switches = grid.len();
-        let ordinals = grid[0].len();
-        if count > switches * ordinals {
-            return Err(format!(
-                "structural flow-set count {count} exceeds the {} configured host attachments",
-                switches * ordinals
-            ));
-        }
-        match policy {
-            PairingPolicy::Random => {
-                return Err("random pairing is not a structural policy".to_owned());
-            }
-            PairingPolicy::SwitchOffsetHalf if !switches.is_multiple_of(2) => {
-                return Err(format!(
-                    "SwitchOffsetHalf pairing requires an even attachment-switch count, got {switches}"
-                ));
-            }
-            PairingPolicy::SameSwitchNext if ordinals < 2 => {
-                return Err(
-                    "SameSwitchNext pairing requires at least two hosts per attachment switch"
-                        .to_owned(),
-                );
-            }
-            _ => {}
-        }
-
-        let mut sources = self.host_ids.clone();
-        sources.sort_unstable();
-        sources.truncate(count);
-        let position = self.grid_positions(&grid);
-        sources
-            .into_iter()
-            .map(|source| {
-                let (switch, ordinal) = position[&source];
-                let target = match policy {
-                    PairingPolicy::Random => unreachable!("refused above"),
-                    PairingPolicy::SwitchOffsetHalf => {
-                        grid[(switch + switches / 2) % switches][ordinal]
-                    }
-                    PairingPolicy::SameSwitchNext => grid[switch][(ordinal + 1) % ordinals],
-                };
-                Ok((source, target))
-            })
-            .collect()
-    }
-
-    /// Hosts arranged as `[attachment switch rank][rack ordinal]`, both in ascending identity.
-    ///
-    /// Structural pairings are only well defined on a uniform grid, so a ragged attachment map is
-    /// refused here rather than silently pairing across differently populated racks.
-    fn attachment_grid(&self) -> std::result::Result<Vec<Vec<usize>>, String> {
-        let mut by_switch = std::collections::BTreeMap::<usize, Vec<usize>>::new();
-        for entry in &self.entries {
-            by_switch
-                .entry(entry.switch_id)
-                .or_default()
-                .push(entry.host_id);
-        }
-        if by_switch.is_empty() {
-            return Err("structural pairing requires at least one host attachment".to_owned());
-        }
-        let grid = by_switch
-            .into_values()
-            .map(|mut hosts| {
-                hosts.sort_unstable();
-                hosts
-            })
-            .collect::<Vec<_>>();
-        let ordinals = grid[0].len();
-        if grid.iter().any(|hosts| hosts.len() != ordinals) {
-            return Err(
-                "structural pairing requires the same host count on every attachment switch"
-                    .to_owned(),
-            );
-        }
-        Ok(grid)
-    }
-
-    fn grid_positions(
-        &self,
-        grid: &[Vec<usize>],
-    ) -> std::collections::BTreeMap<usize, (usize, usize)> {
-        grid.iter()
-            .enumerate()
-            .flat_map(|(switch, hosts)| {
-                hosts
-                    .iter()
-                    .enumerate()
-                    .map(move |(ordinal, host)| (*host, (switch, ordinal)))
-            })
-            .collect()
+        grid::pairs(&grid::StdGridSort, &self.entries, policy, count).map_err(|e| e.to_string())
     }
 }
 

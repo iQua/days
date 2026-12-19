@@ -90,8 +90,9 @@ pub(super) fn groups_csv(
             .collect::<Vec<_>>()
             .join("|");
         let issue = group
-            .issue_ordinal
-            .map(|n| (n.get() - 1).to_string())
+            .issue_order
+            .checked_sub(1)
+            .map(|n| n.to_string())
             .unwrap_or_default();
         let stream = group
             .name

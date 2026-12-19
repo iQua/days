@@ -6,7 +6,7 @@ use thiserror::Error;
 
 /// The rand boundary. Each call uses the same generator and returns
 /// a permutation or two distinct positions in the host list.
-pub(super) trait Draws {
+pub(crate) trait Draws {
     fn shuffle_hosts(&mut self, hosts: &mut [usize]);
     fn sample_pair(&mut self, hosts: usize) -> (usize, usize);
 }
@@ -23,14 +23,14 @@ impl Draws for SmallRng {
 }
 
 #[derive(Debug, Error)]
-pub(super) enum SampleError {
+pub(crate) enum SampleError {
     #[error("flow sets require at least two configured host attachments")]
     TooFewHosts,
     #[error("flow count {count} exceeds the {hosts} distinct source hosts available")]
     TooManySources { count: usize, hosts: usize },
 }
 
-pub(super) fn sample(
+pub(crate) fn sample(
     host_ids: &[usize],
     distinct_sources: bool,
     rng: &mut impl Draws,

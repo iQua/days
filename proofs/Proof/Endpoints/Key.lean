@@ -1,0 +1,56 @@
+import Proof.Endpoints.Types
+import Proof.Endpoints.OrderSpec
+
+namespace KeyProof
+
+open RustEndpoints.scenario.compile RustEndpoints.topos.build
+open LeanGuard.Days.MechanismEventLog.EcmpLog
+
+def dcqcn (d : DcqcnTrafficKey) : DcqcnInputs :=
+  ⟨d.initial_rate_bps.val, d.minimum_rate_bps.val, d.maximum_rate_bps.val,
+    d.additive_rate_bps.val, d.hyper_rate_bps.val, d.g_q63.val, d.alpha_interval_ns.val,
+    d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
+    d.clamp_target_rate.toNat, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
+
+def roce (r : RoceTrafficKey) : TrafficKindInputs :=
+  match r.control with
+  | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
+      r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
+      r.variable_window.toNat
+  | .LineRate p => .roceLineRate p.val r.retransmit_timeout_ns.val r.ack_every_packets.val
+      r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
+      r.variable_window.toNat
+
+def roceWords (r : RoceTrafficKey) : List Nat := FlowSpec.kindWords (roce r)
+
+def Canonical (rs : List RoceTrafficKey) : Prop :=
+  rs.Pairwise (fun a b => roceWords a < roceWords b)
+
+def pairing : PairingPolicy → Pairing
+  | .Random => .random
+  | .SwitchOffsetHalf => .switchOffsetHalf
+  | .SameSwitchNext => .sameSwitchNext
+
+def termination : Termination → TerminationInputs
+  | .Bytes b => .bytes b.val
+  | .DurationNs d => .durationNs d.val
+
+/-- Resolve the table index before comparing declarations. -/
+def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindInputs
+  | .Constant => some .constant
+  | .Tcp .Reno => some .tcpReno
+  | .Tcp .Cubic => some .tcpCubic
+  | .Dcqcn d => some (.dcqcn (dcqcn d))
+  | .Roce i => rs[i.val]?.map roce
+
+def traffic (rs : List RoceTrafficKey) (t : TrafficKey) : Option TrafficInputs :=
+  (trafficKind rs t.kind).map fun k =>
+    ⟨t.initial_delay_ns.val, t.interval_ns.val, t.packet_size_bytes.val, termination t.termination, k⟩
+
+def setKey (rs : List RoceTrafficKey) (s : FlowSetKey) : Option FlowSpec.SetKey :=
+  (traffic rs s.traffic).map fun t => ⟨s.flow_count.val, s.priority.val, t, pairing s.pairing⟩
+
+def explicitKey (rs : List RoceTrafficKey) (e : ExplicitFlowKey) : Option FlowSpec.ExplicitKey :=
+  (traffic rs e.traffic).map fun t => ⟨e.source.val, e.target.val, e.priority.val, t⟩
+
+end KeyProof

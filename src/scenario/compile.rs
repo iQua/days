@@ -1,7 +1,10 @@
+mod flow_sets;
+mod roce_keys;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
 mod witnesses;
 
+use roce_keys::canonical_roce_keys;
 pub use witnesses::LoweringWitnesses;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -538,7 +541,7 @@ struct SourceCubic {
     fast_convergence: Option<bool>,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Termination {
     Bytes(u64),
     DurationNs(u64),
@@ -556,6 +559,24 @@ enum TrafficKind {
     Roce(u64),
 }
 
+/// Boolean component of a canonical traffic key. Compare the same 0/1 words
+/// that enter the ECMP seed. This keeps the ordering free of the unchecked
+/// intrinsic in the standard library's boolean comparator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct KeyFlag(bool);
+
+impl Ord for KeyFlag {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.0 as u8).cmp(&(other.0 as u8))
+    }
+}
+
+impl PartialOrd for KeyFlag {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// The full semantic key of one RoCE queue pair: its congestion control and pacer, and its
 /// Go-back-N reliability.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -564,10 +585,10 @@ struct RoceTrafficKey {
     retransmit_timeout_ns: u64,
     ack_every_packets: u64,
     nack_interval_ns: u64,
-    duplicate_ack: bool,
+    duplicate_ack: KeyFlag,
     ack_size_bytes: u64,
     window_bytes: u64,
-    variable_window: bool,
+    variable_window: KeyFlag,
 }
 
 /// A queue pair's congestion control. Keeping `Dcqcn` first preserves the ordering of DCQCN keys
@@ -604,7 +625,7 @@ struct DcqcnTrafficKey {
     decrease_interval_ns: u64,
     increase_interval_ns: u64,
     fast_recovery_steps: u32,
-    clamp_target_rate: bool,
+    clamp_target_rate: KeyFlag,
     /// The notification point's CNP spacing of an unreliable DCQCN flow; zero for a queue pair.
     cnp_interval_ns: u64,
     pacing_interval_ns: u64,
@@ -655,7 +676,7 @@ fn roce_key(roce_keys: &[RoceTrafficKey], ordinal: u64) -> RoceTrafficKey {
     roce_keys[usize::try_from(ordinal).expect("RoCE key ordinals index the key table")]
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct TrafficKey {
     initial_delay_ns: u64,
     interval_ns: u64,
@@ -769,7 +790,7 @@ pub fn fat_tree_ecmp_flow_set_member_hash(
     generator_seed(seed ^ 0x4543_4d50_5f48_4153, &key, &[], &[], &[])
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ExplicitFlowKey {
     source: u64,
     target: u64,
@@ -779,7 +800,7 @@ struct ExplicitFlowKey {
 
 /// Semantic identity of a flow set. Compare `pairing` last so random pairs retain their canonical
 /// order and flow IDs when no structural policy is specified.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct FlowSetKey {
     flow_count: u64,
     priority: u8,
@@ -790,9 +811,9 @@ struct FlowSetKey {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct CollectiveKey {
     /// Sort by workload issue order first so SimAI assigns per-pair ECMP ports in that order.
-    /// Collectives without an ordinal sort first, by the remaining fields. Encoding `ordinal + 1`
-    /// in a `NonZeroU32` preserves the order and fits in the key's padding.
-    issue_ordinal: Option<std::num::NonZeroU32>,
+    /// Zero sorts unnumbered collectives first. Otherwise this is the workload ordinal plus
+    /// one, which preserves order and fits in the key's padding.
+    issue_order: u32,
     algorithm: CollectiveAlgorithm,
     flow_count: u64,
     sources: Vec<u64>,
@@ -1388,49 +1409,6 @@ struct SupportedModel {
     streams: BTreeMap<String, u32>,
     /// The scenario's distinct RoCE keys, sorted; `TrafficKind::Roce` holds an index into it.
     roce_keys: Vec<RoceTrafficKey>,
-}
-
-/// Sorts the RoCE keys recorded in parse order, removes duplicates, and rewrites the parse-order
-/// ordinal of every flow, flow set and collective to its key's rank, so ordinals order exactly as
-/// the keys do.
-fn canonical_roce_keys(
-    recorded: Vec<RoceTrafficKey>,
-    explicit_flows: &mut [ExplicitFlowKey],
-    flow_sets: &mut [FlowSetKey],
-    collectives: &mut [CollectiveKey],
-) -> Vec<RoceTrafficKey> {
-    if recorded.is_empty() {
-        return recorded;
-    }
-    let mut sorted = recorded.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let rank = recorded
-        .iter()
-        .map(|key| {
-            u64::try_from(
-                sorted
-                    .binary_search(key)
-                    .expect("every recorded key is in the sorted table"),
-            )
-            .expect("key count fits u64")
-        })
-        .collect::<Vec<_>>();
-    let traffic = explicit_flows
-        .iter_mut()
-        .map(|flow| &mut flow.traffic)
-        .chain(flow_sets.iter_mut().map(|set| &mut set.traffic))
-        .chain(
-            collectives
-                .iter_mut()
-                .map(|collective| &mut collective.traffic),
-        );
-    for traffic in traffic {
-        if let TrafficKind::Roce(ordinal) = &mut traffic.kind {
-            *ordinal = rank[usize::try_from(*ordinal).expect("parse ordinals index the record")];
-        }
-    }
-    sorted
 }
 
 /// How lowering sets `LinkDescriptor::propagation_ns`. `Uniform` uses one delay. `FatTreeTiers`
@@ -2417,7 +2395,7 @@ fn collective_key(
         )));
     }
     Ok(CollectiveKey {
-        issue_ordinal: None,
+        issue_order: 0,
         algorithm,
         flow_count,
         sources,
@@ -2616,7 +2594,7 @@ fn validate_collective(
     )?;
     key.name = name;
     key.after = after;
-    key.issue_ordinal = issue_ordinal_key(issue_ordinal)?;
+    key.issue_order = issue_ordinal_key(issue_ordinal)?;
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
@@ -2624,23 +2602,20 @@ fn validate_collective(
     Ok(key)
 }
 
-/// A collective's issue ordinal as its key holds it (`ordinal + 1`), refusing one that does not
-/// fit.
-fn issue_ordinal_key(ordinal: Option<u64>) -> Result<Option<std::num::NonZeroU32>, CompileError> {
+/// Encode an optional, zero-based issue ordinal in one sortable word.
+fn issue_ordinal_key(ordinal: Option<u64>) -> Result<u32, CompileError> {
+    let Some(ordinal) = ordinal else {
+        return Ok(0);
+    };
     ordinal
-        .map(|ordinal| {
-            ordinal
-                .checked_add(1)
-                .and_then(|value| u32::try_from(value).ok())
-                .and_then(std::num::NonZeroU32::new)
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "collective issue_ordinal {ordinal} is above {}",
-                        u32::MAX - 1
-                    ))
-                })
+        .checked_add(1)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| {
+            CompileError::Invalid(format!(
+                "collective issue_ordinal {ordinal} is above {}",
+                u32::MAX - 1
+            ))
         })
-        .transpose()
 }
 
 /// A `[collective.alltoall]` table's seeded matrix.
@@ -2761,7 +2736,7 @@ fn workload_keys(
                 )?;
                 key.name = Some(name(index));
                 key.after = after;
-                key.issue_ordinal = issue_ordinal_key(collective.issue_ordinal)?;
+                key.issue_order = issue_ordinal_key(collective.issue_ordinal)?;
                 let chunk = if collective.uniform_floor {
                     "UniformFloor"
                 } else {
@@ -2919,7 +2894,7 @@ fn dcqcn_traffic_key(
             "DCQCN rp timer ns",
         )?,
         fast_recovery_steps: dcqcn.fast_recovery_times.unwrap_or(1),
-        clamp_target_rate: dcqcn.clamp_target_rate.unwrap_or(false),
+        clamp_target_rate: KeyFlag(dcqcn.clamp_target_rate.unwrap_or(false)),
         cnp_interval_ns: nanoseconds(dcqcn.cnp_interval_ns.as_ref(), "0", "DCQCN CNP interval ns")?,
         pacing_interval_ns: nanoseconds(
             dcqcn.pacing_interval_ns.as_ref(),
@@ -2959,7 +2934,7 @@ impl DcqcnTrafficKey {
             self.decrease_interval_ns,
             self.increase_interval_ns,
             self.fast_recovery_steps as u64,
-            self.clamp_target_rate as u64,
+            self.clamp_target_rate.0 as u64,
             self.cnp_interval_ns,
             self.pacing_interval_ns,
             self.cnp_priority as u64,
@@ -2980,7 +2955,7 @@ const fn dcqcn_controller_config(key: DcqcnTrafficKey) -> DcqcnControllerConfig 
         decrease_interval_ns: key.decrease_interval_ns,
         increase_interval_ns: key.increase_interval_ns,
         fast_recovery_steps: key.fast_recovery_steps,
-        clamp_target_rate: key.clamp_target_rate,
+        clamp_target_rate: key.clamp_target_rate.0,
     }
 }
 
@@ -3310,18 +3285,12 @@ fn validate_traffic(
                 retransmit_timeout_ns,
                 ack_every_packets,
                 nack_interval_ns: roce.nack_interval_ns.unwrap_or(500_000),
-                duplicate_ack,
+                duplicate_ack: KeyFlag(duplicate_ack),
                 ack_size_bytes,
                 window_bytes,
-                variable_window,
+                variable_window: KeyFlag(variable_window),
             };
-            let ordinal = roce_keys
-                .iter()
-                .position(|existing| *existing == key)
-                .unwrap_or_else(|| {
-                    roce_keys.push(key);
-                    roce_keys.len() - 1
-                });
+            let ordinal = roce_keys::intern(roce_keys, key);
             // A line-rate pacer's interval depends on the host's link, known only at lowering
             // ([`roce_pacer`]); the key's interval is then zero, a constant in its seed.
             let interval_ns = match control {
@@ -5161,7 +5130,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     rto_ns: roce.retransmit_timeout_ns,
                                     pacer_armed: !gated_roce,
                                     window_bytes: roce.window_bytes,
-                                    variable_window: roce.variable_window,
+                                    variable_window: roce.variable_window.0,
                                     window_parked: false,
                                     congestion_control: pacer.congestion_control,
                                 })
@@ -5255,7 +5224,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     ack_size_bytes: roce.ack_size_bytes,
                     nack_interval_ns: roce.nack_interval_ns,
                     last_nack: None,
-                    duplicate_ack: roce.duplicate_ack,
+                    duplicate_ack: roce.duplicate_ack.0,
                 });
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
@@ -5936,7 +5905,7 @@ fn build_routing_inputs(
         decrease_interval_ns: dcqcn.decrease_interval_ns,
         increase_interval_ns: dcqcn.increase_interval_ns,
         fast_recovery_steps: dcqcn.fast_recovery_steps,
-        clamp_target_rate: dcqcn.clamp_target_rate,
+        clamp_target_rate: dcqcn.clamp_target_rate.0,
         cnp_interval_ns: dcqcn.cnp_interval_ns,
         pacing_interval_ns: dcqcn.pacing_interval_ns,
         cnp_priority: dcqcn.cnp_priority,
@@ -5965,10 +5934,10 @@ fn build_routing_inputs(
                         retransmit_timeout_ns: roce.retransmit_timeout_ns,
                         ack_every_packets: roce.ack_every_packets,
                         nack_interval_ns: roce.nack_interval_ns,
-                        duplicate_ack: roce.duplicate_ack,
+                        duplicate_ack: roce.duplicate_ack.0,
                         ack_size_bytes: roce.ack_size_bytes,
                         window_bytes: roce.window_bytes,
-                        variable_window: roce.variable_window,
+                        variable_window: roce.variable_window.0,
                     },
                     RoceControlKey::LineRate { feedback_priority } => {
                         EcmpTrafficKindInputs::RoceLineRate {
@@ -5976,10 +5945,10 @@ fn build_routing_inputs(
                             retransmit_timeout_ns: roce.retransmit_timeout_ns,
                             ack_every_packets: roce.ack_every_packets,
                             nack_interval_ns: roce.nack_interval_ns,
-                            duplicate_ack: roce.duplicate_ack,
+                            duplicate_ack: roce.duplicate_ack.0,
                             ack_size_bytes: roce.ack_size_bytes,
                             window_bytes: roce.window_bytes,
-                            variable_window: roce.variable_window,
+                            variable_window: roce.variable_window.0,
                         }
                     }
                 }
@@ -6427,8 +6396,8 @@ fn collective_ordinal(table: &[CollectiveKey], semantic: &CollectiveKey) -> u64 
 }
 
 fn canonical_flows<const CAPTURE: bool>(
-    mut explicit: Vec<ExplicitFlowKey>,
-    mut flow_sets: Vec<FlowSetKey>,
+    explicit: Vec<ExplicitFlowKey>,
+    flow_sets: Vec<FlowSetKey>,
     (mut collectives, mut computes, streams): (
         Vec<CollectiveKey>,
         Vec<ComputeKey>,
@@ -6439,103 +6408,11 @@ fn canonical_flows<const CAPTURE: bool>(
     seed: u64,
     groups_csv: &mut String,
 ) -> Result<CanonicalFlows, CompileError> {
-    explicit.sort();
-    flow_sets.sort();
     computes.sort_unstable();
-
-    // Reserve the exact flow count in two steps. Count explicit flows and set members here, then
-    // add collective and compute stages once their counts are known. This avoids copying large
-    // tables during geometric growth.
-    let set_members = flow_sets.iter().try_fold(explicit.len(), |total, set| {
-        usize::try_from(set.flow_count)
-            .ok()
-            .and_then(|count| total.checked_add(count))
-    });
-    let mut flows = Vec::new();
-    flows
-        .try_reserve_exact(set_members.unwrap_or(explicit.len()))
-        .map_err(|error| CompileError::Invalid(format!("flow table is too large: {error}")))?;
-    let mut explicit_duplicates = BTreeMap::<ExplicitFlowKey, u64>::new();
-    for semantic in explicit {
-        if !hosts.contains(&semantic.source) || !hosts.contains(&semantic.target) {
-            return Err(CompileError::Invalid(format!(
-                "flow {} -> {} must use configured host attachments",
-                semantic.source, semantic.target
-            )));
-        }
-        let duplicate_ordinal = explicit_duplicates.entry(semantic.clone()).or_default();
-        let key = FlowKey::Explicit {
-            semantic: semantic.clone(),
-            duplicate_ordinal: *duplicate_ordinal,
-        };
-        *duplicate_ordinal = duplicate_ordinal.checked_add(1).ok_or_else(|| {
-            CompileError::Invalid("duplicate explicit flow ordinal overflow".to_owned())
-        })?;
-        flows.push(FlowInput {
-            key,
-            source: semantic.source,
-            target: semantic.target,
-            priority: semantic.priority,
-            traffic: semantic.traffic,
-            collective: None,
-            compute: None,
-        });
-    }
-
-    if !flow_sets.is_empty() && hosts.len() < 2 {
-        return Err(CompileError::Invalid(
-            "flow sets require at least two configured host attachments".to_owned(),
-        ));
-    }
     let mut rng = SmallRng::seed_from_u64(seed);
-    let mut set_duplicates = BTreeMap::<FlowSetKey, u64>::new();
-    for semantic in flow_sets {
-        let duplicate_ordinal = set_duplicates.entry(semantic.clone()).or_default();
-        let set_ordinal = *duplicate_ordinal;
-        *duplicate_ordinal = duplicate_ordinal.checked_add(1).ok_or_else(|| {
-            CompileError::Invalid("duplicate flow-set ordinal overflow".to_owned())
-        })?;
-
-        let member_count = usize::try_from(semantic.flow_count).map_err(|_| {
-            CompileError::Invalid("flow-set count exceeds the platform index domain".to_owned())
-        })?;
-        flows.try_reserve_exact(member_count).map_err(|error| {
-            CompileError::Invalid(format!("flow-set expansion is too large: {error}"))
-        })?;
-        // A structural pairing is a pure function of the attachment grid and never touches `rng`,
-        // so a later `Random` flow set draws exactly the endpoints it would have drawn alone.
-        let pairs = match semantic.pairing {
-            PairingPolicy::Random => host_attachments
-                .sample_canonical_flow_pairs(&mut rng, member_count)
-                .map_err(CompileError::Invalid)?,
-            policy => host_attachments
-                .structural_flow_pairs(policy, member_count)
-                .map_err(CompileError::Invalid)?,
-        };
-        for (member_ordinal, (source, target)) in (0..semantic.flow_count).zip(pairs) {
-            let source = u64::try_from(source).map_err(|_| {
-                CompileError::Invalid("source host identity exceeds u64".to_owned())
-            })?;
-            let target = u64::try_from(target).map_err(|_| {
-                CompileError::Invalid("target host identity exceeds u64".to_owned())
-            })?;
-            flows.push(FlowInput {
-                key: FlowKey::SetMember {
-                    semantic: semantic.clone(),
-                    duplicate_ordinal: set_ordinal,
-                    member_ordinal,
-                    source,
-                    target,
-                },
-                source,
-                target,
-                priority: semantic.priority,
-                traffic: semantic.traffic.clone(),
-                collective: None,
-                compute: None,
-            });
-        }
-    }
+    let mut flows = flow_sets::build(explicit, flow_sets, host_attachments, &mut rng)
+        .map_err(|error| CompileError::Invalid(error.to_string()))?;
+    let stage_start = flows.len();
 
     // Resolve defaults before assigning identities or testing locality. Explicit rings
     // already have a checked successor list or channel permutation.
@@ -6695,9 +6572,9 @@ fn canonical_flows<const CAPTURE: bool>(
         flows.capacity(),
         "the flow table was reserved at its exact length"
     );
-    // Keys are distinct (duplicates carry their ordinals), so the unstable sort gives the stable
-    // sort's order without its scratch buffer; `CanonicalFlowIds::new` checks the distinctness.
-    flows.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    // Explicit flows and set members already have their final IDs. Both kinds of
+    // stage key sort after them. CanonicalFlowIds::new checks the complete order.
+    flows[stage_start..].sort_unstable_by(|left, right| left.key.cmp(&right.key));
     Ok(CanonicalFlows {
         flows,
         collectives: collective_table,
@@ -7192,7 +7069,7 @@ fn expand_collective(
         PredecessorKeys,
         u64,
     )| {
-        let mut traffic = semantic.traffic.clone();
+        let mut traffic = semantic.traffic;
         traffic.termination = Termination::Bytes(chunk_bytes);
         flows.push(FlowInput {
             key: stage_key(position).flow_key(),
@@ -7865,7 +7742,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                 roce.retransmit_timeout_ns,
                 roce.ack_every_packets,
                 roce.nack_interval_ns,
-                u64::from(roce.duplicate_ack),
+                u64::from(roce.duplicate_ack.0),
                 roce.ack_size_bytes,
             ] {
                 state = mix_seed(state ^ value);
@@ -7873,7 +7750,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
             // Mix window parameters only for an active window so a disabled window leaves seeds
             // and ECMP routes unchanged.
             if roce.window_bytes != 0 {
-                for value in [roce.window_bytes, u64::from(roce.variable_window)] {
+                for value in [roce.window_bytes, u64::from(roce.variable_window.0)] {
                     state = mix_seed(state ^ value);
                 }
             }
