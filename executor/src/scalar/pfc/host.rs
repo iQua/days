@@ -184,11 +184,6 @@ pub(in crate::scalar) struct Link<'a, C, P> {
     pub credit: Option<CreditEgressState>,
 }
 
-pub(in crate::scalar) enum Tick {
-    Open(crate::RoceGenerator, Option<crate::RoceSenderView>),
-    Blocked(Option<crate::MechanismTransitionRecord>),
-}
-
 /// Capture the pre-transition projection only for a full trace.
 #[inline(always)]
 pub(in crate::scalar) fn snapshot(
@@ -243,25 +238,19 @@ fn data_gate(
     }
 }
 
-/// Consume an armed tick before testing the transport window. A blocked
-/// tick installs the parked sender and produces only observations.
+/// Reject unrelated, stale and mistimed tokens before touching the sender.
 #[inline(always)]
-pub(in crate::scalar) fn tick<'a>(
+pub(in crate::scalar) fn armed(
     parent: Event,
     id: FlowId,
-    position: usize,
-    generators: &mut ProbedTable<'_, crate::FlowGeneratorState>,
-    link: Option<Link<'_, impl Controllers, impl reception::Parked>>,
-    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
-    full: bool,
-) -> Result<(Tick, Option<crate::DcqcnTransitionRecord>), ExecutionError> {
+    generator: &crate::FlowGeneratorState,
+) -> Result<&crate::RoceGenerator, ExecutionError> {
     let unexpected = ExecutionError::UnexpectedGeneratorEmission {
         node: parent.target,
         flow: id,
         payload: parent.payload,
     };
-    let mut generator = generators[position];
-    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
+    let FlowGeneratorKind::Roce(sender) = &generator.kind else {
         return Err(unexpected);
     };
     if !sender.pacer_armed
@@ -270,21 +259,41 @@ pub(in crate::scalar) fn tick<'a>(
     {
         return Err(unexpected);
     }
-    let before = snapshot(full, &generator, &sender);
+    Ok(sender)
+}
+
+/// Consume the pacing token and advance the controller before testing the link.
+#[inline(always)]
+pub(in crate::scalar) fn activate(
+    parent: Event,
+    id: FlowId,
+    full: bool,
+    sender: &mut crate::RoceGenerator,
+) -> Option<crate::DcqcnTransitionRecord> {
     sender.pacer_armed = false;
     let complete = sender.snd_una >= sender.pacer.total_bytes;
-    let advance = phase_one(parent, id, full, complete, &mut sender.controller);
+    phase_one(parent, id, full, complete, &mut sender.controller)
+}
+
+/// Commit a link-blocked tick without testing the transport window.
+#[inline(always)]
+pub(in crate::scalar) fn tick<'a>(
+    id: FlowId,
+    position: usize,
+    generator: &mut crate::FlowGeneratorState,
+    sender: &crate::RoceGenerator,
+    link: Option<Link<'_, impl Controllers, impl reception::Parked>>,
+    flow: impl Fn(FlowId) -> Result<&'a FlowDescriptor, ExecutionError>,
+) -> Result<Option<park::Blocked>, ExecutionError> {
     if let Some(link) = link {
         let class = flow(id)?.priority;
         let gate = data_gate(link.controllers, link.credit, class);
-        if let Some(step) = park::tick(gate, class, position, &mut generator, &sender) {
-            generators.set(position, generator);
+        if let Some(step) = park::tick(gate, class, position, generator, sender) {
             step.insert(link.parked);
-            let row = step.record(parent, &generator, &sender, before);
-            return Ok((Tick::Blocked(row), advance));
+            return Ok(Some(step));
         }
     }
-    Ok((Tick::Open(sender, before), advance))
+    Ok(None)
 }
 
 /// Transport may have changed pacing or completed the transfer. Commit

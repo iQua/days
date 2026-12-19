@@ -187,7 +187,7 @@ pub(in crate::scalar) fn start<K: order::Lane, Q: host::Queue>(
 
 /// Complete only the committed packet. A reservation survives a later
 /// counter error, and an existing ready event is never replaced.
-#[inline]
+#[inline(always)]
 pub(in crate::scalar) fn complete(
     parent: Event,
     eligible: Option<PayloadId>,
@@ -220,7 +220,7 @@ pub(in crate::scalar) fn complete(
 }
 
 /// The threshold observation precedes any discipline record for this event.
-#[inline]
+#[inline(always)]
 pub(in crate::scalar) fn record(
     sink: &mut impl reception::Sink,
     row: Option<crate::PfcThresholdTransitionRecord>,

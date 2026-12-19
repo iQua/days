@@ -1170,7 +1170,7 @@ structure scalar.pfc.egress.PortState (C : Type _) where
   busy : Option event.PayloadId
 
 /-- [days_executor::scalar::QueueAdmissionAction]
-    Source: 'executor/src/scalar.rs', lines 3426:0-3430:1 -/
+    Source: 'executor/src/scalar.rs', lines 3435:0-3439:1 -/
 @[discriminant isize]
 inductive scalar.QueueAdmissionAction where
 | Enqueue : scalar.QueueAdmissionAction
@@ -1405,29 +1405,12 @@ structure scalar.pfc.host.Link (C : Type _) (P : Type _) where
   parked : Array P 8#usize
   credit : Option image.CreditEgressState
 
-/-- [days_executor::scalar::pfc::host::Tick]
-    Source: 'executor/src/scalar/pfc/host.rs', lines 187:0-190:1 -/
-@[discriminant isize]
-inductive scalar.pfc.host.Tick where
-| Open :
-  image.RoceGenerator →
-  Option roce.RoceSenderView →
-  scalar.pfc.host.Tick
-| Blocked :
-  Option mechanism_trace.MechanismTransitionRecord →
-  scalar.pfc.host.Tick
-
 /-- [days_executor::scalar::pfc::park::Gate]
     Source: 'executor/src/scalar/pfc/park.rs', lines 10:0-13:1 -/
 @[discriminant isize]
 inductive scalar.pfc.park.Gate where
 | Controllers : Std.Usize → scalar.pfc.park.Gate
 | Credit : image.CreditEgressState → scalar.pfc.park.Gate
-
-/-- [days_executor::stage_index::ProbedTable]
-    Source: 'executor/src/stage_index.rs', lines 387:0-391:1 -/
-structure stage_index.ProbedTable (T : Type _) where
-  items : Slice T
 
 /-- Trait declaration: [days_executor::scalar::pfc::reception::Parked]
     Source: 'executor/src/scalar/pfc/reception.rs', lines 42:0-46:1 -/
@@ -1436,27 +1419,16 @@ structure scalar.pfc.reception.Parked (Self : Type _) where
   remove : Self → Std.Usize → Result Self
   clear : Self → Result Self
 
-/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}]
-    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
-def scalar.pfc.park.Blocked.record.closure :=
-  event.EventKey × event.NodeId × image.FlowGeneratorState × Std.U8 ×
-  image.RoceGenerator
-
-/-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3890:37-3890:60 -/
-@[reducible]
-def scalar.roce_sender_record.closure_1 := Unit
-
-/-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3889:44-3889:74 -/
-@[reducible]
-def scalar.roce_sender_record.closure := Unit
-
 /-- [days_executor::scalar::pfc::park::Blocked]
     Source: 'executor/src/scalar/pfc/park.rs', lines 15:0-18:1 -/
 structure scalar.pfc.park.Blocked where
   «class» : Std.U8
   parked : Option Std.Usize
+
+/-- [days_executor::stage_index::ProbedTable]
+    Source: 'executor/src/stage_index.rs', lines 387:0-391:1 -/
+structure stage_index.ProbedTable (T : Type _) where
+  items : Slice T
 
 /-- [days_executor::scalar::pfc::Response]
     Source: 'executor/src/scalar/pfc.rs', lines 305:0-309:1 -/
@@ -1471,6 +1443,16 @@ inductive scalar.pfc.Response where
 def scalar.pfc.Response.finish.closure :=
   scalar.pfc.Response × event.EventKey × event.NodeId ×
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
+
+/-- [days_executor::scalar::roce_sender_record::{closure#1}]
+    Source: 'executor/src/scalar.rs', lines 3899:37-3899:60 -/
+@[reducible]
+def scalar.roce_sender_record.closure_1 := Unit
+
+/-- [days_executor::scalar::roce_sender_record::{closure}]
+    Source: 'executor/src/scalar.rs', lines 3898:44-3898:74 -/
+@[reducible]
+def scalar.roce_sender_record.closure := Unit
 
 /-- [days_executor::scalar::pfc::Keys]
     Source: 'executor/src/scalar/pfc.rs', lines 166:0-166:38 -/
@@ -1493,6 +1475,12 @@ def scalar.pfc.order.paused.closure (K : Type _) (T2 : Type _) (T3 : Type _)
 structure scalar.pfc.order.Eligible where
   slots : alloc.vec.Vec (Std.Usize × Std.Usize × (Option event.LinkId))
   packets : alloc.vec.Vec image.PacketDescriptor
+
+/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}]
+    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
+def scalar.pfc.park.Blocked.record.closure :=
+  event.EventKey × event.NodeId × image.FlowGeneratorState × Std.U8 ×
+  image.RoceGenerator
 
 /-- [days_executor::scalar::pfc::Port]
     Source: 'executor/src/scalar/pfc.rs', lines 19:0-26:1 -/

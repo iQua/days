@@ -785,27 +785,17 @@ impl TransitionState<'_> {
             .checked_sub(link.propagation_ns)
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
 
-        // Emission order is semantic: completion first, then the remote message.
-        self.emit_from_host(
-            node,
+        // Service has the same completion-before-delivery order at both roles.
+        let target = self.packet_remote_target_for(packet, link.id);
+        pfc::egress::Suffix::Service {
+            payload,
+            departure: departure_time_ns,
+            delivery: arrival_time_ns,
+            target,
+        }
+        .emit(
             event,
-            ChildEmission {
-                target: node.id,
-                kind: EventKind::TxComplete,
-                payload,
-                time_ns: departure_time_ns,
-            },
-            children,
-        )?;
-        self.emit_from_host(
-            node,
-            event,
-            ChildEmission {
-                target: self.packet_remote_target_for(packet, link.id)?,
-                kind: EventKind::RemoteArrival,
-                payload,
-                time_ns: arrival_time_ns,
-            },
+            &mut self.host_state_mut(node)?.next_origin_seq,
             children,
         )
     }
@@ -2138,28 +2128,24 @@ impl TransitionState<'_> {
         let (emission, next_tick_ns, timer_ns, dcqcn_transition, record) = 'tick: {
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index.first_generator(packet.flow).ok_or(unexpected)?;
+            let generator = &mut state.generators[position];
+            let mut roce = *pfc::host::armed(event, packet.flow, generator)?;
+            let before = pfc::host::snapshot(full, generator, &roce);
+            let dcqcn_transition = pfc::host::activate(event, packet.flow, full, &mut roce);
             let link = state.pfc.as_deref_mut().map(|port| pfc::host::Link {
                 controllers: &port.paused_by_controller,
                 parked: &mut port.pause_parked,
                 credit: port.credit.as_deref().copied(),
             });
-            let (step, dcqcn_transition) = pfc::host::tick(
-                event,
-                packet.flow,
-                position,
-                &mut state.generators,
-                link,
-                |id| image_flow(image, id),
-                full,
-            )?;
-            let (mut roce, before) = match step {
-                pfc::host::Tick::Open(sender, before) => (sender, before),
-                pfc::host::Tick::Blocked(record) => {
-                    break 'tick (None, None, None, dcqcn_transition, record);
-                }
-            };
+            if let Some(step) =
+                pfc::host::tick(packet.flow, position, generator, &roce, link, |id| {
+                    image_flow(image, id)
+                })?
+            {
+                let record = step.record(event, generator, &roce, before);
+                break 'tick (None, None, None, dcqcn_transition, record);
+            }
             let total = roce.pacer.total_bytes;
-            let generator = &mut state.generators[position];
             // At the current rate, a closed window blocks the tick before it sends or earns
             // pacing credit. Feedback or a retransmission timeout can restart the pacer.
             // A windowless pair pays one zero test.

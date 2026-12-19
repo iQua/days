@@ -1326,7 +1326,7 @@ def scalar.pfc.egress.trigger
     }
 
 /-- [days_executor::scalar::pfc::threshold::change]:
-    Source: 'executor/src/scalar/pfc/threshold.rs', lines 69:0-123:1 -/
+    Source: 'executor/src/scalar/pfc/threshold.rs', lines 70:0-124:1 -/
 def scalar.pfc.threshold.change
   (ingress : image.PfcIngressState) (trigger : scalar.pfc.threshold.Trigger)
   (action : mechanism_trace.PfcOccupancyAction) (depth : Std.U64) :
@@ -1879,7 +1879,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1335:4-1361:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1336:4-1362:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :
@@ -1969,7 +1969,7 @@ def scalar.pfc.egress.Suffix.emit
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::pfc::threshold::deliver]:
-    Source: 'executor/src/scalar/pfc/threshold.rs', lines 127:0-166:1 -/
+    Source: 'executor/src/scalar/pfc/threshold.rs', lines 128:0-167:1 -/
 def scalar.pfc.threshold.deliver
   {T0 : Type _}
   (coreopsfunctionFnMutT0PairPacketDescriptorU64ResultTupleExecutionErrorInst :
@@ -2766,7 +2766,7 @@ def scalar.pfc.host.Completion.issue
     ok (r, cursor, children)
 
 /-- [days_executor::scalar::pfc::host::snapshot]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 194:0-204:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 189:0-199:1 -/
 def scalar.pfc.host.snapshot
   (full : Bool) (generator : image.FlowGeneratorState)
   (sender : image.RoceGenerator) :
@@ -2778,7 +2778,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3620:0-3642:1 -/
+    Source: 'executor/src/scalar.rs', lines 3629:0-3651:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -2789,7 +2789,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3606:0-3616:1 -/
+    Source: 'executor/src/scalar.rs', lines 3615:0-3625:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -2807,7 +2807,7 @@ def scalar.dcqcn_materialize
       ok (some (controller, da), controller1)
 
 /-- [days_executor::scalar::pfc::host::phase_one]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 208:0-232:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 203:0-227:1 -/
 def scalar.pfc.host.phase_one
   (parent : event.Event) (id : event.FlowId) (full : Bool) (frozen : Bool)
   (controller : dcqcn.DcqcnController) :
@@ -2833,7 +2833,7 @@ def scalar.pfc.host.phase_one
     else ok (none, controller1)
 
 /-- [days_executor::scalar::pfc::host::data_gate]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 235:0-244:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 230:0-239:1 -/
 def scalar.pfc.host.data_gate
   {T0 : Type _} (receptionControllersInst : scalar.pfc.reception.Controllers
   T0) (sets : Array T0 8#usize) (credit : Option image.CreditEgressState)
@@ -2848,169 +2848,65 @@ def scalar.pfc.host.data_gate
     ok (scalar.pfc.park.Gate.Controllers i1)
   | some c => ok (scalar.pfc.park.Gate.Credit c)
 
-/-- [days_executor::stage_index::{impl core::ops::index::Index<usize, T> for days_executor::stage_index::ProbedTable<'_0, T>}::index]:
-    Source: 'executor/src/stage_index.rs', lines 453:4-455:5
-    Visibility: public -/
-def stage_index.ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index
-  {T : Type _} (self : stage_index.ProbedTable T) (position : Std.Usize) :
-  Result T
+/-- [days_executor::scalar::pfc::host::armed]:
+    Source: 'executor/src/scalar/pfc/host.rs', lines 243:0-263:1 -/
+def scalar.pfc.host.armed
+  (parent : event.Event) (id : event.FlowId)
+  (generator : image.FlowGeneratorState) :
+  Result (core.result.Result image.RoceGenerator scalar.ExecutionError)
   := do
-  Slice.index_usize self.items position
+  match generator.kind with
+  | image.FlowGeneratorKind.Constant _ =>
+    ok (core.result.Result.Err
+      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+      parent.payload))
+  | image.FlowGeneratorKind.Tcp _ =>
+    ok (core.result.Result.Err
+      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+      parent.payload))
+  | image.FlowGeneratorKind.Rate _ =>
+    ok (core.result.Result.Err
+      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+      parent.payload))
+  | image.FlowGeneratorKind.Dcqcn _ =>
+    ok (core.result.Result.Err
+      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+      parent.payload))
+  | image.FlowGeneratorKind.Roce sender =>
+    if sender.pacer_armed
+    then
+      let b ←
+        core.cmp.PartialEq.ne.trait_default
+          event.PayloadId.Insts.CoreCmpPartialEqPayloadId
+          sender.pacing_timer_payload parent.payload
+      if b
+      then
+        ok (core.result.Result.Err
+          (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+          parent.payload))
+      else
+        if generator.next_emission.departure_time_ns != parent.key.time_ns
+        then
+          ok (core.result.Result.Err
+            (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+            parent.payload))
+        else ok (core.result.Result.Ok sender)
+    else
+      ok (core.result.Result.Err
+        (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
+        parent.payload))
 
-/-- [days_executor::stage_index::{days_executor::stage_index::ProbedTable<'a, T>}::set]:
-    Source: 'executor/src/stage_index.rs', lines 406:4-408:5 -/
-def stage_index.ProbedTable.set
-  {T : Type _} (self : stage_index.ProbedTable T) (position : Std.Usize)
-  (value : T) :
-  Result ((stage_index.ProbedTable T) × (stage_index.ProbedTable T →
-    stage_index.ProbedTable T))
+/-- [days_executor::scalar::pfc::host::activate]:
+    Source: 'executor/src/scalar/pfc/host.rs', lines 267:0-276:1 -/
+def scalar.pfc.host.activate
+  (parent : event.Event) (id : event.FlowId) (full : Bool)
+  (sender : image.RoceGenerator) :
+  Result ((Option dcqcn.DcqcnTransitionRecord) × image.RoceGenerator)
   := do
-  let (t, index_mut_back) ← Slice.index_mut_usize self.items position
-  let s := index_mut_back t
-  let s1 ← Slice.update s position value
-  ok ({ items := s1 }, fun self1 => self1)
-
-/-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3890:37-3890:60 -/
-def
-  scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
-  (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
-  :
-  Result Bool
-  := do
-  ok tupled_args.ce_echo
-
-/-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3890:37-3890:60 -/
-@[reducible]
-def
-  scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
-  : core.ops.function.FnOnce scalar.roce_sender_record.closure_1
-  image.RoceAckHeader Bool := {
-  call_once :=
-    scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
-}
-
-/-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3889:44-3889:74 -/
-def
-  scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
-  (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
-  Result Std.U64
-  := do
-  ok tupled_args.acknowledgment
-
-/-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3889:44-3889:74 -/
-@[reducible]
-def
-  scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
-  : core.ops.function.FnOnce scalar.roce_sender_record.closure
-  image.RoceAckHeader Std.U64 := {
-  call_once :=
-    scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
-}
-
-/-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3856:0-3897:1 -/
-def scalar.roce_sender_record
-  (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
-  (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
-  (data_class : Std.U8) (sender : image.RoceGenerator)
-  (rate_bps : Option Std.U64) (input : Option image.RoceAckHeader)
-  (emitted : Option roce.RoceEmission) (before : roce.RoceSenderView)
-  (after : roce.RoceSenderView) :
-  Result mechanism_trace.MechanismTransitionRecord
-  := do
-  let (park1, b) ←
-    match park with
-    | none => ok (none, false)
-    | some tp =>
-      do
-      let b1 ←
-        match tp with
-        | roce.TickPark.ClassPaused => ok true
-        | roce.TickPark.WindowBlocked => ok false
-      ok (park, b1)
-  let b1 ←
-    match park1 with
-    | none => ok false
-    | some tp =>
-      match tp with
-      | roce.TickPark.ClassPaused => ok false
-      | roce.TickPark.WindowBlocked => ok true
-  let o ←
-    core.option.Option.map
-      scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
-      input ()
-  let o1 ←
-    core.option.Option.map
-      scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
-      input ()
-  let i ← dcqcn.DcqcnController.due_ns sender.controller
-  ok (mechanism_trace.MechanismTransitionRecord.Roce
-    (roce.RoceTransitionRecord.Sender
-    {
-      key,
-      node,
-      flow,
-      kind,
-      class_paused := b,
-      window_blocked := b1,
-      data_class,
-      mtu_bytes := sender.pacer.mtu_bytes,
-      total_bytes := sender.pacer.total_bytes,
-      pacing_interval_ns := sender.pacer.pacing_interval_ns,
-      rto_ns := sender.rto_ns,
-      window_bytes := sender.window_bytes,
-      variable_window := sender.variable_window,
-      maximum_rate_bps := sender.controller.config.maximum_rate_bps,
-      initial_rate_bps := sender.controller.config.initial_rate_bps,
-      congestion_control := sender.congestion_control,
-      rate_bps,
-      input_acknowledgment := o,
-      input_ce_echo := o1,
-      emitted,
-      before,
-      after,
-      controller_due_ns := i
-    }))
-
-/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{impl core::ops::function::FnOnce<(days_executor::roce::RoceSenderView,), days_executor::mechanism_trace::MechanismTransitionRecord> for days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}::call_once]:
-    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
-def
-  scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord.call_once
-  (c : scalar.pfc.park.Blocked.record.closure)
-  (tupled_args : roce.RoceSenderView) :
-  Result mechanism_trace.MechanismTransitionRecord
-  := do
-  let (ek, ni, fgs, i, rg) := c
-  let rsv ← roce.RoceSenderView.of fgs rg
-  scalar.roce_sender_record ek ni fgs.flow roce.RoceSenderKind.Tick (some
-    roce.TickPark.ClassPaused) i rg none none none tupled_args rsv
-
-/-- Trait implementation: [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{impl core::ops::function::FnOnce<(days_executor::roce::RoceSenderView,), days_executor::mechanism_trace::MechanismTransitionRecord> for days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}]
-    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
-@[reducible]
-def
-  scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord
-  : core.ops.function.FnOnce scalar.pfc.park.Blocked.record.closure
-  roce.RoceSenderView mechanism_trace.MechanismTransitionRecord := {
-  call_once :=
-    scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord.call_once
-}
-
-/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record]:
-    Source: 'executor/src/scalar/pfc/park.rs', lines 68:4-91:5 -/
-def scalar.pfc.park.Blocked.record
-  (self : scalar.pfc.park.Blocked) (event : event.Event)
-  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
-  (before : Option roce.RoceSenderView) :
-  Result (Option mechanism_trace.MechanismTransitionRecord)
-  := do
-  core.option.Option.map
-    scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord
-    before (event.key, event.target, generator, self.class, sender)
+  let (o, dc) ←
+    scalar.pfc.host.phase_one parent id full (sender.snd_una >=
+      sender.pacer.total_bytes) sender.controller
+  ok (o, { sender with controller := dc, pacer_armed := false })
 
 /-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::insert]:
     Source: 'executor/src/scalar/pfc/park.rs', lines 59:4-63:5 -/
@@ -3028,7 +2924,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3645:0-3654:1 -/
+    Source: 'executor/src/scalar.rs', lines 3654:0-3663:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -3099,114 +2995,175 @@ def scalar.pfc.park.tick
         { generator1 with kind := (image.FlowGeneratorKind.Roce sender) })
 
 /-- [days_executor::scalar::pfc::host::tick]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 249:0-288:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 280:0-297:1 -/
 def scalar.pfc.host.tick
   {T1 : Type _} {T2 : Type _} {T3 : Type _} (receptionControllersInst :
   scalar.pfc.reception.Controllers T1) (receptionParkedInst :
   scalar.pfc.reception.Parked T2)
   (coreopsfunctionFnT3TupleFlowIdResultSharedAFlowDescriptorExecutionErrorInst
   : core.ops.function.Fn T3 event.FlowId (core.result.Result
-  image.FlowDescriptor scalar.ExecutionError)) (parent : event.Event)
-  (id : event.FlowId) (position : Std.Usize)
-  (generators : stage_index.ProbedTable image.FlowGeneratorState)
-  (link : Option (scalar.pfc.host.Link T1 T2)) (flow : T3) (full : Bool) :
-  Result ((core.result.Result (scalar.pfc.host.Tick × (Option
-    dcqcn.DcqcnTransitionRecord)) scalar.ExecutionError) ×
-    (stage_index.ProbedTable image.FlowGeneratorState) ×
-    (stage_index.ProbedTable image.FlowGeneratorState →
-    stage_index.ProbedTable image.FlowGeneratorState) × (Option
+  image.FlowDescriptor scalar.ExecutionError)) (id : event.FlowId)
+  (position : Std.Usize) (generator : image.FlowGeneratorState)
+  (sender : image.RoceGenerator) (link : Option (scalar.pfc.host.Link T1 T2))
+  (flow : T3) :
+  Result ((core.result.Result (Option scalar.pfc.park.Blocked)
+    scalar.ExecutionError) × image.FlowGeneratorState × (Option
     (scalar.pfc.host.Link T1 T2)))
   := do
-  let generator ←
-    stage_index.ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index generators
-      position
-  match generator.kind with
-  | image.FlowGeneratorKind.Constant _ =>
-    ok (core.result.Result.Err
-      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-      parent.payload), generators, fun generators1 => generators1, link)
-  | image.FlowGeneratorKind.Tcp _ =>
-    ok (core.result.Result.Err
-      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-      parent.payload), generators, fun generators1 => generators1, link)
-  | image.FlowGeneratorKind.Rate _ =>
-    ok (core.result.Result.Err
-      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-      parent.payload), generators, fun generators1 => generators1, link)
-  | image.FlowGeneratorKind.Dcqcn _ =>
-    ok (core.result.Result.Err
-      (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-      parent.payload), generators, fun generators1 => generators1, link)
-  | image.FlowGeneratorKind.Roce sender =>
-    if sender.pacer_armed
-    then
-      let b ←
-        core.cmp.PartialEq.ne.trait_default
-          event.PayloadId.Insts.CoreCmpPartialEqPayloadId
-          sender.pacing_timer_payload parent.payload
-      if b
-      then
-        ok (core.result.Result.Err
-          (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-          parent.payload), generators, fun generators1 => generators1, link)
-      else
-        if generator.next_emission.departure_time_ns != parent.key.time_ns
-        then
-          ok (core.result.Result.Err
-            (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-            parent.payload), generators, fun generators1 => generators1, link)
-        else
-          let before ← scalar.pfc.host.snapshot full generator sender
-          let (advance, dc) ←
-            scalar.pfc.host.phase_one parent id full (sender.snd_una >=
-              sender.pacer.total_bytes) sender.controller
-          match link with
-          | none =>
-            ok (core.result.Result.Ok (scalar.pfc.host.Tick.Open
-              { sender with controller := dc, pacer_armed := false } before,
-              advance), generators, fun generators1 => generators1, none)
-          | some l =>
-            let r ←
-              coreopsfunctionFnT3TupleFlowIdResultSharedAFlowDescriptorExecutionErrorInst.call
-                flow id
-            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-            match cf with
-            | core.ops.control_flow.ControlFlow.Continue val =>
-              let gate ←
-                scalar.pfc.host.data_gate receptionControllersInst
-                  l.controllers l.credit val.priority
-              let (o, generator1) ←
-                scalar.pfc.park.tick gate val.priority position generator
-                  { sender with controller := dc, pacer_armed := false }
-              match o with
-              | none =>
-                ok (core.result.Result.Ok (scalar.pfc.host.Tick.Open
-                  { sender with controller := dc, pacer_armed := false }
-                  before, advance), generators, fun generators1 => generators1,
-                  link)
-              | some step =>
-                let (generators1, set_back) ←
-                  stage_index.ProbedTable.set generators position generator1
-                let a ←
-                  scalar.pfc.park.Blocked.insert receptionParkedInst step
-                    l.parked
-                let row ←
-                  scalar.pfc.park.Blocked.record step parent generator1
-                    { sender with controller := dc, pacer_armed := false }
-                    before
-                ok (core.result.Result.Ok (scalar.pfc.host.Tick.Blocked row,
-                  advance), generators1, set_back, some { l with parked := a })
-            | core.ops.control_flow.ControlFlow.Break residual =>
-              let r1 ←
-                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                  (scalar.pfc.host.Tick × (Option
-                  dcqcn.DcqcnTransitionRecord)) (core.convert.FromSame
-                  scalar.ExecutionError) residual
-              ok (r1, generators, fun generators1 => generators1, link)
-    else
-      ok (core.result.Result.Err
-        (scalar.ExecutionError.UnexpectedGeneratorEmission parent.target id
-        parent.payload), generators, fun generators1 => generators1, link)
+  match link with
+  | none => ok (core.result.Result.Ok none, generator, none)
+  | some l =>
+    let r ←
+      coreopsfunctionFnT3TupleFlowIdResultSharedAFlowDescriptorExecutionErrorInst.call
+        flow id
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let gate ←
+        scalar.pfc.host.data_gate receptionControllersInst l.controllers
+          l.credit val.priority
+      let (o, generator1) ←
+        scalar.pfc.park.tick gate val.priority position generator sender
+      match o with
+      | none => ok (core.result.Result.Ok none, generator1, link)
+      | some step =>
+        let a ←
+          scalar.pfc.park.Blocked.insert receptionParkedInst step l.parked
+        ok (core.result.Result.Ok o, generator1, some { l with parked := a })
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option scalar.pfc.park.Blocked) (core.convert.FromSame
+          scalar.ExecutionError) residual
+      ok (r1, generator, link)
+
+/-- [days_executor::stage_index::{impl core::ops::index::Index<usize, T> for days_executor::stage_index::ProbedTable<'_0, T>}::index]:
+    Source: 'executor/src/stage_index.rs', lines 453:4-455:5
+    Visibility: public -/
+def stage_index.ProbedTable.Insts.CoreOpsIndexIndexUsizeT.index
+  {T : Type _} (self : stage_index.ProbedTable T) (position : Std.Usize) :
+  Result T
+  := do
+  Slice.index_usize self.items position
+
+/-- [days_executor::stage_index::{days_executor::stage_index::ProbedTable<'a, T>}::set]:
+    Source: 'executor/src/stage_index.rs', lines 406:4-408:5 -/
+def stage_index.ProbedTable.set
+  {T : Type _} (self : stage_index.ProbedTable T) (position : Std.Usize)
+  (value : T) :
+  Result ((stage_index.ProbedTable T) × (stage_index.ProbedTable T →
+    stage_index.ProbedTable T))
+  := do
+  let (t, index_mut_back) ← Slice.index_mut_usize self.items position
+  let s := index_mut_back t
+  let s1 ← Slice.update s position value
+  ok ({ items := s1 }, fun self1 => self1)
+
+/-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 3899:37-3899:60 -/
+def
+  scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
+  (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
+  :
+  Result Bool
+  := do
+  ok tupled_args.ce_echo
+
+/-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
+    Source: 'executor/src/scalar.rs', lines 3899:37-3899:60 -/
+@[reducible]
+def
+  scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
+  : core.ops.function.FnOnce scalar.roce_sender_record.closure_1
+  image.RoceAckHeader Bool := {
+  call_once :=
+    scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
+}
+
+/-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 3898:44-3898:74 -/
+def
+  scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
+  (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
+  Result Std.U64
+  := do
+  ok tupled_args.acknowledgment
+
+/-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
+    Source: 'executor/src/scalar.rs', lines 3898:44-3898:74 -/
+@[reducible]
+def
+  scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
+  : core.ops.function.FnOnce scalar.roce_sender_record.closure
+  image.RoceAckHeader Std.U64 := {
+  call_once :=
+    scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
+}
+
+/-- [days_executor::scalar::roce_sender_record]:
+    Source: 'executor/src/scalar.rs', lines 3865:0-3906:1 -/
+def scalar.roce_sender_record
+  (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
+  (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
+  (data_class : Std.U8) (sender : image.RoceGenerator)
+  (rate_bps : Option Std.U64) (input : Option image.RoceAckHeader)
+  (emitted : Option roce.RoceEmission) (before : roce.RoceSenderView)
+  (after : roce.RoceSenderView) :
+  Result mechanism_trace.MechanismTransitionRecord
+  := do
+  let (park1, b) ←
+    match park with
+    | none => ok (none, false)
+    | some tp =>
+      do
+      let b1 ←
+        match tp with
+        | roce.TickPark.ClassPaused => ok true
+        | roce.TickPark.WindowBlocked => ok false
+      ok (park, b1)
+  let b1 ←
+    match park1 with
+    | none => ok false
+    | some tp =>
+      match tp with
+      | roce.TickPark.ClassPaused => ok false
+      | roce.TickPark.WindowBlocked => ok true
+  let o ←
+    core.option.Option.map
+      scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
+      input ()
+  let o1 ←
+    core.option.Option.map
+      scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
+      input ()
+  let i ← dcqcn.DcqcnController.due_ns sender.controller
+  ok (mechanism_trace.MechanismTransitionRecord.Roce
+    (roce.RoceTransitionRecord.Sender
+    {
+      key,
+      node,
+      flow,
+      kind,
+      class_paused := b,
+      window_blocked := b1,
+      data_class,
+      mtu_bytes := sender.pacer.mtu_bytes,
+      total_bytes := sender.pacer.total_bytes,
+      pacing_interval_ns := sender.pacer.pacing_interval_ns,
+      rto_ns := sender.rto_ns,
+      window_bytes := sender.window_bytes,
+      variable_window := sender.variable_window,
+      maximum_rate_bps := sender.controller.config.maximum_rate_bps,
+      initial_rate_bps := sender.controller.config.initial_rate_bps,
+      congestion_control := sender.congestion_control,
+      rate_bps,
+      input_acknowledgment := o,
+      input_ce_echo := o1,
+      emitted,
+      before,
+      after,
+      controller_due_ns := i
+    }))
 
 /-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Response}::finish::{impl core::ops::function::FnOnce<(days_executor::roce::RoceSenderView,), days_executor::mechanism_trace::MechanismTransitionRecord> for days_executor::scalar::pfc::{days_executor::scalar::pfc::Response}::finish::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7>}::call_once]:
     Source: 'executor/src/scalar/pfc.rs', lines 336:32-356:9 -/
@@ -3296,7 +3253,7 @@ def scalar.pfc.Response.finish
     })
 
 /-- [days_executor::scalar::pfc::host::remove]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 326:0-330:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 335:0-339:1 -/
 def scalar.pfc.host.remove
   {T0 : Type _} (receptionParkedInst : scalar.pfc.reception.Parked T0)
   (parked : Option (Array T0 8#usize)) («class» : Std.U8)
@@ -3316,7 +3273,7 @@ def scalar.pfc.host.remove
       ok (some sets1)
 
 /-- [days_executor::scalar::pfc::host::respond]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 294:0-323:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 303:0-332:1 -/
 def scalar.pfc.host.respond
   {T : Type _} {T1 : Type _} (receptionParkedInst : scalar.pfc.reception.Parked
   T1) (parent : event.Event) (flow : image.FlowDescriptor)
@@ -3364,7 +3321,7 @@ def scalar.pfc.host.respond
     ok (r, generators, fun generators1 => generators1, parked)
 
 /-- [days_executor::scalar::pfc::host::publish]:
-    Source: 'executor/src/scalar/pfc/host.rs', lines 334:0-348:1 -/
+    Source: 'executor/src/scalar/pfc/host.rs', lines 343:0-357:1 -/
 def scalar.pfc.host.publish
   (full : Bool) (advance : Option dcqcn.DcqcnTransitionRecord)
   (row : Option mechanism_trace.MechanismTransitionRecord)
@@ -4158,6 +4115,42 @@ def scalar.pfc.order.candidates
     Std.Usize × (Option event.LinkId))) (alloc.vec.Vec.new
     image.PacketDescriptor) 0#usize
 
+/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{impl core::ops::function::FnOnce<(days_executor::roce::RoceSenderView,), days_executor::mechanism_trace::MechanismTransitionRecord> for days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}::call_once]:
+    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
+def
+  scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord.call_once
+  (c : scalar.pfc.park.Blocked.record.closure)
+  (tupled_args : roce.RoceSenderView) :
+  Result mechanism_trace.MechanismTransitionRecord
+  := do
+  let (ek, ni, fgs, i, rg) := c
+  let rsv ← roce.RoceSenderView.of fgs rg
+  scalar.roce_sender_record ek ni fgs.flow roce.RoceSenderKind.Tick (some
+    roce.TickPark.ClassPaused) i rg none none none tupled_args rsv
+
+/-- Trait implementation: [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{impl core::ops::function::FnOnce<(days_executor::roce::RoceSenderView,), days_executor::mechanism_trace::MechanismTransitionRecord> for days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}]
+    Source: 'executor/src/scalar/pfc/park.rs', lines 75:19-90:9 -/
+@[reducible]
+def
+  scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord
+  : core.ops.function.FnOnce scalar.pfc.park.Blocked.record.closure
+  roce.RoceSenderView mechanism_trace.MechanismTransitionRecord := {
+  call_once :=
+    scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord.call_once
+}
+
+/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record]:
+    Source: 'executor/src/scalar/pfc/park.rs', lines 68:4-91:5 -/
+def scalar.pfc.park.Blocked.record
+  (self : scalar.pfc.park.Blocked) (event : event.Event)
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (before : Option roce.RoceSenderView) :
+  Result (Option mechanism_trace.MechanismTransitionRecord)
+  := do
+  core.option.Option.map
+    scalar.pfc.park.Blocked.record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceSenderViewMechanismTransitionRecord
+    before (event.key, event.target, generator, self.class, sender)
+
 /-- [days_executor::scalar::pfc::reception::controlled]:
     Source: 'executor/src/scalar/pfc/reception.rs', lines 83:0-88:1 -/
 def scalar.pfc.reception.controlled
@@ -4434,7 +4427,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3745:0-3799:1 -/
+    Source: 'executor/src/scalar.rs', lines 3754:0-3808:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :

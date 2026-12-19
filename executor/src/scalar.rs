@@ -2655,6 +2655,7 @@ impl<'image> TransitionState<'image> {
         })
     }
 
+    #[inline(always)]
     fn packet_incoming_link_at(
         &self,
         flow: &crate::FlowDescriptor,
@@ -2724,10 +2725,18 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         source_time_ns: Option<u64>,
     ) -> Result<(), ExecutionError> {
-        if self.packets.contains_key(&packet.id) {
+        Self::insert_resident(&mut self.packets, packet, source_time_ns)
+    }
+
+    fn insert_resident(
+        packets: &mut PacketStore<ResidentPacket>,
+        packet: PacketDescriptor,
+        source_time_ns: Option<u64>,
+    ) -> Result<(), ExecutionError> {
+        if packets.contains_key(&packet.id) {
             return Err(ExecutionError::DuplicatePayload(packet.id));
         }
-        self.packets.insert(ResidentPacket {
+        packets.insert(ResidentPacket {
             descriptor: packet,
             source_time_ns,
             transmitters: 0,

@@ -57,6 +57,9 @@ validate::pfc::scope::strip
 scalar::pfc::host::ready
 scalar::pfc::host::complete
 scalar::pfc::host::Completion::issue
+scalar::pfc::host::armed
+scalar::pfc::host::snapshot
+scalar::pfc::host::activate
 scalar::pfc::host::tick
 scalar::pfc::host::respond
 scalar::pfc::host::publish

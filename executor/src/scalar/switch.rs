@@ -121,6 +121,7 @@ impl TransitionState<'_> {
                 },
                 &mut queue.tx_ready_pending,
                 &mut state.dropped_packets,
+                #[inline(always)]
                 || {
                     let action = match &queue.drop_mark {
                         crate::DropMarkPolicy::TailDrop => taildrop_action(
@@ -600,19 +601,21 @@ impl TransitionState<'_> {
                 None => self.packet(id),
             },
             |flow| self.flow(flow),
-        )?;
+        );
         #[cfg(debug_assertions)]
-        if pfc::order::any_paused(&pfc.paused_by_controller)
-            && self.pfc_order(state_slot, queue_slot).is_some()
-        {
-            let (left, right) = queue.queue.as_slices();
-            let paused = pfc::reception::mask(&pfc.paused_by_controller);
-            let scan = pfc::scan(left, right, &paused, |id| {
-                self.packet_pfc_class(self.packet(id)?)
-            })?;
-            debug_assert_eq!(result.0, scan.0, "the class order and the queue disagree");
+        if let Ok((selected, _)) = &result {
+            if pfc::order::any_paused(&pfc.paused_by_controller)
+                && self.pfc_order(state_slot, queue_slot).is_some()
+            {
+                let (left, right) = queue.queue.as_slices();
+                let paused = pfc::reception::mask(&pfc.paused_by_controller);
+                let scan = pfc::scan(left, right, &paused, |id| {
+                    self.packet_pfc_class(self.packet(id)?)
+                })?;
+                debug_assert_eq!(*selected, scan.0, "the class order and the queue disagree");
+            }
         }
-        Ok(result)
+        result
     }
 
     pub(super) fn switch_tx_ready(
@@ -789,6 +792,7 @@ impl TransitionState<'_> {
                 },
                 &mut queue.queue,
                 &mut queue.in_service,
+                #[inline(always)]
                 |remaining, payload| {
                     if let SchedulerKind::DeficitRoundRobin(drr) = &mut queue.scheduler {
                         let class = drr.current_class as usize;
@@ -963,6 +967,7 @@ impl TransitionState<'_> {
                 &mut queue.in_service,
                 &mut queue.tx_ready_pending,
                 &mut state.departed_packets,
+                #[inline(always)]
                 || {
                     if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
                         wfq_complete(wfq, packet, event.key.time_ns, rate_bps, node.id)?;
@@ -991,21 +996,17 @@ impl TransitionState<'_> {
         suffix: egress::Suffix,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        // The packet callback also needs the executor. Keep the origin
-        // cursor local and write it back on both success and failure.
-        let mut cursor = self.switch_states[state_slot].next_origin_seq;
-        let result = egress::publish(
+        let packets = &mut self.packets;
+        egress::publish(
             parent,
             plan,
             suffix,
             &self.image.channels,
             u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX),
-            &mut cursor,
-            &mut |packet, now| self.insert_packet(packet, Some(now)),
+            &mut self.switch_states[state_slot].next_origin_seq,
+            &mut |packet, now| Self::insert_resident(packets, packet, Some(now)),
             children,
-        );
-        self.switch_states[state_slot].next_origin_seq = cursor;
-        result
+        )
     }
 
     /// Start service on a credit-controlled switch egress queue. Keep this out of line to preserve

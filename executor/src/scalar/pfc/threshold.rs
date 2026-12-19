@@ -21,7 +21,7 @@ pub(in crate::scalar) type Update = (Option<PfcFramePlan>, Option<PfcThresholdTr
 
 /// The monitor can veto a packet before any queue work. A policy drop is
 /// still a queue decision (and may have an AQM row), unlike that veto.
-#[inline]
+#[inline(always)]
 pub(in crate::scalar) fn arrive(
     ingress: Option<&mut PfcIngressState>,
     trigger: Trigger,
@@ -48,7 +48,7 @@ pub(in crate::scalar) fn arrive(
     Ok((Some(action), update))
 }
 
-#[inline]
+#[inline(always)]
 pub(in crate::scalar) fn drain(
     ingress: Option<&mut PfcIngressState>,
     trigger: Trigger,
@@ -66,6 +66,7 @@ pub(in crate::scalar) fn drain(
     Ok(change(ingress, trigger, PfcOccupancyAction::Drain, depth))
 }
 
+#[inline(always)]
 fn change(
     ingress: &mut PfcIngressState,
     trigger: Trigger,
