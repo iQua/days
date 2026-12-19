@@ -1,4 +1,7 @@
 import Proof.Queue.Bridge
+-- Downstream of the M10 admission proofs, so an M10 mutant of the shared
+-- egress step fails a single target.
+import Proof.Pfc.SwitchCharge
 
 /-! One arrival at a switch egress without a PFC monitor, and head service.
 
