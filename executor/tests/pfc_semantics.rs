@@ -1,3 +1,9 @@
+#[path = "pfc_semantics/control_order.rs"]
+mod control_order;
+#[path = "pfc_semantics/feedback.rs"]
+mod feedback;
+#[path = "pfc_semantics/tcp_cuts.rs"]
+mod tcp_cuts;
 #[path = "support/wfq.rs"]
 mod wfq;
 
@@ -241,6 +247,42 @@ fn path_image() -> SimulationImage {
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
     }
+}
+
+fn monitor(image: &mut SimulationImage) -> &mut PfcIngressState {
+    &mut image.switch_states[1].queues[0]
+        .pfc_state_mut()
+        .unwrap()
+        .ingresses[0]
+}
+
+fn assert_admission(image: &SimulationImage, error: Option<&str>) {
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 16 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        let result = validate(image, backend);
+        if let Some(expected) = error {
+            let message = result.expect_err("invalid PFC import").to_string();
+            assert!(message.contains(expected), "{backend:?}: {message}");
+        } else {
+            result.unwrap_or_else(|e| panic!("{backend:?}: {e}"));
+        }
+    }
+}
+
+fn checkpoint(mut image: SimulationImage, cutoff: u64) -> SimulationImage {
+    assert_admission(&image, None);
+    let state = days_executor::run_scalar(&image, Some(cutoff)).unwrap();
+    image.host_states = state.host_states;
+    image.switch_states = state.switch_states;
+    image.initial_events = state.pending_events;
+    image.initial_packets = state.resident_packets;
+    assert_admission(&image, None);
+    image
 }
 
 fn add_control(image: &mut SimulationImage, time_ns: u64, origin_seq: u64, pause: bool) {
@@ -1317,8 +1359,7 @@ fn host_sourced_controlled_link_is_rejected_without_panicking() {
     );
 }
 
-#[test]
-fn validator_uses_configured_tcp_ack_size_for_pfc_frame_bounds() {
+fn tcp_ack_image() -> SimulationImage {
     let mut image = path_image();
     let reverse_egress = NodeId(4);
     image.nodes.push(NodeDescriptor {
@@ -1432,6 +1473,12 @@ fn validator_uses_configured_tcp_ack_size_for_pfc_frame_bounds() {
         .expect("fixture must contain an ingress monitor")
         .max_frame_bytes[usize::from(PRIORITY)] = 100;
 
+    image
+}
+
+#[test]
+fn validator_uses_configured_tcp_ack_size_for_pfc_frame_bounds() {
+    let image = tcp_ack_image();
     let error = validate(&image, Backend::Scalar)
         .expect_err("the declared PFC frame bound must cover the configured 128-byte TCP ACK")
         .to_string();

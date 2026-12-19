@@ -40,6 +40,10 @@ buffer_capacity - xoff >= (F - 1) + ceil(R * (P + D) / 8e9) + F
 
 `F` is computed from the frames each flow can actually send. A RoCE queue pair contributes the smaller of its MTU and its transfer size on its data route and priority, and its `ack_size_bytes` on each hop of its reverse route in its `feedback_priority`. Other flows contribute their packet size forward. A priority that several flows share takes the largest of their frames. TCP ACKs are 40 bytes; PFC PAUSE and RESUME frames and the CNPs of unreliable DCQCN flows are 64 bytes. The same reply size sets the lookahead of the reverse channels.
 
+On checkpoint import, the frame bound includes outstanding TCP retransmissions and the configured ACK size for data still in flight, even after the sender finishes. Generic feedback follows the reverse route at the data priority. RoCE ACKs, NACKs and DCQCN CNPs use the feedback priority.
+
+Pending PAUSE and RESUME commands must leave each controller's pause bit consistent with its monitor. The validator also checks that a new command cannot overtake them. At equal delivery times the imported command runs first. For an externally scheduled command, validation allows for the earliest possible drain or for all bytes already on the wire plus the full upstream line rate after the current transmission. It can reject a schedule that would need another class to win service to keep the commands in order.
+
 Each switch egress port monitors every switch-to-switch link that feeds it, separately per link and priority: the thresholds apply to the bytes that arrived over that link and wait in that port's queue. A paused upstream port serves the first queued packet whose priority is not paused; the packet in service is never preempted.
 
 ### Host links
