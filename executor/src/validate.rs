@@ -7495,6 +7495,14 @@ fn validate_events(
                 )?;
             }
             EventKind::TxReady | EventKind::TxComplete => {
+                // A reverse control lane delivers a single RemoteArrival.
+                // The tagged flow's reverse route cannot reserve port time.
+                if packet.kind.is_control_frame() {
+                    return Err(ValidationError::new(format!(
+                        "{:?} event {index} cannot serve a control frame {:?}",
+                        event.kind, event.payload
+                    )));
+                }
                 if origin.id != event.target {
                     return Err(ValidationError::new(format!(
                         "{:?} event {index} origin {:?} must equal target owner {:?}",

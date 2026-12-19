@@ -91,3 +91,49 @@ fn pending_resume_on_an_idle_class_does_not_race_other_traffic() {
     header.priority = 1;
     let _ = checkpoint(image, 15);
 }
+
+#[test]
+fn pending_pause_never_reserves_controller_service() {
+    let mut image = checkpoint(live_pfc_checkpoint_image(40), 2);
+    // The tagged flow's reverse route also traverses this physical link.
+    let last = LinkDescriptor {
+        id: LinkId(5),
+        source: UPSTREAM,
+        target: SOURCE,
+        rate_bps: 100_000_000_000,
+        propagation_ns: 0,
+    };
+    image.links.push(last);
+    image.flows[0].reverse_route = vec![SINK_EGRESS, CONTROL_LINK, last.id];
+    assert_admission(&image, None);
+    let pause = image
+        .initial_events
+        .iter_mut()
+        .find(|e| e.target == UPSTREAM)
+        .unwrap();
+    pause.key.time_ns = 20;
+    pause.key.origin_seq = 3;
+    let payload = pause.payload;
+    image.switch_states[1].next_origin_seq = 4;
+    image.initial_events.sort_unstable_by_key(|e| e.key);
+    assert_admission(&image, Some(LATE));
+
+    // The real service completes at 8. A local event on the PAUSE
+    // cannot extend that service until 20 and make the late PAUSE valid.
+    for kind in [EventKind::TxComplete, EventKind::TxReady] {
+        let mut duplicate = image.clone();
+        duplicate.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 20,
+                phase: event_phase(kind),
+                origin_node: DOWNSTREAM,
+                origin_seq: 2,
+            },
+            target: DOWNSTREAM,
+            kind,
+            payload,
+        });
+        duplicate.initial_events.sort_unstable_by_key(|e| e.key);
+        assert_admission(&duplicate, Some("cannot serve a control frame"));
+    }
+}

@@ -63,10 +63,10 @@ not all possible inputs.
 
 - **One known accepted import.** An imported stage notification can
   overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
-  cover five earlier gaps in imported states. Validation now accounts
+  cover six earlier gaps in imported states. Validation now accounts
   for TCP retransmissions, late ACKs and split-priority feedback, and
-  refuses unsafe pending control order and a stopped RoCE sender with
-  a reachable restart tick.
+  refuses unsafe pending control order, service events on control frames
+  and a stopped RoCE sender with a reachable restart tick.
 - **At least two invalid single logs accepted.** A consistent AQM
   whole-packet relabel can remove a required mark. A PFC control row can
   name a nonexistent controller and link. The [checker limits](../docs/content/docs/verification/leanguard.mdx)
