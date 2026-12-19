@@ -129,6 +129,36 @@ fields. The queue-policy callback may run WFQ. The arithmetic model for
 workload generation and serialization are outside the claim. Metal and
 CUDA implementations receive identity tests.
 
+## Weighted fair queueing
+
+The [WFQ specification](Proof/Wfq/Spec.lean) uses LeanGuard’s sorted fluid
+departures and least eligible finish. The [clock proof](Proof/Wfq/Advance.lean)
+relates this to repeated scans of the shipped class arrays. The
+[queue proof](Proof/Wfq/Enqueue.lean) inserts after all equal finishes.
+Physical service can lag behind fluid service while a priority is paused.
+
+The [library boundary](Proof/Wfq/Model.lean) interprets BigUint as ℕ and
+Ratio as a numerator and a positive denominator, valued in ℚ≥0. The
+[concrete instance](Proof/Wfq/Exact.lean) satisfies the arithmetic and
+payload-map laws. Successful allocation and the corresponding library
+operations are trusted. In particular, no bound on the number of machine
+words in a natural number is a premise of the clock proof. The extracted
+steps choose the factors of eight and 10⁹, prove positive divisors and
+nonnegative differences, compute class indices and check physical counts.
+
+[Selection](Proof/Wfq/Switch.lean) uses the PFC-eligible subsequence,
+which may omit the earliest tag. A packet keeps its tag while in service,
+including through new arrivals. [Completion](Proof/Wfq/Release.lean)
+retires only that payload. [History](Proof/Wfq/History.lean) checks
+whether controls and prior departures could explain a bypass at import.
+The [assumptions and theorem map](Proof/Wfq/ASSUMPTIONS.md) give the
+caller obligations and the boundaries of the typed records.
+
+The [witness](../tests/wfq_witness.rs) resumes a real switch at 17,000 ns
+and checks the next four records, including service past a paused packet.
+Run `./proofs/mutate-wfq.sh` to check the six semantic mutations, or pass
+`clock`, `queue` or `records` to run one pair.
+
 ## Flow sets and endpoint sampling
 
 [The endpoint specification](Proof/Endpoints/Spec.lean) gives the admission
