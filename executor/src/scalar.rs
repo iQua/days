@@ -4007,6 +4007,15 @@ mod tests {
             source.contains("    #[inline(always)]\n    fn record_departure("),
             "`record_departure` must stay #[inline(always)]"
         );
+        let queue = include_str!("scalar/queue.rs");
+        for sig in [
+            "#[inline(always)]\npub(in crate::scalar) fn decide(",
+            "#[inline(always)]\npub(in crate::scalar) fn arrive<",
+            "#[inline(always)]\npub(in crate::scalar) fn head(",
+            "        #[inline(always)]\n        move || {",
+        ] {
+            assert!(queue.contains(sig), "`{sig}` must stay #[inline(always)]");
+        }
     }
 
     /// On windowless RoCE (`window_bytes = 0`), the floor rule must cost

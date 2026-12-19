@@ -597,6 +597,12 @@ private def results : Array Name := #[
   ``QueueRole.accept_payloads,
   ``QueueRole.accept_dropped,
   ``QueueRole.arrived_agrees,
+  ``QueueRole.arrival_decision,
+  ``QueueRole.served_agrees,
+  ``QueueRole.ready_agrees,
+  ``QueueRole.completed_agrees,
+  ``QueueRole.ceil_div,
+  ``QueueRole.service_times,
   ``QueueRole.Witness.listLine,
   ``QueueRole.Witness.fifo_decision,
   ``QueueRole.Witness.monitored

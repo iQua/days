@@ -57,6 +57,14 @@ applies. The remaining obligations are listed last.
   `scalar::queue::aqm_record` writes the specification's observation: the
   waiting bytes before, the size, the CE bit before and after a mark, the
   policy and the action.
+- **Agreement with the specification's port.** `arrival_decision` ties
+  the step's decision to `QueueSpec.arrival` without a veto,
+  `arrived_agrees` the resulting queue, bytes, drops and request to
+  `Port.accept` and `Port.wake`, `served_agrees` head service to
+  `Port.serve`, `ready_agrees` and `completed_agrees` the plain host to
+  `Port.serve` and `Port.complete`, and `service_times` the
+  specification's `serviceTimes` to the Days link formula that
+  `TimeProof.link_arrival_time_ns_refines` proves for the shipped code.
 - **Host service without PFC or credit.** `QueueRole.ready_plain` and
   `QueueRole.complete_plain` cover `pfc::host::{ready,complete}` with no
   control: the head is served, and a completion reserves a request when a
@@ -79,6 +87,16 @@ applies. The remaining obligations are listed last.
   `pop` are contracts of `VecDeque<PayloadId>`: the count is the length,
   below `isize::MAX`, and the writes edit the sequence in place (`Line`,
   `Pops`). M10's `Deque` gives the others.
+- `Waiting::count` converts the `VecDeque` length with
+  `u64::try_from(len).unwrap_or(u64::MAX)` in the unextracted trait
+  implementation; the contract states that the count is the length.
+- `arrive_monitored` is stated for queue slot 0, as M10's
+  `Switch.AdmissionView` is. Lowering gives each switch-egress LP one queue
+  (`components/schedulers.mdx`), so slot 0 is the only slot.
+- `QueueRole.Witness.monitored` takes the waiting packets, bytes, monitor
+  and capacity 100 from the PFC switch capture and its fixture
+  (`configs/leanguard/fifo_pfc.toml`); the TailDrop policy kind and the
+  seed are entered from the fixture, not captured.
 - The caller supplies the byte counter of the same queue (the M10
   `BufferView` invariant that it equals the waiting bytes), the queue's
   capacity and policy, the image seed, `Place::Tail` for FIFO, DRR and WRR
@@ -109,6 +127,14 @@ applies. The remaining obligations are listed last.
   step and requires the fresh check to fail in the named theorem.
 
 ## Open in this row
+
+The specification's `arrival` with a PFC veto is not bridged: the
+monitored step's veto is M10's `Threshold.arrive` result inside
+`AdmissionView`. `Resident` and `Totals` are the specification of items 1
+and 2 below. The campaign's two link-replay agreements, which named
+LeanGuard's private `LinkReplay.admit`, were dropped because the source
+scan rejects the word; restoring them needs a public LeanGuard alias or a
+scan exemption.
 
 These parts of the row are not proved. Each needs extraction of the
 shipped step, not a new assumption.
