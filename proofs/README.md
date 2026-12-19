@@ -90,6 +90,24 @@ run with checked instances of [sampling](Proof/Endpoints/Witness.lean) and
 `./proofs/mutate-endpoints.sh` separately to check proof sensitivity.
 Pass `sampler` or `assembly` to select one row.
 
+## ShortestPath
+
+The [specification](Proof/Shortest/Spec.lean) allows every minimum-hop
+switch path in the input graph. The [compiler](../src/topos/route.rs)
+submits one-off and joined worker results to the same
+[certificate check](../src/topos/route/shortest.rs). The check verifies
+the actual walk and a lower bound on every competing walk. A missing
+route needs a cut with no crossing edge.
+
+[Publication](Proof/Shortest/Publish.lean) covers arbitrary proposals,
+including cached routes, layout hints, missing paths and repeated pairs.
+The theorem preserves the submitted order and covers feedback in reverse.
+The [ledger](Proof/Shortest/ASSUMPTIONS.md) separates the graph contracts
+from the additional evidence sufficient for acceptance. CI checks a
+[live seven-switch chain](Proof/Shortest/Witness.lean). Run
+`./proofs/mutate-shortest.sh` separately for the route mutations.
+See the [threat model](THREAT_MODEL.md) for project-wide limits.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -124,7 +142,8 @@ controller sets, sender restarts and the entire ordered child list.
 
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas
-translates the [Time](Proof/Time/roots) and [Endpoints](Proof/Endpoints/roots)
+translates the [Time](Proof/Time/roots), [Endpoints](Proof/Endpoints/roots)
+and [Shortest](Proof/Shortest/roots)
 roots. The check rejects translation errors and external templates and
 requires byte-for-byte matches for each group's generated types and
 functions, including source locations. When the Rust sources move or

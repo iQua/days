@@ -1,3 +1,5 @@
+import Proof.Shortest.Witness
+import Proof.Shortest.Existence
 import Proof.Endpoints.FlowWitness
 import Proof.Time.Certificate
 import Proof.Pfc.Certificate

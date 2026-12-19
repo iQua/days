@@ -4573,6 +4573,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         RouteTableError::DuplicateKey(_) => {
             CompileError::Invalid("duplicate internal flow route key".to_string())
         }
+        RouteTableError::UnsupportedTopology if model.routing == RoutingPolicy::ShortestPath => {
+            CompileError::Invalid("shortest-path certificate failed on the switch graph".to_owned())
+        }
         RouteTableError::UnsupportedTopology => CompileError::Unsupported(
             "unsupported `routing.policy = \"FatTreeEcmp\"` on a topology that is not a canonical \
              fat tree; equal-cost multipath selection is defined only for the FatTree profile"

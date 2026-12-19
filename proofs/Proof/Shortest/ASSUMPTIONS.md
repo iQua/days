@@ -1,0 +1,79 @@
+# ShortestPath assumptions
+
+[The specification](Spec.lean) quantifies over **all admitted switch
+graphs and requests**, however produced. Edge cost is one. Every published
+route must attain the minimum over all walks. A missing route in a
+certified result means there is no walk.
+
+## What the proof covers
+
+- [The shipped roots](roots) take the original graph, switch endpoints,
+  proposed results and a layout hint. [The publication theorems](Publish.lean)
+  cover one-off lookup and the joined table in submission order. Their
+  hypotheses put **no accuracy condition** on search results or distance
+  labels. The compiler supplies valid switch IDs. The Rust guard also
+  rejects out-of-range IDs, for which absence of a walk alone would be
+  vacuous. Checks cover unequal lengths and every hop and row.
+  [Reuse](Repeated.lean) requires a prior
+  answer with equal endpoints and the same entire sequence of vertex IDs
+  or two absent paths.
+- A [walk](Walk.lean) supplies an upper bound. The lower bound comes
+  from [at most three hops](Near.lean), [checked pod links](Pod.lean)
+  or [supplied labels](General.lean). Only the original links establish
+  the pod inequalities. An absent path needs labels 0 and 1 at the
+  endpoints with zero allowed change across an edge. [Reversal](Reverse.lean)
+  preserves every answer for the feedback direction.
+- [The acceptance theorem](Decision.lean) separately guarantees publication
+  when the endpoints are in range and the caller supplies
+  `Ready` evidence for each request. For a walk of at most three hops,
+  this means minimum length and genuine neighbors. A longer walk needs
+  a correctly sized potential with source zero, target equal to its hop
+  count and absolute differences at most one. A cut suffices for a
+  disconnected request. These conditions are sufficient even with no
+  pod hint. [Such labels exist](Existence.lean) for every true answer
+  and can be bounded by the goal.
+
+## Boundary contracts
+
+[Library and Index](Network.lean) model the reads of one immutable
+`petgraph` graph. The [adapters](../../../src/topos/route/shortest.rs)
+use `UnGraph<usize, ()>` and `NodeIndex`.
+
+- Every vertex read returns its switch index. Counts give the vertex
+  count and raw link list length. An in-bounds link read gives the
+  corresponding two valid vertices. Adjacency on valid indices is exact
+  in either orientation. For each valid source, the neighbor vector
+  contains every adjacent vertex and all its entries are in range.
+  Extra in-range entries can cause refusal. They cannot justify a route.
+- A proposal call on a valid source, any goal and step zero or one
+  returns a vector. Its length and contents are checked. The proof does
+  not assume the success of A*, the fat-tree classifier, the arithmetic
+  search or any worker. The same check consumes early-stopped,
+  exhaustive, copied and fallback answers.
+- Rust `usize`, booleans, options, tuples, slices, vectors, indexing and
+  checked arithmetic use the Aeneas models. Switch IDs, distances and
+  hop counts are natural numbers in the relation. The proof uses the
+  [common trusted base](../../THREAT_MODEL.md), without bignum operations.
+  It assumes the calls return and memory is available. No allocator or
+  process resource failure is modeled.
+
+## Limits and checks
+
+The caller supplies the routed prefix before the first duplicate key.
+Key ordering, joining workers, converting host IDs to attachment IDs,
+collecting the accepted rows into the keyed map and encoding physical
+links in the image remain outside the switch-path relation. No theorem
+requires a particular tie choice or claims the searches always produce
+a certifiable answer. The table distinguishes a failed certificate from
+an unreachable pair. The public one-off API flattens both absences to
+`None`. Only certified absences establish disconnection.
+
+[CI](../../check.sh) runs [Scalar and both route APIs](../../../src/topos/route/shortest/tests.rs)
+on the [chain fixture](../../../tests/fixtures/shortest_chain.toml).
+The [live comparison](../../CheckShortest.lean) binds all six links,
+seven ordered pairs, their published paths and the replayed label
+vectors to the [kernel instance](Witness.lean). The Rust test also
+checks the reverse image paths, all 49 adjacency reads and all seven
+neighbor lists. [Mutation tests](../../mutate-shortest.sh)
+rerun extraction and require the affected theorem to fail. See
+[Audit.lean](../../Audit.lean) for the named results and per-result axioms.

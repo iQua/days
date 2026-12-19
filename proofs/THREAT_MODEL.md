@@ -1,0 +1,82 @@
+# Protocol proof threat model
+
+A proof concerns the shipped Rust step named in the theorem. It applies
+to **all admitted inputs** in that theorem's domain, however produced.
+If a caller must supply a binding, invariant or callback contract, proving
+that the caller does so remains a separate obligation. A trace alone
+cannot establish that it came from a particular simulation.
+
+## Trusted base
+
+- Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
+- Charon and Aeneas, including their models of Rust core and std.
+- rustc for translation from Rust source to the executed binary.
+- Where used, `num-bigint` and `num-rational` implementing exact natural
+  and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
+  protocol decisions still require proof.
+- The specifications. Review their cited standards, papers and Days
+  semantics, especially the documented differences from each standard.
+
+## Boundaries
+
+Workload generation, seed generation, `rand` behind `Draws`, parsing
+and serialization (including TOML, serde, JSON and CSV), the CLI, file
+handling and diagnostics lie outside the claim. The sampler still has
+to satisfy its endpoint contract on every permitted draw stream.
+
+Complete-state comparisons test Scalar dispatch, CPU channels
+(`crossbeam`), device interfaces and the Metal and CUDA kernels. The
+F1–F5 scheduling theorems assume a transition relation. Refining it
+with the actual dispatcher, timers and child streams remains open.
+CPU-1 and CPU-16 exercise the same backend.
+
+## Rows and assumptions
+
+- SplitMix64 covers all words. ECN decisions and AQM replay require the
+  represented packet, queue and counters to agree with the input, with
+  the replay values in the theorem's word domain.
+- [Link timing](README.md) covers serialization, delay, arrival and
+  checked errors. Replay needs the same descriptor and channel inputs.
+- TailDrop covers the admission decision after the PFC gate, including
+  counter errors. FIFO service and trace completeness remain open.
+- [Distinct-source sampling and canonical flow sets](Proof/Endpoints/ASSUMPTIONS.md)
+  have zero known counterexamples within their two theorem domains.
+  They rely on unique host IDs, matching attachments, valid RoCE indices
+  and the selected mode. Deriving the mode and final emission are separate.
+- [ShortestPath](Proof/Shortest/ASSUMPTIONS.md) has zero known
+  counterexamples for published switch paths. Graph reads must describe
+  the original topology. Any search or proposed label vector may be wrong.
+  The proof covers the checked output, including minimum hop count and
+  disconnection. Search success, tie order, worker scheduling and physical
+  link encoding are outside it.
+
+## Known gaps
+
+Counts are lower bounds. They count distinct examples or classes of edits,
+not all possible inputs.
+
+- **Five accepted imports.** Two TCP cuts omit a future retransmission
+  or its duplicate ACK from PFC headroom. Generic reverse RoCE feedback
+  on split priorities can exhaust the PFC payload cursor. A delayed
+  PAUSE can arrive after the corresponding RESUME. Separately, an
+  imported stage notification can overflow the duration in Full mode.
+- **At least two invalid single logs accepted.** A consistent AQM
+  whole-packet relabel can remove a required mark. A PFC control row can
+  name a nonexistent controller and link. The [checker limits](../docs/content/docs/verification/leanguard.mdx)
+  also document a rewritten seed, an extra post-freeze CNP, unchecked
+  start times, delays and packet classes, and missing joins, sender
+  bindings or zero-send gates in isolated collective logs. Witness
+  modes check additional inputs.
+- **One collective witness falsely refused.** A fresh one-rank TCP
+  AllGather with `channels = [[0]]` and implicit `EqualRemainderLast`
+  produces no stages. The collective checker rejects its group row.
+
+## Verdicts
+
+Regenerate the extraction and build the project's proofs from clean
+sources for each verdict, locally and in CI. Cache only dependencies
+and tools. Never reuse our proof results, build outputs or a previous
+successful check. Real-run witnesses in CI check the premises. Milestone
+mutation tests change shipped semantics, regenerate the extraction and
+require the affected proof to fail. Neither check enlarges a theorem's
+domain.
