@@ -58,6 +58,99 @@ structure num_rational.Ratio (T : Type _) where
   numer : T
   denom : T
 
+/-- [days_executor::image::RoceAckHeader]
+    Source: 'executor/src/image.rs', lines 1247:0-1252:1
+    Visibility: public -/
+structure image.RoceAckHeader where
+  acknowledgment : Std.U64
+  echoed_sent_time_ns : Std.U64
+  acknowledged_bytes : Std.U32
+  ce_echo : Bool
+
+/-- [days_executor::image::RoceDataHeader]
+    Source: 'executor/src/image.rs', lines 1234:0-1239:1
+    Visibility: public -/
+structure image.RoceDataHeader where
+  psn : Std.U64
+  sent_time_ns : Std.U64
+  retransmission : Bool
+
+/-- [days_executor::image::TcpAckHeader]
+    Source: 'executor/src/image.rs', lines 1225:0-1229:1
+    Visibility: public -/
+structure image.TcpAckHeader where
+  acknowledgment : Std.U64
+  acknowledged_bytes : Std.U64
+  echoed_sent_time_ns : Std.U64
+
+/-- [days_executor::image::TcpDataHeader]
+    Source: 'executor/src/image.rs', lines 1216:0-1220:1
+    Visibility: public -/
+structure image.TcpDataHeader where
+  sequence : Std.U64
+  sent_time_ns : Std.U64
+  retransmission : Bool
+
+/-- [days_executor::event::PayloadId]
+    Source: 'executor/src/event.rs', lines 31:0-31:30
+    Visibility: public -/
+@[reducible]
+def event.PayloadId := Std.U64
+
+/-- [days_executor::image::DcqcnCnpHeader]
+    Source: 'executor/src/image.rs', lines 1200:0-1202:1
+    Visibility: public -/
+structure image.DcqcnCnpHeader where
+  trigger_payload : event.PayloadId
+
+/-- [days_executor::event::LinkId]
+    Source: 'executor/src/event.rs', lines 17:0-17:27
+    Visibility: public -/
+@[reducible]
+def event.LinkId := Std.U64
+
+/-- [days_executor::image::CreditReturnHeader]
+    Source: 'executor/src/image.rs', lines 1192:0-1195:1
+    Visibility: public -/
+structure image.CreditReturnHeader where
+  controlled_link : event.LinkId
+  credits : Std.U64
+
+/-- [days_executor::image::PfcHeader]
+    Source: 'executor/src/image.rs', lines 1183:0-1187:1
+    Visibility: public -/
+structure image.PfcHeader where
+  controlled_link : event.LinkId
+  priority : Std.U8
+  pause : Bool
+
+/-- [days_executor::image::PacketKind]
+    Source: 'executor/src/image.rs', lines 1257:0-1279:1
+    Visibility: public -/
+@[discriminant u8 [0,1,2,3,4,5,7,8,9,10,11,12]]
+inductive image.PacketKind where
+| Data : image.PacketKind
+| Feedback : image.PacketKind
+| TcpData : image.TcpDataHeader → image.PacketKind
+| TcpAck : image.TcpAckHeader → image.PacketKind
+| Pfc : image.PfcHeader → image.PacketKind
+| DcqcnCnp : image.DcqcnCnpHeader → image.PacketKind
+| RoceData : image.RoceDataHeader → image.PacketKind
+| RoceAck : image.RoceAckHeader → image.PacketKind
+| RoceNack : image.RoceAckHeader → image.PacketKind
+| RocePacingTimer : image.PacketKind
+| StageNotify : image.PacketKind
+| CreditReturn : image.CreditReturnHeader → image.PacketKind
+
+/-- [days_executor::scalar::AqmTransitionAction]
+    Source: 'executor/src/scalar.rs', lines 84:0-88:1
+    Visibility: public -/
+@[discriminant isize]
+inductive scalar.AqmTransitionAction where
+| Enqueue : scalar.AqmTransitionAction
+| Mark : scalar.AqmTransitionAction
+| Drop : scalar.AqmTransitionAction
+
 /-- [days_executor::event::EventKind]
     Source: 'executor/src/event.rs', lines 67:0-83:1
     Visibility: public -/
@@ -155,17 +248,24 @@ structure dcqcn.DcqcnTransitionRecord where
   before : dcqcn.DcqcnController
   after : dcqcn.DcqcnController
 
-/-- [days_executor::event::LinkId]
-    Source: 'executor/src/event.rs', lines 17:0-17:27
+/-- [days_executor::ecn_ramp::EcnRampAction]
+    Source: 'executor/src/ecn_ramp.rs', lines 33:0-37:1
     Visibility: public -/
-@[reducible]
-def event.LinkId := Std.U64
+@[discriminant isize]
+inductive ecn_ramp.EcnRampAction where
+| Enqueue : ecn_ramp.EcnRampAction
+| Mark : ecn_ramp.EcnRampAction
+| Drop : ecn_ramp.EcnRampAction
 
-/-- [days_executor::event::PayloadId]
-    Source: 'executor/src/event.rs', lines 31:0-31:30
+/-- [days_executor::model::EcnRampPolicy]
+    Source: 'executor/src/model.rs', lines 86:0-94:1
     Visibility: public -/
-@[reducible]
-def event.PayloadId := Std.U64
+structure model.EcnRampPolicy where
+  capacity_bytes : Std.U64
+  kmin_bytes : Std.U64
+  kmax_bytes : Std.U64
+  pmax_numerator : Std.U64
+  pmax_denominator : Std.U64
 
 /-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure#1}]
     Source: 'executor/src/event.rs', lines 46:22-46:55 -/
@@ -248,78 +348,6 @@ structure image.FlowDescriptor where
   feedback_priority : Std.U8
   route : alloc.vec.Vec event.LinkId
   reverse_route : alloc.vec.Vec event.LinkId
-
-/-- [days_executor::image::RoceAckHeader]
-    Source: 'executor/src/image.rs', lines 1247:0-1252:1
-    Visibility: public -/
-structure image.RoceAckHeader where
-  acknowledgment : Std.U64
-  echoed_sent_time_ns : Std.U64
-  acknowledged_bytes : Std.U32
-  ce_echo : Bool
-
-/-- [days_executor::image::RoceDataHeader]
-    Source: 'executor/src/image.rs', lines 1234:0-1239:1
-    Visibility: public -/
-structure image.RoceDataHeader where
-  psn : Std.U64
-  sent_time_ns : Std.U64
-  retransmission : Bool
-
-/-- [days_executor::image::TcpAckHeader]
-    Source: 'executor/src/image.rs', lines 1225:0-1229:1
-    Visibility: public -/
-structure image.TcpAckHeader where
-  acknowledgment : Std.U64
-  acknowledged_bytes : Std.U64
-  echoed_sent_time_ns : Std.U64
-
-/-- [days_executor::image::TcpDataHeader]
-    Source: 'executor/src/image.rs', lines 1216:0-1220:1
-    Visibility: public -/
-structure image.TcpDataHeader where
-  sequence : Std.U64
-  sent_time_ns : Std.U64
-  retransmission : Bool
-
-/-- [days_executor::image::DcqcnCnpHeader]
-    Source: 'executor/src/image.rs', lines 1200:0-1202:1
-    Visibility: public -/
-structure image.DcqcnCnpHeader where
-  trigger_payload : event.PayloadId
-
-/-- [days_executor::image::CreditReturnHeader]
-    Source: 'executor/src/image.rs', lines 1192:0-1195:1
-    Visibility: public -/
-structure image.CreditReturnHeader where
-  controlled_link : event.LinkId
-  credits : Std.U64
-
-/-- [days_executor::image::PfcHeader]
-    Source: 'executor/src/image.rs', lines 1183:0-1187:1
-    Visibility: public -/
-structure image.PfcHeader where
-  controlled_link : event.LinkId
-  priority : Std.U8
-  pause : Bool
-
-/-- [days_executor::image::PacketKind]
-    Source: 'executor/src/image.rs', lines 1257:0-1279:1
-    Visibility: public -/
-@[discriminant u8 [0,1,2,3,4,5,7,8,9,10,11,12]]
-inductive image.PacketKind where
-| Data : image.PacketKind
-| Feedback : image.PacketKind
-| TcpData : image.TcpDataHeader → image.PacketKind
-| TcpAck : image.TcpAckHeader → image.PacketKind
-| Pfc : image.PfcHeader → image.PacketKind
-| DcqcnCnp : image.DcqcnCnpHeader → image.PacketKind
-| RoceData : image.RoceDataHeader → image.PacketKind
-| RoceAck : image.RoceAckHeader → image.PacketKind
-| RoceNack : image.RoceAckHeader → image.PacketKind
-| RocePacingTimer : image.PacketKind
-| StageNotify : image.PacketKind
-| CreditReturn : image.CreditReturnHeader → image.PacketKind
 
 /-- [days_executor::image::GeneratorStatus]
     Source: 'executor/src/image.rs', lines 583:0-589:1
@@ -1602,6 +1630,10 @@ structure scalar.pfc.Step where
 def scalar.pfc.reception.prepare.closure (T0 : Type _) (Clause0_Set : Type _)
   (Clause0_Keys : Type _) :=
   T0
+
+/-- [days_executor::scalar::ecn_ramp_action::{closure}]
+    Source: 'executor/src/scalar.rs', lines 3512:8-3512:69 -/
+def scalar.ecn_ramp_action.closure := Std.U64 × Std.U64 × Std.U64 × Std.U64
 
 /-- [days_executor::validate::control::Window]
     Source: 'executor/src/validate/control.rs', lines 16:0-21:1 -/

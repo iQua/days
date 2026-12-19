@@ -39,3 +39,5 @@ import Proof.Pfc.HostRoleWitness
 import Proof.Pfc.HostWake
 import Proof.Pfc.SwitchCapacity
 import Proof.Pfc.SwitchWitness
+import Proof.Queue.Replay
+import Proof.Queue.Witness
