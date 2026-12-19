@@ -1,0 +1,52 @@
+---
+name: prove-protocol
+description: Prove that a Days protocol implementation equals its Lean specification. Use when extending proofs/ to a new protocol or mechanism. It covers writing the spec from the protocol's standard, making the shipped Rust extractable by Charon and Aeneas, refinement proofs, the per-row checks (assumption ledger, vacuity, mutation), and the milestone gates.
+---
+
+# Proving a Days protocol implementation in Lean
+
+The claim this work supports: **the shipped Rust code of each protocol computes exactly what an executable Lean specification of that protocol computes, for every input the simulator admits.**
+
+The proofs live in `proofs/`. `./proofs/check.sh` extracts the live `executor` crate with Charon and Aeneas, rebuilds the generated Lean, replays the proofs in a fresh kernel and audits the axioms. CI runs it on every pull request.
+
+## The workflow, in order
+
+1. **Write the specification first, from the protocol's definition, never from the Rust code.**
+   - Cite the defining standard or paper by section or equation, for example IEEE 802.1Qbb §36.1.3.2 for PFC, RFC 5681/6582/9438 for TCP, or the DCQCN paper plus the Mellanox form for DCQCN.
+   - Add a **"Differences from the standard"** list giving each documented Days simplification, for example edge-triggered XOFF/XON with no pause quanta.
+   - Commit the spec **separately, before** any proof that uses it, so that it can be reviewed on its own.
+   - A spec that restates the implementation ("a second definition with the same body") does not count.
+
+2. **Make the shipped code extractable. Refactor it into a step function; do not work around Aeneas.**
+   - **A process step:** a process's behavior is `step(own state, event, config) -> (new state, outputs)`, reading and writing nothing else. For an example, see `executor/src/scalar/pfc.rs`: `Port::receive(self, …) -> Step`.
+   - **A library boundary:** put each third-party call (`rand`, `petgraph`) behind a **small concrete trait** with plain inputs and outputs, opaque to Aeneas. The proof covers the logic around it and the boundary's *output contract*. For an example, see `src/topos/build/endpoints.rs`, where the two-method `Draws` trait is the entire `rand` boundary.
+   - **Loops:** rewrite labeled or early exits out of nested loops as helper functions that return, or as accumulator loops. Replace shared borrows held across iterations with indices or owned values.
+   - **Exact arithmetic:** no floating point. Model bignum arithmetic (`num-bigint`/`num-rational`) as ℕ/ℚ; it is listed in the trusted base.
+   - **Behavior is unchanged:** complete-state fingerprints must stay byte-identical on every backend.
+
+3. **Handle defects by reachability.**
+   - If a fresh config or an unedited producer run reaches the defect, fix it in its own milestone.
+   - If not (hand-built images, absurd scales), add **one admission refusal** in validation, so that the condition becomes a provable precondition. Never add special-case arithmetic.
+
+4. **Prove refinement.** State theorems over *all* admitted inputs, with minimal, named preconditions. Use no `sorry` or `admit`. The only allowed axioms are `propext`, `Classical.choice` and `Quot.sound`; `check.sh` enforces this.
+
+5. **Run the per-row checks for every row you mark Proved.**
+   - **Assumption ledger:** list exactly which boundary contracts, admission preconditions and modelled types the row's theorems rely on.
+   - **Vacuity:** a witness from a real run (the fingerprint corpus) must satisfy the preconditions, checked in CI. A theorem no real input reaches proves nothing.
+   - **Mutation:** apply small semantic mutations to the shipped step (flip a comparison, drop a clamp, swap two outputs); `check.sh` must fail for each.
+   - **Threat model:** update `proofs/THREAT_MODEL.md` with the row's trusted parts and any known hole.
+
+## Gates (proportionate)
+
+- **Always:**
+  - fingerprints byte-identical on Scalar, CPU-1, CPU-16, Metal and CUDA;
+  - `cargo fmt`, Clippy with warnings denied, and the four default test packages (`docs/content/docs/testing.mdx`);
+  - `./proofs/check.sh`.
+- **Speed:** spec-only or proof-only changes need no timing. A change to shipped code on the hot path needs **one** quiet A/B pass on CPU-1 and CPU-16, with repeats only when a case the change touches is more than 2% slower. A change off the hot path needs at most a lowering spot check.
+- **Cache hygiene:** never take a verdict from cached results of our own proofs. Caching dependencies (Mathlib, packages, tools) is fine.
+
+## What not to do
+
+- Do not prove a third-party library's internals; prove the property the protocol needs at its boundary.
+- Do not change shipped behavior to make a proof easier.
+- Do not mark a row Proved while any piece of it is proved only "for the named helpers".
