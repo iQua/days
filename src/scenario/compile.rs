@@ -1,6 +1,7 @@
 mod all_to_all;
 mod flow_sets;
 mod roce_keys;
+mod routes;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
 mod witnesses;
@@ -41,7 +42,7 @@ use crate::topos::build::{
     HostAttachments, PairingPolicy, TopologyError, TopologyProfile,
     build_graph_with_profile_from_str,
 };
-use crate::topos::rail::{NvlinkDelayModel, RailProfile, ServerLocality};
+use crate::topos::rail::{NvlinkDelayModel, ServerLocality};
 use crate::topos::route::{
     EcmpFlow, RouteTableError, RouteWorkers, compute_fat_tree_ecmp_route_table,
     compute_shortest_path_route_table_with,
@@ -924,6 +925,62 @@ impl FlowInput {
     /// Message delay if this flow lowers to a stage notification.
     fn notify_delay_ns(&self) -> Option<u64> {
         self.collective.as_deref()?.notify_delay_ns
+    }
+
+    /// Compute stages and stage notifies send nothing over the fabric and have no route; every
+    /// other flow is routed.
+    fn routed(&self) -> bool {
+        self.compute.is_none() && self.notify_delay_ns().is_none()
+    }
+}
+
+impl routes::Flows for [FlowInput] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn routed(&self, index: usize) -> bool {
+        self[index].routed()
+    }
+
+    fn source(&self, index: usize) -> u64 {
+        self[index].source
+    }
+
+    fn target(&self, index: usize) -> u64 {
+        self[index].target
+    }
+}
+
+impl routes::Ordinals for BTreeMap<(u64, u64), u64> {
+    fn get(&self, source: u64, target: u64) -> u64 {
+        BTreeMap::get(self, &(source, target)).copied().unwrap_or(0)
+    }
+
+    fn put(&mut self, source: u64, target: u64, ordinal: u64) {
+        self.insert((source, target), ordinal);
+    }
+}
+
+impl routes::Routed<LinkId> for [FlowDescriptor] {
+    fn set(&mut self, index: usize, forward: Vec<LinkId>, feedback: Vec<LinkId>) {
+        self[index].route = forward;
+        self[index].reverse_route = feedback;
+    }
+}
+
+impl routes::Links for StableIds {
+    type Id = LinkId;
+
+    fn link(&self, key: LinkKey) -> LinkId {
+        StableIds::link(self, key)
+    }
+}
+
+impl routes::Switch for NodeIndex {
+    fn index(&self) -> u64 {
+        u64::try_from(NodeIndex::index(*self))
+            .expect("topology switch identities were checked before route construction")
     }
 }
 
@@ -3897,48 +3954,6 @@ fn decimal_range_error(label: &str, literal: &str, positive: bool) -> CompileErr
     }
 }
 
-fn image_route(
-    source: u64,
-    target: u64,
-    switch_path: &[NodeIndex],
-    ids: &StableIds,
-) -> Vec<LinkId> {
-    let mut route = Vec::with_capacity(switch_path.len() + 1);
-    let source_switch = u64::try_from(
-        switch_path
-            .first()
-            .expect("a topology route must include the source attachment switch")
-            .index(),
-    )
-    .expect("topology switch identities were checked before route construction");
-    let target_switch = u64::try_from(
-        switch_path
-            .last()
-            .expect("a topology route must include the target attachment switch")
-            .index(),
-    )
-    .expect("topology switch identities were checked before route construction");
-    route.push(ids.link(LinkKey {
-        source: PhysicalNodeKey::Host(source),
-        target: PhysicalNodeKey::Switch(source_switch),
-    }));
-    for pair in switch_path.windows(2) {
-        let source = u64::try_from(pair[0].index())
-            .expect("topology node identities were checked before route selection");
-        let target = u64::try_from(pair[1].index())
-            .expect("topology node identities were checked before route selection");
-        route.push(ids.link(LinkKey {
-            source: PhysicalNodeKey::Switch(source),
-            target: PhysicalNodeKey::Switch(target),
-        }));
-    }
-    route.push(ids.link(LinkKey {
-        source: PhysicalNodeKey::Switch(target_switch),
-        target: PhysicalNodeKey::Host(target),
-    }));
-    route
-}
-
 /// Resolves the configured propagation model against the built topology into a per-link delay.
 ///
 /// Tiering is fat-tree-only on purpose: the tier names *are* fat-tree layer names, and inventing a
@@ -4507,16 +4522,11 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     }
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
     let flow_ids = CanonicalFlowIds::new(&flows)?;
-    // Compute stages and stage notifies send nothing over the fabric and have no route; every
-    // other flow is routed.
-    let routed_flows = flows
-        .iter()
-        .enumerate()
-        .filter(|(_, flow)| flow.compute.is_none() && flow.notify_delay_ns().is_none());
-    // SimAI hashes the feedback tuple independently. Compute both paths one flow at a time while
-    // building descriptors. Other policies consume their route tables in flow order and reverse
-    // the forward switch path for feedback.
-    let mut simai_router = None;
+    let routed_flows = flows.iter().enumerate().filter(|(_, flow)| flow.routed());
+    // SimAI hashes the feedback tuple independently, so it routes each flow itself once the
+    // descriptors exist. Other policies consume their route tables in flow order and reverse the
+    // forward switch path for feedback.
+    let simai = model.routing == RoutingPolicy::SimAiEcmp;
     let route_table = match model.routing {
         RoutingPolicy::ShortestPath => compute_shortest_path_route_table_with(
             graph,
@@ -4529,21 +4539,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }),
             route_workers,
         ),
-        RoutingPolicy::SimAiEcmp => {
-            let TopologyProfile::Rail(rail) = profile else {
-                return Err(CompileError::Unsupported(
-                    "unsupported `routing.policy = \"SimAiEcmp\"` on a topology that is not the \
-                     SpectrumX rail fabric"
-                        .to_owned(),
-                ));
-            };
-            simai_router = Some(SimAiEcmpRouter::new(rail));
-            #[cfg(feature = "serving")]
-            if let (Some(plan), Some(router)) = (serving.as_deref_mut(), &mut simai_router) {
-                router.ordinals = std::mem::take(&mut plan.ordinals);
-            }
-            Ok(BTreeMap::new())
-        }
+        // SimAI fills in the routes after the descriptors exist.
+        RoutingPolicy::SimAiEcmp => Ok(BTreeMap::new()),
         RoutingPolicy::FatTreeEcmp => compute_fat_tree_ecmp_route_table(
             graph,
             routed_flows.map(|(index, flow)| EcmpFlow {
@@ -4583,55 +4580,67 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         ),
     })?;
     let mut table_routes = route_table.into_iter();
-    let flow_descriptors = flows
+    let mut flow_descriptors = flows
         .iter()
         .enumerate()
         .map(|(index, flow)| {
-            if flow.compute.is_some() || flow.notify_delay_ns().is_some() {
-                return FlowDescriptor {
-                    id: FlowId(index as u64),
-                    source: ids.node(LpKey::Host(flow.source)),
-                    target: ids.node(LpKey::Host(flow.target)),
-                    priority: flow.priority,
-                    feedback_priority: flow.priority,
-                    route: Vec::new(),
-                    reverse_route: Vec::new(),
-                };
-            }
-            let (route, reverse_route) = match &mut simai_router {
-                Some(router) => {
-                    let (forward, reverse) = router.route(flow.source, flow.target);
-                    (
-                        image_route(flow.source, flow.target, forward.as_slice(), ids),
-                        image_route(flow.target, flow.source, reverse.as_slice(), ids),
-                    )
-                }
-                None => {
-                    let (routed, switch_path) = table_routes
-                        .next()
-                        .expect("the route table holds every routed flow");
-                    debug_assert_eq!(routed, index, "route tables are keyed in flow order");
-                    let reverse_switch_path = switch_path.iter().rev().copied().collect::<Vec<_>>();
-                    (
-                        image_route(flow.source, flow.target, &switch_path, ids),
-                        image_route(flow.target, flow.source, &reverse_switch_path, ids),
-                    )
-                }
+            let routed = flow.routed();
+            let (route, reverse_route) = if routed && !simai {
+                let (routed, switch_path) = table_routes
+                    .next()
+                    .expect("the route table holds every routed flow");
+                debug_assert_eq!(routed, index, "route tables are keyed in flow order");
+                let reverse_switch_path = switch_path.iter().rev().copied().collect::<Vec<_>>();
+                (
+                    routes::image_route(ids, flow.source, flow.target, &switch_path),
+                    routes::image_route(ids, flow.target, flow.source, &reverse_switch_path),
+                )
+            } else {
+                (Vec::new(), Vec::new())
             };
             FlowDescriptor {
                 id: FlowId(index as u64),
                 source: ids.node(LpKey::Host(flow.source)),
                 target: ids.node(LpKey::Host(flow.target)),
                 priority: flow.priority,
-                feedback_priority: flow.traffic.feedback_priority(flow.priority, &roce_keys),
+                feedback_priority: if routed {
+                    flow.traffic.feedback_priority(flow.priority, &roce_keys)
+                } else {
+                    flow.priority
+                },
                 route,
                 reverse_route,
             }
         })
         .collect::<Vec<_>>();
-    #[cfg(feature = "serving")]
-    if let (Some(plan), Some(router)) = (serving.as_deref_mut(), simai_router) {
-        plan.ordinals = router.ordinals;
+    if simai {
+        // A serving fragment continues the ports of its private ordinal copy.
+        let mut ordinals = BTreeMap::new();
+        #[cfg(feature = "serving")]
+        if let Some(plan) = serving.as_deref_mut() {
+            ordinals = std::mem::take(&mut plan.ordinals);
+        }
+        routes::simai(
+            profile,
+            flows.as_slice(),
+            &mut ordinals,
+            ids,
+            flow_descriptors.as_mut_slice(),
+        )
+        .map_err(|refusal| match refusal {
+            routes::Refusal::NotRail => CompileError::Unsupported(
+                "unsupported `routing.policy = \"SimAiEcmp\"` on a topology that is not the \
+                 SpectrumX rail fabric"
+                    .to_owned(),
+            ),
+            routes::Refusal::Endpoint => {
+                CompileError::Invalid("SimAI routes connect GPUs of the rail fabric".to_owned())
+            }
+        })?;
+        #[cfg(feature = "serving")]
+        if let Some(plan) = serving.as_deref_mut() {
+            plan.ordinals = ordinals;
+        }
     }
     validate_input_bounds(&flows)?;
 
@@ -6032,67 +6041,6 @@ fn build_routing_inputs(
         empty_random_sets,
         flows: flow_inputs,
     })
-}
-
-/// Treat each routed flow as one SimAI message. The descriptor pass visits flows in canonical
-/// order, so a counter per ordered host pair suffices. Message `k` gets source port `(10000 + k)
-/// mod 2^16`. Canonical order stands in for runtime issue order. The source ASW hashes the data
-/// tuple to pick a PSW ([`RailProfile::data_psw`]). The target ASW hashes the swapped tuple for
-/// feedback ([`RailProfile::feedback_psw`]). GPUs on one ASW skip the PSW.
-struct SimAiEcmpRouter {
-    rail: RailProfile,
-    ordinals: BTreeMap<(u64, u64), u64>,
-}
-
-/// A switch path of at most three switches (ASW, PSW, ASW), held inline.
-struct SwitchPath {
-    nodes: [NodeIndex; 3],
-    len: usize,
-}
-
-impl SwitchPath {
-    fn as_slice(&self) -> &[NodeIndex] {
-        &self.nodes[..self.len]
-    }
-}
-
-impl SimAiEcmpRouter {
-    fn new(rail: RailProfile) -> Self {
-        Self {
-            rail,
-            ordinals: BTreeMap::new(),
-        }
-    }
-
-    /// The forward and feedback switch paths of the next message from `source` to `target`.
-    fn route(&mut self, source: u64, target: u64) -> (SwitchPath, SwitchPath) {
-        let rail = self.rail;
-        let ordinal = self.ordinals.entry((source, target)).or_default();
-        let sport = RailProfile::simai_sport(*ordinal);
-        *ordinal += 1;
-        // Rail host identities are GPU ids below `rail.gpus`, a `u32`.
-        let (source, target) = (source as u32, target as u32);
-        let (source_asw, target_asw) = (rail.asw_of(source), rail.asw_of(target));
-        let node = |index: u32| NodeIndex::new(index as usize);
-        let path = |from: u32, psw: Option<u32>, to: u32| match psw {
-            None => SwitchPath {
-                nodes: [node(from); 3],
-                len: 1,
-            },
-            Some(psw) => SwitchPath {
-                nodes: [node(from), node(rail.psw_index(psw)), node(to)],
-                len: 3,
-            },
-        };
-        (
-            path(source_asw, rail.data_psw(source, target, sport), target_asw),
-            path(
-                target_asw,
-                rail.feedback_psw(source, target, sport),
-                source_asw,
-            ),
-        )
-    }
 }
 
 /// The stage identity and pristine prerequisite state of one collective stage.
