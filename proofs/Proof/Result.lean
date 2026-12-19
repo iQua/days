@@ -1,3 +1,5 @@
+import Proof.Seeded.Witness
+import Proof.Seeded.Facts
 import Proof.Shortest.Witness
 import Proof.Shortest.Existence
 import Proof.Endpoints.FlowWitness
