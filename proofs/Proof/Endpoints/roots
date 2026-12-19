@@ -1,3 +1,16 @@
 days
 topos::build::endpoints::sample
 topos::build::uniform_host_count
+--start-from={impl core::cmp::Ord for crate::scenario::compile::FlowSetKey}::cmp
+--start-from={impl core::cmp::PartialOrd for crate::scenario::compile::FlowSetKey}::partial_cmp
+--start-from={impl core::cmp::PartialEq for crate::scenario::compile::FlowSetKey}::eq
+--start-from={impl core::cmp::Ord for crate::scenario::compile::ExplicitFlowKey}::cmp
+--start-from={impl core::cmp::PartialOrd for crate::scenario::compile::ExplicitFlowKey}::partial_cmp
+--start-from={impl core::cmp::PartialEq for crate::scenario::compile::ExplicitFlowKey}::eq
+--start-from={impl core::cmp::Ord for crate::scenario::compile::RoceTrafficKey}::cmp
+--start-from={impl core::cmp::PartialOrd for crate::scenario::compile::RoceTrafficKey}::partial_cmp
+--start-from={impl core::cmp::PartialEq for crate::scenario::compile::RoceTrafficKey}::eq
+topos::build::grid::pairs
+scenario::compile::roce_keys::intern
+scenario::compile::roce_keys::canonical
+scenario::compile::flow_sets::assemble

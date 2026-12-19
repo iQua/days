@@ -36,3 +36,64 @@ requires space for a switch link in the u32 port domain.
   Run `./proofs/mutate-endpoints.sh sampler` for the upper bound and stride
   mutations. The script regenerates the Rust translation before checking
   that the corresponding proof fails.
+
+## Flow sets
+
+[FlowProof.flow_sets_refine](Canonical.lean) composes the extracted rank
+rewrite and assembly. Its success case relates every emitted `FlowInput`
+to a [specified row](AssemblySpec.lean), including its endpoints, key,
+traffic, priority and empty stage fields. `published_id` preserves each
+position under any appended stage suffix.
+
+- **Admission.** [Admitted](FlowInput.lean) requires unique host IDs and
+  an ID column equal to the projection of the attachment list. The
+  [constructor](../../../src/topos/build.rs) copies that column and
+  [prepare](../../../src/scenario/compile.rs) checks uniqueness.
+  [Decoding](Key.lean) requires every RoCE reference in the explicit,
+  set and collective declarations to address the recorded table.
+  The table may have duplicates and the declarations may be unordered.
+  The separate [intern theorem](RankTable.lean) needs room for one more
+  element only when adding a new key.
+- **Types.** Rust slices, vectors, enum tags, booleans and unsigned
+  machine words use Aeneas models. Positions and host IDs use `usize`,
+  declaration counts and published ordinals use `u64`, priorities use
+  `u8`. The [order](OrderSpec.lean) compares exact unsigned field values
+  using LeanGuard’s traffic words. It does not model transport dynamics.
+- **Library contracts.** [Tables](FlowTables.lean) sorts permutations
+  using the extracted comparators and sorts host IDs numerically. Its
+  membership search is exact on strictly increasing IDs. A reservation
+  preserves contents and either fails or provides room within `usize`.
+  [Rank operations](RankTable.lean) sort by the native comparison, retain
+  a subsequence covering all sorted keys without adjacent equals, and
+  find an equal key on present-key lookup. [Grid sorting](StructuralTypes.lean)
+  ranks attachments by switch then host and permutes their positions into
+  increasing host order. [DrawContract](Policy.lean) requires the sampler
+  contracts above for every state, every shuffle input and every pair
+  population of at least two. The proof follows each returned state.
+- **Errors and limits.** The [verdict](Assembly.lean) covers the first
+  missing explicit endpoint pair, the host-count guard and the completed
+  [stream prefix](FlowStream.lean) before a count or policy refusal.
+  Resource errors require a failed reservation of the indicated kind.
+  The theorem does not identify its exact size or model allocator
+  exhaustion in infallible operations. The caller chooses the topology
+  mode and constructs the initial generator. Configuration parsing, the
+  concrete library implementations, stage construction, routing and
+  final descriptor emission are outside this row.
+- **Evidence.** The same Scalar run supplies one full-population set.
+  The Rust test checks the declaration count, complete traffic key, IDs,
+  ordinals and descriptor endpoints. [FlowWitness.applies](FlowWitness.lean)
+  instantiates the composed result with those attachments and that set,
+  the observed permutation and proved models of [tables](TableModel.lean),
+  [ranks](RankModel.lean) and [grid sorting](GridModel.lean). It proves
+  successful assembly of exactly the 16 captured members.
+  `./proofs/mutate-endpoints.sh assembly` changes the structural offset,
+  duplicate counter and member direction one at a time.
+
+## Known limits
+
+There are zero known counterexamples within these two theorem domains.
+One excluded input class is repeated host IDs at the public sampler API.
+It can return equal identities at different indices. Neither theorem
+derives a topology's mode choice or a particular seed's permutation.
+The live comparison checks one run. Dispatch, CPU worker communication
+and device execution are separate from both proofs.

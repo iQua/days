@@ -13,9 +13,14 @@ use serde_json::json;
 #[test]
 #[ignore = "run by proofs/check.sh with the Lean proof package"]
 fn cubic_endpoints() {
-    let (image, inputs) =
-        compile_config_with_witnesses("configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml")
-            .unwrap();
+    let path = "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml";
+    // Empty structural declarations leave no member or random-draw marker in the manifest.
+    let config: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(config["flow_set"].as_array().unwrap().len(), 1);
+    for extra in ["flow", "collective", "collective_set", "compute"] {
+        assert!(config.get(extra).is_none(), "unexpected {extra} in witness");
+    }
+    let (image, inputs) = compile_config_with_witnesses(path).unwrap();
     let result = run_scalar(&image, None).unwrap();
     assert!(result.pending_events.is_empty());
     assert_eq!(result.summary.received_bytes, 16 * 23_360);

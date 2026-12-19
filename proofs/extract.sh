@@ -31,7 +31,7 @@ extract() {
     read -r package
     while IFS= read -r entry || [[ -n $entry ]]; do
       case "$entry" in
-        --include=*) args+=("$entry") ;;
+        --include=*|--start-from=*) args+=("$entry") ;;
         -*|"") echo "Invalid root: $entry" >&2; exit 1 ;;
         *) args+=("--start-from=crate::$entry") ;;
       esac

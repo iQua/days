@@ -185,7 +185,7 @@ fn validated(image: SimulationImage) -> Result<SimulationImage, CompileError> {
 
 fn issue_limit(keys: &[CollectiveKey]) -> u64 {
     keys.iter()
-        .filter_map(|k| k.issue_ordinal.map(|v| u64::from(v.get())))
+        .map(|k| u64::from(k.issue_order))
         .max()
         .unwrap_or(0)
 }
@@ -292,9 +292,8 @@ impl Compiler {
             .checked_add(issue_limit(&collectives))
             .ok_or(CompileError::Id)?;
         for key in &mut collectives {
-            if let Some(ordinal) = key.issue_ordinal {
-                key.issue_ordinal =
-                    issue_ordinal_key(Some(self.next_issue + u64::from(ordinal.get()) - 1))?;
+            if let Some(ordinal) = key.issue_order.checked_sub(1) {
+                key.issue_order = issue_ordinal_key(Some(self.next_issue + u64::from(ordinal)))?;
             }
         }
         let next_collective = self

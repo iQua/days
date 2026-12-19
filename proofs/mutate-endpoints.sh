@@ -2,8 +2,8 @@
 # Change one Rust expression at a time. Only the corresponding Lean proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:sampler) ;;
-  *) echo "usage: $0 [sampler]" >&2; exit 2 ;;
+  0:|1:sampler|1:assembly) ;;
+  *) echo "usage: $0 [sampler|assembly]" >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")/.."
@@ -64,9 +64,15 @@ module, lemma = sys.argv[2].split(".")
 source = f"Proof/Endpoints/{module}.lean"
 failure = f"Some required targets logged failures:\n- Proof.Endpoints.{module}\nerror: build failed"
 error = re.search(r"^error: (.+\.lean):(\d+):\d+: (.+)", log, re.M)
+reason = {
+    "Sample": "unsolved goals",
+    "StructuralShift": "Tactic `split` failed",
+    "KeyNext": "Application type mismatch",
+    "FlowRows": "'change' tactic failed",
+}[module]
 if ("PASS extraction of Proof/Endpoints from days\n" not in log or failure not in log
     or not error or error[1] != source
-    or not re.match(r"unsolved goals|Type mismatch|Tactic .*failed", error[3])):
+    or not error[3].startswith(reason)):
     sys.exit(f"Expected proof failure in {source}\n" + log[-5000:])
 prefix = Path("proofs", source).read_text().splitlines()[:int(error[2])]
 names = re.findall(r"^(?:private )?theorem (\w+)", "\n".join(prefix), re.M)
@@ -79,7 +85,17 @@ PY
   echo "PASS $label failed in $proof and original $(git hash-object "$root/$file") is unchanged"
 }
 
-mutate distinct-limit src/topos/build/endpoints.rs Sample.distinct_sources \
-  'if count > hosts {' 'if count >= hosts {'
-mutate distinct-stride src/topos/build/endpoints.rs Sample.distinct_sources \
-  'let mut target = hosts / 2;' 'let mut target = hosts / 3;'
+if [[ ${1-} != assembly ]]; then
+  mutate distinct-limit src/topos/build/endpoints.rs Sample.distinct_sources \
+    'if count > hosts {' 'if count >= hosts {'
+  mutate distinct-stride src/topos/build/endpoints.rs Sample.distinct_sources \
+    'let mut target = hosts / 2;' 'let mut target = hosts / 3;'
+fi
+if [[ ${1-} != sampler ]]; then
+  mutate grid-stride src/topos/build/grid.rs StructuralShift.grid_partner \
+    'let half = hosts / 2;' 'let half = hosts / 3;'
+  mutate duplicate-step src/scenario/compile/flow_sets.rs KeyNext.advance \
+    'previous + 1' 'previous + 2'
+  mutate member-direction src/scenario/compile/flow_sets.rs FlowRows.append_loop \
+    'let (source, target) = pairs[i];' 'let (target, source) = pairs[i];'
+fi
