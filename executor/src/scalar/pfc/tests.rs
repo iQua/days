@@ -204,3 +204,303 @@ fn every_pause_mask_agrees_with_physical_order_across_both_ring_splits() {
         }
     }
 }
+
+pub(super) fn parked(flow: u64, anchor: u64, interval: u64) -> crate::FlowGeneratorState {
+    let token = PayloadId(100 + flow);
+    crate::FlowGeneratorState {
+        flow: FlowId(flow),
+        packets_emitted: 0,
+        bytes_emitted: 0,
+        next_emission: crate::ScheduledEmission {
+            status: GeneratorStatus::Blocked,
+            departure_time_ns: anchor,
+            payload: token,
+        },
+        rng_state: 17,
+        feedback: crate::GeneratorFeedbackState {
+            arrivals: 0,
+            outstanding_bytes: 0,
+            unacknowledged_bytes: 0,
+        },
+        kind: FlowGeneratorKind::Roce(crate::RoceGenerator {
+            pacer: crate::RocePacer {
+                first_pacing_time_ns: anchor,
+                pacing_interval_ns: interval,
+                mtu_bytes: 1000,
+                total_bytes: 2000,
+                credit_quanta: 0,
+            },
+            controller: crate::DcqcnController::fixed_rate(10_000_000_000),
+            pacing_timer_payload: token,
+            next_psn: 0,
+            snd_una: 0,
+            rto_deadline_ns: 0,
+            rto_ns: 0,
+            window_bytes: 0,
+            pacer_armed: false,
+            variable_window: false,
+            window_parked: false,
+            congestion_control: crate::RoceCongestionControl::None,
+        }),
+    }
+}
+
+#[test]
+fn host_releases_only_the_indexed_pairs_and_wakes_before_their_timers() {
+    let skipped = parked(4, 0, 1);
+    let mut generators = [parked(1, 0, 4), skipped, parked(7, 3, 7), parked(8, 3, 5)];
+    let mut positions = [0, 2, 3].into_iter();
+    let mut children = vec![arrival()];
+    let step = port().receive_host(
+        arrival(),
+        control(false),
+        16,
+        waiting(false).payloads,
+        |id| {
+            assert!(id.0 <= 19);
+            Ok(if id.0 == 19 { 3 } else { 2 })
+        },
+        ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+        || positions.next(),
+        |_| Ok(3),
+        &mut children,
+    );
+    assert_eq!(step.result, Ok(()));
+    assert!(step.drained && step.ready);
+    assert!(step.record.after_controllers.is_empty());
+    assert_eq!(step.terminal, arrival().payload);
+    assert_eq!(step.cursor, 16);
+    assert_eq!(generators[1], skipped);
+    assert_eq!(generators[2].next_emission.status, GeneratorStatus::Stopped);
+    assert_eq!(generators[2].next_emission.departure_time_ns, 17);
+    assert_eq!(children[0], arrival());
+    assert_eq!(
+        children[1..]
+            .iter()
+            .map(|e| (e.key.origin_seq, e.key.time_ns, e.kind, e.payload.0))
+            .collect::<Vec<_>>(),
+        [
+            (13, 12, EventKind::TxReady, 19),
+            (14, 16, EventKind::PacingTimer, 101),
+            (15, 13, EventKind::PacingTimer, 108),
+        ]
+    );
+    assert_eq!(
+        step.records
+            .iter()
+            .map(|row| {
+                let crate::MechanismTransitionRecord::Roce(crate::RoceTransitionRecord::Sender(s)) =
+                    row
+                else {
+                    panic!("unexpected row")
+                };
+                assert_eq!(s.kind, crate::RoceSenderKind::Resume);
+                s.flow.0
+            })
+            .collect::<Vec<_>>(),
+        [1, 7, 8]
+    );
+}
+
+#[test]
+fn host_restarts_only_on_last_release_even_when_busy_or_already_pending() {
+    for (controllers, busy, ready, release) in [
+        (vec![], false, false, false),
+        (vec![4, 5], false, false, false),
+        (vec![4], false, true, true),
+        (vec![4], true, false, true),
+    ] {
+        let mut p = port();
+        p.controllers = controllers.into_iter().map(NodeId).collect();
+        p.paused[3] = !p.controllers.is_empty();
+        p.in_service = busy.then_some(PayloadId(2));
+        p.ready = ready;
+        let mut children = vec![];
+        let mut positions = [0].into_iter();
+        let mut generators = [parked(1, 0, 4)];
+        let step = p.receive_host(
+            arrival(),
+            control(false),
+            16,
+            (&[PayloadId(1)], &[]),
+            |_| {
+                assert!(release);
+                Ok(3)
+            },
+            ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+            || {
+                assert!(release);
+                positions.next()
+            },
+            |_| Ok(3),
+            &mut children,
+        );
+        assert_eq!(step.result, Ok(()));
+        assert_eq!(step.drained, release);
+        assert_eq!(step.ready, ready);
+        assert_eq!(step.records.len(), usize::from(release));
+        assert_eq!(children.len(), usize::from(release));
+        if release {
+            assert_eq!(children[0].kind, EventKind::PacingTimer);
+        }
+    }
+}
+
+#[test]
+fn host_grid_errors_precede_origin_errors_and_successful_prefixes_stay_written() {
+    for grid_error in [true, false] {
+        let mut p = port();
+        p.cursor = u64::MAX - 1;
+        let second = parked(7, 1, if grid_error { u64::MAX } else { 3 });
+        let mut generators = [parked(1, 0, 4), second];
+        let mut positions = [0, 1].into_iter();
+        let mut children = vec![];
+        let step = p.receive_host(
+            arrival(),
+            control(false),
+            16,
+            (&[PayloadId(1)], &[]),
+            |_| Ok(3),
+            ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+            || positions.next(),
+            |_| Ok(3),
+            &mut children,
+        );
+        assert!(step.drained && step.ready);
+        assert_eq!(generators[0].next_emission.departure_time_ns, 16);
+        if grid_error {
+            assert_eq!(
+                step.result,
+                Err(ExecutionError::GeneratorTimeOverflow(FlowId(7)))
+            );
+            assert_eq!(generators[1], second);
+            assert!(step.records.is_empty() && children.is_empty());
+            assert_eq!(step.cursor, u64::MAX - 1);
+        } else {
+            assert_eq!(
+                step.result,
+                Err(ExecutionError::OriginSequenceOverflow(NodeId(8)))
+            );
+            assert_eq!(step.records.len(), 2);
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].kind, EventKind::TxReady);
+            assert_eq!(step.cursor, u64::MAX);
+        }
+    }
+}
+
+#[test]
+fn phase_zero_resume_records_only_the_rate_instants_before_it() {
+    let mut generators = [parked(1, 0, 4), parked(2, 0, 4)];
+    for (g, due) in generators.iter_mut().zip([11, 12]) {
+        let FlowGeneratorKind::Roce(sender) = &mut g.kind else {
+            unreachable!()
+        };
+        sender.congestion_control = crate::RoceCongestionControl::Dcqcn;
+        sender.controller.config.increase_interval_ns = 1;
+        sender.controller.armed = true;
+        sender.controller.increase_armed = true;
+        sender.controller.next_increase_ns = due;
+    }
+    let mut positions = [0, 1].into_iter();
+    let step = port().receive_host(
+        arrival(),
+        control(false),
+        16,
+        (&[], &[]),
+        |_| unreachable!(),
+        ProbedTable::new(&mut generators, &mut StageScanProbe::default()),
+        || positions.next(),
+        |_| Ok(3),
+        &mut vec![],
+    );
+    use crate::{
+        MechanismTransitionRecord::{Dcqcn, Roce},
+        RoceTransitionRecord::Sender,
+    };
+    assert_eq!(step.result, Ok(()));
+    let [Dcqcn(advance), Roce(Sender(a)), Roce(Sender(b))] = &step.records[..] else {
+        panic!("unexpected records: {:?}", step.records);
+    };
+    assert_eq!(advance.flow, FlowId(1));
+    assert_eq!(advance.advance.increase_fires, 1);
+    assert_eq!(advance.bound_ns, 12);
+    assert_eq!((a.flow, b.flow), (FlowId(1), FlowId(2)));
+    assert_eq!((a.controller_due_ns, b.controller_due_ns), (12, 12));
+}
+
+#[test]
+fn response_keeps_only_restartable_pause_parks_and_preserves_the_trace() {
+    let header = crate::RoceAckHeader {
+        acknowledgment: 1000,
+        echoed_sent_time_ns: 4,
+        acknowledged_bytes: 1000,
+        ce_echo: true,
+    };
+    for (armed, stopped, finished, exhausted) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, false, true),
+    ] {
+        for (action, kind, input) in [
+            (
+                Response::Ack(header),
+                crate::RoceSenderKind::Ack,
+                Some(1000),
+            ),
+            (
+                Response::Nack(header),
+                crate::RoceSenderKind::Nack,
+                Some(1000),
+            ),
+            (Response::Timeout, crate::RoceSenderKind::Timeout, None),
+        ] {
+            let mut g = parked(4, 0, 3);
+            let FlowGeneratorKind::Roce(mut sender) = g.kind else {
+                unreachable!()
+            };
+            let before = crate::RoceSenderView::of(&g, &sender);
+            g.bytes_emitted = 2000;
+            sender.snd_una = if finished { 2000 } else { 1000 };
+            sender.next_psn = if exhausted { 2000 } else { sender.snd_una };
+            sender.pacer_armed = armed;
+            if stopped {
+                g.next_emission.status = GeneratorStatus::Stopped;
+            }
+            let (leave, row) = action.finish(arrival(), 3, Some(7), &mut g, &sender, Some(before));
+            assert_eq!(
+                leave,
+                (armed || stopped || finished || exhausted).then_some(7)
+            );
+            assert_eq!(g.kind, FlowGeneratorKind::Roce(sender));
+            assert_eq!(g.feedback.outstanding_bytes, 2000 - sender.snd_una);
+            assert_eq!(
+                g.feedback.unacknowledged_bytes,
+                g.feedback.outstanding_bytes
+            );
+            let Some(crate::MechanismTransitionRecord::Roce(crate::RoceTransitionRecord::Sender(
+                row,
+            ))) = row
+            else {
+                panic!("missing response")
+            };
+            assert_eq!(row.kind, kind);
+            assert_eq!(row.input_acknowledgment, input);
+            assert_eq!(row.input_ce_echo, input.map(|_| true));
+            assert_eq!(row.before, before);
+            assert_eq!(row.after, crate::RoceSenderView::of(&g, &sender));
+            assert_eq!(
+                Response::Timeout.finish(arrival(), 3, None, &mut g, &sender, None),
+                (None, None)
+            );
+        }
+    }
+}
+
+#[test]
+fn queue_scan_stays_inline() {
+    // The host checks each nonempty waiting queue again at service time.
+    assert!(include_str!("../pfc.rs").contains("#[inline(always)]\npub(super) fn scan("));
+}

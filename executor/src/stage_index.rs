@@ -106,15 +106,26 @@ fn entries_of(entries: &[(FlowId, usize)], flow: FlowId) -> &[(FlowId, usize)] {
 ///
 /// Most hosts own one generator and at most one TCP receiver, and a heap block per one-entry list
 /// cost every host an allocation in `TransitionState::new` and a free in `finish`. Both
-/// representations present the same sorted slice (`Deref`), so every lookup reads the list
-/// exactly as before, and equality and `Debug` are the slice's, so the representation is never
-/// observable.
+/// representations expose the same sorted slice. Equality and `Debug` use that slice.
 #[derive(Clone)]
 enum KeyedList {
     /// Exactly one entry.
     One([(FlowId, usize); 1]),
     /// Zero entries (no allocation) or more than one.
     Many(Vec<(FlowId, usize)>),
+}
+
+impl KeyedList {
+    /// First owner in table order. Resolving a single sender or receiver
+    /// only needs the lower bound, even for many entries with this flow.
+    #[inline]
+    fn first_position(&self, flow: FlowId) -> Option<usize> {
+        let &(id, position) = match self {
+            Self::One([entry]) => entry,
+            Self::Many(entries) => entries.get(entries.partition_point(|(id, _)| *id < flow))?,
+        };
+        (id == flow).then_some(position)
+    }
 }
 
 impl Default for KeyedList {
@@ -206,19 +217,16 @@ impl HostStageIndex {
     }
 
     /// The position `generators.iter().position(|generator| generator.flow == flow)` returns.
+    #[inline(always)]
     pub(crate) fn first_generator(&mut self, flow: FlowId) -> Option<usize> {
-        let first = entries_of(&self.generators_by_flow, flow)
-            .first()
-            .map(|(_, position)| *position);
+        let first = self.generators_by_flow.first_position(flow);
         self.probe.note(1);
         first
     }
 
     /// The position `tcp_receivers.iter().position(|receiver| receiver.flow == flow)` returns.
     pub(crate) fn first_receiver(&mut self, flow: FlowId) -> Option<usize> {
-        let first = entries_of(&self.receivers_by_flow, flow)
-            .first()
-            .map(|(_, position)| *position);
+        let first = self.receivers_by_flow.first_position(flow);
         self.probe.note(1);
         first
     }
@@ -391,6 +399,12 @@ impl<'a, T> ProbedTable<'a, T> {
             #[cfg(feature = "planner-test-hooks")]
             reads,
         }
+    }
+
+    /// Replace one entry selected by its index, without a table scan.
+    #[inline]
+    pub(crate) fn set(&mut self, position: usize, value: T) {
+        self.items[position] = value;
     }
 
     /// A counted scan. No stage-path function scans a table (the `xtask` stage-path audit
@@ -794,6 +808,29 @@ mod tests {
         assert!(
             size <= bound,
             "HostStageIndex is {size} B, above {bound} B: hold the stage-only views out of line"
+        );
+    }
+
+    #[test]
+    fn first_position_matches_the_first_table_owner() {
+        use crate::FlowId;
+        for table in [&[][..], &[3], &[3, 1, 3, 5, 1], &[5, 5, 5]] {
+            let entries = super::by_flow(table.iter().copied().map(FlowId));
+            for id in 0..=6 {
+                assert_eq!(
+                    entries.first_position(FlowId(id)),
+                    table.iter().position(|&candidate| candidate == id),
+                    "flow {id} in {table:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_generator_is_inline_on_the_pacer_path() {
+        assert!(
+            include_str!("stage_index.rs")
+                .contains("#[inline(always)]\n    pub(crate) fn first_generator(")
         );
     }
 }

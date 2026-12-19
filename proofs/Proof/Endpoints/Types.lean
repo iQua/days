@@ -2,6 +2,8 @@
 -- [days]: type definitions
 module
 public import Aeneas
+-- SHA-256 before sharing types 61c59b9efee20107ef527f2d7ac0955707daeb15872f4795303269db50278a96
+public import Proof.Time.RawTypes
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -24,45 +26,25 @@ namespace RustEndpoints
     Source: 'executor/src/image.rs', lines 639:0-639:28
     Name pattern: [days_executor::image::CollectiveAlgorithm]
     Visibility: public -/
-@[discriminant u8, rust_type "days_executor::image::CollectiveAlgorithm"]
-inductive days_executor.image.CollectiveAlgorithm where
-| RingAllReduce : days_executor.image.CollectiveAlgorithm
-| AllGather : days_executor.image.CollectiveAlgorithm
-| ReduceScatter : days_executor.image.CollectiveAlgorithm
-| AllToAll : days_executor.image.CollectiveAlgorithm
-| SendRecv : days_executor.image.CollectiveAlgorithm
+abbrev days_executor.image.CollectiveAlgorithm := RustTime.image.CollectiveAlgorithm
 
 /-- [days_executor::image::CollectivePhase]
     Source: 'executor/src/image.rs', lines 653:0-653:24
     Name pattern: [days_executor::image::CollectivePhase]
     Visibility: public -/
-@[discriminant u8, rust_type "days_executor::image::CollectivePhase"]
-inductive days_executor.image.CollectivePhase where
-| ReduceScatter : days_executor.image.CollectivePhase
-| AllGather : days_executor.image.CollectivePhase
-| AllToAll : days_executor.image.CollectivePhase
-| SendRecv : days_executor.image.CollectivePhase
+abbrev days_executor.image.CollectivePhase := RustTime.image.CollectivePhase
 
 /-- [days_executor::image::CollectiveChunkPolicy]
     Source: 'executor/src/image.rs', lines 665:0-665:30
     Name pattern: [days_executor::image::CollectiveChunkPolicy]
     Visibility: public -/
-@[discriminant u8, rust_type "days_executor::image::CollectiveChunkPolicy"]
-inductive days_executor.image.CollectiveChunkPolicy where
-| EqualRemainderLast : days_executor.image.CollectiveChunkPolicy
-| UniformFloor : days_executor.image.CollectiveChunkPolicy
-| Seeded : days_executor.image.CollectiveChunkPolicy
+abbrev days_executor.image.CollectiveChunkPolicy := RustTime.image.CollectiveChunkPolicy
 
 /-- [days_executor::image::CollectiveChannelPolicy]
     Source: 'executor/src/image.rs', lines 677:0-677:32
     Name pattern: [days_executor::image::CollectiveChannelPolicy]
     Visibility: public -/
-@[discriminant u8, rust_type "days_executor::image::CollectiveChannelPolicy"]
-inductive days_executor.image.CollectiveChannelPolicy where
-| RingNext : days_executor.image.CollectiveChannelPolicy
-| Channels : days_executor.image.CollectiveChannelPolicy
-| AllPairs : days_executor.image.CollectiveChannelPolicy
-| Pair : days_executor.image.CollectiveChannelPolicy
+abbrev days_executor.image.CollectiveChannelPolicy := RustTime.image.CollectiveChannelPolicy
 
 /-- [days_executor::seeded_matrix::RoutingSkew]
     Source: 'executor/src/seeded_matrix.rs', lines 15:0-15:20

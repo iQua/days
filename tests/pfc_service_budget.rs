@@ -1,4 +1,4 @@
-//! Bound packet lookups and allocations for FIFO service and SP admission at PFC switch queues.
+//! Bound packet lookups and allocations for FIFO, SP and round-robin PFC queues.
 //!
 //! A FIFO queue builds its per-class order at the first pause. It can then locate the first
 //! eligible packet without scanning the queue. On the HPCC incast
@@ -196,4 +196,23 @@ fn hpcc_incast_serves_within_budget() {
         "configs/roce/hpcc_incast64_dragonfly.toml",
         Allocations::Total(MAX_HPCC_ALLOCATIONS),
     );
+}
+
+/// Summary runs measured more than 460,000 allocations per fixture with
+/// four vectors and full scheduler snapshots, below 142,000 with two vectors
+/// and snapshots reserved for full observation.
+#[test]
+fn pfc_round_robin_summary_stays_within_its_allocation_budget() {
+    for name in [
+        "configs/host_pfc/host_pfc_bidir_drr.toml",
+        "configs/host_pfc/host_pfc_bidir_wrr.toml",
+    ] {
+        let (counts, allocated) = measure(&lower(name));
+        assert!(counts.decisions > 0 && counts.reads > counts.decisions);
+        println!(
+            "record=pfc_round_robin case={name} decisions={} allocations={allocated}",
+            counts.decisions
+        );
+        assert!(allocated <= 200_000, "{name}: {allocated} allocations");
+    }
 }

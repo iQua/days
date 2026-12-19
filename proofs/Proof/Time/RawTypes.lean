@@ -33,6 +33,31 @@ inductive core.num.error.IntErrorKind where
 | Zero : core.num.error.IntErrorKind
 | NotAPowerOfTwo : core.num.error.IntErrorKind
 
+/-- [num_bigint::big_digit::BigDigits]
+    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/big_digit.rs', lines 44:0-44:25
+    Name pattern: [num_bigint::big_digit::BigDigits] -/
+@[discriminant isize, rust_type "num_bigint::big_digit::BigDigits"]
+inductive num_bigint.big_digit.BigDigits where
+| Inline : Option Std.U64 → num_bigint.big_digit.BigDigits
+| Heap : alloc.vec.Vec Std.U64 → num_bigint.big_digit.BigDigits
+
+/-- [num_bigint::biguint::BigUint]
+    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint.rs', lines 46:0-46:18
+    Name pattern: [num_bigint::biguint::BigUint]
+    Visibility: public -/
+@[rust_type "num_bigint::biguint::BigUint"]
+structure num_bigint.biguint.BigUint where
+  data : num_bigint.big_digit.BigDigits
+
+/-- [num_rational::Ratio]
+    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-rational-0.4.2/src/lib.rs', lines 51:0-51:19
+    Name pattern: [num_rational::Ratio]
+    Visibility: public -/
+@[rust_type "num_rational::Ratio"]
+structure num_rational.Ratio (T : Type _) where
+  numer : T
+  denom : T
+
 /-- [days_executor::event::EventKind]
     Source: 'executor/src/event.rs', lines 67:0-83:1
     Visibility: public -/
@@ -45,23 +70,96 @@ inductive event.EventKind where
 | RetransmissionTimeout : event.EventKind
 | PacingTimer : event.EventKind
 
+/-- [days_executor::dcqcn::DcqcnControllerConfig]
+    Source: 'executor/src/dcqcn.rs', lines 25:0-48:1
+    Visibility: public -/
+structure dcqcn.DcqcnControllerConfig where
+  initial_rate_bps : Std.U64
+  minimum_rate_bps : Std.U64
+  maximum_rate_bps : Std.U64
+  additive_rate_bps : Std.U64
+  hyper_rate_bps : Std.U64
+  g_q63 : Std.U64
+  alpha_interval_ns : Std.U64
+  decrease_interval_ns : Std.U64
+  increase_interval_ns : Std.U64
+  fast_recovery_steps : Std.U32
+  clamp_target_rate : Bool
+
+/-- [days_executor::dcqcn::DcqcnController]
+    Source: 'executor/src/dcqcn.rs', lines 54:0-76:1
+    Visibility: public -/
+structure dcqcn.DcqcnController where
+  config : dcqcn.DcqcnControllerConfig
+  alpha_q63 : Std.U64
+  current_rate_bps : Std.U64
+  target_rate_bps : Std.U64
+  next_alpha_ns : Std.U64
+  next_decrease_ns : Std.U64
+  next_increase_ns : Std.U64
+  stage : Std.U32
+  armed : Bool
+  alpha_pending : Bool
+  decrease_pending : Bool
+  increase_armed : Bool
+
+/-- [days_executor::dcqcn::DcqcnAdvance]
+    Source: 'executor/src/dcqcn.rs', lines 80:0-84:1
+    Visibility: public -/
+structure dcqcn.DcqcnAdvance where
+  alpha_ticks : Std.U64
+  increase_fires : Std.U64
+  decrease_cuts : Std.U64
+
+/-- [days_executor::dcqcn::DcqcnTransitionKind]
+    Source: 'executor/src/dcqcn.rs', lines 94:0-103:1
+    Visibility: public -/
+@[discriminant u8]
+inductive dcqcn.DcqcnTransitionKind where
+| Feedback : dcqcn.DcqcnTransitionKind
+| Tick : dcqcn.DcqcnTransitionKind
+| Advance : dcqcn.DcqcnTransitionKind
+
 /-- [days_executor::event::NodeId]
     Source: 'executor/src/event.rs', lines 10:0-10:27
     Visibility: public -/
 @[reducible]
 def event.NodeId := Std.U64
 
-/-- [days_executor::event::LinkId]
-    Source: 'executor/src/event.rs', lines 17:0-17:27
+/-- [days_executor::event::EventKey]
+    Source: 'executor/src/event.rs', lines 57:0-62:1
     Visibility: public -/
-@[reducible]
-def event.LinkId := Std.U64
+structure event.EventKey where
+  time_ns : Std.U64
+  phase : Std.U16
+  origin_node : event.NodeId
+  origin_seq : Std.U64
 
 /-- [days_executor::event::FlowId]
     Source: 'executor/src/event.rs', lines 24:0-24:27
     Visibility: public -/
 @[reducible]
 def event.FlowId := Std.U64
+
+/-- [days_executor::dcqcn::DcqcnTransitionRecord]
+    Source: 'executor/src/dcqcn.rs', lines 119:0-131:1
+    Visibility: public -/
+structure dcqcn.DcqcnTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  flow : event.FlowId
+  kind : dcqcn.DcqcnTransitionKind
+  bound_ns : Std.U64
+  advance : dcqcn.DcqcnAdvance
+  frozen : Bool
+  before : dcqcn.DcqcnController
+  after : dcqcn.DcqcnController
+
+/-- [days_executor::event::LinkId]
+    Source: 'executor/src/event.rs', lines 17:0-17:27
+    Visibility: public -/
+@[reducible]
+def event.LinkId := Std.U64
 
 /-- [days_executor::event::PayloadId]
     Source: 'executor/src/event.rs', lines 31:0-31:30
@@ -77,15 +175,6 @@ def event.PayloadId.from_node_sequence.closure_1 := Std.U64
 /-- [days_executor::event::{days_executor::event::PayloadId}::from_node_sequence::{closure}]
     Source: 'executor/src/event.rs', lines 45:22-45:64 -/
 def event.PayloadId.from_node_sequence.closure := Std.U64 × Std.U64
-
-/-- [days_executor::event::EventKey]
-    Source: 'executor/src/event.rs', lines 57:0-62:1
-    Visibility: public -/
-structure event.EventKey where
-  time_ns : Std.U64
-  phase : Std.U16
-  origin_node : event.NodeId
-  origin_seq : Std.U64
 
 /-- [days_executor::event::EventFelClass]
     Source: 'executor/src/event.rs', lines 87:0-92:1
@@ -111,6 +200,85 @@ structure event.Event where
 @[reducible]
 def event.is_same_time_tx_ready_continuation.closure := event.EventKey
 
+/-- [days_executor::image::CreditEgressState]
+    Source: 'executor/src/image.rs', lines 364:0-371:1
+    Visibility: public -/
+structure image.CreditEgressState where
+  available_credits : Std.U64
+  initial_credits : Std.U64
+  unit_bytes : Std.U64
+
+/-- [days_executor::image::PfcIngressState]
+    Source: 'executor/src/image.rs', lines 492:0-505:1
+    Visibility: public -/
+structure image.PfcIngressState where
+  controlled_link : event.LinkId
+  control_channel_index : Std.U32
+  buffer_capacity_bytes : Array Std.U64 8#usize
+  max_frame_bytes : Array Std.U64 8#usize
+  xoff_threshold_bytes : Array Std.U64 8#usize
+  xon_threshold_bytes : Array Std.U64 8#usize
+  occupancy_bytes : Array Std.U64 8#usize
+  pause_asserted : Array Bool 8#usize
+
+/-- [days_executor::image::FlowDescriptor]
+    Source: 'executor/src/image.rs', lines 524:0-539:1
+    Visibility: public -/
+structure image.FlowDescriptor where
+  id : event.FlowId
+  source : event.NodeId
+  target : event.NodeId
+  priority : Std.U8
+  feedback_priority : Std.U8
+  route : alloc.vec.Vec event.LinkId
+  reverse_route : alloc.vec.Vec event.LinkId
+
+/-- [days_executor::image::RoceAckHeader]
+    Source: 'executor/src/image.rs', lines 1247:0-1252:1
+    Visibility: public -/
+structure image.RoceAckHeader where
+  acknowledgment : Std.U64
+  echoed_sent_time_ns : Std.U64
+  acknowledged_bytes : Std.U32
+  ce_echo : Bool
+
+/-- [days_executor::image::RoceDataHeader]
+    Source: 'executor/src/image.rs', lines 1234:0-1239:1
+    Visibility: public -/
+structure image.RoceDataHeader where
+  psn : Std.U64
+  sent_time_ns : Std.U64
+  retransmission : Bool
+
+/-- [days_executor::image::TcpAckHeader]
+    Source: 'executor/src/image.rs', lines 1225:0-1229:1
+    Visibility: public -/
+structure image.TcpAckHeader where
+  acknowledgment : Std.U64
+  acknowledged_bytes : Std.U64
+  echoed_sent_time_ns : Std.U64
+
+/-- [days_executor::image::TcpDataHeader]
+    Source: 'executor/src/image.rs', lines 1216:0-1220:1
+    Visibility: public -/
+structure image.TcpDataHeader where
+  sequence : Std.U64
+  sent_time_ns : Std.U64
+  retransmission : Bool
+
+/-- [days_executor::image::DcqcnCnpHeader]
+    Source: 'executor/src/image.rs', lines 1200:0-1202:1
+    Visibility: public -/
+structure image.DcqcnCnpHeader where
+  trigger_payload : event.PayloadId
+
+/-- [days_executor::image::CreditReturnHeader]
+    Source: 'executor/src/image.rs', lines 1192:0-1195:1
+    Visibility: public -/
+structure image.CreditReturnHeader where
+  controlled_link : event.LinkId
+  credits : Std.U64
+
 /-- [days_executor::image::PfcHeader]
     Source: 'executor/src/image.rs', lines 1183:0-1187:1
     Visibility: public -/
@@ -118,6 +286,332 @@ structure image.PfcHeader where
   controlled_link : event.LinkId
   priority : Std.U8
   pause : Bool
+
+/-- [days_executor::image::PacketKind]
+    Source: 'executor/src/image.rs', lines 1257:0-1279:1
+    Visibility: public -/
+@[discriminant u8 [0,1,2,3,4,5,7,8,9,10,11,12]]
+inductive image.PacketKind where
+| Data : image.PacketKind
+| Feedback : image.PacketKind
+| TcpData : image.TcpDataHeader → image.PacketKind
+| TcpAck : image.TcpAckHeader → image.PacketKind
+| Pfc : image.PfcHeader → image.PacketKind
+| DcqcnCnp : image.DcqcnCnpHeader → image.PacketKind
+| RoceData : image.RoceDataHeader → image.PacketKind
+| RoceAck : image.RoceAckHeader → image.PacketKind
+| RoceNack : image.RoceAckHeader → image.PacketKind
+| RocePacingTimer : image.PacketKind
+| StageNotify : image.PacketKind
+| CreditReturn : image.CreditReturnHeader → image.PacketKind
+
+/-- [days_executor::image::GeneratorStatus]
+    Source: 'executor/src/image.rs', lines 583:0-589:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.GeneratorStatus where
+| Scheduled : image.GeneratorStatus
+| Blocked : image.GeneratorStatus
+| Finished : image.GeneratorStatus
+| Stopped : image.GeneratorStatus
+
+/-- [days_executor::image::ScheduledEmission]
+    Source: 'executor/src/image.rs', lines 594:0-600:1
+    Visibility: public -/
+structure image.ScheduledEmission where
+  status : image.GeneratorStatus
+  departure_time_ns : Std.U64
+  payload : event.PayloadId
+
+/-- [days_executor::image::GeneratorFeedbackState]
+    Source: 'executor/src/image.rs', lines 605:0-609:1
+    Visibility: public -/
+structure image.GeneratorFeedbackState where
+  arrivals : Std.U64
+  outstanding_bytes : Std.U64
+  unacknowledged_bytes : Std.U64
+
+/-- [days_executor::image::GeneratorTermination]
+    Source: 'executor/src/image.rs', lines 614:0-617:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.GeneratorTermination where
+| Bytes : Std.U64 → image.GeneratorTermination
+| DurationNs : Std.U64 → image.GeneratorTermination
+
+/-- [days_executor::image::ConstantGenerator]
+    Source: 'executor/src/image.rs', lines 628:0-633:1
+    Visibility: public -/
+structure image.ConstantGenerator where
+  first_departure_ns : Std.U64
+  interval_ns : Std.U64
+  packet_size_bytes : Std.U64
+  termination : image.GeneratorTermination
+
+/-- [days_executor::image::CollectiveAlgorithm]
+    Source: 'executor/src/image.rs', lines 639:0-648:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.CollectiveAlgorithm where
+| RingAllReduce : image.CollectiveAlgorithm
+| AllGather : image.CollectiveAlgorithm
+| ReduceScatter : image.CollectiveAlgorithm
+| AllToAll : image.CollectiveAlgorithm
+| SendRecv : image.CollectiveAlgorithm
+
+/-- [days_executor::image::CollectivePhase]
+    Source: 'executor/src/image.rs', lines 653:0-660:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.CollectivePhase where
+| ReduceScatter : image.CollectivePhase
+| AllGather : image.CollectivePhase
+| AllToAll : image.CollectivePhase
+| SendRecv : image.CollectivePhase
+
+/-- [days_executor::image::CollectiveChunkPolicy]
+    Source: 'executor/src/image.rs', lines 665:0-672:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.CollectiveChunkPolicy where
+| EqualRemainderLast : image.CollectiveChunkPolicy
+| UniformFloor : image.CollectiveChunkPolicy
+| Seeded : image.CollectiveChunkPolicy
+
+/-- [days_executor::image::CollectiveChannelPolicy]
+    Source: 'executor/src/image.rs', lines 677:0-685:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.CollectiveChannelPolicy where
+| RingNext : image.CollectiveChannelPolicy
+| Channels : image.CollectiveChannelPolicy
+| AllPairs : image.CollectiveChannelPolicy
+| Pair : image.CollectiveChannelPolicy
+
+/-- [days_executor::image::StagePredecessors]
+    Source: 'executor/src/image.rs', lines 696:0-704:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.StagePredecessors where
+| None : image.StagePredecessors
+| One : event.FlowId → image.StagePredecessors
+| Join : Std.U32 → Std.U32 → image.StagePredecessors
+
+/-- [days_executor::image::StageDependencies]
+    Source: 'executor/src/image.rs', lines 759:0-769:1
+    Visibility: public -/
+structure image.StageDependencies where
+  «local» : image.StagePredecessors
+  inbound : image.StagePredecessors
+  inbound_predecessor_bytes : Std.U64
+  inbound_bytes_received : Std.U64
+  local_completed : Std.U32
+
+/-- [days_executor::image::CollectiveStageIdentity]
+    Source: 'executor/src/image.rs', lines 794:0-809:1
+    Visibility: public -/
+structure image.CollectiveStageIdentity where
+  collective_id : Std.U64
+  algorithm : image.CollectiveAlgorithm
+  channel : Std.U32
+  group_size : Std.U32
+  declared_total_bytes : Std.U64
+  rank : Std.U32
+  phase : image.CollectivePhase
+  step : Std.U32
+  chunk_policy : image.CollectiveChunkPolicy
+  channel_policy : image.CollectiveChannelPolicy
+  chunk_offset_bytes : Std.U64
+  chunk_bytes : Std.U64
+
+/-- [days_executor::image::ComputeStage]
+    Source: 'executor/src/image.rs', lines 814:0-820:1
+    Visibility: public -/
+structure image.ComputeStage where
+  compute_id : Std.U64
+  group_size : Std.U32
+  rank : Std.U32
+  duration_ns : Std.U64
+
+/-- [days_executor::image::StageRole]
+    Source: 'executor/src/image.rs', lines 825:0-830:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.StageRole where
+| Collective : image.CollectiveStageIdentity → image.StageRole
+| Compute : image.ComputeStage → image.StageRole
+
+/-- [days_executor::image::CollectiveStage]
+    Source: 'executor/src/image.rs', lines 839:0-845:1
+    Visibility: public -/
+structure image.CollectiveStage where
+  role : image.StageRole
+  dependencies : image.StageDependencies
+  activated : Bool
+
+/-- [days_executor::tcp::TcpPhase]
+    Source: 'executor/src/tcp.rs', lines 29:0-33:1
+    Visibility: public -/
+@[discriminant u8]
+inductive tcp.TcpPhase where
+| SlowStart : tcp.TcpPhase
+| CongestionAvoidance : tcp.TcpPhase
+| FastRecovery : tcp.TcpPhase
+
+/-- [days_executor::tcp::TcpCubic]
+    Source: 'executor/src/tcp.rs', lines 68:0-83:1
+    Visibility: public -/
+structure tcp.TcpCubic where
+  mss_bytes : Std.U64
+  cwnd_scaled : Std.U64
+  ssthresh_scaled : Std.U64
+  phase : tcp.TcpPhase
+  duplicate_acks : Std.U64
+  recovery_high_sequence : Std.U64
+  w_max_scaled : Std.U64
+  w_last_max_scaled : Std.U64
+  w_est_scaled : Std.U64
+  epoch_start_ns : Std.U64
+  srtt_ns : Std.U64
+  k_ns : Std.U64
+
+/-- [days_executor::tcp::TcpReno]
+    Source: 'executor/src/tcp.rs', lines 51:0-59:1
+    Visibility: public -/
+structure tcp.TcpReno where
+  mss_bytes : Std.U64
+  cwnd_bytes : Std.U64
+  ssthresh_bytes : Std.U64
+  phase : tcp.TcpPhase
+  duplicate_acks : Std.U64
+  recovery_high_sequence : Std.U64
+  ca_credit : Std.U64
+
+/-- [days_executor::tcp::TcpCongestionControl]
+    Source: 'executor/src/tcp.rs', lines 88:0-91:1
+    Visibility: public -/
+@[discriminant u8]
+inductive tcp.TcpCongestionControl where
+| Reno : tcp.TcpReno → tcp.TcpCongestionControl
+| Cubic : tcp.TcpCubic → tcp.TcpCongestionControl
+
+/-- [days_executor::image::TcpTimerState]
+    Source: 'executor/src/image.rs', lines 1024:0-1030:1
+    Visibility: public -/
+structure image.TcpTimerState where
+  attempt : event.PayloadId
+  sequence : Std.U64
+  deadline_ns : Std.U64
+  generation : Std.U64
+  rto_ns : Std.U64
+
+/-- [days_executor::image::TcpGenerator]
+    Source: 'executor/src/image.rs', lines 1035:0-1051:1
+    Visibility: public -/
+structure image.TcpGenerator where
+  total_bytes : Std.U64
+  mss_bytes : Std.U64
+  ack_size_bytes : Std.U64
+  next_sequence : Std.U64
+  highest_ack : Std.U64
+  bytes_in_flight : Std.U64
+  duplicate_acks : Std.U64
+  recovery_high_sequence : Std.U64
+  last_attempt : event.PayloadId
+  timer_generation : Std.U64
+  active_timer : Option image.TcpTimerState
+  srtt_ns : Std.U64
+  rtt_var_ns : Std.U64
+  rto_ns : Std.U64
+  control : tcp.TcpCongestionControl
+
+/-- [days_executor::image::RoceCongestionControl]
+    Source: 'executor/src/image.rs', lines 908:0-917:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.RoceCongestionControl where
+| Dcqcn : image.RoceCongestionControl
+| None : image.RoceCongestionControl
+
+/-- [days_executor::image::RocePacer]
+    Source: 'executor/src/image.rs', lines 896:0-903:1
+    Visibility: public -/
+structure image.RocePacer where
+  first_pacing_time_ns : Std.U64
+  pacing_interval_ns : Std.U64
+  mtu_bytes : Std.U64
+  total_bytes : Std.U64
+  credit_quanta : Std.U128
+
+/-- [days_executor::image::RoceGenerator]
+    Source: 'executor/src/image.rs', lines 932:0-962:1
+    Visibility: public -/
+structure image.RoceGenerator where
+  pacer : image.RocePacer
+  controller : dcqcn.DcqcnController
+  pacing_timer_payload : event.PayloadId
+  next_psn : Std.U64
+  snd_una : Std.U64
+  rto_deadline_ns : Std.U64
+  rto_ns : Std.U64
+  window_bytes : Std.U64
+  pacer_armed : Bool
+  variable_window : Bool
+  window_parked : Bool
+  congestion_control : image.RoceCongestionControl
+
+/-- [days_executor::image::RateGenerator]
+    Source: 'executor/src/image.rs', lines 867:0-875:1
+    Visibility: public -/
+structure image.RateGenerator where
+  first_pacing_time_ns : Std.U64
+  pacing_interval_ns : Std.U64
+  packet_size_bytes : Std.U64
+  total_bytes : Std.U64
+  rate_numerator_bits_per_second : Std.U64
+  rate_denominator : Std.U64
+  credit_quanta : Std.U128
+
+/-- [days_executor::image::DcqcnGenerator]
+    Source: 'executor/src/image.rs', lines 882:0-886:1
+    Visibility: public -/
+structure image.DcqcnGenerator where
+  rate : image.RateGenerator
+  controller : dcqcn.DcqcnController
+  cnp_size_bytes : Std.U64
+
+/-- [days_executor::image::FlowGeneratorKind]
+    Source: 'executor/src/image.rs', lines 852:0-858:1
+    Visibility: public -/
+@[discriminant u8]
+inductive image.FlowGeneratorKind where
+| Constant : image.ConstantGenerator → image.FlowGeneratorKind
+| Tcp : image.TcpGenerator → image.FlowGeneratorKind
+| Rate : image.RateGenerator → image.FlowGeneratorKind
+| Dcqcn : image.DcqcnGenerator → image.FlowGeneratorKind
+| Roce : image.RoceGenerator → image.FlowGeneratorKind
+
+/-- [days_executor::image::FlowGeneratorState]
+    Source: 'executor/src/image.rs', lines 999:0-1008:1
+    Visibility: public -/
+structure image.FlowGeneratorState where
+  flow : event.FlowId
+  packets_emitted : Std.U64
+  bytes_emitted : Std.U64
+  next_emission : image.ScheduledEmission
+  rng_state : Std.U64
+  feedback : image.GeneratorFeedbackState
+  kind : image.FlowGeneratorKind
+
+/-- [days_executor::image::PacketDescriptor]
+    Source: 'executor/src/image.rs', lines 1157:0-1164:1
+    Visibility: public -/
+structure image.PacketDescriptor where
+  id : event.PayloadId
+  flow : event.FlowId
+  size_bytes : Std.U64
+  ecn_marked : Bool
+  kind : image.PacketKind
 
 /-- [days_executor::image::LinkDescriptor]
     Source: 'executor/src/image.rs', lines 1389:0-1398:1
@@ -158,6 +652,48 @@ structure image.RemoteChannel where
   event_kind : event.EventKind
   min_delay_ns : Std.U64
 
+/-- [days_executor::mechanism_trace::RateReplayConfig]
+    Source: 'executor/src/mechanism_trace.rs', lines 13:0-19:1
+    Visibility: public -/
+structure mechanism_trace.RateReplayConfig where
+  pacing_interval_ns : Std.U64
+  packet_size_bytes : Std.U64
+  total_bytes : Std.U64
+  rate_numerator_bits_per_second : Std.U64
+  rate_denominator : Std.U64
+
+/-- [days_executor::mechanism_trace::RateReplayState]
+    Source: 'executor/src/mechanism_trace.rs', lines 22:0-28:1
+    Visibility: public -/
+structure mechanism_trace.RateReplayState where
+  packets_emitted : Std.U64
+  bytes_emitted : Std.U64
+  credit_quanta : Std.U128
+  status : image.GeneratorStatus
+  next_time_ns : Std.U64
+
+/-- [days_executor::mechanism_trace::RateTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 31:0-41:1
+    Visibility: public -/
+structure mechanism_trace.RateTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  flow : event.FlowId
+  payload : event.PayloadId
+  stop_time_ns : Std.U64
+  current_packet_size_bytes : Std.U64
+  config : mechanism_trace.RateReplayConfig
+  before : mechanism_trace.RateReplayState
+  after : mechanism_trace.RateReplayState
+
+/-- [days_executor::mechanism_trace::PfcOccupancyAction]
+    Source: 'executor/src/mechanism_trace.rs', lines 44:0-47:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.PfcOccupancyAction where
+| Admit : mechanism_trace.PfcOccupancyAction
+| Drain : mechanism_trace.PfcOccupancyAction
+
 /-- [days_executor::mechanism_trace::PfcControlAction]
     Source: 'executor/src/mechanism_trace.rs', lines 50:0-53:1
     Visibility: public -/
@@ -165,6 +701,26 @@ structure image.RemoteChannel where
 inductive mechanism_trace.PfcControlAction where
 | Pause : mechanism_trace.PfcControlAction
 | Resume : mechanism_trace.PfcControlAction
+
+/-- [days_executor::mechanism_trace::PfcThresholdTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 56:0-72:1
+    Visibility: public -/
+structure mechanism_trace.PfcThresholdTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  controlled_link : event.LinkId
+  priority : Std.U8
+  xon_bytes : Std.U64
+  xoff_bytes : Std.U64
+  buffer_capacity_bytes : Std.U64
+  amount_bytes : Std.U64
+  action : mechanism_trace.PfcOccupancyAction
+  before_occupancy_bytes : Std.U64
+  before_asserted : Bool
+  after_occupancy_bytes : Std.U64
+  after_asserted : Bool
+  emitted : Option mechanism_trace.PfcControlAction
 
 /-- [days_executor::mechanism_trace::PfcControlTransitionRecord]
     Source: 'executor/src/mechanism_trace.rs', lines 75:0-85:1
@@ -179,6 +735,361 @@ structure mechanism_trace.PfcControlTransitionRecord where
   action : mechanism_trace.PfcControlAction
   before_controllers : alloc.vec.Vec event.NodeId
   after_controllers : alloc.vec.Vec event.NodeId
+
+/-- [days_executor::mechanism_trace::SchedulerPacket]
+    Source: 'executor/src/mechanism_trace.rs', lines 88:0-92:1
+    Visibility: public -/
+structure mechanism_trace.SchedulerPacket where
+  payload : event.PayloadId
+  flow : event.FlowId
+  size_bytes : Std.U64
+
+/-- [days_executor::mechanism_trace::DrrTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 95:0-108:1
+    Visibility: public -/
+structure mechanism_trace.DrrTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  class_count : Std.U64
+  quanta_bytes : alloc.vec.Vec Std.U64
+  before_deficits_bytes : alloc.vec.Vec Std.U64
+  before_current_class : Std.U64
+  scan_steps : Std.U128
+  eligible_packets : alloc.vec.Vec mechanism_trace.SchedulerPacket
+  selected_payload : event.PayloadId
+  after_deficits_bytes : alloc.vec.Vec Std.U64
+  after_current_class : Std.U64
+
+/-- [days_executor::mechanism_trace::WrrTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 111:0-123:1
+    Visibility: public -/
+structure mechanism_trace.WrrTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  class_count : Std.U64
+  weights : alloc.vec.Vec Std.U64
+  before_packets_sent : alloc.vec.Vec Std.U64
+  before_current_class : Std.U64
+  eligible_packets : alloc.vec.Vec mechanism_trace.SchedulerPacket
+  selected_payload : event.PayloadId
+  after_packets_sent : alloc.vec.Vec Std.U64
+  after_current_class : Std.U64
+
+/-- [days_executor::mechanism_trace::WfqTransitionKind]
+    Source: 'executor/src/mechanism_trace.rs', lines 127:0-137:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.WfqTransitionKind where
+| Enqueue : mechanism_trace.WfqTransitionKind
+| Select : mechanism_trace.WfqTransitionKind
+| Complete : mechanism_trace.WfqTransitionKind
+
+/-- [days_executor::mechanism_trace::WfqReplayState]
+    Source: 'executor/src/mechanism_trace.rs', lines 142:0-150:1
+    Visibility: public -/
+structure mechanism_trace.WfqReplayState where
+  virtual_time : num_rational.Ratio num_bigint.biguint.BigUint
+  last_updated_ns : Std.U64
+  finish_times : alloc.vec.Vec (num_rational.Ratio num_bigint.biguint.BigUint)
+  active_packets : alloc.vec.Vec Std.U64
+
+/-- [days_executor::mechanism_trace::WfqQueuedPacket]
+    Source: 'executor/src/mechanism_trace.rs', lines 165:0-171:1
+    Visibility: public -/
+structure mechanism_trace.WfqQueuedPacket where
+  packet : mechanism_trace.SchedulerPacket
+  pfc_priority : Std.U8
+  finish : num_rational.Ratio num_bigint.biguint.BigUint
+
+/-- [days_executor::mechanism_trace::WfqTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 182:0-206:1
+    Visibility: public -/
+structure mechanism_trace.WfqTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  kind : mechanism_trace.WfqTransitionKind
+  rate_bps : Std.U64
+  weights : alloc.vec.Vec Std.U64
+  packet : mechanism_trace.SchedulerPacket
+  virtual_start : Option (num_rational.Ratio num_bigint.biguint.BigUint)
+  finish : Option (num_rational.Ratio num_bigint.biguint.BigUint)
+  after : mechanism_trace.WfqReplayState
+  queued_packets : alloc.vec.Vec mechanism_trace.WfqQueuedPacket
+  paused_priorities : alloc.vec.Vec Std.U8
+  pfc_priority : Std.U8
+
+/-- [days_executor::mechanism_trace::FifoTransitionKind]
+    Source: 'executor/src/mechanism_trace.rs', lines 210:0-214:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.FifoTransitionKind where
+| Enqueue : mechanism_trace.FifoTransitionKind
+| Schedule : Std.U64 → mechanism_trace.FifoTransitionKind
+| Depart : mechanism_trace.FifoTransitionKind
+
+/-- [days_executor::mechanism_trace::FifoTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 217:0-227:1
+    Visibility: public -/
+structure mechanism_trace.FifoTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  kind : mechanism_trace.FifoTransitionKind
+  packet : mechanism_trace.SchedulerPacket
+  pfc_priority : Std.U8
+  paused_priorities : alloc.vec.Vec Std.U8
+
+/-- [days_executor::mechanism_trace::SpTransitionKind]
+    Source: 'executor/src/mechanism_trace.rs', lines 232:0-239:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.SpTransitionKind where
+| Enqueue : mechanism_trace.SpTransitionKind
+| Schedule : mechanism_trace.SpTransitionKind
+| Depart : mechanism_trace.SpTransitionKind
+
+/-- [days_executor::mechanism_trace::SpTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 243:0-256:1
+    Visibility: public -/
+structure mechanism_trace.SpTransitionRecord where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  kind : mechanism_trace.SpTransitionKind
+  class_count : Std.U64
+  packet : mechanism_trace.SchedulerPacket
+  class_id : Std.U64
+  priority : Std.U64
+  departure_time_ns : Option Std.U64
+
+/-- [days_executor::mechanism_trace::CollectiveActivationCause]
+    Source: 'executor/src/mechanism_trace.rs', lines 259:0-262:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.CollectiveActivationCause where
+| LocalCompletion : mechanism_trace.CollectiveActivationCause
+| InboundArrival : mechanism_trace.CollectiveActivationCause
+
+/-- [days_executor::mechanism_trace::CollectiveStageKind]
+    Source: 'executor/src/mechanism_trace.rs', lines 266:0-276:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.CollectiveStageKind where
+| Tcp : mechanism_trace.CollectiveStageKind
+| Compute : mechanism_trace.CollectiveStageKind
+| Roce : mechanism_trace.CollectiveStageKind
+| Notify : mechanism_trace.CollectiveStageKind
+
+/-- [days_executor::mechanism_trace::CollectiveProgressRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 279:0-343:1
+    Visibility: public -/
+structure mechanism_trace.CollectiveProgressRecord where
+  key : event.EventKey
+  ordinal : Std.U64
+  node : event.NodeId
+  flow : event.FlowId
+  cause : mechanism_trace.CollectiveActivationCause
+  cause_flow : event.FlowId
+  arrival_bytes : Std.U64
+  collective_id : Std.U64
+  algorithm : Option image.CollectiveAlgorithm
+  group_size : Std.U32
+  declared_total_bytes : Std.U64
+  rank : Std.U32
+  phase : Option image.CollectivePhase
+  step : Std.U32
+  chunk_offset_bytes : Std.U64
+  chunk_bytes : Std.U64
+  packet_size_bytes : Std.U64
+  interval_ns : Std.U64
+  stop_time_ns : Std.U64
+  inbound_predecessor_bytes : Std.U64
+  before_local_complete : Bool
+  before_local_completed : Std.U32
+  before_inbound_complete : Bool
+  before_inbound_bytes : Std.U64
+  activated : Bool
+  after_local_complete : Bool
+  after_local_completed : Std.U32
+  after_inbound_complete : Bool
+  after_inbound_bytes : Std.U64
+  after_packets_emitted : Std.U64
+  after_bytes_emitted : Std.U64
+  after_status : image.GeneratorStatus
+  after_next_time_ns : Std.U64
+  stage_kind : mechanism_trace.CollectiveStageKind
+  duration_ns : Std.U64
+  segment_sequence : Std.U64
+  segment_bytes : Std.U64
+  ack_number : Std.U64
+  cause_origin_ns : Std.U64
+  cause_delay_ns : Std.U64
+
+/-- [days_executor::roce::RoceReceiverView]
+    Source: 'executor/src/roce.rs', lines 395:0-400:1
+    Visibility: public -/
+structure roce.RoceReceiverView where
+  expected_psn : Std.U64
+  packets_since_ack : Std.U64
+  last_nack_psn : Option Std.U64
+  last_nack_time_ns : Option Std.U64
+
+/-- [days_executor::roce::RoceReceiverAction]
+    Source: 'executor/src/roce.rs', lines 148:0-159:1
+    Visibility: public -/
+@[discriminant u8]
+inductive roce.RoceReceiverAction where
+| Ack : roce.RoceReceiverAction
+| DuplicateAck : roce.RoceReceiverAction
+| Nack : roce.RoceReceiverAction
+| NackSuppressed : roce.RoceReceiverAction
+| None : roce.RoceReceiverAction
+
+/-- [days_executor::roce::RoceReceiverRecord]
+    Source: 'executor/src/roce.rs', lines 415:0-437:1
+    Visibility: public -/
+structure roce.RoceReceiverRecord where
+  key : event.EventKey
+  node : event.NodeId
+  flow : event.FlowId
+  total_bytes : Std.U64
+  ack_every_packets : Std.U64
+  nack_interval_ns : Std.U64
+  duplicate_ack : Bool
+  ack_size_bytes : Std.U64
+  packet_psn : Std.U64
+  packet_bytes : Std.U64
+  packet_sent_time_ns : Std.U64
+  packet_retransmission : Bool
+  packet_ce : Bool
+  action : roce.RoceReceiverAction
+  feedback_acknowledgment : Option Std.U64
+  feedback_payload : Option event.PayloadId
+  feedback_ce_echo : Option Bool
+  before : roce.RoceReceiverView
+  after : roce.RoceReceiverView
+
+/-- [days_executor::roce::RoceEmission]
+    Source: 'executor/src/roce.rs', lines 345:0-350:1
+    Visibility: public -/
+structure roce.RoceEmission where
+  psn : Std.U64
+  bytes : Std.U64
+  retransmission : Bool
+  payload : event.PayloadId
+
+/-- [days_executor::roce::RoceSenderKind]
+    Source: 'executor/src/roce.rs', lines 322:0-329:1
+    Visibility: public -/
+@[discriminant u8]
+inductive roce.RoceSenderKind where
+| Tick : roce.RoceSenderKind
+| Ack : roce.RoceSenderKind
+| Nack : roce.RoceSenderKind
+| Timeout : roce.RoceSenderKind
+| Resume : roce.RoceSenderKind
+
+/-- [days_executor::roce::RocePacerState]
+    Source: 'executor/src/roce.rs', lines 253:0-260:1
+    Visibility: public -/
+@[discriminant u8]
+inductive roce.RocePacerState where
+| Armed : roce.RocePacerState
+| Parked : roce.RocePacerState
+| Stopped : roce.RocePacerState
+
+/-- [days_executor::roce::RoceSenderView]
+    Source: 'executor/src/roce.rs', lines 274:0-291:1
+    Visibility: public -/
+structure roce.RoceSenderView where
+  next_psn : Std.U64
+  snd_una : Std.U64
+  bytes_emitted : Std.U64
+  packets_emitted : Std.U64
+  credit_quanta : Std.U128
+  rto_deadline_ns : Option Std.U64
+  pacer : roce.RocePacerState
+  next_tick_ns : Option Std.U64
+  status : image.GeneratorStatus
+  grid_anchor_ns : Std.U64
+
+/-- [days_executor::roce::RoceSenderRecord]
+    Source: 'executor/src/roce.rs', lines 354:0-391:1
+    Visibility: public -/
+structure roce.RoceSenderRecord where
+  key : event.EventKey
+  node : event.NodeId
+  flow : event.FlowId
+  kind : roce.RoceSenderKind
+  class_paused : Bool
+  window_blocked : Bool
+  data_class : Std.U8
+  mtu_bytes : Std.U64
+  total_bytes : Std.U64
+  pacing_interval_ns : Std.U64
+  rto_ns : Std.U64
+  window_bytes : Std.U64
+  variable_window : Bool
+  maximum_rate_bps : Std.U64
+  initial_rate_bps : Std.U64
+  congestion_control : image.RoceCongestionControl
+  rate_bps : Option Std.U64
+  input_acknowledgment : Option Std.U64
+  input_ce_echo : Option Bool
+  emitted : Option roce.RoceEmission
+  before : roce.RoceSenderView
+  after : roce.RoceSenderView
+  controller_due_ns : Std.U64
+
+/-- [days_executor::roce::RoceTransitionRecord]
+    Source: 'executor/src/roce.rs', lines 443:0-446:1
+    Visibility: public -/
+@[discriminant isize]
+inductive roce.RoceTransitionRecord where
+| Sender : roce.RoceSenderRecord → roce.RoceTransitionRecord
+| Receiver : roce.RoceReceiverRecord → roce.RoceTransitionRecord
+
+/-- [days_executor::mechanism_trace::MechanismTransitionRecord]
+    Source: 'executor/src/mechanism_trace.rs', lines 346:0-362:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mechanism_trace.MechanismTransitionRecord where
+| Rate :
+  mechanism_trace.RateTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| PfcThreshold :
+  mechanism_trace.PfcThresholdTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| PfcControl :
+  mechanism_trace.PfcControlTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Drr :
+  mechanism_trace.DrrTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Wrr :
+  mechanism_trace.WrrTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Dcqcn :
+  dcqcn.DcqcnTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Collective :
+  mechanism_trace.CollectiveProgressRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Roce :
+  roce.RoceTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Wfq :
+  mechanism_trace.WfqTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Sp :
+  mechanism_trace.SpTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
+| Fifo :
+  mechanism_trace.FifoTransitionRecord →
+  mechanism_trace.MechanismTransitionRecord
 
 /-- [days_executor::model::NodeKind]
     Source: 'executor/src/model.rs', lines 13:0-16:1
@@ -203,15 +1114,61 @@ inductive model.TransitionHandler where
 | HostRetransmissionTimeout : model.TransitionHandler
 | HostPacingTimer : model.TransitionHandler
 
-/-- [days_executor::scalar::pfc::Port]
-    Source: 'executor/src/scalar/pfc.rs', lines 11:0-18:1 -/
-structure scalar.pfc.Port where
-  queue_id : Std.U64
-  controllers : alloc.vec.Vec event.NodeId
-  paused : Array Bool 8#usize
-  in_service : Option event.PayloadId
-  ready : Bool
-  cursor : Std.U64
+/-- [days_executor::roce::window_bound::{closure}]
+    Source: 'executor/src/roce.rs', lines 108:21-108:86 -/
+@[reducible]
+def roce.window_bound.closure := image.RoceGenerator
+
+/-- [days_executor::roce::armed_status::{closure}]
+    Source: 'executor/src/roce.rs', lines 45:21-45:89 -/
+@[reducible]
+def roce.armed_status.closure := image.RoceGenerator
+
+/-- [days_executor::roce::TickPark]
+    Source: 'executor/src/roce.rs', lines 56:0-59:1 -/
+@[discriminant isize]
+inductive roce.TickPark where
+| ClassPaused : roce.TickPark
+| WindowBlocked : roce.TickPark
+
+/-- [days_executor::roce::restart_time_ns::{closure#1}]
+    Source: 'executor/src/roce.rs', lines 142:18-142:52 -/
+@[reducible]
+def roce.restart_time_ns.closure_1 := Std.U64
+
+/-- [days_executor::roce::restart_time_ns::{closure}]
+    Source: 'executor/src/roce.rs', lines 141:18-141:53 -/
+@[reducible]
+def roce.restart_time_ns.closure := Std.U64
+
+/-- [days_executor::scalar::pfc::park::Gate]
+    Source: 'executor/src/scalar/pfc/park.rs', lines 10:0-13:1 -/
+@[discriminant isize]
+inductive scalar.pfc.park.Gate where
+| Controllers : Std.Usize → scalar.pfc.park.Gate
+| Credit : image.CreditEgressState → scalar.pfc.park.Gate
+
+/-- [days_executor::scalar::pfc::park::Blocked]
+    Source: 'executor/src/scalar/pfc/park.rs', lines 15:0-18:1 -/
+structure scalar.pfc.park.Blocked where
+  «class» : Std.U8
+  parked : Option Std.Usize
+
+/-- [days_executor::scalar::pfc::park::{days_executor::scalar::pfc::park::Blocked}::record::{closure}]
+    Source: 'executor/src/scalar/pfc/park.rs', lines 67:19-82:9 -/
+def scalar.pfc.park.Blocked.record.closure :=
+  event.EventKey × event.NodeId × image.FlowGeneratorState × Std.U8 ×
+  image.RoceGenerator
+
+/-- [days_executor::scalar::roce_sender_record::{closure#1}]
+    Source: 'executor/src/scalar.rs', lines 3957:37-3957:60 -/
+@[reducible]
+def scalar.roce_sender_record.closure_1 := Unit
+
+/-- [days_executor::scalar::roce_sender_record::{closure}]
+    Source: 'executor/src/scalar.rs', lines 3956:44-3956:74 -/
+@[reducible]
+def scalar.roce_sender_record.closure := Unit
 
 /-- [days_executor::scalar::ExecutionError]
     Source: 'executor/src/scalar.rs', lines 179:0-311:1
@@ -319,8 +1276,79 @@ inductive scalar.ExecutionError where
 | InvalidFrame : Str → scalar.ExecutionError
 | Time : time.TimeError → scalar.ExecutionError
 
+/-- [days_executor::scalar::pfc::resume::HostStep]
+    Source: 'executor/src/scalar/pfc/resume.rs', lines 8:0-16:1 -/
+structure scalar.pfc.resume.HostStep where
+  record : mechanism_trace.PfcControlTransitionRecord
+  terminal : event.PayloadId
+  ready : Bool
+  cursor : Std.U64
+  drained : Bool
+  records : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord
+  result : core.result.Result Unit scalar.ExecutionError
+
+/-- [days_executor::stage_index::ProbedTable]
+    Source: 'executor/src/stage_index.rs', lines 387:0-391:1 -/
+structure stage_index.ProbedTable (T : Type _) where
+  items : Slice T
+
+/-- [days_executor::scalar::pfc::Change]
+    Source: 'executor/src/scalar/pfc.rs', lines 75:0-79:1 -/
+structure scalar.pfc.Change where
+  record : mechanism_trace.PfcControlTransitionRecord
+  paused : Array Bool 8#usize
+  released : Bool
+
+/-- [days_executor::scalar::pfc::Port]
+    Source: 'executor/src/scalar/pfc.rs', lines 15:0-22:1 -/
+structure scalar.pfc.Port where
+  queue_id : Std.U64
+  controllers : alloc.vec.Vec event.NodeId
+  paused : Array Bool 8#usize
+  in_service : Option event.PayloadId
+  ready : Bool
+  cursor : Std.U64
+
+/-- [days_executor::scalar::ChildEmission]
+    Source: 'executor/src/scalar.rs', lines 1343:0-1348:1 -/
+structure scalar.ChildEmission where
+  target : event.NodeId
+  kind : event.EventKind
+  payload : event.PayloadId
+  time_ns : Std.U64
+
+/-- [days_executor::scalar::pfc::resume::restart_one::{closure}]
+    Source: 'executor/src/scalar/pfc/resume.rs', lines 162:16-162:58 -/
+@[reducible]
+def scalar.pfc.resume.restart_one.closure (T0 : Type _) := event.PayloadId
+
+/-- [days_executor::scalar::pfc::threshold::Trigger]
+    Source: 'executor/src/scalar/pfc/threshold.rs', lines 11:0-18:1 -/
+structure scalar.pfc.threshold.Trigger where
+  key : event.EventKey
+  node : event.NodeId
+  queue_id : Std.U64
+  priority : Std.Usize
+  flow : event.FlowId
+  bytes : Std.U64
+
+/-- [days_executor::scalar::QueueAdmissionAction]
+    Source: 'executor/src/scalar.rs', lines 3491:0-3495:1 -/
+@[discriminant isize]
+inductive scalar.QueueAdmissionAction where
+| Enqueue : scalar.QueueAdmissionAction
+| Mark : scalar.QueueAdmissionAction
+| Drop : scalar.QueueAdmissionAction
+
+/-- [days_executor::scalar::PfcFramePlan]
+    Source: 'executor/src/scalar.rs', lines 1351:0-1355:1 -/
+structure scalar.PfcFramePlan where
+  channel_index : Std.U32
+  flow : event.FlowId
+  header : image.PfcHeader
+
 /-- [days_executor::scalar::pfc::Step]
-    Source: 'executor/src/scalar/pfc.rs', lines 22:0-29:1 -/
+    Source: 'executor/src/scalar/pfc.rs', lines 26:0-33:1 -/
 structure scalar.pfc.Step where
   record : mechanism_trace.PfcControlTransitionRecord
   terminal : event.PayloadId
@@ -329,22 +1357,55 @@ structure scalar.pfc.Step where
   reads : Std.Usize
   emission : core.result.Result Unit scalar.ExecutionError
 
-/-- [days_executor::scalar::ChildEmission]
-    Source: 'executor/src/scalar.rs', lines 1341:0-1346:1 -/
-structure scalar.ChildEmission where
-  target : event.NodeId
-  kind : event.EventKind
-  payload : event.PayloadId
-  time_ns : Std.U64
-
 /-- [days_executor::scalar::pfc::Keys]
-    Source: 'executor/src/scalar/pfc.rs', lines 117:0-117:38 -/
+    Source: 'executor/src/scalar/pfc.rs', lines 162:0-162:38 -/
 def scalar.pfc.Keys := Slice Std.U64 × Slice Std.U64
 
 /-- [days_executor::scalar::pfc::Waiting]
-    Source: 'executor/src/scalar/pfc.rs', lines 121:0-124:1 -/
+    Source: 'executor/src/scalar/pfc.rs', lines 166:0-169:1 -/
 structure scalar.pfc.Waiting where
   payloads : ((Slice event.PayloadId) × (Slice event.PayloadId))
   order : Option (Array scalar.pfc.Keys 8#usize)
+
+/-- [days_executor::scalar::pfc::Response]
+    Source: 'executor/src/scalar/pfc.rs', lines 317:0-321:1 -/
+@[discriminant isize]
+inductive scalar.pfc.Response where
+| Ack : image.RoceAckHeader → scalar.pfc.Response
+| Nack : image.RoceAckHeader → scalar.pfc.Response
+| Timeout : scalar.pfc.Response
+
+/-- [days_executor::scalar::pfc::{days_executor::scalar::pfc::Response}::finish::{closure}]
+    Source: 'executor/src/scalar/pfc.rs', lines 348:32-368:9 -/
+def scalar.pfc.Response.finish.closure :=
+  scalar.pfc.Response × event.EventKey × event.NodeId ×
+  image.FlowGeneratorState × Std.U8 × image.RoceGenerator
+
+/-- [days_executor::validate::parked::visit_parked::{closure}]
+    Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
+@[reducible]
+def validate.parked.visit_parked.closure (T0 : Type _) (T1 : Type _) (T2 :
+  Type _) :=
+Unit
+
+/-- [days_executor::validate::pfc::IngressError]
+    Source: 'executor/src/validate/pfc.rs', lines 117:0-128:1 -/
+@[discriminant isize]
+inductive validate.pfc.IngressError where
+| Arithmetic : Str → validate.pfc.IngressError
+| OccupancyOverflow : validate.pfc.IngressError
+| Occupancy : Array Std.U64 8#usize → validate.pfc.IngressError
+| Disabled : Std.Usize → validate.pfc.IngressError
+| Frame : Std.Usize → Std.U64 → validate.pfc.IngressError
+| Thresholds : Std.Usize → validate.pfc.IngressError
+| Capacity : Std.Usize → validate.pfc.IngressError
+| Asserted : Std.Usize → validate.pfc.IngressError
+| Unasserted : Std.Usize → validate.pfc.IngressError
+| Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
+
+/-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
+    Source: 'executor/src/validate.rs', lines 2421:18-2421:76 -/
+@[reducible]
+def validate.pfc_required_headroom_bytes.closure := Std.U64
 
 end RustTime

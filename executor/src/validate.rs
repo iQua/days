@@ -1,5 +1,8 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod parked;
+mod pfc;
+
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::error::Error;
@@ -1619,109 +1622,36 @@ fn validate_pfc<'image>(
                 let reachable_frame_bytes = frame_bounds
                     .as_ref()
                     .and_then(|bounds| bounds.get(&controlled.id))
-                    .copied()
                     .expect("every controlled link has a frame bound");
 
-                let line_bytes = pfc_line_rate_bytes(
-                    controlled.rate_bps,
-                    controlled.propagation_ns,
+                pfc::validate_ingress(
+                    ingress,
+                    controlled,
                     reverse_delay,
-                )
-                .map_err(ValidationError::new)?;
-                let mut derived_occupancy = [0_u64; 8];
-                for payload in &queue.queue {
-                    let packet = packet(image, *payload)
-                        .expect("owned-state validation established queue payloads");
-                    if packet_incoming_link_at(image, packet, owner.id)
-                        == Some(ingress.controlled_link)
-                    {
-                        let priority = usize::from(
-                            flow(image, packet.flow)
-                                .expect("packet validation established flow")
-                                .packet_priority(packet.kind),
-                        );
-                        if ingress.xoff_threshold_bytes[priority] == 0 {
-                            continue;
-                        }
-                        derived_occupancy[priority] = derived_occupancy[priority]
-                        .checked_add(packet.size_bytes)
-                        .ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "switch node {:?} queue {queue_index} PFC derived occupancy overflows",
-                                owner.id
-                            ))
-                        })?;
-                    }
-                }
-                if ingress.occupancy_bytes != derived_occupancy {
-                    return Err(ValidationError::new(format!(
-                        "switch node {:?} queue {queue_index} PFC occupancy {:?} does not equal derived waiting bytes {:?}",
-                        owner.id, ingress.occupancy_bytes, derived_occupancy
-                    )));
-                }
-                for (priority, &reachable_frame) in reachable_frame_bytes.iter().enumerate() {
-                    let xoff = ingress.xoff_threshold_bytes[priority];
-                    let xon = ingress.xon_threshold_bytes[priority];
-                    let occupancy = ingress.occupancy_bytes[priority];
-                    let capacity = ingress.buffer_capacity_bytes[priority];
-                    let maximum_frame = ingress.max_frame_bytes[priority];
-                    if xoff == 0 {
-                        if xon != 0
-                            || capacity != 0
-                            || occupancy != 0
-                            || ingress.pause_asserted[priority]
-                            || maximum_frame != 0
+                    reachable_frame_bytes,
+                    queue.queue.as_slices(),
+                    |payload| {
+                        let packet = packet(image, payload)
+                            .expect("owned-state validation established queue payloads");
+                        if packet_incoming_link_at(image, packet, owner.id)
+                            != Some(ingress.controlled_link)
                         {
-                            return Err(ValidationError::new(format!(
-                                "switch node {:?} queue {queue_index} disabled PFC priority {priority} must have zero XON, capacity, occupancy, maximum frame, and pause state",
-                                owner.id
-                            )));
+                            return None;
                         }
-                        continue;
-                    }
-                    controlled_priorities.insert((controlled.id, priority as u8));
-                    controllers_by_link_priority
-                        .entry(controlled.id)
-                        .or_default()[priority]
-                        .insert(owner.id);
-                    if maximum_frame < reachable_frame {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} maximum frame bound {maximum_frame} is below reachable frame size {reachable_frame} on controlled link {:?}",
-                            owner.id, controlled.id
-                        )));
-                    }
-                    if capacity == 0 || xon >= xoff || xoff > capacity {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} requires XON < XOFF <= capacity, got {xon} < {xoff} <= {}",
-                            owner.id, capacity
-                        )));
-                    }
-                    if occupancy > capacity {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} occupancy {occupancy} exceeds capacity {}",
-                            owner.id, capacity
-                        )));
-                    }
-                    if ingress.pause_asserted[priority] && occupancy <= xon {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} is asserted at occupancy {occupancy}, which is at or below XON {xon}",
-                            owner.id
-                        )));
-                    }
-                    if !ingress.pause_asserted[priority] && occupancy >= xoff {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} is unasserted at occupancy {occupancy}, at or above XOFF {xoff}",
-                            owner.id
-                        )));
-                    }
-                    let available = u128::from(capacity - xoff);
-                    let required_headroom = pfc_required_headroom_bytes(maximum_frame, line_bytes)
-                        .map_err(ValidationError::new)?;
-                    if available < required_headroom {
-                        return Err(ValidationError::new(format!(
-                            "switch node {:?} queue {queue_index} PFC priority {priority} has {available} bytes of headroom, below derived requirement {required_headroom}",
-                            owner.id
-                        )));
+                        let flow =
+                            flow(image, packet.flow).expect("packet validation established flow");
+                        Some((flow, packet))
+                    },
+                )
+                .map_err(|error| error.report(owner.id, queue_index, ingress))?;
+
+                for (priority, &xoff) in ingress.xoff_threshold_bytes.iter().enumerate() {
+                    if xoff != 0 {
+                        controlled_priorities.insert((controlled.id, priority as u8));
+                        controllers_by_link_priority
+                            .entry(controlled.id)
+                            .or_default()[priority]
+                            .insert(owner.id);
                     }
                 }
             }
@@ -2501,35 +2431,16 @@ pub(crate) fn expected_pause_parked(
     pfc: &crate::HostPfcState,
 ) -> [BTreeSet<usize>; 8] {
     let mut expected: [BTreeSet<usize>; 8] = Default::default();
-    for (position, generator) in state.generators.iter().enumerate() {
-        let FlowGeneratorKind::Roce(roce) = generator.kind else {
-            continue;
-        };
-        // A collective stage not yet released has never ticked, so no pause parked it.
-        if state.stage(position).is_some_and(|stage| !stage.activated) {
-            continue;
-        }
-        let Some(flow) = flow(image, generator.flow) else {
-            continue;
-        };
-        let class = usize::from(flow.priority);
-        let blocked = if let Some(credit) = pfc.credit.as_deref().copied() {
-            roce.next_psn < roce.pacer.total_bytes
-                && credit.available_credits
-                    < credit.packet_units(crate::roce::packet_size(&roce, roce.next_psn))
-        } else {
-            pfc.is_paused(class)
-        };
-        if blocked
-            && !roce.pacer_armed
-            && !roce.window_parked
-            && generator.next_emission.status != GeneratorStatus::Stopped
-            && roce.next_psn < roce.pacer.total_bytes
-            && roce.snd_una < roce.pacer.total_bytes
-        {
+    parked::inventory(
+        &state.generators,
+        &state.stages,
+        pfc.credit.as_deref().copied(),
+        |id| flow(image, id).map(|flow| flow.priority),
+        |class| pfc.is_paused(class),
+        &mut |class, position| {
             expected[class].insert(position);
-        }
-    }
+        },
+    );
     expected
 }
 

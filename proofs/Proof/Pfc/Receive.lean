@@ -119,19 +119,16 @@ private theorem waking (inp : Input port parent header p f)
     rw [ite_eq_right (by omega)]
     exact ⟨success, advance, [one], write, by simp [value]⟩
 
-/-- The shipped switch control step terminates on the supplied owner and
-packet views. No assumption says which controller releases the port, which
-waiter wins, or whether the origin cursor has room for another child. -/
-theorem receive_refines {T : Type} {lookup : ClassRead T} {ctx : T} {q : pfc.Waiting}
-    (inp : Input port parent header p f) (view : QueueView lookup ctx q p.waiting)
-    (children : Children) (space : children.val.length < Usize.max) :
-    ∃ actual out, pfc.Port.receive lookup port parent header q ctx children = ok (.Ok actual, out) ∧
-      Output p f q children actual out := by
+/-- Both roles assign the same controller bit and agree on the release edge.
+The queue-zero record has the same interpretation for either role. -/
+theorem apply_refines (inp : Input port parent header p f) :
+    ∃ edit, pfc.apply port.controllers port.paused port.queue_id parent header = ok edit ∧
+      RecordView edit.record (step .switch p f).record ∧
+      edit.released = released p f ∧ Mask edit.paused (f.maskAfter p.mask) := by
   have key : EventProof.key parent.key = f.event.key := congrArg DaysExecutor.Event.key inp.frame
   have node : parent.target.val = f.node := congrArg DaysExecutor.Event.target inp.frame
   have control : parent.key.origin_node.val = f.controller :=
     congrArg DaysExecutor.EventKey.originNode key
-  have consumed : parent.payload.val = f.payload := congrArg DaysExecutor.Event.payload inp.frame
   obtain ⟨after, assign, value⟩ := assign_refines p f port.controllers.deref parent.key.origin_node
     (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using inp.before) control inp.strict
     (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using inp.room)
@@ -140,8 +137,6 @@ theorem receive_refines {T : Type} {lookup : ClassRead T} {ctx : T} {q : pfc.Wai
         header.priority, if f.header.pause then .Pause else .Resume, port.controllers, after⟩
       (step .switch p f).record :=
     ⟨key, node, inp.queue, inp.link, control, inp.priority, rfl, inp.before, value⟩
-  have action : (if f.header.pause then ok PfcControlAction.Pause else ok PfcControlAction.Resume) =
-      ok (if f.header.pause then .Pause else .Resume) := by split <;> rfl
   have old : port.controllers.is_empty = ok (Pfc.eligible p.mask f.header.priority) :=
     empty_iff _ _ inp.before
   let free := Pfc.eligible (f.maskAfter p.mask) f.header.priority
@@ -155,24 +150,39 @@ theorem receive_refines {T : Type} {lookup : ClassRead T} {ctx : T} {q : pfc.Wai
     (core.convert.num.FromUsizeU8.from_val_eq _).trans inp.priority
   have index : port.paused.index_usize i = ok (!Pfc.eligible p.mask f.header.priority) := by
     simp only [Array.index_usize, Array.getElem?_Usize_eq, at_slot, inp.mask _ inp.bound]
+
+  have slot : core.convert.num.FromUsizeU8.from header.priority = i := rfl
+  have bit : decide (¬free = true) = !Pfc.eligible (f.maskAfter p.mask) f.header.priority := by
+    change decide (¬free = true) = !free
+    cases free <;> rfl
+  simp only [pfc.apply, inp.action, assign, bind_ok, old, new, release, lift, slot,
+    Array.index_mut_usize, index, bind_tc_ok, bit]
+  cases h : f.header.pause <;> simp only [h, Bool.false_eq_true, ↓reduceIte] at record ⊢ <;>
+    refine ⟨_, rfl, record, rfl, ?_⟩ <;> exact set_gate inp i at_slot
+
+/-- The shipped switch control step terminates on the supplied owner and
+packet views. No assumption says which controller releases the port, which
+waiter wins, or whether the origin cursor has room for another child. -/
+theorem receive_refines {T : Type} {lookup : ClassRead T} {ctx : T} {q : pfc.Waiting}
+    (inp : Input port parent header p f) (view : QueueView lookup ctx q p.waiting)
+    (children : Children) (space : children.val.length < Usize.max) :
+    ∃ actual out, pfc.Port.receive lookup port parent header q ctx children = ok (.Ok actual, out) ∧
+      Output p f q children actual out := by
+  obtain ⟨edit, runEdit, record, release, gates⟩ := apply_refines inp
+  have consumed : parent.payload.val = f.payload := congrArg DaysExecutor.Event.payload inp.frame
   have idle : core.option.Option.is_none port.in_service = p.busy.isNone := by
     rw [← inp.busy]
     simp [core.option.Option.is_none]
   obtain ⟨hit, reads, selected, first, cached⟩ :=
-    waiting_refines view (set_gate inp i at_slot) parent.target
+    waiting_refines view gates parent.target
   have quiet (no : wake p f = none) (n : Usize) (cost : q.order.isSome → n.val = 0) :
       Output p f q children ⟨_, parent.payload, p.ready, port.cursor, n, .Ok ()⟩ children :=
     ⟨record, consumed, by simp [step, no], cost, silent inp children no⟩
-  have slot : core.convert.num.FromUsizeU8.from header.priority = i := rfl
-  simp only [pfc.Port.receive, inp.action, assign, bind_ok, old, new, release, lift, slot,
-    Array.index_mut_usize, index, uncurry, idle, inp.ready, action, bind_tc_ok]
+  simp only [pfc.Port.receive, runEdit, bind_ok, release, idle, inp.ready]
   by_cases go : (released p f && p.busy.isNone && !p.ready) = true
   · have ⟨⟨last, available⟩, clear⟩ : (released p f ∧ p.busy.isNone) ∧ p.ready = false := by
       simpa using go
-    have bit : decide (¬free = true) = !Pfc.eligible (f.maskAfter p.mask) f.header.priority := by
-      change decide (¬free = true) = !free
-      cases free <;> rfl
-    simp only [last, available, clear, Bool.false_eq_true, ↓reduceIte, bit, selected,
+    simp only [last, available, clear, Bool.false_eq_true, ↓reduceIte, selected,
       bind_ok, core.result.Result.Insts.CoreOpsTry.branch]
     have chosen : hit.map (fun a => a.2.val) = wake p f := by
       have payload := congrArg (Option.map Prod.snd) first
@@ -198,15 +208,15 @@ variable {q : pfc.Waiting} {children out : Children} {actual : pfc.Step}
 
 /-- Applying the record's single membership edit to the observed pre-state
 gives exactly the post-state in that record, including repeated frames. -/
-theorem Output.controller_edit (output : Output p f q children actual out)
+theorem RecordView.controller_edit {actual : PfcControlTransitionRecord}
+    (row : RecordView actual (step .switch p f).record)
     (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·)) (id : NodeId) :
-    id ∈ actual.record.after_controllers.val ↔
-      if id = actual.record.controller then actual.record.action = .Pause
-      else id ∈ actual.record.before_controllers.val := by
+    id ∈ actual.after_controllers.val ↔
+      if id = actual.controller then actual.action = .Pause
+      else id ∈ actual.before_controllers.val := by
   have mem (v : alloc.vec.Vec NodeId) :
       id.val ∈ v.val.map (·.val) ↔ id ∈ v.val := by
     simp [List.mem_map, ← UScalar.eq_equiv]
-  have row := output.record
   rw [← mem, ← mem, row.after, row.before]
   simp only [UScalar.eq_equiv id, row.controller, row.action]
   change id.val ∈ (step .switch p f).port.mask.getD f.header.priority [] ↔
@@ -215,6 +225,13 @@ theorem Output.controller_edit (output : Output p f q children actual out)
     else id.val ∈ p.mask.getD f.header.priority []
   rw [step_controller_mem .switch p f _ (strict.imp Nat.ne_of_lt)]
   cases f.header.pause <;> simp
+
+theorem Output.controller_edit (output : Output p f q children actual out)
+    (strict : (p.mask.getD f.header.priority []).Pairwise (· < ·)) (id : NodeId) :
+    id ∈ actual.record.after_controllers.val ↔
+      if id = actual.record.controller then actual.record.action = .Pause
+      else id ∈ actual.record.before_controllers.val :=
+  output.record.controller_edit strict id
 
 /-- The only failure on these inputs is an attempted wake at the maximum cursor. -/
 theorem Output.success_iff (output : Output p f q children actual out)

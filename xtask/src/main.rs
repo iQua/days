@@ -403,6 +403,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // A host may have many queue pairs. DCQCN and RoCE transitions use keyed lookups through
     // the counted view. The DCQCN controller schedules no timer events of its own.
     "host_dcqcn_cnp_arrival",
+    "host_dcqcn_pacing_timer",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "host_roce_timeout",
@@ -432,10 +433,6 @@ const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
         scope: "host_retransmission_timeout",
         reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
-    },
-    AllowedTableScanner {
-        scope: "host_dcqcn_pacing_timer",
-        reason: "DCQCN only; DCQCN flows cannot be stages (collectives lower only over TCP)",
     },
 ];
 
@@ -545,6 +542,13 @@ fn run_audits(workspace: &Path) {
             HOST_STAGE_HANDLERS,
             SCALAR_TABLE_SCANNERS,
         ),
+        (
+            "executor/src/scalar/pfc/resume.rs",
+            &["receive_host", "restart_all", "restart_one"][..],
+            &[][..],
+        ),
+        ("executor/src/scalar/pfc.rs", &["finish"][..], &[][..]),
+        ("executor/src/scalar/pfc/park.rs", &["tick"][..], &[][..]),
     ] {
         if let Err(error) =
             audit_scalar_table_access(&workspace.join(file), stage_functions, scanners)
@@ -565,7 +569,7 @@ fn run_audits(workspace: &Path) {
     if failures.is_empty() {
         println!("legacy boundary audit: PASS");
         println!("semantic feature-gate audit: PASS");
-        println!("scalar table-access audit (scalar.rs, scalar/host.rs): PASS");
+        println!("scalar table-access audit (scalar.rs, scalar/host.rs, PFC host steps): PASS");
         println!("host-table scan audit (scalar/switch.rs, cpu.rs, stage_index.rs): PASS");
     } else {
         eprintln!("{}", failures.join("\n\n"));

@@ -481,6 +481,8 @@ struct HostView<'a> {
     in_service: &'a mut Option<PayloadId>,
     tx_ready_pending: &'a mut bool,
     next_payload_seq: &'a mut u64,
+    next_origin_seq: &'a mut u64,
+    packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
@@ -1373,11 +1375,19 @@ enum SwitchServicePlan {
     Head(Option<PacketDescriptor>),
     PfcFirst(Option<PfcSelection>),
     Eligible {
-        positions: Vec<usize>,
+        // Queue position, priority and ingress aligned with the scheduler's packet slice.
+        slots: Vec<(usize, usize, Option<LinkId>)>,
         packets: Vec<PacketDescriptor>,
-        priorities: Vec<usize>,
-        incoming_links: Vec<Option<LinkId>>,
     },
+}
+
+/// One route lookup supplies the flow, the ingress monitor's link and
+/// the outgoing queue. A source has no ingress and a sink has no egress.
+struct PacketHop<'a> {
+    flow: &'a crate::FlowDescriptor,
+    incoming: Option<LinkId>,
+    egress: Option<&'a crate::LinkDescriptor>,
+    next: Option<LinkId>,
 }
 
 /// The packet a `PfcFirst` plan serves: its queue position, record, PFC class and incoming link.
@@ -1944,7 +1954,7 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
-        self.packet_egress_at(packet, node)
+        Ok(self.packet_hop_at(packet, node)?.egress.map(|link| link.id))
     }
 
     pub(crate) fn packet_incoming_link(
@@ -2144,6 +2154,7 @@ impl<'image> TransitionState<'image> {
             stages,
             tcp_receivers,
             next_payload_seq,
+            next_origin_seq,
             sourced_packets,
             received_packets,
             pfc,
@@ -2151,6 +2162,7 @@ impl<'image> TransitionState<'image> {
             ..
         } = state;
         let view = HostView {
+            packets: &self.packets,
             generators: ProbedTable::new(generators, generator_reads),
             stages: ProbedTable::new(stages, stage_reads),
             tcp_receivers: ProbedTable::new(tcp_receivers, receiver_reads),
@@ -2158,6 +2170,7 @@ impl<'image> TransitionState<'image> {
             in_service,
             tx_ready_pending,
             next_payload_seq,
+            next_origin_seq,
             sourced_packets,
             received_packets,
             egress_link: *egress_link,
@@ -2195,9 +2208,17 @@ impl<'image> TransitionState<'image> {
     }
 
     fn switch_state(&self, node: NodeDescriptor) -> Result<&SwitchState, ExecutionError> {
+        self.switch_slot_and_state(node).map(|(_, state)| state)
+    }
+
+    fn switch_slot_and_state(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<(usize, &SwitchState), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
         self.switch_states
             .get(state_slot)
+            .map(|state| (state_slot, state))
             .ok_or(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
@@ -2216,7 +2237,7 @@ impl<'image> TransitionState<'image> {
         if node.kind != NodeKind::Switch {
             return Ok(None);
         }
-        let Some(egress_link) = self.packet_egress_at(packet, node.id)? else {
+        let Some(egress_link) = self.packet_egress_link(packet, node.id)? else {
             return Ok(None);
         };
         let queue_slot = self
@@ -2332,9 +2353,8 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only: records the FIFO, WFQ or SP service start the `TxReady` at `key` just
-    /// performed at queue `queue_slot` of `node`: the packet it put in service, and the time the
-    /// transmission completes (the time `switch_tx_ready` gives the `TxComplete` it emits).
+    /// Full mode records the selected packet and its completion time.
+    /// WFQ also lists the remaining queue in order, with tags and PFC classes.
     #[cold]
     #[inline(never)]
     fn observe_service_start(
@@ -2342,51 +2362,22 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
         queue_slot: usize,
         key: EventKey,
+        selected: &PacketDescriptor,
     ) -> Result<(), ExecutionError> {
         let queue = &self.switch_state(node)?.queues[queue_slot];
-        if !matches!(
-            queue.scheduler,
-            SchedulerKind::Fifo
-                | SchedulerKind::StaticPriority { .. }
-                | SchedulerKind::WeightedFairQueue(_)
-        ) {
+        if !scheduler_serves_head(&queue.scheduler) {
             return Ok(());
         }
         let (Some(served), Some(egress_link)) = (queue.in_service, queue.egress_link) else {
             return Err(ExecutionError::InvalidSchedulerState(node.id));
         };
-        let served = self.packet(served)?;
+        debug_assert_eq!(served, selected.id);
+        let selected = *selected;
         let link = self.link(egress_link)?;
         let departure_time_ns = link
-            .arrival_time_ns(key.time_ns, served.size_bytes)?
+            .arrival_time_ns(key.time_ns, selected.size_bytes)?
             .checked_sub(link.propagation_ns)
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
-        self.observe_scheduler_service_start(
-            node,
-            queue_slot,
-            key,
-            served,
-            egress_link,
-            departure_time_ns,
-        )
-    }
-
-    /// Full observation only: records a service start at a FIFO, WFQ or SP
-    /// queue, after the selection. The WFQ record lists the served packet and then every packet
-    /// still waiting, in queue order, each with its finish tag and PFC class, and the PFC
-    /// priorities paused at the egress. The FIFO and SP records carry the time the transmission
-    /// completes.
-    fn observe_scheduler_service_start(
-        &mut self,
-        node: NodeDescriptor,
-        queue_slot: usize,
-        key: EventKey,
-        selected: PacketDescriptor,
-        egress_link: LinkId,
-        departure_time_ns: u64,
-    ) -> Result<(), ExecutionError> {
-        let queue = &self.switch_state(node)?.queues[queue_slot];
-        let link = self.link(egress_link)?;
         let record = match &queue.scheduler {
             SchedulerKind::Fifo => self.fifo_record(
                 crate::FifoTransitionKind::Schedule { departure_time_ns },
@@ -2510,33 +2501,36 @@ impl<'image> TransitionState<'image> {
     fn switch_sp_insertion_position(
         &self,
         node: NodeDescriptor,
-        egress_link: Option<LinkId>,
+        queue: &crate::SwitchQueueState,
         incoming_flow: FlowId,
     ) -> Result<Option<usize>, ExecutionError> {
-        let queue = self
-            .switch_state(node)?
-            .queues
-            .iter()
-            .find(|queue| queue.egress_link == egress_link)
-            .ok_or(ExecutionError::MissingSwitchQueue {
-                node: node.id,
-                egress_link,
-            })?;
         let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
             return Ok(None);
         };
         let incoming_class = scheduler_class(incoming_flow, priorities.len())
             .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
         let incoming_priority = priorities[incoming_class];
-        for (position, payload) in queue.queue.iter().enumerate() {
-            let queued = self.packet(*payload)?;
-            let queued_class = scheduler_class(queued.flow, priorities.len())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            if priorities[queued_class] < incoming_priority {
-                return Ok(Some(position));
+        // Equal priorities stay ahead. Read both halves in order, stopping
+        // at the first lower priority or the first missing packet.
+        let read = self.packets.indexed_reader();
+        let mut position = 0;
+        let (left, right) = queue.queue.as_slices();
+        for run in [left, right] {
+            for &payload in run {
+                let queued = match &read {
+                    Some(indexed) => indexed(payload),
+                    None => self.packets.get(&payload),
+                }
+                .ok_or(ExecutionError::UnknownPacket(payload))?;
+                let queued_class = scheduler_class(queued.descriptor.flow, priorities.len())
+                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+                if priorities[queued_class] < incoming_priority {
+                    return Ok(Some(position));
+                }
+                position += 1;
             }
         }
-        Ok(Some(queue.queue.len()))
+        Ok(Some(position))
     }
 
     fn local_state_slot(&self, node: NodeDescriptor) -> Result<usize, ExecutionError> {
@@ -2664,34 +2658,25 @@ impl<'image> TransitionState<'image> {
         Ok(reads)
     }
     #[cfg_attr(feature = "viz", inline(always))]
-    fn link(&self, id: LinkId) -> Result<crate::LinkDescriptor, ExecutionError> {
+    fn link(&self, id: LinkId) -> Result<&'image crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
-            .copied()
             .ok_or(ExecutionError::UnknownLink(id))
     }
 
-    fn packet_size(&self, id: PayloadId) -> Result<u64, ExecutionError> {
-        Ok(self.packet(id)?.size_bytes)
-    }
-
     fn packet(&self, id: PayloadId) -> Result<PacketDescriptor, ExecutionError> {
-        self.packets
-            .get(&id)
-            .map(|packet| packet.descriptor)
-            .ok_or(ExecutionError::UnknownPacket(id))
+        resident_packet(&self.packets, id)
     }
 
-    fn flow(&self, id: FlowId) -> Result<&crate::FlowDescriptor, ExecutionError> {
-        indexed_lookup(&self.image.flows, id.0, |flow| flow.id == id)
-            .ok_or(ExecutionError::UnknownFlow(id))
+    fn flow(&self, id: FlowId) -> Result<&'image crate::FlowDescriptor, ExecutionError> {
+        image_flow(self.image, id)
     }
 
     #[inline(always)]
-    fn packet_egress_at(
+    fn packet_hop_at(
         &self,
         packet: PacketDescriptor,
         node: NodeId,
-    ) -> Result<Option<LinkId>, ExecutionError> {
+    ) -> Result<PacketHop<'image>, ExecutionError> {
         let flow = self.flow(packet.flow)?;
 
         let route = if packet.kind.is_data() {
@@ -2699,11 +2684,22 @@ impl<'image> TransitionState<'image> {
         } else {
             &flow.reverse_route
         };
-        for link_id in route {
+        // The next link's source names the logical port, even when a
+        // physical switch has multiple egress processes. Validated routes
+        // visit each physical switch once, so its predecessor is unique.
+        let mut incoming = None;
+        let mut links = route.iter();
+        while let Some(link_id) = links.next() {
             let link = self.link(*link_id)?;
             if link.source == node {
-                return Ok(Some(link.id));
+                return Ok(PacketHop {
+                    flow,
+                    incoming,
+                    egress: Some(link),
+                    next: links.next().copied(),
+                });
             }
+            incoming = Some(*link_id);
         }
         let terminal = if packet.kind.is_data() {
             flow.target
@@ -2711,7 +2707,12 @@ impl<'image> TransitionState<'image> {
             flow.source
         };
         if terminal == node {
-            return Ok(None);
+            return Ok(PacketHop {
+                flow,
+                incoming,
+                egress: None,
+                next: None,
+            });
         }
         Err(ExecutionError::FlowRouteMiss {
             flow: flow.id,
@@ -2745,15 +2746,6 @@ impl<'image> TransitionState<'image> {
         Ok(None)
     }
 
-    fn packet_remote_target(
-        &self,
-        payload: PayloadId,
-        egress: LinkId,
-    ) -> Result<NodeId, ExecutionError> {
-        let packet = self.packet(payload)?;
-        self.packet_remote_target_for(packet, egress)
-    }
-
     #[inline(always)]
     fn packet_remote_target_for(
         &self,
@@ -2772,10 +2764,20 @@ impl<'image> TransitionState<'image> {
                 node: self.link(egress)?.source,
             });
         };
-        if let Some(next) = route.get(index + 1) {
-            return Ok(self.link(*next)?.source);
+        self.route_target(flow, packet.kind, route.get(index + 1).copied())
+    }
+
+    #[inline]
+    fn route_target(
+        &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        next: Option<LinkId>,
+    ) -> Result<NodeId, ExecutionError> {
+        if let Some(next) = next {
+            return Ok(self.link(next)?.source);
         }
-        Ok(if packet.kind.is_data() {
+        Ok(if kind.is_data() {
             flow.target
         } else {
             flow.source
@@ -2817,12 +2819,15 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
+    #[inline(always)]
     fn record_sourced(
         &mut self,
         node: NodeId,
         packet: PacketDescriptor,
     ) -> Result<(), ExecutionError> {
-        self.observe_packet(packet);
+        if self.observation_mode == ObservationMode::Full {
+            self.observe_packet(packet);
+        }
         add_summary(&mut self.summary.sourced_packets, 1, node)?;
         add_summary(&mut self.summary.sourced_bytes, packet.size_bytes, node)
     }
@@ -2834,7 +2839,9 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         event_key: EventKey,
     ) -> Result<(), ExecutionError> {
-        self.observe_packet(packet);
+        if self.observation_mode == ObservationMode::Full {
+            self.observe_packet(packet);
+        }
         add_summary(&mut self.summary.departed_packets, 1, node)?;
         add_summary(&mut self.summary.departed_bytes, packet.size_bytes, node)?;
         if self.observation_mode == ObservationMode::Full {
@@ -2870,7 +2877,9 @@ impl<'image> TransitionState<'image> {
         event_key: EventKey,
         disposition: ArrivalDisposition,
     ) -> Result<(), ExecutionError> {
-        self.observe_packet(packet);
+        if self.observation_mode == ObservationMode::Full {
+            self.observe_packet(packet);
+        }
         let (packets, bytes) = match disposition {
             ArrivalDisposition::Admitted => (
                 &mut self.summary.admitted_packets,
@@ -2921,20 +2930,21 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
+    /// Full mode retains the packet before the fallible summary updates.
+    #[cold]
+    #[inline(never)]
     fn observe_packet(&mut self, packet: PacketDescriptor) {
-        if self.observation_mode == ObservationMode::Full {
-            self.observed_packets
-                .entry(packet.id)
-                .and_modify(|observed| observed.ecn_marked |= packet.ecn_marked)
-                .or_insert(packet);
-        }
+        self.observed_packets
+            .entry(packet.id)
+            .and_modify(|observed| observed.ecn_marked |= packet.ecn_marked)
+            .or_insert(packet);
     }
 
     fn start_transmission(
         &mut self,
         node: NodeId,
         payload: PayloadId,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<PacketDescriptor, ExecutionError> {
         let packet = self
             .packets
             .get_mut(&payload)
@@ -2943,7 +2953,7 @@ impl<'image> TransitionState<'image> {
             .transmitters
             .checked_add(1)
             .ok_or(ExecutionError::CounterOverflow(node))?;
-        Ok(())
+        Ok(packet.descriptor)
     }
 
     fn finish_transmission(
@@ -3315,10 +3325,7 @@ fn wfq_enqueue(
         wfq_advance_virtual_time(state, arrival_time_ns, rate_bps, node)?;
     }
 
-    let virtual_start = state
-        .virtual_time
-        .clone()
-        .max(state.finish_times[class].clone());
+    let virtual_start = (&state.virtual_time).max(&state.finish_times[class]);
     let service = Ratio::new(
         BigUint::from(packet.size_bytes) * BigUint::from(8_u8),
         BigUint::from(state.weights[class]),
@@ -3326,19 +3333,19 @@ fn wfq_enqueue(
     let finish = virtual_start + service;
     state.finish_times[class] = finish.clone();
 
+    // Walk both contiguous pieces in queue order. Unchecked callers can
+    // supply an unsorted queue or missing tags, so the first error matters.
+    let (left, right) = queue.as_slices();
     let mut position = queue.len();
-    for (index, queued) in queue.iter().enumerate() {
-        let queued_finish =
-            state
-                .packet_finish_times
-                .get(queued)
-                .ok_or(ExecutionError::MissingWfqFinishTag {
-                    node,
-                    payload: *queued,
-                })?;
-        if queued_finish > &finish {
-            position = index;
-            break;
+    'search: for (offset, block) in [(0, left), (left.len(), right)] {
+        for (i, &payload) in block.iter().enumerate() {
+            let Some(tag) = state.packet_finish_times.get(&payload) else {
+                return Err(ExecutionError::MissingWfqFinishTag { node, payload });
+            };
+            if tag > &finish {
+                position = offset + i;
+                break 'search;
+            }
         }
     }
     if state
@@ -3704,11 +3711,11 @@ const fn dcqcn_record(
 /// Settle the queue pair's status and mirror its outstanding bytes in both feedback counters.
 fn settle_roce_sender(
     generator: &mut crate::FlowGeneratorState,
-    roce: &crate::RoceGenerator,
+    sender: &crate::RoceGenerator,
     parked_status: GeneratorStatus,
 ) {
-    generator.next_emission.status = crate::roce::settled_status(roce, parked_status);
-    let outstanding = generator.bytes_emitted - roce.snd_una;
+    generator.next_emission.status = crate::roce::settled_status(sender, parked_status);
+    let outstanding = generator.bytes_emitted - sender.snd_una;
     generator.feedback.outstanding_bytes = outstanding;
     generator.feedback.unacknowledged_bytes = outstanding;
 }
@@ -3804,7 +3811,7 @@ fn recheck_window_park_due(
 /// generator `Stopped`.
 fn restart_roce_pacer(
     generator: &mut crate::FlowGeneratorState,
-    roce: &mut crate::RoceGenerator,
+    sender: &mut crate::RoceGenerator,
     now_ns: u64,
     stop_time_ns: u64,
     feedback: bool,
@@ -3813,24 +3820,24 @@ fn restart_roce_pacer(
     ROCE_RESTART_CALLS.with(|calls| calls.set(calls.get() + 1));
     // Every restart attempt ends a window park, except feedback at or before the floor
     // that finds the window still bound with no due variable-window rate change.
-    let window_parked = std::mem::replace(&mut roce.window_parked, false);
-    if roce.pacer_armed
-        || roce.next_psn >= roce.pacer.total_bytes
-        || roce.snd_una >= roce.pacer.total_bytes
+    let window_parked = std::mem::replace(&mut sender.window_parked, false);
+    if sender.pacer_armed
+        || sender.next_psn >= sender.pacer.total_bytes
+        || sender.snd_una >= sender.pacer.total_bytes
     {
         return Ok(None);
     }
     if feedback && window_parked {
         let floor = generator.next_emission.departure_time_ns;
         if now_ns <= floor {
-            if crate::roce::window_bound(roce)
-                && !(roce.variable_window && roce.controller.due_ns() <= floor)
+            if crate::roce::window_bound(sender)
+                && !(sender.variable_window && sender.controller.due_ns() <= floor)
             {
-                roce.window_parked = true;
+                sender.window_parked = true;
                 return Ok(None);
             }
             if floor <= stop_time_ns {
-                roce.pacer_armed = true;
+                sender.pacer_armed = true;
                 return Ok(Some(floor));
             }
             generator.next_emission.status = GeneratorStatus::Stopped;
@@ -3842,39 +3849,19 @@ fn restart_roce_pacer(
         // credits one interval as every tick does. The floor (a window-blocked tick or a closing
         // send's would-be next tick) lay at least one interval after the last crediting tick, and
         // `now_ns > floor`, so crediting ticks stay at least one interval apart.
-        roce.pacer.first_pacing_time_ns = now_ns;
+        sender.pacer.first_pacing_time_ns = now_ns;
         now_ns
     } else {
-        crate::roce::restart_time_ns(roce, now_ns)
+        crate::roce::restart_time_ns(sender, now_ns)
             .ok_or(ExecutionError::GeneratorTimeOverflow(generator.flow))?
     };
     generator.next_emission.departure_time_ns = time_ns;
     if time_ns <= stop_time_ns {
-        roce.pacer_armed = true;
+        sender.pacer_armed = true;
         Ok(Some(time_ns))
     } else {
         generator.next_emission.status = GeneratorStatus::Stopped;
         Ok(None)
-    }
-}
-
-/// Remove a pair from the host's parked list on restart or completion after an ACK, NACK or
-/// timeout. If link flow control still blocks the restarted tick, the pacer parks again.
-fn leave_parked_list(
-    pfc: &mut Option<Box<crate::HostPfcState>>,
-    data_class: u8,
-    position: usize,
-    generator: &crate::FlowGeneratorState,
-    roce: &crate::RoceGenerator,
-) {
-    if let Some(pfc) = pfc.as_deref_mut() {
-        let restartable = !roce.pacer_armed
-            && generator.next_emission.status != GeneratorStatus::Stopped
-            && roce.next_psn < roce.pacer.total_bytes
-            && roce.snd_una < roce.pacer.total_bytes;
-        if !restartable {
-            pfc.pause_parked[usize::from(data_class)].remove(&position);
-        }
     }
 }
 
@@ -3908,11 +3895,27 @@ fn unloaded_round_trip_ns(
     Ok(total)
 }
 
+fn resident_packet(
+    packets: &PacketStore<ResidentPacket>,
+    id: PayloadId,
+) -> Result<PacketDescriptor, ExecutionError> {
+    packets
+        .get(&id)
+        .map(|packet| packet.descriptor)
+        .ok_or(ExecutionError::UnknownPacket(id))
+}
+
+fn image_flow(
+    image: &SimulationImage,
+    flow: FlowId,
+) -> Result<&crate::FlowDescriptor, ExecutionError> {
+    indexed_lookup(&image.flows, flow.0, |descriptor| descriptor.id == flow)
+        .ok_or(ExecutionError::UnknownFlow(flow))
+}
+
 /// A flow's data priority, read from the image (no executor borrow).
 fn image_flow_priority(image: &SimulationImage, flow: FlowId) -> Result<u8, ExecutionError> {
-    indexed_lookup(&image.flows, flow.0, |descriptor| descriptor.id == flow)
-        .map(|descriptor| descriptor.priority)
-        .ok_or(ExecutionError::UnknownFlow(flow))
+    Ok(image_flow(image, flow)?.priority)
 }
 
 /// A queue-pair sender record of the pinned schema.
@@ -3924,7 +3927,7 @@ fn roce_sender_record(
     kind: crate::RoceSenderKind,
     park: Option<crate::roce::TickPark>,
     data_class: u8,
-    roce: &crate::RoceGenerator,
+    sender: &crate::RoceGenerator,
     rate_bps: Option<u64>,
     input: Option<crate::RoceAckHeader>,
     emitted: Option<crate::RoceEmission>,
@@ -3937,25 +3940,25 @@ fn roce_sender_record(
             node,
             flow,
             kind,
-            class_paused: park == Some(crate::roce::TickPark::ClassPaused),
-            window_blocked: park == Some(crate::roce::TickPark::WindowBlocked),
+            class_paused: matches!(park, Some(crate::roce::TickPark::ClassPaused)),
+            window_blocked: matches!(park, Some(crate::roce::TickPark::WindowBlocked)),
             data_class,
-            mtu_bytes: roce.pacer.mtu_bytes,
-            total_bytes: roce.pacer.total_bytes,
-            pacing_interval_ns: roce.pacer.pacing_interval_ns,
-            rto_ns: roce.rto_ns,
-            window_bytes: roce.window_bytes,
-            variable_window: roce.variable_window,
-            maximum_rate_bps: roce.controller.config.maximum_rate_bps,
-            initial_rate_bps: roce.controller.config.initial_rate_bps,
-            congestion_control: roce.congestion_control,
+            mtu_bytes: sender.pacer.mtu_bytes,
+            total_bytes: sender.pacer.total_bytes,
+            pacing_interval_ns: sender.pacer.pacing_interval_ns,
+            rto_ns: sender.rto_ns,
+            window_bytes: sender.window_bytes,
+            variable_window: sender.variable_window,
+            maximum_rate_bps: sender.controller.config.maximum_rate_bps,
+            initial_rate_bps: sender.controller.config.initial_rate_bps,
+            congestion_control: sender.congestion_control,
             rate_bps,
             input_acknowledgment: input.map(|header| header.acknowledgment),
             input_ce_echo: input.map(|header| header.ce_echo),
             emitted,
             before,
             after,
-            controller_due_ns: roce.controller.due_ns(),
+            controller_due_ns: sender.controller.due_ns(),
         },
     ))
 }
@@ -4009,37 +4012,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pfc_ingress_uses_the_flow_resolved_for_priority() {
-        use super::{ExecutionError, LinkId, NodeId, ObservationMode, PacketKind};
-
-        let image = crate::cpu::target_interleaved_outbox_image();
-        let mut flow = image.flows[0].clone();
-        flow.reverse_route = vec![LinkId(4)];
-        let mut missing = image.clone();
-        missing.flows.clear();
-        let mut state = TransitionState::new(&image, ObservationMode::Summary).unwrap();
-        // A missing flow table catches a second lookup after class resolution.
-        state.image = &missing;
-        // The next hop's source identifies this switch, even on a split physical link.
-        assert_eq!(
-            state.packet_incoming_link_at(&flow, PacketKind::Data, NodeId(2)),
-            Ok(Some(LinkId(0)))
-        );
-        assert_eq!(
-            state.packet_incoming_link_at(&flow, PacketKind::Data, NodeId(1)),
-            Ok(None)
-        );
-        assert_eq!(
-            state.packet_incoming_link_at(&flow, PacketKind::Feedback, flow.source),
-            Ok(Some(LinkId(4)))
-        );
-        assert_eq!(
-            state.packet_incoming_link(image.initial_packets[0], NodeId(2)),
-            Err(ExecutionError::UnknownFlow(flow.id))
-        );
-    }
-
     /// See `switch_pfc_remote_arrival`: the PFC and credit handlers stay out of `dispatch`.
     #[test]
     fn switch_pfc_remote_arrival_stays_out_of_line() {
@@ -4074,8 +4046,12 @@ mod tests {
             "`packet_remote_target_for` must stay #[inline(always)]"
         );
         assert!(
-            source.contains("    #[inline(always)]\n    fn packet_egress_at("),
-            "`packet_egress_at` must stay #[inline(always)]"
+            source.contains("    #[inline(always)]\n    fn packet_hop_at("),
+            "`packet_hop_at` must stay #[inline(always)]"
+        );
+        assert!(
+            source.contains("    #[inline(always)]\n    fn record_sourced("),
+            "`record_sourced` must stay #[inline(always)]"
         );
         assert!(
             source.contains("    #[inline(always)]\n    fn record_arrival("),

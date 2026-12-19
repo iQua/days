@@ -196,3 +196,22 @@ fn roce_ring_all_reduce_stage_path_visits_per_event_do_not_grow_with_ranks() {
     };
     check("roce_ring_all_reduce", run(SMALL_RANKS), run(LARGE_RANKS));
 }
+
+/// In this run both first ticks lack enough credit to send a packet.
+/// Each must resolve its owner once, without a second search or a table scan.
+#[test]
+fn blocked_dcqcn_ticks_use_one_keyed_lookup_each() {
+    let mut image = days::scenario::compile_config(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("configs/dcqcn_controller/dcqcn_mlx_blocked.toml"),
+    )
+    .unwrap();
+    assert_eq!(image.initial_events.len(), 2);
+    image.stop_time_ns = image.initial_events[0].key.time_ns;
+    validate(&image, Backend::Scalar).unwrap();
+    let (result, dispatches, visits) =
+        run_scalar_counting_stage_scans_for_testing(&image, ObservationMode::Summary).unwrap();
+    assert_eq!(result.summary.sourced_packets, 0);
+    assert_eq!(dispatches, 2);
+    assert_eq!(visits, dispatches);
+}
