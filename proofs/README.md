@@ -58,6 +58,27 @@ queue. The proof needs room for one more controller and one more child.
 The host implementation, persistent storage and cache maintenance, packet
 lookup, control generation, admission and complete trace replay remain open.
 
+## Random endpoints
+
+[The endpoint specification](Proof/Endpoints/Spec.lean) gives the admission
+rules and half-network stride. [Grid](Proof/Endpoints/Grid.lean) checks the
+uniform host count including multiplication overflow and the strict u32
+limit. [Sample](Proof/Endpoints/Sample.lean) proves the complete
+[sampler](../src/topos/build/endpoints.rs) for every admitted list of unique
+host identities and every draw meeting the rand 0.10.5 output contracts.
+The two operations of `Draws` supply a permutation or two distinct in-range
+positions. Workload generation and seed expansion are outside the claim.
+
+- Both refusals preserve the generator. Each independent pair uses one
+  draw, and the proof relates the ordered calls to the returned state.
+- Distinct-source mode takes one full shuffle, including for an empty set.
+  [Stride](Proof/Endpoints/Stride.lean) gives the exact offset, distinct
+  endpoints in each pair and uniqueness in each column for any valid prefix.
+
+The proof starts with the configured host list and sampling mode. The caller
+checks identity uniqueness. Ordering and assembling multiple declarations
+and structural pairings are separate from this result.
+
 ## Reproduce
 
 Use Git, rustup, elan, jq, ripgrep and a C/C++ build environment. Building
@@ -90,13 +111,14 @@ control arrivals to [Lean](CheckControl.lean) for comparison. The inputs
 come from the pre-state and the incoming event. The checks include
 controller sets, sender restarts and the entire ordered child list.
 
-The check runs Charon on the locked `days-executor` library in this
-checkout, with default features and checked arithmetic. Aeneas translates
-the full selected graph. The check rejects external templates and requires
-byte-for-byte matches for [RawTypes.lean](Proof/Time/RawTypes.lean) and
-[Funs.lean](Proof/Time/Funs.lean), including source locations. When the
-Rust sources move or change, run `./proofs/extract.sh --write`, inspect
-both diffs and rerun the check. Never edit generated Lean by hand.
+The check runs Charon on the locked `days-executor` and `days` libraries
+in this checkout, with default features and checked arithmetic. Aeneas
+translates the [Time](Proof/Time/roots) and [Endpoints](Proof/Endpoints/roots)
+roots. The check rejects translation errors and external templates and
+requires byte-for-byte matches for each group's generated types and
+functions, including source locations. When the Rust sources move or
+change, run `./proofs/extract.sh --write`, inspect the diffs and rerun
+the check. Never edit generated Lean by hand.
 
 The translation assumes the pinned tools and Aeneas’s Lean library.
 [Types.lean](Proof/Time/Types.lean) gives the name `TryFromIntError` to the
