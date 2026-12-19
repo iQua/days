@@ -10,6 +10,8 @@ cannot establish that it came from a particular simulation.
 
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
+- The [shared-type check](share-types.py) that identifies the compiler's
+  four collective enums with the executor's after comparing both extractions.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and

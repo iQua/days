@@ -48,10 +48,14 @@ extract() {
   aeneas -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
-  # No external templates, omitted functions or post-processing of generated Lean.
+  # No external templates or omitted functions.
   if [[ -n $(find "$dir" "$scratch/$dir" -name '*External*' -print) ]]; then
     echo "Unexpected external definitions in $dir" >&2
     exit 1
+  fi
+  # Check both fresh outputs before sharing declarations across crates.
+  if [[ $1 == Endpoints ]]; then
+    python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/$dir/Types.lean"
   fi
   if [[ $mode == --write ]]; then
     cp "$scratch/$dir/Types.lean" "$dir/$3.lean"

@@ -188,12 +188,21 @@ controller sets, sender restarts and the entire ordered child list.
 The check runs Charon on the locked `days-executor` and `days` libraries
 in this checkout, with default features and checked arithmetic. Aeneas
 translates the [Time](Proof/Time/roots), [Endpoints](Proof/Endpoints/roots)
-and [Shortest](Proof/Shortest/roots)
-roots. The check rejects translation errors and external templates and
-requires byte-for-byte matches for each group's generated types and
-functions, including source locations. When the Rust sources move or
-change, run `./proofs/extract.sh --write`, inspect the diffs and rerun
-the check. Never edit generated Lean by hand.
+and [Shortest](Proof/Shortest/roots) roots. The check rejects translation
+errors and external templates.
+
+Time and Endpoints both extract the four collective enums from
+`executor/src/image.rs`. Aeneas gives their discriminant instances the same
+Lean names. [The extraction check](share-types.py) compares the two fresh
+declarations by Rust path, source start, `u8` representation and ordered
+fieldless variants. It rejects any disagreement or unsupported syntax,
+then replaces only those four Endpoints definitions with aliases of the
+Time types. The linked file records the SHA-256 of the raw compiler output.
+
+CI compares the resulting type files and the unmodified function files
+byte for byte, including source locations. When Rust changes, run
+`./proofs/extract.sh --write`, inspect the diffs and rerun the check.
+Never edit generated Lean by hand.
 
 The translation assumes the pinned tools and Aeneas’s Lean library.
 [Types.lean](Proof/Time/Types.lean) gives the name `TryFromIntError` to the
