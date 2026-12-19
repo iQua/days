@@ -41,9 +41,12 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
-- [PFC](Proof/Pfc/ASSUMPTIONS.md) remains open. The ordering check
-  covers an active class with resolved pending traffic and port times.
-  The full validator must still supply these inputs and the frame bounds.
+- [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
+  the admission and port statements. They require complete image
+  enumerations, consistent queue and store views, ordinary transport
+  and scheduling inputs, and delivery of the same events and descriptors.
+  The static dependency check gives no runtime progress guarantee.
+  The typed row results do not authenticate a standalone log.
 - TailDrop covers the admission decision after the PFC gate, including
   counter errors. FIFO service and trace completeness remain open.
 - [Distinct-source sampling and canonical flow sets](Proof/Endpoints/ASSUMPTIONS.md)

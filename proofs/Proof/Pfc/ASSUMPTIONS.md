@@ -1,10 +1,56 @@
-# PFC checkpoint order and role assumptions
+# Priority flow control
 
-The statements cover every input meeting the indicated premises.
-[The trust boundary](../../THREAT_MODEL.md) applies. The control,
-threshold, ingress and host specifications give sources and differences
-from IEEE 802.1Qbb. The [checkpoint convention](InFlight.lean) is a Days
-rule for importing PAUSE and RESUME assignments.
+The [audited statements](../../Audit.lean) cover the PFC decisions and
+effects of each role on **every admitted input** satisfying its premises,
+including imported checkpoints. The specifications cite IEEE 802.1Qbb
+and describe Days' edge-triggered XOFF and XON, independent controllers
+and dedicated reverse lanes. Days has no pause quanta or expiry timers.
+The [trust boundary](../../THREAT_MODEL.md) applies.
+
+## Inputs shared by the roles
+
+- A role sees the actual owner, event key, port, route and packet, flow
+  and channel descriptors. A successful lookup returns the indicated
+  entry. Priorities are below eight. Links have positive rates. Node,
+  flow, packet and class indices refer to the indicated image and the
+  current route position. The validator and dispatcher supply these
+  bindings, including the separation of service packets and controls.
+- The [extraction](../Time/roots) uses checked machine words. The
+  specifications count in ℕ, including sums wider than the counters.
+  Collection operations obey their contracts for lookup, ordered
+  enumeration, mutation, length and capacity. Allocations succeed.
+  Physical queue slices occur in order. Sorted sets contain each ID
+  once. The caller supplies the actual record sink, next origin and
+  child buffer with space to append. Checked protocol errors have the
+  individual effect prefixes stated by the theorems.
+
+## Admission and available work
+
+- [Admission](Validated.lean) takes the ordered calls on all owned
+  monitors, lanes and raw arrivals. The outer validator must enumerate
+  them completely, including repeated events, and supply the real
+  table reads, writes, slot keys and cached counts. The
+  [registry](ForecastRegistry.lean) gives unique controllers and
+  installed lanes. The [journal](ValidatedCheckpoint.lean) collects the
+  imported assignments. [Headroom](ForecastAdmission.lean) uses the
+  frame bound derived from the route and resident traffic.
+- The ordinary image supplies both directional lists of consecutive
+  crossings, current packet positions, source and receiver state,
+  bounds on remaining transport work, and consistent service and
+  pending-event counts. The [work pass](ForecastPass.lean) accounts
+  for activity and totals by owner and channel. For a prefix of a run,
+  every charged packet occurrence must be covered by that inventory.
+  [Publication](SwitchCapacity.lean) uses the prior service, timer,
+  elapsed-time and ordinary emission bounds, the initial payload IDs
+  and the sequence of actual writes. [The issue bound](ForecastIssue.lean)
+  then gives space in the clock and origin words and a fresh payload.
+- [Dependencies](Scope.lean) use all controlled link/class pairs, both
+  declared directions of each flow and the remaining reverse suffix for
+  generic feedback. Given complete route and packet iteration and the
+  set and map contracts, [validation](ScopeValidation.lean) decides
+  the finite acyclicity criterion. This is a static property of that
+  graph. [Readiness](ReadyRefinement.lean) checks the idle service
+  obligation for both queue slices and the actual controller sets.
 
 ## Checkpoint order
 
@@ -32,26 +78,50 @@ rule for importing PAUSE and RESUME assignments.
   that prefix, the same controller and event phase, and a fresh origin
   sequence. It covers equal-time deliveries. Subsequent commands use
   the [transmitter ordering theorem](ThresholdLink.lean).
-- The [CI witness](InFlightWitness.lean) checks an admitted, unedited
-  FIFO cut. It also checks two external schedules at and one nanosecond
-  beyond the boundary. [Mutation tests](../../mutate-pfc.sh) cover
-  capacity, frame size, pause gating and release ordering.
+- [The order result](ForecastOrder.lean) obtains the relevant
+  activity and imported deadline from the sparse passes. The actual
+  service and wire occurrences above remain execution premises.
 
-## Remaining connections
+## Port transitions
 
-Ingress admission uses two ordered slices of the physical queue,
-resolved descriptors and a supplied frame bound. The threshold step
-uses the selected packet and the queue policy's actual reply. The
-transmitter requires the resolved channel, packet-store contract and
-room to append. Reception uses matching controller sets, masks, queue
-and index views. Host restart uses the actual parked inventory, the
-sender and controller bounds, positive intervals and the ordered
-effects of prior transport decisions. Allocation and collection
-operations use their stated library contracts.
+- [Reception](Reception.lean) takes matching controller sets, mask,
+  resident queue and optional FIFO index or parked positions. The
+  [delivery join](ReceptionTransmission.lean) requires the dispatcher
+  to deliver the exact sent descriptor and event. The receiving step
+  commits the assignment and its record, terminal disposition, wake
+  and restart effects. [Index maintenance](SwitchRestore.lean) and
+  [inventory reuse](HostRoleRecheck.lean) use the same storage view
+  at the following call.
+- [Switch service](SwitchRole.lean) uses the actual queue-policy
+  response, physical insertion or removal at the chosen position,
+  scheduler choice among the eligible candidates, and ordinary link
+  timing. The switch determines the class, mask, ready opportunity,
+  waiting bytes, threshold edges and child order. [Accounting](SwitchAccounting.lean)
+  starts from the checked monitors and the same queue. Drops, busy
+  service and late errors have distinct effects. WFQ tags pass through
+  the policy interface. SP trace attribution and scheduler arithmetic
+  belong to their respective rows.
+- [Host service](HostRole.lean) takes the actual flow and stage
+  binding, queue-pair and controller states, positive pacing intervals,
+  and the outcomes of ordinary transport, feedback and timeout steps.
+  The PFC decisions cover eligibility, park, release, settlement,
+  inventory edits and the resulting ordered observations. The
+  [wake count](HostWake.lean) requires chronological delivery without
+  duplication, retention of the pending opportunity and the ordinary
+  queue effects between controls. It derives the distinct competing
+  PAUSEs charged for lost opportunities.
 
-The checks of reachable frames, class activity and cursor capacity
-in the whole Rust validator still need proofs. In particular the
-window theorem does not prove which classes enter it. Lookup, mutation
-of physical containers, transfer of the unmodified frame, sender
-preservation across other protocols and complete trace composition
-remain open. There is no global losslessness or progress theorem.
+## Evidence and limits
+
+[CI](../../check.sh) checks the premises on Scalar runs. The
+[checkpoint](ValidatedWitness.lean), [order](InFlightWitness.lean),
+[reception](ReceptionWitness.lean), [host](HostRoleWitness.lean) and
+[switch](SwitchWitness.lean) witnesses use unedited cuts. The order
+test also checks two external schedules one nanosecond apart.
+[Mutations](../../mutate-pfc.sh) change the live Rust decisions in
+each of these areas and require the corresponding proofs to fail.
+
+The outer validator's traversal, other protocols' invariants, dispatch,
+the future-event list, channel transport and complete trace replay need
+separate proofs. These local results imply neither global losslessness
+nor progress. Device kernels receive identity tests.
