@@ -94,3 +94,33 @@ fn max_bdp_counts_only_paths_between_distinct_hosts() {
     let rtt_ns = 4 * 500 + 2 * 720;
     assert_eq!(locality.max_bdp_bytes(9_000), Some(rtt_ns * 100 / 8));
 }
+
+#[test]
+fn nvlink_lowering_refusals_keep_their_messages() {
+    // At 1 b/s one byte serializes in 8 s, so a 4 GiB same-server message overflows u64 ns.
+    let slow = local_ring().replace("nvlink_rate_bps = 2400000000000", "nvlink_rate_bps = 1");
+    let sendrecv = slow
+        .replace(
+            "collective_type = \"RingAllReduce\"",
+            "collective_type = \"SendRecv\"",
+        )
+        .replace("sinks = [1, 0]\n", "")
+        .replace("size = 640000", "size = 4294967296");
+    assert_eq!(
+        compile(&sendrecv).unwrap_err().to_string(),
+        "invalid scenario: NVLink delay of a 4294967296-byte message from host 0 to host 1 \
+         overflows"
+    );
+    // Two ranks of a 2-byte ring over the default two channels send empty messages.
+    let empty = local_ring()
+        .replace(
+            "collective_type = \"RingAllReduce\"",
+            "collective_type = \"AllGather\"",
+        )
+        .replace("size = 640000", "size = 2");
+    assert_eq!(
+        compile(&empty).unwrap_err().to_string(),
+        "invalid scenario: single-server collective of 2 bytes over 2 ranks and 2 channels has \
+         no message delay (a message of 0 bytes)"
+    );
+}

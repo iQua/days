@@ -4,3 +4,7 @@ topos::rail::RailProfile::cables
 topos::rail::RailProfile::attachments
 scenario::compile::routes::simai
 scenario::compile::routes::image_route
+scenario::compile::notify::plan
+scenario::compile::notify::timer
+scenario::compile::notify::single_server
+scenario::compile::notify::fold

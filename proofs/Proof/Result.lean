@@ -1,3 +1,4 @@
+import Proof.Nvlink.Witness
 import Proof.Rail.Witness
 import Proof.Seeded.Witness
 import Proof.Seeded.Facts

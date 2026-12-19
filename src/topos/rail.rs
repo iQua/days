@@ -456,15 +456,22 @@ impl ServerLocality {
 
     /// The server of GPU host `host`, or `None` for an identity outside the fabric.
     pub fn server_of(&self, host: u64) -> Option<u64> {
-        (host < u64::from(self.profile.gpus))
-            .then(|| host / u64::from(self.profile.gpus_per_server))
+        if host < u64::from(self.profile.gpus) {
+            Some(host / u64::from(self.profile.gpus_per_server))
+        } else {
+            None
+        }
     }
 
     /// Whether two GPU hosts share a server, so a message between them crosses NVLink.
     pub fn same_server(&self, left: u64, right: u64) -> bool {
-        left != right
-            && self.server_of(left).is_some()
-            && self.server_of(left) == self.server_of(right)
+        if left == right {
+            return false;
+        }
+        match (self.server_of(left), self.server_of(right)) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
     }
 
     /// Delay of one same-server message under the sender-port model.
@@ -507,16 +514,23 @@ impl ServerLocality {
     }
 
     fn port_and_switch_delay_ns(&self, port_bytes: u128, last_packet: u64) -> Option<u64> {
-        let rate = u128::from(self.profile.nvlink_rate_bps);
-        let serialize = |bytes: u128| {
-            bytes
-                .checked_mul(8 * NANOS_PER_SECOND)
-                .map(|bits_ns| bits_ns.div_ceil(rate))
-        };
         let total = (2 * u128::from(self.profile.nvlink_delay_ns))
-            .checked_add(serialize(port_bytes)?)?
-            .checked_add(serialize(u128::from(last_packet))?)?;
-        u64::try_from(total).ok()
+            .saturating_add(self.serialize_ns(port_bytes))
+            .saturating_add(self.serialize_ns(u128::from(last_packet)));
+        if total > u128::from(u64::MAX) {
+            None
+        } else {
+            Some(total as u64)
+        }
+    }
+
+    /// Nanoseconds to send `bytes` at the NVLink rate, rounded up, or `u128::MAX` when the bit
+    /// times leave `u128`: at any `u64` rate that is beyond `u64` nanoseconds anyway.
+    fn serialize_ns(&self, bytes: u128) -> u128 {
+        match bytes.checked_mul(8 * NANOS_PER_SECOND) {
+            Some(bits_ns) => bits_ns.div_ceil(u128::from(self.profile.nvlink_rate_bps)),
+            None => u128::MAX,
+        }
     }
 
     /// Rank-local expert shard striped across concurrent channels. The sender serializes
@@ -550,7 +564,10 @@ impl ServerLocality {
         channels: u64,
         mtu: u64,
     ) -> Option<u64> {
-        steps.checked_mul(self.nvlink_message_delay_ns(message_bytes, channels, mtu)?)
+        match self.nvlink_message_delay_ns(message_bytes, channels, mtu) {
+            Some(delay) => steps.checked_mul(delay),
+            None => None,
+        }
     }
 
     /// SimAI's window `maxBdp` (`HAS_WIN 1`, `GLOBAL_T 1`): the largest bandwidth-delay product

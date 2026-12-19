@@ -1,5 +1,6 @@
 mod all_to_all;
 mod flow_sets;
+mod notify;
 mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
@@ -42,7 +43,7 @@ use crate::topos::build::{
     HostAttachments, PairingPolicy, TopologyError, TopologyProfile,
     build_graph_with_profile_from_str,
 };
-use crate::topos::rail::{NvlinkDelayModel, ServerLocality};
+use crate::topos::rail::ServerLocality;
 use crate::topos::route::{
     EcmpFlow, RouteTableError, RouteWorkers, compute_fat_tree_ecmp_route_table,
     compute_shortest_path_route_table_with,
@@ -4689,66 +4690,66 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 .as_deref()
                 .expect("a stage notify carries a collective stage");
             let lane_ns = notify.lanes[&(flow.source, flow.target)];
-            // The sender's timer runs `delay - lane`; its notify then crosses the lane in `lane`.
-            let lead_ns = delay_ns - lane_ns;
-            // A stage without predecessors starts with its collective (an ungated root).
+            // A stage without predecessors starts with its collective (an ungated root). Root
+            // messages start at the same initial delay as the collective's fabric roots; the
+            // sender's timer runs `delay - lane`, then its notify crosses the lane in `lane`.
             let root = stage.local.is_none() && stage.inbound.is_none();
-            // Root messages start at the same initial delay as the collective's fabric roots. The
-            // timer adds the lead time to that offset.
-            let root_timer_ns = flow
-                .traffic
-                .initial_delay_ns
-                .checked_add(lead_ns)
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "stage notify timer of flow {} -> {} exceeds u64",
-                        flow.source, flow.target
-                    ))
-                })?;
-            let next_emission = if !root {
-                ScheduledEmission {
+            let Some((lead_ns, start)) = notify::timer(
+                delay_ns,
+                lane_ns,
+                flow.traffic.initial_delay_ns,
+                root,
+                model.stop_time_ns,
+            ) else {
+                return Err(CompileError::Invalid(format!(
+                    "stage notify timer of flow {} -> {} exceeds u64",
+                    flow.source, flow.target
+                )));
+            };
+            let next_emission = match start {
+                notify::Start::Blocked => ScheduledEmission {
                     status: GeneratorStatus::Blocked,
                     departure_time_ns: 0,
                     payload: PayloadId(0),
-                }
-            } else if root_timer_ns > model.stop_time_ns {
-                ScheduledEmission {
+                },
+                notify::Start::Stopped(due_ns) => ScheduledEmission {
                     status: GeneratorStatus::Stopped,
-                    departure_time_ns: root_timer_ns,
+                    departure_time_ns: due_ns,
                     payload: PayloadId(0),
-                }
-            } else {
-                // Its notify names the sender's timer and then crosses to the target.
-                let sequence = payload_sequences.entry(source).or_default();
-                let payload = allocate_payload_id(
-                    ids.node(source),
-                    node_count,
-                    *sequence,
-                    "stage notify payload sequence",
-                )?;
-                *sequence = sequence.checked_add(1).ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "stage notify payload sequence overflow at {source:?}"
-                    ))
-                })?;
-                initial_packets.push(PacketDescriptor {
-                    id: payload,
-                    flow: descriptor.id,
-                    size_bytes: stage.chunk_bytes,
-                    ecn_marked: false,
-                    kind: PacketKind::StageNotify,
-                });
-                initial_event_inputs.push((
-                    source,
-                    root_timer_ns,
-                    descriptor.id,
-                    payload,
-                    EventKind::PacingTimer,
-                ));
-                ScheduledEmission {
-                    status: GeneratorStatus::Scheduled,
-                    departure_time_ns: root_timer_ns,
-                    payload,
+                },
+                notify::Start::Scheduled(root_timer_ns) => {
+                    // Its notify names the sender's timer and then crosses to the target.
+                    let sequence = payload_sequences.entry(source).or_default();
+                    let payload = allocate_payload_id(
+                        ids.node(source),
+                        node_count,
+                        *sequence,
+                        "stage notify payload sequence",
+                    )?;
+                    *sequence = sequence.checked_add(1).ok_or_else(|| {
+                        CompileError::Invalid(format!(
+                            "stage notify payload sequence overflow at {source:?}"
+                        ))
+                    })?;
+                    initial_packets.push(PacketDescriptor {
+                        id: payload,
+                        flow: descriptor.id,
+                        size_bytes: stage.chunk_bytes,
+                        ecn_marked: false,
+                        kind: PacketKind::StageNotify,
+                    });
+                    initial_event_inputs.push((
+                        source,
+                        root_timer_ns,
+                        descriptor.id,
+                        payload,
+                        EventKind::PacingTimer,
+                    ));
+                    ScheduledEmission {
+                        status: GeneratorStatus::Scheduled,
+                        departure_time_ns: root_timer_ns,
+                        payload,
+                    }
                 }
             };
             let (identity, dependencies) =
@@ -6086,217 +6087,157 @@ struct NotifyLowering {
 
 impl NotifyLowering {
     /// Marks each same-server collective stage with its message delay (its sidecar's
-    /// `notify_delay_ns`) and collects the lanes. Off the rail fabric it touches nothing.
+    /// `notify_delay_ns`) and collects the lanes ([`notify::plan`]). Off the rail fabric it
+    /// touches nothing.
     fn plan(flows: &mut [FlowInput], profile: TopologyProfile) -> Result<Self, CompileError> {
-        let TopologyProfile::Rail(rail) = profile else {
-            return Ok(Self {
-                lanes: BTreeMap::new(),
-            });
+        let mut lanes = BTreeMap::new();
+        let mut loads = notify::Loads {
+            outgoing: BTreeMap::new(),
+            incoming: BTreeMap::new(),
         };
-        let locality = ServerLocality::new(rail);
-        match rail.nvlink_delay_model {
-            NvlinkDelayModel::Port => Self::plan_port(flows, locality),
-            NvlinkDelayModel::Load => Self::plan_load(flows, locality),
-        }
-    }
-
-    fn plan_port(flows: &mut [FlowInput], locality: ServerLocality) -> Result<Self, CompileError> {
-        // An all-to-all releases a rank's sends together. Count its same-server sends to determine
-        // how many messages share its NVLink port.
-        let mut all_to_all_peers = BTreeMap::<(u64, u32), u64>::new();
-        for flow in flows.iter() {
-            if let Some(stage) = flow.collective.as_deref() {
-                if stage.algorithm == CollectiveAlgorithm::AllToAll
-                    && locality.same_server(flow.source, flow.target)
-                {
-                    *all_to_all_peers
-                        .entry((stage.collective_id, stage.position.rank))
-                        .or_default() += 1;
-                }
-            }
-        }
-        let mut lanes = BTreeMap::<(u64, u64), u64>::new();
-        for flow in flows.iter_mut() {
-            let (source, target, packet_size) =
-                (flow.source, flow.target, flow.traffic.packet_size_bytes);
-            let Some(stage) = flow.collective.as_deref_mut() else {
-                continue;
-            };
-            if !locality.same_server(source, target) {
-                continue;
-            }
-            // A ring hop inside a server of a ring that spans servers runs alone on the sender's
-            // port (concurrency 1: SimAI's channels desynchronise behind their own inter-server
-            // hops), as does a send/recv; an all-to-all's same-server sends share it, also when
-            // the whole all-to-all is inside one server. A ring collective inside one server never
-            // reaches here: it is one delay stage per rank (`single_server_delays`).
-            let concurrency = match stage.algorithm {
-                CollectiveAlgorithm::AllToAll => all_to_all_peers
-                    .get(&(stage.collective_id, stage.position.rank))
-                    .copied()
-                    .unwrap_or(1),
-                _ => 1,
-            };
-            let delay = locality
-                .nvlink_message_delay_ns(stage.chunk_bytes, concurrency, packet_size)
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "NVLink delay of a {}-byte message from host {source} to host {target} \
-                         overflows",
-                        stage.chunk_bytes
-                    ))
-                })?;
-            stage.notify_delay_ns = Some(delay);
-            let lane = delay - 1;
-            lanes
-                .entry((source, target))
-                .and_modify(|current| *current = (*current).min(lane))
-                .or_insert(lane);
-        }
-        Ok(Self { lanes })
-    }
-
-    fn plan_load(flows: &mut [FlowInput], locality: ServerLocality) -> Result<Self, CompileError> {
-        // Load-aware NVLink delay (`nvlink_delay_model = "load"`): for each all-to-all exchange,
-        // accumulate each host's outgoing same-server bytes R_s (row) and incoming same-server
-        // bytes C_d (column), then price each same-server message s -> d by max(R_s, C_d).
-        // Rings and send/recv keep today's port formula.
-        let mut all_to_all_load = BTreeMap::<(u64, u64), (u128, u128)>::new();
-        for flow in flows.iter() {
-            if let Some(stage) = flow.collective.as_deref() {
-                if stage.algorithm == CollectiveAlgorithm::AllToAll
-                    && locality.same_server(flow.source, flow.target)
-                {
-                    let bytes = u128::from(stage.chunk_bytes);
-                    let row = &mut all_to_all_load
-                        .entry((stage.collective_id, flow.source))
-                        .or_default()
-                        .0;
-                    *row = row.checked_add(bytes).ok_or_else(|| {
-                        CompileError::Invalid(format!(
+        notify::plan(profile, flows, &mut BTreeMap::new(), &mut loads, &mut lanes).map_err(
+            |refusal| {
+                let stage = |index: usize| {
+                    let flow = &flows[index];
+                    let stage = flow
+                        .collective
+                        .as_deref()
+                        .expect("NVLink lowering refuses only collective stages");
+                    (flow, stage)
+                };
+                CompileError::Invalid(match refusal {
+                    notify::Refusal::Outgoing(index) => {
+                        let (flow, stage) = stage(index);
+                        format!(
                             "NVLink outgoing load of host {} in collective {} overflows",
                             flow.source, stage.collective_id
-                        ))
-                    })?;
-                    let col = &mut all_to_all_load
-                        .entry((stage.collective_id, flow.target))
-                        .or_default()
-                        .1;
-                    *col = col.checked_add(bytes).ok_or_else(|| {
-                        CompileError::Invalid(format!(
+                        )
+                    }
+                    notify::Refusal::Incoming(index) => {
+                        let (flow, stage) = stage(index);
+                        format!(
                             "NVLink incoming load of host {} in collective {} overflows",
                             flow.target, stage.collective_id
-                        ))
-                    })?;
-                }
-            }
-        }
-        let mut lanes = BTreeMap::<(u64, u64), u64>::new();
-        for flow in flows.iter_mut() {
-            let (source, target, packet_size) =
-                (flow.source, flow.target, flow.traffic.packet_size_bytes);
-            let Some(stage) = flow.collective.as_deref_mut() else {
-                continue;
-            };
-            if !locality.same_server(source, target) {
-                continue;
-            }
-            let delay = match stage.algorithm {
-                CollectiveAlgorithm::AllToAll => {
-                    let row_bytes = all_to_all_load[&(stage.collective_id, source)].0;
-                    let col_bytes = all_to_all_load[&(stage.collective_id, target)].1;
-                    locality.nvlink_load_message_delay_ns(
-                        stage.chunk_bytes,
-                        row_bytes,
-                        col_bytes,
-                        packet_size,
-                    )
-                }
-                _ => locality.nvlink_message_delay_ns(stage.chunk_bytes, 1, packet_size),
-            }
-            .ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "NVLink delay of a {}-byte message from host {source} to host {target} \
-                     overflows",
-                    stage.chunk_bytes
-                ))
-            })?;
-            stage.notify_delay_ns = Some(delay);
-            let lane = delay - 1;
-            lanes
-                .entry((source, target))
-                .and_modify(|current| *current = (*current).min(lane))
-                .or_insert(lane);
-        }
+                        )
+                    }
+                    notify::Refusal::Delay(index) => {
+                        let (flow, stage) = stage(index);
+                        format!(
+                            "NVLink delay of a {}-byte message from host {} to host {} overflows",
+                            stage.chunk_bytes, flow.source, flow.target
+                        )
+                    }
+                })
+            },
+        )?;
         Ok(Self { lanes })
+    }
+}
+
+impl notify::Messages for [FlowInput] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn message(&self, index: usize) -> Option<notify::Message> {
+        let flow = &self[index];
+        let stage = flow.collective.as_deref()?;
+        Some(notify::Message {
+            source: flow.source,
+            target: flow.target,
+            all_to_all: stage.algorithm == CollectiveAlgorithm::AllToAll,
+            collective: stage.collective_id,
+            rank: stage.position.rank,
+            bytes: stage.chunk_bytes,
+            mtu: flow.traffic.packet_size_bytes,
+        })
+    }
+
+    fn notify(&mut self, index: usize, delay_ns: u64) {
+        self[index]
+            .collective
+            .as_deref_mut()
+            .expect("only collective stages lower to notifies")
+            .notify_delay_ns = Some(delay_ns);
+    }
+}
+
+impl<K: Ord, V: Copy> notify::Table<K, V> for BTreeMap<K, V> {
+    fn get(&self, key: K) -> Option<V> {
+        BTreeMap::get(self, &key).copied()
+    }
+
+    fn put(&mut self, key: K, value: V) {
+        self.insert(key, value);
+    }
+}
+
+/// A collective key as the single-server fold reads it.
+fn ring_view(key: &CollectiveKey) -> notify::Ring<'_> {
+    let Termination::Bytes(bytes) = key.traffic.termination else {
+        unreachable!("collective validation requires byte termination")
+    };
+    notify::Ring {
+        ring: is_ring_algorithm(key.algorithm),
+        all_reduce: key.algorithm == CollectiveAlgorithm::RingAllReduce,
+        hosts: &key.sources,
+        channels: key.channels().len(),
+        bytes,
+        mtu: key.traffic.packet_size_bytes,
+        offset: key.traffic.initial_delay_ns,
+        gated: !after_names(key.after.as_ref()).is_empty(),
+    }
+}
+
+impl notify::Rings for [CollectiveKey] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn ring(&self, index: usize) -> notify::Ring<'_> {
+        ring_view(&self[index])
     }
 }
 
 fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
-    is_ring_algorithm(key.algorithm)
-        && key.flow_count > 1
-        && key.sources[1..]
-            .iter()
-            .all(|&host| locality.same_server(key.sources[0], host))
+    notify::single_server(&locality, &ring_view(key))
 }
 
-/// Fold each single-server ring into one compute delay per rank. All `c` channels share the rank's
-/// NVLink port at each step. Use the declared channel count or default to the rank count `n`. Each
-/// channel sends `floor(floor(S / n) / c)` bytes per step. AllGather and ReduceScatter take `n -
-/// 1` steps and AllReduce takes twice as many. Preserve the group's name, ranks and `after`
-/// dependencies so successors wait for each rank's delay.
+/// Fold each single-server ring into one compute delay per rank ([`notify::fold`]). Preserve the
+/// group's name, ranks and `after` dependencies so successors wait for each rank's delay.
 fn single_server_delays<const CAPTURE: bool>(
     collectives: Vec<CollectiveKey>,
     computes: &mut Vec<ComputeKey>,
     locality: ServerLocality,
     folded: &mut BTreeMap<String, CollectiveKey>,
 ) -> Result<Vec<CollectiveKey>, CompileError> {
+    let delays = notify::fold(&locality, collectives.as_slice()).map_err(|refusal| {
+        CompileError::Invalid(match refusal {
+            notify::FoldRefusal::Delay {
+                index,
+                channels,
+                message,
+            } => {
+                let key = &collectives[index];
+                let Termination::Bytes(total_bytes) = key.traffic.termination else {
+                    unreachable!("collective validation requires byte termination")
+                };
+                format!(
+                    "single-server collective of {total_bytes} bytes over {} ranks and {channels} \
+                     channels has no message delay (a message of {message} bytes)",
+                    key.flow_count
+                )
+            }
+            notify::FoldRefusal::Completion(_) => {
+                "single-server collective completion exceeds u64 ns".into()
+            }
+        })
+    })?;
     let mut remaining = Vec::with_capacity(collectives.len());
-    for (index, key) in collectives.into_iter().enumerate() {
-        if !single_server_ring(&key, locality) {
+    for ((index, key), delay) in collectives.into_iter().enumerate().zip(delays) {
+        let Some(duration_ns) = delay else {
             remaining.push(key);
             continue;
-        }
-        let n = key.flow_count;
-        let Termination::Bytes(total_bytes) = key.traffic.termination else {
-            unreachable!("collective validation requires byte termination")
-        };
-        let channels = match key.channels().len() {
-            0 => n,
-            declared => declared as u64,
-        };
-        let steps = match key.algorithm {
-            CollectiveAlgorithm::RingAllReduce => 2 * (n - 1),
-            _ => n - 1,
-        };
-        let message = total_bytes / n / channels;
-        let duration_ns = locality
-            .single_server_collective_delay_ns(
-                steps,
-                message,
-                channels,
-                key.traffic.packet_size_bytes,
-            )
-            .filter(|&delay| delay > 0)
-            .ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "single-server collective of {total_bytes} bytes over {n} ranks and {channels} \
-                     channels has no message delay (a message of {message} bytes)"
-                ))
-            })?;
-        // Root timers count from zero. A gated timer counts only the NVLink work
-        // from its predecessor release, regardless of the configured root offset.
-        let duration_ns = if after_names(key.after.as_ref()).is_empty() {
-            key.traffic
-                .initial_delay_ns
-                .checked_add(duration_ns)
-                .ok_or_else(|| {
-                    CompileError::Invalid(
-                        "single-server collective completion exceeds u64 ns".into(),
-                    )
-                })?
-        } else {
-            duration_ns
         };
         // Preserve the pre-fold declaration for the compute id assigned after sorting.
         let original = CAPTURE.then(|| key.clone());
