@@ -281,12 +281,24 @@ impl ShortestPath {
     }
 }
 
-/// The A* search every non-fat-tree route takes, at uniform edge cost.
+/// Propose a shortest path at uniform edge cost. The publisher checks it as usual.
 fn astar_route(
     graph: &UnGraph<usize, ()>,
     start: NodeIndex,
     end: NodeIndex,
 ) -> Option<Vec<NodeIndex>> {
+    // Distinct leaves of the same switch have one possible shortest path. A*
+    // would expand the entire star for every new pair in a sparse collective.
+    if start != end {
+        let mut left = graph.neighbors(start);
+        let mut right = graph.neighbors(end);
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b && left.next().is_none() && right.next().is_none() => {
+                return Some(vec![start, a, end]);
+            }
+            _ => {}
+        }
+    }
     astar(
         graph,
         start,

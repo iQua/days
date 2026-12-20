@@ -17,7 +17,9 @@ structure Admitted (semantic : Key) (S : U64) : Prop where
   orders : ∀ ring ∈ channelsOf semantic, orders semantic.flow_count.val ring
   rings : channelsOf semantic ≠ [] → (algOf semantic.algorithm).phases ≠ []
   narrow : (channelsOf semantic).length ≤ 2 ^ 31
-  message : 1 < semantic.flow_count.val → 0 < message (specOf semantic S.val [])
+  -- Tree admission bounds a stripe count instead of dividing the total by rank count.
+  message : (algOf semantic.algorithm).standard = true →
+    1 < semantic.flow_count.val → 0 < message (specOf semantic S.val [])
   pair : semantic.algorithm = .SendRecv → semantic.flow_count.val = 2
   square : semantic.flow_count.val * semantic.flow_count.val ≤ Usize.max
 
@@ -37,16 +39,18 @@ theorem admitted_of_admits (k : Key) (S : U64) (p : List Nat)
     simp only [specOf, Algorithm.ring, Bool.not_eq_true', List.isEmpty_eq_false_iff] at this
     exact this
   narrow := hnarrow
-  message := fun hn => by have := h.2.2.2.2.2.2.2.2.2 hn; exact this
+  message := fun _ hn => by have := h.2.2.2.2.2.2.2.2.2 hn; exact this
   pair := fun ha => h.2.2.1 (by simp [specOf, ha, algOf])
   square := hsq
 
 theorem message_pairs (semantic : Key) (S : U64) (p q : List Nat) :
     message (specOf semantic S.val p) = message (specOf semantic S.val q) := rfl
 
-theorem ready_of {semantic : Key} {S : U64} (h : Admitted semantic S) (layout : Layout)
+theorem ready_of {semantic : Key} {S : U64} (h : Admitted semantic S)
+    (hstd : (algOf semantic.algorithm).standard = true) (layout : Layout)
     (stamp : Stamp) (hstamp : stamp.group_size.val = semantic.flow_count.val) (pairs : List Nat)
     (hA : Agrees layout (specOf semantic S.val pairs)) : Ready semantic layout stamp S pairs where
+  standard := hstd
   bytes := h.bytes
   size := hstamp
   small := h.small
@@ -56,7 +60,7 @@ theorem ready_of {semantic : Key} {S : U64} (h : Admitted semantic S) (layout : 
     by_cases hc : channelsOf semantic = [] <;> simp [hc] <;> omega
   sources := h.sources
   agrees := hA
-  message := fun hn => by rw [message_pairs semantic S pairs []]; exact h.message hn
+  message := fun hn => by rw [message_pairs semantic S pairs []]; exact h.message hstd hn
 
 /-- **A ring's lowering.** For every admitted ring key, `of` returns a layout that agrees with the
 spec, the count is the spec's stage count, and `expand` appends exactly the spec's stages. -/
@@ -77,12 +81,13 @@ theorem ring_lowers {E T0 T1 : Type} (MatricesInst : scenario.compile.stages.Mat
         ok res ∧ Expands semantic S [] stamp ent flows.val (vals res) := by
   obtain ⟨layout, hof, hA⟩ := of_ring MatricesInst matrices semantic S [] h.bytes hring h.small
     h.orders
-  have hR := ready_of h layout stamp hstamp [] hA
+  have hstd := Algorithm.standard_of_ring hring
+  have hR := ready_of h hstd layout stamp hstamp [] hA
   have notA : semantic.algorithm ≠ .AllToAll := by
     intro ha; apply hring; simp [ha, algOf, Algorithm.phases]
   have notS : semantic.algorithm ≠ .SendRecv := by
     intro ha; apply hring; simp [ha, algOf, Algorithm.phases]
-  refine ⟨layout, hof, fun hfit => count_refines semantic layout S [] h.bytes hA h.small
+  refine ⟨layout, hof, fun hfit => count_refines semantic layout S [] hstd h.bytes hA h.small
     (fun ha => absurd ha notA) hfit, ?_⟩
   · exact expand_refines EntriesInst entries hE hR (fun ha => absurd ha notA)
       (fun ha => absurd ha notS) flows hcap
@@ -109,8 +114,9 @@ theorem uniform_lowers {E T0 T1 : Type} (MatricesInst : scenario.compile.stages.
           (vals res) := by
   obtain ⟨layout, hof, hA, hP, hlen⟩ := of_uniform MatricesInst matrices semantic S h.bytes ha
     h.small hn0 hch h.square hseed
-  have hR := ready_of h layout stamp hstamp _ hA
-  refine ⟨layout, hof, fun hfit => count_refines semantic layout S _ h.bytes hA h.small
+  have hstd : (algOf semantic.algorithm).standard = true := by rw [ha]; rfl
+  have hR := ready_of h hstd layout stamp hstamp _ hA
+  refine ⟨layout, hof, fun hfit => count_refines semantic layout S _ hstd h.bytes hA h.small
     (fun _ => ⟨hP, hlen⟩) hfit, ?_⟩
   exact expand_refines EntriesInst entries hE hR (fun _ => ⟨hP, hlen⟩)
     (fun hs => by rw [ha] at hs; cases hs) flows hcap
@@ -147,9 +153,10 @@ theorem seeded_lowers {E T0 T1 : Type} (MatricesInst : scenario.compile.stages.M
   have hP : layout.pair_bytes.val.map (·.val) = v.val.map (·.val) ∧
       layout.pair_bytes.length = semantic.flow_count.val * semantic.flow_count.val := by
     rw [hpb]; exact ⟨rfl, hlen⟩
-  refine ⟨layout, hof, hpb, fun hfit => count_refines semantic layout S _ h.bytes hA h.small
+  have hstd : (algOf semantic.algorithm).standard = true := by rw [ha]; rfl
+  refine ⟨layout, hof, hpb, fun hfit => count_refines semantic layout S _ hstd h.bytes hA h.small
     (fun _ => hP) hfit, fun stamp hstamp flows hcap => ?_⟩
-  exact expand_refines EntriesInst entries hE (ready_of h layout stamp hstamp _ hA) (fun _ => hP)
+  exact expand_refines EntriesInst entries hE (ready_of h hstd layout stamp hstamp _ hA) (fun _ => hP)
     (fun hs => by rw [ha] at hs; cases hs) flows hcap
 
 /-- **A send/recv's lowering.** -/
@@ -172,9 +179,10 @@ theorem send_recv_lowers {E T0 T1 : Type} (MatricesInst : scenario.compile.stage
         ok res ∧ Expands semantic S [] stamp ent flows.val (vals res) := by
   obtain ⟨hof, hA⟩ := of_send_recv MatricesInst matrices semantic S [] h.bytes ha h.small hch
   have notA : semantic.algorithm ≠ .AllToAll := by rw [ha]; intro h; cases h
-  refine ⟨hof, fun hfit => count_refines semantic _ S [] h.bytes hA h.small
+  have hstd : (algOf semantic.algorithm).standard = true := by rw [ha]; rfl
+  refine ⟨hof, fun hfit => count_refines semantic _ S [] hstd h.bytes hA h.small
     (fun h' => absurd h' notA) hfit, ?_⟩
-  exact expand_refines EntriesInst entries hE (ready_of h _ stamp hstamp [] hA)
+  exact expand_refines EntriesInst entries hE (ready_of h hstd _ stamp hstamp [] hA)
     (fun h' => absurd h' notA) h.pair flows hcap
 
 end CollectiveProof

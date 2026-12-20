@@ -50,6 +50,8 @@ def phaseOf : RustEndpoints.days_executor.image.CollectivePhase → Nat
   | .AllGather => 1
   | .AllToAll => 2
   | .SendRecv => 3
+  | .Reduce => 4
+  | .Broadcast => 5
 
 /-- The key of a flow that crosses the fabric (every key but a compute stage), with the
 collective table `cs` and the RoCE table `rs`. -/

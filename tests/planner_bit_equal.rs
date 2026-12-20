@@ -47,6 +47,8 @@ const FIXTURES: &[&str] = &[
     // and sum the capacities for the staged exchange outbox.
     "configs/roce/roce_compute_dag.toml",
     "configs/roce/roce_tcp_mixed_collectives.toml",
+    "tests/fixtures/tree_witness.toml",
+    "tests/fixtures/tree_rail.toml",
 ];
 
 const TEST_CAPS: DeviceCapacityCaps = DeviceCapacityCaps {

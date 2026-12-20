@@ -369,15 +369,7 @@ fn attach_channels(
     if rings.len() > 1 && !matches!(key.chunk, CollectiveChunkPolicy::UniformFloor) {
         return Err(Rejection::SeveralChannels);
     }
-    match &mut key.shape {
-        Some(shape) => shape.channels = rings,
-        None => {
-            key.shape = Some(Box::new(CollectiveShapeKey {
-                channels: rings,
-                seeded: None,
-            }));
-        }
-    }
+    key.shape = Some(Box::new(CollectiveShapeKey::Rings(rings)));
     Ok(())
 }
 
@@ -394,15 +386,7 @@ fn attach_seeded(
         return Err(Rejection::Seeded(refusal));
     }
     key.chunk = CollectiveChunkPolicy::Seeded;
-    match &mut key.shape {
-        Some(shape) => shape.seeded = Some(seeded),
-        None => {
-            key.shape = Some(Box::new(CollectiveShapeKey {
-                channels: Vec::new(),
-                seeded: Some(seeded),
-            }));
-        }
-    }
+    key.shape = Some(Box::new(CollectiveShapeKey::Seeded(seeded)));
     Ok(())
 }
 

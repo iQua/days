@@ -9,6 +9,7 @@ mod pfc;
 mod source;
 mod sp;
 mod tcp;
+mod trees;
 mod wfq;
 
 use pfc::reserve;
@@ -3379,7 +3380,7 @@ fn validate_generators(
             }
         }
     }
-    validate_collective_partitions(image)?;
+    validate_collective_partitions(image, flow_index, &collective_positions)?;
     validate_stage_streams(image)?;
     for (receiver_flow, receiver_owner) in receiver_owners {
         match owners.get(&receiver_flow) {
@@ -3622,7 +3623,11 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
 /// (one or several channels): every message is `floor(floor(S / n) / c)` bytes and each of the
 /// `c` channels has `n (n - 1)` stages per phase. A uniform all-to-all has `n (n - 1)` messages of
 /// `floor(S / n)`; a seeded one at most that many; a send/recv one message of `S`.
-fn validate_collective_partitions(image: &SimulationImage) -> Result<(), ValidationError> {
+fn validate_collective_partitions(
+    image: &SimulationImage,
+    index: &FlowIndex,
+    positions: &BTreeMap<CollectivePosition, crate::FlowId>,
+) -> Result<(), ValidationError> {
     use crate::CollectiveChunkPolicy as Chunk;
     let mut collectives = BTreeMap::<u64, CollectivePartitionState>::new();
     for generator in image.host_states.iter().flat_map(staged_generators) {
@@ -3668,31 +3673,13 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
         })?;
     }
 
-    // The image names the matrix of exactly its seeded collectives, ascending by id.
-    // Their pair sizes are the lowering's and LeanGuard re-derives them from the certificate; the
-    // validator does not, as a matrix costs a draw per routed token copy.
-    let table = &image.seeded_all_to_alls;
-    if table
-        .windows(2)
-        .any(|pair| pair[0].collective_id >= pair[1].collective_id)
-        || table.iter().any(|entry| {
-            collectives
-                .get(&entry.collective_id)
-                .is_none_or(|state| state.shape.chunk_policy != Chunk::Seeded)
-        })
-        || collectives.iter().any(|(collective_id, state)| {
-            state.shape.chunk_policy == Chunk::Seeded
-                && table
-                    .binary_search_by_key(collective_id, |entry| entry.collective_id)
-                    .is_err()
-        })
-    {
-        return Err(ValidationError::new(
-            "seeded all-to-all matrices must name exactly the image's seeded collectives, ascending"
-                .to_owned(),
-        ));
-    }
+    let mut has_trees = false;
     for (collective_id, state) in &collectives {
+        if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
+            has_trees = true;
+            trees::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
         partitions::judge(&state.shape, state).map_err(|refusal| {
             ValidationError::new(match refusal {
                 partitions::Unpartitioned::Pairs => format!(
@@ -3713,6 +3700,43 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
                 ),
             })
         })?;
+    }
+    // The image names its seeded collectives, ascending by id. In a tree
+    // image a matrix can have no remote pair and still pass on prerequisites.
+    // Their pair sizes are the lowering's and LeanGuard re-derives them from the certificate; the
+    // validator does not, as a matrix costs a draw per routed token copy.
+    let table = &image.seeded_all_to_alls;
+    if table
+        .windows(2)
+        .any(|pair| pair[0].collective_id >= pair[1].collective_id)
+        || table
+            .iter()
+            .any(|entry| match collectives.get(&entry.collective_id) {
+                Some(state) => state.shape.chunk_policy != Chunk::Seeded,
+                None => {
+                    !has_trees
+                        || entry.matrix.experts == 0
+                        || entry.matrix.topk > entry.matrix.experts
+                        || entry
+                            .matrix
+                            .routed_bytes_per_source()
+                            .is_none_or(|bytes| bytes == 0)
+                }
+            })
+        || collectives.iter().any(|(collective_id, state)| {
+            state.shape.chunk_policy == Chunk::Seeded
+                && table
+                    .binary_search_by_key(collective_id, |entry| entry.collective_id)
+                    .is_err()
+        })
+    {
+        return Err(ValidationError::new(
+            "seeded all-to-all matrices must name exactly the image's seeded collectives, ascending"
+                .to_owned(),
+        ));
+    }
+    if has_trees {
+        trees::exits(image, index, &collectives)?;
     }
     Ok(())
 }
@@ -4079,6 +4103,11 @@ fn validate_collective_stage(
         Algorithm::RingAllReduce => {
             matches!(collective.phase, Phase::ReduceScatter | Phase::AllGather)
         }
+        Algorithm::TreeAllReduce => {
+            matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
+                && collective.channel_policy == Channels::Tree
+                && collective.chunk_policy == Chunk::EqualRemainderLast
+        }
         Algorithm::AllGather => collective.phase == Phase::AllGather,
         Algorithm::ReduceScatter => collective.phase == Phase::ReduceScatter,
         Algorithm::AllToAll => {
@@ -4104,9 +4133,9 @@ fn validate_collective_stage(
                     )
             }
             Channels::Channels => collective.chunk_policy == Chunk::UniformFloor,
-            Channels::AllPairs | Channels::Pair => false,
+            Channels::AllPairs | Channels::Pair | Channels::Tree => false,
         })
-        && (ring || collective.channel == 0);
+        && (ring || collective.channel == 0 || collective.algorithm == Algorithm::TreeAllReduce);
     if !consistent {
         return Err(ValidationError::new(format!(
             "flow {:?} collective policy or phase is inconsistent with its algorithm",
@@ -4142,6 +4171,10 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    // The tree check needs every channel's positions to recover the node layout.
+    if collective.algorithm == Algorithm::TreeAllReduce {
+        return Ok(());
+    }
     // A root is step one of a ring's first phase, every all-to-all pair, or the send: it follows
     // the groups the collective follows.
     let first_phase = collective.algorithm != Algorithm::RingAllReduce
@@ -4649,7 +4682,9 @@ fn validate_compute_stage(
 /// a ring's final step of its last phase, any all-to-all pair, the send of a send/recv.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
-        crate::CollectiveAlgorithm::AllToAll | crate::CollectiveAlgorithm::SendRecv => true,
+        crate::CollectiveAlgorithm::AllToAll
+        | crate::CollectiveAlgorithm::SendRecv
+        | crate::CollectiveAlgorithm::TreeAllReduce => true,
         crate::CollectiveAlgorithm::ReduceScatter => {
             matches!(stage.phase, crate::CollectivePhase::ReduceScatter)
                 && matches!(stage.step.checked_add(1), Some(next) if next == stage.group_size)
@@ -4717,7 +4752,7 @@ fn validate_entry_predecessors(
         let Some(crate::StageRole::Collective(inbound)) = role_of(inline.inbound, id) else {
             return Err(shape_error());
         };
-        if !is_completion_stage(inbound) {
+        if !is_completion_stage(inbound) || inbound.phase == crate::CollectivePhase::Reduce {
             return Err(shape_error());
         }
         // A send/recv's receiver waits for the send alone, and an all-to-all rank that sends

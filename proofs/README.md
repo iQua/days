@@ -348,7 +348,32 @@ link-ID contracts and the `emit` and public-table glue. CI checks a [live
 k = 4 workload](Proof/FatTree/Witness.lean). Run `./proofs/mutate-fattree.sh` and
 `./proofs/mutate-fattree-hash.sh` separately for the mutation tests.
 
+## Double-tree AllReduce
+
+[The tree specification](Proof/Trees/Spec.lean) follows MPI 4.1 §6.9.6
+for the result and the pinned NCCL tree construction for the schedule.
+[The laws](Proof/Trees/Laws.lean) show coverage, complementary branches,
+release order and byte totals. [Conformance](Proof/Trees/Conformance.lean)
+covers the actual count, entry walk, expansion and resolved records for
+named and anonymous groups, including overflow. [Import](Proof/Trees/Import.lean)
+and [storage](Proof/Trees/Storage.lean) relate indexed validation to the
+stored positions and predecessor runs. [Release](Proof/Trees/Release.lean)
+checks the executor's counter predicate at every consistent cut.
+[Accounting](Proof/Trees/Accounting.lean) ties these checks to the original
+prerequisites and the individual flow sizes. [Guard](Proof/Trees/Guard.lean)
+proves that LeanGuard derives the same tree, ordering, waits and demand
+from the declared server order and bytes.
+
+The [witness](Proof/Trees/Witness.lean) and [read-back](Proof/Trees/ReadBack.lean)
+use 40 tree transfers and ten compute stages, both transports and both
+parities. See the [ledger](Proof/Trees/ASSUMPTIONS.md) for contracts.
+Run `./proofs/mutate-trees.sh` separately for this schedule.
+
 ## Collective stages
+
+The five algorithms selected by `Algorithm.standard` share this stage
+specification. TreeAllReduce uses the same names, host matching, IDs and
+join representation with the separate schedule above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of
@@ -671,7 +696,12 @@ compares each pair of fresh declarations by Rust path, source start,
 representation (`u8` or `isize`) and ordered fieldless variants. It
 rejects any disagreement or unsupported syntax, then replaces only those
 five Endpoints definitions with aliases of the executor types and exports
-their constructors under the alias, so the compiler's matches resolve. The linked file records the SHA-256 of the raw compiler output.
+their constructors under the alias, so the compiler's matches resolve.
+An executor group that also extracts a stage identity shares the same four
+enums with Time. For the release predicate it also shares
+`StagePredecessors` after a byte comparison of the complete generated enum
+and its `FlowId` payload definition, including source spans. Each linked
+file records the SHA-256 of its own raw Aeneas output.
 
 CI compares the resulting type files and the unmodified function files
 byte for byte, including source locations. When Rust changes, run

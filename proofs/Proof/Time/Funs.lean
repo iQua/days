@@ -1404,7 +1404,7 @@ impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
 }
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::EcnCodepoint> for days_executor::image::EcnCodepoint}::eq]:
-    Source: 'executor/src/image.rs', lines 1232:33-1232:42
+    Source: 'executor/src/image.rs', lines 1240:33-1240:42
     Visibility: public -/
 def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   (self : image.EcnCodepoint) (other : image.EcnCodepoint) : Result Bool := do
@@ -1413,7 +1413,7 @@ def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   ok (self1 = other1)
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_data]:
-    Source: 'executor/src/image.rs', lines 1329:4-1331:5
+    Source: 'executor/src/image.rs', lines 1337:4-1339:5
     Visibility: public -/
 def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1431,7 +1431,7 @@ def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_control_frame]:
-    Source: 'executor/src/image.rs', lines 1336:4-1338:5
+    Source: 'executor/src/image.rs', lines 1344:4-1346:5
     Visibility: public -/
 def image.PacketKind.is_control_frame
   (self : image.PacketKind) : Result Bool := do
@@ -1450,7 +1450,7 @@ def image.PacketKind.is_control_frame
   | image.PacketKind.CreditReturn _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_feedback]:
-    Source: 'executor/src/image.rs', lines 1341:4-1352:5
+    Source: 'executor/src/image.rs', lines 1349:4-1360:5
     Visibility: public -/
 def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1468,7 +1468,7 @@ def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_roce_control]:
-    Source: 'executor/src/image.rs', lines 1359:4-1364:5
+    Source: 'executor/src/image.rs', lines 1367:4-1372:5
     Visibility: public -/
 def image.PacketKind.is_roce_control
   (self : image.PacketKind) : Result Bool := do
@@ -1487,7 +1487,7 @@ def image.PacketKind.is_roce_control
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketDescriptor}::ecn_codepoint]:
-    Source: 'executor/src/image.rs', lines 1391:4-1399:5
+    Source: 'executor/src/image.rs', lines 1399:4-1407:5
     Visibility: public -/
 def image.PacketDescriptor.ecn_codepoint
   (self : image.PacketDescriptor) : Result image.EcnCodepoint := do
@@ -1595,7 +1595,7 @@ def time.link_arrival_time_ns
       Std.U64 (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::delay_ns]:
-    Source: 'executor/src/image.rs', lines 1428:4-1430:5
+    Source: 'executor/src/image.rs', lines 1436:4-1438:5
     Visibility: public -/
 def image.LinkDescriptor.delay_ns
   (self : image.LinkDescriptor) (bytes : Std.U64) :
@@ -1604,7 +1604,7 @@ def image.LinkDescriptor.delay_ns
   time.link_arrival_time_ns 0#u64 bytes self.rate_bps self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::arrival_time_ns]:
-    Source: 'executor/src/image.rs', lines 1433:4-1435:5
+    Source: 'executor/src/image.rs', lines 1441:4-1443:5
     Visibility: public -/
 def image.LinkDescriptor.arrival_time_ns
   (self : image.LinkDescriptor) (start_time_ns : Std.U64) (bytes : Std.U64) :
@@ -1614,7 +1614,7 @@ def image.LinkDescriptor.arrival_time_ns
     self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link_to]:
-    Source: 'executor/src/image.rs', lines 1461:4-1473:5
+    Source: 'executor/src/image.rs', lines 1469:4-1481:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link_to
   (link : image.LinkDescriptor) (target : event.NodeId)
@@ -1638,7 +1638,7 @@ def image.RemoteChannel.for_packet_link_to
       image.RemoteChannel (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link]:
-    Source: 'executor/src/image.rs', lines 1453:4-1458:5
+    Source: 'executor/src/image.rs', lines 1461:4-1466:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link
   (link : image.LinkDescriptor) (min_packet_size_bytes : Std.U64) :
@@ -1647,7 +1647,7 @@ def image.RemoteChannel.for_packet_link
   image.RemoteChannel.for_packet_link_to link link.target min_packet_size_bytes
 
 /-- [days_executor::mechanism_trace::sp_scheduler_id]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2018:0-2020:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2022:0-2024:1 -/
 def mechanism_trace.sp_scheduler_id
   (node : event.NodeId) (slot : Std.U64) : Result Std.U128 := do
   let i ← lift (core.convert.num.FromU128U64.from node)
@@ -1656,7 +1656,7 @@ def mechanism_trace.sp_scheduler_id
   i1 + i2
 
 /-- [days_executor::mechanism_trace::sp_changed]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2022:0-2024:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2026:0-2028:1 -/
 def mechanism_trace.sp_changed
   (control : mechanism_trace.PfcControlTransitionRecord) : Result Bool := do
   let b ← alloc.vec.Vec.is_empty control.before_controllers
@@ -1664,7 +1664,7 @@ def mechanism_trace.sp_changed
   ok (b != b1)
 
 /-- [days_executor::mechanism_trace::sp_physical]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2033:4-2040:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2037:4-2044:1 -/
 @[rust_loop]
 def mechanism_trace.sp_physical_loop
   (i : Std.U8) (i1 : Std.U8) (v : alloc.vec.Vec event.LinkId)
@@ -1686,7 +1686,7 @@ def mechanism_trace.sp_physical_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_physical]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2028:0-2040:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2032:0-2044:1 -/
 def mechanism_trace.sp_physical
   (flow : image.FlowDescriptor) (link : event.LinkId) : Result Std.U8 := do
   if flow.feedback_priority = flow.priority
@@ -1696,7 +1696,7 @@ def mechanism_trace.sp_physical
       flow.reverse_route link 0#usize
 
 /-- [days_executor::mechanism_trace::sp_departure]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2044:4-2055:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2048:4-2059:1 -/
 @[rust_loop]
 def mechanism_trace.sp_departure_loop
   (events : Slice event.Event) (node : event.NodeId)
@@ -1736,7 +1736,7 @@ def mechanism_trace.sp_departure_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_departure]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2042:0-2055:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2046:0-2059:1 -/
 @[reducible]
 def mechanism_trace.sp_departure
   (events : Slice event.Event) (node : event.NodeId)
@@ -15122,7 +15122,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1361:38-1361:47
+    Source: 'executor/src/validate.rs', lines 1362:38-1362:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -15146,7 +15146,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1361:38-1361:47 -/
+    Source: 'executor/src/validate.rs', lines 1362:38-1362:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -15670,7 +15670,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8298:0-8301:1 -/
+    Source: 'executor/src/validate.rs', lines 8333:0-8336:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -15688,7 +15688,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5609:4-5612:5 -/
+    Source: 'executor/src/validate.rs', lines 5644:4-5647:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -17001,6 +17001,7 @@ def validate.partitions.one_ring
     | image.CollectiveChannelPolicy.Channels => ok false
     | image.CollectiveChannelPolicy.AllPairs => ok false
     | image.CollectiveChannelPolicy.Pair => ok false
+    | image.CollectiveChannelPolicy.Tree => ok false
   else ok false
 
 /-- [days_executor::validate::partitions::owner]:
@@ -17016,10 +17017,13 @@ def validate.partitions.owner
       | image.CollectivePhase.AllGather => ok 2#u64
       | image.CollectivePhase.AllToAll => ok 1#u64
       | image.CollectivePhase.SendRecv => ok 1#u64
+      | image.CollectivePhase.Reduce => ok 1#u64
+      | image.CollectivePhase.Broadcast => ok 1#u64
     | image.CollectiveAlgorithm.AllGather => ok 1#u64
     | image.CollectiveAlgorithm.ReduceScatter => ok 1#u64
     | image.CollectiveAlgorithm.AllToAll => ok 1#u64
     | image.CollectiveAlgorithm.SendRecv => ok 1#u64
+    | image.CollectiveAlgorithm.TreeAllReduce => ok 1#u64
   let i ← lift (UScalar.cast .U64 stage.rank)
   let i1 ← i + group_size
   let i2 ← lift (UScalar.cast .U64 stage.step)
@@ -17158,6 +17162,7 @@ def validate.partitions.uniform_floor
       | image.CollectiveChannelPolicy.Channels => ok false
       | image.CollectiveChannelPolicy.AllPairs => ok false
       | image.CollectiveChannelPolicy.Pair => ok false
+      | image.CollectiveChannelPolicy.Tree => ok false
     if b1
     then
       if channels != 1#u64
@@ -17296,6 +17301,8 @@ def validate.partitions.judge
       ok (image.CollectiveAlgorithm.AllToAll, 1#u64)
     | image.CollectiveAlgorithm.SendRecv =>
       ok (image.CollectiveAlgorithm.SendRecv, 1#u64)
+    | image.CollectiveAlgorithm.TreeAllReduce =>
+      ok (image.CollectiveAlgorithm.TreeAllReduce, 1#u64)
   match ca with
   | image.CollectiveAlgorithm.RingAllReduce =>
     let (ccp, b) ←
@@ -17367,6 +17374,27 @@ def validate.partitions.judge
   | image.CollectiveAlgorithm.SendRecv =>
     validate.partitions.send_recv SummaryInst summary
       shape.declared_total_bytes
+  | image.CollectiveAlgorithm.TreeAllReduce =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.TreeAllReduce,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
 
 /-- [days_executor::validate::pfc::forecast::include]: loop 0:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 45:4-52:5 -/
@@ -17414,7 +17442,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7173:0-7177:1 -/
+    Source: 'executor/src/validate.rs', lines 7208:0-7212:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -17519,7 +17547,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 8835:0-8847:1 -/
+    Source: 'executor/src/validate.rs', lines 8870:0-8882:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -17542,7 +17570,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5600:4-5605:5
+    Source: 'executor/src/validate.rs', lines 5635:4-5640:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -19024,7 +19052,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2156:0-2171:1
+    Source: 'executor/src/validate.rs', lines 2157:0-2172:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -19144,7 +19172,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2185:18-2185:76 -/
+    Source: 'executor/src/validate.rs', lines 2186:18-2186:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -19154,7 +19182,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2185:18-2185:76 -/
+    Source: 'executor/src/validate.rs', lines 2186:18-2186:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -19165,7 +19193,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2176:0-2187:1
+    Source: 'executor/src/validate.rs', lines 2177:0-2188:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -21224,7 +21252,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5725:4-5734:5 -/
+    Source: 'executor/src/validate.rs', lines 5760:4-5769:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -21312,7 +21340,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5716:0-5736:1 -/
+    Source: 'executor/src/validate.rs', lines 5751:0-5771:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

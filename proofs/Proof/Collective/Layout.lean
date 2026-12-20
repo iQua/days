@@ -319,13 +319,7 @@ theorem of_ring {T0 : Type} (MatricesInst : scenario.compile.stages.Matrices T0)
   have n31 : (UScalar.cast .Usize semantic.flow_count).val ≤ 2 ^ 31 := by rw [ncast]; exact hn
   obtain ⟨sl, hsl, slv⟩ : ∃ sl, scenario.compile.CollectiveKey.channels semantic = ok sl ∧
       sl.val.map ranksOf = channelsOf semantic := by
-    cases hshape : semantic.shape with
-    | none => exact ⟨Array.to_slice (Std.Array.empty (alloc.vec.Vec U32)),
-        by simp [scenario.compile.CollectiveKey.channels, hshape], by
-        simp [channelsOf, hshape, Array.to_slice, Std.Array.empty]⟩
-    | some shape => exact ⟨alloc.vec.Vec.deref shape.channels,
-        by simp [scenario.compile.CollectiveKey.channels, hshape], by
-        simp [channelsOf, hshape, alloc.vec.Vec.deref, ranksOf]⟩
+    exact channels_view semantic
   by_cases hempty : sl.val = []
   · have hch : channelsOf semantic = [] := by rw [← slv, hempty]; rfl
     refine ⟨_, ?_, identity_agrees semantic S pairs hch _ identity_rings identity_positions⟩

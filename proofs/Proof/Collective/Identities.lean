@@ -55,15 +55,15 @@ def stagedOf (f : Nat → Flows) (j : Nat) : Bool := (f (j + 1)).val.length != (
 /-- A key's seeded matrix (`CollectiveKey::seeded`). -/
 def seededOf (k : scenario.compile.CollectiveKey) : Option days_executor.seeded_matrix.SeededAllToAll :=
   match k.shape with
-  | none => none
-  | some shape => shape.seeded
+  | some (.Seeded sd) => some sd
+  | _ => none
 
 theorem seeded_eq (k : scenario.compile.CollectiveKey) :
     scenario.compile.CollectiveKey.seeded k = ok (seededOf k) := by
   unfold scenario.compile.CollectiveKey.seeded seededOf
   cases k.shape with
   | none => rfl
-  | some s => cases h : s.seeded <;> simp [h]
+  | some s => cases s <;> rfl
 
 /-- The seeded table's rows: identity and matrix. -/
 def seededRows (s : alloc.vec.Vec days_executor.image.SeededCollective) :
