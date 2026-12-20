@@ -1,8 +1,10 @@
-import Proof.Collective.Lowering
+import Proof.Collective.Admission
 
 /-! CI lowers `tests/fixtures/collective_witness.toml` and compares every collective's
 declaration and lowered stages with this instance: their positions, targets, chunks and
-in-collective predecessors equal the spec's stages, and the spec's admission holds. -/
+in-collective predecessors equal the spec's stages, and the spec's admission holds. It also
+compares every declaration as the fixture writes it, which the documented admission rules admit
+and whose denoted collective is a lowered group's, and every flow's descriptor fields. -/
 
 namespace CollectiveWitness
 
@@ -21,8 +23,28 @@ structure Group where
   stages : List (List Nat)
   deriving Repr, DecidableEq
 
+/-- One declaration as the fixture writes it: algorithm (as for `Group`), rank count, size, and
+the declared sources, sinks, channels (host orders) and chunk policy (0 `EqualRemainderLast`, 1
+`UniformFloor`), each `none` when omitted. -/
+structure Decl where
+  algorithm : Nat
+  n : Nat
+  total : Nat
+  sources : Option (List Nat)
+  sinks : Option (List Nat)
+  channels : Option (List (List Nat))
+  chunk : Option Nat
+  deriving Repr, DecidableEq
+
+/-- The captured groups, the configured hosts, every declaration, every flow's descriptor row
+(source host, target host, priority, routed, then identity, source node, target node, priority
+and feedback priority) and each host's node. -/
 structure Capture where
   groups : List Group
+  hosts : List Nat
+  declarations : List Decl
+  descriptors : List (List Nat)
+  nodes : List (List Nat)
   deriving Repr, DecidableEq
 
 def algorithmOf : Nat → Algorithm
@@ -161,6 +183,54 @@ def captured : Capture where
     { algorithm := 4, n := 2, total := 3000, uniform := false,
       channels := [],
       stages := [[3, 0, 0, 1, 1, 0, 3000, 0]] }]
+  hosts := [0, 1, 2, 3, 4, 5]
+  declarations := [
+    { algorithm := 2, n := 4, total := 8003, sources := (some [0, 1, 2, 3]), sinks := none,
+      channels := (some [[0, 1, 2, 3], [0, 3, 2, 1]]), chunk := (some 1) },
+    { algorithm := 1, n := 5, total := 5003, sources := (some [5, 3, 1, 0, 2]), sinks := (some [3, 1, 0, 2, 5]),
+      channels := none, chunk := none },
+    { algorithm := 3, n := 4, total := 4001, sources := (some [3, 2, 1, 0]), sinks := none,
+      channels := none, chunk := none },
+    { algorithm := 4, n := 2, total := 3000, sources := (some [4, 1]), sinks := none,
+      channels := none, chunk := none },
+    { algorithm := 0, n := 1, total := 10, sources := (some [2]), sinks := none,
+      channels := (some [[2]]), chunk := none },
+    { algorithm := 0, n := 2, total := 2001, sources := (some [0, 5]), sinks := (some [5, 0]),
+      channels := none, chunk := none },
+    { algorithm := 0, n := 2, total := 2001, sources := (some [4, 3]), sinks := (some [3, 4]),
+      channels := none, chunk := none }]
+  descriptors := [
+    [0, 1, 0, 1, 0, 0, 1, 0, 0], [0, 1, 0, 1, 1, 0, 1, 0, 0], [0, 1, 0, 1, 2, 0, 1, 0, 0],
+    [1, 2, 0, 1, 3, 1, 2, 0, 0], [1, 2, 0, 1, 4, 1, 2, 0, 0], [1, 2, 0, 1, 5, 1, 2, 0, 0],
+    [2, 3, 0, 1, 6, 2, 3, 0, 0], [2, 3, 0, 1, 7, 2, 3, 0, 0], [2, 3, 0, 1, 8, 2, 3, 0, 0],
+    [3, 0, 0, 1, 9, 3, 0, 0, 0], [3, 0, 0, 1, 10, 3, 0, 0, 0], [3, 0, 0, 1, 11, 3, 0, 0, 0],
+    [0, 3, 0, 1, 12, 0, 3, 0, 0], [0, 3, 0, 1, 13, 0, 3, 0, 0], [0, 3, 0, 1, 14, 0, 3, 0, 0],
+    [1, 0, 0, 1, 15, 1, 0, 0, 0], [1, 0, 0, 1, 16, 1, 0, 0, 0], [1, 0, 0, 1, 17, 1, 0, 0, 0],
+    [2, 1, 0, 1, 18, 2, 1, 0, 0], [2, 1, 0, 1, 19, 2, 1, 0, 0], [2, 1, 0, 1, 20, 2, 1, 0, 0],
+    [3, 2, 0, 1, 21, 3, 2, 0, 0], [3, 2, 0, 1, 22, 3, 2, 0, 0], [3, 2, 0, 1, 23, 3, 2, 0, 0],
+    [0, 1, 0, 1, 24, 0, 1, 0, 0], [0, 1, 0, 1, 25, 0, 1, 0, 0], [0, 1, 0, 1, 26, 0, 1, 0, 0],
+    [1, 2, 0, 1, 27, 1, 2, 0, 0], [1, 2, 0, 1, 28, 1, 2, 0, 0], [1, 2, 0, 1, 29, 1, 2, 0, 0],
+    [2, 3, 0, 1, 30, 2, 3, 0, 0], [2, 3, 0, 1, 31, 2, 3, 0, 0], [2, 3, 0, 1, 32, 2, 3, 0, 0],
+    [3, 0, 0, 1, 33, 3, 0, 0, 0], [3, 0, 0, 1, 34, 3, 0, 0, 0], [3, 0, 0, 1, 35, 3, 0, 0, 0],
+    [0, 3, 0, 1, 36, 0, 3, 0, 0], [0, 3, 0, 1, 37, 0, 3, 0, 0], [0, 3, 0, 1, 38, 0, 3, 0, 0],
+    [1, 0, 0, 1, 39, 1, 0, 0, 0], [1, 0, 0, 1, 40, 1, 0, 0, 0], [1, 0, 0, 1, 41, 1, 0, 0, 0],
+    [2, 1, 0, 1, 42, 2, 1, 0, 0], [2, 1, 0, 1, 43, 2, 1, 0, 0], [2, 1, 0, 1, 44, 2, 1, 0, 0],
+    [3, 2, 0, 1, 45, 3, 2, 0, 0], [3, 2, 0, 1, 46, 3, 2, 0, 0], [3, 2, 0, 1, 47, 3, 2, 0, 0],
+    [0, 5, 0, 1, 48, 0, 5, 0, 0], [5, 0, 0, 1, 49, 5, 0, 0, 0], [4, 3, 0, 1, 50, 4, 3, 0, 0],
+    [3, 4, 0, 1, 51, 3, 4, 0, 0], [5, 3, 0, 1, 52, 5, 3, 0, 0], [5, 3, 0, 1, 53, 5, 3, 0, 0],
+    [5, 3, 0, 1, 54, 5, 3, 0, 0], [5, 3, 0, 1, 55, 5, 3, 0, 0], [3, 1, 0, 1, 56, 3, 1, 0, 0],
+    [3, 1, 0, 1, 57, 3, 1, 0, 0], [3, 1, 0, 1, 58, 3, 1, 0, 0], [3, 1, 0, 1, 59, 3, 1, 0, 0],
+    [1, 0, 0, 1, 60, 1, 0, 0, 0], [1, 0, 0, 1, 61, 1, 0, 0, 0], [1, 0, 0, 1, 62, 1, 0, 0, 0],
+    [1, 0, 0, 1, 63, 1, 0, 0, 0], [0, 2, 0, 1, 64, 0, 2, 0, 0], [0, 2, 0, 1, 65, 0, 2, 0, 0],
+    [0, 2, 0, 1, 66, 0, 2, 0, 0], [0, 2, 0, 1, 67, 0, 2, 0, 0], [2, 5, 0, 1, 68, 2, 5, 0, 0],
+    [2, 5, 0, 1, 69, 2, 5, 0, 0], [2, 5, 0, 1, 70, 2, 5, 0, 0], [2, 5, 0, 1, 71, 2, 5, 0, 0],
+    [3, 2, 0, 1, 72, 3, 2, 0, 0], [3, 1, 0, 1, 73, 3, 1, 0, 0], [3, 0, 0, 1, 74, 3, 0, 0, 0],
+    [2, 1, 0, 1, 75, 2, 1, 0, 0], [2, 0, 0, 1, 76, 2, 0, 0, 0], [2, 3, 0, 1, 77, 2, 3, 0, 0],
+    [1, 0, 0, 1, 78, 1, 0, 0, 0], [1, 3, 0, 1, 79, 1, 3, 0, 0], [1, 2, 0, 1, 80, 1, 2, 0, 0],
+    [0, 3, 0, 1, 81, 0, 3, 0, 0], [0, 2, 0, 1, 82, 0, 2, 0, 0], [0, 1, 0, 1, 83, 0, 1, 0, 0],
+    [4, 1, 0, 1, 84, 4, 1, 0, 0], [0, 0, 0, 0, 85, 0, 0, 0, 0], [1, 1, 0, 0, 86, 1, 1, 0, 0],
+    [2, 2, 0, 0, 87, 2, 2, 0, 0], [3, 3, 0, 0, 88, 3, 3, 0, 0]]
+  nodes := [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5]]
 
 set_option maxRecDepth 100000 in
 theorem stages_match : StagesMatch captured := by
@@ -343,10 +413,75 @@ theorem send_recv_instance (g : Group) (hg : g ∈ captured.groups)
   exact send_recv_lowers MatricesInst matrices EntriesInst entries ent (keyOf g) (w64 g.total) hadm
     hE ha hch stamp hstamp flows hcap
 
-/-- Everything the row's theorems say about the captured collectives: the spec's stages are the
-lowered ones, and each captured key is admitted, so the lowering theorems apply to it. -/
-def Realized (c : Capture) : Prop := StagesMatch c ∧ ∀ g ∈ c.groups, Lowers g
+/-! ## The declarations and the descriptors -/
 
-theorem applies : Realized captured := ⟨stages_match, lowers⟩
+/-- The spec declaration a captured declaration is (no seeded table in the fixture). -/
+def declOf (d : Decl) : AdmissionSpec.Declaration :=
+  ⟨algorithmOf d.algorithm, d.n, some d.total, d.sources, d.sinks, d.channels,
+    d.chunk.map (fun | 0 => .equalRemainderLast | 1 => .uniformFloor | _ => .other), none⟩
+
+/-- An all-to-all's uniform pair sizes, as the lowered groups use them. -/
+def declPairs (d : Decl) : List Nat := if d.algorithm = 3 then uniformPairs d.total d.n else []
+
+/-- Two spec collectives agree field by field. -/
+def same (a b : Collective) : Bool :=
+  a.algorithm == b.algorithm && a.n == b.n && a.total == b.total && a.chunk == b.chunk &&
+    a.channels == b.channels && a.pairs == b.pairs
+
+theorem same_eq {a b : Collective} (h : same a b = true) : a = b := by
+  cases a; cases b; simp [same] at h; obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h; subst h1 h2 h3 h4 h5 h6; rfl
+
+/-- Every declaration is admissible by the documented rules over the fixture's hosts, and the
+collective it denotes is one whose lowered stages `stages_match` checks. -/
+def DeclarationsMatch (c : Capture) : Prop :=
+  ∀ d ∈ c.declarations, (declOf d).Admissible c.hosts ∧
+    ∃ g ∈ c.groups, same ((declOf d).collective c.hosts (declPairs d)) (specOf g) = true
+
+theorem declarations_denote : ∀ d ∈ captured.declarations,
+    ∃ g ∈ captured.groups, same ((declOf d).collective captured.hosts (declPairs d)) (specOf g) = true := by
+  decide
+
+set_option maxRecDepth 100000 in
+theorem declarations_admissible : ∀ d ∈ captured.declarations, (declOf d).Admissible captured.hosts := by
+  intro d hd
+  simp only [captured, List.mem_cons, List.not_mem_nil, or_false] at hd
+  rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals (simp [declOf, AdmissionSpec.Declaration.ranks, AdmissionSpec.Declaration.sinksOf,
+    AdmissionSpec.Declaration.collective, AdmissionSpec.Declaration.policy, AdmissionSpec.ringNext,
+    AdmissionSpec.rankOrder, algorithmOf, Algorithm.ring, Algorithm.phases,
+    CollectiveSpec.message, Collective.c, Collective.rings, uniform]; try decide)
+
+theorem declarations_match : DeclarationsMatch captured := fun d hd =>
+  ⟨declarations_admissible d hd, declarations_denote d hd⟩
+
+/-- Each host's node, as the image numbers them. -/
+def nodeOf (c : Capture) (h : Nat) : Nat :=
+  ((c.nodes.find? fun row => row.headD 0 = h).map fun row => row.getD 1 0).getD 0
+
+/-- A captured descriptor row's flow: every flow of the fixture is a TCP flow or a compute stage,
+so its feedback rides its data class. -/
+def flowOfRow (row : List Nat) : DescriptorSpec.Flow :=
+  ⟨row.getD 0 0, row.getD 1 0, row.getD 2 0, row.getD 3 0 == 1, .data⟩
+
+def fieldsOfRow (row : List Nat) : DescriptorSpec.Fields :=
+  ⟨row.getD 4 0, row.getD 5 0, row.getD 6 0, row.getD 7 0, row.getD 8 0⟩
+
+/-- Every flow's descriptor is the spec's: identity `i` for flow `i`, its hosts' nodes, its
+priority and its feedback class. -/
+def DescriptorsMatch (c : Capture) : Prop :=
+  DescriptorSpec.descriptors (nodeOf c) (c.descriptors.map flowOfRow) = c.descriptors.map fieldsOfRow
+
+set_option maxRecDepth 100000 in
+theorem descriptors_match : DescriptorsMatch captured := by
+  unfold DescriptorsMatch; decide
+
+/-- Everything the row's theorems say about the captured collectives: the spec's stages are the
+lowered ones, each captured key is admitted, so the lowering theorems apply to it, every
+declaration is admissible and denotes a lowered group, and every descriptor is the spec's. -/
+def Realized (c : Capture) : Prop :=
+  StagesMatch c ∧ (∀ g ∈ c.groups, Lowers g) ∧ DeclarationsMatch c ∧ DescriptorsMatch c
+
+theorem applies : Realized captured := ⟨stages_match, lowers, declarations_match, descriptors_match⟩
 
 end CollectiveWitness
