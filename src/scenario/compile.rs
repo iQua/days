@@ -1,7 +1,9 @@
 mod admission;
 mod all_to_all;
 mod descriptors;
+mod entries;
 mod flow_sets;
+mod groups;
 mod notify;
 mod roce_keys;
 mod routes;
@@ -11,7 +13,7 @@ mod stages;
 mod witnesses;
 
 use roce_keys::canonical_roce_keys;
-use stages::{CollectiveLayout, collective_stage_count, ring_chunk};
+use stages::{CollectiveLayout, collective_stage_count};
 pub use witnesses::LoweringWitnesses;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1112,33 +1114,6 @@ enum PredecessorKeys {
 impl PredecessorKeys {
     fn is_none(&self) -> bool {
         matches!(self, Self::None)
-    }
-
-    /// Appends `key`; under `dedup` only when it is not already listed. Returns whether it was
-    /// appended. Only a zero-send all-to-all rank's release (`collective_completion`) dedups: the
-    /// ordinary paths name each group once, so their keys are distinct and they pay nothing.
-    fn insert(&mut self, key: StageKey, dedup: bool) -> bool {
-        let listed = dedup
-            && match self {
-                Self::None => false,
-                Self::One(first) => *first == key,
-                Self::Many(keys) => keys.contains(&key),
-            };
-        if !listed {
-            self.push(key);
-        }
-        !listed
-    }
-
-    fn push(&mut self, key: StageKey) {
-        *self = match std::mem::take(self) {
-            Self::None => Self::One(key),
-            Self::One(first) => Self::Many(vec![first, key]),
-            Self::Many(mut keys) => {
-                keys.push(key);
-                Self::Many(keys)
-            }
-        };
     }
 
     /// The image form: a join's flows are sorted and appended to `joins` as one run.
@@ -6358,7 +6333,9 @@ fn canonical_flows<const CAPTURE: bool>(
             collectives =
                 single_server_delays::<CAPTURE>(collectives, &mut computes, locality, &mut folded)?;
             computes.sort_unstable();
-            groups = stage_group_index(&collectives, &computes)?;
+            // The fold keeps every name, host list and `after` list, so the folded plan passes
+            // the same rules; checking it again gives the expansions a resolved plan.
+            groups = resolve_stage_groups(&collectives, &computes)?;
         }
     }
 
@@ -6456,7 +6433,8 @@ fn canonical_flows<const CAPTURE: bool>(
         }
     }
     for (compute_id, compute) in computes.iter().enumerate() {
-        expand_compute(&mut flows, &plan, compute, compute_id as u64)?;
+        flows =
+            entries::compute(flows, &plan, compute, compute_id as u64).map_err(join_overflow)?;
         if let Some(&stream) = streams.get(&compute.name) {
             stage_streams.push(days_executor::StageStream {
                 operation: days_executor::StageOperation::Compute(compute_id as u64),
@@ -6509,101 +6487,6 @@ impl StagePlan<'_> {
             .get(ordinal as usize)
             .unwrap_or(&IDENTITY_LAYOUT)
     }
-}
-
-/// Completion at a rank requires its final acknowledged sends and the last messages delivered to
-/// it, including their byte counts. For rings take the final step of each channel, for all-to-all
-/// take every nonempty pair involving the rank, and for send/recv take the single message at each
-/// endpoint. Named collectives are unique, so their duplicate ordinal is zero. A zero row in a
-/// seeded all-to-all leaves no local send to enforce release. Include that rank's release
-/// prerequisites as well. Skip groups already named by the dependent (`direct`) and count shared
-/// stages and bytes only once (`dedup`), even through a diamond of dependencies. An ungated rank
-/// with no sends or receives requires no stage.
-fn collective_completion(
-    plan: &StagePlan<'_>,
-    ordinal: u64,
-    rank: u32,
-    (direct, dedup): (&[String], bool),
-    local: &mut PredecessorKeys,
-    inbound: &mut PredecessorKeys,
-) -> Result<u64, CompileError> {
-    let semantic = &plan.collectives[ordinal as usize];
-    let layout = plan.layout(ordinal);
-    let key = |phase, channel, rank, step| StageKey::Collective {
-        collective: ordinal,
-        duplicate_ordinal: 0,
-        stage: CollectiveStagePosition {
-            phase,
-            channel,
-            rank,
-            step,
-        },
-    };
-    let n = u32::try_from(semantic.flow_count).expect("the group size fits u32");
-    let mut bytes = 0_u64;
-    let mut add = |more: u64| -> Result<(), CompileError> {
-        bytes = bytes
-            .checked_add(more)
-            .ok_or_else(|| CompileError::Invalid("inbound join bytes exceed u64".to_owned()))?;
-        Ok(())
-    };
-    match semantic.algorithm {
-        CollectiveAlgorithm::AllToAll => {
-            let stage = |rank, step| key(CollectivePhase::AllToAll, 0, rank, step);
-            let sends = all_to_all::sends(&layout.pair_bytes, n, rank, &mut |rank, step, _, _| {
-                local.insert(stage(rank, step), dedup);
-                Ok::<_, CompileError>(())
-            })?;
-            all_to_all::receipts(&layout.pair_bytes, n, rank, &mut |source, step, _, pair| {
-                if inbound.insert(stage(source, step), dedup) {
-                    add(pair)?;
-                }
-                Ok::<_, CompileError>(())
-            })?;
-            if !sends {
-                let after = semantic.after.as_ref();
-                let ranks = AfterRanks::new(plan, after, &semantic.sources);
-                let host = semantic.sources[rank as usize];
-                add(follow_groups(
-                    plan,
-                    (after, &ranks, direct),
-                    (rank, host),
-                    (direct, true),
-                    local,
-                    inbound,
-                )?)?;
-            }
-        }
-        CollectiveAlgorithm::SendRecv => {
-            let message = key(CollectivePhase::SendRecv, 0, 0, 1);
-            if rank == 0 {
-                local.insert(message, dedup);
-            } else {
-                let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
-                    unreachable!("collective validation requires byte termination")
-                };
-                if inbound.insert(message, dedup) {
-                    add(total_bytes)?;
-                }
-            }
-        }
-        _ => {
-            let phase = stages::ring_phase(
-                semantic.algorithm,
-                stages::phase_count(semantic.algorithm) - 1,
-            );
-            let step = n - 1;
-            for channel in 0..layout.channels() {
-                let previous = layout.previous(channel, rank, n);
-                let channel_u32 = channel as u32;
-                local.insert(key(phase, channel_u32, rank, step), dedup);
-                if inbound.insert(key(phase, channel_u32, previous, step), dedup) {
-                    add(ring_chunk(semantic, layout, phase, channel, previous, u64::from(step)).1)?;
-                }
-            }
-        }
-    }
-    Ok(bytes)
 }
 
 /// A dependent rank waits for the rank on the same host in each listed group that runs there.
@@ -6663,90 +6546,45 @@ impl AfterRanks {
     }
 }
 
-/// The predecessors a group's rank-`rank` stage, at `host`, takes from the groups it names in
-/// `after` that run on `host`: a compute group's stage there, and each collective's completion
-/// at its rank there.
-fn entry_predecessors(
-    plan: &StagePlan<'_>,
-    after: Option<&AfterGroups>,
-    ranks: &AfterRanks,
-    (rank, host): (u32, u64),
-) -> Result<(PredecessorKeys, PredecessorKeys, u64), CompileError> {
-    let mut local = PredecessorKeys::None;
-    let mut inbound = PredecessorKeys::None;
-    let bytes = follow_groups(
-        plan,
-        (after, ranks, &[]),
-        (rank, host),
-        (after_names(after), false),
-        &mut local,
-        &mut inbound,
-    )?;
-    Ok((local, inbound, bytes))
-}
+/// The stage groups by name, for the dependency rules ([`entries`]).
+impl entries::Groups for StagePlan<'_> {
+    type Ranks = AfterRanks;
 
-/// Appends to `local` and `inbound` what a stage at `host` (rank `rank` of its group) waits for
-/// from the groups `after` names there, skipping the groups in `skip`, and returns the inbound
-/// bytes added. `direct` is the dependent's own `after` list, which a zero-send all-to-all rank's
-/// release does not take twice, and `dedup` is set inside such a release, whose keys may repeat
-/// (`collective_completion`).
-fn follow_groups(
-    plan: &StagePlan<'_>,
-    (after, ranks, skip): (Option<&AfterGroups>, &AfterRanks, &[String]),
-    (rank, host): (u32, u64),
-    (direct, dedup): (&[String], bool),
-    local: &mut PredecessorKeys,
-    inbound: &mut PredecessorKeys,
-) -> Result<u64, CompileError> {
-    let mut bytes = 0_u64;
-    for (index, name) in after_names(after).iter().enumerate() {
-        if skip.contains(name) {
-            continue;
-        }
-        let Some(rank) = ranks.rank(index, rank, host) else {
-            continue;
-        };
-        match plan.groups[name.as_str()] {
-            StageGroup::Compute(predecessor) => {
-                local.insert(
-                    StageKey::Compute {
-                        compute: compute_ordinal(plan.computes, predecessor),
-                        rank,
-                    },
-                    dedup,
-                );
+    fn names<'a>(&self, after: &'a Option<AfterGroups>) -> &'a [String] {
+        after_names(after.as_ref())
+    }
+
+    fn group(&self, name: &String) -> entries::Group {
+        match self.groups[name.as_str()] {
+            StageGroup::Compute(compute) => {
+                entries::Group::Compute(compute_ordinal(self.computes, compute))
             }
             StageGroup::Collective(collective) => {
-                let ordinal = collective_ordinal(plan.collectives, collective);
-                let more =
-                    collective_completion(plan, ordinal, rank, (direct, dedup), local, inbound)?;
-                bytes = bytes.checked_add(more).ok_or_else(|| {
-                    CompileError::Invalid("inbound join bytes exceed u64".to_owned())
-                })?;
+                entries::Group::Collective(collective_ordinal(self.collectives, collective))
             }
         }
     }
-    Ok(bytes)
-}
 
-/// The predecessors a collective's root stages take from the groups it follows, at each rank's
-/// host.
-struct StageEntries<'a> {
-    plan: &'a StagePlan<'a>,
-    after: Option<&'a AfterGroups>,
-    ranks: AfterRanks,
-    hosts: &'a [u64],
-}
-
-impl stages::Entries<CompileError> for StageEntries<'_> {
-    fn entry(&self, rank: u32) -> Result<stages::Waits, CompileError> {
-        entry_predecessors(
-            self.plan,
-            self.after,
-            &self.ranks,
-            (rank, self.hosts[rank as usize]),
-        )
+    fn lists(&self, names: &[String], name: &String) -> bool {
+        names.contains(name)
     }
+
+    fn ranks(&self, after: &Option<AfterGroups>, hosts: &[u64]) -> AfterRanks {
+        AfterRanks::new(self, after.as_ref(), hosts)
+    }
+
+    fn rank(&self, ranks: &AfterRanks, index: usize, rank: u32, host: u64) -> Option<u32> {
+        ranks.rank(index, rank, host)
+    }
+
+    fn collective(&self, ordinal: u64) -> (&CollectiveKey, &CollectiveLayout) {
+        (&self.collectives[ordinal as usize], self.layout(ordinal))
+    }
+}
+
+/// The refusal of a join whose inbound bytes exceed `u64`.
+fn join_overflow(_: entries::Overflow) -> CompileError {
+    CompileError::Invalid("inbound join bytes exceed u64".to_owned())
 }
 
 /// Expands one collective into its stages ([`stages::expand`]): rings per channel and phase, an
@@ -6764,11 +6602,10 @@ fn expand_collective(
     if semantic.flow_count <= 1 || stages::total_bytes(semantic) == 0 {
         return Ok(flows);
     }
-    let after = semantic.after.as_ref();
-    let entries = StageEntries {
-        plan,
-        after,
-        ranks: AfterRanks::new(plan, after, &semantic.sources),
+    let entries = entries::Entries {
+        groups: plan,
+        after: &semantic.after,
+        ranks: AfterRanks::new(plan, semantic.after.as_ref(), &semantic.sources),
         hosts: &semantic.sources,
     };
     let group_size = u32::try_from(semantic.flow_count)
@@ -6780,6 +6617,7 @@ fn expand_collective(
         group_size,
     };
     stages::expand(flows, (semantic, plan.layout(collective), stamp), &entries)
+        .map_err(join_overflow)
 }
 
 /// A named stage group that `after` fields may reference.
@@ -6817,6 +6655,68 @@ fn stage_group_index<'a>(
     Ok(groups)
 }
 
+/// The stage groups by name, for the `after` rules ([`groups::dependent`]).
+struct GroupLookup<'a, 'b> {
+    groups: &'b BTreeMap<&'a str, StageGroup<'a>>,
+}
+
+impl groups::Lookup for GroupLookup<'_, '_> {
+    fn find(&self, name: &String) -> Option<groups::Found<'_>> {
+        self.groups.get(name.as_str()).map(|group| match *group {
+            StageGroup::Compute(compute) => groups::Found::Compute(&compute.hosts),
+            StageGroup::Collective(collective) => {
+                groups::Found::Collective(&collective.sources, collective.flow_count)
+            }
+        })
+    }
+
+    fn same(&self, a: &String, b: &String) -> bool {
+        a == b
+    }
+
+    fn sorted(&self, hosts: &[u64]) -> Vec<u64> {
+        let mut sorted = hosts.to_vec();
+        sorted.sort_unstable();
+        sorted
+    }
+
+    fn contains(&self, sorted: &[u64], host: u64) -> bool {
+        sorted.binary_search(&host).is_ok()
+    }
+}
+
+/// The groups' `after` edges by position in name order ([`groups::acyclic`]).
+struct GroupGraph<'a, 'b> {
+    groups: &'b BTreeMap<&'a str, StageGroup<'a>>,
+    /// The group names, ascending.
+    names: Vec<&'a str>,
+}
+
+impl groups::Graph for GroupGraph<'_, '_> {
+    fn count(&self) -> usize {
+        self.names.len()
+    }
+
+    fn degree(&self, node: usize) -> usize {
+        afters_of(&self.groups[self.names[node]]).len()
+    }
+
+    fn edge(&self, node: usize, index: usize) -> usize {
+        let name = &afters_of(&self.groups[self.names[node]])[index];
+        self.names
+            .binary_search(&name.as_str())
+            .expect("group resolution checked every name")
+    }
+}
+
+/// The names a group lists in `after`.
+fn afters_of<'a>(group: &StageGroup<'a>) -> &'a [String] {
+    match *group {
+        StageGroup::Collective(collective) => after_names(collective.after.as_ref()),
+        StageGroup::Compute(compute) => after_names(compute.after.as_ref()),
+    }
+}
+
 /// Resolve `after` dependencies to distinct known groups and check for cycles. Each starting host
 /// must run at least one listed predecessor, and each predecessor must run on at least one
 /// starting host. A send/recv starts only at its sender. Other groups start on all their hosts.
@@ -6825,6 +6725,7 @@ fn resolve_stage_groups<'a>(
     computes: &'a [ComputeKey],
 ) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
     let groups = stage_group_index(collectives, computes)?;
+    let lookup = GroupLookup { groups: &groups };
     // A collective with dependencies must list at least one compute group.
     let dependents = collectives
         .iter()
@@ -6856,169 +6757,56 @@ fn resolve_stage_groups<'a>(
         }));
     for (kind, label, hosts, starts, after, is_collective) in dependents {
         let names = after_names(after);
-        let mut follows_compute = false;
-        // The sorted hosts of each listed group that does not run on exactly the dependent's
-        // hosts in order (none for equal lists, so they allocate nothing).
-        let mut other_hosts = Vec::<Vec<u64>>::new();
-        for (index, after) in names.iter().enumerate() {
-            if names[..index].contains(after) {
-                return Err(CompileError::Invalid(format!(
-                    "{kind} `{label}` names stage group `{after}` more than once"
-                )));
-            }
-            let predecessor_hosts = match groups.get(after.as_str()) {
-                None => {
-                    return Err(CompileError::Invalid(format!(
-                        "{kind} `{label}` depends on unknown stage group `{after}`"
-                    )));
-                }
-                Some(StageGroup::Compute(predecessor)) => {
-                    follows_compute = true;
-                    &predecessor.hosts
-                }
-                Some(StageGroup::Collective(collective)) => {
-                    if collective.flow_count <= 1 {
-                        return Err(CompileError::Invalid(format!(
-                            "{kind} `{label}` depends on collective `{after}`, which has no stages"
-                        )));
-                    }
-                    &collective.sources
-                }
-            };
-            if predecessor_hosts.as_slice() == hosts {
-                continue;
-            }
-            let mut sorted = predecessor_hosts.clone();
-            sorted.sort_unstable();
-            if !starts.iter().any(|host| sorted.binary_search(host).is_ok()) {
-                return Err(CompileError::Invalid(if is_collective {
+        groups::dependent(&lookup, (hosts, starts), names, is_collective).map_err(|refusal| {
+            match refusal {
+                groups::Refusal::Repeated(index) => CompileError::Invalid(format!(
+                    "{kind} `{label}` names stage group `{}` more than once",
+                    names[index]
+                )),
+                groups::Refusal::Unknown(index) => CompileError::Invalid(format!(
+                    "{kind} `{label}` depends on unknown stage group `{}`",
+                    names[index]
+                )),
+                groups::Refusal::Stageless(index) => CompileError::Invalid(format!(
+                    "{kind} `{label}` depends on collective `{}`, which has no stages",
+                    names[index]
+                )),
+                groups::Refusal::Disjoint(index) => CompileError::Invalid(if is_collective {
                     format!(
-                        "collective `{label}` names stage group `{after}`, which runs on none of the hosts it starts at"
+                        "collective `{label}` names stage group `{}`, which runs on none of the hosts it starts at",
+                        names[index]
                     )
                 } else {
                     format!(
-                        "compute `{label}` names stage group `{after}`, which runs on none of its hosts"
+                        "compute `{label}` names stage group `{}`, which runs on none of its hosts",
+                        names[index]
                     )
-                }));
+                }),
+                groups::Refusal::Uncovered(rank) => CompileError::Invalid(format!(
+                    "{kind} `{label}` rank {rank} (host {}) starts after no operation its `after` lists",
+                    starts[rank]
+                )),
+                groups::Refusal::Collective => CompileError::Unsupported(format!(
+                    "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
+                    names[0]
+                )),
             }
-            other_hosts.push(sorted);
-        }
-        // Every host where the dependent starts runs a listed group (an equal list covers all).
-        if !other_hosts.is_empty() && other_hosts.len() == names.len() {
-            if let Some((rank, host)) = starts.iter().enumerate().find(|(_, host)| {
-                !other_hosts
-                    .iter()
-                    .any(|sorted| sorted.binary_search(host).is_ok())
-            }) {
-                return Err(CompileError::Invalid(format!(
-                    "{kind} `{label}` rank {rank} (host {host}) starts after no operation its `after` lists"
-                )));
-            }
-        }
-        if is_collective && !names.is_empty() && !follows_compute {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
-                names[0]
-            )));
-        }
-    }
-    fn afters_of<'a>(group: &StageGroup<'a>) -> &'a [String] {
-        match *group {
-            StageGroup::Collective(collective) => after_names(collective.after.as_ref()),
-            StageGroup::Compute(compute) => after_names(compute.after.as_ref()),
-        }
+        })?;
     }
     if groups.values().all(|group| afters_of(group).is_empty()) {
         return Ok(groups);
     }
-    // Depth-first walk over the `after` edges, in name order, finds any cycle in O(G); groups
-    // are indexed by their position in name order.
-    let names = groups.keys().copied().collect::<Vec<_>>();
-    let afters = |index: usize| -> &[String] { afters_of(&groups[names[index]]) };
-    // 0: unvisited; 1: on the walk's path; 2: finished.
-    let mut state = vec![0_u8; names.len()];
-    let mut stack = Vec::<(usize, usize)>::new();
-    for start in 0..names.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        state[start] = 1;
-        stack.push((start, 0));
-        while let Some((current, cursor)) = stack.last_mut() {
-            let current = *current;
-            if let Some(next) = afters(current).get(*cursor) {
-                *cursor += 1;
-                let next = names
-                    .binary_search(&next.as_str())
-                    .expect("group resolution checked every name");
-                match state[next] {
-                    1 => {
-                        return Err(CompileError::Invalid(format!(
-                            "stage group dependencies form a cycle through `{}`",
-                            names[next]
-                        )));
-                    }
-                    0 => {
-                        state[next] = 1;
-                        stack.push((next, 0));
-                    }
-                    _ => {}
-                }
-            } else {
-                state[current] = 2;
-                stack.pop();
-            }
-        }
-    }
+    let graph = GroupGraph {
+        groups: &groups,
+        names: groups.keys().copied().collect(),
+    };
+    groups::acyclic(&graph).map_err(|node| {
+        CompileError::Invalid(format!(
+            "stage group dependencies form a cycle through `{}`",
+            graph.names[node]
+        ))
+    })?;
     Ok(groups)
-}
-
-/// Expands one compute group into one timer-only stage per host.
-///
-/// Rank r waits for the rank-r stage of each compute group it follows and for each collective's
-/// completion at rank r (`collective_completion`): after one ring, its own final stage (local,
-/// acknowledged) and the previous rank's (inbound, delivered in order). After several groups, or
-/// after an all-to-all or a multi-channel ring, the stage is a join.
-fn expand_compute(
-    flows: &mut Vec<FlowInput>,
-    plan: &StagePlan<'_>,
-    compute: &ComputeKey,
-    compute_id: u64,
-) -> Result<(), CompileError> {
-    let group_size = u32::try_from(compute.hosts.len())
-        .expect("compute validation bounded the group size by u32");
-    let after_ranks = AfterRanks::new(plan, compute.after.as_ref(), &compute.hosts);
-    for (rank, &host) in (0_u32..).zip(&compute.hosts) {
-        let (local, inbound, inbound_predecessor_bytes) =
-            entry_predecessors(plan, compute.after.as_ref(), &after_ranks, (rank, host))?;
-        flows.push(FlowInput {
-            key: FlowKey::ComputeStage {
-                compute: compute_id,
-                rank,
-            },
-            source: host,
-            target: host,
-            priority: 0,
-            traffic: TrafficKey {
-                initial_delay_ns: 0,
-                interval_ns: compute.duration_ns,
-                packet_size_bytes: 0,
-                termination: Termination::Bytes(0),
-                kind: TrafficKind::Constant,
-            },
-            collective: None,
-            compute: Some(Box::new(ComputeStageInput {
-                compute_id,
-                group_size,
-                rank,
-                duration_ns: compute.duration_ns,
-                local,
-                inbound,
-                inbound_predecessor_bytes,
-            })),
-        });
-    }
-    Ok(())
 }
 
 fn validate_input_bounds(flows: &[FlowInput]) -> Result<(), CompileError> {
