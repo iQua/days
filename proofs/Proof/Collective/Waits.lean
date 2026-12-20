@@ -716,4 +716,27 @@ theorem top_nodup {G : Type} {GI : scenario.compile.entries.Groups G} {groups : 
     exact top_nodup hG hP fuel X hX hd hnd h rest (done ++ [nm]) _ he' n1 n2 gg1 gg2
       (mStep_fn hG hP fuel _ _ false h st nm hfn)
 
+/-! ## The entry against the specification -/
+
+/-- **The walk's model is the specification.** For a plan the walk theorems admit, a dependent
+`g` and any host `h`, the top walk collects exactly `Local P g h` and `Inbound P g h`, each once,
+and the inbound bytes are their sum. -/
+theorem model_waits {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (g : Group) (hg : g ∈ P) (hnd : g.after.Nodup) (fuel : Nat)
+    (hd : depth g.name < fuel) (h : Nat) :
+    DependencySpec.Waits P g h (mFollow P fuel [] g.after false g h ([], [])).1
+      (mFollow P fuel [] g.after false g h ([], [])).2
+      (isum (mFollow P fuel [] g.after false g h ([], [])).2) := by
+  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+  have nd := top_nodup hG hP f g hg (by omega) hnd h g.after [] ([], []) (by simp) List.nodup_nil
+    List.nodup_nil (fun _ h => by simp at h) (fun _ h => by simp at h) (fun _ h => by simp at h)
+  rw [← mFollow_succ] at nd
+  refine ⟨nd.1, fun k => ?_, nd.2, fun m => ?_, rfl⟩
+  · rw [mem_mFollow_local P depth hP (f + 1) g hg hd [] g.after false h ([], []) k, local_iff]
+    simp
+  · rw [mem_mFollow_inbound hG hP (f + 1) g hg hd [] g.after false h ([], [])
+      (fun _ h => by simp at h) m, inbound_iff]
+    simp
+
 end CollectiveProof
