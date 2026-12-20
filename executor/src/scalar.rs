@@ -4,6 +4,7 @@ mod host;
 mod pfc;
 mod queue;
 mod record;
+mod residency;
 mod sp;
 mod switch;
 pub(crate) mod wfq;
@@ -2666,24 +2667,7 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         source_time_ns: Option<u64>,
     ) -> Result<(), ExecutionError> {
-        Self::insert_resident(&mut self.packets, packet, source_time_ns)
-    }
-
-    fn insert_resident(
-        packets: &mut PacketStore<ResidentPacket>,
-        packet: PacketDescriptor,
-        source_time_ns: Option<u64>,
-    ) -> Result<(), ExecutionError> {
-        if packets.contains_key(&packet.id) {
-            return Err(ExecutionError::DuplicatePayload(packet.id));
-        }
-        packets.insert(ResidentPacket {
-            descriptor: packet,
-            source_time_ns,
-            transmitters: 0,
-            terminal: false,
-        });
-        Ok(())
+        residency::enter(&mut self.packets, packet, source_time_ns)
     }
 
     fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
@@ -2700,15 +2684,7 @@ impl<'image> TransitionState<'image> {
         node: NodeId,
         payload: PayloadId,
     ) -> Result<PacketDescriptor, ExecutionError> {
-        let packet = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
-        packet.transmitters = packet
-            .transmitters
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
-        Ok(packet.descriptor)
+        residency::start(&mut self.packets, node, payload)
     }
 
     fn finish_transmission(
@@ -2716,40 +2692,11 @@ impl<'image> TransitionState<'image> {
         node: NodeId,
         payload: PayloadId,
     ) -> Result<(), ExecutionError> {
-        let remove =
-            {
-                let packet = self
-                    .packets
-                    .get_mut(&payload)
-                    .ok_or(ExecutionError::UnknownPacket(payload))?;
-                packet.transmitters = packet.transmitters.checked_sub(1).ok_or(
-                    ExecutionError::UnexpectedTxComplete {
-                        node,
-                        expected: None,
-                        actual: payload,
-                    },
-                )?;
-                packet.transmitters == 0 && (packet.terminal || self.local_node.is_some())
-            };
-        if remove {
-            self.packets.remove(&payload);
-        }
-        Ok(())
+        residency::finish(&mut self.packets, node, payload, self.local_node.is_some())
     }
 
     fn mark_terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
-        let remove = {
-            let packet = self
-                .packets
-                .get_mut(&payload)
-                .ok_or(ExecutionError::UnknownPacket(payload))?;
-            packet.terminal = true;
-            packet.transmitters == 0
-        };
-        if remove {
-            self.packets.remove(&payload);
-        }
-        Ok(())
+        residency::terminal(&mut self.packets, payload)
     }
 }
 
