@@ -177,7 +177,7 @@ theorem free_set_full {V : Type} {pid : V → U64} {s : packet_store.Slab V} (S 
 theorem slab_get_mut {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : SlabInv pid s)
     (p : U64) :
     ∃ back, packet_store.Slab.get_mut s p = ok (slabMap s p.val, back) ∧
-      (slabMap s p.val = none → back none = s) ∧
+      (slabMap s p.val = none → back none = s) ∧ (∀ o, (back o).len = s.len) ∧
       ∀ r, pid r = p → slabMap s p.val ≠ none →
         SlabInv pid (back (some r)) ∧ slabMap (back (some r)) = (slabMap s).put p.val r := by
   obtain ⟨o, run, spec⟩ := find_spec s S.index p
@@ -185,7 +185,7 @@ theorem slab_get_mut {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S :
   rw [run]
   cases o with
   | none =>
-    refine ⟨fun _ => s, by simp [absent_map spec], fun _ => rfl, fun r _ present => ?_⟩
+    refine ⟨fun _ => s, by simp [absent_map spec], fun _ => rfl, fun _ => rfl, fun r _ present => ?_⟩
     exact absurd (absent_map spec) present
   | some j =>
     obtain ⟨hj, oj, pj⟩ := spec
@@ -196,7 +196,7 @@ theorem slab_get_mut {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S :
     have gv : s.slots.val[(UScalar.cast .Usize (bat s.buckets.val j.val).slot).val] = .Full v := by
       have := hv; rw [← cast_u32] at this; exact (List.getElem?_eq_some_iff.mp this).2
     refine ⟨fun o1 => { s with slots := (s.slots.set (UScalar.cast .Usize (bat s.buckets.val j.val).slot)
-      (.Full (match o1 with | some t1 => t1 | _ => v))) }, ?_, ?_, ?_⟩
+      (.Full (match o1 with | some t1 => t1 | _ => v))) }, ?_, ?_, fun _ => rfl, ?_⟩
     · simp only [vindex s.buckets j hj, ← bat_lt hj, bind_ok, lift, vindex_mut s.slots _ sl', gv,
         mv]
       rfl

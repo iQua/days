@@ -27,6 +27,11 @@ def Room {V : Type} : packet_store.PacketStore V → Prop
   | .Small _ => True
   | .Large s => s.len.val < 2 ^ 30
 
+/-- The number of stored packets. -/
+def storeSize {V : Type} : packet_store.PacketStore V → Nat
+  | .Small l => l.val.length
+  | .Large s => s.len.val
+
 theorem storeView_eq (t : packet_store.PacketStore scalar.ResidentPacket) :
     storeView t = storeMap payloadOf t := by cases t <;> rfl
 
@@ -157,38 +162,44 @@ theorem store_get_mut (hR : Reads R pid) (t : packet_store.PacketStore V) (I : S
     ∃ back, packet_store.PacketStore.get_mut R C t p = ok (storeMap pid t p.val, back) ∧
       (storeMap pid t p.val = none → back none = t) ∧
       ∀ r, pid r = p → storeMap pid t p.val ≠ none →
-        StoreInv pid (back (some r)) ∧ storeMap pid (back (some r)) = (storeMap pid t).put p.val r := by
+        StoreInv pid (back (some r)) ∧ storeMap pid (back (some r)) = (storeMap pid t).put p.val r ∧
+        storeSize (back (some r)) = storeSize t := by
   cases t with
   | Small l =>
     obtain ⟨back, run, none_back, some_back⟩ := assoc_get_mut R C pid hR l p I.1
     refine ⟨fun o => .Small (back o), by simp [packet_store.PacketStore.get_mut, run, storeMap],
       fun _ => by simp [none_back], fun r hr present => ?_⟩
     obtain ⟨d', len', look⟩ := some_back r hr present
-    exact ⟨⟨d', by rw [len']; exact I.2⟩, look⟩
+    exact ⟨⟨d', by rw [len']; exact I.2⟩, look, len'⟩
   | Large s =>
-    obtain ⟨back, run, none_back, some_back⟩ := slab_get_mut s I p
+    obtain ⟨back, run, none_back, blen, some_back⟩ := slab_get_mut s I p
     refine ⟨fun o => .Large (back o), by simp [packet_store.PacketStore.get_mut, run, storeMap],
-      fun h => by simp [none_back h], fun r hr present => some_back r hr present⟩
+      fun h => by simp [none_back h], fun r hr present => ?_⟩
+    obtain ⟨i', m'⟩ := some_back r hr present
+    exact ⟨i', m', by simp [storeSize, blen]⟩
 
 theorem store_remove (hR : Reads R pid) (t : packet_store.PacketStore V) (I : StoreInv pid t)
     (p : event.PayloadId) :
     ∃ t', packet_store.PacketStore.remove R C t p = ok (storeMap pid t p.val, t') ∧
-      StoreInv pid t' ∧ storeMap pid t' = (storeMap pid t).erase p.val := by
+      StoreInv pid t' ∧ storeMap pid t' = (storeMap pid t).erase p.val ∧
+      storeSize t' ≤ storeSize t := by
   cases t with
   | Small l =>
     obtain ⟨l', run, d', look, len'⟩ := assoc_remove R C pid hR l p I.1
     exact ⟨.Small l', by simp [packet_store.PacketStore.remove, run, storeMap],
-      ⟨d', by have := I.2; omega⟩, look⟩
+      ⟨d', by have := I.2; omega⟩, look, by simp only [storeSize]; omega⟩
   | Large s =>
     obtain ⟨s', run, S', m', l'⟩ := slab_remove s I p
     by_cases z : s'.len.val = 0
-    · refine ⟨.Small (alloc.vec.Vec.new V), ?_, ⟨by simp [Distinct], by simp⟩, ?_⟩
+    · refine ⟨.Small (alloc.vec.Vec.new V), ?_, ⟨by simp [Distinct], by simp⟩, ?_, ?_⟩
       · have : s'.len = 0#usize := UScalar.eq_of_val_eq (by rw [z]; rfl)
         simp [packet_store.PacketStore.remove, run, storeMap, this]
       · rw [show storeMap pid (.Large s) = slabMap s from rfl, ← m', slabMap_empty pid S' z]
         funext k; simp [storeMap, lookup, StoreSpec.Map.empty]
+      · simp [storeSize]
     · have : ¬ s'.len = 0#usize := fun h => z (by rw [h]; rfl)
-      exact ⟨.Large s', by simp [packet_store.PacketStore.remove, run, storeMap, this], S', m'⟩
+      exact ⟨.Large s', by simp [packet_store.PacketStore.remove, run, storeMap, this], S', m',
+        by simp only [storeSize]; omega⟩
 
 end StoreProof
 
@@ -203,11 +214,13 @@ theorem small_limit : packet_store.SMALL_LIMIT.val = 16 := by simp [packet_store
 theorem store_insert (hR : Reads R pid) (t : packet_store.PacketStore V) (I : StoreInv pid t)
     (v : V) (room : storeMap pid t (pid v).val = none → Room t) :
     ∃ t', packet_store.PacketStore.insert R C t v = ok (storeMap pid t (pid v).val, t') ∧
-      StoreInv pid t' ∧ storeMap pid t' = (storeMap pid t).put (pid v).val v := by
+      StoreInv pid t' ∧ storeMap pid t' = (storeMap pid t).put (pid v).val v ∧
+      storeSize t' ≤ storeSize t + 1 := by
   cases t with
   | Large s =>
-    obtain ⟨s', run, S', m', -⟩ := slab_insert s I (pid v) v rfl room
-    exact ⟨.Large s', by simp [packet_store.PacketStore.insert, hR v, run, storeMap], S', m'⟩
+    obtain ⟨s', run, S', m', l'⟩ := slab_insert s I (pid v) v rfl room
+    exact ⟨.Large s', by simp [packet_store.PacketStore.insert, hR v, run, storeMap], S', m',
+      by simp only [storeSize, l']; split <;> omega⟩
   | Small l =>
     obtain ⟨d, hl⟩ := I
     by_cases lt : l.val.length < 16
@@ -215,14 +228,15 @@ theorem store_insert (hR : Reads R pid) (t : packet_store.PacketStore V) (I : St
       have c : alloc.vec.Vec.len l < packet_store.SMALL_LIMIT := by
         rw [UScalar.lt_equiv, alloc.vec.Vec.len_val, small_limit]; exact lt
       refine ⟨.Small l', by simp [packet_store.PacketStore.insert, hR v, c, run, storeMap],
-        ⟨d', by rw [len']; split <;> omega⟩, look⟩
+        ⟨d', by rw [len']; split <;> omega⟩, look, by simp only [storeSize, len']; split <;> omega⟩
     · have c : ¬ alloc.vec.Vec.len l < packet_store.SMALL_LIMIT := by
         rw [UScalar.lt_equiv, alloc.vec.Vec.len_val, small_limit]; exact lt
       obtain ⟨back, gm, none_back, some_back⟩ := assoc_get_mut R C pid hR l (pid v) d
       cases hv : lookup pid l.val (pid v).val with
       | some old =>
         obtain ⟨d', len', look⟩ := some_back v rfl (by simp [hv])
-        refine ⟨.Small (back (some v)), ?_, ⟨d', by rw [len']; exact hl⟩, look⟩
+        refine ⟨.Small (back (some v)), ?_, ⟨d', by rw [len']; exact hl⟩, look,
+          by simp only [storeSize, len']; omega⟩
         simp [packet_store.PacketStore.insert, hR v, c, gm, hv, storeMap, core.mem.replace]
       | none =>
         have l16 : l.val.length = 16 := by omega
@@ -230,9 +244,10 @@ theorem store_insert (hR : Reads R pid) (t : packet_store.PacketStore V) (I : St
         obtain ⟨s1, loop, S1, m1, len1⟩ := insert_loop_spec R pid hR l d (by omega) s0 S0 0#usize
           (by simp) (by rw [m0]; funext k; simp [lookup, StoreSpec.Map.empty]) (by rw [len0]; rfl)
         have absent : slabMap s1 (pid v).val = none := by rw [m1]; exact hv
-        obtain ⟨s2, ins, S2, m2, -⟩ := slab_insert s1 S1 (pid v) v rfl
+        obtain ⟨s2, ins, S2, m2, l2⟩ := slab_insert s1 S1 (pid v) v rfl
           (fun _ => by rw [len1, l16]; norm_num)
-        refine ⟨.Large s2, ?_, S2, by simp only [storeMap]; rw [m2, m1]⟩
+        refine ⟨.Large s2, ?_, S2, by simp only [storeMap]; rw [m2, m1],
+          by simp only [storeSize, l2, len1, absent]; simp [l16]⟩
         simp [packet_store.PacketStore.insert, hR v, c, gm, hv, new, none_back, loop, ins, absent,
           storeMap]
 
@@ -263,12 +278,12 @@ theorem packet_store_ops :
     obtain ⟨back, run, nb, sb⟩ := store_get_mut residentInst copyInst payloadOf reads t it id
     refine ⟨back, run, nb, fun r hr present => ?_⟩
     simp only [storeView_eq]
-    exact sb r hr present
+    exact (sb r hr present).imp_right And.left
   remove t id it := by
-    obtain ⟨t', run, it', m'⟩ := store_remove residentInst copyInst payloadOf reads t it id
+    obtain ⟨t', run, it', m', -⟩ := store_remove residentInst copyInst payloadOf reads t it id
     exact ⟨t', by rw [storeView_eq]; exact run, it', by rw [storeView_eq, storeView_eq]; exact m'⟩
   insert t r it room := by
-    obtain ⟨t', run, it', m'⟩ := store_insert residentInst copyInst payloadOf reads t it r
+    obtain ⟨t', run, it', m', -⟩ := store_insert residentInst copyInst payloadOf reads t it r
       (fun h => (storeRoom_eq t).mp (room (by rw [storeView_eq]; exact h)))
     exact ⟨t', by rw [storeView_eq]; exact run, it', by rw [storeView_eq, storeView_eq]; exact m'⟩
 
