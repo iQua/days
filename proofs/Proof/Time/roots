@@ -187,3 +187,9 @@ scalar::credit::publish
 validate::credit::exclusive
 validate::credit::ready
 validate::credit::blocked
+scalar::dcqcn::tick
+scalar::dcqcn::feedback
+scalar::dcqcn::notify
+scalar::dcqcn_tick_status
+validate::dcqcn::controller_state
+validate::dcqcn::sender

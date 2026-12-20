@@ -990,7 +990,7 @@ impl TransitionState<'_> {
             });
         }
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let cnp_plan = {
+        let cnp = {
             let state = self.host_state_mut(node)?;
             let receiver = state
                 .dcqcn_receivers
@@ -1000,33 +1000,18 @@ impl TransitionState<'_> {
                     node: node.id,
                     flow: packet.flow,
                 })?;
-            state.received_packets = state
-                .received_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            if !crate::roce::notification_point_sends_cnp(
+            dcqcn::notify(
+                node.id,
+                node_count,
+                event,
+                packet,
                 receiver,
-                event.key.time_ns,
-                packet.ecn_codepoint() == crate::EcnCodepoint::Ce,
-            ) {
-                None
-            } else {
-                let payload = allocate_payload_id(node.id, node_count, state.next_payload_seq)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                state.next_payload_seq = state
-                    .next_payload_seq
-                    .checked_add(1)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                state.sourced_packets = state
-                    .sourced_packets
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                let schedule_ready = state.in_service.is_none() && !state.tx_ready_pending;
-                if schedule_ready {
-                    state.tx_ready_pending = true;
-                }
-                Some((payload, receiver.cnp_size_bytes, schedule_ready))
-            }
+                &mut state.received_packets,
+                &mut state.next_payload_seq,
+                &mut state.sourced_packets,
+                state.in_service,
+                &mut state.tx_ready_pending,
+            )?
         };
         record::arrival(
             self,
@@ -1036,16 +1021,7 @@ impl TransitionState<'_> {
             ArrivalDisposition::Delivered,
         )?;
         self.mark_terminal(packet.id)?;
-        if let Some((payload, size_bytes, schedule_ready)) = cnp_plan {
-            let cnp = PacketDescriptor {
-                id: payload,
-                flow: packet.flow,
-                size_bytes,
-                ecn_marked: false,
-                kind: PacketKind::DcqcnCnp(crate::DcqcnCnpHeader {
-                    trigger_payload: packet.id,
-                }),
-            };
+        if let Some((cnp, schedule_ready)) = cnp {
             self.insert_packet(cnp, Some(event.key.time_ns))?;
             self.enqueue_source_packet(node, &cnp, event.key.time_ns)?;
             record::sourced(self, node.id, cnp)?;
@@ -1056,7 +1032,7 @@ impl TransitionState<'_> {
                     ChildEmission {
                         target: node.id,
                         kind: EventKind::TxReady,
-                        payload,
+                        payload: cnp.id,
                         time_ns: event.key.time_ns,
                     },
                     children,
@@ -1091,58 +1067,7 @@ impl TransitionState<'_> {
                         node: node.id,
                         flow: packet.flow,
                     })?;
-            let generator = &mut state.generators[position];
-            generator.feedback.arrivals = generator
-                .feedback
-                .arrivals
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            // Apply controller updates strictly before `now`, then feedback. A completed flow
-            // ignores feedback because its controller is frozen. A rate change also updates
-            // the prediction for an armed tick.
-            let now = event.key.time_ns;
-            let applied = match generator.kind {
-                FlowGeneratorKind::Dcqcn(mut dcqcn) => {
-                    if !matches!(
-                        generator.next_emission.status,
-                        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                    ) {
-                        None
-                    } else {
-                        let before = dcqcn.controller;
-                        let advance = dcqcn.controller.on_feedback(now);
-                        if dcqcn.controller.current_rate_bps != before.current_rate_bps {
-                            let rate = &mut dcqcn.rate;
-                            rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
-                            let size = rate
-                                .packet_size_bytes
-                                .min(rate.total_bytes - generator.bytes_emitted);
-                            generator.next_emission.status = dcqcn_tick_status(rate, size);
-                        }
-                        generator.kind = FlowGeneratorKind::Dcqcn(dcqcn);
-                        Some((before, advance, dcqcn.controller))
-                    }
-                }
-                _ => {
-                    return Err(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    });
-                }
-            };
-            applied.map(|(before, advance, after)| {
-                dcqcn_record(
-                    event.key,
-                    node.id,
-                    packet.flow,
-                    crate::DcqcnTransitionKind::Feedback,
-                    now,
-                    advance,
-                    false,
-                    before,
-                    after,
-                )
-            })
+            dcqcn::feedback(event, node.id, packet.flow, &mut state.generators[position])?
         };
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions
@@ -1684,158 +1609,40 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let mut emitted = false;
-        let mut next_packet = None;
-        let mut next_timer = None;
-        let mut terminal_unused_token = false;
-        let mut tick_transition = None;
         let full = self.observation_mode == ObservationMode::Full;
-
-        {
+        let tick = {
             let (mut state, _) = self.host_parts_mut(node)?;
-            let generator = &mut state.generators[generator_index];
-            let FlowGeneratorKind::Dcqcn(slot) = &mut generator.kind else {
-                return Ok(());
-            };
-            if !matches!(
-                generator.next_emission.status,
-                GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-            ) || generator.next_emission.payload != event.payload
-                || generator.next_emission.departure_time_ns != event.key.time_ns
-            {
-                return Ok(());
-            }
-
-            // A phase-1 transition: the controller instants at or before `now` apply before the
-            // tick reads the rate.
-            let bound = event.key.time_ns.saturating_add(1);
-            let mut dcqcn = *slot;
-            let controller_before = dcqcn.controller;
-            let mut advance = dcqcn_materialize(&mut dcqcn.controller, false, bound)
-                .map_or(crate::DcqcnAdvance::default(), |(_, advance)| advance);
-            let scale = pacing_credit_scale(dcqcn.rate.rate_denominator)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let tick_credit = pacing_tick_credit(
-                dcqcn.controller.current_rate_bps,
-                dcqcn.rate.pacing_interval_ns,
-            )
-            .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let packet_cost = paced_packet_cost(packet.size_bytes, scale)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            dcqcn.rate.credit_quanta = dcqcn
-                .rate
-                .credit_quanta
-                .checked_add(tick_credit)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            if dcqcn.rate.credit_quanta >= packet_cost {
-                dcqcn.rate.credit_quanta -= packet_cost;
-                generator.packets_emitted = generator
-                    .packets_emitted
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                generator.bytes_emitted = generator
-                    .bytes_emitted
-                    .checked_add(packet.size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                *state.sourced_packets = state
-                    .sourced_packets
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                emitted = true;
-            }
-            dcqcn.rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
-
-            let finished = generator.bytes_emitted >= dcqcn.rate.total_bytes;
-            let candidate_time = (!finished)
-                .then(|| {
-                    event
-                        .key
-                        .time_ns
-                        .checked_add(dcqcn.rate.pacing_interval_ns)
-                        .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))
-                })
-                .transpose()?;
-            if let Some(next_time) = candidate_time.filter(|time| *time <= stop_time_ns) {
-                let (payload, size_bytes) = if emitted {
-                    let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    *state.next_payload_seq = state
-                        .next_payload_seq
-                        .checked_add(1)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    let remaining = dcqcn.rate.total_bytes - generator.bytes_emitted;
-                    (payload, dcqcn.rate.packet_size_bytes.min(remaining))
-                } else {
-                    (packet.id, packet.size_bytes)
-                };
-                generator.next_emission = crate::ScheduledEmission {
-                    status: dcqcn_tick_status(&dcqcn.rate, size_bytes),
-                    departure_time_ns: next_time,
-                    payload,
-                };
-                if emitted {
-                    next_packet = Some(PacketDescriptor {
-                        id: payload,
-                        flow: packet.flow,
-                        size_bytes,
-                        ecn_marked: false,
-                        kind: PacketKind::Data,
-                    });
-                }
-                next_timer = Some((payload, next_time));
-            } else {
-                generator.next_emission.status = if finished {
-                    GeneratorStatus::Finished
-                } else {
-                    GeneratorStatus::Stopped
-                };
-                // The flow is complete: its controller freezes at this tick.
-                let settled = dcqcn.controller.settle(bound);
-                advance.alpha_ticks += settled.alpha_ticks;
-                advance.increase_fires += settled.increase_fires;
-                advance.decrease_cuts += settled.decrease_cuts;
-                if let Some(candidate_time) = candidate_time {
-                    generator.next_emission.departure_time_ns = candidate_time;
-                }
-                terminal_unused_token = !emitted;
-            }
-            dcqcn.rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
-            // Every tick of an unreliable flow is a row; the rate it read is the
-            // row's `after.current_rate_bps`, unchanged by a freeze.
-            if full {
-                tick_transition = Some(dcqcn_record(
-                    event.key,
-                    node.id,
-                    packet.flow,
-                    crate::DcqcnTransitionKind::Tick,
-                    bound,
-                    advance,
-                    !matches!(
-                        generator.next_emission.status,
-                        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                    ),
-                    controller_before,
-                    dcqcn.controller,
-                ));
-            }
-            *slot = dcqcn;
-        }
+            dcqcn::tick(
+                node.id,
+                node_count,
+                stop_time_ns,
+                full,
+                event,
+                packet,
+                &mut state.generators[generator_index],
+                state.next_payload_seq,
+                state.sourced_packets,
+            )?
+        };
+        let Some(tick) = tick else {
+            return Ok(());
+        };
 
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions
-                .extend(tick_transition.map(crate::MechanismTransitionRecord::Dcqcn));
+                .extend(tick.record.map(crate::MechanismTransitionRecord::Dcqcn));
         }
-        if emitted {
+        if tick.emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
             record::sourced(self, node.id, packet)?;
-        } else if terminal_unused_token {
+        } else if tick.terminal {
             self.mark_terminal(packet.id)?;
         }
-        if let Some(packet) = next_packet {
-            self.insert_packet(packet, None)?;
+        if let Some(fresh) = tick.fresh {
+            self.insert_packet(fresh, None)?;
         }
-        if let Some((payload, time_ns)) = next_timer {
+        if let Some((payload, time_ns)) = tick.next {
             self.emit_from_host(
                 node,
                 event,
@@ -1848,15 +1655,10 @@ impl TransitionState<'_> {
                 children,
             )?;
         }
-        if emitted {
+        if tick.emitted {
             let ready_payload = {
                 let (state, _) = self.host_parts_mut(node)?;
-                if state.in_service.is_none() && !*state.tx_ready_pending {
-                    *state.tx_ready_pending = true;
-                    Some(packet.id)
-                } else {
-                    None
-                }
+                source::claim(*state.in_service, state.tx_ready_pending).then_some(packet.id)
             };
             if let Some(payload) = ready_payload {
                 self.emit_from_host(

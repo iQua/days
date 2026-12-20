@@ -2,6 +2,7 @@
 
 mod control;
 mod credit;
+mod dcqcn;
 mod parked;
 mod pfc;
 mod source;
@@ -2252,21 +2253,6 @@ fn validate_unreleased_roce_stage(
     Ok(())
 }
 
-/// Range checks of a Mellanox-form controller held in an image: `DcqcnController::
-/// validate_state`, and both rates within `[dcqcn_rate_floor_bps(minimum), maximum]`, the range
-/// the controller's transitions keep.
-fn validate_dcqcn_controller_state(controller: crate::DcqcnController) -> Result<(), &'static str> {
-    controller.validate_state()?;
-    let floor = crate::dcqcn::dcqcn_rate_floor_bps(controller.config.minimum_rate_bps);
-    let maximum = controller.config.maximum_rate_bps;
-    if !(floor..=maximum).contains(&controller.current_rate_bps)
-        || !(floor..=maximum).contains(&controller.target_rate_bps)
-    {
-        return Err("has a DCQCN rate outside the controller's reachable range");
-    }
-    Ok(())
-}
-
 /// The invariants of one RoCE queue pair's sender (design note `qp-design.md` §7).
 #[allow(clippy::too_many_arguments)]
 fn validate_roce_generator(
@@ -2299,7 +2285,7 @@ fn validate_roce_generator(
         .config
         .validate()
         .map_err(|error| invalid(&format!("has an invalid DCQCN configuration: {error}")))?;
-    validate_dcqcn_controller_state(controller).map_err(invalid)?;
+    dcqcn::controller_state(controller).map_err(invalid)?;
     let pacer = roce.pacer;
     if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
         return Err(invalid("needs a positive pacing interval, MTU and total"));
@@ -3297,162 +3283,21 @@ fn validate_generators(
             }
 
             if let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind {
-                dcqcn.controller.config.validate().map_err(|error| {
-                    ValidationError::new(format!(
-                        "flow {:?} has invalid DCQCN configuration: {error}",
-                        flow.id
-                    ))
-                })?;
-                let rate = dcqcn.rate;
-                if rate.pacing_interval_ns == 0
-                    || rate.packet_size_bytes == 0
-                    || rate.total_bytes == 0
-                    || rate.rate_denominator != 1
-                    || rate.rate_numerator_bits_per_second != dcqcn.controller.current_rate_bps
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN rate, packet, CNP, or controller state is inconsistent",
-                        flow.id
-                    )));
-                }
-                validate_dcqcn_controller_state(dcqcn.controller).map_err(|what| {
-                    ValidationError::new(format!("flow {:?} DCQCN {what}", flow.id))
-                })?;
-                if generator.bytes_emitted > rate.total_bytes {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN emitted bytes {} exceed total bytes {}",
-                        flow.id, generator.bytes_emitted, rate.total_bytes
-                    )));
-                }
-                let scale = u128::from(rate.rate_denominator)
-                    .checked_mul(1_000_000_000)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} DCQCN credit scale exceeds u128",
-                            flow.id
-                        ))
-                    })?;
-                let tick_credit = u128::from(dcqcn.controller.current_rate_bps)
-                    .checked_mul(u128::from(rate.pacing_interval_ns))
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} DCQCN tick credit exceeds u128",
-                            flow.id
-                        ))
-                    })?;
-                let remaining_ticks = if matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                ) && generator.next_emission.departure_time_ns
-                    <= image.stop_time_ns
-                {
-                    BigUint::from(
-                        (image.stop_time_ns - generator.next_emission.departure_time_ns)
-                            / rate.pacing_interval_ns,
-                    ) + 1_u8
-                } else {
-                    BigUint::from(0_u8)
-                };
-                let maximum_future_credit = BigUint::from(rate.credit_quanta)
-                    + BigUint::from(dcqcn.controller.config.maximum_rate_bps)
-                        * BigUint::from(rate.pacing_interval_ns)
-                        * remaining_ticks;
-                if maximum_future_credit > BigUint::from(u128::MAX) {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN pacing credit can exceed u128 before stop",
-                        flow.id
-                    )));
-                }
-                let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
-                let active = matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                );
-                if active != (remaining_bytes != 0)
-                    && generator.next_emission.status != GeneratorStatus::Stopped
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN status {:?} is inconsistent with {remaining_bytes} remaining bytes",
-                        flow.id, generator.next_emission.status
-                    )));
-                }
-                if generator.next_emission.status == GeneratorStatus::Finished
-                    && remaining_bytes != 0
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN is Finished with {remaining_bytes} bytes remaining",
-                        flow.id
-                    )));
-                }
-                if active {
-                    let data = packet(image, generator.next_emission.payload).ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} DCQCN pacing timer references unknown packet {:?}",
-                            flow.id, generator.next_emission.payload
-                        ))
-                    })?;
-                    claimed_ticks += 1;
-                    if data.ecn_marked {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} unissued pacing token is ECN-marked",
-                            flow.id
-                        )));
-                    }
-                    let expected_size = rate.packet_size_bytes.min(remaining_bytes);
-                    if data.flow != flow.id
-                        || data.kind != PacketKind::Data
-                        || data.size_bytes != expected_size
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} DCQCN pacing token {:?} does not match its next data packet",
-                            flow.id, data.id
-                        )));
-                    }
-                    let packet_cost = u128::from(expected_size)
-                        .checked_mul(8)
-                        .and_then(|bits| bits.checked_mul(scale))
-                        .ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} DCQCN next-packet credit cost exceeds u128",
-                                flow.id
-                            ))
-                        })?;
-                    let can_emit = rate
-                        .credit_quanta
-                        .checked_add(tick_credit)
-                        .is_some_and(|credit| credit >= packet_cost);
-                    let expected_status = if can_emit {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    };
-                    if generator.next_emission.status != expected_status {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} DCQCN timer status disagrees with next-tick credit",
-                            flow.id
-                        )));
-                    }
-                    let deadline = generator.next_emission.departure_time_ns;
-                    if deadline < rate.first_pacing_time_ns
-                        || (deadline - rate.first_pacing_time_ns) % rate.pacing_interval_ns != 0
-                        || pacing_counts
-                            .get(&(owner.id, data.id, deadline))
+                let active = dcqcn::sender(
+                    generator.generator,
+                    dcqcn,
+                    image.stop_time_ns,
+                    |payload| packet(image, payload).copied(),
+                    |payload, deadline| {
+                        pacing_counts
+                            .get(&(owner.id, payload, deadline))
                             .copied()
                             .unwrap_or(0)
-                            != 1
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} DCQCN data pacing event is missing or off-grid",
-                            flow.id
-                        )));
-                    }
-                } else if generator.next_emission.status == GeneratorStatus::Stopped
-                    && generator.next_emission.departure_time_ns <= image.stop_time_ns
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN is Stopped at or before stop time",
-                        flow.id
-                    )));
+                    },
+                )
+                .map_err(|refusal| ValidationError::new(refusal.message(flow.id)))?;
+                if active {
+                    claimed_ticks += 1;
                 }
                 if flow.reverse_route.is_empty() {
                     return Err(ValidationError::new(format!(

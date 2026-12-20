@@ -1,6 +1,7 @@
 //! Canonical serial priority-queue execution.
 
 pub(crate) mod credit;
+mod dcqcn;
 mod host;
 mod pfc;
 mod queue;
