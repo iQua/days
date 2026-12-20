@@ -44,7 +44,7 @@ theorem recheck_refines (g : FlowGeneratorState) (r : RoceGenerator) (now stop :
   · simp only [check] at run ⊢
     exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem stale_condition (s : SenderState) (ack : Nat) (nack : Bool)
+theorem stale_condition (s : SenderState) (ack : Nat) (nack : Bool)
     (h : ¬freshAck s ack nack) :
     if nack then ack < s.sndUna else ack ≤ s.sndUna := by
   unfold freshAck at h
