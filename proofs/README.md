@@ -421,8 +421,9 @@ dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
 [The specification](Proof/Credit/Spec.lean) gives each directed link one
 grant shared by every downstream queue it feeds, charged in whole units
-per packet. [The ledger](Proof/Credit/Ledger.lean) proves that its free,
-forward, waiting, batched and returning units always sum to the grant.
+per packet. [The ledger laws](Proof/Credit/Ledger.lean) show that every
+local transition keeps its free, forward, waiting, batched and returning
+units summing to the grant.
 The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
 [arrival](Proof/Credit/Arrival.lean), [preview](Proof/Credit/Next.lean),
 [service](Proof/Credit/Start.lean), [release](Proof/Credit/Release.lean),
