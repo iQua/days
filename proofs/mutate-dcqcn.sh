@@ -2,8 +2,8 @@
 # Each case edits the shipped Rust. A changed extraction and the named proof failure are required.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:bound|1:frozen|1:feedback|1:interval) ;;
-  *) echo "usage: $0 [bound|frozen|feedback|interval]" >&2; exit 2 ;;
+  0:|1:bound|1:frozen|1:feedback|1:interval|1:room) ;;
+  *) echo "usage: $0 [bound|frozen|feedback|interval|room]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -32,4 +32,9 @@ if [[ $selected == all || $selected == interval ]]; then
     'last.checked_add(np.cnp_interval_ns)
             .is_some_and(|earliest| now_ns >= earliest)' 'last.checked_add(np.cnp_interval_ns)
             .is_some_and(|earliest| now_ns > earliest)' 'unsolved goals'
+fi
+if [[ $selected == all || $selected == room ]]; then
+  mutate dcqcn-invert-room executor/src/validate/dcqcn.rs AdmissionChecks.credit_room_eq \
+    'future.checked_add(credit).is_some()' 'future.checked_add(credit).is_none()' \
+    'unsolved goals'
 fi
