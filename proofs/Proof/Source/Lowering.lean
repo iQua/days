@@ -27,17 +27,17 @@ def lowered (t : TrafficKey) : ConstantGenerator :=
 
 /-- Lowering's packet count of a constant flow is the validator's total of the lowered
 generator. -/
-theorem count_eq (t : TrafficKey) (hk : t.kind = .Constant) :
+theorem lowered_count_eq (t : TrafficKey) (hk : t.kind = .Constant) :
     RustEndpoints.scenario.compile.packet_count t = validate.source.constant_total (lowered t) := by
   unfold RustEndpoints.scenario.compile.packet_count validate.source.constant_total lowered
   cases t.termination <;> simp [hk]
 
 /-- Lowering's packet count of a constant flow is the number of packets its generator sends. -/
-theorem count_spec (t : TrafficKey) (hk : t.kind = .Constant) (hI : 0 < t.interval_ns.val)
-    (hS : 0 < t.packet_size_bytes.val) :
+theorem lowered_count_spec (t : TrafficKey) (hk : t.kind = .Constant)
+    (hI : 0 < t.interval_ns.val) (hS : 0 < t.packet_size_bytes.val) :
     ∃ n, RustEndpoints.scenario.compile.packet_count t = ok n ∧
       ∀ k, (spec (lowered t)).sends k ↔ k < n.val := by
-  rw [count_eq t hk]
+  rw [lowered_count_eq t hk]
   exact total_spec (lowered t) hI hS
 
 theorem start_consistent (c : SourceSpec.Constant) (stop : ℕ) :
@@ -202,7 +202,7 @@ theorem lowering_admitted (t : TrafficKey) (n stop : U64) (g : FlowGeneratorStat
       ok (.Ok (decide (n.val ≠ 0))) ∧
     (spec (lowered t)).Consistent stop.val 0 0 (next g.next_emission) ∧
     (spec (lowered t)).Remaining 0 n.val ∧ next g.next_emission = (spec (lowered t)).start := by
-  rw [count_eq t hk] at count
+  rw [lowered_count_eq t hk] at count
   refine fresh_admitted pinst ainst pk ar g (lowered t) n stop hI hS (fun d h => ?_) count
     (by simpa [lowered, Nat.mul_comm] using hB) fresh
   apply hD d

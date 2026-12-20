@@ -72,7 +72,7 @@ checkpoints and image-API generators.
   `TrafficKind::Constant` flow lowers to a generator the validator admits.
   `scenario::compile::packet_count` (the shipped function, extracted in
   the Endpoints group) equals the validator's `constant_total` of the
-  lowered generator (`count_eq`), and the fresh state passes
+  lowered generator (`lowered_count_eq`), and the fresh state passes
   `constant_shape`, `constant_remaining` (returning that count) and
   `constant_emission`, is `SourceSpec.Constant.Consistent` before its first
   emission with `Remaining` equal to the count, and starts as
