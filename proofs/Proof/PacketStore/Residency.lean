@@ -115,8 +115,7 @@ theorem start_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
       obtain ⟨i, v⟩ := write_same S t it payload r hv some_back
       refine ⟨_, ?_, i, v⟩
       simp [gm, hv, hc, lift, errorOf, core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
-        core.convert.FromSame]
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
     | some z =>
       rw [hc] at spec
       obtain ⟨fit, zv, -⟩ := spec
@@ -127,7 +126,7 @@ theorem start_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
       refine ⟨_, ?_, i, ?_⟩
       · simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch]
       · rw [spec_put t payload.val _ _ v]
-        simp only [specOf, hv, entryOf, zv]
+        simp only [entryOf, zv]
         rfl
 
 theorem erase_put {α : Type} (m : StoreSpec.Map α) (k : Nat) (x : α) :
@@ -210,7 +209,7 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
               this.2]
           · have : z ≠ 0#u64 := fun e => h0 (by simp [e])
             simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, this]
-        · rw [put']; simp only [specOf, hv, entryOf, zval]
+        · rw [put']; simp only [entryOf, zval]
 
 /-- `terminal`: the packet becomes terminal and is released when no transmission of it
 remains; or the unknown-packet error. It holds for either kind of owner. -/
@@ -235,17 +234,17 @@ theorem terminal_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
     by_cases h0 : r.transmitters.val = 0
     · obtain ⟨t', rm, i', v'⟩ := S.remove (back (some { r with terminal := true })) payload i
       have z0 : r.transmitters = 0#u64 := UScalar.eq_of_val_eq (by simpa using h0)
-      rw [if_pos (by simp [h0])]
+      simp only [h0, decide_true, ite_true]
       refine ⟨t', ?_, i', ?_⟩
       · simp only [z0] at rm
         simp [gm, hv, z0, rm]
       · rw [spec_erase _ payload.val t' v', put']
         exact erase_put _ _ _
     · have z0 : r.transmitters ≠ 0#u64 := fun e => h0 (by simp [e])
-      rw [if_neg (by simp [h0])]
+      simp only [h0, decide_false, Bool.false_eq_true, ite_false]
       refine ⟨_, ?_, i, ?_⟩
       · simp [gm, hv, z0]
-      · rw [put']; simp only [specOf, hv, entryOf]
+      · rw [put']; simp only [entryOf]
 
 /-- `enter`: a new resident packet, or the duplicate-payload error. A new payload needs the
 store's room. -/
