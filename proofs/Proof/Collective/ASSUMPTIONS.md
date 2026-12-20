@@ -127,10 +127,14 @@ Endpoints roots.
   that `plan::check_all` accepts exactly when every group's `after` list meets
   the rules and reports whether a named group lists another, and
   `resolution_admissible` that the shipped resolution (`index`, `check_all`,
-  then `acyclic` when a named group lists another) accepts exactly the plans
-  that are the specification's `Admissible`. Both calls of
-  `resolve_stage_groups`, before and after the single-server fold, are this
-  resolution.
+  then `acyclic` when a named group lists another) accepts exactly when the
+  named groups form an admissible plan (`DependencySpec.Admissible`) and every
+  unnamed group's list meets the rules against it. An unnamed collective (every
+  set member, for example) cannot be listed, so it is not a node of the cycle
+  check; `admissible_extend` shows that naming it with any string no group uses
+  or lists keeps the plan admissible, so C5c's entry theorems apply to its
+  roots. Both calls of `resolve_stage_groups`, before and after the
+  single-server fold, are this resolution.
 - [The fold](Fold.lean): `fold_spec` shows that `plan::fold` keeps the
   collectives without a fold delay in order and turns each folded ring, in
   order, into a compute group with its name (or the internal one), its hosts
@@ -229,10 +233,8 @@ Endpoints roots.
 
 - `Plan` (`PlanAnswers`), `Names` (`NamesOk`, `BTreeMap::insert` answers
   whether a name is new) and the `Lookup` and `Graph` contracts above are
-  group resolution's boundaries; `Describes` relates the table to a
-  specification plan in which every group is named. An unnamed collective
-  cannot be listed, so it is not a node of the cycle check; its own `after`
-  list is still checked (`check_all_spec`).
+  group resolution's boundaries; `Describes` relates the table to its groups,
+  named or not, and `namedOf` gives the specification plan of the named ones.
 - `Keys` (`KeysOk`, `vec::IntoIter::next`) and `Fresh` (the internal name,
   `format!`) are the fold's boundaries; its delays are C4's `notify::fold`.
 - `Collectives` (`CollectivesOk`: the key-ordered declarations, each key's

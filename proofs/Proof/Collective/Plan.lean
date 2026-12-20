@@ -243,13 +243,32 @@ namespace CollectiveProof
 
 open Aeneas Aeneas.Std Result Protocols RustEndpoints DependencySpec
 
-/-- The table describes the specification plan `P`, every group named: group `g` is `P[g]`, with
-its name, hosts, `after` list, kind and where it starts. -/
-def Describes (P : Plan) (count : Nat) (nm : Nat → Option String) (hs : Nat → Slice U64)
-    (al : Nat → Option days_executor.image.CollectiveAlgorithm) (af : Nat → Slice String) : Prop :=
-  P.length = count ∧ ∀ g < count, ∃ q, P[g]? = some q ∧ nm g = some q.name ∧
+/-- The table describes the groups `Q`, one per table index: group `g` is `Q[g]`, named exactly
+when `named g` (an unnamed collective has no name), with its hosts, `after` list, kind and where
+it starts. -/
+def Describes (Q : List Group) (named : Nat → Bool) (count : Nat) (nm : Nat → Option String)
+    (hs : Nat → Slice U64) (al : Nat → Option days_executor.image.CollectiveAlgorithm)
+    (af : Nat → Slice String) : Prop :=
+  Q.length = count ∧ ∀ g < count, ∃ q, Q[g]? = some q ∧
+    nm g = (if named g then some q.name else none) ∧
     ulist (hs g).val = q.hosts ∧ (af g).val = q.after ∧ (al g).isSome = !q.isCompute ∧
     q.starts = q.hosts.take (startCount (al g) (hs g).val.length)
+
+/-- The specification plan: the named groups, in order. Only they can be listed. -/
+def namedOf (Q : List Group) (named : Nat → Bool) : Plan :=
+  (List.range Q.length).filterMap fun g => if named g then Q[g]? else none
+
+theorem mem_namedOf {Q : List Group} {named : Nat → Bool} {q : Group} :
+    q ∈ namedOf Q named ↔ ∃ g < Q.length, named g = true ∧ Q[g]? = some q := by
+  unfold namedOf
+  simp only [List.mem_filterMap, List.mem_range]
+  constructor
+  · rintro ⟨g, hg, h⟩
+    by_cases hn : named g = true
+    · exact ⟨g, hg, hn, by simpa [hn] using h⟩
+    · simp [hn] at h
+  · rintro ⟨g, hg, hn, h⟩
+    exact ⟨g, hg, by simp [hn, h]⟩
 
 /-- The `after` list of the group named `nm`. -/
 def aftOf (P : Plan) (nm : String) : List String := ((find P nm).map (·.after)).getD []
@@ -271,54 +290,56 @@ theorem find_mem' {P : Plan} {nm : String} {q : Group} (h : find P nm = some q) 
   unfold find at h
   exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
 
-theorem namedUpTo_all {P : Plan} {count : Nat} {nm : Nat → Option String}
-    (hlen : P.length = count) (hnm : ∀ g < count, ∃ q, P[g]? = some q ∧ nm g = some q.name) :
-    namedUpTo nm count = P.map (·.name) := by
-  apply List.ext_getElem?
-  intro i
-  unfold namedUpTo
-  have : ∀ k ≤ count, (List.range k).filterMap nm = (P.take k).map (·.name) := by
-    intro k hk
-    induction k with
-    | zero => simp
-    | succ k ih =>
-      rw [List.range_succ, List.filterMap_append, ih (by omega)]
-      obtain ⟨q, hq, hn⟩ := hnm k (by omega)
-      rw [List.take_succ, hq]
-      simp [hn]
-  rw [this count (le_refl _), ← hlen, List.take_length]
+theorem namedUpTo_named {Q : List Group} {named : Nat → Bool} {count : Nat}
+    {nm : Nat → Option String} (hlen : Q.length = count)
+    (hnm : ∀ g < count, ∃ q, Q[g]? = some q ∧ nm g = (if named g then some q.name else none)) :
+    namedUpTo nm count = (namedOf Q named).map (·.name) := by
+  unfold namedUpTo namedOf
+  rw [List.map_filterMap, hlen]
+  apply List.filterMap_congr
+  intro g hg
+  rw [List.mem_range] at hg
+  obtain ⟨q, hq, hn⟩ := hnm g hg
+  rw [hn, hq]
+  cases named g <;> simp
 
-/-- **Resolution decides admissibility.** For a table that describes the plan `P` (every group
-named), a lookup that answers for `P`, and the cycle check's graph over `P`'s names in a list
-`ns`, the shipped resolution (`index`, `check_all`, then `acyclic` when a named group lists
-another) accepts exactly when `P` is admissible. -/
+/-- **Resolution decides admissibility.** For a table that describes the groups `Q` (named or
+not), a lookup that answers for the named plan `P = namedOf Q named`, and the cycle check's graph
+over `P`'s names in a list `ns`, the shipped resolution (`index`, `check_all`, then `acyclic` when
+a named group lists another) accepts exactly when `P` is admissible and every unnamed group's
+`after` list meets the rules against `P`. An unnamed collective cannot be listed, so it is not a
+node of the cycle check. -/
 theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.Plan T0)
     (NI : scenario.compile.plan.Names T1) (LI : scenario.compile.groups.Lookup T2)
     (GI : scenario.compile.groups.Graph T3) (plan : T0) (names : T1) (lookup : T2) (graph : T3)
-    {P : Plan} {count : Nat} {nm : Nat → Option String} {hs : Nat → Slice U64}
-    {al : Nat → Option days_executor.image.CollectiveAlgorithm} {af : Nat → Slice String}
-    (hP : PlanAnswers PI plan count nm hs al af) (hD : Describes P count nm hs al af)
+    {Q : List Group} {named : Nat → Bool} {count : Nat} {nm : Nat → Option String}
+    {hs : Nat → Slice U64} {al : Nat → Option days_executor.image.CollectiveAlgorithm}
+    {af : Nat → Slice String}
+    (hP : PlanAnswers PI plan count nm hs al af) (hD : Describes Q named count nm hs al af)
     {R : T1 → List String → Prop} (hN : NamesOk NI nm R) (hR : R names [])
     {F : String → Option scenario.compile.groups.Found} (hL : LookupOk LI lookup F)
-    (hM : FMatches F P) (hne : ∀ g < count, 0 < (hs g).val.length)
-    (ns : List String) (hns : ∀ x, x ∈ ns ↔ x ∈ P.map (·.name)) (hnsnd : ns.Nodup)
-    (hG : GraphOk GI graph ns.length (fun u => (aftOf P ns[u]!).length)
-      (fun u c => ns.idxOf ((aftOf P ns[u]!)[c]!))) :
+    (hM : FMatches F (namedOf Q named)) (hne : ∀ g < count, 0 < (hs g).val.length)
+    (ns : List String) (hns : ∀ x, x ∈ ns ↔ x ∈ (namedOf Q named).map (·.name)) (hnsnd : ns.Nodup)
+    (hG : GraphOk GI graph ns.length (fun u => (aftOf (namedOf Q named) ns[u]!).length)
+      (fun u c => ns.idxOf ((aftOf (namedOf Q named) ns[u]!)[c]!))) :
     ∃ r1 t' r2 r3, scenario.compile.plan.index PI NI plan names = ok (r1, t') ∧
       scenario.compile.plan.check_all PI LI plan lookup = ok r2 ∧
       scenario.compile.groups.acyclic GI graph = ok r3 ∧
-      ((r1 = .Ok () ∧ ∃ e, r2 = .Ok e ∧ (e = true → r3 = .Ok ())) ↔ Admissible P) := by
+      ((r1 = .Ok () ∧ ∃ e, r2 = .Ok e ∧ (e = true → r3 = .Ok ())) ↔
+        Admissible (namedOf Q named) ∧
+          ∀ g < count, named g = false → ∀ q, Q[g]? = some q → Follows (namedOf Q named) q) := by
   obtain ⟨hlen, hq⟩ := hD
+  set P := namedOf Q named with hPdef
   obtain ⟨r1, t', h1, v1⟩ := index_spec PI NI plan hP hN names hR
   obtain ⟨r2, h2, v2, e2⟩ := check_all_spec PI LI plan lookup hP F hL hne
   obtain ⟨r3, h3, v3, -⟩ := acyclic_spec GI graph _ _ _ hG
   refine ⟨r1, t', r2, r3, h1, h2, h3, ?_⟩
   have hnames : namedUpTo nm count = P.map (·.name) :=
-    namedUpTo_all hlen (fun g hg => by
+    namedUpTo_named hlen (fun g hg => by
       obtain ⟨q, a, b, -⟩ := hq g hg; exact ⟨q, a, b⟩)
   rw [hnames] at v1
-  -- Per group: the shipped rules are the documented ones.
-  have rules : ∀ g < count, ∀ q, P[g]? = some q → (RulesAt F hs al af g ↔ Follows P q) := by
+  -- Per group, named or not: the shipped rules are the documented ones against `P`.
+  have rules : ∀ g < count, ∀ q, Q[g]? = some q → (RulesAt F hs al af g ↔ Follows P q) := by
     intro g hg q hpq
     obtain ⟨q', hq', -, hh, ha, hc, hst⟩ := hq g hg
     rw [hpq] at hq'; cases hq'
@@ -332,24 +353,31 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
     exact rules_iff_follows hM q _ hk (by
       rw [← hh]; simp only [ulist, ne_eq, List.map_eq_nil_iff]
       exact List.ne_nil_of_length_pos (hne g hg)) hst _ (by rw [hc])
-  have follows : (∀ g < count, RulesAt F hs al af g) ↔ ∀ q ∈ P, Follows P q := by
+  have follows : (∀ g < count, RulesAt F hs al af g) ↔ (∀ q ∈ P, Follows P q) ∧
+      ∀ g < count, named g = false → ∀ q, Q[g]? = some q → Follows P q := by
     constructor
-    · intro h q hqP
-      obtain ⟨g, hg, hpg⟩ := List.getElem_of_mem hqP
-      exact (rules g (by omega) q (by rw [List.getElem?_eq_getElem hg, hpg])).mp (h g (by omega))
-    · intro h g hg
+    · intro h
+      refine ⟨fun q hqP => ?_, fun g hg _ q hpq => (rules g hg q hpq).mp (h g hg)⟩
+      obtain ⟨g, hg, -, hpq⟩ := mem_namedOf.mp hqP
+      exact (rules g (by omega) q hpq).mp (h g (by omega))
+    · rintro ⟨hn, hu⟩ g hg
       obtain ⟨q, hpq, -⟩ := hq g hg
-      exact (rules g hg q hpq).mpr (h q (List.mem_of_getElem? hpq))
+      cases hng : named g with
+      | true => exact (rules g hg q hpq).mpr (hn q (mem_namedOf.mpr ⟨g, by omega, hng, hpq⟩))
+      | false => exact (rules g hg q hpq).mpr (hu g hg hng q hpq)
   have edges : EdgesUpTo nm af count ↔ ∃ q ∈ P, q.after ≠ [] := by
     constructor
-    · rintro ⟨g, hg, -, hne'⟩
-      obtain ⟨q, hpq, -, -, ha, -⟩ := hq g hg
-      exact ⟨q, List.mem_of_getElem? hpq, by rw [← ha]; exact hne'⟩
+    · rintro ⟨g, hg, hsome, hne'⟩
+      obtain ⟨q, hpq, hn, -, ha, -⟩ := hq g hg
+      cases hng : named g with
+      | false => rw [hng] at hn; simp [hn] at hsome
+      | true =>
+        exact ⟨q, mem_namedOf.mpr ⟨g, by omega, hng, hpq⟩, by rw [← ha]; exact hne'⟩
     · rintro ⟨q, hqP, hqa⟩
-      obtain ⟨g, hg, hpg⟩ := List.getElem_of_mem hqP
+      obtain ⟨g, hg, hng, hpg⟩ := mem_namedOf.mp hqP
       obtain ⟨q', hpq, hn, -, ha, -⟩ := hq g (by omega)
-      rw [List.getElem?_eq_getElem hg, hpg] at hpq; cases hpq
-      exact ⟨g, by omega, by simp [hn], by rw [ha]; exact hqa⟩
+      rw [hpg] at hpq; cases hpq
+      exact ⟨g, by omega, by simp [hn, hng], by rw [ha]; exact hqa⟩
   -- The cycle check over the names is the plan's depth condition.
   have closedNames : (P.map (·.name)).Nodup → (∀ q ∈ P, Follows P q) →
       ∀ x ∈ ns, ∀ y ∈ aftOf P x, y ∈ ns := by
@@ -393,8 +421,8 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
   constructor
   · rintro ⟨hr1, e, hr2, hr3⟩
     have hu := v1.mp hr1
-    have hf := follows.mp (v2.mp ⟨e, hr2⟩)
-    refine ⟨hu, hf, ?_⟩
+    obtain ⟨hf, hun⟩ := follows.mp (v2.mp ⟨e, hr2⟩)
+    refine ⟨⟨hu, hf, ?_⟩, hun⟩
     cases he : e with
     | true => exact (acyc hu hf).mp (v3.mp (hr3 he))
     | false =>
@@ -402,9 +430,61 @@ theorem resolution_admissible {T0 T1 T2 T3 : Type} (PI : scenario.compile.plan.P
         have := (e2 e hr2).mpr (edges.mpr h); rw [he] at this; cases this
       refine ⟨fun _ => 0, fun g hg x hx => absurd ⟨g, hg, ?_⟩ none⟩
       intro h; rw [h] at hx; cases hx
-  · intro hA
+  · rintro ⟨hA, hun⟩
     refine ⟨v1.mpr hA.unique, ?_⟩
-    obtain ⟨e, hr2⟩ := v2.mpr (follows.mpr hA.follows)
+    obtain ⟨e, hr2⟩ := v2.mpr (follows.mpr ⟨hA.follows, hun⟩)
     exact ⟨e, hr2, fun _ => v3.mpr ((acyc hA.unique hA.follows).mpr hA.acyclic)⟩
+
+/-! ## Unnamed dependents -/
+
+theorem find_append_of_some {P : Plan} {q : Group} {nm : String} {r : Group}
+    (h : find P nm = some r) : find (P ++ [q]) nm = some r := by
+  unfold find at h ⊢
+  rw [List.find?_append, h]; rfl
+
+/-- **An unnamed dependent joins an admissible plan.** Naming a group whose `after` list meets
+the rules with a name no group uses or lists keeps the plan admissible, so C5c's entry theorems
+(stated for groups of the plan) apply to an unnamed collective's roots. -/
+theorem admissible_extend {P : Plan} {q : Group} (hA : Admissible P) (hq : Follows P q)
+    (hfresh : q.name ∉ P.map (·.name)) (hunlisted : ∀ g ∈ P, q.name ∉ g.after) :
+    Admissible (P ++ [q]) := by
+  have hfind : ∀ g, Follows P g → Follows (P ++ [q]) g := by
+    intro g hg
+    refine ⟨hg.once, fun nm hm => ?_, fun nm hm r hr => ?_, fun hne h hh => ?_, fun hc hne => ?_⟩
+    · obtain ⟨r, hr, hrn⟩ := hg.known nm hm
+      exact ⟨r, find_append_of_some hr, hrn⟩
+    · obtain ⟨r', hr', -⟩ := hg.known nm hm
+      rw [find_append_of_some hr'] at hr
+      obtain rfl := Option.some.inj hr
+      exact hg.meets nm hm _ hr'
+    · obtain ⟨nm, hm, r, hr, hin⟩ := hg.covers hne h hh
+      exact ⟨nm, hm, r, find_append_of_some hr, hin⟩
+    · obtain ⟨nm, hm, r, hr, hcr⟩ := hg.gated hc hne
+      exact ⟨nm, hm, r, find_append_of_some hr, hcr⟩
+  obtain ⟨depth, hd⟩ := hA.acyclic
+  refine ⟨?_, fun g hg => ?_, ?_⟩
+  · rw [List.map_append, List.nodup_append]
+    exact ⟨hA.unique, List.nodup_singleton _, fun a ha b hb e => by
+      simp at hb; subst hb; subst e; exact hfresh ha⟩
+  · rcases List.mem_append.mp hg with h | h
+    · exact hfind g (hA.follows g h)
+    · simp at h; subst h; exact hfind g hq
+  · refine ⟨fun x => if x = q.name then 1 + (q.after.map depth).sum else depth x,
+      fun g hg x hx => ?_⟩
+    have hxn : x ≠ q.name := by
+      rcases List.mem_append.mp hg with h | h
+      · intro e; subst e; exact hunlisted g h hx
+      · simp at h; subst h
+        obtain ⟨r, hr, -⟩ := hq.known x hx
+        obtain ⟨hrP, hrn⟩ := find_mem' hr
+        intro e; apply hfresh; rw [← e, ← hrn]; exact List.mem_map.mpr ⟨r, hrP, rfl⟩
+    rcases List.mem_append.mp hg with h | h
+    · have hgn : g.name ≠ q.name := fun e => hfresh (e ▸ List.mem_map.mpr ⟨g, h, rfl⟩)
+      simp only [hxn, hgn, if_false]
+      exact hd g h x hx
+    · simp at h; subst h
+      simp only [hxn, if_false, if_true]
+      have := List.le_sum_of_mem (List.mem_map.mpr ⟨x, hx, rfl⟩ : depth x ∈ g.after.map depth)
+      omega
 
 end CollectiveProof
