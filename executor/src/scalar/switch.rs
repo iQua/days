@@ -656,17 +656,21 @@ impl TransitionState<'_> {
             )?;
             let queue_id = queue_slot as u64;
             let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
-            let monitor = (&mut queue.pfc, &mut self.switch_pfc_orders);
-            let buffer = |bytes| {
-                let (control, orders) = monitor;
-                let ingresses = match control {
-                    Some(crate::SwitchLinkControl::Pfc(pfc)) => pfc.ingresses.as_mut_slice(),
-                    _ => &mut [][..],
-                };
-                egress::Buffer {
-                    ingresses,
-                    order: PfcClassOrders::entry_mut(orders, state_slot, queue_slot),
-                    bytes,
+            // Both PFC plans build this view in the service hot path.
+            let buffer = {
+                let monitor = (&mut queue.pfc, &mut self.switch_pfc_orders);
+                #[inline(always)]
+                move |bytes| {
+                    let (control, orders) = monitor;
+                    let ingresses = match control {
+                        Some(crate::SwitchLinkControl::Pfc(pfc)) => pfc.ingresses.as_mut_slice(),
+                        _ => &mut [][..],
+                    };
+                    egress::Buffer {
+                        ingresses,
+                        order: PfcClassOrders::entry_mut(orders, state_slot, queue_slot),
+                        bytes,
+                    }
                 }
             };
             match &plan {

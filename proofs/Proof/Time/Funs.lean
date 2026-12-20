@@ -2313,7 +2313,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1187:4-1213:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1191:4-1217:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :

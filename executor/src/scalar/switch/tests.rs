@@ -14,6 +14,15 @@ fn round_robin_observation_helpers_stay_inlined() {
 }
 
 #[test]
+fn service_buffer_stays_inlined() {
+    let source = include_str!("../switch.rs");
+    assert!(
+        source.contains("#[inline(always)]\n                move |bytes|"),
+        "PFC and round-robin service must build the egress buffer inline"
+    );
+}
+
+#[test]
 fn pfc_handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
     for (name, lookups) in [
