@@ -2364,7 +2364,7 @@ def roce.RoceSenderView.of
     }
 
 /-- [days_executor::scalar::credit::refund]:
-    Source: 'executor/src/scalar/credit.rs', lines 10:0-28:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 13:0-31:1 -/
 def scalar.credit.refund
   (node : event.NodeId) (link : event.LinkId)
   (egress : image.CreditEgressState) (header : image.CreditReturnHeader) :
@@ -2405,7 +2405,7 @@ def scalar.credit.refund
         ok (r1, egress)
 
 /-- [days_executor::scalar::credit::claim]:
-    Source: 'executor/src/scalar/credit.rs', lines 30:0-40:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 34:0-44:1 -/
 def scalar.credit.claim
   (candidate : Option event.PayloadId) (busy : Option event.PayloadId)
   (pending : Bool) :
@@ -2424,7 +2424,7 @@ def scalar.credit.claim
       else ok (candidate, true)
 
 /-- [days_executor::scalar::credit::wakeups]: loop 0:
-    Source: 'executor/src/scalar/credit.rs', lines 51:4-65:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 56:4-70:1 -/
 @[rust_loop]
 def scalar.credit.wakeups_loop
   {T1 : Type _} {T2 : Type _}
@@ -2482,7 +2482,7 @@ def scalar.credit.wakeups_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::credit::wakeups]:
-    Source: 'executor/src/scalar/credit.rs', lines 44:0-65:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 49:0-70:1 -/
 @[reducible]
 def scalar.credit.wakeups
   {T1 : Type _} {T2 : Type _}
@@ -2501,7 +2501,7 @@ def scalar.credit.wakeups
     parked read (alloc.vec.Vec.new (Std.Usize × Std.Usize))
 
 /-- [days_executor::scalar::credit::take]:
-    Source: 'executor/src/scalar/credit.rs', lines 67:0-73:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 73:0-79:1 -/
 def scalar.credit.take
   {T0 : Type _} (pfcreceptionParkedInst : scalar.pfc.reception.Parked T0)
   (p : (Std.Usize × Std.Usize)) (sets : Array T0 8#usize) :
@@ -2525,7 +2525,7 @@ def scalar.scheduler_serves_head
   | model.SchedulerKind.WeightedRoundRobin _ => ok false
 
 /-- [days_executor::scalar::credit::next]:
-    Source: 'executor/src/scalar/credit.rs', lines 77:0-102:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 84:0-109:1 -/
 def scalar.credit.next
   {Fair : Type _} {T1 : Type _} {T2 : Type _}
   (coreopsfunctionFnOnceT1TuplePayloadIdResultPacketDescriptorExecutionErrorInst
@@ -2587,7 +2587,7 @@ def scalar.credit.next
               scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::credit::locate]: loop 0:
-    Source: 'executor/src/scalar/credit.rs', lines 106:4-113:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 113:4-120:1 -/
 @[rust_loop]
 def scalar.credit.locate_loop
   (ingresses : Slice image.CreditIngressState) (link : event.LinkId)
@@ -2607,7 +2607,7 @@ def scalar.credit.locate_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::credit::locate]:
-    Source: 'executor/src/scalar/credit.rs', lines 104:0-113:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 111:0-120:1 -/
 @[reducible]
 def scalar.credit.locate
   (ingresses : Slice image.CreditIngressState) (link : event.LinkId) :
@@ -2616,7 +2616,7 @@ def scalar.credit.locate
   scalar.credit.locate_loop ingresses link 0#usize
 
 /-- [days_executor::scalar::credit::monitor]:
-    Source: 'executor/src/scalar/credit.rs', lines 115:0-127:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 122:0-134:1 -/
 def scalar.credit.monitor
   (ingresses : Slice image.CreditIngressState) (incoming : Option event.LinkId)
   :
@@ -2641,7 +2641,7 @@ def scalar.credit.monitor
     ok (some cis, back)
 
 /-- [days_executor::scalar::credit::arrive]:
-    Source: 'executor/src/scalar/credit.rs', lines 144:0-200:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 152:0-208:1 -/
 def scalar.credit.arrive
   {T0 : Type _} (coreopsfunctionFnMutT0TupleResultBoolExecutionErrorInst :
   core.ops.function.FnMut T0 Unit (core.result.Result Bool
@@ -2988,7 +2988,7 @@ def scalar.credit.arrive
       ok (r1, ingresses, pending, dropped, depth, insert)
 
 /-- [days_executor::scalar::credit::release]:
-    Source: 'executor/src/scalar/credit.rs', lines 204:0-234:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 213:0-243:1 -/
 def scalar.credit.release
   (node : event.NodeId) (ingress : Option image.CreditIngressState)
   (packet : image.PacketDescriptor) :
@@ -3067,7 +3067,7 @@ def scalar.credit.release
       ok (r1, ingress)
 
 /-- [days_executor::scalar::credit::start]:
-    Source: 'executor/src/scalar/credit.rs', lines 240:0-271:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 250:0-281:1 -/
 def scalar.credit.start
   {Q : Type _} {T1 : Type _} (pfchostQueueInst : scalar.pfc.host.Queue Q)
   (coreopsfunctionFnMutT1PairShared0QPayloadIdResultTupleExecutionErrorInst :
@@ -3320,7 +3320,7 @@ def scalar.pfc.egress.Suffix.emit
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::credit::publish]:
-    Source: 'executor/src/scalar/credit.rs', lines 276:0-319:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 287:0-330:1 -/
 def scalar.credit.publish
   {T0 : Type _}
   (coreopsfunctionFnMutT0PairPacketDescriptorU64ResultTupleExecutionErrorInst :

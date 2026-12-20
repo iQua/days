@@ -1398,7 +1398,7 @@ structure scalar.pfc.reception.Parked (Self : Type _) where
   clear : Self → Result Self
 
 /-- [days_executor::scalar::credit::Wake]
-    Source: 'executor/src/scalar/credit.rs', lines 129:0-133:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 136:0-140:1 -/
 @[discriminant isize]
 inductive scalar.credit.Wake where
 | None : scalar.credit.Wake
@@ -1406,7 +1406,7 @@ inductive scalar.credit.Wake where
 | Select : scalar.credit.Wake
 
 /-- [days_executor::scalar::credit::Admission]
-    Source: 'executor/src/scalar/credit.rs', lines 135:0-139:1 -/
+    Source: 'executor/src/scalar/credit.rs', lines 142:0-146:1 -/
 structure scalar.credit.Admission where
   kept : Bool
   mark : Bool
