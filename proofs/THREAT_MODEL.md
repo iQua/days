@@ -50,8 +50,8 @@ CPU-1 and CPU-16 exercise the same backend.
   counterexamples for the notification point's CNP decision and arrival
   counts, the CNP step at the source (`onFeedback` and the re-predicted
   pending tick), and the pacing tick (controller advance, the rate-source
-  tick at the advanced rate, the freeze and the tick record) on admitted
-  generators. The handlers' lookups and effect order are reviewed wiring.
+  tick at the advanced rate, the freeze and the tick record) on generators
+  that satisfy the steps' premises (`Admitted`). The handlers' lookups and effect order are reviewed wiring.
   Open: the validator's sender admission implies the steps' premises, their
   preservation, and the remaining-tick bounds (R2). The remaining-tick
   bound at the configured minimum rate is a documented LOW limit.

@@ -6,8 +6,9 @@ apply. The controller is the Mellanox-form reaction point of
 the rate source of `SourceSpec.Rate` (Source group). The unit is one
 unreliable DCQCN flow: its sender's generator at the source host and its
 notification point at the target host. There are zero known counterexamples
-in the domains below. The results quantify over the input state, including
-imported checkpoints.
+in the domains below. The step results quantify over every generator state
+that satisfies `Admitted`, whatever produced it; that the validator's
+admission establishes `Admitted` is open (below).
 
 ## Steps
 
@@ -54,9 +55,11 @@ imported checkpoints.
   room for one tick at the maximum rate in `u128`.
 - The tick also needs `credit + k · maximum · interval ≤ u128::MAX`, with
   `k = 2` when a successor tick falls by the stop time and `k = 1`
-  otherwise. The validator's check
-  `credit + maximum · interval · ticks_left ≤ u128::MAX` implies it at
-  admission.
+  otherwise. The validator checks
+  `credit + maximum · interval · ticks_left ≤ u128::MAX` with the grid's
+  remaining ticks `(stop − departure) / interval + 1`, which is at least 2
+  exactly when a successor tick falls by the stop; that this check implies
+  the premise is part of the open admission theorem.
 - Words: the arithmetic is on `u64`/`u128` values with the Q63 alpha of
   `LeanGuard.Days.Dcqcn` (`wide_bound`, `try_from_saturates`).
 
