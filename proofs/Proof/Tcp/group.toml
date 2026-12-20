@@ -5,6 +5,7 @@ imports = [
   "Proof.Tcp.Issue", "Proof.Tcp.ImportValid", "Proof.Tcp.Replay",
   "Proof.Tcp.Enqueue",
   "Proof.Tcp.Trace", "Proof.Tcp.ReplayWitness",
+  "Proof.Tcp.Deadline", "Proof.Tcp.Prefix",
 ]
 checks = [
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
@@ -232,4 +233,18 @@ results = [
   "TcpHostWitness.bound_applies",
   "TcpHostWitness.replay_applies",
   "TcpHostWitness.applies",
+  "TcpProof.Runtime.timer_emissions",
+  "TcpProof.Runtime.cursor_space",
+  "TcpProof.Runtime.emitted_space",
+  "TcpProof.Runtime.origin_space",
+  "TcpProof.Runtime.annotate",
+  "TcpProof.Runtime.observations",
+  "TcpProof.Runtime.actual_arrivals",
+  "TcpProof.Runtime.checked_prefix",
+  "TcpProof.Host.prepare_error",
+  "TcpProof.Host.prepare_late",
+  "TcpProof.Host.StatusCheck.entry",
+  "TcpProof.Host.StatusCheck.before_start",
+  "TcpProof.Host.StatusCheck.no_flight",
+  "TcpProof.Host.source_of_checks",
 ]
