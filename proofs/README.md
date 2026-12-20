@@ -507,6 +507,42 @@ tick. It also states the host queue's injection order.
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
 
+## DCQCN at the hosts
+
+[The host specification](Proof/Dcqcn/HostSpec.lean) follows Zhu et al.
+(SIGCOMM 2015, §3.1) and the Mellanox form of HPCC/SimAI's `rdma-hw.cc`:
+the notification point sends at most one CNP per interval for CE-marked
+data, the reaction point applies each CNP with `onFeedback`, and each
+pacing tick advances the controller's timers to `now + 1` before the
+rate source spends tokens at the new rate. Its differences from the
+standard are listed in the file.
+
+- [Np](Proof/Dcqcn/Np.lean) proves the extracted notification point
+  (`scalar::dcqcn::notify`) sends exactly the CNPs of `Np.sends` and keeps
+  the arrival counts (`notify_refines`).
+- [Feedback](Proof/Dcqcn/Feedback.lean) proves the CNP step at the source
+  (`scalar::dcqcn::feedback`) is `DcqcnHostSpec.feedback`
+  (`feedback_refines`).
+- [Tick](Proof/Dcqcn/Tick.lean) composes the pacing tick from the
+  controller advance, the rate pieces of the Source group and the freeze,
+  and [TickSpec](Proof/Dcqcn/TickSpec.lean) proves it is
+  `DcqcnHostSpec.tick` (`tick_refines`), reusing the token-bucket proof
+  ([Pacer](Proof/Dcqcn/Pacer.lean)).
+- [Materialize](Proof/Dcqcn/Materialize.lean) proves the controller's
+  timer advance (`materialize_refines`), and
+  [Transitions](Proof/Dcqcn/Transitions.lean) and
+  [Validity](Proof/Dcqcn/Validity.lean) prove its feedback, freeze and
+  first-decrease entries and that they keep the controller valid.
+- [Guard](Proof/Dcqcn/Guard.lean) proves that every record the
+  specification and the shipped steps write passes LeanGuard's DCQCN row
+  check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
+  `feedback_record_guarded`).
+- `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
+  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`. Run
+  `./proofs/mutate-dcqcn.sh` for the semantic mutations. The
+  [ledger](Proof/Dcqcn/ASSUMPTIONS.md) lists the premises, the reviewed
+  wiring and the open admission and remaining-tick items.
+
 ## Credit flow control
 
 [The specification](Proof/Credit/Spec.lean) gives each directed link one

@@ -43,8 +43,10 @@ extract() {
     charon cargo --preset=aeneas --sysroot=default "${args[@]}" \
       --dest-file="$scratch/$1.llbc" -- --lib -p "$package" --locked
   )
-  # Charon can report translation errors while returning a zero exit status.
-  jq -e '.has_errors == false' "$scratch/$1.llbc" > /dev/null
+  # Charon can report translation errors while returning a zero exit status. The top-level
+  # `has_errors` is the file's last field; reading the tail avoids jq's nesting-depth limit,
+  # which large crates exceed (jq 1.7 in CI). Any other ending fails closed.
+  [[ $(tail -c 32 "$scratch/$1.llbc") == *'"has_errors":false}' ]] || { echo "Charon reported errors (or an unexpected LLBC ending) for $1" >&2; exit 1; }
   aeneas -sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
