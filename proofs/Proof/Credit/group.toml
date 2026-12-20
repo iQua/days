@@ -10,8 +10,11 @@ imports = [
   "Proof.Credit.Publish",
   "Proof.Credit.Admission",
   "Proof.Credit.Lowering",
+  "Proof.Credit.Witness",
 ]
-checks = []
+checks = [
+  { test = "credit_witness", expect = ["PASS credit conservation at 3 cuts"] },
+]
 
 results = [
   "CreditProof.accepted",
@@ -110,4 +113,8 @@ results = [
   "CreditProof.Adds.append",
   "CreditProof.pairs_spec",
   "CreditProof.monitors_refines",
+  "CreditWitness.LinkRow.check_sound",
+  "CreditWitness.sound",
+  "CreditWitness.applies",
+  "CreditWitness.witnessed",
 ]
