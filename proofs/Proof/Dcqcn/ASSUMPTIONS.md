@@ -98,12 +98,18 @@ step theorem's; its replay over all rows is LeanGuard's
   (its parts: `successors_valid` for the controller, `Rate.tick_consistent`
   for the pacer); the validator's reservation for CNPs that resident data
   can still trigger (`live_dcqcn_cnp_flows`) and the run-level data count.
-- **Open (bridge, trace level):** `DcqcnEventLog.stepRow`'s per-flow
-  continuity (each row's before-state is the previous after-state, nothing
-  after the freeze) and the grid check, and `LeanGuard.Days.DcqcnWitness`'s
-  origin and spacing pins, are not related to the specification by a
-  theorem; the step theorems give the continuity of a single flow's
-  controller.
+- **Open (bridge, trace level):** no theorem yet relates the
+  specification to `DcqcnEventLog.stepRow` (the first row of a flow is
+  `pristine`, each before-state is the previous after-state, no row after
+  the freeze, one tick grid), to `checkCnpJoin` (each CNP up to the freeze
+  matches exactly one feedback row at its time and flow), or to
+  `LeanGuard.Days.DcqcnWitness`, whose private `receive` (the notification
+  point) and `tick` (the pacer, `Semantics.Rate.tick`) replay the captured
+  trace; bridging those needs public LeanGuard definitions first. The
+  converse of the row bridge (an accepted row is the specification's step)
+  is not proved. `guardRow` models the record, CSV and `Row` path
+  (`mechanism_trace.rs` writes the before-controller's configuration); that
+  path is tested (`leanguard_dcqcn_replay`), not proved.
 - **Open (R2):** the num-bigint tick bounds `remaining_rate_pacing_ticks`,
   `rate_packets_within_ticks` and `rate_payload_allocations` against
   `SourceSpec.Rate.RemainingTicks`.
