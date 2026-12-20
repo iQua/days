@@ -2,10 +2,12 @@ imports = [
   "Proof.Roce.Continuity",
   "Proof.Roce.CreditRoom",
   "Proof.Roce.Failure",
+  "Proof.Roce.HiddenRate",
   "Proof.Roce.Opening",
   "Proof.Roce.Refusal",
   "Proof.Roce.Wake",
   "Proof.Roce.Witness",
+  "Proof.Roce.WitnessRequests",
 ]
 checks = [
   { test = "roce_witness", expect = ["PASS 7 RoCE steps"] },
@@ -340,4 +342,14 @@ results = [
   "RoceProof.Guard.receiver_binding_iff",
   "RoceProof.Guard.receiver_replayed",
   "RoceProof.Witness.capture_replayed",
+  "RoceProof.Guard.threshold_iff",
+  "RoceProof.Guard.bound_reveal_iff",
+  "RoceProof.Guard.hidden_rate_replayed",
+  "RoceProof.Guard.restart_tick",
+  "RoceProof.Guard.fresh_tick",
+  "RoceProof.Guard.feedback_tick",
+  "RoceProof.Guard.request_replayed",
+  "RoceProof.Guard.feedback_requested",
+  "RoceProof.Guard.timeout_requested",
+  "RoceProof.Guard.resume_requested",
 ]

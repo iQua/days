@@ -115,13 +115,18 @@ the same result even on a path with no stop query. [Replay](Replay.lean)
 covers normal, window-blocked and paused ticks, feedback, timeout and
 RESUME. The local result includes all state fields and the emission.
 A paused first tick can omit the rate. While the rate remains unknown,
-the checker separately tracks bounds from armed statuses.
+[HiddenRate](HiddenRate.lean) proves the credit and variable-window
+threshold, then characterizes the interval after an armed status and
+the later rate disclosure. This assumes a positive pacing interval,
+a positive maximum for a variable window and room for one deposit.
 
 [WitnessBinding](WitnessBinding.lean) characterizes the transport
 checker’s input and packet comparisons, including feedback echoes.
 [WitnessTimers](WitnessTimers.lean) relates the dispatch inventory to
 the fresh-reply test, cancellation and replacement. The active pacer
-must have a visible tick. [WitnessPair](WitnessPair.lean) recovers the
+must have a visible tick. [WitnessRequests](WitnessRequests.lean)
+shows that feedback, timeout and RESUME add precisely the new tick
+allowed by the inclusive stop. [WitnessPair](WitnessPair.lean) recovers the
 parked departure and both snapshot tables, using the sender mirrors,
 a zero deadline when inactive and the arrival counter. An idle sender
 with no tick or floor retains its last departure. A retained window
@@ -129,8 +134,8 @@ floor presupposes remaining work. [WitnessReplay](WitnessReplay.lean)
 checks all five sender rows of the Scalar capture.
 
 The claim is local to the protocol replay. It excludes parsing, hash
-table lookups, the chronological join across the logs, the rate-bound
-search before the first disclosure, timer consumption in the event
+table lookups, the chronological join across the logs, iteration of the
+rate bounds across an entire history, timer consumption in the event
 inventory and the final cut. These are separate from the value of a
 replayed step with its resolved inputs.
 
