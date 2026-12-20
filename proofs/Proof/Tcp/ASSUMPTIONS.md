@@ -152,6 +152,16 @@ order of calls; these are reviewed, not yet proved:
   beyond the next sequence except the scheduled send), the lookups feeding the
   bounds and `PreloadedTcpAcks::extra_triggers`, and the message formatting.
 
+## Admission (decision 1111)
+
+An unreleased TCP collective stage must have no pending imported ACK arrival
+at its sender. Validation checks the index's total for that flow, including
+arrivals beyond the stop. No producer can send data for the stage before
+release, so no receiver could have generated such an ACK. An edited image
+could otherwise use one instant for both release and a credited imported
+ACK, installing two timers against a bound of one. The timer and attempt
+formulas are unchanged. See `validator_rejects_an_ack_at_tcp_stage_release`.
+
 ## Reachability notes (LOW, recorded, not fixed)
 
 - Trim: fresh sends partition the byte stream (each at `next_sequence`), a

@@ -11,6 +11,7 @@ mod round_robin;
 mod source;
 mod sp;
 mod switch;
+mod tcp;
 pub(crate) mod wfq;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1771,18 +1772,6 @@ impl<'image> TransitionState<'image> {
         Ok(state)
     }
 
-    /// Records that `timer` stopped being the armed timer of a flow owned by `node`.
-    ///
-    /// Called at every `active_timer` `Some -> None` transition except the one performed by the
-    /// timer's own firing event, which the queue already removed by popping it.
-    fn cancel_superseded_timer(&mut self, node: NodeId, timer: TcpTimerState) {
-        self.superseded_timers.push(SupersededTimer {
-            target: node,
-            payload: timer.attempt,
-            deadline_ns: timer.deadline_ns,
-        });
-    }
-
     /// Drains the eager-removal obligations produced by the last dispatch.
     ///
     /// Queue owners apply these before indexing the transition's children so a re-arm at the same
@@ -2690,22 +2679,6 @@ impl<'image> TransitionState<'image> {
     fn mark_terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
         residency::terminal(&mut self.packets, payload)
     }
-}
-
-fn seed_tcp_segment(
-    segments: &mut crate::tcp_ledger::TcpSegmentLedger,
-    packet: PacketDescriptor,
-) -> Result<(), ExecutionError> {
-    crate::tcp_ledger::seed_segment(segments, packet).map_err(tcp_segment_conflict_error)
-}
-
-fn acknowledge_tcp_segments(
-    segments: &mut crate::tcp_ledger::TcpSegmentLedger,
-    flow: FlowId,
-    acknowledgment: u64,
-) -> Result<(), ExecutionError> {
-    crate::tcp_ledger::acknowledge_segments(segments, flow, acknowledgment)
-        .map_err(tcp_segment_conflict_error)
 }
 
 pub(crate) fn tcp_segment_conflict_error(

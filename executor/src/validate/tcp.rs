@@ -135,3 +135,175 @@ pub(super) fn attempt_bound(remaining: u64, triggers: Option<u64>) -> Option<u64
         .and_then(|count| count.checked_mul(2))
         .and_then(|extra| remaining.checked_add(extra))
 }
+
+/// Include only instants the executor may pop, returning the same decision
+/// for charging a preloaded ACK to this run.
+#[inline]
+pub(super) fn include_instant(first: &mut Option<u64>, time: u64, stop: u64) -> bool {
+    if time > stop {
+        return false;
+    }
+    *first = Some(match *first {
+        Some(old) => old.min(time),
+        None => time,
+    });
+    true
+}
+
+/// An ACK occupies a serialized slot if the transmission predates the first
+/// pending instant or the image contains its exact completion sibling.
+pub(super) fn serialized(
+    event: crate::Event,
+    propagation: u64,
+    first: u64,
+    lookup: impl FnOnce(crate::EventKey) -> Option<crate::Event>,
+) -> bool {
+    let completion = event.key.time_ns.saturating_sub(propagation);
+    if completion <= first {
+        return true;
+    }
+    let Some(origin_seq) = event.key.origin_seq.checked_sub(1) else {
+        return false;
+    };
+    let key = crate::EventKey {
+        time_ns: completion,
+        phase: crate::event_phase(crate::EventKind::TxComplete),
+        origin_node: event.key.origin_node,
+        origin_seq,
+    };
+    match lookup(key) {
+        Some(sibling) => {
+            sibling.kind == crate::EventKind::TxComplete && sibling.payload == event.payload
+        }
+        None => false,
+    }
+}
+
+pub(super) fn triggers(
+    stop: u64,
+    first: Option<u64>,
+    generator: &crate::FlowGeneratorState,
+    lookup: impl FnOnce(crate::FlowId) -> super::PreloadedTcpAcks,
+) -> Option<u64> {
+    let counts = lookup(generator.flow);
+    trigger_bound(
+        stop,
+        first,
+        counts.extra_triggers(generator.next_emission.status),
+    )
+}
+
+pub(super) enum TimerRefusal {
+    Installations,
+    Generation(u64),
+}
+
+pub(super) fn capacity(
+    tcp: &crate::TcpGenerator,
+    emission: crate::ScheduledEmission,
+    stop: u64,
+    triggers: Option<u64>,
+) -> Result<(), TimerRefusal> {
+    let count = install_bound(
+        emission.status,
+        emission.departure_time_ns,
+        stop,
+        tcp.highest_ack,
+        tcp.total_bytes,
+        triggers,
+    )
+    .ok_or(TimerRefusal::Installations)?;
+    if tcp.timer_generation.checked_add(count).is_none() {
+        return Err(TimerRefusal::Generation(count));
+    }
+    Ok(())
+}
+
+pub(super) fn remaining(total: u64, next: u64, mss: u64) -> u64 {
+    let bytes = total - next;
+    if bytes == 0 { 0 } else { 1 + (bytes - 1) / mss }
+}
+
+pub(super) fn consistent(
+    tcp: &crate::TcpGenerator,
+    feedback: &crate::GeneratorFeedbackState,
+) -> bool {
+    tcp.highest_ack <= tcp.next_sequence
+        && tcp.bytes_in_flight == tcp.next_sequence - tcp.highest_ack
+        && feedback.outstanding_bytes == tcp.bytes_in_flight
+        && feedback.unacknowledged_bytes == tcp.bytes_in_flight
+}
+
+pub(super) enum SequenceRefusal {
+    BeyondTotal(crate::PayloadId),
+    Unsent(u64),
+}
+
+/// Check every wire copy, including duplicates that normalization will discard.
+pub(super) fn sequences<'a>(
+    tcp: &crate::TcpGenerator,
+    emission: crate::ScheduledEmission,
+    mut packets: impl FnMut() -> Option<&'a crate::PacketDescriptor>,
+) -> Result<(), SequenceRefusal> {
+    while let Some(packet) = packets() {
+        if let crate::PacketKind::TcpData(header) = packet.kind {
+            if header
+                .sequence
+                .checked_add(packet.size_bytes)
+                .is_none_or(|end| end > tcp.total_bytes)
+            {
+                return Err(SequenceRefusal::BeyondTotal(packet.id));
+            }
+            if header.sequence >= tcp.next_sequence
+                && !(emission.status == GeneratorStatus::Scheduled
+                    && packet.id == emission.payload
+                    && header.sequence == tcp.next_sequence)
+            {
+                return Err(SequenceRefusal::Unsent(header.sequence));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn cover(
+    ledger: &impl crate::tcp_ledger::Flows,
+    flow: crate::FlowId,
+    tcp: &crate::TcpGenerator,
+) -> Result<(), LedgerGap> {
+    ledger_cover(ledger.queue(flow), tcp.highest_ack, tcp.next_sequence)
+}
+
+pub(super) enum StageRefusal {
+    SendingState,
+    PendingAck,
+}
+
+/// The first timer can be installed by release itself. A preloaded ACK at
+/// that instant would spend the same slot again. An unreleased stage has
+/// never sent data, so its receiver cannot have generated an ACK.
+pub(super) fn unreleased(
+    generator: &crate::FlowGeneratorState,
+    tcp: &crate::TcpGenerator,
+    acks: super::PreloadedTcpAcks,
+) -> Result<(), StageRefusal> {
+    if generator.packets_emitted != 0
+        || generator.bytes_emitted != 0
+        || tcp.next_sequence != 0
+        || tcp.highest_ack != 0
+        || tcp.bytes_in_flight != 0
+        || tcp.duplicate_acks != 0
+        || tcp.recovery_high_sequence != 0
+        || tcp.last_attempt != crate::PayloadId(0)
+        || tcp.timer_generation != 0
+        || tcp.active_timer.is_some()
+        || generator.next_emission.departure_time_ns != 0
+        || generator.next_emission.payload != crate::PayloadId(0)
+    {
+        return Err(StageRefusal::SendingState);
+    }
+    if acks.total != 0 {
+        return Err(StageRefusal::PendingAck);
+    }
+    Ok(())
+}

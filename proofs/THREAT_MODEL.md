@@ -122,7 +122,11 @@ CPU-1 and CPU-16 exercise the same backend.
   ledger's record and cumulative-ACK steps on validation's queue domain,
   which they preserve; and for validation's receiver, ledger-cover and
   finite-run bound checks. The ledger relies on the `BTreeMap` contract
-  above. The host handlers' inputs and call order are reviewed, and the
+  above. Decision 1111 excludes one edited-checkpoint case. Validation
+  refuses a pending imported ACK for an unreleased TCP stage. Release and
+  a credited ACK could otherwise install two timers in a single budgeted
+  instant. The stage has sent no bytes from which to produce an ACK.
+  The host handlers' inputs and call order are reviewed, and the
   host sender and receiver steps remain open in the TCP row (H4c).
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and

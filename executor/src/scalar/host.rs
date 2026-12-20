@@ -196,7 +196,8 @@ impl TransitionState<'_> {
                 payload: parent.payload,
             });
         };
-        let plan = self.prepare_tcp_attempts(node, flow, parent.key.time_ns, None, true, false)?;
+        let plan =
+            self.prepare_tcp_attempts(node, flow, parent.key.time_ns, tcp::Request::START)?;
         self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
         self.install_tcp_attempts(node, parent, plan, children)
     }
@@ -575,58 +576,21 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         {
             let (mut state, _) = self.host_parts_mut(node)?;
-            let generator = &mut state.generators[generator_index];
-            let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow: packet.flow,
-                    payload: packet.id,
-                });
-            };
-            if generator.next_emission.status != GeneratorStatus::Scheduled
-                || generator.next_emission.payload != packet.id
-                || generator.next_emission.departure_time_ns != event.key.time_ns
-                || header.sequence != tcp.next_sequence
-                || header.sent_time_ns != event.key.time_ns
-                || header.retransmission
-            {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow: packet.flow,
-                    payload: packet.id,
-                });
-            }
-            generator.packets_emitted = generator
-                .packets_emitted
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            generator.bytes_emitted = generator
-                .bytes_emitted
-                .checked_add(packet.size_bytes)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            tcp.next_sequence = tcp
-                .next_sequence
-                .checked_add(packet.size_bytes)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            tcp.bytes_in_flight = tcp
-                .bytes_in_flight
-                .checked_add(packet.size_bytes)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            tcp.last_attempt = packet.id;
-            generator.feedback.outstanding_bytes = tcp.bytes_in_flight;
-            generator.feedback.unacknowledged_bytes = tcp.bytes_in_flight;
-            generator.next_emission.status = GeneratorStatus::Blocked;
-            generator.kind = FlowGeneratorKind::Tcp(tcp);
-            *state.sourced_packets = state
-                .sourced_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
+            tcp::initial(
+                node.id,
+                event.key.time_ns,
+                packet,
+                header,
+                &mut state.generators[generator_index],
+                state.sourced_packets,
+            )?;
         }
-        seed_tcp_segment(&mut self.tcp_sent_segments, packet)?;
+        crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
+            .map_err(tcp_segment_conflict_error)?;
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
         let plan =
-            self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, None, true, false)?;
+            self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, tcp::Request::START)?;
         self.install_tcp_attempts(node, event, plan, children)
     }
 
@@ -1099,7 +1063,7 @@ impl TransitionState<'_> {
             });
         }
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let (ack_payload, acknowledgment, ack_size_bytes, stage_causes) = {
+        let (ack, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let receiver = &mut state.tcp_receivers[index.first_receiver(packet.flow).ok_or(
                 ExecutionError::UnknownGenerator {
@@ -1107,13 +1071,7 @@ impl TransitionState<'_> {
                     flow: packet.flow,
                 },
             )?];
-            let end = header
-                .sequence
-                .checked_add(packet.size_bytes)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let frontier_before = receiver.next_expected_sequence;
-            tcp_receive_range(receiver, header.sequence, end);
-            let advanced = receiver.next_expected_sequence - frontier_before;
+            let advanced = tcp::receive(node.id, receiver, header.sequence, packet.size_bytes)?;
             // Every segment of a pending inbound predecessor is certified, including duplicate and
             // out-of-order ones that do not advance the frontier, so the certificate can replay
             // the receiver exactly.
@@ -1131,26 +1089,17 @@ impl TransitionState<'_> {
                 node.id,
                 &mut stage_causes,
             )?;
-            let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            *state.next_payload_seq = state
-                .next_payload_seq
-                .checked_add(1)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            *state.received_packets = state
-                .received_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            *state.sourced_packets = state
-                .sourced_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            (
-                payload,
-                receiver.next_expected_sequence,
-                receiver.ack_size_bytes,
-                stage_causes,
-            )
+            let ack = tcp::reply(
+                node.id,
+                node_count,
+                packet,
+                header.sent_time_ns,
+                receiver,
+                state.next_payload_seq,
+                state.received_packets,
+                state.sourced_packets,
+            )?;
+            (ack, stage_causes)
         };
         record::arrival(
             self,
@@ -1160,42 +1109,12 @@ impl TransitionState<'_> {
             ArrivalDisposition::Delivered,
         )?;
         self.mark_terminal(packet.id)?;
-        let ack = PacketDescriptor {
-            id: ack_payload,
-            flow: packet.flow,
-            size_bytes: ack_size_bytes,
-            ecn_marked: false,
-            kind: PacketKind::TcpAck(TcpAckHeader {
-                acknowledgment,
-                acknowledged_bytes: packet.size_bytes,
-                echoed_sent_time_ns: header.sent_time_ns,
-            }),
-        };
         self.insert_packet(ack, Some(event.key.time_ns))?;
         self.enqueue_source_packet(node, &ack, event.key.time_ns)?;
         record::sourced(self, node.id, ack)?;
-        let ready = {
-            let (state, _) = self.host_parts_mut(node)?;
-            if state.in_service.is_none() && !*state.tx_ready_pending {
-                *state.tx_ready_pending = true;
-                true
-            } else {
-                false
-            }
-        };
-        if ready {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload: ack.id,
-                    time_ns: event.key.time_ns,
-                },
-                children,
-            )?;
-        }
+        let (state, _) = self.host_parts_mut(node)?;
+        let ready = source::claim(*state.in_service, state.tx_ready_pending).then_some(ack.id);
+        tcp::issue(node.id, event, None, ready, state.next_origin_seq, children)?;
         if !stage_causes.is_empty() {
             self.activate_ready_collectives(node, event, stage_causes, children)?;
         }
@@ -1226,15 +1145,7 @@ impl TransitionState<'_> {
         )?;
         self.mark_terminal(packet.id)?;
 
-        let (
-            retransmit_sequence,
-            fill_window,
-            acknowledged_through,
-            transition,
-            scheduled_send_pending,
-            superseded_timer,
-            stage_completed,
-        ) = {
+        let feedback = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let position =
                 index
@@ -1244,111 +1155,17 @@ impl TransitionState<'_> {
                         flow: packet.flow,
                     })?;
             let is_stage = state.stages.stage(position).is_some();
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow: packet.flow,
-                });
-            };
-            apply_generator_feedback(generator, node.id)?;
-            let acknowledgment = header.acknowledgment.min(tcp.next_sequence);
-            let before = tcp.control;
-            let mut input = None;
-            let mut retransmit = None;
-            let mut fill = false;
-            let mut acknowledged_through = None;
-            // Every `Some -> None` transition reports the disarmed timer's identity. The queue
-            // owner removes its event in the same transition, so it cannot appear in a later
-            // checkpoint.
-            let mut superseded = None;
-            if acknowledgment > tcp.highest_ack {
-                let acknowledged_bytes = acknowledgment - tcp.highest_ack;
-                let flight_before = tcp.bytes_in_flight;
-                let rtt_sample = event
-                    .key
-                    .time_ns
-                    .saturating_sub(header.echoed_sent_time_ns)
-                    .max(1);
-                tcp.rto_ns =
-                    crate::tcp::update_rto_ns(&mut tcp.srtt_ns, &mut tcp.rtt_var_ns, rtt_sample);
-                tcp.control.on_new_ack(
-                    acknowledged_bytes,
-                    event.key.time_ns,
-                    rtt_sample,
-                    flight_before,
-                    acknowledgment,
-                );
-                input = Some(TcpTransitionInput::NewAck {
-                    acknowledged_bytes,
-                    rtt_sample_ns: rtt_sample,
-                    flight_size_bytes: flight_before,
-                    acknowledgment,
-                });
-                tcp.bytes_in_flight = tcp.bytes_in_flight.saturating_sub(acknowledged_bytes);
-                tcp.highest_ack = acknowledgment;
-                acknowledged_through = Some(acknowledgment);
-                tcp.duplicate_acks = 0;
-                tcp.recovery_high_sequence = tcp.control.recovery_high_sequence();
-                superseded = tcp.active_timer.take();
-                if tcp.control.phase() == crate::TcpPhase::FastRecovery
-                    && acknowledgment < tcp.recovery_high_sequence
-                {
-                    retransmit = Some(acknowledgment);
-                }
-                fill = acknowledgment < tcp.total_bytes;
-            } else if acknowledgment == tcp.highest_ack
-                && tcp.highest_ack < tcp.total_bytes
-                && tcp.bytes_in_flight != 0
-            {
-                input = Some(TcpTransitionInput::DuplicateAck {
-                    flight_size_bytes: tcp.bytes_in_flight,
-                    recovery_high_sequence: tcp.next_sequence,
-                });
-                let fast_retransmit = tcp
-                    .control
-                    .on_duplicate_ack(tcp.bytes_in_flight, event.key.time_ns);
-                tcp.duplicate_acks = tcp.control.duplicate_acks();
-                if fast_retransmit {
-                    tcp.recovery_high_sequence = tcp.next_sequence;
-                    tcp.control
-                        .set_recovery_high_sequence(tcp.recovery_high_sequence);
-                    superseded = tcp.active_timer.take();
-                    retransmit = Some(tcp.highest_ack);
-                } else if tcp.control.phase() == crate::TcpPhase::FastRecovery {
-                    fill = true;
-                }
-            }
-            generator.feedback.outstanding_bytes = tcp.bytes_in_flight;
-            generator.feedback.unacknowledged_bytes = tcp.bytes_in_flight;
-            generator.kind = FlowGeneratorKind::Tcp(tcp);
-            let scheduled_send_pending =
-                generator.next_emission.status == GeneratorStatus::Scheduled;
-            let transition = input.map(|input| TcpTransitionRecord {
-                key: event.key,
-                node: node.id,
-                flow: packet.flow,
-                mss_bytes: tcp.mss_bytes,
-                input,
-                before,
-                after: tcp.control,
-            });
-            // A wrapped stage's local successors wait for its last byte to be acknowledged. Only
-            // the new ACK that first reaches the total advances `highest_ack` to it.
-            let stage_completed = is_stage
-                && acknowledged_through.is_some_and(|acknowledged| acknowledged >= tcp.total_bytes);
-            (
-                retransmit,
-                fill,
-                acknowledged_through,
-                transition,
-                scheduled_send_pending,
-                superseded,
-                stage_completed,
-            )
+            tcp::feedback(
+                node.id,
+                event.key,
+                packet.flow,
+                header,
+                is_stage,
+                &mut state.generators[position],
+            )?
         };
         let mut stage_causes = PendingCauses::default();
-        if stage_completed {
+        if feedback.stage_completed {
             // The ACK echoes when its triggering segment was sent and how large it was, so the
             // sender can certify the unloaded round trip that segment and this ACK needed: every
             // link of both routes serializes and propagates them at least once.
@@ -1372,7 +1189,9 @@ impl TransitionState<'_> {
                 }
             }
             let completion = CompletionSignal {
-                ack_number: acknowledged_through.expect("a completing ACK advances the sender"),
+                ack_number: feedback
+                    .through
+                    .expect("a completing ACK advances the sender"),
                 origin_ns: header.echoed_sent_time_ns,
                 delay_ns: unloaded_round_trip_ns,
             };
@@ -1386,28 +1205,18 @@ impl TransitionState<'_> {
                 &mut stage_causes,
             );
         }
-        if let Some(timer) = superseded_timer {
-            self.cancel_superseded_timer(node.id, timer);
-        }
-        if let Some(acknowledgment) = acknowledged_through {
-            acknowledge_tcp_segments(&mut self.tcp_sent_segments, packet.flow, acknowledgment)?;
-        }
-        let sender_transition = transition.is_some();
-        if self.observation_mode == ObservationMode::Full {
-            self.tcp_transitions.extend(transition);
-        }
-        // A Scheduled TCP descriptor already reserves next_sequence and owns its pending
-        // PacketArrival. ACKs may update the sender and ledger, and loss recovery may retransmit
-        // an older sequence, but fresh window fill must wait for the reserved event.
-        if sender_transition && !(scheduled_send_pending && retransmit_sequence.is_none()) {
-            let plan = self.prepare_tcp_attempts(
-                node,
-                packet.flow,
-                event.key.time_ns,
-                retransmit_sequence,
-                fill_window && !scheduled_send_pending,
-                scheduled_send_pending,
-            )?;
+        tcp::commit(
+            &mut self.tcp_sent_segments,
+            &mut self.superseded_timers,
+            &mut self.tcp_transitions,
+            node.id,
+            packet.flow,
+            self.observation_mode == ObservationMode::Full,
+            &feedback,
+        )
+        .map_err(tcp_segment_conflict_error)?;
+        if let Some(request) = feedback.request {
+            let plan = self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, request)?;
             self.install_tcp_attempts(node, event, plan, children)?;
         }
         if !stage_causes.is_empty() {
@@ -1422,49 +1231,7 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let mut timed_out = None;
-        {
-            let state = self.host_state_mut(node)?;
-            for generator in &mut state.generators {
-                let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
-                    continue;
-                };
-                let Some(timer) = tcp.active_timer else {
-                    continue;
-                };
-                if timer.attempt != event.payload || timer.deadline_ns != event.key.time_ns {
-                    continue;
-                }
-                tcp.active_timer = None;
-                let before = tcp.control;
-                let flight_size_bytes = tcp.bytes_in_flight;
-                tcp.control
-                    .on_timeout(tcp.bytes_in_flight, event.key.time_ns);
-                tcp.duplicate_acks = 0;
-                tcp.recovery_high_sequence = tcp.next_sequence;
-                tcp.control.set_recovery_high_sequence(tcp.next_sequence);
-                tcp.rto_ns = timer.rto_ns.saturating_mul(2).min(60_000_000_000);
-                let sequence = tcp.highest_ack;
-                generator.kind = FlowGeneratorKind::Tcp(tcp);
-                timed_out = Some((
-                    generator.flow,
-                    sequence,
-                    TcpTransitionRecord {
-                        key: event.key,
-                        node: node.id,
-                        flow: generator.flow,
-                        mss_bytes: tcp.mss_bytes,
-                        input: TcpTransitionInput::Timeout {
-                            flight_size_bytes,
-                            recovery_high_sequence: tcp.next_sequence,
-                        },
-                        before,
-                        after: tcp.control,
-                    },
-                ));
-                break;
-            }
-        }
+        let timed_out = tcp::expire(&mut self.host_state_mut(node)?.generators, node.id, event);
         if timed_out.is_none()
             && self.packets.get(&event.payload).is_some_and(|resident| {
                 matches!(resident.descriptor.kind, PacketKind::RocePacingTimer)
@@ -1485,8 +1252,16 @@ impl TransitionState<'_> {
         if self.observation_mode == ObservationMode::Full {
             self.tcp_transitions.push(transition);
         }
-        let plan =
-            self.prepare_tcp_attempts(node, flow, event.key.time_ns, Some(sequence), false, false)?;
+        let plan = self.prepare_tcp_attempts(
+            node,
+            flow,
+            event.key.time_ns,
+            tcp::Request {
+                retry: Some(sequence),
+                fill: false,
+                reserved: false,
+            },
+        )?;
         self.install_tcp_attempts(node, event, plan, children)
     }
 
@@ -2570,20 +2345,10 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         flow: FlowId,
         now_ns: u64,
-        retransmit_sequence: Option<u64>,
-        fill_window: bool,
-        preserve_scheduled_send: bool,
+        request: tcp::Request,
     ) -> Result<TcpSendPlan, ExecutionError> {
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let retransmit_segment = retransmit_sequence
-            .map(|sequence| {
-                self.tcp_sent_segments
-                    .get(&flow)
-                    .and_then(|segments| segments.get(&sequence))
-                    .map(|packet| (sequence, packet.size_bytes))
-                    .ok_or(ExecutionError::MissingTcpSegment { flow, sequence })
-            })
-            .transpose()?;
+        let retry = tcp::select(&self.tcp_sent_segments, flow, request.retry)?;
         let (mut state, index) = self.host_parts_mut(node)?;
         let generator_index =
             index
@@ -2592,137 +2357,23 @@ impl TransitionState<'_> {
                     node: node.id,
                     flow,
                 })?;
-        let FlowGeneratorKind::Tcp(mut tcp) = state.generators[generator_index].kind else {
-            return Err(ExecutionError::UnknownGenerator {
+        let plan = tcp::prepare(
+            tcp::Source {
                 node: node.id,
+                nodes: node_count,
                 flow,
-            });
-        };
-        let mut packets = Vec::new();
-
-        if let Some((sequence, size_bytes)) =
-            retransmit_segment.filter(|(sequence, _)| *sequence < tcp.total_bytes)
-        {
-            let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            *state.next_payload_seq = state
-                .next_payload_seq
-                .checked_add(1)
-                .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-            tcp.last_attempt = payload;
-            packets.push(PacketDescriptor {
-                id: payload,
-                flow,
-                size_bytes,
-                ecn_marked: false,
-                kind: PacketKind::TcpData(TcpDataHeader {
-                    sequence,
-                    sent_time_ns: now_ns,
-                    retransmission: true,
-                }),
-            });
-        }
-
-        if fill_window {
-            loop {
-                let cwnd = tcp.control.cwnd_bytes(tcp.mss_bytes);
-                let allowance = cwnd.saturating_sub(tcp.bytes_in_flight);
-                if allowance == 0 || tcp.next_sequence >= tcp.total_bytes {
-                    break;
-                }
-                // CUBIC keeps fractional credit until the next segment (or tail)
-                // fits. Reno uses its existing byte window.
-                let segment = tcp.mss_bytes.min(tcp.total_bytes - tcp.next_sequence);
-                if segment > allowance
-                    && matches!(tcp.control, crate::TcpCongestionControl::Cubic(_))
-                {
-                    break;
-                }
-                let size_bytes = segment.min(allowance);
-                let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                *state.next_payload_seq = state
-                    .next_payload_seq
-                    .checked_add(1)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                let sequence = tcp.next_sequence;
-                tcp.next_sequence = tcp
-                    .next_sequence
-                    .checked_add(size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                tcp.bytes_in_flight = tcp
-                    .bytes_in_flight
-                    .checked_add(size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                tcp.last_attempt = payload;
-                state.generators[generator_index].packets_emitted = state.generators
-                    [generator_index]
-                    .packets_emitted
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                state.generators[generator_index].bytes_emitted = state.generators[generator_index]
-                    .bytes_emitted
-                    .checked_add(size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                packets.push(PacketDescriptor {
-                    id: payload,
-                    flow,
-                    size_bytes,
-                    ecn_marked: false,
-                    kind: PacketKind::TcpData(TcpDataHeader {
-                        sequence,
-                        sent_time_ns: now_ns,
-                        retransmission: false,
-                    }),
-                });
-                // A recovery duplicate or partial ACK permits one fresh segment.
-                if tcp.control.phase() == crate::TcpPhase::FastRecovery {
-                    break;
-                }
-            }
-        }
-
-        let timer =
-            if !preserve_scheduled_send && tcp.active_timer.is_none() && tcp.bytes_in_flight != 0 {
-                tcp.timer_generation = tcp
-                    .timer_generation
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                let deadline_ns = now_ns
-                    .checked_add(tcp.rto_ns)
-                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-                let timer = TcpTimerState {
-                    attempt: tcp.last_attempt,
-                    sequence: tcp.highest_ack,
-                    deadline_ns,
-                    generation: tcp.timer_generation,
-                    rto_ns: tcp.rto_ns,
-                };
-                tcp.active_timer = Some(timer);
-                Some(timer)
-            } else {
-                None
-            };
-
-        let generator = &mut state.generators[generator_index];
-        generator.feedback.outstanding_bytes = tcp.bytes_in_flight;
-        generator.feedback.unacknowledged_bytes = tcp.bytes_in_flight;
-        if !preserve_scheduled_send {
-            generator.next_emission.status = if tcp.highest_ack >= tcp.total_bytes {
-                GeneratorStatus::Finished
-            } else {
-                GeneratorStatus::Blocked
-            };
-        }
-        generator.kind = FlowGeneratorKind::Tcp(tcp);
-        *state.sourced_packets = state
-            .sourced_packets
-            .checked_add(u64::try_from(packets.len()).unwrap_or(u64::MAX))
-            .ok_or(ExecutionError::CounterOverflow(node.id))?;
-        for packet in packets.iter().copied() {
-            seed_tcp_segment(&mut self.tcp_sent_segments, packet)?;
-        }
-        Ok(TcpSendPlan { packets, timer })
+                now: now_ns,
+            },
+            &mut state.generators[generator_index],
+            state.next_payload_seq,
+            state.sourced_packets,
+            retry,
+            request.fill,
+            request.reserved,
+        )?;
+        tcp::record_attempts(&mut self.tcp_sent_segments, &plan.packets)
+            .map_err(tcp_segment_conflict_error)?;
+        Ok(plan)
     }
 
     fn install_tcp_attempts(
@@ -2732,50 +2383,21 @@ impl TransitionState<'_> {
         plan: TcpSendPlan,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        for packet in plan.packets {
+        tcp::publish(&plan.packets, &mut |packet| {
             self.insert_packet(packet, Some(parent.key.time_ns))?;
             self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
-            record::sourced(self, node.id, packet)?;
-        }
-        let ready_payload = {
-            let (state, _) = self.host_parts_mut(node)?;
-            if state.in_service.is_none() && !*state.tx_ready_pending {
-                let ready = state.queue.front().copied();
-                if ready.is_some() {
-                    *state.tx_ready_pending = true;
-                }
-                ready
-            } else {
-                None
-            }
-        };
-        if let Some(timer) = plan.timer {
-            self.emit_from_host(
-                node,
-                parent,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::RetransmissionTimeout,
-                    payload: timer.attempt,
-                    time_ns: timer.deadline_ns,
-                },
-                children,
-            )?;
-        }
-        if let Some(payload) = ready_payload {
-            self.emit_from_host(
-                node,
-                parent,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload,
-                    time_ns: parent.key.time_ns,
-                },
-                children,
-            )?;
-        }
-        Ok(())
+            record::sourced(self, node.id, packet)
+        })?;
+        let (state, _) = self.host_parts_mut(node)?;
+        let ready = tcp::wake(state.queue, *state.in_service, state.tx_ready_pending);
+        tcp::issue(
+            node.id,
+            parent,
+            plan.timer,
+            ready,
+            state.next_origin_seq,
+            children,
+        )
     }
 
     fn emit_from_host(
