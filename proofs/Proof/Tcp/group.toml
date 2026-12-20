@@ -1,5 +1,6 @@
 imports = [
   "Proof.Tcp.Witness", "Proof.Tcp.Count", "Proof.Tcp.Domain", "Proof.Tcp.StreamWitness",
+  "Proof.Tcp.MapModel",
 ]
 checks = [
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions"] },
@@ -77,6 +78,8 @@ results = [
   "TcpProof.Admit.tile_loop_spec",
   "TcpProof.Admit.ledger_cover_spec",
   "TcpProof.Admit.ledger_cover_admitted",
+  "TcpProof.MapModel.insertKey_view",
+  "TcpProof.MapModel.contract",
   "TcpStreamWitness.receivers_apply",
   "TcpStreamWitness.ledgers_apply",
   "TcpStreamWitness.applies",

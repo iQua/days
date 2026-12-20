@@ -83,8 +83,10 @@ the `Segments` trait: a sorted association list whose keys fit 64 bits;
 `split_off k` splits at `k`; `pop_last` removes the last entry; `get` and
 `insert` look up and replace by key, keeping sequence order
 (`TcpStream.record`); `first_from k` returns the first entry at or after `k`.
-This contract is in the trusted base. `CheckStream.lean` replays the witness
-through a sorted-list model of these operations.
+This contract is in the trusted base for `BTreeMap`. It is satisfiable:
+`MapModel.contract` proves that a sorted association list
+([MapModel](MapModel.lean)) meets it, and `CheckStream.lean` replays the
+witness through that model.
 
 ## Caller obligations (H4c)
 
@@ -127,6 +129,42 @@ order of calls; these are reviewed, not yet proved:
   through the extracted validation checks, receive merge, `record` and
   `acknowledge`. No real ACK in these runs falls strictly inside a segment,
   so the trim branch is covered by the proofs and mutations only.
+
+## Premises the callers supply
+
+- `trigger_bound_spec`: the earliest pending instant is at most the stop (the
+  flow index takes it among events within the stop).
+- `ledger_cover_spec`: `highest_ack ≤ next_sequence` (validation's generator
+  check runs first). `acknowledge_refines`: the acknowledgment is at most
+  `next_sequence` (the handler passes `min(ack, next_sequence)`).
+- `receive_admitted`: the segment ends within the flow's bytes (the sender
+  keeps its data within `total_bytes`; validation checks imported data).
+- `Ledger.Admitted`'s data and positive-length facts come from checkpoint
+  seeding and validation's packet checks, which are not extracted.
+
+## Reviewed glue, not proved
+
+- `acknowledge_segments`, `seed_segment`, `seed_image` and `normalize_image`
+  (the per-flow map lookup and creation, removal of an emptied flow, and the
+  seeding loop) around the proved per-flow `record` and `acknowledge`.
+- In validation: the `checked_add` of `validate_tcp_timer_capacity`, the
+  packet loop of `validate_tcp_sequences` (data within the flow, no segment
+  beyond the next sequence except the scheduled send), the lookups feeding the
+  bounds and `PreloadedTcpAcks::extra_triggers`, and the message formatting.
+
+## Reachability notes (LOW, recorded, not fixed)
+
+- Trim: fresh sends partition the byte stream (each at `next_sequence`), a
+  retransmission repeats a recorded segment, and the receiver's frontier is
+  the end of received segments, so a cumulative ACK falls on a segment
+  boundary in every fresh run (DERIVED; 0 of 54 witness ledgers trim). The
+  trim branch is reachable only from an edited checkpoint; the proofs and the
+  `trim-inside` and `trim-sequence` mutants cover it.
+- Non-canonical receivers: the ordered merge differs from the former sorting
+  merge only on held ranges that are not canonical. Validation refuses them,
+  and every producer (lowering, checkpoints) emits canonical ranges; only a
+  library caller running `run_scalar` on an unvalidated hand-built image sees
+  the difference.
 
 ## Not covered (open in the TCP row)
 

@@ -1,28 +1,16 @@
 import Lean
 import Proof.Tcp.StreamWitness
+import Proof.Tcp.MapModel
 
 open Lean TcpStreamWitness Aeneas Aeneas.Std RustTime TcpStream TcpProof TcpProof.Merge
   TcpProof.Ledger
 
 deriving instance FromJson for Capture
 
-/-- A sorted association list standing in for `BTreeMap<u64, PacketDescriptor>`. -/
-def insertKey (k : U64) (d : D) : List (U64 × D) → List (U64 × D)
-  | [] => [(k, d)]
-  | (t, e) :: q =>
-      if k.val < t.val then (k, d) :: (t, e) :: q
-      else if k.val = t.val then (k, d) :: q
-      else (t, e) :: insertKey k d q
-
-def listOps : tcp_ledger.Segments (List (U64 × D)) where
-  split_off l k :=
-    Result.ok (l.filter (fun e => decide (k.val ≤ e.1.val)), l.filter (fun e => decide (e.1.val < k.val)))
-  pop_last l := Result.ok (l.getLast?, l.dropLast)
-  get l k := Result.ok ((l.find? (fun e => decide (e.1.val = k.val))).map Prod.snd)
-  insert l k d := Result.ok ((l.find? (fun e => decide (e.1.val = k.val))).map Prod.snd, insertKey k d l)
-  first_from l k := Result.ok (l.find? (fun e => decide (k.val ≤ e.1.val)))
-
-def view (l : List (U64 × D)) : List (ℕ × D) := l.map fun e => (e.1.val, e.2)
+open TcpProof.MapModel in
+/-- The witness replays through `MapModel.ops`, which `MapModel.contract` proves meets the
+ordered-map contract of the ledger theorems. -/
+abbrev Map := TcpProof.MapModel.Model
 
 /-- Every field of a recorded TCP data segment, as numbers. -/
 def fields (e : ℕ × D) : List ℕ :=
@@ -33,6 +21,8 @@ def fields (e : ℕ × D) : List ℕ :=
   [e.1, d.id.val, d.flow.val, d.size_bytes.val, if d.ecn_marked then 1 else 0] ++ rest
 
 def same (a b : List (ℕ × D)) : Bool := a.map fields == b.map fields
+
+def view (l : Map) : List (ℕ × D) := TcpProof.MapModel.view l
 
 def range (s e : ℕ) : image.TcpReceiveRange := { start := word64 s, «end» := word64 e }
 
@@ -58,13 +48,13 @@ def receiver (r : List Nat) : Except String Unit := do
         throw s!"receive merge left the domain at {r}"
   | _ => throw s!"receive merge failed at {r}"
 
-def record (l : List (U64 × D)) (p : ℕ × ℕ) : Except String (List (U64 × D)) :=
-  match (tcp_ledger.record listOps l (seg p.1 p.2) (word64 p.1)).match with
+def record (l : Map) (p : ℕ × ℕ) : Except String Map :=
+  match (tcp_ledger.record TcpProof.MapModel.ops l (seg p.1 p.2) (word64 p.1)).match with
   | .ok (.Ok (), l') => .ok l'
   | _ => .error s!"recording {p} failed"
 
-def acknowledge (l : List (U64 × D)) (k : ℕ) : Except String (List (U64 × D)) :=
-  match (tcp_ledger.acknowledge listOps l 0#u64 (word64 k)).match with
+def acknowledge (l : Map) (k : ℕ) : Except String Map :=
+  match (tcp_ledger.acknowledge TcpProof.MapModel.ops l 0#u64 (word64 k)).match with
   | .ok (.Ok (), l') => .ok l'
   | _ => .error s!"acknowledging {k} failed"
 
@@ -72,12 +62,12 @@ def acknowledge (l : List (U64 × D)) (k : ℕ) : Except String (List (U64 × D)
 the cumulative ACK with the extracted `acknowledge` (as checkpoint seeding does), run the
 extracted cover check, then acknowledge the pending ACK and compare with the specification. -/
 def ledger (r : List Nat) : Except String Unit := do
-  let mut l := []
+  let mut l := TcpProof.MapModel.empty
   for p in pairs (r.drop 3) do
     l ← record l p
   l ← acknowledge l r[0]!
   unless same (view l) (normalized r) do throw s!"normalized ledger differs at {r}"
-  match (validate.tcp.ledger_cover listOps (some l) (word64 r[0]!) (word64 r[1]!)).match with
+  match (validate.tcp.ledger_cover TcpProof.MapModel.ops (some l) (word64 r[0]!) (word64 r[1]!)).match with
   | .ok (.Ok ()) => pure ()
   | _ => throw s!"validation refuses ledger {r}"
   let after ← acknowledge l r[2]!

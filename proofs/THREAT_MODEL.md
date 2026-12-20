@@ -20,7 +20,8 @@ cannot establish that it came from a particular simulation.
 - `BTreeMap<u64, PacketDescriptor>` behind the TCP ledger's `Segments`
   trait, implementing a sorted association list
   (`TcpProof.Ledger.MapContract`: `split_off`, `pop_last`, `get`,
-  `insert` and `first_from`).
+  `insert` and `first_from`). `TcpProof.MapModel.contract` shows a sorted
+  list meets it.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
