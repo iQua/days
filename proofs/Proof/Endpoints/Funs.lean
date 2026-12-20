@@ -3289,29 +3289,29 @@ def scenario.compile.flow_sets.assemble
         scenario.compile.flow_sets.FlowError) residual
     ok (r1, explicit1, sets1, rng)
 
-/-- [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Refusal}::clone]:
+/-- [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Unmet}::clone]:
     Source: 'src/scenario/compile/groups.rs', lines 33:9-33:14
     Visibility: public -/
-def scenario.compile.groups.Refusal.Insts.CoreCloneClone.clone
-  (self : scenario.compile.groups.Refusal) :
-  Result scenario.compile.groups.Refusal
+def scenario.compile.groups.Unmet.Insts.CoreCloneClone.clone
+  (self : scenario.compile.groups.Unmet) :
+  Result scenario.compile.groups.Unmet
   := do
   ok self
 
-/-- Trait implementation: [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Refusal}]
+/-- Trait implementation: [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Unmet}]
     Source: 'src/scenario/compile/groups.rs', lines 33:9-33:14 -/
 @[reducible]
-def scenario.compile.groups.Refusal.Insts.CoreCloneClone : core.clone.Clone
-  scenario.compile.groups.Refusal := {
-  clone := scenario.compile.groups.Refusal.Insts.CoreCloneClone.clone
+def scenario.compile.groups.Unmet.Insts.CoreCloneClone : core.clone.Clone
+  scenario.compile.groups.Unmet := {
+  clone := scenario.compile.groups.Unmet.Insts.CoreCloneClone.clone
 }
 
-/-- Trait implementation: [days::scenario::compile::groups::{impl core::marker::Copy for days::scenario::compile::groups::Refusal}]
+/-- Trait implementation: [days::scenario::compile::groups::{impl core::marker::Copy for days::scenario::compile::groups::Unmet}]
     Source: 'src/scenario/compile/groups.rs', lines 33:16-33:20 -/
 @[reducible]
-def scenario.compile.groups.Refusal.Insts.CoreMarkerCopy : core.marker.Copy
-  scenario.compile.groups.Refusal := {
-  cloneInst := scenario.compile.groups.Refusal.Insts.CoreCloneClone
+def scenario.compile.groups.Unmet.Insts.CoreMarkerCopy : core.marker.Copy
+  scenario.compile.groups.Unmet := {
+  cloneInst := scenario.compile.groups.Unmet.Insts.CoreCloneClone
 }
 
 /-- [days::scenario::compile::groups::repeated]: loop 0:
@@ -3452,7 +3452,7 @@ def scenario.compile.groups.dependent_loop
   (names : Slice String) (collective : Bool) (hosts : Slice Std.U64)
   (starts : Slice Std.U64) (follows_compute : Bool)
   (others : alloc.vec.Vec (alloc.vec.Vec Std.U64)) (index : Std.Usize) :
-  Result (core.result.Result Unit scenario.compile.groups.Refusal)
+  Result (core.result.Result Unit scenario.compile.groups.Unmet)
   := do
   let i := Slice.len names
   if index < i
@@ -3460,14 +3460,14 @@ def scenario.compile.groups.dependent_loop
     let b ← scenario.compile.groups.repeated LookupInst lookup names index
     if b
     then
-      ok (core.result.Result.Err (scenario.compile.groups.Refusal.Repeated
+      ok (core.result.Result.Err (scenario.compile.groups.Unmet.Repeated
         index))
     else
       let s ← Slice.index_usize names index
       let o ← LookupInst.find lookup s
       match o with
       | none =>
-        ok (core.result.Result.Err (scenario.compile.groups.Refusal.Unknown
+        ok (core.result.Result.Err (scenario.compile.groups.Unmet.Unknown
           index))
       | some f =>
         match f with
@@ -3491,12 +3491,12 @@ def scenario.compile.groups.dependent_loop
                 collective hosts starts true others1 index1
             else
               ok (core.result.Result.Err
-                (scenario.compile.groups.Refusal.Disjoint index))
+                (scenario.compile.groups.Unmet.Disjoint index))
         | scenario.compile.groups.Found.Collective theirs flow_count =>
           if flow_count <= 1#u64
           then
-            ok (core.result.Result.Err
-              (scenario.compile.groups.Refusal.Stageless index))
+            ok (core.result.Result.Err (scenario.compile.groups.Unmet.Stageless
+              index))
           else
             let b1 ← scenario.compile.groups.same_hosts theirs hosts
             if b1
@@ -3517,7 +3517,7 @@ def scenario.compile.groups.dependent_loop
                   collective hosts starts follows_compute others1 index1
               else
                 ok (core.result.Result.Err
-                  (scenario.compile.groups.Refusal.Disjoint index))
+                  (scenario.compile.groups.Unmet.Disjoint index))
   else
     let b ← alloc.vec.Vec.is_empty others
     if b
@@ -3532,7 +3532,7 @@ def scenario.compile.groups.dependent_loop
           then ok (core.result.Result.Ok ())
           else
             ok (core.result.Result.Err
-              scenario.compile.groups.Refusal.Collective)
+              scenario.compile.groups.Unmet.Collective)
       else ok (core.result.Result.Ok ())
     else
       let i1 := alloc.vec.Vec.len others
@@ -3553,10 +3553,10 @@ def scenario.compile.groups.dependent_loop
               then ok (core.result.Result.Ok ())
               else
                 ok (core.result.Result.Err
-                  scenario.compile.groups.Refusal.Collective)
+                  scenario.compile.groups.Unmet.Collective)
           else ok (core.result.Result.Ok ())
         | some start =>
-          ok (core.result.Result.Err (scenario.compile.groups.Refusal.Uncovered
+          ok (core.result.Result.Err (scenario.compile.groups.Unmet.Uncovered
             start))
       else
         if collective
@@ -3569,7 +3569,7 @@ def scenario.compile.groups.dependent_loop
             then ok (core.result.Result.Ok ())
             else
               ok (core.result.Result.Err
-                scenario.compile.groups.Refusal.Collective)
+                scenario.compile.groups.Unmet.Collective)
         else ok (core.result.Result.Ok ())
 partial_fixpoint
 
@@ -3579,7 +3579,7 @@ def scenario.compile.groups.dependent
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
   (p : ((Slice Std.U64) × (Slice Std.U64))) (names : Slice String)
   (collective : Bool) :
-  Result (core.result.Result Unit scenario.compile.groups.Refusal)
+  Result (core.result.Result Unit scenario.compile.groups.Unmet)
   := do
   let (hosts, starts) := p
   scenario.compile.groups.dependent_loop LookupInst lookup names collective
@@ -3592,7 +3592,7 @@ def scenario.compile.groups.check
   (hosts : Slice Std.U64)
   (algorithm : Option days_executor.image.CollectiveAlgorithm)
   (names : Slice String) :
-  Result (core.result.Result Unit scenario.compile.groups.Refusal)
+  Result (core.result.Result Unit scenario.compile.groups.Unmet)
   := do
   let (count, collective) ←
     match algorithm with

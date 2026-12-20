@@ -350,8 +350,8 @@ theorem dependent_final {T : Type} (LI : scenario.compile.groups.Lookup T) (look
         (do let b1 ← core.slice.Slice.is_empty names
             if b1 = true then ok (core.result.Result.Ok ())
             else if fc = true then ok (core.result.Result.Ok ())
-            else ok (core.result.Result.Err scenario.compile.groups.Refusal.Collective))
-        else ok (core.result.Result.Ok () : core.result.Result Unit scenario.compile.groups.Refusal)) =
+            else ok (core.result.Result.Err scenario.compile.groups.Unmet.Collective))
+        else ok (core.result.Result.Ok () : core.result.Result Unit scenario.compile.groups.Unmet)) =
           ok r ∧ (r = .Ok () ↔ (collective = true → names.val ≠ [] →
             ∃ nm ∈ names.val, ∃ f, F nm = some f ∧ isComputeFound f = true)) := by
     by_cases hc : collective = true
@@ -593,7 +593,7 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
                       let index1 ← index + 1#usize
                       scenario.compile.groups.dependent_loop LI lookup names collective hosts
                         starts fc' others1 index1
-                    else ok (core.result.Result.Err (scenario.compile.groups.Refusal.Disjoint index)))
+                    else ok (core.result.Result.Err (scenario.compile.groups.Unmet.Disjoint index)))
               = ok r ∧ (r = .Ok () ↔ Rules F names.val (ulist hosts.val) (ulist starts.val)
                 collective) := by
           intro th thv fc' hfc hs

@@ -31,7 +31,7 @@ pub(super) trait Lookup {
 
 /// Why a dependent's `after` list is refused.
 #[derive(Clone, Copy)]
-pub(super) enum Refusal {
+pub(super) enum Unmet {
     /// The listed name at this index is listed earlier too.
     Repeated(usize),
     /// The listed name at this index names no group.
@@ -117,7 +117,7 @@ pub(super) fn check(
     hosts: &[u64],
     algorithm: Option<CollectiveAlgorithm>,
     names: &[String],
-) -> Result<(), Refusal> {
+) -> Result<(), Unmet> {
     let (count, collective) = match algorithm {
         Some(CollectiveAlgorithm::SendRecv) => (1, true),
         Some(_) => (hosts.len(), true),
@@ -133,7 +133,7 @@ fn dependent(
     (hosts, starts): (&[u64], &[u64]),
     names: &[String],
     collective: bool,
-) -> Result<(), Refusal> {
+) -> Result<(), Unmet> {
     let mut follows_compute = false;
     // The sorted hosts of each listed group that does not run on exactly the dependent's hosts
     // in order (none for equal lists, so they allocate nothing).
@@ -141,17 +141,17 @@ fn dependent(
     let mut index = 0;
     while index < names.len() {
         if repeated(lookup, names, index) {
-            return Err(Refusal::Repeated(index));
+            return Err(Unmet::Repeated(index));
         }
         let theirs = match lookup.find(&names[index]) {
-            None => return Err(Refusal::Unknown(index)),
+            None => return Err(Unmet::Unknown(index)),
             Some(Found::Compute(theirs)) => {
                 follows_compute = true;
                 theirs
             }
             Some(Found::Collective(theirs, flow_count)) => {
                 if flow_count <= 1 {
-                    return Err(Refusal::Stageless(index));
+                    return Err(Unmet::Stageless(index));
                 }
                 theirs
             }
@@ -159,7 +159,7 @@ fn dependent(
         if !same_hosts(theirs, hosts) {
             let sorted = lookup.sorted(theirs);
             if !meets(lookup, &sorted, starts) {
-                return Err(Refusal::Disjoint(index));
+                return Err(Unmet::Disjoint(index));
             }
             others.push(sorted);
         }
@@ -168,11 +168,11 @@ fn dependent(
     // Every host where the dependent starts runs a listed group (an equal list covers all).
     if !others.is_empty() && others.len() == names.len() {
         if let Some(start) = uncovered(lookup, &others, starts) {
-            return Err(Refusal::Uncovered(start));
+            return Err(Unmet::Uncovered(start));
         }
     }
     if collective && !names.is_empty() && !follows_compute {
-        return Err(Refusal::Collective);
+        return Err(Unmet::Collective);
     }
     Ok(())
 }

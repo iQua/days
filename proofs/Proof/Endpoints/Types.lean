@@ -2,7 +2,7 @@
 -- [days]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 998d3abd096dd956ec7f1f78689240e6d493a57449a4ea9418f0d0b592dc3556
+-- SHA-256 before sharing types 3655a607e9230d473c182a019a3a253e06011e42e842af16e785e93e18e23c36
 public import Proof.Time.RawTypes
 public import Proof.Seeded.Types
 @[expose] public section
@@ -586,16 +586,16 @@ structure scenario.compile.groups.Lookup (Self : Type _) where
   sorted : Self → Slice Std.U64 → Result (alloc.vec.Vec Std.U64)
   contains : Self → Slice Std.U64 → Std.U64 → Result Bool
 
-/-- [days::scenario::compile::groups::Refusal]
+/-- [days::scenario::compile::groups::Unmet]
     Source: 'src/scenario/compile/groups.rs', lines 34:0-47:1 -/
 @[discriminant isize]
-inductive scenario.compile.groups.Refusal where
-| Repeated : Std.Usize → scenario.compile.groups.Refusal
-| Unknown : Std.Usize → scenario.compile.groups.Refusal
-| Stageless : Std.Usize → scenario.compile.groups.Refusal
-| Disjoint : Std.Usize → scenario.compile.groups.Refusal
-| Uncovered : Std.Usize → scenario.compile.groups.Refusal
-| Collective : scenario.compile.groups.Refusal
+inductive scenario.compile.groups.Unmet where
+| Repeated : Std.Usize → scenario.compile.groups.Unmet
+| Unknown : Std.Usize → scenario.compile.groups.Unmet
+| Stageless : Std.Usize → scenario.compile.groups.Unmet
+| Disjoint : Std.Usize → scenario.compile.groups.Unmet
+| Uncovered : Std.Usize → scenario.compile.groups.Unmet
+| Collective : scenario.compile.groups.Unmet
 
 /-- Trait declaration: [days::scenario::compile::groups::Graph]
     Source: 'src/scenario/compile/groups.rs', lines 181:0-188:1 -/

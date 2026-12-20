@@ -6699,19 +6699,19 @@ fn resolve_stage_groups<'a>(
     for (kind, label, hosts, algorithm, after) in dependents {
         let names = after_names(after);
         groups::check(&lookup, hosts, algorithm, names).map_err(|refusal| match refusal {
-            groups::Refusal::Repeated(index) => CompileError::Invalid(format!(
+            groups::Unmet::Repeated(index) => CompileError::Invalid(format!(
                 "{kind} `{label}` names stage group `{}` more than once",
                 names[index]
             )),
-            groups::Refusal::Unknown(index) => CompileError::Invalid(format!(
+            groups::Unmet::Unknown(index) => CompileError::Invalid(format!(
                 "{kind} `{label}` depends on unknown stage group `{}`",
                 names[index]
             )),
-            groups::Refusal::Stageless(index) => CompileError::Invalid(format!(
+            groups::Unmet::Stageless(index) => CompileError::Invalid(format!(
                 "{kind} `{label}` depends on collective `{}`, which has no stages",
                 names[index]
             )),
-            groups::Refusal::Disjoint(index) => CompileError::Invalid(if algorithm.is_some() {
+            groups::Unmet::Disjoint(index) => CompileError::Invalid(if algorithm.is_some() {
                 format!(
                     "collective `{label}` names stage group `{}`, which runs on none of the hosts it starts at",
                     names[index]
@@ -6722,11 +6722,11 @@ fn resolve_stage_groups<'a>(
                     names[index]
                 )
             }),
-            groups::Refusal::Uncovered(rank) => CompileError::Invalid(format!(
+            groups::Unmet::Uncovered(rank) => CompileError::Invalid(format!(
                 "{kind} `{label}` rank {rank} (host {}) starts after no operation its `after` lists",
                 hosts[rank]
             )),
-            groups::Refusal::Collective => CompileError::Unsupported(format!(
+            groups::Unmet::Collective => CompileError::Unsupported(format!(
                 "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
                 names[0]
             )),
