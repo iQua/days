@@ -374,11 +374,13 @@ and that the routing policies write only routes.
 [The after rules](Proof/Collective/Groups.lean), [the cycle check](Proof/Collective/Acyclic.lean)
 and [the entry waits](Proof/Collective/Entry.lean) cover the [rules](../src/scenario/compile/groups.rs)
 and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
-specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
-meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
-each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
-[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans (unnamed collectives' lists checked against them),
-[the single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
+specification](Proof/Collective/DependencySpec.lean). An `after` list is accepted exactly when it
+meets the documented rules. The walk refuses exactly the cyclic plans. Each collective root
+and compute stage waits for the specified keys, once each, with their bytes. A dependent can
+be unnamed. Only its parents need names. Collective-set members have no entry waits.
+[Group resolution](Proof/Collective/Plan.lean) accepts exactly when the named plan is
+admissible and every unnamed group follows it.
+[The single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
 `after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
 `j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
 [the flow order and joins](Proof/Collective/Joins.lean) check the canonical order and store
@@ -393,8 +395,10 @@ admission-tool, node, name-table, ordinal and join boundaries, the `2^31` rank a
 limits and the remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
 of every algorithm and chunk policy, the fixture's seven declarations and its
 89 descriptors, and [39 live entry waits](Proof/Collective/DependencyWitness.lean) of an
-admissible 12-group plan. Run `./proofs/mutate-collective.sh` separately for the mutation
-tests.
+admissible 12-group plan. The [fixture table](Proof/Collective/DependencyTable.lean) meets
+the lookup and layout contracts, including both seeded all-to-alls. The proof checks
+the extracted entry results against the captured local keys, inbound keys and byte totals.
+Run `./proofs/mutate-collective.sh` separately for the mutation tests.
 
 ## Strict priority
 
