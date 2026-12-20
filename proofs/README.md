@@ -363,11 +363,19 @@ agrees with the spec: every appended flow encodes its spec stage, and the
 first refused root entry stops it. [The layout](Proof/Collective/Layout.lean)
 covers channel rings, their inverse positions and both all-to-all pair
 tables, and [the count](Proof/Collective/Count.lean) the exact reservation.
-The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry and matrix
-boundaries, the `2^31` rank and channel limits and the glue left to the
-dependency rules. CI checks [85 live stages](Proof/Collective/Witness.lean)
-of every algorithm and chunk policy. Run `./proofs/mutate-collective.sh`
-separately for the mutation tests.
+[Admission](Proof/Collective/Admission.lean) proves, against [its
+specification](Proof/Collective/AdmissionSpec.lean), that every declaration the
+[admission module](../src/scenario/compile/admission.rs) accepts meets the
+documented rules and that its key denotes it and is admitted for the lowering
+theorems. [The descriptors](Proof/Collective/Descriptor.lean) cover every flow's
+identity, nodes, priority and feedback class ([specification](Proof/Collective/DescriptorSpec.lean)),
+and that the routing policies write only routes.
+The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, matrix,
+admission-tool and node boundaries, the `2^31` rank and channel limits and the
+glue left to the dependency rules. CI checks [85 live stages](Proof/Collective/Witness.lean)
+of every algorithm and chunk policy, the fixture's seven declarations and its
+89 descriptors. Run `./proofs/mutate-collective.sh` separately for the mutation
+tests.
 
 ## Strict priority
 
