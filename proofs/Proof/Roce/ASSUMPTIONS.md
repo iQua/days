@@ -113,7 +113,10 @@ supplies continuity, the class pause and the previous window floor.
 the same result even on a path with no stop query. [Replay](Replay.lean)
 covers normal, window-blocked and paused ticks, feedback, timeout and
 RESUME. The local result includes all state fields and the emission.
-A paused first tick can omit the rate. While the rate remains unknown,
+[CheckedReplay](CheckedReplay.lean) follows an accepted
+`checkSenderItem` to its updated flow entry. It proves the emission,
+stop check and stored floor, with full state equality at a disclosed
+rate. A paused first tick can omit the rate. While the rate remains unknown,
 [HiddenRate](HiddenRate.lean) proves the credit and variable-window
 threshold, then characterizes the interval after an armed status and
 the later rate disclosure. This assumes a positive pacing interval,

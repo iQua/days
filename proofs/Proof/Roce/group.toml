@@ -1,8 +1,8 @@
 imports = [
+  "Proof.Roce.CheckedReplay",
   "Proof.Roce.Continuity",
   "Proof.Roce.CreditRoom",
   "Proof.Roce.Failure",
-  "Proof.Roce.HiddenRate",
   "Proof.Roce.Opening",
   "Proof.Roce.Refusal",
   "Proof.Roce.Wake",
@@ -354,4 +354,6 @@ results = [
   "RoceProof.Guard.resume_requested",
   "RoceProof.Reaction.on_feedback_refines",
   "RoceProof.Reaction.settle_refines",
+  "RoceProof.Guard.check_sender_item_sound",
+  "RoceProof.Guard.disclosed_replay",
 ]
