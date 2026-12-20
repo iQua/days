@@ -8,6 +8,8 @@ imports = [
   "Proof.Dcqcn.TickSpec",
   "Proof.Dcqcn.Witness",
   "Proof.Dcqcn.Guard",
+  "Proof.Dcqcn.Preserve",
+  "Proof.Dcqcn.Reservation",
 ]
 checks = [
   { test = "dcqcn_witness", expect = ["PASS 22 DCQCN steps"] },
@@ -66,4 +68,15 @@ results = [
   "DcqcnProof.tick_record_guarded",
   "DcqcnProof.feedback_record_guarded",
   "DcqcnWitness.applies",
+  "DcqcnProof.validate_refines",
+  "DcqcnProof.pristine_refines",
+  "DcqcnProof.rate_floor_refines",
+  "DcqcnProof.future_decreases",
+  "DcqcnProof.feedback_preserves",
+  "DcqcnProof.tick_preserves",
+  "DcqcnProof.live_of_marked",
+  "DcqcnProof.resident_reply",
+  "DcqcnProof.future_replies",
+  "DcqcnProof.Prefix.bounds",
+  "DcqcnProof.reserved_payload",
 ]
