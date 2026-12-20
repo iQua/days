@@ -8,6 +8,8 @@ results = [
   "CollectiveWitness.stages_match",
   "CollectiveWitness.lowers",
   "CollectiveWitness.ring_instance",
+  "CollectiveWitness.uniform_instance",
+  "CollectiveWitness.send_recv_instance",
   "CollectiveSpec.block_tiles",
   "CollectiveSpec.block_last",
   "CollectiveSpec.uniform_inside",

@@ -251,7 +251,7 @@ theorem later_spec (hR : Ready semantic layout stamp S pairs)
 
 /-- All steps of rank `r` on channel `k` in ring phase `i`. -/
 theorem ring_steps_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (i : U32) (hi : i.val < (algOf semantic.algorithm).phases.length)
     (k : Usize) (hk : k.val < (specOf semantic S.val pairs).c) (r : U32)
@@ -352,7 +352,7 @@ theorem ring_steps_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entri
       have : ¬ (0 < i.val) := fun h => hi0 (by scalar_tac)
       omega
     have hi0n : ¬ (0 < i.val) := by omega
-    have hentry := hE r
+    have hentry := hE r hr
     cases hw : ent r.val with
     | Err e =>
       refine ⟨.Err e, ?_, ?_⟩
@@ -402,7 +402,7 @@ private theorem branch_err {α : Type} (e : E) :
 
 /-- Every rank's steps from `rank` on, on channel `k` in ring phase `i`. -/
 theorem ranks_loop {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (i : U32) (hi : i.val < (algOf semantic.algorithm).phases.length)
     (k : Usize) (hk : k.val < (specOf semantic S.val pairs).c) :
@@ -476,7 +476,7 @@ private theorem channelStages_length (C : Collective) (i k : Nat) :
   simp only [channelStages, List.range_eq_range']; exact flat_length C i k 0 C.n
 
 theorem ranks_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (i : U32) (hi : i.val < (algOf semantic.algorithm).phases.length)
     (k : Usize) (hk : k.val < (specOf semantic S.val pairs).c) (flows : alloc.vec.Vec Flow)
@@ -494,7 +494,7 @@ theorem ranks_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1
 
 /-- Every channel's stages from `k` on, in ring phase `i`. -/
 theorem channels_loop {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (i : U32) (hi : i.val < (algOf semantic.algorithm).phases.length) :
     ∀ (k : Usize) (flows : alloc.vec.Vec Flow), k.val ≤ (specOf semantic S.val pairs).c →
@@ -574,7 +574,7 @@ private theorem phaseStages_length (C : Collective) (i : Nat) :
                  simp [channelStages_length, Nat.succ_mul]
 
 theorem channels_spec' {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (i : U32) (hi : i.val < (algOf semantic.algorithm).phases.length) (flows : alloc.vec.Vec Flow)
     (hcap : flows.val.length + (phaseStages (specOf semantic S.val pairs) i.val).length ≤
@@ -592,7 +592,7 @@ theorem channels_spec' {T1 : Type} (EntriesInst : scenario.compile.stages.Entrie
 
 /-- Every ring phase's stages from `i` on. -/
 theorem phases_loop {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (hring : (algOf semantic.algorithm).phases ≠ []) :
     ∀ (i : U32) (flows : alloc.vec.Vec Flow), i.val ≤ (algOf semantic.algorithm).phases.length →
@@ -666,7 +666,7 @@ decreasing_by all_goals (simp_wf; (try simp at i1v); omega)
 
 /-- A ring's stages, as the spec lists them. -/
 theorem ring_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs) (h2 : 2 ≤ semantic.flow_count.val)
     (hring : (algOf semantic.algorithm).phases ≠ []) (flows : alloc.vec.Vec Flow)
     (hcap : flows.val.length + (ringStages (specOf semantic S.val pairs)).length ≤ Usize.max) :
@@ -759,7 +759,7 @@ inductive PairRuns (semantic : Key) (S : U64) (pairs : List Nat) (stamp : Stamp)
 
 /-- Rank `rank`'s all-to-all stages, after its entry. -/
 theorem pairs_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs)
     (hP : layout.pair_bytes.val.map (·.val) = pairs)
     (hlen : layout.pair_bytes.length = semantic.flow_count.val * semantic.flow_count.val)
@@ -775,7 +775,7 @@ theorem pairs_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1
           (.Ok v.val)) := by
   have hsz := hR.size
   have hn : stamp.group_size.val ≤ 2 ^ 31 := by rw [hsz]; exact hR.small
-  have hentry := hE rank
+  have hentry := hE rank hr
   cases hw : ent rank.val with
   | Err e =>
     refine ⟨.Err e, ?_, fun e' h => by cases h; rfl, fun v h => by cases h⟩
@@ -815,7 +815,7 @@ def pairsOf (pairs : List Nat) (n : Nat) (rs : List Nat) : List Stage :=
 
 /-- Every rank's pairs from `rank` on. -/
 theorem all_pairs_loop_spec {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs)
     (hP : layout.pair_bytes.val.map (·.val) = pairs)
     (hlen : layout.pair_bytes.length = semantic.flow_count.val * semantic.flow_count.val) :
@@ -905,7 +905,7 @@ exactly the spec's stages: each ring stage by phase, channel, rank and step with
 predecessors, each all-to-all pair after its rank's entry, or the send/recv, and stops at the first
 refused entry. -/
 theorem expand_refines {T1 : Type} (EntriesInst : scenario.compile.stages.Entries T1 E)
-    (entries : T1) (hE : ∀ r : U32, EntriesInst.entry entries r = ok (ent r.val))
+    (entries : T1) (hE : ∀ r : U32, r.val < semantic.flow_count.val → EntriesInst.entry entries r = ok (ent r.val))
     (hR : Ready semantic layout stamp S pairs)
     (hP : semantic.algorithm = .AllToAll → layout.pair_bytes.val.map (·.val) = pairs ∧
       layout.pair_bytes.length = semantic.flow_count.val * semantic.flow_count.val)
@@ -954,7 +954,7 @@ theorem expand_refines {T1 : Type} (EntriesInst : scenario.compile.stages.Entrie
       obtain ⟨tgt, htgt⟩ : ∃ t, t = semantic.sources.val[1]! := ⟨_, rfl⟩
       simp only [show (1#usize : Usize).val = 1 from rfl] at hidx
       rw [← htgt] at hidx
-      have hentry := hE 0#u32
+      have hentry := hE 0#u32 (by simp; omega)
       cases hw : ent 0 with
       | Err e =>
         refine ⟨.Err e, ?_, .refuse _ _ _ e rfl (by simpa using hw)⟩

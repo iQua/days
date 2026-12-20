@@ -50,12 +50,16 @@ extracted with the Endpoints roots.
 ## Boundary contracts, premises and limits
 
 - `Entries` is the boundary to the dependency rules: `entry` must return
-  without failing (`hE`). Whatever waits it returns are what the roots carry.
+  without failing for every rank of the collective (`hE`); the shipped glue
+  indexes the collective's hosts by rank, so it is defined exactly there.
+  Whatever waits it returns are what the roots carry.
   The entry predecessors themselves (`entry_predecessors`, `follow_groups`,
   `collective_completion`, `AfterRanks`) belong to the dependency increment.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
   the executor's `SeededAllToAll::bytes`, whose `bytes_in` the Seeded row
-  proves; the one-line wrapper is outside both extractions.
+  proves; the one-line wrapper is outside both extractions. `seeded_lowers`
+  also assumes the returned matrix has `n²` entries, as every matrix from
+  `bytes` does.
 - `Admitted` lists what admission establishes for a key, and `Ready` the
   premises of `expand_refines` that follow from it (`ready_of`). Admission establishes byte
   termination, one source per rank, the stamped group size, at least one
@@ -97,6 +101,10 @@ positions, targets, chunks and in-collective predecessors, to
 [`applies`](Witness.lean) proves that each declaration satisfies the spec's
 admission within the limits and that its stages are the spec's
 (`stages_match`), and that the compiler key each declaration describes is
-`Admitted`, so the lowering theorems apply to it (`lowers`; `ring_instance`
-invokes `ring_lowers` for the captured rings). Run
+`Admitted`, so the lowering theorems apply to it (`lowers`;
+`ring_instance`, `uniform_instance` and `send_recv_instance` invoke them).
+The keys are rebuilt from `groups.csv` with the ranks as sources and a
+placeholder traffic key; host identities and traffic fields enter neither
+admission nor the stage structure. No seeded or RoCE collective is in the
+witness. Run
 `./proofs/mutate-collective.sh` separately for the mutation tests.

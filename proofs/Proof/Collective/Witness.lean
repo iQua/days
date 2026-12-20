@@ -263,7 +263,7 @@ theorem ring_instance (g : Group) (hg : g ∈ captured.groups)
     (MatricesInst : scenario.compile.stages.Matrices T0) (matrices : T0)
     (EntriesInst : scenario.compile.stages.Entries T1 E) (entries : T1)
     (ent : Nat → core.result.Result CollectiveProof.Waits E)
-    (hE : ∀ r : U32, EntriesInst.entry entries r = .ok (ent r.val)) (stamp : CollectiveProof.Stamp)
+    (hE : ∀ r : U32, r.val < (keyOf g).flow_count.val → EntriesInst.entry entries r = .ok (ent r.val)) (stamp : CollectiveProof.Stamp)
     (hstamp : stamp.group_size.val = (keyOf g).flow_count.val) (flows : alloc.vec.Vec CollectiveProof.Flow)
     (hcap : flows.val.length + (stages (specOf g)).length ≤ Usize.max) :
     ∃ layout, scenario.compile.stages.CollectiveLayout.of MatricesInst (keyOf g) matrices =
@@ -280,8 +280,68 @@ theorem ring_instance (g : Group) (hg : g ∈ captured.groups)
     · rfl
   rw [hp] at hspec
   rw [← hspec] at hcap ⊢
-  exact ring_lowers MatricesInst matrices EntriesInst entries ent hE (keyOf g) (w64 g.total)
-    (lowers g hg).2.1 hring stamp hstamp flows hcap
+  exact ring_lowers MatricesInst matrices EntriesInst entries ent (keyOf g) (w64 g.total)
+    (lowers g hg).2.1 hE hring stamp hstamp flows hcap
+
+/-- Each captured uniform all-to-all key lowers as `uniform_lowers` states. -/
+theorem uniform_instance (g : Group) (hg : g ∈ captured.groups)
+    (ha : (keyOf g).algorithm = .AllToAll) {E T0 T1 : Type}
+    (MatricesInst : scenario.compile.stages.Matrices T0) (matrices : T0)
+    (EntriesInst : scenario.compile.stages.Entries T1 E) (entries : T1)
+    (ent : Nat → core.result.Result CollectiveProof.Waits E)
+    (hE : ∀ r : U32, r.val < (keyOf g).flow_count.val → EntriesInst.entry entries r = .ok (ent r.val))
+    (stamp : CollectiveProof.Stamp) (hstamp : stamp.group_size.val = (keyOf g).flow_count.val)
+    (flows : alloc.vec.Vec CollectiveProof.Flow)
+    (hcap : flows.val.length + (stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val
+      (uniformPairs (w64 g.total).val (keyOf g).flow_count.val))).length ≤ Usize.max) :
+    ∃ layout, scenario.compile.stages.CollectiveLayout.of MatricesInst (keyOf g) matrices =
+        .ok (.Ok layout) ∧
+      ((stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val
+          (uniformPairs (w64 g.total).val (keyOf g).flow_count.val))).length ≤ U64.max →
+        ∃ c, scenario.compile.stages.collective_stage_count (keyOf g) layout = .ok c ∧
+          c.val = (stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val
+            (uniformPairs (w64 g.total).val (keyOf g).flow_count.val))).length) ∧
+      ∃ res, scenario.compile.stages.expand EntriesInst flows ((keyOf g), layout, stamp) entries =
+        .ok res ∧ Expands (keyOf g) (w64 g.total)
+          (uniformPairs (w64 g.total).val (keyOf g).flow_count.val) stamp ent flows.val (vals res) := by
+  obtain ⟨-, hadm, hcls⟩ := lowers g hg
+  have hcls' : scenario.compile.CollectiveKey.seeded (keyOf g) = .ok none ∧ channelsOf (keyOf g) = [] ∧
+      0 < (keyOf g).flow_count.val := by
+    rcases hcls with h | ⟨-, h⟩ | ⟨h, -⟩
+    · exfalso; apply h; rw [ha]; rfl
+    · exact h
+    · rw [ha] at h; cases h
+  exact uniform_lowers MatricesInst matrices EntriesInst entries ent (keyOf g) (w64 g.total) hadm hE
+    ha hcls'.1 hcls'.2.1 hcls'.2.2 stamp hstamp flows hcap
+
+/-- Each captured send/recv key lowers as `send_recv_lowers` states. -/
+theorem send_recv_instance (g : Group) (hg : g ∈ captured.groups)
+    (ha : (keyOf g).algorithm = .SendRecv) {E T0 T1 : Type}
+    (MatricesInst : scenario.compile.stages.Matrices T0) (matrices : T0)
+    (EntriesInst : scenario.compile.stages.Entries T1 E) (entries : T1)
+    (ent : Nat → core.result.Result CollectiveProof.Waits E)
+    (hE : ∀ r : U32, r.val < (keyOf g).flow_count.val → EntriesInst.entry entries r = .ok (ent r.val))
+    (stamp : CollectiveProof.Stamp) (hstamp : stamp.group_size.val = (keyOf g).flow_count.val)
+    (flows : alloc.vec.Vec CollectiveProof.Flow)
+    (hcap : flows.val.length + (stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val [])).length ≤
+      Usize.max) :
+    scenario.compile.stages.CollectiveLayout.of MatricesInst (keyOf g) matrices =
+        .ok (.Ok scenario.compile.stages.CollectiveLayout.IDENTITY) ∧
+      ((stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val [])).length ≤ U64.max →
+        ∃ c, scenario.compile.stages.collective_stage_count (keyOf g)
+          scenario.compile.stages.CollectiveLayout.IDENTITY = .ok c ∧
+          c.val = (stages (CollectiveProof.specOf (keyOf g) (w64 g.total).val [])).length) ∧
+      ∃ res, scenario.compile.stages.expand EntriesInst flows
+          ((keyOf g), scenario.compile.stages.CollectiveLayout.IDENTITY, stamp) entries =
+        .ok res ∧ Expands (keyOf g) (w64 g.total) [] stamp ent flows.val (vals res) := by
+  obtain ⟨-, hadm, hcls⟩ := lowers g hg
+  have hch : channelsOf (keyOf g) = [] := by
+    rcases hcls with h | ⟨h, -⟩ | ⟨-, h⟩
+    · exfalso; apply h; rw [ha]; rfl
+    · rw [ha] at h; cases h
+    · exact h
+  exact send_recv_lowers MatricesInst matrices EntriesInst entries ent (keyOf g) (w64 g.total) hadm
+    hE ha hch stamp hstamp flows hcap
 
 /-- Everything the row's theorems say about the captured collectives: the spec's stages are the
 lowered ones, and each captured key is admitted, so the lowering theorems apply to it. -/
