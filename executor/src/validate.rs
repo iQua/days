@@ -6,6 +6,7 @@ mod dcqcn;
 mod parked;
 mod partitions;
 mod pfc;
+mod qp;
 mod source;
 mod sp;
 mod tcp;
@@ -2227,34 +2228,6 @@ const fn roce_boundary(psn: u64, mtu_bytes: u64, total_bytes: u64) -> bool {
     psn == total_bytes || psn.is_multiple_of(mtu_bytes) && psn < total_bytes
 }
 
-/// Before its prerequisites release a RoCE stage, the pair has sent and acknowledged nothing,
-/// earned no credit and received no feedback. Its parked pacer holds the pacing token with zero
-/// time anchors. The controller stays pristine until the first feedback. The caller has already
-/// excluded pending events carrying the token.
-fn validate_unreleased_roce_stage(
-    generator: StagedGenerator<'_>,
-    roce: crate::RoceGenerator,
-) -> Result<(), &'static str> {
-    let pristine_controller = crate::DcqcnController::pristine(roce.controller.config);
-    if generator.packets_emitted != 0
-        || generator.bytes_emitted != 0
-        || generator.feedback.arrivals != 0
-        || roce.next_psn != 0
-        || roce.snd_una != 0
-        || roce.rto_deadline_ns != 0
-        || roce.pacer.credit_quanta != 0
-        || roce.pacer_armed
-        || roce.window_parked
-        || generator.next_emission.status != GeneratorStatus::Blocked
-        || generator.next_emission.departure_time_ns != 0
-        || roce.pacer.first_pacing_time_ns != 0
-        || roce.controller != pristine_controller
-    {
-        return Err("collective stage is dependency-blocked after its sending state changed");
-    }
-    Ok(())
-}
-
 /// The invariants of one RoCE queue pair's sender (design note `qp-design.md` §7).
 #[allow(clippy::too_many_arguments)]
 fn validate_roce_generator(
@@ -2268,247 +2241,47 @@ fn validate_roce_generator(
 ) -> Result<(), ValidationError> {
     let invalid =
         |what: &str| ValidationError::new(format!("flow {:?} RoCE queue pair {what}", flow.id));
-    // An unreleased stage has zero anchors and no pending event. Release arms its pacer.
-    let unreleased = generator.stage.is_some_and(|stage| !stage.activated);
-    let controller = roce.controller;
-    // Check the mode first so an invalid fixed-rate pair gets a specific diagnostic. Its controller
-    // must remain at the configured rate and its window cannot vary.
-    if roce.congestion_control == crate::RoceCongestionControl::None {
-        if controller != crate::DcqcnController::fixed_rate(controller.config.initial_rate_bps) {
-            return Err(invalid(
-                "without congestion control holds a controller that is not the inert fixed-rate controller",
-            ));
-        }
-        if roce.variable_window {
-            return Err(invalid("without congestion control has a variable window"));
-        }
-    }
-    controller
+    qp::mode(&roce).map_err(invalid)?;
+    roce.controller
         .config
         .validate()
         .map_err(|error| invalid(&format!("has an invalid DCQCN configuration: {error}")))?;
-    dcqcn::controller_state(controller).map_err(invalid)?;
-    let pacer = roce.pacer;
-    if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
-        return Err(invalid("needs a positive pacing interval, MTU and total"));
-    }
-    // An ACK echoes its packet's size in 32 bits.
-    if pacer.mtu_bytes > u64::from(u32::MAX) {
-        return Err(invalid("needs an MTU of at most 4294967295 bytes"));
-    }
-    // Go-back-N ordering: acknowledged <= next to send <= high-water mark <= total, each a
-    // packet boundary, so every packet is a pure function of its PSN.
-    remaining_generator_packets(generator)?;
-    let high_water = generator.bytes_emitted;
-    let ordered = roce.snd_una <= roce.next_psn
-        && roce.next_psn <= high_water
-        && high_water <= pacer.total_bytes;
-    let on_boundaries = [roce.snd_una, roce.next_psn, high_water]
-        .into_iter()
-        .all(|psn| roce_boundary(psn, pacer.mtu_bytes, pacer.total_bytes));
-    if !ordered || !on_boundaries {
-        return Err(invalid(&format!(
-            "sequence state is inconsistent: snd_una {}, next_psn {}, bytes_emitted {high_water}, total {}",
-            roce.snd_una, roce.next_psn, pacer.total_bytes
-        )));
-    }
-    let outstanding = high_water - roce.snd_una;
-    if generator.feedback.outstanding_bytes != outstanding
-        || generator.feedback.unacknowledged_bytes != outstanding
-    {
-        return Err(invalid(
-            "feedback mirrors disagree with its outstanding bytes",
-        ));
-    }
-    let complete = roce.snd_una == pacer.total_bytes;
-    let status = generator.next_emission.status;
-    if (status == GeneratorStatus::Finished) != complete {
-        return Err(invalid(&format!(
-            "status {status:?} disagrees with completion (snd_una {} of {})",
-            roce.snd_una, pacer.total_bytes
-        )));
-    }
-    // A variable window needs a configured size. A pair parked by its window is blocked with
-    // packets left to send and bytes in flight. The floor in `departure_time_ns` is the blocked
-    // tick or the tick after a send that closed the window. Both lie on the pacing grid. Feedback
-    // at or before the floor keeps the pair parked only if the window still binds, so `next_psn >
-    // snd_una` throughout the park.
-    if roce.variable_window && roce.window_bytes == 0 {
-        return Err(invalid("has a variable window without a window"));
-    }
-    if roce.window_parked
-        && (roce.window_bytes == 0
-            || roce.pacer_armed
-            || status != GeneratorStatus::Blocked
-            || roce.next_psn >= pacer.total_bytes
-            || roce.next_psn <= roce.snd_una)
-    {
-        return Err(invalid(
-            "is window-parked without a window, a parked Blocked pacer, or bytes in flight",
-        ));
-    }
-    // Token: a zero-byte pacing token of this flow, the generator's scheduled payload. The
-    // controller owns no token and no event.
-    let resident = packet(image, roce.pacing_timer_payload)
-        .ok_or_else(|| invalid("names a missing timer token"))?;
-    if resident.flow != flow.id
-        || resident.kind != PacketKind::RocePacingTimer
-        || resident.size_bytes != 0
-        || resident.ecn_marked
-    {
-        return Err(invalid("timer token is inconsistent"));
-    }
-    if generator.next_emission.payload != roce.pacing_timer_payload {
-        return Err(invalid("pacing token is not its scheduled payload"));
-    }
-    // Pacer: armed iff exactly one pending tick carries the pacing token at the scheduled
-    // departure, on the grid; its status predicts that tick.
-    let departure = generator.next_emission.departure_time_ns;
-    let ticks_at_departure = pacing_counts
-        .get(&(owner, roce.pacing_timer_payload, departure))
-        .copied()
-        .unwrap_or(0);
-    let on_grid = departure >= pacer.first_pacing_time_ns
-        && (departure - pacer.first_pacing_time_ns).is_multiple_of(pacer.pacing_interval_ns);
-    if roce.pacer_armed {
-        if ticks_at_departure != 1 || !on_grid {
-            return Err(invalid("armed pacer has no pending on-grid tick"));
-        }
-        if !matches!(
-            status,
-            GeneratorStatus::Scheduled | GeneratorStatus::Blocked | GeneratorStatus::Finished
-        ) {
-            return Err(invalid("armed pacer has a stopped status"));
-        }
-        if roce.next_psn < pacer.total_bytes && !complete {
-            let size = pacer.mtu_bytes.min(pacer.total_bytes - roce.next_psn);
-            let credit = pacer
-                .credit_quanta
-                .checked_add(
-                    u128::from(controller.current_rate_bps) * u128::from(pacer.pacing_interval_ns),
-                )
-                .ok_or_else(|| invalid("pacing credit exceeds u128"))?;
-            let cost = u128::from(size) * 8 * 1_000_000_000;
-            let expected = if credit >= cost && !crate::roce::window_bound(&roce) {
-                GeneratorStatus::Scheduled
-            } else {
-                GeneratorStatus::Blocked
-            };
-            if status != expected {
-                return Err(invalid("pacer status disagrees with its next-tick credit"));
-            }
-        }
-    } else {
-        // A parked pacer (pause-parked, waiting for feedback, or a gated stage) owns no tick at
-        // any time: a stray one would run against a pacer that scheduled nothing.
-        if pending_ticks_with_payload(pacing_counts, owner, roce.pacing_timer_payload) != 0 {
-            return Err(invalid("parked pacer owns a pending tick"));
-        }
-        if status == GeneratorStatus::Scheduled {
-            return Err(invalid("parked pacer is Scheduled"));
-        }
-        // A window-parked pacer's `departure_time_ns` is its floor, which
-        // always lies on its pacing grid (a blocked tick's instant or a closing send's next tick).
-        if roce.window_parked && !on_grid {
-            return Err(invalid(
-                "window-parked pacer floor is not on its pacing grid",
-            ));
-        }
-        // After release, only a closed window, a PFC pause or insufficient link credits
-        // can leave a pacer parked with packets to send. Before release it has yet to tick.
-        if status == GeneratorStatus::Blocked
-            && roce.next_psn < pacer.total_bytes
-            && !unreleased
-            && !roce.window_parked
-            && !host_roce_pacer_blocked(image, owner, flow.priority, roce)
-        {
-            return Err(invalid("parked pacer has packets left to send"));
-        }
-    }
-    if status == GeneratorStatus::Stopped && departure <= image.stop_time_ns {
-        return Err(invalid("is Stopped at or before the stop time"));
-    }
-    // A NACK or timeout can rewind even a stopped sender. Its next grid
-    // point must be beyond stop, as the work forecast reserves no ticks.
-    // Early feedback can also turn a window floor into a stopped departure.
-    if (status == GeneratorStatus::Stopped || roce.window_parked) && departure > image.stop_time_ns
-    {
-        if let Some(first) = flow_index.first_admissible_event_time_ns {
-            let next = crate::roce::restart_time_ns(&roce, first)
-                .ok_or_else(|| invalid("cannot represent its next pacing tick"))?;
-            if next <= image.stop_time_ns {
-                return Err(invalid("can be Stopped with a pacing tick still reachable"));
-            }
-        }
-    }
-    // Credit capacity: every remaining tick at the maximum rate stays within u128 (checked
-    // arithmetic: exact, and no heap allocation per queue pair).
-    let ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
-    u128::from(controller.config.maximum_rate_bps)
-        .checked_mul(u128::from(pacer.pacing_interval_ns))
-        .and_then(|tick| tick.checked_mul(u128::from(ticks)))
-        .and_then(|credit| credit.checked_add(pacer.credit_quanta))
-        .ok_or_else(|| invalid("pacing credit can exceed u128 before stop"))?;
-    // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
-    // pending timeout event carries the pacing token, at the deadline.
-    let timer_events =
-        flow_index.retransmission_timeout_events_with_payload(owner, roce.pacing_timer_payload);
-    if roce.rto_ns == 0 || outstanding == 0 {
-        if timer_events != 0 || roce.rto_deadline_ns != 0 {
-            return Err(invalid("owns a retransmission timer while none is armed"));
-        }
-    } else if timer_events != 1
-        || flow_index.retransmission_timeout_events(
-            owner,
-            roce.pacing_timer_payload,
-            roce.rto_deadline_ns,
-        ) != 1
-    {
-        return Err(invalid(
-            "armed retransmission timer has no single pending event",
-        ));
-    }
-    if unreleased {
-        validate_unreleased_roce_stage(generator, roce).map_err(invalid)?;
-    }
-    if flow.reverse_route.is_empty() {
-        return Err(invalid("requires a reverse feedback route"));
-    }
-    let receiver =
-        roce_receiver(image, flow).ok_or_else(|| invalid("has no receiver at its target"))?;
-    if receiver.total_bytes != pacer.total_bytes
-        || receiver.ack_size_bytes == 0
-        || receiver.ack_every_packets == 0
-        || receiver.packets_since_ack >= receiver.ack_every_packets
-        || !receiver.duplicate_ack && roce.rto_ns != 0
-        || !roce_boundary(receiver.expected_psn, pacer.mtu_bytes, pacer.total_bytes)
-        || receiver.expected_psn < roce.snd_una
-        || receiver.expected_psn > high_water
-        || receiver
-            .last_nack
-            .is_some_and(|mark| mark.expected_psn > receiver.expected_psn)
-    {
-        return Err(invalid("receiver state disagrees with its sender"));
-    }
-    if !crate::roce::can_reach_acks(&roce, receiver.ack_every_packets) {
-        return Err(invalid(
-            "cannot guarantee ACK progress with retransmit_timeout_ns = 0: increase window_bytes or reduce ack_every_packets",
-        ));
-    }
-    Ok(())
+    dcqcn::controller_state(roce.controller).map_err(invalid)?;
+    let token = roce.pacing_timer_payload;
+    qp::validate_sender(
+        generator.generator,
+        &roce,
+        generator.stage.is_some_and(|stage| !stage.activated),
+        image.stop_time_ns,
+        flow_index.first_admissible_event_time_ns,
+        packet(image, token),
+        |time| match time {
+            Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
+            None => pending_ticks_with_payload(pacing_counts, owner, token),
+        },
+        || host_roce_pacer_blocked(image, owner, flow.priority, roce),
+        |time| match time {
+            Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
+            None => flow_index.retransmission_timeout_events_with_payload(owner, token),
+        },
+        !flow.reverse_route.is_empty(),
+        || roce_receiver(image, flow).copied(),
+    )
+    .map_err(|error| ValidationError::new(error.message(&generator, &roce)))
 }
 
 /// Every resident RoCE packet belongs to a queue pair and matches its PSN arithmetic.
 fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError> {
     for packet in &image.initial_packets {
-        let (psn, ack) = match packet.kind {
-            PacketKind::RoceData(header) => (Some(header.psn), None),
-            PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => {
-                (None, Some(header.acknowledgment))
-            }
-            PacketKind::RocePacingTimer => (None, None),
-            _ => continue,
-        };
+        if !matches!(
+            packet.kind,
+            PacketKind::RoceData(_)
+                | PacketKind::RoceAck(_)
+                | PacketKind::RoceNack(_)
+                | PacketKind::RocePacingTimer
+        ) {
+            continue;
+        }
         let invalid = || {
             ValidationError::new(format!(
                 "RoCE packet {:?} of flow {:?} is inconsistent with its queue pair",
@@ -2517,38 +2290,21 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
         };
         let flow = flow(image, packet.flow).ok_or_else(invalid)?;
         let source = node(image, flow.source).ok_or_else(invalid)?;
-        let (generator, roce) = image
+        let generator = image
             .host_states
             .get(source.state_slot as usize)
             .and_then(|state| ascending_generator(state, flow.id))
-            .and_then(|generator| match generator.kind {
-                FlowGeneratorKind::Roce(roce) => Some((generator, roce)),
-                _ => None,
-            })
             .ok_or_else(invalid)?;
-        let pacer = roce.pacer;
-        if let Some(psn) = psn {
-            if !roce_boundary(psn, pacer.mtu_bytes, pacer.total_bytes)
-                || psn >= generator.bytes_emitted
-                || packet.size_bytes != pacer.mtu_bytes.min(pacer.total_bytes - psn)
-            {
-                return Err(invalid());
-            }
-        }
-        if let Some(ack) = ack {
-            let receiver = roce_receiver(image, flow).ok_or_else(invalid)?;
-            if packet.size_bytes != receiver.ack_size_bytes {
-                return Err(ValidationError::new(format!(
-                    "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
-                    packet.id, packet.flow, packet.size_bytes, receiver.ack_size_bytes
-                )));
-            }
-            if !roce_boundary(ack, pacer.mtu_bytes, pacer.total_bytes)
-                || ack > receiver.expected_psn
-            {
-                return Err(invalid());
-            }
-        }
+        qp::packet(packet, generator, || {
+            roce_receiver(image, flow).map(|r| (r.expected_psn, r.ack_size_bytes))
+        })
+        .map_err(|error| match error {
+            qp::PacketRefusal::Inconsistent => invalid(),
+            qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
+                "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                packet.id, packet.flow, packet.size_bytes, size
+            )),
+        })?;
     }
     Ok(())
 }
@@ -7022,9 +6778,9 @@ fn dcqcn_payload_allocations(
 /// The device planner has no event index. Allow the entire grid for parked senders
 /// there, and use the tighter checkpoint bound below for validation.
 pub(crate) fn roce_grid_ticks(
-    image: &SimulationImage,
+    stop: u64,
     generator: &crate::FlowGeneratorState,
-    roce: crate::RoceGenerator,
+    roce: &crate::RoceGenerator,
 ) -> u128 {
     let start = if roce.pacer_armed {
         generator.next_emission.departure_time_ns
@@ -7033,7 +6789,7 @@ pub(crate) fn roce_grid_ticks(
     } else {
         return 0;
     };
-    ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
+    ticks_from(start, stop, roce.pacer.pacing_interval_ns)
 }
 
 /// The inclusive unit grid from zero through MAX has 2^64 points.
@@ -7052,33 +6808,14 @@ fn remaining_roce_ticks(
     generator: StagedGenerator<'_>,
     roce: crate::RoceGenerator,
 ) -> Result<u64, ValidationError> {
-    let count = |ticks| {
-        u64::try_from(ticks).map_err(|_| ValidationError::new("RoCE pacing tick count exceeds u64"))
-    };
-    if roce.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked {
-        return count(roce_grid_ticks(image, &generator, roce));
-    }
-    let Some(first) = flow_index.first_admissible_event_time_ns else {
-        return Ok(0);
-    };
-    // A stage release or feedback at or beyond a window park's floor may tick
-    // immediately, off grid. Before the floor (itself on grid), the next grid
-    // point also bounds that restart. Rewinds and PFC resumes use the next grid.
-    let start = if generator.stage.is_some_and(|stage| !stage.activated)
-        || roce.window_parked && first >= generator.next_emission.departure_time_ns
-    {
-        first
-    } else {
-        let Some(next) = crate::roce::restart_time_ns(&roce, first) else {
-            return Ok(0);
-        };
-        next
-    };
-    count(ticks_from(
-        start,
+    qp::opportunities(
+        generator.generator,
+        &roce,
+        generator.stage.is_some_and(|stage| !stage.activated),
         image.stop_time_ns,
-        roce.pacer.pacing_interval_ns,
-    ))
+        flow_index.first_admissible_event_time_ns,
+    )
+    .map_err(|error| ValidationError::new(error.message(&generator, &roce)))
 }
 
 /// Extra pacing ticks beyond [`roce_grid_ticks`] before the stop time. Feedback that reopens a
@@ -7112,27 +6849,34 @@ pub(crate) fn roce_restart_ticks(roce: crate::RoceGenerator, grid_ticks: u64) ->
 /// and when a timeout fires and re-arms (at most one per `rto_ns` until
 /// the stop time). With the timeout off there are none.
 fn roce_timer_installations(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
+    stop: u64,
+    first: Option<u64>,
     rto_ns: u64,
     armed_deadline: Option<u64>,
     pacing_ticks: u64,
     feedback_packets: u64,
-) -> Result<u64, ValidationError> {
+) -> Option<u64> {
     if rto_ns == 0 || (armed_deadline.is_none() && pacing_ticks == 0) {
-        return Ok(0);
+        return Some(0);
     }
-    let Some(first) = flow_index.first_admissible_event_time_ns else {
-        return Ok(0);
+    let Some(first) = first else {
+        return Some(0);
     };
     // An unarmed pair can start its timer chain immediately. Once armed, that
     // installation has been issued. Only the actual deadline can fire before
     // first + RTO, even if feedback replaces a distant imported deadline.
     // Every subsequent firing needs a full RTO after the preceding one.
-    let start = armed_deadline.map_or(first, |deadline| deadline.min(first.saturating_add(rto_ns)));
-    let timers = ticks_from(start, image.stop_time_ns, rto_ns);
-    u64::try_from(u128::from(pacing_ticks) + u128::from(feedback_packets) + timers)
-        .map_err(|_| ValidationError::new("RoCE timer installation bound exceeds u64"))
+    let start = match armed_deadline {
+        None => first,
+        Some(deadline) => deadline.min(first.saturating_add(rto_ns)),
+    };
+    let timers = ticks_from(start, stop, rto_ns);
+    let total = u128::from(pacing_ticks) + u128::from(feedback_packets) + timers;
+    if total > u128::from(u64::MAX) {
+        None
+    } else {
+        Some(total as u64)
+    }
 }
 
 /// The RoCE receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
@@ -8102,30 +7846,8 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         return Ok((rate.total_bytes - generator.bytes_emitted).div_ceil(rate.packet_size_bytes));
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
-        // First transmissions only: the nominal packets from the high-water mark on.
-        let pacer = roce.pacer;
-        if generator.bytes_emitted > pacer.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} RoCE emitted byte state exceeds total bytes {}",
-                generator.flow, pacer.total_bytes
-            )));
-        }
-        let expected_bytes = u128::from(generator.packets_emitted)
-            .checked_mul(u128::from(pacer.mtu_bytes))
-            .map(|bytes| bytes.min(u128::from(pacer.total_bytes)))
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} RoCE byte bookkeeping exceeds u128",
-                    generator.flow
-                ))
-            })?;
-        if u128::from(generator.bytes_emitted) != expected_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} RoCE records {} emitted bytes, expected {expected_bytes}",
-                generator.flow, generator.bytes_emitted
-            )));
-        }
-        return Ok((pacer.total_bytes - generator.bytes_emitted).div_ceil(pacer.mtu_bytes));
+        return qp::remaining(generator.generator, &roce)
+            .map_err(|error| ValidationError::new(error.message(&generator, &roce)));
     }
     let FlowGeneratorKind::Constant(constant) = generator.kind else {
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
@@ -8419,13 +8141,16 @@ fn validate_origin_sequences(
                     paced.sender(work.data_by_flow[slot], pacing_ticks, roce.rto_ns);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
-                        image,
-                        flow_index,
+                        image.stop_time_ns,
+                        flow_index.first_admissible_event_time_ns,
                         roce.rto_ns,
                         (roce.snd_una < generator.bytes_emitted).then_some(roce.rto_deadline_ns),
                         pacing_ticks,
                         feedback_packets,
-                    )?;
+                    )
+                    .ok_or_else(|| {
+                        ValidationError::new("RoCE timer installation bound exceeds u64")
+                    })?;
                     let restarts = roce_restart_ticks(roce, pacing_ticks);
                     pacing_ticks
                         .checked_add(timers)
