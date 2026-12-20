@@ -636,6 +636,23 @@ impl_def event.LinkId.Insts.CoreCmpPartialEqLinkId : core.cmp.PartialEq
     event.LinkId.Insts.CoreCmpPartialEqLinkId
 }
 
+/-- [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::FlowId> for days_executor::event::FlowId}::eq]:
+    Source: 'executor/src/event.rs', lines 23:44-23:53
+    Visibility: public -/
+def event.FlowId.Insts.CoreCmpPartialEqFlowId.eq
+  (self : event.FlowId) (other : event.FlowId) : Result Bool := do
+  ok (self = other)
+
+/-- Trait implementation: [days_executor::event::{impl core::cmp::PartialEq<days_executor::event::FlowId> for days_executor::event::FlowId}]
+    Source: 'executor/src/event.rs', lines 23:44-23:53 -/
+@[reducible]
+impl_def event.FlowId.Insts.CoreCmpPartialEqFlowId : core.cmp.PartialEq
+  event.FlowId event.FlowId := {
+  eq := event.FlowId.Insts.CoreCmpPartialEqFlowId.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    event.FlowId.Insts.CoreCmpPartialEqFlowId
+}
+
 /-- [days_executor::event::{impl core::clone::Clone for days_executor::event::PayloadId}::clone]:
     Source: 'executor/src/event.rs', lines 30:9-30:14
     Visibility: public -/
@@ -1081,6 +1098,25 @@ def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok true
+
+/-- [days_executor::image::{days_executor::image::PacketKind}::is_roce_control]:
+    Source: 'executor/src/image.rs', lines 1359:4-1364:5
+    Visibility: public -/
+def image.PacketKind.is_roce_control
+  (self : image.PacketKind) : Result Bool := do
+  match self with
+  | image.PacketKind.Data => ok false
+  | image.PacketKind.Feedback => ok false
+  | image.PacketKind.TcpData _ => ok false
+  | image.PacketKind.TcpAck _ => ok false
+  | image.PacketKind.Pfc _ => ok false
+  | image.PacketKind.DcqcnCnp _ => ok true
+  | image.PacketKind.RoceData _ => ok false
+  | image.PacketKind.RoceAck _ => ok true
+  | image.PacketKind.RoceNack _ => ok true
+  | image.PacketKind.RocePacingTimer => ok false
+  | image.PacketKind.StageNotify => ok false
+  | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::time::link_arrival_time_ns::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::time::link_arrival_time_ns::{closure}<'_0>}::call_once]:
     Source: 'executor/src/time.rs', lines 64:18-64:63 -/
@@ -2514,7 +2550,7 @@ def scalar.credit.take
   ok (position, sets1)
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1547:0-1554:1 -/
+    Source: 'executor/src/scalar.rs', lines 1548:0-1555:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
@@ -3211,7 +3247,7 @@ def scalar.credit.start
           waiting1, busy, depth, discipline)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2022:4-2035:5 -/
+    Source: 'executor/src/scalar.rs', lines 2023:4-2036:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -4823,7 +4859,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3139:0-3161:1 -/
+    Source: 'executor/src/scalar.rs', lines 3140:0-3162:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -4834,7 +4870,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3125:0-3135:1 -/
+    Source: 'executor/src/scalar.rs', lines 3126:0-3136:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -4969,7 +5005,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3164:0-3173:1 -/
+    Source: 'executor/src/scalar.rs', lines 3165:0-3174:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -5105,7 +5141,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3409:37-3409:60 -/
+    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -5115,7 +5151,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3409:37-3409:60 -/
+    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -5126,7 +5162,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3408:44-3408:74 -/
+    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -5135,7 +5171,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3408:44-3408:74 -/
+    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -5146,7 +5182,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3375:0-3416:1 -/
+    Source: 'executor/src/scalar.rs', lines 3376:0-3417:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -6472,7 +6508,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3264:0-3318:1 -/
+    Source: 'executor/src/scalar.rs', lines 3265:0-3319:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -8275,7 +8311,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3039:0-3058:1 -/
+    Source: 'executor/src/scalar.rs', lines 3040:0-3059:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -8305,7 +8341,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3029:8-3029:69 -/
+    Source: 'executor/src/scalar.rs', lines 3030:8-3030:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -8314,7 +8350,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3029:8-3029:69 -/
+    Source: 'executor/src/scalar.rs', lines 3030:8-3030:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -8323,7 +8359,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3014:0-3035:1 -/
+    Source: 'executor/src/scalar.rs', lines 3015:0-3036:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -8903,7 +8939,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1487:0-1493:1 -/
+    Source: 'executor/src/scalar.rs', lines 1488:0-1494:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -9105,13 +9141,13 @@ def scalar.residency.terminal
       ok (core.result.Result.Ok (), packets1)
 
 /-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
-    Source: 'executor/src/scalar.rs', lines 1325:4-1327:5 -/
+    Source: 'executor/src/scalar.rs', lines 1326:4-1328:5 -/
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
   (self : scalar.ResidentPacket) : Result event.PayloadId := do
   ok self.descriptor.id
 
 /-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1323:0-1328:1 -/
+    Source: 'executor/src/scalar.rs', lines 1324:0-1329:1 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
   packet_store.Resident scalar.ResidentPacket := {
@@ -9120,14 +9156,14 @@ def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
 }
 
 /-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
-    Source: 'executor/src/scalar.rs', lines 1315:9-1315:14
+    Source: 'executor/src/scalar.rs', lines 1316:9-1316:14
     Visibility: public -/
 def scalar.ResidentPacket.Insts.CoreCloneClone.clone
   (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
   ok self
 
 /-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1315:9-1315:14 -/
+    Source: 'executor/src/scalar.rs', lines 1316:9-1316:14 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
   scalar.ResidentPacket := {
@@ -9135,7 +9171,7 @@ def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1315:16-1315:20 -/
+    Source: 'executor/src/scalar.rs', lines 1316:16-1316:20 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
   scalar.ResidentPacket := {
@@ -9243,7 +9279,7 @@ def scalar.round_robin.valid
     else scalar.round_robin.valid_loop shares 0#usize
 
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2924:0-2930:1 -/
+    Source: 'executor/src/scalar.rs', lines 2925:0-2931:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -9701,7 +9737,7 @@ def scalar.round_robin.record
         }))
 
 /-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 2932:0-2949:1 -/
+    Source: 'executor/src/scalar.rs', lines 2933:0-2950:1 -/
 def scalar.scheduler_select_position
   {Fair : Type _} (scheduler : model.SchedulerKind Fair)
   (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
@@ -9821,6 +9857,1320 @@ def scalar.round_robin.serve
         (Option scalar.round_robin.Service) (core.convert.FromSame
         scalar.ExecutionError) residual
     ok (r1, scheduler1, buffer, queue, busy)
+
+/-- [days_executor::scalar::allocate_payload_id]:
+    Source: 'executor/src/scalar.rs', lines 3117:0-3119:1 -/
+def scalar.allocate_payload_id
+  (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
+  Result (Option event.PayloadId)
+  := do
+  event.PayloadId.from_node_sequence source node_count sequence
+
+/-- [days_executor::scalar::source::constant]:
+    Source: 'executor/src/scalar/source.rs', lines 15:0-97:1 -/
+def scalar.source.constant
+  (node : event.NodeId) (node_count : Std.U64) (stop_time_ns : Std.U64)
+  (parent : event.Event) (packet : image.PacketDescriptor)
+  (generator : image.FlowGeneratorState) (next_payload_seq : Std.U64) :
+  Result ((core.result.Result (Option (image.PacketDescriptor × Std.U64))
+    scalar.ExecutionError) × image.FlowGeneratorState × Std.U64)
+  := do
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+      generator.next_emission.status image.GeneratorStatus.Scheduled
+  if b
+  then
+    ok (core.result.Result.Err
+      (scalar.ExecutionError.UnexpectedGeneratorEmission node packet.flow
+      parent.payload), generator, next_payload_seq)
+  else
+    if generator.next_emission.departure_time_ns != parent.key.time_ns
+    then
+      ok (core.result.Result.Err
+        (scalar.ExecutionError.UnexpectedGeneratorEmission node packet.flow
+        parent.payload), generator, next_payload_seq)
+    else
+      let b1 ←
+        core.cmp.PartialEq.ne.trait_default
+          event.PayloadId.Insts.CoreCmpPartialEqPayloadId
+          generator.next_emission.payload parent.payload
+      if b1
+      then
+        ok (core.result.Result.Err
+          (scalar.ExecutionError.UnexpectedGeneratorEmission node packet.flow
+          parent.payload), generator, next_payload_seq)
+      else
+        let o ← lift (U64.checked_add generator.packets_emitted 1#u64)
+        let r ←
+          core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow
+            node)
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let o1 ←
+            lift (U64.checked_add generator.bytes_emitted packet.size_bytes)
+          let r1 ←
+            core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+              node)
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            match generator.kind with
+            | image.FlowGeneratorKind.Constant constant =>
+              match constant.termination with
+              | image.GeneratorTermination.Bytes bytes =>
+                if val1 < bytes
+                then
+                  let o2 ←
+                    lift (U64.checked_add parent.key.time_ns
+                      constant.interval_ns)
+                  let r2 ←
+                    core.option.Option.ok_or o2
+                      (scalar.ExecutionError.GeneratorTimeOverflow packet.flow)
+                  let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                  match cf2 with
+                  | core.ops.control_flow.ControlFlow.Continue val2 =>
+                    if val2 <= stop_time_ns
+                    then
+                      let o3 ←
+                        scalar.allocate_payload_id node node_count
+                          next_payload_seq
+                      let r3 ←
+                        core.option.Option.ok_or o3
+                          (scalar.ExecutionError.PayloadSequenceOverflow node)
+                      let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                      match cf3 with
+                      | core.ops.control_flow.ControlFlow.Continue val3 =>
+                        let o4 ←
+                          lift (U64.checked_add next_payload_seq 1#u64)
+                        let r4 ←
+                          core.option.Option.ok_or o4
+                            (scalar.ExecutionError.PayloadSequenceOverflow
+                            node)
+                        let cf4 ←
+                          core.result.Result.Insts.CoreOpsTry.branch r4
+                        match cf4 with
+                        | core.ops.control_flow.ControlFlow.Continue val4 =>
+                          ok (core.result.Result.Ok (some
+                            ({
+                               packet
+                                 with
+                                 id := val3,
+                                 size_bytes := constant.packet_size_bytes,
+                                 ecn_marked := false,
+                                 kind := image.PacketKind.Data
+                             }, val2)),
+                            {
+                              generator
+                                with
+                                packets_emitted := val,
+                                bytes_emitted := val1,
+                                next_emission :=
+                                  {
+                                    status := image.GeneratorStatus.Scheduled,
+                                    departure_time_ns := val2,
+                                    payload := val3
+                                  }
+                            }, val4)
+                        | core.ops.control_flow.ControlFlow.Break residual =>
+                          let r5 ←
+                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                              (Option (image.PacketDescriptor × Std.U64))
+                              (core.convert.FromSame scalar.ExecutionError)
+                              residual
+                          ok (r5,
+                            {
+                              generator
+                                with
+                                packets_emitted := val, bytes_emitted := val1
+                            }, next_payload_seq)
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r4 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option (image.PacketDescriptor × Std.U64))
+                            (core.convert.FromSame scalar.ExecutionError)
+                            residual
+                        ok (r4,
+                          {
+                            generator
+                              with
+                              packets_emitted := val, bytes_emitted := val1
+                          }, next_payload_seq)
+                    else
+                      ok (core.result.Result.Ok none,
+                        {
+                          generator
+                            with
+                            packets_emitted := val,
+                            bytes_emitted := val1,
+                            next_emission :=
+                              {
+                                generator.next_emission
+                                  with
+                                  status := image.GeneratorStatus.Stopped,
+                                  departure_time_ns := val2
+                              }
+                        }, next_payload_seq)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r3 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        (Option (image.PacketDescriptor × Std.U64))
+                        (core.convert.FromSame scalar.ExecutionError) residual
+                    ok (r3,
+                      {
+                        generator
+                          with
+                          packets_emitted := val, bytes_emitted := val1
+                      }, next_payload_seq)
+                else
+                  ok (core.result.Result.Ok none,
+                    {
+                      generator
+                        with
+                        packets_emitted := val,
+                        bytes_emitted := val1,
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              status := image.GeneratorStatus.Finished
+                          }
+                    }, next_payload_seq)
+              | image.GeneratorTermination.DurationNs duration_ns =>
+                let o2 ←
+                  lift (U64.checked_add constant.first_departure_ns
+                    duration_ns)
+                let r2 ←
+                  core.option.Option.ok_or o2
+                    (scalar.ExecutionError.GeneratorTimeOverflow packet.flow)
+                let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                | core.ops.control_flow.ControlFlow.Continue val2 =>
+                  let i ←
+                    lift (core.num.U64.saturating_sub val2 parent.key.time_ns)
+                  let candidate ←
+                    if constant.interval_ns < i
+                    then
+                      do
+                      let i1 ← parent.key.time_ns + constant.interval_ns
+                      ok (some i1)
+                    else ok none
+                  match candidate with
+                  | none =>
+                    ok (core.result.Result.Ok none,
+                      {
+                        generator
+                          with
+                          packets_emitted := val,
+                          bytes_emitted := val1,
+                          next_emission :=
+                            {
+                              generator.next_emission
+                                with
+                                status := image.GeneratorStatus.Finished
+                            }
+                      }, next_payload_seq)
+                  | some next =>
+                    if next <= stop_time_ns
+                    then
+                      let o3 ←
+                        scalar.allocate_payload_id node node_count
+                          next_payload_seq
+                      let r3 ←
+                        core.option.Option.ok_or o3
+                          (scalar.ExecutionError.PayloadSequenceOverflow node)
+                      let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                      match cf3 with
+                      | core.ops.control_flow.ControlFlow.Continue val3 =>
+                        let o4 ←
+                          lift (U64.checked_add next_payload_seq 1#u64)
+                        let r4 ←
+                          core.option.Option.ok_or o4
+                            (scalar.ExecutionError.PayloadSequenceOverflow
+                            node)
+                        let cf4 ←
+                          core.result.Result.Insts.CoreOpsTry.branch r4
+                        match cf4 with
+                        | core.ops.control_flow.ControlFlow.Continue val4 =>
+                          ok (core.result.Result.Ok (some
+                            ({
+                               packet
+                                 with
+                                 id := val3,
+                                 size_bytes := constant.packet_size_bytes,
+                                 ecn_marked := false,
+                                 kind := image.PacketKind.Data
+                             }, next)),
+                            {
+                              generator
+                                with
+                                packets_emitted := val,
+                                bytes_emitted := val1,
+                                next_emission :=
+                                  {
+                                    status := image.GeneratorStatus.Scheduled,
+                                    departure_time_ns := next,
+                                    payload := val3
+                                  }
+                            }, val4)
+                        | core.ops.control_flow.ControlFlow.Break residual =>
+                          let r5 ←
+                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                              (Option (image.PacketDescriptor × Std.U64))
+                              (core.convert.FromSame scalar.ExecutionError)
+                              residual
+                          ok (r5,
+                            {
+                              generator
+                                with
+                                packets_emitted := val, bytes_emitted := val1
+                            }, next_payload_seq)
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r4 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option (image.PacketDescriptor × Std.U64))
+                            (core.convert.FromSame scalar.ExecutionError)
+                            residual
+                        ok (r4,
+                          {
+                            generator
+                              with
+                              packets_emitted := val, bytes_emitted := val1
+                          }, next_payload_seq)
+                    else
+                      ok (core.result.Result.Ok none,
+                        {
+                          generator
+                            with
+                            packets_emitted := val,
+                            bytes_emitted := val1,
+                            next_emission :=
+                              {
+                                generator.next_emission
+                                  with
+                                  status := image.GeneratorStatus.Stopped,
+                                  departure_time_ns := next
+                              }
+                        }, next_payload_seq)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r3 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      (Option (image.PacketDescriptor × Std.U64))
+                      (core.convert.FromSame scalar.ExecutionError) residual
+                  ok (r3,
+                    {
+                      generator
+                        with
+                        packets_emitted := val, bytes_emitted := val1
+                    }, next_payload_seq)
+            | image.FlowGeneratorKind.Tcp _ => fail panic
+            | image.FlowGeneratorKind.Rate _ => fail panic
+            | image.FlowGeneratorKind.Dcqcn _ => fail panic
+            | image.FlowGeneratorKind.Roce _ => fail panic
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r2 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Option (image.PacketDescriptor × Std.U64))
+                (core.convert.FromSame scalar.ExecutionError) residual
+            ok (r2, { generator with packets_emitted := val },
+              next_payload_seq)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option (image.PacketDescriptor × Std.U64))
+              (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r1, generator, next_payload_seq)
+
+/-- [days_executor::scalar::source::claim]:
+    Source: 'executor/src/scalar/source.rs', lines 116:0-123:1 -/
+def scalar.source.claim
+  (in_service : Option event.PayloadId) (tx_ready_pending : Bool) :
+  Result (Bool × Bool)
+  := do
+  let b := core.option.Option.is_none in_service
+  if b
+  then
+    if tx_ready_pending
+    then ok (false, tx_ready_pending)
+    else ok (true, true)
+  else ok (false, tx_ready_pending)
+
+/-- [days_executor::scalar::source::inject]:
+    Source: 'executor/src/scalar/source.rs', lines 101:0-111:1 -/
+def scalar.source.inject
+  (node : event.NodeId) (sourced : Std.U64)
+  (in_service : Option event.PayloadId) (tx_ready_pending : Bool) :
+  Result ((core.result.Result Bool scalar.ExecutionError) × Std.U64 × Bool)
+  := do
+  let o ← lift (U64.checked_add sourced 1#u64)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (b, tx_ready_pending1) ←
+      scalar.source.claim in_service tx_ready_pending
+    ok (core.result.Result.Ok b, val, tx_ready_pending1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Bool (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, sourced, tx_ready_pending)
+
+/-- [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 2922:18-2922:48 -/
+def
+  scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
+  (c : scalar.paced_packet_cost.closure) (tupled_args : Std.U128) :
+  Result (Option Std.U128)
+  := do
+  ok (U128.checked_mul tupled_args c)
+
+/-- Trait implementation: [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}]
+    Source: 'executor/src/scalar.rs', lines 2922:18-2922:48 -/
+@[reducible]
+def
+  scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
+  : core.ops.function.FnOnce scalar.paced_packet_cost.closure Std.U128 (Option
+  Std.U128) := {
+  call_once :=
+    scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
+}
+
+/-- [days_executor::scalar::paced_packet_cost]:
+    Source: 'executor/src/scalar.rs', lines 2919:0-2923:1 -/
+def scalar.paced_packet_cost
+  (size_bytes : Std.U64) (scale : Std.U128) : Result (Option Std.U128) := do
+  let i ← lift (core.convert.num.FromU128U64.from size_bytes)
+  let o ← lift (U128.checked_mul i 8#u128)
+  core.option.Option.and_then
+    scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
+    o scale
+
+/-- [days_executor::scalar::source::spend]:
+    Source: 'executor/src/scalar/source.rs', lines 142:0-160:1 -/
+def scalar.source.spend
+  (node : event.NodeId) (credit_quanta : Std.U128) (tick_credit : Std.U128)
+  (scale : Std.U128) (size_bytes : Std.U64) :
+  Result ((core.result.Result Bool scalar.ExecutionError) × Std.U128)
+  := do
+  let o ← scalar.paced_packet_cost size_bytes scale
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U128.checked_add credit_quanta tick_credit)
+    let r1 ←
+      core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow node)
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      if val1 >= val
+      then
+        let credit_quanta1 ← val1 - val
+        ok (core.result.Result.Ok true, credit_quanta1)
+      else ok (core.result.Result.Ok false, val1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Bool (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r2, credit_quanta)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Bool (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, credit_quanta)
+
+/-- [days_executor::scalar::source::count]:
+    Source: 'executor/src/scalar/source.rs', lines 164:0-182:1 -/
+def scalar.source.count
+  (node : event.NodeId) (generator : image.FlowGeneratorState)
+  (size_bytes : Std.U64) (sourced : Std.U64) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    image.FlowGeneratorState × Std.U64)
+  := do
+  let o ← lift (U64.checked_add generator.packets_emitted 1#u64)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U64.checked_add generator.bytes_emitted size_bytes)
+    let r1 ←
+      core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow node)
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o2 ← lift (U64.checked_add sourced 1#u64)
+      let r2 ←
+        core.option.Option.ok_or o2 (scalar.ExecutionError.CounterOverflow
+          node)
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        ok (core.result.Result.Ok (),
+          { generator with packets_emitted := val, bytes_emitted := val1 },
+          val2)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r3 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r3,
+          { generator with packets_emitted := val, bytes_emitted := val1 },
+          sourced)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r2, { generator with packets_emitted := val }, sourced)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, generator, sourced)
+
+/-- [days_executor::scalar::source::successor::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::source::successor::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
+    Source: 'executor/src/scalar/source.rs', lines 242:33-242:61 -/
+def
+  scalar.source.successor.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
+  (c : scalar.source.successor.closure) (tupled_args : Std.U128) :
+  Result Bool
+  := do
+  ok (tupled_args >= c)
+
+/-- Trait implementation: [days_executor::scalar::source::successor::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::source::successor::{closure}<'_0, '_1, '_2, '_3>}]
+    Source: 'executor/src/scalar/source.rs', lines 242:33-242:61 -/
+@[reducible]
+def scalar.source.successor.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
+  core.ops.function.FnOnce scalar.source.successor.closure Std.U128 Bool := {
+  call_once :=
+    scalar.source.successor.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
+}
+
+/-- [days_executor::scalar::source::successor]:
+    Source: 'executor/src/scalar/source.rs', lines 198:0-284:1 -/
+def scalar.source.successor
+  (node : event.NodeId) (node_count : Std.U64) (stop_time_ns : Std.U64)
+  (parent : event.Event) (packet : image.PacketDescriptor)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (scale : Std.U128) (tick_credit : Std.U128) (emitted : Bool)
+  (next_payload_seq : Std.U64) :
+  Result ((core.result.Result scalar.source.Successor scalar.ExecutionError) ×
+    image.FlowGeneratorState × Std.U64)
+  := do
+  if generator.bytes_emitted >= rate.total_bytes
+  then
+    let gs ←
+      if generator.bytes_emitted >= rate.total_bytes
+      then ok image.GeneratorStatus.Finished
+      else ok image.GeneratorStatus.Stopped
+    ok (core.result.Result.Ok
+      { next := none, fresh := none, terminal := (¬ emitted) },
+      {
+        generator
+          with
+          next_emission := { generator.next_emission with status := gs }
+      }, next_payload_seq)
+  else
+    let o ← lift (U64.checked_add parent.key.time_ns rate.pacing_interval_ns)
+    let r ←
+      core.option.Option.ok_or o (scalar.ExecutionError.GeneratorTimeOverflow
+        packet.flow)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      if val <= stop_time_ns
+      then
+        if emitted
+        then
+          let o1 ←
+            scalar.allocate_payload_id node node_count next_payload_seq
+          let r1 ←
+            core.option.Option.ok_or o1
+              (scalar.ExecutionError.PayloadSequenceOverflow node)
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            let o2 ← lift (U64.checked_add next_payload_seq 1#u64)
+            let r2 ←
+              core.option.Option.ok_or o2
+                (scalar.ExecutionError.PayloadSequenceOverflow node)
+            let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+            match cf2 with
+            | core.ops.control_flow.ControlFlow.Continue val2 =>
+              let remaining ← rate.total_bytes - generator.bytes_emitted
+              let size_bytes ←
+                lift (core.cmp.impls.OrdU64.min rate.packet_size_bytes
+                  remaining)
+              let o3 ← scalar.paced_packet_cost size_bytes scale
+              let r3 ←
+                core.option.Option.ok_or o3
+                  (scalar.ExecutionError.CounterOverflow node)
+              let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+              match cf3 with
+              | core.ops.control_flow.ControlFlow.Continue val3 =>
+                let o4 ←
+                  lift (U128.checked_add rate.credit_quanta tick_credit)
+                let b ←
+                  core.option.Option.is_some_and
+                    scalar.source.successor.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool
+                    o4 val3
+                let gs ←
+                  if b
+                  then ok image.GeneratorStatus.Scheduled
+                  else ok image.GeneratorStatus.Blocked
+                if emitted
+                then
+                  ok (core.result.Result.Ok
+                    {
+                      next := (some (val1, val)),
+                      fresh :=
+                        (some
+                          {
+                            packet
+                              with
+                              id := val1,
+                              size_bytes,
+                              ecn_marked := false,
+                              kind := image.PacketKind.Data
+                          }),
+                      terminal := false
+                    },
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            status := gs,
+                            departure_time_ns := val,
+                            payload := val1
+                          }
+                    }, val2)
+                else
+                  ok (core.result.Result.Ok
+                    {
+                      next := (some (val1, val)),
+                      fresh := none,
+                      terminal := false
+                    },
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            status := gs,
+                            departure_time_ns := val,
+                            payload := val1
+                          }
+                    }, val2)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r4 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    scalar.source.Successor (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r4, generator, val2)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r3 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  scalar.source.Successor (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r3, generator, next_payload_seq)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r2 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                scalar.source.Successor (core.convert.FromSame
+                scalar.ExecutionError) residual
+            ok (r2, generator, next_payload_seq)
+        else
+          let o1 ← scalar.paced_packet_cost packet.size_bytes scale
+          let r1 ←
+            core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+              node)
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            let o2 ← lift (U128.checked_add rate.credit_quanta tick_credit)
+            let b ←
+              core.option.Option.is_some_and
+                scalar.source.successor.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool
+                o2 val1
+            let gs ←
+              if b
+              then ok image.GeneratorStatus.Scheduled
+              else ok image.GeneratorStatus.Blocked
+            if emitted
+            then
+              ok (core.result.Result.Ok
+                {
+                  next := (some (packet.id, val)),
+                  fresh :=
+                    (some
+                      {
+                        packet
+                          with
+                          ecn_marked := false, kind := image.PacketKind.Data
+                      }),
+                  terminal := false
+                },
+                {
+                  generator
+                    with
+                    next_emission :=
+                      {
+                        status := gs,
+                        departure_time_ns := val,
+                        payload := packet.id
+                      }
+                }, next_payload_seq)
+            else
+              ok (core.result.Result.Ok
+                {
+                  next := (some (packet.id, val)),
+                  fresh := none,
+                  terminal := false
+                },
+                {
+                  generator
+                    with
+                    next_emission :=
+                      {
+                        status := gs,
+                        departure_time_ns := val,
+                        payload := packet.id
+                      }
+                }, next_payload_seq)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r2 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                scalar.source.Successor (core.convert.FromSame
+                scalar.ExecutionError) residual
+            ok (r2, generator, next_payload_seq)
+      else
+        let gs ←
+          if generator.bytes_emitted >= rate.total_bytes
+          then ok image.GeneratorStatus.Finished
+          else ok image.GeneratorStatus.Stopped
+        ok (core.result.Result.Ok
+          { next := none, fresh := none, terminal := (¬ emitted) },
+          {
+            generator
+              with
+              next_emission :=
+                {
+                  generator.next_emission
+                    with
+                    status := gs, departure_time_ns := val
+                }
+          }, next_payload_seq)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          scalar.source.Successor (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r1, generator, next_payload_seq)
+
+/-- [days_executor::scalar::pacing_tick_credit]:
+    Source: 'executor/src/scalar.rs', lines 2913:0-2915:1 -/
+def scalar.pacing_tick_credit
+  (rate_bps : Std.U64) (pacing_interval_ns : Std.U64) :
+  Result (Option Std.U128)
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from rate_bps)
+  let i1 ← lift (core.convert.num.FromU128U64.from pacing_interval_ns)
+  ok (U128.checked_mul i i1)
+
+/-- [days_executor::scalar::pacing_credit_scale]:
+    Source: 'executor/src/scalar.rs', lines 2907:0-2909:1 -/
+def scalar.pacing_credit_scale
+  (rate_denominator : Std.U64) : Result (Option Std.U128) := do
+  let i ← lift (core.convert.num.FromU128U64.from rate_denominator)
+  ok (U128.checked_mul i 1000000000#u128)
+
+/-- [days_executor::scalar::source::rate]:
+    Source: 'executor/src/scalar/source.rs', lines 292:0-384:1 -/
+def scalar.source.rate
+  (node : event.NodeId) (node_count : Std.U64) (stop_time_ns : Std.U64)
+  (parent : event.Event) (packet : image.PacketDescriptor)
+  (generator : image.FlowGeneratorState) (next_payload_seq : Std.U64)
+  (sourced : Std.U64) :
+  Result ((core.result.Result (Option scalar.source.Tick)
+    scalar.ExecutionError) × image.FlowGeneratorState × Std.U64 × Std.U64)
+  := do
+  match generator.kind with
+  | image.FlowGeneratorKind.Constant _ =>
+    ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+  | image.FlowGeneratorKind.Tcp _ =>
+    ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+  | image.FlowGeneratorKind.Rate rate =>
+    let b ←
+      core.cmp.PartialEq.ne.trait_default
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+        generator.next_emission.status image.GeneratorStatus.Scheduled
+    if b
+    then
+      let b1 ←
+        core.cmp.PartialEq.ne.trait_default
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+          generator.next_emission.status image.GeneratorStatus.Blocked
+      if b1
+      then
+        ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+      else
+        let b2 ←
+          core.cmp.PartialEq.ne.trait_default
+            event.PayloadId.Insts.CoreCmpPartialEqPayloadId
+            generator.next_emission.payload parent.payload
+        if b2
+        then
+          ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+        else
+          if generator.next_emission.departure_time_ns != parent.key.time_ns
+          then
+            ok (core.result.Result.Ok none, generator, next_payload_seq,
+              sourced)
+          else
+            let o ← scalar.pacing_credit_scale rate.rate_denominator
+            let r ←
+              core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow
+                node)
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue val =>
+              let o1 ←
+                scalar.pacing_tick_credit rate.rate_numerator_bits_per_second
+                  rate.pacing_interval_ns
+              let r1 ←
+                core.option.Option.ok_or o1
+                  (scalar.ExecutionError.CounterOverflow node)
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue val1 =>
+                let (r2, i) ←
+                  scalar.source.spend node rate.credit_quanta val1 val
+                    packet.size_bytes
+                let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                | core.ops.control_flow.ControlFlow.Continue val2 =>
+                  if val2
+                  then
+                    let (r3, generator1, sourced1) ←
+                      scalar.source.count node generator packet.size_bytes
+                        sourced
+                    let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                    match cf3 with
+                    | core.ops.control_flow.ControlFlow.Continue _ =>
+                      let (r4, generator2, next_payload_seq1) ←
+                        scalar.source.successor node node_count stop_time_ns
+                          parent packet generator1
+                          { rate with credit_quanta := i } val val1 val2
+                          next_payload_seq
+                      let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+                      match cf4 with
+                      | core.ops.control_flow.ControlFlow.Continue val3 =>
+                        ok (core.result.Result.Ok (some
+                          {
+                            emitted := val2,
+                            next := val3.next,
+                            fresh := val3.fresh,
+                            terminal := val3.terminal,
+                            record :=
+                              {
+                                key := parent.key,
+                                node,
+                                flow := packet.flow,
+                                payload := packet.id,
+                                stop_time_ns,
+                                current_packet_size_bytes := packet.size_bytes,
+                                config :=
+                                  {
+                                    pacing_interval_ns :=
+                                      rate.pacing_interval_ns,
+                                    packet_size_bytes := rate.packet_size_bytes,
+                                    total_bytes := rate.total_bytes,
+                                    rate_numerator_bits_per_second :=
+                                      rate.rate_numerator_bits_per_second,
+                                    rate_denominator := rate.rate_denominator
+                                  },
+                                before :=
+                                  {
+                                    packets_emitted :=
+                                      generator.packets_emitted,
+                                    bytes_emitted := generator.bytes_emitted,
+                                    credit_quanta := rate.credit_quanta,
+                                    status := generator.next_emission.status,
+                                    next_time_ns :=
+                                      generator.next_emission.departure_time_ns
+                                  },
+                                after :=
+                                  {
+                                    packets_emitted :=
+                                      generator2.packets_emitted,
+                                    bytes_emitted := generator2.bytes_emitted,
+                                    credit_quanta := i,
+                                    status := generator2.next_emission.status,
+                                    next_time_ns :=
+                                      generator2.next_emission.departure_time_ns
+                                  }
+                              }
+                          }),
+                          {
+                            generator2
+                              with
+                              kind :=
+                                (image.FlowGeneratorKind.Rate
+                                  { rate with credit_quanta := i })
+                          }, next_payload_seq1, sourced1)
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r5 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option scalar.source.Tick) (core.convert.FromSame
+                            scalar.ExecutionError) residual
+                        ok (r5, generator2, next_payload_seq1, sourced1)
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      let r4 ←
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          (Option scalar.source.Tick) (core.convert.FromSame
+                          scalar.ExecutionError) residual
+                      ok (r4, generator1, next_payload_seq, sourced1)
+                  else
+                    let (r3, generator1, next_payload_seq1) ←
+                      scalar.source.successor node node_count stop_time_ns
+                        parent packet generator
+                        { rate with credit_quanta := i } val val1 val2
+                        next_payload_seq
+                    let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                    match cf3 with
+                    | core.ops.control_flow.ControlFlow.Continue val3 =>
+                      ok (core.result.Result.Ok (some
+                        {
+                          emitted := val2,
+                          next := val3.next,
+                          fresh := val3.fresh,
+                          terminal := val3.terminal,
+                          record :=
+                            {
+                              key := parent.key,
+                              node,
+                              flow := packet.flow,
+                              payload := packet.id,
+                              stop_time_ns,
+                              current_packet_size_bytes := packet.size_bytes,
+                              config :=
+                                {
+                                  pacing_interval_ns := rate.pacing_interval_ns,
+                                  packet_size_bytes := rate.packet_size_bytes,
+                                  total_bytes := rate.total_bytes,
+                                  rate_numerator_bits_per_second :=
+                                    rate.rate_numerator_bits_per_second,
+                                  rate_denominator := rate.rate_denominator
+                                },
+                              before :=
+                                {
+                                  packets_emitted := generator.packets_emitted,
+                                  bytes_emitted := generator.bytes_emitted,
+                                  credit_quanta := rate.credit_quanta,
+                                  status := generator.next_emission.status,
+                                  next_time_ns :=
+                                    generator.next_emission.departure_time_ns
+                                },
+                              after :=
+                                {
+                                  packets_emitted := generator1.packets_emitted,
+                                  bytes_emitted := generator1.bytes_emitted,
+                                  credit_quanta := i,
+                                  status := generator1.next_emission.status,
+                                  next_time_ns :=
+                                    generator1.next_emission.departure_time_ns
+                                }
+                            }
+                        }),
+                        {
+                          generator1
+                            with
+                            kind :=
+                              (image.FlowGeneratorKind.Rate
+                                { rate with credit_quanta := i })
+                        }, next_payload_seq1, sourced)
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      let r4 ←
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          (Option scalar.source.Tick) (core.convert.FromSame
+                          scalar.ExecutionError) residual
+                      ok (r4, generator1, next_payload_seq1, sourced)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r3 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      (Option scalar.source.Tick) (core.convert.FromSame
+                      scalar.ExecutionError) residual
+                  ok (r3, generator, next_payload_seq, sourced)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r2 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    (Option scalar.source.Tick) (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r2, generator, next_payload_seq, sourced)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r1 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  (Option scalar.source.Tick) (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r1, generator, next_payload_seq, sourced)
+    else
+      let b1 ←
+        core.cmp.PartialEq.ne.trait_default
+          event.PayloadId.Insts.CoreCmpPartialEqPayloadId
+          generator.next_emission.payload parent.payload
+      if b1
+      then
+        ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+      else
+        if generator.next_emission.departure_time_ns != parent.key.time_ns
+        then
+          ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+        else
+          let o ← scalar.pacing_credit_scale rate.rate_denominator
+          let r ←
+            core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow
+              node)
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            let o1 ←
+              scalar.pacing_tick_credit rate.rate_numerator_bits_per_second
+                rate.pacing_interval_ns
+            let r1 ←
+              core.option.Option.ok_or o1
+                (scalar.ExecutionError.CounterOverflow node)
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue val1 =>
+              let (r2, i) ←
+                scalar.source.spend node rate.credit_quanta val1 val
+                  packet.size_bytes
+              let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+              match cf2 with
+              | core.ops.control_flow.ControlFlow.Continue val2 =>
+                if val2
+                then
+                  let (r3, generator1, sourced1) ←
+                    scalar.source.count node generator packet.size_bytes
+                      sourced
+                  let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                  match cf3 with
+                  | core.ops.control_flow.ControlFlow.Continue _ =>
+                    let (r4, generator2, next_payload_seq1) ←
+                      scalar.source.successor node node_count stop_time_ns
+                        parent packet generator1
+                        { rate with credit_quanta := i } val val1 val2
+                        next_payload_seq
+                    let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+                    match cf4 with
+                    | core.ops.control_flow.ControlFlow.Continue val3 =>
+                      ok (core.result.Result.Ok (some
+                        {
+                          emitted := val2,
+                          next := val3.next,
+                          fresh := val3.fresh,
+                          terminal := val3.terminal,
+                          record :=
+                            {
+                              key := parent.key,
+                              node,
+                              flow := packet.flow,
+                              payload := packet.id,
+                              stop_time_ns,
+                              current_packet_size_bytes := packet.size_bytes,
+                              config :=
+                                {
+                                  pacing_interval_ns := rate.pacing_interval_ns,
+                                  packet_size_bytes := rate.packet_size_bytes,
+                                  total_bytes := rate.total_bytes,
+                                  rate_numerator_bits_per_second :=
+                                    rate.rate_numerator_bits_per_second,
+                                  rate_denominator := rate.rate_denominator
+                                },
+                              before :=
+                                {
+                                  packets_emitted := generator.packets_emitted,
+                                  bytes_emitted := generator.bytes_emitted,
+                                  credit_quanta := rate.credit_quanta,
+                                  status := generator.next_emission.status,
+                                  next_time_ns :=
+                                    generator.next_emission.departure_time_ns
+                                },
+                              after :=
+                                {
+                                  packets_emitted := generator2.packets_emitted,
+                                  bytes_emitted := generator2.bytes_emitted,
+                                  credit_quanta := i,
+                                  status := generator2.next_emission.status,
+                                  next_time_ns :=
+                                    generator2.next_emission.departure_time_ns
+                                }
+                            }
+                        }),
+                        {
+                          generator2
+                            with
+                            kind :=
+                              (image.FlowGeneratorKind.Rate
+                                { rate with credit_quanta := i })
+                        }, next_payload_seq1, sourced1)
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      let r5 ←
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          (Option scalar.source.Tick) (core.convert.FromSame
+                          scalar.ExecutionError) residual
+                      ok (r5, generator2, next_payload_seq1, sourced1)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r4 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        (Option scalar.source.Tick) (core.convert.FromSame
+                        scalar.ExecutionError) residual
+                    ok (r4, generator1, next_payload_seq, sourced1)
+                else
+                  let (r3, generator1, next_payload_seq1) ←
+                    scalar.source.successor node node_count stop_time_ns parent
+                      packet generator { rate with credit_quanta := i } val
+                      val1 val2 next_payload_seq
+                  let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                  match cf3 with
+                  | core.ops.control_flow.ControlFlow.Continue val3 =>
+                    ok (core.result.Result.Ok (some
+                      {
+                        emitted := val2,
+                        next := val3.next,
+                        fresh := val3.fresh,
+                        terminal := val3.terminal,
+                        record :=
+                          {
+                            key := parent.key,
+                            node,
+                            flow := packet.flow,
+                            payload := packet.id,
+                            stop_time_ns,
+                            current_packet_size_bytes := packet.size_bytes,
+                            config :=
+                              {
+                                pacing_interval_ns := rate.pacing_interval_ns,
+                                packet_size_bytes := rate.packet_size_bytes,
+                                total_bytes := rate.total_bytes,
+                                rate_numerator_bits_per_second :=
+                                  rate.rate_numerator_bits_per_second,
+                                rate_denominator := rate.rate_denominator
+                              },
+                            before :=
+                              {
+                                packets_emitted := generator.packets_emitted,
+                                bytes_emitted := generator.bytes_emitted,
+                                credit_quanta := rate.credit_quanta,
+                                status := generator.next_emission.status,
+                                next_time_ns :=
+                                  generator.next_emission.departure_time_ns
+                              },
+                            after :=
+                              {
+                                packets_emitted := generator1.packets_emitted,
+                                bytes_emitted := generator1.bytes_emitted,
+                                credit_quanta := i,
+                                status := generator1.next_emission.status,
+                                next_time_ns :=
+                                  generator1.next_emission.departure_time_ns
+                              }
+                          }
+                      }),
+                      {
+                        generator1
+                          with
+                          kind :=
+                            (image.FlowGeneratorKind.Rate
+                              { rate with credit_quanta := i })
+                      }, next_payload_seq1, sourced)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r4 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        (Option scalar.source.Tick) (core.convert.FromSame
+                        scalar.ExecutionError) residual
+                    ok (r4, generator1, next_payload_seq1, sourced)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r3 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    (Option scalar.source.Tick) (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r3, generator, next_payload_seq, sourced)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r2 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  (Option scalar.source.Tick) (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r2, generator, next_payload_seq, sourced)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r1 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Option scalar.source.Tick) (core.convert.FromSame
+                scalar.ExecutionError) residual
+            ok (r1, generator, next_payload_seq, sourced)
+  | image.FlowGeneratorKind.Dcqcn _ =>
+    ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+  | image.FlowGeneratorKind.Roce _ =>
+    ok (core.result.Result.Ok none, generator, next_payload_seq, sourced)
+
+/-- [days_executor::scalar::source::not_after]:
+    Source: 'executor/src/scalar/source.rs', lines 390:0-400:1 -/
+def scalar.source.not_after
+  (queued : scalar.ResidentPacket) (time_ns : Std.U64) (flow : event.FlowId)
+  (id : event.PayloadId) :
+  Result Bool
+  := do
+  match queued.source_time_ns with
+  | none => ok true
+  | some queued_time =>
+    if queued_time < time_ns
+    then ok true
+    else
+      if queued_time = time_ns
+      then
+        let i := queued.descriptor.flow
+        if i < flow
+        then ok true
+        else
+          if i = flow
+          then let i1 := queued.descriptor.id
+               ok (i1 <= id)
+          else ok false
+      else ok false
+
+/-- [days_executor::scalar::source::control_before]:
+    Source: 'executor/src/scalar/source.rs', lines 404:0-417:1 -/
+def scalar.source.control_before
+  (packets : packet_store.PacketStore scalar.ResidentPacket)
+  (queued : event.PayloadId) (time_ns : Std.U64) (flow : event.FlowId)
+  (id : event.PayloadId) :
+  Result Bool
+  := do
+  let o ←
+    packet_store.PacketStore.get
+      scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+      scalar.ResidentPacket.Insts.CoreMarkerCopy packets queued
+  match o with
+  | none => ok false
+  | some resident =>
+    let b ← image.PacketKind.is_roce_control resident.descriptor.kind
+    if b
+    then scalar.source.not_after resident time_ns flow id
+    else ok false
+
+/-- [days_executor::scalar::source::data_before]:
+    Source: 'executor/src/scalar/source.rs', lines 422:0-435:1 -/
+def scalar.source.data_before
+  (packets : packet_store.PacketStore scalar.ResidentPacket)
+  (queued : event.PayloadId) (time_ns : Std.U64) (flow : event.FlowId)
+  (id : event.PayloadId) :
+  Result Bool
+  := do
+  let o ←
+    packet_store.PacketStore.get
+      scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+      scalar.ResidentPacket.Insts.CoreMarkerCopy packets queued
+  match o with
+  | none => ok false
+  | some resident =>
+    let b ← image.PacketKind.is_roce_control resident.descriptor.kind
+    if b
+    then ok true
+    else scalar.source.not_after resident time_ns flow id
+
+/-- [days_executor::scalar::source::at]:
+    Source: 'executor/src/scalar/source.rs', lines 439:0-445:1 -/
+def scalar.source.at
+  (front : Slice event.PayloadId) (back : Slice event.PayloadId)
+  (index : Std.Usize) :
+  Result event.PayloadId
+  := do
+  let i := Slice.len front
+  if index < i
+  then Slice.index_usize front index
+  else
+    let i1 := Slice.len front
+    let i2 ← index - i1
+    Slice.index_usize back i2
+
+/-- [days_executor::scalar::source::position]: loop 0:
+    Source: 'executor/src/scalar/source.rs', lines 472:8-481:9 -/
+@[rust_loop]
+def scalar.source.position_loop0
+  (packets : packet_store.PacketStore scalar.ResidentPacket)
+  (time_ns : Std.U64) (front : Slice event.PayloadId)
+  (back : Slice event.PayloadId) (length : Std.Usize) (flow : event.FlowId)
+  (id : event.PayloadId) (position : Std.Usize) :
+  Result Std.Usize
+  := do
+  if position < length
+  then
+    let pi ← scalar.source.at front back position
+    let b ← scalar.source.control_before packets pi time_ns flow id
+    if b
+    then
+      let position1 ← position + 1#usize
+      scalar.source.position_loop0 packets time_ns front back length flow id
+        position1
+    else ok position
+  else ok position
+partial_fixpoint
+
+/-- [days_executor::scalar::source::position]: loop 1:
+    Source: 'executor/src/scalar/source.rs', lines 492:8-497:9 -/
+@[rust_loop]
+def scalar.source.position_loop1
+  (packets : packet_store.PacketStore scalar.ResidentPacket)
+  (time_ns : Std.U64) (front : Slice event.PayloadId)
+  (back : Slice event.PayloadId) (flow : event.FlowId) (id : event.PayloadId)
+  (position : Std.Usize) :
+  Result Std.Usize
+  := do
+  if position > 0#usize
+  then
+    let i ← position - 1#usize
+    let pi ← scalar.source.at front back i
+    let b ← scalar.source.data_before packets pi time_ns flow id
+    if b
+    then ok position
+    else scalar.source.position_loop1 packets time_ns front back flow id i
+  else ok position
+partial_fixpoint
+
+/-- [days_executor::scalar::source::position]:
+    Source: 'executor/src/scalar/source.rs', lines 459:0-500:1 -/
+def scalar.source.position
+  (queue : ((Slice event.PayloadId) × (Slice event.PayloadId)))
+  (packets : packet_store.PacketStore scalar.ResidentPacket)
+  (packet : image.PacketDescriptor) (time_ns : Std.U64) :
+  Result Std.Usize
+  := do
+  let (front, back) := queue
+  let i := Slice.len front
+  let i1 := Slice.len back
+  let length ← i + i1
+  let b ← image.PacketKind.is_roce_control packet.kind
+  if b
+  then
+    scalar.source.position_loop0 packets time_ns front back length packet.flow
+      packet.id 0#usize
+  else
+    if length = 0#usize
+    then ok length
+    else
+      let i2 ← length - 1#usize
+      let pi ← scalar.source.at front back i2
+      let b1 ←
+        scalar.source.data_before packets pi time_ns packet.flow packet.id
+      if b1
+      then ok length
+      else
+        scalar.source.position_loop1 packets time_ns front back packet.flow
+          packet.id length
 
 /-- [days_executor::scalar::sp::scan]: loop 0:
     Source: 'executor/src/scalar/sp.rs', lines 35:4-46:1 -/
@@ -10964,7 +12314,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1496:0-1504:1 -/
+    Source: 'executor/src/scalar.rs', lines 1497:0-1505:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -10989,7 +12339,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1507:0-1530:1 -/
+    Source: 'executor/src/scalar.rs', lines 1508:0-1531:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -11525,7 +12875,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47
+    Source: 'executor/src/validate.rs', lines 1358:38-1358:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -11549,7 +12899,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47 -/
+    Source: 'executor/src/validate.rs', lines 1358:38-1358:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -12073,7 +13423,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8834:0-8837:1 -/
+    Source: 'executor/src/validate.rs', lines 8508:0-8511:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -12091,7 +13441,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6078:4-6081:5 -/
+    Source: 'executor/src/validate.rs', lines 5815:4-5818:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -12615,7 +13965,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7642:0-7646:1 -/
+    Source: 'executor/src/validate.rs', lines 7379:0-7383:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -12720,7 +14070,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9371:0-9383:1 -/
+    Source: 'executor/src/validate.rs', lines 9045:0-9057:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -12743,7 +14093,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6069:4-6074:5
+    Source: 'executor/src/validate.rs', lines 5806:4-5811:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -14225,7 +15575,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2152:0-2167:1
+    Source: 'executor/src/validate.rs', lines 2153:0-2168:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -14345,7 +15695,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -14355,7 +15705,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -14366,7 +15716,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2172:0-2183:1
+    Source: 'executor/src/validate.rs', lines 2173:0-2184:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -15041,6 +16391,745 @@ def validate.pfc.undeclared
     coreopsfunctionFnMutT0TupleOptionPairUsizeNodeIdInst
     coreopsfunctionFnT1PairUsizeNodeIdBoolInst held declared
 
+/-- [days_executor::validate::source::constant_shape]:
+    Source: 'executor/src/validate/source.rs', lines 183:0-197:1 -/
+def validate.source.constant_shape
+  (constant : image.ConstantGenerator) :
+  Result (core.result.Result Unit validate.source.SourceRefusal)
+  := do
+  if constant.interval_ns = 0#u64
+  then ok (core.result.Result.Err validate.source.SourceRefusal.ZeroInterval)
+  else
+    if constant.packet_size_bytes = 0#u64
+    then
+      ok (core.result.Result.Err validate.source.SourceRefusal.ZeroPacketSize)
+    else
+      match constant.termination with
+      | image.GeneratorTermination.Bytes _ => ok (core.result.Result.Ok ())
+      | image.GeneratorTermination.DurationNs duration_ns =>
+        let o ←
+          lift (U64.checked_add constant.first_departure_ns duration_ns)
+        let r ←
+          core.option.Option.ok_or o validate.source.SourceRefusal.DurationEnd
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok ())
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame validate.source.SourceRefusal) residual
+
+/-- [days_executor::validate::source::constant_total]:
+    Source: 'executor/src/validate/source.rs', lines 201:0-218:1 -/
+def validate.source.constant_total
+  (constant : image.ConstantGenerator) : Result Std.U64 := do
+  match constant.termination with
+  | image.GeneratorTermination.Bytes bytes =>
+    if bytes = 0#u64
+    then ok 0#u64
+    else
+      let i ← bytes - 1#u64
+      let i1 ← i / constant.packet_size_bytes
+      1#u64 + i1
+  | image.GeneratorTermination.DurationNs duration_ns =>
+    if duration_ns = 0#u64
+    then ok 0#u64
+    else
+      let i ← duration_ns - 1#u64
+      let i1 ← i / constant.interval_ns
+      1#u64 + i1
+
+/-- [days_executor::validate::source::constant_remaining]:
+    Source: 'executor/src/validate/source.rs', lines 222:0-246:1 -/
+def validate.source.constant_remaining
+  (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator) :
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
+  := do
+  let total ← validate.source.constant_total constant
+  let o ← lift (U64.checked_mul total constant.packet_size_bytes)
+  let r ← core.option.Option.ok_or o validate.source.SourceRefusal.ByteTotal
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let o1 ←
+      lift (U64.checked_mul generator.packets_emitted
+        constant.packet_size_bytes)
+    let r1 ←
+      core.option.Option.ok_or o1 validate.source.SourceRefusal.ByteBookkeeping
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      if generator.bytes_emitted != val
+      then
+        ok (core.result.Result.Err (validate.source.SourceRefusal.Bookkeeping
+          generator.bytes_emitted val))
+      else
+        let o2 ← lift (U64.checked_sub total generator.packets_emitted)
+        core.option.Option.ok_or o2
+          (validate.source.SourceRefusal.EmittedTooMany
+          generator.packets_emitted total)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
+
+/-- [days_executor::validate::source::recurrence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::source::recurrence::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/validate/source.rs', lines 328:18-328:74 -/
+def
+  validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : validate.source.recurrence.closure) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  ok (U64.checked_add c tupled_args)
+
+/-- Trait implementation: [days_executor::validate::source::recurrence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::source::recurrence::{closure}<'_0, '_1>}]
+    Source: 'executor/src/validate/source.rs', lines 328:18-328:74 -/
+@[reducible]
+def
+  validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce validate.source.recurrence.closure Std.U64 (Option
+  Std.U64) := {
+  call_once :=
+    validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::validate::source::recurrence]:
+    Source: 'executor/src/validate/source.rs', lines 321:0-330:1 -/
+def validate.source.recurrence
+  (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator) :
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
+  := do
+  let o ←
+    lift (U64.checked_mul constant.interval_ns generator.packets_emitted)
+  let o1 ←
+    core.option.Option.and_then
+      validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+      o constant.first_departure_ns
+  core.option.Option.ok_or o1 validate.source.SourceRefusal.DepartureOverflow
+
+/-- [days_executor::validate::source::plain_data]:
+    Source: 'executor/src/validate/source.rs', lines 316:0-318:1 -/
+def validate.source.plain_data (kind : image.PacketKind) : Result Bool := do
+  match kind with
+  | image.PacketKind.Data => ok true
+  | image.PacketKind.Feedback => ok false
+  | image.PacketKind.TcpData _ => ok false
+  | image.PacketKind.TcpAck _ => ok false
+  | image.PacketKind.Pfc _ => ok false
+  | image.PacketKind.DcqcnCnp _ => ok false
+  | image.PacketKind.RoceData _ => ok false
+  | image.PacketKind.RoceAck _ => ok false
+  | image.PacketKind.RoceNack _ => ok false
+  | image.PacketKind.RocePacingTimer => ok false
+  | image.PacketKind.StageNotify => ok false
+  | image.PacketKind.CreditReturn _ => ok false
+
+/-- [days_executor::validate::source::constant_emission]:
+    Source: 'executor/src/validate/source.rs', lines 251:0-313:1 -/
+def validate.source.constant_emission
+  {T0 : Type _} {T1 : Type _}
+  (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
+  core.ops.function.Fn T0 event.PayloadId (Option image.PacketDescriptor))
+  (coreopsfunctionFnT1PairPayloadIdU64UsizeInst : core.ops.function.Fn T1
+  (event.PayloadId × Std.U64) Std.Usize)
+  (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator)
+  (remaining : Std.U64) (stop_time_ns : Std.U64) (packet : T0) (arrivals : T1)
+  :
+  Result (core.result.Result Bool validate.source.SourceRefusal)
+  := do
+  if remaining = 0#u64
+  then
+    let b ←
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+        generator.next_emission.status image.GeneratorStatus.Scheduled
+    if b
+    then
+      ok (core.result.Result.Err
+        validate.source.SourceRefusal.ScheduledAfterEnd)
+    else
+      let b1 ←
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+          generator.next_emission.status image.GeneratorStatus.Blocked
+      if b1
+      then
+        ok (core.result.Result.Err
+          validate.source.SourceRefusal.BlockedAfterEnd)
+      else
+        let b2 ←
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+            generator.next_emission.status image.GeneratorStatus.Stopped
+        if b2
+        then
+          ok (core.result.Result.Err
+            validate.source.SourceRefusal.StoppedAfterEnd)
+        else
+          if b
+          then
+            let o ←
+              coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst.call
+                packet generator.next_emission.payload
+            match o with
+            | none =>
+              ok (core.result.Result.Err
+                (validate.source.SourceRefusal.UnknownPacket
+                generator.next_emission.payload))
+            | some packet1 =>
+              let b3 ←
+                core.cmp.PartialEq.ne.trait_default
+                  event.FlowId.Insts.CoreCmpPartialEqFlowId packet1.flow
+                  generator.flow
+              if b3
+              then
+                ok (core.result.Result.Err
+                  (validate.source.SourceRefusal.ForeignPacket packet1.id
+                  packet1.flow))
+              else
+                let b4 ← validate.source.plain_data packet1.kind
+                if b4
+                then
+                  if packet1.size_bytes != constant.packet_size_bytes
+                  then
+                    ok (core.result.Result.Err
+                      (validate.source.SourceRefusal.WrongSize packet1.id
+                      packet1.size_bytes constant.packet_size_bytes))
+                  else
+                    let r ← validate.source.recurrence generator constant
+                    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                    match cf with
+                    | core.ops.control_flow.ControlFlow.Continue val =>
+                      if generator.next_emission.departure_time_ns != val
+                      then
+                        ok (core.result.Result.Err
+                          (validate.source.SourceRefusal.OffRecurrence
+                          generator.next_emission.departure_time_ns val))
+                      else
+                        let matching ←
+                          coreopsfunctionFnT1PairPayloadIdU64UsizeInst.call
+                            arrivals (packet1.id,
+                            generator.next_emission.departure_time_ns)
+                        if matching != 1#usize
+                        then
+                          ok (core.result.Result.Err
+                            (validate.source.SourceRefusal.Arrivals matching))
+                        else ok (core.result.Result.Ok true)
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        Bool (core.convert.FromSame
+                        validate.source.SourceRefusal) residual
+                else
+                  ok (core.result.Result.Err
+                    (validate.source.SourceRefusal.NotData packet1.id
+                    packet1.kind))
+          else
+            if b2
+            then
+              let r ← validate.source.recurrence generator constant
+              let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+              match cf with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                if generator.next_emission.departure_time_ns != val
+                then
+                  ok (core.result.Result.Err
+                    (validate.source.SourceRefusal.StoppedOffRecurrence
+                    generator.next_emission.departure_time_ns val))
+                else
+                  if val <= stop_time_ns
+                  then
+                    ok (core.result.Result.Err
+                      (validate.source.SourceRefusal.StoppedEarly val
+                      stop_time_ns))
+                  else ok (core.result.Result.Ok false)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Bool (core.convert.FromSame validate.source.SourceRefusal)
+                  residual
+            else ok (core.result.Result.Ok false)
+  else
+    let b ←
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+        generator.next_emission.status image.GeneratorStatus.Finished
+    if b
+    then
+      ok (core.result.Result.Err (validate.source.SourceRefusal.FinishedEarly
+        remaining))
+    else
+      let b1 ←
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+          generator.next_emission.status image.GeneratorStatus.Scheduled
+      if b1
+      then
+        let o ←
+          coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst.call
+            packet generator.next_emission.payload
+        match o with
+        | none =>
+          ok (core.result.Result.Err
+            (validate.source.SourceRefusal.UnknownPacket
+            generator.next_emission.payload))
+        | some packet1 =>
+          let b2 ←
+            core.cmp.PartialEq.ne.trait_default
+              event.FlowId.Insts.CoreCmpPartialEqFlowId packet1.flow
+              generator.flow
+          if b2
+          then
+            ok (core.result.Result.Err
+              (validate.source.SourceRefusal.ForeignPacket packet1.id
+              packet1.flow))
+          else
+            let b3 ← validate.source.plain_data packet1.kind
+            if b3
+            then
+              if packet1.size_bytes != constant.packet_size_bytes
+              then
+                ok (core.result.Result.Err
+                  (validate.source.SourceRefusal.WrongSize packet1.id
+                  packet1.size_bytes constant.packet_size_bytes))
+              else
+                let r ← validate.source.recurrence generator constant
+                let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                match cf with
+                | core.ops.control_flow.ControlFlow.Continue val =>
+                  if generator.next_emission.departure_time_ns != val
+                  then
+                    ok (core.result.Result.Err
+                      (validate.source.SourceRefusal.OffRecurrence
+                      generator.next_emission.departure_time_ns val))
+                  else
+                    let matching ←
+                      coreopsfunctionFnT1PairPayloadIdU64UsizeInst.call
+                        arrivals (packet1.id,
+                        generator.next_emission.departure_time_ns)
+                    if matching != 1#usize
+                    then
+                      ok (core.result.Result.Err
+                        (validate.source.SourceRefusal.Arrivals matching))
+                    else ok (core.result.Result.Ok true)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Bool (core.convert.FromSame validate.source.SourceRefusal)
+                    residual
+            else
+              ok (core.result.Result.Err (validate.source.SourceRefusal.NotData
+                packet1.id packet1.kind))
+      else
+        let b2 ←
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+            generator.next_emission.status image.GeneratorStatus.Stopped
+        if b2
+        then
+          let r ← validate.source.recurrence generator constant
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            if generator.next_emission.departure_time_ns != val
+            then
+              ok (core.result.Result.Err
+                (validate.source.SourceRefusal.StoppedOffRecurrence
+                generator.next_emission.departure_time_ns val))
+            else
+              if val <= stop_time_ns
+              then
+                ok (core.result.Result.Err
+                  (validate.source.SourceRefusal.StoppedEarly val
+                  stop_time_ns))
+              else ok (core.result.Result.Ok false)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Bool (core.convert.FromSame validate.source.SourceRefusal)
+              residual
+        else ok (core.result.Result.Ok false)
+
+/-- [days_executor::validate::source::gcd]: loop 0:
+    Source: 'executor/src/validate/source.rs', lines 334:4-338:5 -/
+@[rust_loop]
+def validate.source.gcd_loop
+  (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
+  if right != 0#u64
+  then let remainder ← left % right
+       validate.source.gcd_loop right remainder
+  else ok left
+partial_fixpoint
+
+/-- [days_executor::validate::source::gcd]:
+    Source: 'executor/src/validate/source.rs', lines 333:0-340:1 -/
+@[reducible]
+def validate.source.gcd
+  (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
+  validate.source.gcd_loop left right
+
+/-- [days_executor::validate::source::rate_credit]:
+    Source: 'executor/src/validate/source.rs', lines 377:0-394:1 -/
+def validate.source.rate_credit
+  (rate : image.RateGenerator) :
+  Result (core.result.Result validate.source.Credit
+    validate.source.SourceRefusal)
+  := do
+  let o ← scalar.pacing_credit_scale rate.rate_denominator
+  let r ← core.option.Option.ok_or o validate.source.SourceRefusal.RateScale
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ←
+      scalar.pacing_tick_credit rate.rate_numerator_bits_per_second
+        rate.pacing_interval_ns
+    let r1 ←
+      core.option.Option.ok_or o1 validate.source.SourceRefusal.RateTick
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o2 ← scalar.paced_packet_cost rate.packet_size_bytes val
+      let r2 ←
+        core.option.Option.ok_or o2 validate.source.SourceRefusal.RateCost
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        if val1 > val2
+        then
+          ok (core.result.Result.Err
+            (validate.source.SourceRefusal.RateTickExceedsCost val1 val2))
+        else
+          let i ← lift (core.num.U128.saturating_sub val2 1#u128)
+          let o3 ← lift (U128.checked_add i val1)
+          let b := core.option.Option.is_none o3
+          if b
+          then
+            ok (core.result.Result.Err
+              validate.source.SourceRefusal.RateCreditRoom)
+          else ok (core.result.Result.Ok { scale := val, tick := val1 })
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          validate.source.Credit (core.convert.FromSame
+          validate.source.SourceRefusal) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        validate.source.Credit (core.convert.FromSame
+        validate.source.SourceRefusal) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      validate.source.Credit (core.convert.FromSame
+      validate.source.SourceRefusal) residual
+
+/-- [days_executor::validate::source::rate_shape]:
+    Source: 'executor/src/validate/source.rs', lines 351:0-373:1 -/
+def validate.source.rate_shape
+  (rate : image.RateGenerator) (bytes_emitted : Std.U64) :
+  Result (core.result.Result validate.source.Credit
+    validate.source.SourceRefusal)
+  := do
+  if rate.pacing_interval_ns = 0#u64
+  then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
+  else
+    if rate.packet_size_bytes = 0#u64
+    then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
+    else
+      if rate.total_bytes = 0#u64
+      then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
+      else
+        if rate.rate_numerator_bits_per_second = 0#u64
+        then
+          ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
+        else
+          if rate.rate_denominator = 0#u64
+          then
+            ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
+          else
+            let i ←
+              validate.source.gcd rate.rate_numerator_bits_per_second
+                rate.rate_denominator
+            if i != 1#u64
+            then
+              ok (core.result.Result.Err
+                (validate.source.SourceRefusal.RateNotCanonical
+                rate.rate_numerator_bits_per_second rate.rate_denominator))
+            else
+              if bytes_emitted > rate.total_bytes
+              then
+                ok (core.result.Result.Err
+                  (validate.source.SourceRefusal.RateBytesExceed bytes_emitted
+                  rate.total_bytes))
+              else validate.source.rate_credit rate
+
+/-- [days_executor::validate::source::rate_status]:
+    Source: 'executor/src/validate/source.rs', lines 398:0-410:1 -/
+def validate.source.rate_status
+  (status : image.GeneratorStatus) (remaining_bytes : Std.U64) :
+  Result (core.result.Result Bool validate.source.SourceRefusal)
+  := do
+  let b ←
+    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
+      image.GeneratorStatus.Scheduled
+  let active ←
+    if b
+    then ok true
+    else
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
+        image.GeneratorStatus.Blocked
+  if active != (remaining_bytes != 0#u64)
+  then
+    let b1 ←
+      core.cmp.PartialEq.ne.trait_default
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus status
+        image.GeneratorStatus.Stopped
+    if b1
+    then
+      ok (core.result.Result.Err (validate.source.SourceRefusal.RateStatus
+        status remaining_bytes))
+    else
+      let b2 ←
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
+          image.GeneratorStatus.Finished
+      if b2
+      then
+        if remaining_bytes != 0#u64
+        then
+          ok (core.result.Result.Err
+            (validate.source.SourceRefusal.RateFinishedEarly remaining_bytes))
+        else ok (core.result.Result.Ok active)
+      else ok (core.result.Result.Ok active)
+  else
+    let b1 ←
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
+        image.GeneratorStatus.Finished
+    if b1
+    then
+      if remaining_bytes != 0#u64
+      then
+        ok (core.result.Result.Err
+          (validate.source.SourceRefusal.RateFinishedEarly remaining_bytes))
+      else ok (core.result.Result.Ok active)
+    else ok (core.result.Result.Ok active)
+
+/-- [days_executor::validate::source::rate_token]:
+    Source: 'executor/src/validate/source.rs', lines 417:0-465:1 -/
+def validate.source.rate_token
+  {T0 : Type _} {T1 : Type _}
+  (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
+  core.ops.function.Fn T0 event.PayloadId (Option image.PacketDescriptor))
+  (coreopsfunctionFnT1PairPayloadIdU64UsizeInst : core.ops.function.Fn T1
+  (event.PayloadId × Std.U64) Std.Usize)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (credit : validate.source.Credit) (remaining_bytes : Std.U64) (packet : T0)
+  (ticks : T1) :
+  Result (core.result.Result Unit validate.source.SourceRefusal)
+  := do
+  let o ←
+    coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst.call packet
+      generator.next_emission.payload
+  match o with
+  | none =>
+    ok (core.result.Result.Err (validate.source.SourceRefusal.RateUnknownToken
+      generator.next_emission.payload))
+  | some packet1 =>
+    if packet1.ecn_marked
+    then
+      ok (core.result.Result.Err validate.source.SourceRefusal.RateMarkedToken)
+    else
+      let expected_size ←
+        lift (core.cmp.impls.OrdU64.min rate.packet_size_bytes remaining_bytes)
+      let b ←
+        core.cmp.PartialEq.ne.trait_default
+          event.FlowId.Insts.CoreCmpPartialEqFlowId packet1.flow generator.flow
+      if b
+      then
+        ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
+          packet1.id))
+      else
+        let b1 ← validate.source.plain_data packet1.kind
+        if b1
+        then
+          if packet1.size_bytes != expected_size
+          then
+            ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
+              packet1.id))
+          else
+            let o1 ← scalar.paced_packet_cost expected_size credit.scale
+            let r ←
+              core.option.Option.ok_or o1
+                validate.source.SourceRefusal.RateNextCost
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue val =>
+              let o2 ← lift (U128.checked_add rate.credit_quanta credit.tick)
+              let r1 ←
+                core.option.Option.ok_or o2
+                  validate.source.SourceRefusal.RateNextCredit
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue val1 =>
+                let expected_status ←
+                  if val1 >= val
+                  then ok image.GeneratorStatus.Scheduled
+                  else ok image.GeneratorStatus.Blocked
+                let b2 ←
+                  core.cmp.PartialEq.ne.trait_default
+                    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                    generator.next_emission.status expected_status
+                if b2
+                then
+                  ok (core.result.Result.Err
+                    (validate.source.SourceRefusal.RateTickStatus
+                    generator.next_emission.status expected_status))
+                else
+                  if generator.next_emission.departure_time_ns <
+                    rate.first_pacing_time_ns
+                  then
+                    ok (core.result.Result.Err
+                      (validate.source.SourceRefusal.RateOffGrid
+                      generator.next_emission.departure_time_ns))
+                  else
+                    let i ←
+                      generator.next_emission.departure_time_ns -
+                        rate.first_pacing_time_ns
+                    let i1 ← i % rate.pacing_interval_ns
+                    if i1 != 0#u64
+                    then
+                      ok (core.result.Result.Err
+                        (validate.source.SourceRefusal.RateOffGrid
+                        generator.next_emission.departure_time_ns))
+                    else
+                      let «matches» ←
+                        coreopsfunctionFnT1PairPayloadIdU64UsizeInst.call ticks
+                          (packet1.id,
+                          generator.next_emission.departure_time_ns)
+                      if «matches» != 1#usize
+                      then
+                        ok (core.result.Result.Err
+                          (validate.source.SourceRefusal.RateTicks
+                          «matches»))
+                      else ok (core.result.Result.Ok ())
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame validate.source.SourceRefusal)
+                  residual
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                Unit (core.convert.FromSame validate.source.SourceRefusal)
+                residual
+        else
+          ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
+            packet1.id))
+
+/-- [days_executor::validate::source::rate]:
+    Source: 'executor/src/validate/source.rs', lines 469:0-490:1 -/
+def validate.source.rate
+  {T0 : Type _} {T1 : Type _}
+  (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
+  core.ops.function.Fn T0 event.PayloadId (Option image.PacketDescriptor))
+  (coreopsfunctionFnT1PairPayloadIdU64UsizeInst : core.ops.function.Fn T1
+  (event.PayloadId × Std.U64) Std.Usize)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (stop_time_ns : Std.U64) (packet : T0) (ticks : T1) :
+  Result (core.result.Result Bool validate.source.SourceRefusal)
+  := do
+  let r ← validate.source.rate_shape rate generator.bytes_emitted
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let remaining_bytes ← rate.total_bytes - generator.bytes_emitted
+    let r1 ←
+      validate.source.rate_status generator.next_emission.status
+        remaining_bytes
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      if val1
+      then
+        let r2 ←
+          validate.source.rate_token
+            coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst
+            coreopsfunctionFnT1PairPayloadIdU64UsizeInst generator rate val
+            remaining_bytes packet ticks
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok val1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Bool (core.convert.FromSame validate.source.SourceRefusal) residual
+      else
+        let b ←
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+            generator.next_emission.status image.GeneratorStatus.Stopped
+        if b
+        then
+          if generator.next_emission.departure_time_ns <= stop_time_ns
+          then
+            ok (core.result.Result.Err
+              (validate.source.SourceRefusal.RateStoppedEarly
+              generator.next_emission.departure_time_ns stop_time_ns))
+          else ok (core.result.Result.Ok val1)
+        else ok (core.result.Result.Ok val1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Bool (core.convert.FromSame validate.source.SourceRefusal) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Bool (core.convert.FromSame validate.source.SourceRefusal) residual
+
+/-- [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
+def
+  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
+  (c : validate.source.rate_remaining.closure) (tupled_args : Std.U128) :
+  Result Std.U128
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from c)
+  ok (core.cmp.impls.OrdU128.min tupled_args i)
+
+/-- Trait implementation: [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}]
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
+@[reducible]
+def
+  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
+  : core.ops.function.FnOnce validate.source.rate_remaining.closure Std.U128
+  Std.U128 := {
+  call_once :=
+    validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
+}
+
+/-- [days_executor::validate::source::rate_remaining]:
+    Source: 'executor/src/validate/source.rs', lines 494:0-512:1 -/
+def validate.source.rate_remaining
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator) :
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
+  := do
+  if generator.bytes_emitted > rate.total_bytes
+  then
+    ok (core.result.Result.Err (validate.source.SourceRefusal.RateBytesState
+      rate.total_bytes))
+  else
+    let i ←
+      lift (core.convert.num.FromU128U64.from generator.packets_emitted)
+    let i1 ← lift (core.convert.num.FromU128U64.from rate.packet_size_bytes)
+    let o ← lift (U128.checked_mul i i1)
+    let o1 ←
+      core.option.Option.map
+        validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
+        o rate.total_bytes
+    let r ←
+      core.option.Option.ok_or o1
+        validate.source.SourceRefusal.RateBookkeepingWidth
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i2 ←
+        lift (core.convert.num.FromU128U64.from generator.bytes_emitted)
+      if i2 != val
+      then
+        ok (core.result.Result.Err
+          (validate.source.SourceRefusal.RateBookkeeping
+          generator.bytes_emitted val))
+      else
+        let i3 ← rate.total_bytes - generator.bytes_emitted
+        let i4 ← core.num.U64.div_ceil i3 rate.packet_size_bytes
+        ok (core.result.Result.Ok i4)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
+
 /-- [days_executor::validate::sp::ordered]: loop 0:
     Source: 'executor/src/validate/sp.rs', lines 20:4-31:5 -/
 @[rust_loop]
@@ -15462,7 +17551,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6194:4-6203:5 -/
+    Source: 'executor/src/validate.rs', lines 5931:4-5940:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -15550,7 +17639,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6185:0-6205:1 -/
+    Source: 'executor/src/validate.rs', lines 5922:0-5942:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

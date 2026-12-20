@@ -4,6 +4,7 @@ mod control;
 mod credit;
 mod parked;
 mod pfc;
+mod source;
 mod sp;
 mod wfq;
 
@@ -3268,178 +3269,29 @@ fn validate_generators(
             }
 
             if let FlowGeneratorKind::Rate(rate) = generator.kind {
-                if rate.pacing_interval_ns == 0
-                    || rate.packet_size_bytes == 0
-                    || rate.total_bytes == 0
-                    || rate.rate_numerator_bits_per_second == 0
-                    || rate.rate_denominator == 0
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source requires positive pacing interval, packet size, total bytes, and rational rate",
-                        flow.id
-                    )));
-                }
-                if gcd_u64(rate.rate_numerator_bits_per_second, rate.rate_denominator) != 1 {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source rational {}/{} is not canonical",
-                        flow.id, rate.rate_numerator_bits_per_second, rate.rate_denominator
-                    )));
-                }
-                if generator.bytes_emitted > rate.total_bytes {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source emitted bytes {} exceed total bytes {}",
-                        flow.id, generator.bytes_emitted, rate.total_bytes
-                    )));
-                }
-                let scale = u128::from(rate.rate_denominator)
-                    .checked_mul(1_000_000_000)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} rate source credit scale exceeds u128",
-                            flow.id
-                        ))
-                    })?;
-                let tick_credit = u128::from(rate.rate_numerator_bits_per_second)
-                    .checked_mul(u128::from(rate.pacing_interval_ns))
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} rate source tick credit exceeds u128",
-                            flow.id
-                        ))
-                    })?;
-                let full_packet_cost = u128::from(rate.packet_size_bytes)
-                    .checked_mul(8)
-                    .and_then(|bits| bits.checked_mul(scale))
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} rate source packet credit cost exceeds u128",
-                            flow.id
-                        ))
-                    })?;
-                if tick_credit > full_packet_cost {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source adds {tick_credit} credit quanta per tick, exceeding one full-packet cost {full_packet_cost}",
-                        flow.id
-                    )));
-                }
-                if full_packet_cost
-                    .saturating_sub(1)
-                    .checked_add(tick_credit)
-                    .is_none()
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source credit plus one tick can exceed u128",
-                        flow.id
-                    )));
-                }
-                let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
-                let active = matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                );
-                if active != (remaining_bytes != 0)
-                    && generator.next_emission.status != GeneratorStatus::Stopped
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source status {:?} is inconsistent with {remaining_bytes} remaining bytes",
-                        flow.id, generator.next_emission.status
-                    )));
-                }
-                if generator.next_emission.status == GeneratorStatus::Finished
-                    && remaining_bytes != 0
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source is Finished with {remaining_bytes} bytes remaining",
-                        flow.id
-                    )));
-                }
+                let active = source::rate(
+                    generator.generator,
+                    rate,
+                    image.stop_time_ns,
+                    |payload| packet(image, payload).copied(),
+                    |payload, deadline| {
+                        pacing_counts
+                            .get(&(owner.id, payload, deadline))
+                            .copied()
+                            .unwrap_or(0)
+                    },
+                )
+                .map_err(|refusal| ValidationError::new(refusal.message(flow.id)))?;
                 if active {
-                    let packet =
-                        packet(image, generator.next_emission.payload).ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} rate source pacing timer references unknown packet {:?}",
-                                flow.id, generator.next_emission.payload
-                            ))
-                        })?;
                     claimed_ticks += 1;
-                    if packet.ecn_marked {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} unissued pacing token is ECN-marked",
-                            flow.id
-                        )));
-                    }
-                    let expected_size = rate.packet_size_bytes.min(remaining_bytes);
-                    if packet.flow != flow.id
-                        || packet.kind != PacketKind::Data
-                        || packet.size_bytes != expected_size
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} rate source pacing token {:?} does not match its next data packet",
-                            flow.id, packet.id
-                        )));
-                    }
-                    let packet_cost = u128::from(expected_size)
-                        .checked_mul(8)
-                        .and_then(|bits| bits.checked_mul(scale))
-                        .ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} rate source next-packet credit cost exceeds u128",
-                                flow.id
-                            ))
-                        })?;
-                    let next_credit =
-                        rate.credit_quanta.checked_add(tick_credit).ok_or_else(|| {
-                            ValidationError::new(format!(
-                                "flow {:?} rate source next pacing credit exceeds u128",
-                                flow.id
-                            ))
-                        })?;
-                    let can_emit = next_credit >= packet_cost;
-                    let expected_status = if can_emit {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    };
-                    if generator.next_emission.status != expected_status {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} rate source timer status {:?} disagrees with next-tick credit (expected {:?})",
-                            flow.id, generator.next_emission.status, expected_status
-                        )));
-                    }
-                    let deadline = generator.next_emission.departure_time_ns;
-                    if deadline < rate.first_pacing_time_ns
-                        || (deadline - rate.first_pacing_time_ns) % rate.pacing_interval_ns != 0
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} rate source pacing deadline {deadline} is off its interval grid",
-                            flow.id
-                        )));
-                    }
-                    let matches = pacing_counts
-                        .get(&(owner.id, packet.id, deadline))
-                        .copied()
-                        .unwrap_or(0);
-                    if matches != 1 {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} rate source has {matches} matching PacingTimer events; expected 1",
-                            flow.id
-                        )));
-                    }
                     validate_scheduled_payload_sequence(
                         image,
                         owner,
                         state,
-                        packet.id,
+                        generator.next_emission.payload,
                         flow.id,
                         generator.packets_emitted,
                     )?;
-                } else if generator.next_emission.status == GeneratorStatus::Stopped
-                    && generator.next_emission.departure_time_ns <= image.stop_time_ns
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} rate source is Stopped at {}, which is not beyond stop time {}",
-                        flow.id, generator.next_emission.departure_time_ns, image.stop_time_ns
-                    )));
                 }
                 continue;
             }
@@ -3650,148 +3502,33 @@ fn validate_generators(
             let FlowGeneratorKind::Constant(constant) = generator.kind else {
                 unreachable!("non-constant generators continue above")
             };
-            if constant.interval_ns == 0 {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} constant generator interval must be positive",
-                    flow.id
-                )));
-            }
-            if constant.packet_size_bytes == 0 {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} constant generator packet size must be positive",
-                    flow.id
-                )));
-            }
-            if let GeneratorTermination::DurationNs(duration_ns) = constant.termination {
-                constant
-                    .first_departure_ns
-                    .checked_add(duration_ns)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} generator duration end time exceeds u64",
-                            flow.id
-                        ))
-                    })?;
-            }
-
+            let refuse =
+                |refusal: source::SourceRefusal| ValidationError::new(refusal.message(flow.id));
+            source::constant_shape(constant).map_err(refuse)?;
             let remaining = remaining_generator_packets(generator)?;
-            match generator.next_emission.status {
-                GeneratorStatus::Scheduled if remaining == 0 => {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} has a scheduled emission after its constant generator finished",
-                        flow.id
-                    )));
-                }
-                GeneratorStatus::Finished if remaining != 0 => {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} generator is Finished with {remaining} packets remaining",
-                        flow.id
-                    )));
-                }
-                GeneratorStatus::Blocked if remaining == 0 => {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} generator is Blocked after its constant generator finished",
-                        flow.id
-                    )));
-                }
-                GeneratorStatus::Stopped if remaining == 0 => {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} generator is Stopped after its constant generator finished",
-                        flow.id
-                    )));
-                }
-                GeneratorStatus::Scheduled
-                | GeneratorStatus::Blocked
-                | GeneratorStatus::Finished
-                | GeneratorStatus::Stopped => {}
-            }
-
-            if generator.next_emission.status == GeneratorStatus::Scheduled {
-                let packet = packet(image, generator.next_emission.payload).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} scheduled emission references unknown packet {:?}",
-                        flow.id, generator.next_emission.payload
-                    ))
-                })?;
-                if packet.flow != flow.id {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} scheduled emission packet {:?} belongs to flow {:?}",
-                        flow.id, packet.id, packet.flow
-                    )));
-                }
-                if packet.kind != PacketKind::Data {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} scheduled packet {:?} is {:?}, expected Data",
-                        flow.id, packet.id, packet.kind
-                    )));
-                }
-                if packet.size_bytes != constant.packet_size_bytes {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} scheduled packet {:?} has size {}, expected {}",
-                        flow.id, packet.id, packet.size_bytes, constant.packet_size_bytes
-                    )));
-                }
-                let expected_departure = constant
-                    .interval_ns
-                    .checked_mul(generator.packets_emitted)
-                    .and_then(|offset| constant.first_departure_ns.checked_add(offset))
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} generator next departure time exceeds u64",
-                            flow.id
-                        ))
-                    })?;
-                if generator.next_emission.departure_time_ns != expected_departure {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} scheduled departure time {} does not match recurrence value {expected_departure}",
-                        flow.id, generator.next_emission.departure_time_ns
-                    )));
-                }
-                let matching_events = arrival_counts
-                    .get(&(
-                        owner.id,
-                        packet.id,
-                        generator.next_emission.departure_time_ns,
-                    ))
-                    .copied()
-                    .unwrap_or(0);
-                if matching_events != 1 {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} scheduled emission has {matching_events} matching PacketArrival events; expected 1",
-                        flow.id
-                    )));
-                }
+            let scheduled = source::constant_emission(
+                generator.generator,
+                constant,
+                remaining,
+                image.stop_time_ns,
+                |payload| packet(image, payload).copied(),
+                |payload, departure| {
+                    arrival_counts
+                        .get(&(owner.id, payload, departure))
+                        .copied()
+                        .unwrap_or(0)
+                },
+            )
+            .map_err(refuse)?;
+            if scheduled {
                 validate_scheduled_payload_sequence(
                     image,
                     owner,
                     state,
-                    packet.id,
+                    generator.next_emission.payload,
                     flow.id,
                     generator.packets_emitted,
                 )?;
-            } else if generator.next_emission.status == GeneratorStatus::Stopped {
-                let expected_departure = constant
-                    .interval_ns
-                    .checked_mul(generator.packets_emitted)
-                    .and_then(|offset| constant.first_departure_ns.checked_add(offset))
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} generator next departure time exceeds u64",
-                            flow.id
-                        ))
-                    })?;
-                if generator.next_emission.departure_time_ns != expected_departure {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} stopped departure time {} does not match recurrence value {expected_departure}",
-                        flow.id, generator.next_emission.departure_time_ns
-                    )));
-                }
-                if expected_departure <= image.stop_time_ns {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} generator is Stopped at {expected_departure}, which is not beyond stop time {}",
-                        flow.id, image.stop_time_ns
-                    )));
-                }
             }
         }
     }
@@ -8542,28 +8279,8 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         return Ok(0);
     }
     if let FlowGeneratorKind::Rate(rate) = generator.kind {
-        if generator.bytes_emitted > rate.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} rate source emitted byte state exceeds total bytes {}",
-                generator.flow, rate.total_bytes
-            )));
-        }
-        let expected_bytes = u128::from(generator.packets_emitted)
-            .checked_mul(u128::from(rate.packet_size_bytes))
-            .map(|bytes| bytes.min(u128::from(rate.total_bytes)))
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} rate source byte bookkeeping exceeds u128",
-                    generator.flow
-                ))
-            })?;
-        if u128::from(generator.bytes_emitted) != expected_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} rate source records {} emitted bytes, expected {expected_bytes}",
-                generator.flow, generator.bytes_emitted
-            )));
-        }
-        return Ok((rate.total_bytes - generator.bytes_emitted).div_ceil(rate.packet_size_bytes));
+        return source::rate_remaining(generator.generator, rate)
+            .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)));
     }
     if let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind {
         let rate = dcqcn.rate;
@@ -8639,51 +8356,8 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
             1 + (remaining - 1) / tcp.mss_bytes
         });
     };
-    let total = match constant.termination {
-        GeneratorTermination::Bytes(bytes) => {
-            if bytes == 0 {
-                0
-            } else {
-                1 + (bytes - 1) / constant.packet_size_bytes
-            }
-        }
-        GeneratorTermination::DurationNs(duration_ns) => {
-            if duration_ns == 0 {
-                0
-            } else {
-                1 + (duration_ns - 1) / constant.interval_ns
-            }
-        }
-    };
-    total
-        .checked_mul(constant.packet_size_bytes)
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} generator byte total exceeds u64",
-                generator.flow
-            ))
-        })?;
-    let expected_bytes = generator
-        .packets_emitted
-        .checked_mul(constant.packet_size_bytes)
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} generator byte bookkeeping exceeds u64",
-                generator.flow
-            ))
-        })?;
-    if generator.bytes_emitted != expected_bytes {
-        return Err(ValidationError::new(format!(
-            "flow {:?} generator records {} emitted bytes, expected {expected_bytes}",
-            generator.flow, generator.bytes_emitted
-        )));
-    }
-    total.checked_sub(generator.packets_emitted).ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {:?} generator emitted {} packets, exceeding constant total {total}",
-            generator.flow, generator.packets_emitted
-        ))
-    })
+    source::constant_remaining(generator.generator, constant)
+        .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)))
 }
 
 fn executable_generator_packets(
@@ -9397,15 +9071,6 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::RoceNack(_)
         | PacketKind::RocePacingTimer => flow.source,
     }
-}
-
-fn gcd_u64(mut left: u64, mut right: u64) -> u64 {
-    while right != 0 {
-        let remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 fn node(image: &SimulationImage, id: NodeId) -> Option<&NodeDescriptor> {
