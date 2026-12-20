@@ -146,7 +146,9 @@ packet over [`QueueSpec.Resident`](Proof/Queue/Spec.lean). The Time extraction i
   specification for every such store, and [transport](Proof/PacketStore/Shipped2.lean) to the
   shipped store in one line each.
 
-The [ledger](Proof/PacketStore/ASSUMPTIONS.md) lists the payload-keeping writes and the
+[The record sink](Proof/PacketStore/Sink.lean)'s resident lookup on the shipped store meets
+the queue records' contract, so the CE write holds for it. The
+[ledger](Proof/PacketStore/ASSUMPTIONS.md) lists the payload-keeping writes and the
 `2^30`-packet bound. Run `./proofs/mutate-store.sh` for the mutation tests.
 
 ## Weighted fair queueing
@@ -310,9 +312,10 @@ its plain service and completion, and [agreement](Proof/Queue/Role.lean)
 the specification's `Port.accept`. CI checks
 [six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
-[ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts of
-the row that remain open: packet residency, the handler wiring, host
-injection order and trace completeness. Run `./proofs/mutate-queue.sh`
+[ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts
+outside the row's proofs: the handler wiring, host injection order and
+trace completeness. Packet residency is proved under
+[the packet store](#packet-store-and-residency). Run `./proofs/mutate-queue.sh`
 separately for the mutation tests.
 
 [The records](../executor/src/scalar/record.rs) of each packet event go

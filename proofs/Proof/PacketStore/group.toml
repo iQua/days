@@ -1,4 +1,4 @@
-imports = ["Proof.PacketStore.Shipped2", "Proof.PacketStore.Witness"]
+imports = ["Proof.PacketStore.Shipped2", "Proof.PacketStore.Witness", "Proof.PacketStore.Sink"]
 checks = [
   { test = "packet_store_witness", expect = ["PASS 1 residency drop at 50 resident packets"] },
 ]
@@ -64,4 +64,7 @@ results = [
   "StoreProof.Witness.entering_keys",
   "StoreProof.Witness.entering_some",
   "StoreProof.Witness.live_drop",
+  "StoreProof.shipped_resident",
+  "StoreProof.shipped_decided_marked",
+  "StoreProof.shipped_decided_missing",
 ]

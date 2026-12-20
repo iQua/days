@@ -42,6 +42,17 @@ def Records.schedule {B : Type} (r : Records B) (st : Status) (m : Moment) : Rec
   | .Ok () => { r with scheduled := r.scheduled ++ [m] }
   | .Err _ => r
 
+/-- The resident lookup at one state and payload: it reads the view's packet,
+and its write-back stores a packet that keeps the payload of the one present,
+or, for an absent payload, changes nothing. A store keyed by the packet's own
+payload meets this; `record::marked` writes back only such a packet. -/
+def ResidentAt {T B : Type} (ops : scalar.record.Sink T) (view : T → Records B) (t : T)
+    (id : PayloadId) : Prop :=
+  ∃ back, ops.resident t id = ok ((view t).residents id, back) ∧
+    (∀ r, r.descriptor.id = id → (view t).residents id ≠ none →
+      view (back (some r)) = { view t with residents := put (view t).residents id r }) ∧
+    ((view t).residents id = none → view (back none) = view t)
+
 /-- The sink's raw operations: reads, table writes, pushes and the
 scheduler rows, whose status `sched` is the queue's. Nothing else in the
 view changes. -/
@@ -50,9 +61,7 @@ structure SinkOps {T B : Type} (ops : scalar.record.Sink T) (view : T → Record
   full : ∀ t, ops.full t = ok (view t).full
   totals : ∀ t, ∃ back, ops.totals t = ok ((view t).totals, back) ∧
     ∀ s, view (back s) = { view t with totals := s }
-  resident : ∀ t id, ∃ back, ops.resident t id = ok ((view t).residents id, back) ∧
-    (∀ r, view (back (some r)) = { view t with residents := put (view t).residents id r }) ∧
-    ((view t).residents id = none → view (back none) = view t)
+  resident : ∀ t id, ResidentAt ops view t id
   retained : ∀ t id, ∃ back, ops.retained t id = ok ((view t).retained id, back) ∧
     (∀ d, view (back (some d)) = { view t with retained := put (view t).retained id d }) ∧
     ((view t).retained id = none → view (back none) = view t)
@@ -476,31 +485,48 @@ theorem decided_unmarked (t : T) (n : NodeId) (e : Event) (p : PacketDescriptor)
   cases kept <;> simp [scalar.record.decided, dispOfKept]
 
 /-- A mark of a packet that is not resident is the unknown-packet error,
-and nothing is recorded. -/
-theorem decided_missing (lib : SinkOps ops view sched) (t : T) (n : NodeId) (e : Event)
+and nothing is recorded. It needs the resident lookup at `t` only. -/
+theorem decided_missing_at (t : T) (e : Event) (res : ResidentAt ops view t e.payload)
+    (n : NodeId)
     (p : PacketDescriptor) (kept : Bool) (h : (view t).residents e.payload = none) :
     ∃ out, scalar.record.decided ops t n e p kept true =
       ok (.Err (.UnknownPacket e.payload), out) ∧ view out = view t := by
-  obtain ⟨back, call, _, absent⟩ := lib.resident t e.payload
+  obtain ⟨back, call, _, absent⟩ := res
   refine ⟨back none, ?_, absent h⟩
   simp [scalar.record.decided, scalar.record.marked, call, h,
     core.result.Result.Insts.CoreOpsTry.branch,
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
 
-/-- A mark first sets the CE bit of the resident packet; the arrival is
-then recorded with the marked descriptor. -/
-theorem decided_marked (lib : SinkOps ops view sched) (t : T) (n : NodeId) (e : Event)
+theorem decided_missing (lib : SinkOps ops view sched) (t : T) (n : NodeId) (e : Event)
+    (p : PacketDescriptor) (kept : Bool) (h : (view t).residents e.payload = none) :
+    ∃ out, scalar.record.decided ops t n e p kept true =
+      ok (.Err (.UnknownPacket e.payload), out) ∧ view out = view t :=
+  decided_missing_at t e (lib.resident t e.payload) n p kept h
+
+/-- A mark first sets the CE bit of the resident packet, which carries its
+payload; the arrival is then recorded with the marked descriptor. It needs the
+resident lookup at `t` only. -/
+theorem decided_marked_at (t : T) (e : Event) (res : ResidentAt ops view t e.payload)
+    (n : NodeId)
     (p : PacketDescriptor) (kept : Bool) (x : ResidentPacket)
-    (h : (view t).residents e.payload = some x) :
+    (h : (view t).residents e.payload = some x) (hx : x.descriptor.id = e.payload) :
     ∃ t', view t' = (view t).mark e.payload x ∧
       scalar.record.decided ops t n e p kept true =
         scalar.record.arrival ops t' n { p with ecn_marked := true } e.key (dispOfKept kept) := by
-  obtain ⟨back, call, written, _⟩ := lib.resident t e.payload
+  obtain ⟨back, call, written, _⟩ := res
   refine ⟨back (some { x with descriptor := { x.descriptor with ecn_marked := true } }),
-    by rw [written]; rfl, ?_⟩
+    by rw [written { x with descriptor := { x.descriptor with ecn_marked := true } } hx (by simp [h])]; rfl, ?_⟩
   cases kept <;>
     simp [scalar.record.decided, scalar.record.marked, call, h, dispOfKept,
       core.result.Result.Insts.CoreOpsTry.branch]
+
+theorem decided_marked (lib : SinkOps ops view sched) (t : T) (n : NodeId) (e : Event)
+    (p : PacketDescriptor) (kept : Bool) (x : ResidentPacket)
+    (h : (view t).residents e.payload = some x) (hx : x.descriptor.id = e.payload) :
+    ∃ t', view t' = (view t).mark e.payload x ∧
+      scalar.record.decided ops t n e p kept true =
+        scalar.record.arrival ops t' n { p with ecn_marked := true } e.key (dispOfKept kept) :=
+  decided_marked_at t e (lib.resident t e.payload) n p kept x h hx
 
 /-- With the specification's decision `a` (the egress step's `kept` and
 `mark`, `QueueRole.arrived_agrees`): the recorded descriptor is

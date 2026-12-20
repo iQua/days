@@ -31,6 +31,11 @@ the residency steps are proved for every state reachable from `PacketStore::new`
   `StoreSpec.enter`, `start`, `finish` and `drop` with the executor error the specification
   names, for every store meeting `StoreOps`; `shipped_start`, `shipped_finish`,
   `shipped_terminal` and `shipped_enter` are the one-line transports to the shipped store.
+- **The record sink's resident lookup.** `Sink.lean`: the shipped store's `get_mut` meets
+  Q1b's `QueueRecord.ResidentAt` on every store meeting `StoreInv` (`shipped_resident`), so the
+  CE write holds for a sink over the shipped store (`shipped_decided_marked`,
+  `shipped_decided_missing`). The clause now constrains the write-back only for a present
+  payload and a packet that keeps it, which is what `record::marked` writes.
 
 ## Premises
 
@@ -49,9 +54,8 @@ the residency steps are proved for every state reachable from `PacketStore::new`
   `sort_unstable_by_key`) and the checkpoint loads that insert resident packets stay reviewed;
   final state and checkpoint reconstruction belong to D1.
 - Which residency step each handler calls is handler wiring (D1).
-- `QueueRecord.SinkOps.resident` (Q1b) asks the sink's write-back to store any packet even for
-  an absent payload; a store keyed by the packet's own payload meets it only for present
-  payloads and payload-keeping writes, which is all `record::marked` does. Not changed here.
+- `shippedSink` keeps the records other than the residents as Q1b's model does;
+  `TransitionState`'s `Sink` impl reaches them through its fields (reviewed, as in Q1b).
 
 ## Vacuity and sensitivity
 
