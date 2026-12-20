@@ -129,7 +129,8 @@ CPU-1 and CPU-16 exercise the same backend.
   identity, nodes, priority and feedback class; and for the dependency
   rules, the cycle check and, in an admissible plan, every root's and
   compute stage's entry waits.
-  Group resolution accepts exactly the admissible plans; collective and
+  Group resolution accepts exactly the admissible plans (unnamed
+  collectives' lists checked against them); collective and
   compute identities, duplicate ordinals, the seeded and stream tables, the
   canonical flow order, stage joins, the single-server fold's names and the
   AICB and set declarations are covered too.

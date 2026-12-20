@@ -377,7 +377,7 @@ and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
 specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
 meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
 each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
-[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans,
+[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans (unnamed collectives' lists checked against them),
 [the single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
 `after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
 `j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
