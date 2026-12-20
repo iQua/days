@@ -160,16 +160,20 @@ CPU-1 and CPU-16 exercise the same backend.
   documented rules, each with a key that is `Admitted` and denotes it; and
   for every flow descriptor's
   identity, nodes, priority and feedback class; and for the dependency
-  rules, the cycle check and, in an admissible plan, every root's and
-  compute stage's entry waits.
-  Group resolution accepts exactly the admissible plans (unnamed
-  collectives' lists checked against them); collective and
-  compute identities, duplicate ordinals, the seeded and stream tables, the
+  rules, the cycle check and every root's and compute stage's entry waits
+  against an admissible named plan, including unnamed collectives and set
+  members. Group resolution accepts exactly when the named plan is
+  admissible and every unnamed group follows it. Collective and compute
+  identities, duplicate ordinals, the seeded and stream tables, the
   canonical flow order, stage joins, the single-server fold's names and the
   AICB and set declarations are covered too.
   The resolved group table, the seeded matrix, sorting, binary search, the
   name table, the seeded table's own admission and the configured hosts are
-  boundary traits. Up to `2^31` ranks and channels is a documented limit.
+  boundary traits. The [dependency witness](Proof/Collective/DependencyWitness.lean)
+  supplies a table satisfying the full contract and checks both seeded
+  matrices and all 39 entry results. The proof allows up to `2^31` ranks
+  and channels and requires each wait list's length plus `2^31` to be
+  below `usize::MAX`.
   The executor's partition check accepts exactly the aggregates that form
   the specified partition; its map glue and the seeded-table check are tested.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
