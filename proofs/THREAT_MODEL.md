@@ -51,6 +51,18 @@ CPU-1 and CPU-16 exercise the same backend.
   are reviewed wiring. An imported rate credit within two ticks of
   `u128::MAX` is a documented limit. The remaining-tick bounds are open in
   the DCQCN row.
+- [DCQCN at the hosts](Proof/Dcqcn/ASSUMPTIONS.md) has zero known
+  counterexamples for the notification point's CNP decision and arrival
+  counts, the CNP step at the source (`onFeedback` and the re-predicted
+  pending tick), and the pacing tick (controller advance, the rate-source
+  tick at the advanced rate, the freeze and the tick record) on generators
+  that satisfy the steps' premises (`Admitted`), and every record those
+  steps write passes LeanGuard's DCQCN row check. The handlers' lookups and
+  effect order are reviewed wiring. Open: the validator's sender admission
+  implies the steps' premises, their preservation, the CNP reservation, the
+  trace-level LeanGuard continuity, and the remaining-tick bounds (R2). The
+  remaining-tick bound at the configured minimum rate is a documented LOW
+  limit.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps
