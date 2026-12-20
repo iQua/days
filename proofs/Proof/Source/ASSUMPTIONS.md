@@ -77,12 +77,15 @@ checkpoints and image-API generators.
   `record::sourced` (Q1) are composed by review, as in the other rows.
 - The token's resident descriptor is the image packet the validator read
   or the successor the previous step created (row PS proves the store).
-- **LOW, documented.** An imported rate source whose credit lies within two
-  ticks of `u128::MAX` (`credit + 2 · tick > u128::MAX`) is outside
-  `rate_refines`: only the `Scheduled`/`Blocked` label of its next tick can
-  differ, and its next tick then errors with `CounterOverflow`. A run keeps
-  a pending source's credit below one packet's cost, which validation
-  bounds by `u128::MAX + 1 - tick`.
+- **LOW, documented.** A rate source whose credit lies within two ticks
+  of `u128::MAX` (`credit + 2 · tick > u128::MAX`) is outside
+  `rate_refines` and `rate_guarded`: only the `Scheduled`/`Blocked` label
+  of its next tick can differ, and that tick then errors with
+  `CounterOverflow`. Lowering never builds a rate source. Through the image
+  API the credit starts at most `u128::MAX + 1 - tick` (validation) and
+  grows by at most one tick per tick, so the limit needs an imported credit
+  or a tick credit (`rate · interval`) within a factor of the remaining
+  ticks of `u128::MAX`.
 - **Open (H1 remainder).** Lowering (`src/scenario/compile.rs`) is not
   proved to build admitted constant sources (`SourceSpec.Constant.Consistent`
   with no emissions, the matching initial packet and first event).
