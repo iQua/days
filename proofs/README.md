@@ -659,14 +659,15 @@ translates each registered set of roots. The [Rail roots](Proof/Rail/roots)
 include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink).
 The check rejects translation errors and external templates.
 
-Time and Endpoints both extract the four collective enums from
-`executor/src/image.rs`, and Seeded and Endpoints both extract
+Time and Endpoints both extract the four collective enums,
+`RoceCongestionControl` and `GeneratorStatus` from `executor/src/image.rs`
+and `EventKind` from `executor/src/event.rs`. Seeded and Endpoints both extract
 `RoutingSkew` from `executor/src/seeded_matrix.rs`. Aeneas gives their
 discriminant instances the same Lean names. [The extraction check](share-types.py)
 compares each pair of fresh declarations by Rust path, source start,
-representation (`u8` or `isize`) and ordered fieldless variants. It
+representation (`u8`, `u16` or `isize`) and ordered fieldless variants. It
 rejects any disagreement or unsupported syntax, then replaces only those
-five Endpoints definitions with aliases of the executor types and exports
+eight Endpoints definitions with aliases of the executor types and exports
 their constructors under the alias, so the compiler's matches resolve. The linked file records the SHA-256 of the raw compiler output.
 
 CI compares the resulting type files and the unmodified function files
