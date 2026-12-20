@@ -274,5 +274,22 @@ members) and all 89 descriptors: `declarations_match` proves that each
 declaration is admissible over the six hosts and denotes a captured
 group's collective, and `descriptors_match` that every descriptor is the
 spec's for its flow. No seeded, RoCE or DCQCN collective is in the
-witness; the identity corpus covers them. Run
+witness; the identity corpus covers them.
+
+CI also lowers [the dependency fixture](../../../tests/fixtures/dependency_witness.toml)
+(a ring after a compute group, two seeded all-to-alls in which rank 1 sends
+nothing, after the ring and a compute group, a compute join over both and the
+ring, an all-gather in another rank order after two compute groups, and a
+send/recv joined by a later compute group) and runs Scalar to completion.
+[The Rust test](../../../tests/dependency_witness.rs) sends the 12 groups
+(names, hosts, `after` lists, algorithms, sizes, channels and the seeded pair
+sizes) and the entry waits of all 39 root and compute stages, resolved through
+the join table, to [CheckDependency](../../CheckDependency.lean). The kernel
+instance [`applies`](DependencyWitness.lean) proves that the plan is
+`Admissible` (`admissible_of`, with an explicit depth and a Boolean rule check
+proved sound against `Follows`) and meets `PlanOk`, and that every captured
+entry equals the walk model `mFollow` for its group and host; its local waits
+are then exactly the specification's `Local` stages (`locals_of`). The inbound
+side and `entry_admissible` (`waits_of`, `entry_applies`) are invoked under the
+`GroupsOk` contract; no Lean group table for the fixture is built. Run
 `./proofs/mutate-collective.sh` separately for the mutation tests.

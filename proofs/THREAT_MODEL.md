@@ -129,11 +129,14 @@ CPU-1 and CPU-16 exercise the same backend.
   identity, nodes, priority and feedback class; and for the dependency
   rules, the cycle check and, in an admissible plan, every root's and
   compute stage's entry waits.
-  The resolved group table, the seeded matrix, sorting, the seeded table's
-  own admission and the configured hosts are boundary traits. Up to `2^31`
-  ranks and channels is a documented limit. Collective IDs, the flow sort,
-  the group-name table, the single-server fold's names and the partition
-  validator are outside it.
+  Group resolution accepts exactly the admissible plans; collective and
+  compute identities, duplicate ordinals, the seeded and stream tables, the
+  canonical flow order, stage joins, the single-server fold's names and the
+  AICB and set declarations are covered too.
+  The resolved group table, the seeded matrix, sorting, binary search, the
+  name table, the seeded table's own admission and the configured hosts are
+  boundary traits. Up to `2^31` ranks and channels is a documented limit.
+  The executor's partition validator is outside it.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of
