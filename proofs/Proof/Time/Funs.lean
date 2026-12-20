@@ -4859,7 +4859,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3151:0-3173:1 -/
+    Source: 'executor/src/scalar.rs', lines 3140:0-3162:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -4870,7 +4870,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3137:0-3147:1 -/
+    Source: 'executor/src/scalar.rs', lines 3126:0-3136:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -5005,7 +5005,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3176:0-3185:1 -/
+    Source: 'executor/src/scalar.rs', lines 3165:0-3174:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -5141,7 +5141,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3421:37-3421:60 -/
+    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -5151,7 +5151,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3421:37-3421:60 -/
+    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -5162,7 +5162,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3420:44-3420:74 -/
+    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -5171,7 +5171,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3420:44-3420:74 -/
+    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -5182,7 +5182,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3387:0-3428:1 -/
+    Source: 'executor/src/scalar.rs', lines 3376:0-3417:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -6508,7 +6508,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3276:0-3330:1 -/
+    Source: 'executor/src/scalar.rs', lines 3265:0-3319:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -9859,7 +9859,7 @@ def scalar.round_robin.serve
     ok (r1, scheduler1, buffer, queue, busy)
 
 /-- [days_executor::scalar::allocate_payload_id]:
-    Source: 'executor/src/scalar.rs', lines 3128:0-3130:1 -/
+    Source: 'executor/src/scalar.rs', lines 3117:0-3119:1 -/
 def scalar.allocate_payload_id
   (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
   Result (Option event.PayloadId)
@@ -12375,105 +12375,6 @@ def scalar.sp_record
       mechanism_trace.MechanismTransitionRecord (core.convert.FromSame
       scalar.ExecutionError) residual
 
-/-- [days_executor::scalar::tcp_receive_range]: loop 0:
-    Source: 'executor/src/scalar.rs', lines 3074:4-3077:5 -/
-@[rust_loop]
-def scalar.tcp_receive_range_loop0
-  (ranges : alloc.vec.Vec image.TcpReceiveRange) (start : Std.U64)
-  (kept : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize) :
-  Result ((alloc.vec.Vec image.TcpReceiveRange) × Std.Usize)
-  := do
-  let i := alloc.vec.Vec.len ranges
-  if index < i
-  then
-    let trr ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        image.TcpReceiveRange) ranges index
-    if trr.end < start
-    then
-      let kept1 ← alloc.vec.Vec.push kept trr
-      let index1 ← index + 1#usize
-      scalar.tcp_receive_range_loop0 ranges start kept1 index1
-    else ok (kept, index)
-  else ok (kept, index)
-partial_fixpoint
-
-/-- [days_executor::scalar::tcp_receive_range]: loop 1:
-    Source: 'executor/src/scalar.rs', lines 3081:4-3085:5 -/
-@[rust_loop]
-def scalar.tcp_receive_range_loop1
-  (ranges : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize)
-  (low : Std.U64) (high : Std.U64) :
-  Result (Std.Usize × Std.U64 × Std.U64)
-  := do
-  let i := alloc.vec.Vec.len ranges
-  if index < i
-  then
-    let trr ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        image.TcpReceiveRange) ranges index
-    if trr.start <= high
-    then
-      let low1 ← lift (core.cmp.impls.OrdU64.min low trr.start)
-      let high1 ← lift (core.cmp.impls.OrdU64.max high trr.end)
-      let index1 ← index + 1#usize
-      scalar.tcp_receive_range_loop1 ranges index1 low1 high1
-    else ok (index, low, high)
-  else ok (index, low, high)
-partial_fixpoint
-
-/-- [days_executor::scalar::tcp_receive_range]: loop 2:
-    Source: 'executor/src/scalar.rs', lines 3095:4-3098:5 -/
-@[rust_loop]
-def scalar.tcp_receive_range_loop2
-  (ranges : alloc.vec.Vec image.TcpReceiveRange)
-  (kept : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize) :
-  Result (alloc.vec.Vec image.TcpReceiveRange)
-  := do
-  let i := alloc.vec.Vec.len ranges
-  if index < i
-  then
-    let trr ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-        image.TcpReceiveRange) ranges index
-    let kept1 ← alloc.vec.Vec.push kept trr
-    let index1 ← index + 1#usize
-    scalar.tcp_receive_range_loop2 ranges kept1 index1
-  else ok kept
-partial_fixpoint
-
-/-- [days_executor::scalar::tcp_receive_range]:
-    Source: 'executor/src/scalar.rs', lines 3065:0-3101:1 -/
-def scalar.tcp_receive_range
-  (receiver : image.TcpReceiverState) (start : Std.U64) («end» : Std.U64) :
-  Result image.TcpReceiverState
-  := do
-  if «end» <= start
-  then ok receiver
-  else
-    if «end» <= receiver.next_expected_sequence
-    then ok receiver
-    else
-      let (kept, index) ←
-        scalar.tcp_receive_range_loop0 receiver.out_of_order start
-          (alloc.vec.Vec.new image.TcpReceiveRange) 0#usize
-      let (index1, low, high) ←
-        scalar.tcp_receive_range_loop1 receiver.out_of_order index start
-          «end»
-      let (kept1, next) ←
-        if low <= receiver.next_expected_sequence
-        then ok (kept, high)
-        else
-          do
-          let kept2 ←
-            alloc.vec.Vec.push kept ({ start := low, «end» := high } :
-              image.TcpReceiveRange)
-          ok (kept2, receiver.next_expected_sequence)
-      let kept2 ←
-        scalar.tcp_receive_range_loop2 receiver.out_of_order kept1 index1
-      ok
-        { receiver with next_expected_sequence := next, out_of_order := kept2 }
-
 /-- [days_executor::tcp::CUBIC_WINDOW_SCALE]
     Source: 'executor/src/tcp.rs', lines 15:0-15:50
     Visibility: public -/
@@ -13252,88 +13153,6 @@ def tcp.update_rto_ns
   let i2 ← lift (core.num.U64.saturating_add srtt_ns1 i1)
   let i3 ← core.cmp.impls.OrdU64.clamp i2 tcp.MIN_RTO_NS tcp.MAX_RTO_NS
   ok (i3, srtt_ns1, rtt_var_ns1)
-
-/-- [days_executor::tcp_ledger::record]:
-    Source: 'executor/src/tcp_ledger.rs', lines 201:0-220:1 -/
-def tcp_ledger.record
-  {S : Type _} (SegmentsInst : tcp_ledger.Segments S) (flow_segments : S)
-  (packet : image.PacketDescriptor) (sequence : Std.U64) :
-  Result ((core.result.Result Unit tcp_ledger.TcpSegmentConflict) × S)
-  := do
-  let (o, flow_segments1) ←
-    SegmentsInst.insert flow_segments sequence
-      { packet with ecn_marked := false }
-  match o with
-  | none => ok (core.result.Result.Ok (), flow_segments1)
-  | some original =>
-    if original.size_bytes != packet.size_bytes
-    then
-      ok (core.result.Result.Err
-        {
-          flow := packet.flow,
-          sequence,
-          original_size_bytes := original.size_bytes,
-          replacement_size_bytes := packet.size_bytes
-        }, flow_segments1)
-    else ok (core.result.Result.Ok (), flow_segments1)
-
-/-- [days_executor::tcp_ledger::acknowledge]:
-    Source: 'executor/src/tcp_ledger.rs', lines 224:0-254:1 -/
-def tcp_ledger.acknowledge
-  {S : Type _} (SegmentsInst : tcp_ledger.Segments S) (flow_segments : S)
-  (flow : event.FlowId) (acknowledgment : Std.U64) :
-  Result ((core.result.Result Unit tcp_ledger.TcpSegmentConflict) × S)
-  := do
-  let (unacknowledged, flow_segments1) ←
-    SegmentsInst.split_off flow_segments acknowledgment
-  let (o, flow_segments2) ← SegmentsInst.pop_last flow_segments1
-  match o with
-  | none => ok (core.result.Result.Ok (), unacknowledged)
-  | some p =>
-    let (sequence, packet) := p
-    let acknowledged_bytes ← acknowledgment - sequence
-    if acknowledged_bytes < packet.size_bytes
-    then
-      let i ← packet.size_bytes - acknowledged_bytes
-      match packet.kind with
-      | image.PacketKind.Data => fail panic
-      | image.PacketKind.Feedback => fail panic
-      | image.PacketKind.TcpData header =>
-        let o1 ← SegmentsInst.get unacknowledged acknowledgment
-        match o1 with
-        | none =>
-          let (_, unacknowledged1) ←
-            SegmentsInst.insert unacknowledged acknowledgment
-              {
-                packet
-                  with
-                  size_bytes := i,
-                  kind :=
-                    (image.PacketKind.TcpData
-                      { header with sequence := acknowledgment })
-              }
-          ok (core.result.Result.Ok (), unacknowledged1)
-        | some original =>
-          if original.size_bytes != i
-          then
-            ok (core.result.Result.Err
-              {
-                flow,
-                sequence := acknowledgment,
-                original_size_bytes := original.size_bytes,
-                replacement_size_bytes := i
-              }, flow_segments2)
-          else ok (core.result.Result.Ok (), unacknowledged)
-      | image.PacketKind.TcpAck _ => fail panic
-      | image.PacketKind.Pfc _ => fail panic
-      | image.PacketKind.DcqcnCnp _ => fail panic
-      | image.PacketKind.RoceData _ => fail panic
-      | image.PacketKind.RoceAck _ => fail panic
-      | image.PacketKind.RoceNack _ => fail panic
-      | image.PacketKind.RocePacingTimer => fail panic
-      | image.PacketKind.StageNotify => fail panic
-      | image.PacketKind.CreditReturn _ => fail panic
-    else ok (core.result.Result.Ok (), unacknowledged)
 
 /-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
     Source: 'executor/src/validate/control.rs', lines 24:4-42:5 -/
@@ -14383,7 +14202,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8486:0-8489:1 -/
+    Source: 'executor/src/validate.rs', lines 8475:0-8478:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -14401,7 +14220,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5797:4-5800:5 -/
+    Source: 'executor/src/validate.rs', lines 5782:4-5785:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -14879,6 +14698,421 @@ def validate.parked.inventory
     coreopsfunctionFnMutT2PairUsizeUsizeTupleInst generators stages credit
     priority paused visit 0#usize
 
+/-- [days_executor::validate::partitions::same]:
+    Source: 'executor/src/validate/partitions.rs', lines 49:0-55:1 -/
+def validate.partitions.same
+  (shape : validate.partitions.Shape) (stage : image.CollectiveStageIdentity) :
+  Result Bool
+  := do
+  let i := read_discriminant shape.algorithm
+  let i1 ← lift (UScalar.cast .U8 i)
+  let i2 := read_discriminant stage.algorithm
+  let i3 ← lift (UScalar.cast .U8 i2)
+  if i1 = i3
+  then
+    if shape.group_size = stage.group_size
+    then
+      if shape.declared_total_bytes = stage.declared_total_bytes
+      then
+        let i4 := read_discriminant shape.chunk_policy
+        let i5 ← lift (UScalar.cast .U8 i4)
+        let i6 := read_discriminant stage.chunk_policy
+        let i7 ← lift (UScalar.cast .U8 i6)
+        if i5 = i7
+        then
+          let i8 := read_discriminant shape.channel_policy
+          let i9 ← lift (UScalar.cast .U8 i8)
+          let i10 := read_discriminant stage.channel_policy
+          let i11 ← lift (UScalar.cast .U8 i10)
+          ok (i9 = i11)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [days_executor::validate::partitions::one_ring]:
+    Source: 'executor/src/validate/partitions.rs', lines 58:0-61:1 -/
+def validate.partitions.one_ring
+  (shape : validate.partitions.Shape) : Result Bool := do
+  let b ←
+    match shape.chunk_policy with
+    | image.CollectiveChunkPolicy.EqualRemainderLast => ok true
+    | image.CollectiveChunkPolicy.UniformFloor => ok false
+    | image.CollectiveChunkPolicy.Seeded => ok false
+  if b
+  then
+    match shape.channel_policy with
+    | image.CollectiveChannelPolicy.RingNext => ok true
+    | image.CollectiveChannelPolicy.Channels => ok false
+    | image.CollectiveChannelPolicy.AllPairs => ok false
+    | image.CollectiveChannelPolicy.Pair => ok false
+  else ok false
+
+/-- [days_executor::validate::partitions::owner]:
+    Source: 'executor/src/validate/partitions.rs', lines 65:0-72:1 -/
+def validate.partitions.owner
+  (stage : image.CollectiveStageIdentity) : Result Std.U32 := do
+  let group_size ← lift (UScalar.cast .U64 stage.group_size)
+  let offset ←
+    match stage.algorithm with
+    | image.CollectiveAlgorithm.RingAllReduce =>
+      match stage.phase with
+      | image.CollectivePhase.ReduceScatter => ok 1#u64
+      | image.CollectivePhase.AllGather => ok 2#u64
+      | image.CollectivePhase.AllToAll => ok 1#u64
+      | image.CollectivePhase.SendRecv => ok 1#u64
+    | image.CollectiveAlgorithm.AllGather => ok 1#u64
+    | image.CollectiveAlgorithm.ReduceScatter => ok 1#u64
+    | image.CollectiveAlgorithm.AllToAll => ok 1#u64
+    | image.CollectiveAlgorithm.SendRecv => ok 1#u64
+  let i ← lift (UScalar.cast .U64 stage.rank)
+  let i1 ← i + group_size
+  let i2 ← lift (UScalar.cast .U64 stage.step)
+  let i3 ← i1 - i2
+  let i4 ← i3 + offset
+  let i5 ← i4 % group_size
+  ok (UScalar.cast .U32 i5)
+
+/-- [days_executor::validate::partitions::observe]:
+    Source: 'executor/src/validate/partitions.rs', lines 76:0-100:1 -/
+def validate.partitions.observe
+  {T0 : Type _} (TallyInst : validate.partitions.Tally T0)
+  (shape : validate.partitions.Shape) (stage : image.CollectiveStageIdentity)
+  (tally : T0) :
+  Result ((core.result.Result Unit validate.partitions.Unrecorded) × T0)
+  := do
+  let b ← validate.partitions.same shape stage
+  if b
+  then
+    let b1 ← validate.partitions.one_ring shape
+    if b1
+    then
+      let owner ← validate.partitions.owner stage
+      let o ← TallyInst.bounds tally owner
+      match o with
+      | none =>
+        let (b2, tally1) ←
+          TallyInst.propagate tally owner (stage.chunk_offset_bytes,
+            stage.chunk_bytes)
+        if b2
+        then ok (core.result.Result.Ok (), tally1)
+        else
+          ok (core.result.Result.Err validate.partitions.Unrecorded.Copies,
+            tally1)
+      | some expected =>
+        let (i, i1) := expected
+        if i != stage.chunk_offset_bytes
+        then
+          ok (core.result.Result.Err (validate.partitions.Unrecorded.Bounds
+            owner), tally)
+        else
+          if i1 != stage.chunk_bytes
+          then
+            ok (core.result.Result.Err (validate.partitions.Unrecorded.Bounds
+              owner), tally)
+          else
+            let (b2, tally1) ←
+              TallyInst.propagate tally owner (stage.chunk_offset_bytes,
+                stage.chunk_bytes)
+            if b2
+            then ok (core.result.Result.Ok (), tally1)
+            else
+              ok (core.result.Result.Err validate.partitions.Unrecorded.Copies,
+                tally1)
+    else
+      let tally1 ← TallyInst.stage tally stage.channel
+      let tally2 ← TallyInst.size tally1 stage.chunk_bytes
+      ok (core.result.Result.Ok (), tally2)
+  else
+    ok (core.result.Result.Err validate.partitions.Unrecorded.Metadata, tally)
+
+/-- [days_executor::validate::partitions::all_to_all]:
+    Source: 'executor/src/validate/partitions.rs', lines 140:0-156:1 -/
+def validate.partitions.all_to_all
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0) (n : Std.U64)
+  (total : Std.U64) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let stages ← SummaryInst.stages summary
+  let i ← n - 1#u64
+  let pairs ← n * i
+  let uniform ←
+    match shape.chunk_policy with
+    | image.CollectiveChunkPolicy.EqualRemainderLast => ok false
+    | image.CollectiveChunkPolicy.UniformFloor => ok true
+    | image.CollectiveChunkPolicy.Seeded => ok false
+  let i1 ← SummaryInst.channels summary
+  if i1 != 1#u64
+  then ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+  else
+    if stages > pairs
+    then ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+    else
+      if uniform
+      then
+        if stages != pairs
+        then
+          ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+        else
+          let i2 ← total / n
+          let b ← SummaryInst.every_size summary i2
+          if b
+          then ok (core.result.Result.Ok ())
+          else
+            ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+      else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::partitions::send_recv]:
+    Source: 'executor/src/validate/partitions.rs', lines 159:0-164:1 -/
+def validate.partitions.send_recv
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (total : Std.U64) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let i ← SummaryInst.stages summary
+  if i != 1#u64
+  then ok (core.result.Result.Err validate.partitions.Unpartitioned.Message)
+  else
+    let b ← SummaryInst.every_size summary total
+    if b
+    then ok (core.result.Result.Ok ())
+    else ok (core.result.Result.Err validate.partitions.Unpartitioned.Message)
+
+/-- [days_executor::validate::partitions::uniform_floor]:
+    Source: 'executor/src/validate/partitions.rs', lines 168:0-184:1 -/
+def validate.partitions.uniform_floor
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0)
+  (t : (Std.U64 × Std.U64 × Std.U64)) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let (n, phases, total) := t
+  let channels ← SummaryInst.channels summary
+  let divisor ← if channels = 0#u64
+                  then ok 1#u64
+                  else ok channels
+  let i ← total / n
+  let bytes ← i / divisor
+  let b ← SummaryInst.contiguous summary
+  if b
+  then
+    let b1 ←
+      match shape.channel_policy with
+      | image.CollectiveChannelPolicy.RingNext => ok true
+      | image.CollectiveChannelPolicy.Channels => ok false
+      | image.CollectiveChannelPolicy.AllPairs => ok false
+      | image.CollectiveChannelPolicy.Pair => ok false
+    if b1
+    then
+      if channels != 1#u64
+      then
+        ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+      else
+        let i1 ← phases * n
+        let i2 ← n - 1#u64
+        let i3 ← i1 * i2
+        let b2 ← SummaryInst.every_channel summary i3
+        if b2
+        then
+          let b3 ← SummaryInst.every_size summary bytes
+          if b3
+          then ok (core.result.Result.Ok ())
+          else
+            ok (core.result.Result.Err
+              validate.partitions.Unpartitioned.Channels)
+        else
+          ok (core.result.Result.Err
+            validate.partitions.Unpartitioned.Channels)
+    else
+      let i1 ← phases * n
+      let i2 ← n - 1#u64
+      let i3 ← i1 * i2
+      let b2 ← SummaryInst.every_channel summary i3
+      if b2
+      then
+        let b3 ← SummaryInst.every_size summary bytes
+        if b3
+        then ok (core.result.Result.Ok ())
+        else
+          ok (core.result.Result.Err
+            validate.partitions.Unpartitioned.Channels)
+      else
+        ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+  else ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+
+/-- [days_executor::validate::partitions::owner_loop]: loop 0:
+    Source: 'executor/src/validate/partitions.rs', lines 203:4-221:1 -/
+@[rust_loop]
+def validate.partitions.owner_loop_loop
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (n : Std.U64) (total : Std.U64) (base : Std.U64) (owner : Std.U32) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let i ← lift (UScalar.cast .U64 owner)
+  if i < n
+  then
+    let i1 ← lift (UScalar.cast .U64 owner)
+    let offset ← i1 * base
+    let i2 ← lift (UScalar.cast .U64 owner)
+    let i3 ← i2 + 1#u64
+    let bytes ← if i3 = n
+                  then total - offset
+                  else ok base
+    let o ← SummaryInst.bounds_of summary owner
+    match o with
+    | none =>
+      ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+        owner))
+    | some bounds =>
+      let (i4, i5) := bounds
+      if i4 != offset
+      then
+        ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+          owner))
+      else
+        if i5 != bytes
+        then
+          ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+            owner))
+        else
+          let owner1 ← owner + 1#u32
+          validate.partitions.owner_loop_loop SummaryInst summary n total base
+            owner1
+  else ok (core.result.Result.Ok ())
+partial_fixpoint
+
+/-- [days_executor::validate::partitions::owner_loop]:
+    Source: 'executor/src/validate/partitions.rs', lines 200:0-221:1 -/
+def validate.partitions.owner_loop
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (n : Std.U64) (total : Std.U64) (owner : Std.U32) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let base ← total / n
+  validate.partitions.owner_loop_loop SummaryInst summary n total base owner
+
+/-- [days_executor::validate::partitions::owners]:
+    Source: 'executor/src/validate/partitions.rs', lines 188:0-197:1 -/
+def validate.partitions.owners
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (t : (Std.U64 × Std.U64 × Std.U64)) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let (n, phases, total) := t
+  let i ← n - 1#u64
+  let copies ← phases * i
+  let i1 ← SummaryInst.owners summary
+  if i1 != n
+  then
+    ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+      copies))
+  else
+    let i2 ← SummaryInst.copied summary
+    if i2 != n
+    then
+      ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+        copies))
+    else
+      let b ← SummaryInst.every_copy summary copies
+      if b
+      then validate.partitions.owner_loop SummaryInst summary n total 0#u32
+      else
+        ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+          copies))
+
+/-- [days_executor::validate::partitions::judge]:
+    Source: 'executor/src/validate/partitions.rs', lines 224:0-242:1 -/
+def validate.partitions.judge
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let n ← lift (UScalar.cast .U64 shape.group_size)
+  let (ca, phases) ←
+    match shape.algorithm with
+    | image.CollectiveAlgorithm.RingAllReduce =>
+      ok (image.CollectiveAlgorithm.RingAllReduce, 2#u64)
+    | image.CollectiveAlgorithm.AllGather =>
+      ok (image.CollectiveAlgorithm.AllGather, 1#u64)
+    | image.CollectiveAlgorithm.ReduceScatter =>
+      ok (image.CollectiveAlgorithm.ReduceScatter, 1#u64)
+    | image.CollectiveAlgorithm.AllToAll =>
+      ok (image.CollectiveAlgorithm.AllToAll, 1#u64)
+    | image.CollectiveAlgorithm.SendRecv =>
+      ok (image.CollectiveAlgorithm.SendRecv, 1#u64)
+  match ca with
+  | image.CollectiveAlgorithm.RingAllReduce =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.RingAllReduce,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.AllGather =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.AllGather,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.ReduceScatter =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.ReduceScatter,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.AllToAll =>
+    validate.partitions.all_to_all SummaryInst
+      { shape with algorithm := image.CollectiveAlgorithm.AllToAll } summary n
+      shape.declared_total_bytes
+  | image.CollectiveAlgorithm.SendRecv =>
+    validate.partitions.send_recv SummaryInst summary
+      shape.declared_total_bytes
+
 /-- [days_executor::validate::pfc::forecast::include]: loop 0:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 45:4-52:5 -/
 @[rust_loop]
@@ -14925,7 +15159,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7361:0-7365:1 -/
+    Source: 'executor/src/validate.rs', lines 7346:0-7350:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -15030,7 +15264,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9023:0-9035:1 -/
+    Source: 'executor/src/validate.rs', lines 9012:0-9024:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -15053,7 +15287,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5788:4-5793:5
+    Source: 'executor/src/validate.rs', lines 5773:4-5778:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -18241,247 +18475,6 @@ def validate.sp.ambiguous
     coreopsfunctionFnT1TupleLinkIdOptionOptionSharedAPacketDescriptorInst flow
     forward generic_from monitored 1#usize
 
-/-- [days_executor::validate::tcp::receive_ranges]: loop 0:
-    Source: 'executor/src/validate/tcp.rs', lines 30:4-43:1 -/
-@[rust_loop]
-def validate.tcp.receive_ranges_loop
-  (ranges : Slice image.TcpReceiveRange) (total_bytes : Std.U64)
-  (previous_end : Std.U64) (index : Std.Usize) :
-  Result (core.result.Result Unit validate.tcp.ReceiveRefusal)
-  := do
-  let i := Slice.len ranges
-  if index < i
-  then
-    let range ← Slice.index_usize ranges index
-    if range.start <= previous_end
-    then
-      ok (core.result.Result.Err (validate.tcp.ReceiveRefusal.Range range.start
-        range.end previous_end))
-    else
-      if range.start >= range.end
-      then
-        ok (core.result.Result.Err (validate.tcp.ReceiveRefusal.Range
-          range.start range.end previous_end))
-      else
-        if range.end > total_bytes
-        then
-          ok (core.result.Result.Err (validate.tcp.ReceiveRefusal.Range
-            range.start range.end previous_end))
-        else
-          let index1 ← index + 1#usize
-          validate.tcp.receive_ranges_loop ranges total_bytes range.end index1
-  else ok (core.result.Result.Ok ())
-partial_fixpoint
-
-/-- [days_executor::validate::tcp::receive_ranges]:
-    Source: 'executor/src/validate/tcp.rs', lines 20:0-43:1 -/
-def validate.tcp.receive_ranges
-  (frontier : Std.U64) (ranges : Slice image.TcpReceiveRange)
-  (total_bytes : Std.U64) :
-  Result (core.result.Result Unit validate.tcp.ReceiveRefusal)
-  := do
-  if frontier > total_bytes
-  then ok (core.result.Result.Err validate.tcp.ReceiveRefusal.Frontier)
-  else validate.tcp.receive_ranges_loop ranges total_bytes frontier 0#usize
-
-/-- [days_executor::validate::tcp::tile]: loop 0:
-    Source: 'executor/src/validate/tcp.rs', lines 81:4-97:1 -/
-@[rust_loop]
-def validate.tcp.tile_loop
-  {S : Type _} (tcp_ledgerSegmentsInst : tcp_ledger.Segments S)
-  («from» : Std.U64) (segments : S) (expected : Std.U64)
-  (next_sequence : Std.U64) :
-  Result (core.result.Result Std.U64 validate.tcp.LedgerGap)
-  := do
-  let o ← tcp_ledgerSegmentsInst.first_from segments «from»
-  match o with
-  | none => ok (core.result.Result.Ok expected)
-  | some p =>
-    let (sequence, packet) := p
-    if sequence >= next_sequence
-    then ok (core.result.Result.Ok expected)
-    else
-      if sequence != expected
-      then
-        ok (core.result.Result.Err (validate.tcp.LedgerGap.Missing expected))
-      else
-        let o1 ← lift (U64.checked_add sequence packet.size_bytes)
-        let r ←
-          core.option.Option.ok_or o1 (validate.tcp.LedgerGap.Overflow
-            sequence)
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
-          if val > next_sequence
-          then
-            ok (core.result.Result.Err (validate.tcp.LedgerGap.Missing
-              sequence))
-          else
-            let from1 ← sequence + 1#u64
-            validate.tcp.tile_loop tcp_ledgerSegmentsInst from1 segments val
-              next_sequence
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            Std.U64 (core.convert.FromSame validate.tcp.LedgerGap) residual
-partial_fixpoint
-
-/-- [days_executor::validate::tcp::tile]:
-    Source: 'executor/src/validate/tcp.rs', lines 75:0-97:1 -/
-@[reducible]
-def validate.tcp.tile
-  {S : Type _} (tcp_ledgerSegmentsInst : tcp_ledger.Segments S) (segments : S)
-  («from» : Std.U64) (expected : Std.U64) (next_sequence : Std.U64) :
-  Result (core.result.Result Std.U64 validate.tcp.LedgerGap)
-  := do
-  validate.tcp.tile_loop tcp_ledgerSegmentsInst «from» segments expected
-    next_sequence
-
-/-- [days_executor::validate::tcp::ledger_cover]:
-    Source: 'executor/src/validate/tcp.rs', lines 58:0-71:1 -/
-def validate.tcp.ledger_cover
-  {S : Type _} (tcp_ledgerSegmentsInst : tcp_ledger.Segments S)
-  (segments : Option S) (highest_ack : Std.U64) (next_sequence : Std.U64) :
-  Result (core.result.Result Unit validate.tcp.LedgerGap)
-  := do
-  match segments with
-  | none =>
-    if highest_ack != next_sequence
-    then
-      ok (core.result.Result.Err (validate.tcp.LedgerGap.Missing highest_ack))
-    else ok (core.result.Result.Ok ())
-  | some segments1 =>
-    let r ←
-      validate.tcp.tile tcp_ledgerSegmentsInst segments1 highest_ack
-        highest_ack next_sequence
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue val =>
-      if val != next_sequence
-      then ok (core.result.Result.Err (validate.tcp.LedgerGap.Missing val))
-      else ok (core.result.Result.Ok ())
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame validate.tcp.LedgerGap) residual
-
-/-- [days_executor::validate::tcp::trigger_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::trigger_bound::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate/tcp.rs', lines 108:18-108:56 -/
-def
-  validate.tcp.trigger_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-  (c : validate.tcp.trigger_bound.closure) (tupled_args : Std.U64) :
-  Result (Option Std.U64)
-  := do
-  ok (U64.checked_add tupled_args c)
-
-/-- Trait implementation: [days_executor::validate::tcp::trigger_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::trigger_bound::{closure}<'_0>}]
-    Source: 'executor/src/validate/tcp.rs', lines 108:18-108:56 -/
-@[reducible]
-def
-  validate.tcp.trigger_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-  : core.ops.function.FnOnce validate.tcp.trigger_bound.closure Std.U64 (Option
-  Std.U64) := {
-  call_once :=
-    validate.tcp.trigger_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-}
-
-/-- [days_executor::validate::tcp::trigger_bound]:
-    Source: 'executor/src/validate/tcp.rs', lines 102:0-109:1 -/
-def validate.tcp.trigger_bound
-  (stop_time_ns : Std.U64) (first_ns : Option Std.U64) (extra : Std.U64) :
-  Result (Option Std.U64)
-  := do
-  match first_ns with
-  | none => ok (some 0#u64)
-  | some first_ns1 =>
-    let i ← stop_time_ns - first_ns1
-    let o ← lift (U64.checked_add i 1#u64)
-    core.option.Option.and_then
-      validate.tcp.trigger_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-      o extra
-
-/-- [days_executor::validate::tcp::install_bound]:
-    Source: 'executor/src/validate/tcp.rs', lines 114:0-129:1 -/
-def validate.tcp.install_bound
-  (status : image.GeneratorStatus) (departure_time_ns : Std.U64)
-  (stop_time_ns : Std.U64) (highest_ack : Std.U64) (total_bytes : Std.U64)
-  (triggers : Option Std.U64) :
-  Result (Option Std.U64)
-  := do
-  let b ←
-    match status with
-    | image.GeneratorStatus.Scheduled => ok false
-    | image.GeneratorStatus.Blocked => ok false
-    | image.GeneratorStatus.Finished => ok true
-    | image.GeneratorStatus.Stopped => ok true
-  if b
-  then ok (some 0#u64)
-  else
-    if highest_ack >= total_bytes
-    then ok (some 0#u64)
-    else
-      let b1 ←
-        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
-          image.GeneratorStatus.Scheduled
-      if b1
-      then
-        if departure_time_ns > stop_time_ns
-        then ok (some 0#u64)
-        else ok triggers
-      else ok triggers
-
-/-- [days_executor::validate::tcp::attempt_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::attempt_bound::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/validate/tcp.rs', lines 136:18-136:54 -/
-def
-  validate.tcp.attempt_bound.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-  (c : validate.tcp.attempt_bound.closure_1) (tupled_args : Std.U64) :
-  Result (Option Std.U64)
-  := do
-  ok (U64.checked_add c tupled_args)
-
-/-- Trait implementation: [days_executor::validate::tcp::attempt_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::attempt_bound::{closure#1}<'_0>}]
-    Source: 'executor/src/validate/tcp.rs', lines 136:18-136:54 -/
-@[reducible]
-def
-  validate.tcp.attempt_bound.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-  : core.ops.function.FnOnce validate.tcp.attempt_bound.closure_1 Std.U64
-  (Option Std.U64) := {
-  call_once :=
-    validate.tcp.attempt_bound.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-}
-
-/-- [days_executor::validate::tcp::attempt_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::attempt_bound::{closure}}::call_once]:
-    Source: 'executor/src/validate/tcp.rs', lines 135:18-135:46 -/
-def
-  validate.tcp.attempt_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-  (c : validate.tcp.attempt_bound.closure) (tupled_args : Std.U64) :
-  Result (Option Std.U64)
-  := do
-  ok (U64.checked_mul tupled_args 2#u64)
-
-/-- Trait implementation: [days_executor::validate::tcp::attempt_bound::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::tcp::attempt_bound::{closure}}]
-    Source: 'executor/src/validate/tcp.rs', lines 135:18-135:46 -/
-@[reducible]
-def
-  validate.tcp.attempt_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-  : core.ops.function.FnOnce validate.tcp.attempt_bound.closure Std.U64 (Option
-  Std.U64) := {
-  call_once :=
-    validate.tcp.attempt_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-}
-
-/-- [days_executor::validate::tcp::attempt_bound]:
-    Source: 'executor/src/validate/tcp.rs', lines 133:0-137:1 -/
-def validate.tcp.attempt_bound
-  (remaining : Std.U64) (triggers : Option Std.U64) :
-  Result (Option Std.U64)
-  := do
-  let o ←
-    core.option.Option.and_then
-      validate.tcp.attempt_bound.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-      triggers ()
-  core.option.Option.and_then
-    validate.tcp.attempt_bound.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-    o remaining
-
 /-- [days_executor::validate::wfq::resident]:
     Source: 'executor/src/validate/wfq.rs', lines 15:0-27:1 -/
 def validate.wfq.resident
@@ -18752,7 +18745,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5913:4-5922:5 -/
+    Source: 'executor/src/validate.rs', lines 5898:4-5907:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -18840,7 +18833,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5904:0-5924:1 -/
+    Source: 'executor/src/validate.rs', lines 5889:0-5909:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

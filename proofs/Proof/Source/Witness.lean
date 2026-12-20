@@ -5,9 +5,11 @@ import Proof.Source.Bucket
 duration (packets at 0 and 300 ns; the one due at the exclusive end, 600 ns, is not sent), and
 the standalone rational rate source of `tests/leanguard_capture_transport.rs` (10/3 Gbit/s,
 1,000 ns ticks, 1,250 bytes, stop 3,000 ns). `tests/source_witness.rs` compares every distinct
-generator state of both runs with this instance. Each constant state is consistent and its
-successor is `SourceSpec.Constant.emit`; each rate state's successor is the specification's
-tick from the bucket its credit represents, with the next emission of `Rate.after`. -/
+generator state of both runs with this instance. Each lowered constant source meets the premises
+of `lowering_admitted` and starts as `SourceSpec.Constant.start`; each constant state is
+consistent and its successor is `SourceSpec.Constant.emit`; each rate state's successor is the
+specification's tick from the bucket its credit represents, with the next emission of
+`Rate.after`. -/
 
 namespace SourceWitness
 
@@ -56,6 +58,18 @@ def constantStep (c : Constant) (stop : Nat) (s t : List Nat) : Bool :=
   decide (c.Consistent stop s[0]! s[1]! (nextOf s)) &&
   decide (c.emit stop s[0]! = ⟨t[0]!, t[1]!, nextOf t⟩)
 
+/-- The packets a constant source sends in all, as `packet_count` counts them. -/
+def count (p : List Nat) : Nat :=
+  if p[4]! = 0 then 0 else 1 + (p[4]! - 1) / (if p[3]! = 0 then p[2]! else p[1]!)
+
+/-- A lowered constant source: a positive interval and packet size, a duration end and byte
+count within `u64` (the premises of `lowering_admitted`), and a first state with no emissions at
+the specification's start. -/
+def lowered (p : List Nat) (s : List Nat) : Bool :=
+  decide (0 < p[1]! ∧ 0 < p[2]!) && decide (p[3]! = 0 ∨ p[0]! + p[4]! ≤ 2 ^ 64 - 1) &&
+  decide (p[2]! * count p ≤ 2 ^ 64 - 1) &&
+  decide (s[0]! = 0 ∧ s[1]! = 0 ∧ nextOf s = (constantOf p).start)
+
 def pairs : List (List Nat) → List (List Nat × List Nat)
   | a :: b :: rest => (a, b) :: pairs (b :: rest)
   | _ => []
@@ -79,8 +93,8 @@ def rateStep (p : List Nat) (stop : Nat) (s t : List Nat) : Bool :=
   decide (r.after stop s[3]! tick.1 = nextOf t)
 
 def Realized (c : Capture) : Prop :=
-  (c.constants.all fun run => (pairs run.steps).all fun (s, t) =>
-    constantStep (constantOf run.params) c.stop s t) = true ∧
+  (c.constants.all fun run => lowered run.params run.steps[0]! &&
+    (pairs run.steps).all fun (s, t) => constantStep (constantOf run.params) c.stop s t) = true ∧
   ((pairs c.rate.steps).all fun (s, t) => rateStep c.rate.params c.rateStop s t) = true
 
 theorem applies : Realized captured := by

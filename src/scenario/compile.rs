@@ -1,11 +1,14 @@
 mod admission;
 mod all_to_all;
 mod credit;
+mod declare;
 mod descriptors;
 mod entries;
 mod flow_sets;
 mod groups;
+mod identities;
 mod notify;
+mod plan;
 mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
@@ -1116,34 +1119,6 @@ impl PredecessorKeys {
     fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
-
-    /// The image form: a join's flows are sorted and appended to `joins` as one run.
-    fn resolve(
-        &self,
-        flows: &CanonicalFlowIds<'_>,
-        joins: &mut Vec<FlowId>,
-    ) -> Result<StagePredecessors, CompileError> {
-        Ok(match self {
-            Self::None => StagePredecessors::None,
-            Self::One(key) => StagePredecessors::One(flows.id(*key)),
-            Self::Many(keys) => {
-                let mut flows = keys.iter().map(|key| flows.id(*key)).collect::<Vec<_>>();
-                flows.sort_unstable();
-                flows.dedup();
-                let first = u32::try_from(joins.len()).map_err(|_| {
-                    CompileError::Invalid("stage join table exceeds u32".to_owned())
-                })?;
-                let count = u32::try_from(flows.len())
-                    .map_err(|_| CompileError::Invalid("stage join exceeds u32".to_owned()))?;
-                if count == 1 {
-                    StagePredecessors::One(flows[0])
-                } else {
-                    joins.extend(flows);
-                    StagePredecessors::Join { first, count }
-                }
-            }
-        })
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1180,16 +1155,45 @@ struct CanonicalFlowIds<'a> {
 
 impl<'a> CanonicalFlowIds<'a> {
     fn new(flows: &'a [FlowInput]) -> Result<Self, CompileError> {
-        if let Some(pair) = flows.windows(2).find(|pair| pair[0].key >= pair[1].key) {
+        if let Some(index) = identities::unordered(flows) {
             return Err(CompileError::Invalid(format!(
                 "lowered flows are not in strictly increasing canonical key order at {:?}",
-                pair[1].key
+                flows[index].key
             )));
         }
         u64::try_from(flows.len()).map_err(|_| CompileError::Id)?;
         Ok(Self { flows })
     }
 
+    /// The image form of a stage's predecessors of one kind ([`identities::resolve`]).
+    fn resolve(
+        &self,
+        keys: &PredecessorKeys,
+        joins: &mut Vec<FlowId>,
+    ) -> Result<StagePredecessors, CompileError> {
+        identities::resolve(self, keys, joins).map_err(unstored)
+    }
+}
+
+/// The refusal of a join the image cannot index.
+fn unstored(refusal: identities::Unstored) -> CompileError {
+    CompileError::Invalid(match refusal {
+        identities::Unstored::Table => "stage join table exceeds u32".to_owned(),
+        identities::Unstored::Join => "stage join exceeds u32".to_owned(),
+    })
+}
+
+impl identities::Order for [FlowInput] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn below(&self, a: usize, b: usize) -> bool {
+        self[a].key < self[b].key
+    }
+}
+
+impl identities::Ids for CanonicalFlowIds<'_> {
     fn id(&self, key: StageKey) -> FlowId {
         let key = key.flow_key();
         let index = self
@@ -1197,6 +1201,16 @@ impl<'a> CanonicalFlowIds<'a> {
             .binary_search_by(|flow| flow.key.cmp(&key))
             .expect("every stage predecessor is a lowered flow");
         FlowId(index as u64)
+    }
+
+    fn ascending(&self, mut ids: Vec<FlowId>) -> Vec<FlowId> {
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn append(&self, joins: &mut Vec<FlowId>, run: Vec<FlowId>) {
+        joins.extend(run);
     }
 }
 
@@ -2703,7 +2717,6 @@ fn workload_keys(
     roce_keys: &mut Vec<RoceTrafficKey>,
     streams: &mut BTreeMap<String, u32>,
 ) -> Result<(Vec<CollectiveKey>, Vec<ComputeKey>), CompileError> {
-    use super::workload::OperationKind;
     let transports = workload
         .transports
         .iter()
@@ -2713,103 +2726,112 @@ fn workload_keys(
                 .map_err(CompileError::from)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let name = |index: usize| format!("@{index}");
-    let mut collectives = Vec::new();
-    let mut computes = Vec::new();
-    for (index, operation) in workload.operations.iter().enumerate() {
-        let hosts = workload.groups.get(operation.group).ok_or_else(|| {
+    declare::workload(
+        workload,
+        &mut Operations {
+            transports: &transports,
+            roce_keys,
+            streams,
+        },
+    )
+    .map_err(|refusal| match refusal {
+        declare::Undeclared::Group(index) => {
             CompileError::Invalid(format!("workload operation {index} names an unknown group"))
-        })?;
-        if let Some(&after) = operation
-            .after
-            .iter()
-            .find(|&&after| after >= workload.operations.len())
-        {
-            return Err(CompileError::Invalid(format!(
-                "workload operation {index} follows unknown operation {after}"
-            )));
         }
-        if operation.stream != 0 {
-            streams.insert(name(index), operation.stream);
-        }
-        let after = match operation.after.as_slice() {
-            [] => None,
-            [one] => Some(AfterGroups::One(name(*one))),
-            many => Some(AfterGroups::Many(
-                many.iter().map(|&after| name(after)).collect(),
-            )),
-        };
-        match &operation.kind {
-            OperationKind::Compute { duration_ns } => {
-                computes.push(validate_compute(SourceCompute {
-                    name: name(index),
-                    hosts: hosts.clone(),
-                    duration_ns: *duration_ns,
-                    after,
-                    stream: None,
-                })?)
-            }
-            OperationKind::Collective(collective) => {
-                let (transport, template) =
-                    transports.get(collective.transport).ok_or_else(|| {
-                        CompileError::Invalid(format!(
-                            "workload operation {index} names an unknown transport"
-                        ))
-                    })?;
-                let mut traffic = template.clone();
-                traffic.size = Some(collective.bytes);
-                let ring = collective.channels.is_none()
-                    && !matches!(
-                        collective.algorithm,
-                        super::workload::Algorithm::AllToAll | super::workload::Algorithm::SendRecv
-                    );
-                let sinks = ring.then(|| {
-                    hosts
-                        .iter()
-                        .cycle()
-                        .skip(1)
-                        .take(hosts.len())
-                        .copied()
-                        .collect()
-                });
-                let mut key = collective_key(
-                    collective.algorithm.collective_type(),
-                    Some(transport.flow_type.as_str()),
-                    hosts.len() as u64,
-                    Some(hosts.clone()),
-                    sinks,
-                    Some(transport.priority),
-                    None,
-                    None,
-                    None,
-                    None,
-                    traffic,
-                    collective.channels.is_some(),
-                    &transport.traffic,
-                    roce_keys,
-                )?;
-                key.name = Some(name(index));
-                key.after = after;
-                key.issue_order = issue_ordinal_key(collective.issue_ordinal)?;
-                let chunk = if collective.uniform_floor {
-                    "UniformFloor"
-                } else {
-                    "EqualRemainderLast"
-                };
-                let chunk = (collective.algorithm != super::workload::Algorithm::SendRecv
-                    && collective.seeded.is_none())
-                .then_some(chunk);
-                shape_collective(
-                    &mut key,
-                    collective.channels.clone(),
-                    chunk,
-                    collective.seeded,
-                )?;
-                collectives.push(key);
-            }
-        }
+        declare::Undeclared::After(index, after) => CompileError::Invalid(format!(
+            "workload operation {index} follows unknown operation {after}"
+        )),
+        declare::Undeclared::Declaration(error) => error,
+    })
+}
+
+/// A typed workload's declarations, validated as their TOML rendering would be
+/// ([`declare::Declare`]).
+struct Operations<'a, 'b> {
+    transports: &'b [(&'b super::workload::Transport, SourceTraffic)],
+    roce_keys: &'a mut Vec<RoceTrafficKey>,
+    streams: &'a mut BTreeMap<String, u32>,
+}
+
+impl declare::Declare<CompileError> for Operations<'_, '_> {
+    fn name(&self, index: usize) -> String {
+        format!("@{index}")
     }
-    Ok((collectives, computes))
+
+    fn boxed(&self, names: Vec<String>) -> Box<[String]> {
+        names.into_boxed_slice()
+    }
+
+    fn stream(&mut self, name: String, stream: u32) {
+        self.streams.insert(name, stream);
+    }
+
+    fn compute(
+        &mut self,
+        name: String,
+        hosts: Vec<u64>,
+        duration_ns: u64,
+        after: Option<AfterGroups>,
+    ) -> Result<ComputeKey, CompileError> {
+        validate_compute(SourceCompute {
+            name,
+            hosts,
+            duration_ns,
+            after,
+            stream: None,
+        })
+    }
+
+    fn collective(
+        &mut self,
+        (name, hosts, sinks): (String, Vec<u64>, Option<Vec<u64>>),
+        after: Option<AfterGroups>,
+        chunk: Option<bool>,
+        collective: &super::workload::Collective,
+    ) -> Result<CollectiveKey, CompileError> {
+        let (transport, template) = self.transports.get(collective.transport).ok_or_else(|| {
+            // `name` is `@` and the operation's index.
+            CompileError::Invalid(format!(
+                "workload operation {} names an unknown transport",
+                &name[1..]
+            ))
+        })?;
+        let mut traffic = template.clone();
+        traffic.size = Some(collective.bytes);
+        let mut key = collective_key(
+            collective.algorithm.collective_type(),
+            Some(transport.flow_type.as_str()),
+            hosts.len() as u64,
+            Some(hosts),
+            sinks,
+            Some(transport.priority),
+            None,
+            None,
+            None,
+            None,
+            traffic,
+            collective.channels.is_some(),
+            &transport.traffic,
+            self.roce_keys,
+        )?;
+        key.name = Some(name);
+        key.after = after;
+        key.issue_order = issue_ordinal_key(collective.issue_ordinal)?;
+        let chunk = chunk.map(|uniform_floor| {
+            if uniform_floor {
+                "UniformFloor"
+            } else {
+                "EqualRemainderLast"
+            }
+        });
+        shape_collective(
+            &mut key,
+            collective.channels.clone(),
+            chunk,
+            collective.seeded,
+        )?;
+        Ok(key)
+    }
 }
 
 fn expand_collective_set(
@@ -2823,11 +2845,7 @@ fn expand_collective_set(
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
     })?;
-    if [&source.sources, &source.sinks]
-        .into_iter()
-        .flatten()
-        .any(|rows| rows.len() != count)
-    {
+    if !declare::rows_fit(count, &source.sources, &source.sinks) {
         return Err(CompileError::Invalid(format!(
             "collective_set sources and sinks must each contain collective_count={} entries",
             source.collective_count
@@ -2848,15 +2866,38 @@ fn expand_collective_set(
     collectives.try_reserve(count).map_err(|error| {
         CompileError::Invalid(format!("collective_set expansion is too large: {error}"))
     })?;
-    let mut sources = source.sources.into_iter().flatten();
-    let mut sinks = source.sinks.into_iter().flatten();
-    for _ in 0..count {
+    let mut source = source;
+    let mut sources = source.sources.take().into_iter().flatten();
+    let mut sinks = source.sinks.take().into_iter().flatten();
+    let mut members = SetMembers {
+        source: &source,
+        scenario_text,
+        roce_keys,
+    };
+    declare::members(count, (&mut sources, &mut sinks), &mut members, collectives)
+}
+
+/// A collective set's members, validated as the same `[[collective]]` table would be
+/// ([`declare::Members`]).
+struct SetMembers<'a, 'b> {
+    source: &'b SourceCollectiveSet,
+    scenario_text: &'b str,
+    roce_keys: &'a mut Vec<RoceTrafficKey>,
+}
+
+impl declare::Members<CompileError> for SetMembers<'_, '_> {
+    fn member(
+        &mut self,
+        sources: Option<Vec<u64>>,
+        sinks: Option<Vec<u64>>,
+    ) -> Result<CollectiveKey, CompileError> {
+        let source = self.source;
         let mut key = collective_key(
             &source.collective_type,
             source.flow_type.as_deref(),
             source.flow_count,
-            sources.next(),
-            sinks.next(),
+            sources,
+            sinks,
             source.priority,
             source.first_flow_id,
             source.routing.as_ref(),
@@ -2864,16 +2905,21 @@ fn expand_collective_set(
             None,
             source.traffic.clone(),
             false,
-            scenario_text,
-            roce_keys,
+            self.scenario_text,
+            self.roce_keys,
         )?;
         // Each member is shaped as the same `[[collective]]` block without `channels`, `chunk`
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
         shape_collective(&mut key, None, None, None)?;
-        collectives.push(key);
+        Ok(key)
     }
-    Ok(())
+}
+
+impl declare::Rows for std::iter::Flatten<std::option::IntoIter<Vec<Vec<u64>>>> {
+    fn next(&mut self) -> Option<Vec<u64>> {
+        Iterator::next(self)
+    }
 }
 
 /// Parses and validates a `[flow.traffic.dcqcn]` table: the controller and pacer of a DCQCN flow
@@ -4812,8 +4858,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     payload,
                 }
             };
-            let local = compute.local.resolve(&flow_ids, &mut stage_joins)?;
-            let inbound = compute.inbound.resolve(&flow_ids, &mut stage_joins)?;
+            let local = flow_ids.resolve(&compute.local, &mut stage_joins)?;
+            let inbound = flow_ids.resolve(&compute.inbound, &mut stage_joins)?;
             generators_by_source
                 .get_mut(&source)
                 .expect("every source host's tables were counted")
@@ -5944,29 +5990,7 @@ fn collective_stage_record(
     flow_ids: &CanonicalFlowIds<'_>,
     stage_joins: &mut Vec<FlowId>,
 ) -> Result<(CollectiveStageIdentity, StageDependencies), CompileError> {
-    Ok((
-        CollectiveStageIdentity {
-            collective_id: stage.collective_id,
-            algorithm: stage.algorithm,
-            channel: stage.position.channel,
-            group_size: stage.group_size,
-            declared_total_bytes: stage.declared_total_bytes,
-            rank: stage.position.rank,
-            phase: stage.position.phase,
-            step: stage.position.step,
-            chunk_policy: stage.chunk_policy,
-            channel_policy: stage.channel_policy,
-            chunk_offset_bytes: stage.chunk_offset_bytes,
-            chunk_bytes: stage.chunk_bytes,
-        },
-        StageDependencies {
-            local: stage.local.resolve(flow_ids, stage_joins)?,
-            inbound: stage.inbound.resolve(flow_ids, stage_joins)?,
-            inbound_predecessor_bytes: stage.inbound_predecessor_bytes,
-            inbound_bytes_received: 0,
-            local_completed: 0,
-        },
-    ))
+    identities::record(flow_ids, stage, stage_joins).map_err(unstored)
 }
 
 /// Model a collective message between ranks on one server as a delayed notification. The NVLink
@@ -6127,28 +6151,46 @@ fn single_server_delays<const CAPTURE: bool>(
             }
         })
     })?;
-    let mut remaining = Vec::with_capacity(collectives.len());
-    for ((index, key), delay) in collectives.into_iter().enumerate().zip(delays) {
-        let Some(duration_ns) = delay else {
-            remaining.push(key);
-            continue;
-        };
-        // Preserve the pre-fold declaration for the compute id assigned after sorting.
-        let original = CAPTURE.then(|| key.clone());
-        let name = key
-            .name
-            .unwrap_or_else(|| format!("\u{0}single-server collective {index}"));
-        if let Some(original) = original {
-            folded.insert(name.clone(), original);
+    if CAPTURE {
+        // Preserve each folded ring's pre-fold declaration for the compute id assigned after
+        // sorting.
+        for (index, key) in collectives.iter().enumerate() {
+            if delays[index].is_some() {
+                folded.insert(FoldNames.name_of(key, index), key.clone());
+            }
         }
-        computes.push(ComputeKey {
-            name,
-            hosts: key.sources,
-            duration_ns,
-            after: key.after,
-        });
     }
-    Ok(remaining)
+    Ok(plan::fold(
+        &mut collectives.into_iter(),
+        &delays,
+        &FoldNames,
+        computes,
+    ))
+}
+
+/// The internal names of unnamed folded rings ([`plan::Fresh`]).
+struct FoldNames;
+
+impl FoldNames {
+    /// A folded ring's name: its own, or the internal one.
+    fn name_of(&self, key: &CollectiveKey, index: usize) -> String {
+        match &key.name {
+            Some(name) => name.clone(),
+            None => plan::Fresh::name(self, index),
+        }
+    }
+}
+
+impl plan::Fresh for FoldNames {
+    fn name(&self, index: usize) -> String {
+        format!("\u{0}single-server collective {index}")
+    }
+}
+
+impl plan::Keys for std::vec::IntoIter<CollectiveKey> {
+    fn next(&mut self) -> CollectiveKey {
+        Iterator::next(self).expect("the fold gives every collective a delay or none")
+    }
 }
 
 /// The canonically ordered flow inputs and the collective keys their stage keys index.
@@ -6297,58 +6339,26 @@ fn canonical_flows<const CAPTURE: bool>(
     flows
         .try_reserve_exact(stages)
         .map_err(|error| CompileError::Invalid(format!("stage table is too large: {error}")))?;
-    let mut collective_duplicates = vec![0_u64; collective_table.len()];
-    let mut next_collective_id = 0_u64;
-    let mut seeded = Vec::new();
-    let mut stage_streams = Vec::new();
-    for semantic in &collectives {
-        let collective = collective_ordinal(&collective_table, semantic);
-        let duplicate = &mut collective_duplicates[collective as usize];
-        let duplicate_ordinal = *duplicate;
-        *duplicate = duplicate.checked_add(1).ok_or_else(|| {
-            CompileError::Invalid("duplicate collective ordinal overflow".to_owned())
-        })?;
-        let collective_id = next_collective_id;
-        next_collective_id = next_collective_id
-            .checked_add(1)
-            .ok_or_else(|| CompileError::Invalid("collective identity exceeds u64".to_owned()))?;
-        let first_stage = flows.len();
-        flows = expand_collective(
-            flows,
-            &plan,
-            semantic,
-            collective,
-            duplicate_ordinal,
-            collective_id,
-        )?;
-        // A seeded group can route every copy to its source. Only operations
-        // with transport stages appear in the image's matrix and stream tables.
-        if flows.len() == first_stage {
-            continue;
+    let identities::Expanded {
+        mut flows,
+        seeded,
+        streams: stage_streams,
+    } = identities::expand(
+        &plan,
+        &Declared {
+            collectives: &collectives,
+            table: &collective_table,
+            streams,
+        },
+        &computes,
+        (flows, collective_table.len()),
+    )
+    .map_err(|refusal| match refusal {
+        identities::Unexpanded::GroupSize => {
+            CompileError::Invalid("collective group size exceeds u32".to_owned())
         }
-        if let Some(&matrix) = semantic.seeded() {
-            seeded.push(days_executor::SeededCollective {
-                collective_id,
-                matrix,
-            });
-        }
-        if let Some(&stream) = semantic.name.as_ref().and_then(|name| streams.get(name)) {
-            stage_streams.push(days_executor::StageStream {
-                operation: days_executor::StageOperation::Collective(collective_id),
-                stream,
-            });
-        }
-    }
-    for (compute_id, compute) in computes.iter().enumerate() {
-        flows =
-            entries::compute(flows, &plan, compute, compute_id as u64).map_err(join_overflow)?;
-        if let Some(&stream) = streams.get(&compute.name) {
-            stage_streams.push(days_executor::StageStream {
-                operation: days_executor::StageOperation::Compute(compute_id as u64),
-                stream,
-            });
-        }
-    }
+        identities::Unexpanded::Join => join_overflow(entries::Overflow),
+    })?;
 
     debug_assert_eq!(
         flows.len(),
@@ -6443,37 +6453,30 @@ fn join_overflow(_: entries::Overflow) -> CompileError {
     CompileError::Invalid("inbound join bytes exceed u64".to_owned())
 }
 
-/// Expands one collective into its stages ([`stages::expand`]): rings per channel and phase, an
-/// all-to-all's ordered pairs, or a send/recv's one message. A root (step one of the first
-/// phase, every all-to-all pair, the send) waits for the groups the collective follows. A
-/// collective without stages builds no rank table for them.
-fn expand_collective(
-    flows: Vec<FlowInput>,
-    plan: &StagePlan<'_>,
-    semantic: &CollectiveKey,
-    collective: u64,
-    duplicate_ordinal: u64,
-    collective_id: u64,
-) -> Result<Vec<FlowInput>, CompileError> {
-    if semantic.flow_count <= 1 || stages::total_bytes(semantic) == 0 {
-        return Ok(flows);
+/// The collectives in key order and their tables ([`identities::Collectives`]).
+struct Declared<'a> {
+    collectives: &'a [CollectiveKey],
+    /// The distinct keys, sorted.
+    table: &'a [CollectiveKey],
+    streams: &'a BTreeMap<String, u32>,
+}
+
+impl identities::Collectives for Declared<'_> {
+    fn count(&self) -> usize {
+        self.collectives.len()
     }
-    let entries = entries::Entries {
-        groups: plan,
-        after: &semantic.after,
-        ranks: entries::ranks(plan, &semantic.after, &semantic.sources),
-        hosts: &semantic.sources,
-    };
-    let group_size = u32::try_from(semantic.flow_count)
-        .map_err(|_| CompileError::Invalid("collective group size exceeds u32".to_owned()))?;
-    let stamp = stages::Stamp {
-        collective,
-        duplicate_ordinal,
-        collective_id,
-        group_size,
-    };
-    stages::expand(flows, (semantic, plan.layout(collective), stamp), &entries)
-        .map_err(join_overflow)
+
+    fn key(&self, index: usize) -> &CollectiveKey {
+        &self.collectives[index]
+    }
+
+    fn ordinal(&self, index: usize) -> u64 {
+        collective_ordinal(self.table, &self.collectives[index])
+    }
+
+    fn stream(&self, name: &String) -> Option<u32> {
+        self.streams.get(name).copied()
+    }
 }
 
 /// A named stage group that `after` fields may reference.
@@ -6483,32 +6486,71 @@ enum StageGroup<'a> {
     Compute(&'a ComputeKey),
 }
 
-fn stage_group_index<'a>(
+/// The stage groups in order, collectives then compute groups ([`plan::Plan`]).
+struct GroupPlan<'a> {
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
-) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
-    let mut groups = BTreeMap::new();
-    let named = collectives
-        .iter()
-        .filter_map(|collective| {
-            collective
-                .name
-                .as_ref()
-                .map(|name| (name, StageGroup::Collective(collective)))
-        })
-        .chain(
-            computes
-                .iter()
-                .map(|compute| (&compute.name, StageGroup::Compute(compute))),
-        );
-    for (name, group) in named {
-        if groups.insert(name.as_str(), group).is_some() {
-            return Err(CompileError::Invalid(format!(
-                "stage group name `{name}` is used more than once"
-            )));
+}
+
+impl<'a> GroupPlan<'a> {
+    /// Group `group`, by kind.
+    fn group(&self, group: usize) -> StageGroup<'a> {
+        match self.collectives.get(group) {
+            Some(collective) => StageGroup::Collective(collective),
+            None => StageGroup::Compute(&self.computes[group - self.collectives.len()]),
         }
     }
-    Ok(groups)
+}
+
+impl plan::Plan for GroupPlan<'_> {
+    fn count(&self) -> usize {
+        self.collectives.len() + self.computes.len()
+    }
+
+    fn name(&self, group: usize) -> Option<&String> {
+        match self.group(group) {
+            StageGroup::Collective(collective) => collective.name.as_ref(),
+            StageGroup::Compute(compute) => Some(&compute.name),
+        }
+    }
+
+    fn hosts(&self, group: usize) -> &[u64] {
+        match self.group(group) {
+            StageGroup::Collective(collective) => &collective.sources,
+            StageGroup::Compute(compute) => &compute.hosts,
+        }
+    }
+
+    fn algorithm(&self, group: usize) -> Option<CollectiveAlgorithm> {
+        match self.group(group) {
+            StageGroup::Collective(collective) => Some(collective.algorithm),
+            StageGroup::Compute(_) => None,
+        }
+    }
+
+    fn after(&self, group: usize) -> &[String] {
+        afters_of(&self.group(group))
+    }
+}
+
+/// The stage groups by name ([`plan::Names`]).
+struct GroupNames<'a, 'b> {
+    plan: &'b GroupPlan<'a>,
+    groups: BTreeMap<&'a str, StageGroup<'a>>,
+}
+
+impl plan::Names for GroupNames<'_, '_> {
+    fn insert(&mut self, group: usize) -> bool {
+        let group = self.plan.group(group);
+        let name = match group {
+            StageGroup::Collective(collective) => collective
+                .name
+                .as_deref()
+                .expect("only named groups are added"),
+            StageGroup::Compute(compute) => compute.name.as_str(),
+        };
+        self.groups.insert(name, group).is_none()
+    }
 }
 
 /// The stage groups by name, for the `after` rules ([`groups::dependent`]).
@@ -6580,32 +6622,34 @@ fn resolve_stage_groups<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
 ) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
-    let groups = stage_group_index(collectives, computes)?;
+    let plan = GroupPlan {
+        collectives,
+        computes,
+    };
+    let mut names = GroupNames {
+        plan: &plan,
+        groups: BTreeMap::new(),
+    };
+    plan::index(&plan, &mut names).map_err(|group| {
+        let name = plan::Plan::name(&plan, group).expect("only named groups are added");
+        CompileError::Invalid(format!("stage group name `{name}` is used more than once"))
+    })?;
+    let groups = names.groups;
     let lookup = GroupLookup { groups: &groups };
-    // A collective with dependencies must list at least one compute group.
-    let dependents = collectives
-        .iter()
-        .map(|collective| {
-            (
+    let edges = plan::check_all(&plan, &lookup).map_err(|(group, refusal)| {
+        let (kind, label, hosts, algorithm) = match plan.group(group) {
+            StageGroup::Collective(collective) => (
                 "collective",
                 collective.name.as_deref().unwrap_or("<unnamed>"),
                 &collective.sources[..],
                 Some(collective.algorithm),
-                collective.after.as_ref(),
-            )
-        })
-        .chain(computes.iter().map(|compute| {
-            (
-                "compute",
-                compute.name.as_str(),
-                &compute.hosts[..],
-                None,
-                compute.after.as_ref(),
-            )
-        }));
-    for (kind, label, hosts, algorithm, after) in dependents {
-        let names = after_names(after);
-        groups::check(&lookup, hosts, algorithm, names).map_err(|refusal| match refusal {
+            ),
+            StageGroup::Compute(compute) => {
+                ("compute", compute.name.as_str(), &compute.hosts[..], None)
+            }
+        };
+        let names = plan::Plan::after(&plan, group);
+        match refusal {
             groups::Unmet::Repeated(index) => CompileError::Invalid(format!(
                 "{kind} `{label}` names stage group `{}` more than once",
                 names[index]
@@ -6637,9 +6681,10 @@ fn resolve_stage_groups<'a>(
                 "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
                 names[0]
             )),
-        })?;
-    }
-    if groups.values().all(|group| afters_of(group).is_empty()) {
+        }
+    })?;
+    // Only named groups can be listed, so only their edges can close a cycle.
+    if !edges {
         return Ok(groups);
     }
     let graph = GroupGraph {

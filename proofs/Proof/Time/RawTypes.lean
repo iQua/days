@@ -658,22 +658,6 @@ structure image.FlowGeneratorState where
   feedback : image.GeneratorFeedbackState
   kind : image.FlowGeneratorKind
 
-/-- [days_executor::image::TcpReceiveRange]
-    Source: 'executor/src/image.rs', lines 1111:0-1114:1
-    Visibility: public -/
-structure image.TcpReceiveRange where
-  start : Std.U64
-  «end» : Std.U64
-
-/-- [days_executor::image::TcpReceiverState]
-    Source: 'executor/src/image.rs', lines 1118:0-1123:1
-    Visibility: public -/
-structure image.TcpReceiverState where
-  flow : event.FlowId
-  ack_size_bytes : Std.U64
-  next_expected_sequence : Std.U64
-  out_of_order : alloc.vec.Vec image.TcpReceiveRange
-
 /-- [days_executor::image::PacketDescriptor]
     Source: 'executor/src/image.rs', lines 1183:0-1190:1
     Visibility: public -/
@@ -1618,12 +1602,12 @@ def scalar.pfc.Response.finish.closure :=
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
 /-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3421:37-3421:60 -/
+    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
 @[reducible]
 def scalar.roce_sender_record.closure_1 := Unit
 
 /-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3420:44-3420:74 -/
+    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
 @[reducible]
 def scalar.roce_sender_record.closure := Unit
 
@@ -1974,26 +1958,6 @@ structure scalar.wfq.Tags (Self : Type _) (Fraction : Type _) where
     × Self)
   erase : Self → event.PayloadId → Result ((Option Fraction) × Self)
 
-/-- [days_executor::tcp_ledger::TcpSegmentConflict]
-    Source: 'executor/src/tcp_ledger.rs', lines 10:0-15:1 -/
-structure tcp_ledger.TcpSegmentConflict where
-  flow : event.FlowId
-  sequence : Std.U64
-  original_size_bytes : Std.U64
-  replacement_size_bytes : Std.U64
-
-/-- Trait declaration: [days_executor::tcp_ledger::Segments]
-    Source: 'executor/src/tcp_ledger.rs', lines 161:0-172:1 -/
-structure tcp_ledger.Segments (Self : Type _) where
-  split_off : Self → Std.U64 → Result (Self × Self)
-  pop_last : Self → Result ((Option (Std.U64 × image.PacketDescriptor)) ×
-    Self)
-  get : Self → Std.U64 → Result (Option image.PacketDescriptor)
-  insert : Self → Std.U64 → image.PacketDescriptor → Result ((Option
-    image.PacketDescriptor) × Self)
-  first_from : Self → Std.U64 → Result (Option (Std.U64 ×
-    image.PacketDescriptor))
-
 /-- [days_executor::validate::control::Window]
     Source: 'executor/src/validate/control.rs', lines 16:0-21:1 -/
 structure validate.control.Window where
@@ -2014,7 +1978,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 7951:0-7955:1 -/
+    Source: 'executor/src/validate.rs', lines 7936:0-7940:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -2109,14 +2073,14 @@ inductive validate.credit.BalanceError where
 | Mismatch : Std.U128 → validate.credit.BalanceError
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 8472:0-8475:1 -/
+    Source: 'executor/src/validate.rs', lines 8461:0-8464:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
 | Frames : validate.CountError
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 5782:0-5785:1 -/
+    Source: 'executor/src/validate.rs', lines 5767:0-5770:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
@@ -2127,6 +2091,55 @@ structure validate.PacketPosition where
 def validate.parked.visit_parked.closure (T0 : Type _) (T1 : Type _) (T2 :
   Type _) :=
 Unit
+
+/-- [days_executor::validate::partitions::Shape]
+    Source: 'executor/src/validate/partitions.rs', lines 18:0-24:1 -/
+structure validate.partitions.Shape where
+  algorithm : image.CollectiveAlgorithm
+  group_size : Std.U32
+  declared_total_bytes : Std.U64
+  chunk_policy : image.CollectiveChunkPolicy
+  channel_policy : image.CollectiveChannelPolicy
+
+/-- Trait declaration: [days_executor::validate::partitions::Tally]
+    Source: 'executor/src/validate/partitions.rs', lines 27:0-36:1 -/
+structure validate.partitions.Tally (Self : Type _) where
+  stage : Self → Std.U32 → Result Self
+  size : Self → Std.U64 → Result Self
+  bounds : Self → Std.U32 → Result (Option (Std.U64 × Std.U64))
+  propagate : Self → Std.U32 → (Std.U64 × Std.U64) → Result (Bool ×
+    Self)
+
+/-- [days_executor::validate::partitions::Unrecorded]
+    Source: 'executor/src/validate/partitions.rs', lines 39:0-46:1 -/
+@[discriminant isize]
+inductive validate.partitions.Unrecorded where
+| Metadata : validate.partitions.Unrecorded
+| Bounds : Std.U32 → validate.partitions.Unrecorded
+| Copies : validate.partitions.Unrecorded
+
+/-- Trait declaration: [days_executor::validate::partitions::Summary]
+    Source: 'executor/src/validate/partitions.rs', lines 103:0-122:1 -/
+structure validate.partitions.Summary (Self : Type _) where
+  channels : Self → Result Std.U64
+  contiguous : Self → Result Bool
+  stages : Self → Result Std.U64
+  every_channel : Self → Std.U64 → Result Bool
+  every_size : Self → Std.U64 → Result Bool
+  owners : Self → Result Std.U64
+  copied : Self → Result Std.U64
+  every_copy : Self → Std.U64 → Result Bool
+  bounds_of : Self → Std.U32 → Result (Option (Std.U64 × Std.U64))
+
+/-- [days_executor::validate::partitions::Unpartitioned]
+    Source: 'executor/src/validate/partitions.rs', lines 125:0-136:1 -/
+@[discriminant isize]
+inductive validate.partitions.Unpartitioned where
+| Pairs : validate.partitions.Unpartitioned
+| Message : validate.partitions.Unpartitioned
+| Channels : validate.partitions.Unpartitioned
+| Owners : Std.U64 → validate.partitions.Unpartitioned
+| Total : Std.U32 → validate.partitions.Unpartitioned
 
 /-- Trait declaration: [days_executor::validate::pfc::forecast::Transport]
     Source: 'executor/src/validate/pfc/forecast.rs', lines 17:0-23:1 -/
@@ -2339,35 +2352,6 @@ def validate.source.rate_remaining.closure := Std.U64
 inductive validate.sp.OrderError where
 | Empty : validate.sp.OrderError
 | Inversion : event.PayloadId → validate.sp.OrderError
-
-/-- [days_executor::validate::tcp::ReceiveRefusal]
-    Source: 'executor/src/validate/tcp.rs', lines 9:0-15:1 -/
-@[discriminant isize]
-inductive validate.tcp.ReceiveRefusal where
-| Frontier : validate.tcp.ReceiveRefusal
-| Range : Std.U64 → Std.U64 → Std.U64 → validate.tcp.ReceiveRefusal
-
-/-- [days_executor::validate::tcp::LedgerGap]
-    Source: 'executor/src/validate/tcp.rs', lines 46:0-52:1 -/
-@[discriminant isize]
-inductive validate.tcp.LedgerGap where
-| Missing : Std.U64 → validate.tcp.LedgerGap
-| Overflow : Std.U64 → validate.tcp.LedgerGap
-
-/-- [days_executor::validate::tcp::trigger_bound::{closure}]
-    Source: 'executor/src/validate/tcp.rs', lines 108:18-108:56 -/
-@[reducible]
-def validate.tcp.trigger_bound.closure := Std.U64
-
-/-- [days_executor::validate::tcp::attempt_bound::{closure#1}]
-    Source: 'executor/src/validate/tcp.rs', lines 136:18-136:54 -/
-@[reducible]
-def validate.tcp.attempt_bound.closure_1 := Std.U64
-
-/-- [days_executor::validate::tcp::attempt_bound::{closure}]
-    Source: 'executor/src/validate/tcp.rs', lines 135:18-135:46 -/
-@[reducible]
-def validate.tcp.attempt_bound.closure := Unit
 
 /-- [days_executor::validate::wfq::BypassRefusal]
     Source: 'executor/src/validate/wfq.rs', lines 8:0-11:1 -/

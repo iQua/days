@@ -377,11 +377,23 @@ and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
 specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
 meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
 each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
+[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans (unnamed collectives' lists checked against them),
+[the single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
+`after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
+`j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
+[the flow order and joins](Proof/Collective/Joins.lean) check the canonical order and store
+each stage's predecessors as ascending distinct runs, and [the declarations](Proof/Collective/Declare.lean)
+name a typed workload's operations `@i` with their hosts, `after` names, ring-next sinks and
+chunk choice and give a set's members their rows, against [the flow](Proof/Collective/FlowSpec.lean)
+and [workload](Proof/Collective/WorkloadSpec.lean) specifications.
+[The executor's partition check](Proof/Collective/Partition.lean) records each stage and accepts
+a collective exactly when its stages form [the specified partition](Proof/Collective/PartitionSpec.lean).
 The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, group-table, matrix,
-admission-tool and node boundaries, the `2^31` rank and channel limits and the
-remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
+admission-tool, node, name-table, ordinal and join boundaries, the `2^31` rank and channel
+limits and the remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
 of every algorithm and chunk policy, the fixture's seven declarations and its
-89 descriptors. Run `./proofs/mutate-collective.sh` separately for the mutation
+89 descriptors, and [39 live entry waits](Proof/Collective/DependencyWitness.lean) of an
+admissible 12-group plan. Run `./proofs/mutate-collective.sh` separately for the mutation
 tests.
 
 ## Strict priority
@@ -470,6 +482,8 @@ tick. It also states the host queue's injection order.
   (`rate_refines`). [Transport](Proof/Source/Transport.lean) proves it
   agrees with the quanta tick LeanGuard replays over rate records and
   captured transport senders (`rate_guarded`).
+  [Replay](Proof/Source/Replay.lean) proves the same for the constant step
+  and LeanGuard's constant replay (`replay_emit`, `constant_replayed`).
 - [Inject](Proof/Source/Inject.lean) characterizes the injection position on
   every queue (`position_eq`), and [Order](Proof/Source/Order.lean) proves
   it is `SourceSpec.inject` on a queue in injection order (`place_sorted`).
@@ -477,10 +491,15 @@ tick. It also states the host queue's injection order.
   [RateAdmitted](Proof/Source/RateAdmitted.lean) prove the validator admits
   only consistent generators with the steps' premises and the remaining
   packet counts; [Preserve](Proof/Source/Preserve.lean) proves each step
-  keeps them. The [ledger](Proof/Source/ASSUMPTIONS.md) lists the wiring,
-  the one documented limit and the two open items (lowering and the
-  remaining-tick bounds).
-- `tests/source_witness.rs` feeds nine captured steps of two real runs to
+  keeps them. [Lowering](Proof/Source/Lowering.lean) proves that the
+  extracted `scenario::compile::packet_count` is the validator's constant
+  total and that the fresh constant source lowering builds passes the
+  three constant checks and starts as `SourceSpec.Constant.start`
+  (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
+  the wiring, the one documented limit and the open remaining-tick
+  bounds.
+- `tests/source_witness.rs` feeds nine captured steps of two real runs,
+  and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
 

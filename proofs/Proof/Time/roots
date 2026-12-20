@@ -195,3 +195,5 @@ validate::tcp::ledger_cover
 validate::tcp::trigger_bound
 validate::tcp::install_bound
 validate::tcp::attempt_bound
+validate::partitions::observe
+validate::partitions::judge

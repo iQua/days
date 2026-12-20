@@ -44,11 +44,13 @@ CPU-1 and CPU-16 exercise the same backend.
   zero known counterexamples for the constant arrival, the rational rate
   tick on the bucket its credit represents, the injection count and claim,
   the host injection position, and the validator's admission and remaining
-  counts, and the rate tick agrees with LeanGuard's replayed tick. The
-  handlers' lookups and the order of their effects are reviewed wiring. An
-  imported rate credit within two ticks of `u128::MAX` is a documented
-  limit. Lowering to admitted sources and the remaining-tick bounds are
-  open.
+  counts, lowering's constant count and the admission of the fresh
+  constant source it builds, and the constant step and the rate tick agree
+  with LeanGuard's replayed steps. The handlers' lookups and the order of
+  their effects, and the lowering loop's construction of the fresh state,
+  are reviewed wiring. An imported rate credit within two ticks of
+  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
+  the DCQCN row.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps
@@ -137,11 +139,16 @@ CPU-1 and CPU-16 exercise the same backend.
   identity, nodes, priority and feedback class; and for the dependency
   rules, the cycle check and, in an admissible plan, every root's and
   compute stage's entry waits.
-  The resolved group table, the seeded matrix, sorting, the seeded table's
-  own admission and the configured hosts are boundary traits. Up to `2^31`
-  ranks and channels is a documented limit. Collective IDs, the flow sort,
-  the group-name table, the single-server fold's names and the partition
-  validator are outside it.
+  Group resolution accepts exactly the admissible plans (unnamed
+  collectives' lists checked against them); collective and
+  compute identities, duplicate ordinals, the seeded and stream tables, the
+  canonical flow order, stage joins, the single-server fold's names and the
+  AICB and set declarations are covered too.
+  The resolved group table, the seeded matrix, sorting, binary search, the
+  name table, the seeded table's own admission and the configured hosts are
+  boundary traits. Up to `2^31` ranks and channels is a documented limit.
+  The executor's partition check accepts exactly the aggregates that form
+  the specified partition; its map glue and the seeded-table check are tested.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of
