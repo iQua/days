@@ -4,10 +4,10 @@ imports = [
   "Proof.Tcp.BankModel", "Proof.Tcp.Index", "Proof.Tcp.Window", "Proof.Tcp.Initial", "Proof.Tcp.Arrival", "Proof.Tcp.Retry",
   "Proof.Tcp.Issue", "Proof.Tcp.ImportValid", "Proof.Tcp.Replay",
   "Proof.Tcp.Enqueue",
-  "Proof.Tcp.Trace",
+  "Proof.Tcp.Trace", "Proof.Tcp.ReplayWitness",
 ]
 checks = [
-  { test = "tcp_witness", expect = ["PASS 21 TCP transitions"] },
+  { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
   { test = "tcp_stream_witness", expect = ["PASS 6 TCP receivers, 54 TCP ledgers"] },
 ]
 
@@ -220,4 +220,16 @@ results = [
   "TcpProof.Log.save_aligned",
   "TcpProof.Log.replay",
   "TcpProof.Log.fresh_replay",
+  "TcpHostWitness.initial_valid",
+  "TcpHostWitness.running_valid",
+  "TcpHostWitness.running_timed",
+  "TcpHostWitness.initial_tiles",
+  "TcpHostWitness.sent_tiles",
+  "TcpHostWitness.initial_applies",
+  "TcpHostWitness.ack_applies",
+  "TcpHostWitness.plan_applies",
+  "TcpHostWitness.one_tick",
+  "TcpHostWitness.bound_applies",
+  "TcpHostWitness.replay_applies",
+  "TcpHostWitness.applies",
 ]
