@@ -18,8 +18,8 @@ theorem entry_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups :
     (hnd : g.hosts.Nodup) (a : Option scenario.compile.AfterGroups) (ha : afterNamesOf a = g.after)
     (R : scenario.compile.entries.AfterRanks) (hR : RanksIs GI groups (hostsOf P) g.after g.hosts R)
     (rank : U32) (host : U64) (hr : rank.val < g.hosts.length) (hh : g.hosts[rank.val]! = host.val)
-    (roomL : (entryModel P depth g host.val).1.length + 2 ^ 33 < Usize.max)
-    (roomI : (entryModel P depth g host.val).2.length + 2 ^ 33 < Usize.max) :
+    (roomL : (entryModel P depth g host.val).1.length + 2 ^ 31 < Usize.max)
+    (roomI : (entryModel P depth g host.val).2.length + 2 ^ 31 < Usize.max) :
     ∃ res, scenario.compile.entries.entry GI groups a R (rank, host) = ok res ∧
       Out ordOf (entryModel P depth g host.val) res ∧
       EntryWaits P g.after host.val (entryModel P depth g host.val).1
@@ -82,8 +82,8 @@ theorem roots_entries {G : Type} {GI : scenario.compile.entries.Groups G} {group
     (key : Key) (layout : Layout) (S : U64) (hco : CollOk q C key layout S)
     (R : scenario.compile.entries.AfterRanks)
     (hR : scenario.compile.entries.ranks GI groups key.after (alloc.vec.Vec.deref key.sources) = ok R)
-    (room : ∀ r < C.n, (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 33 < Usize.max ∧
-      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 33 < Usize.max) :
+    (room : ∀ r < C.n, (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 31 < Usize.max ∧
+      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 31 < Usize.max) :
     ∃ ent : Nat → core.result.Result Waits scenario.compile.entries.Overflow,
       (∀ r : U32, r.val < key.flow_count.val →
         (scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow GI).entry
@@ -167,8 +167,8 @@ theorem ring_lowers_rooted {G T0 : Type} {GI : scenario.compile.entries.Groups G
     (key : Key) (layout0 : Layout) (S : U64) (hco : CollOk q C key layout0 S)
     (R : scenario.compile.entries.AfterRanks)
     (hR : scenario.compile.entries.ranks GI groups key.after (alloc.vec.Vec.deref key.sources) = ok R)
-    (room : ∀ r < C.n, (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 33 < Usize.max ∧
-      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 33 < Usize.max)
+    (room : ∀ r < C.n, (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 31 < Usize.max ∧
+      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 31 < Usize.max)
     (MatricesInst : scenario.compile.stages.Matrices T0) (matrices : T0)
     (hring : (algOf key.algorithm).phases ≠ []) (stamp : Stamp)
     (hstamp : stamp.group_size.val = key.flow_count.val) (flows : alloc.vec.Vec Flow)
@@ -288,8 +288,8 @@ theorem compute_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups
     (ha : afterNamesOf ck.after = q.after) (id : U64) (flows : alloc.vec.Vec Flow)
     (hcap : flows.val.length + q.hosts.length ≤ Usize.max)
     (room : ∀ r < q.hosts.length,
-      (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 33 < Usize.max ∧
-      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 33 < Usize.max) :
+      (entryModel P depth q q.hosts[r]!).1.length + 2 ^ 31 < Usize.max ∧
+      (entryModel P depth q q.hosts[r]!).2.length + 2 ^ 31 < Usize.max) :
     ∃ ent : Nat → core.result.Result Waits scenario.compile.entries.Overflow,
       (∀ r < q.hosts.length,
         Out ordOf (entryModel P depth q q.hosts[r]!) (ent r) ∧
@@ -378,8 +378,8 @@ def EntriesFor {G : Type} (GI : scenario.compile.entries.Groups G) (groups : G) 
   ∀ (a : Option scenario.compile.AfterGroups), afterNamesOf a = g.after →
     ∀ (R : scenario.compile.entries.AfterRanks), RanksIs GI groups (hostsOf P) g.after g.hosts R →
     ∀ (rank : U32) (host : U64), rank.val < g.hosts.length → g.hosts[rank.val]! = host.val →
-    (entryModel P depth g host.val).1.length + 2 ^ 33 < Usize.max →
-    (entryModel P depth g host.val).2.length + 2 ^ 33 < Usize.max →
+    (entryModel P depth g host.val).1.length + 2 ^ 31 < Usize.max →
+    (entryModel P depth g host.val).2.length + 2 ^ 31 < Usize.max →
     ∃ res, scenario.compile.entries.entry GI groups a R (rank, host) = ok res ∧
       Out ordOf (entryModel P depth g host.val) res ∧
       EntryWaits P g.after host.val (entryModel P depth g host.val).1
@@ -390,8 +390,9 @@ dependent that follows the plan, including unnamed collectives and compute group
 theorem entry_admissible {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} (hG : GroupsOk GI groups P ordOf) (hA : Admissible P)
     (hnd : ∀ q ∈ P, q.hosts.Nodup) (hs : ∀ q ∈ P, q.hosts.length ≤ 2 ^ 31) :
-    ∃ depth, ∀ g : Group, Follows P g → g.hosts.Nodup → EntriesFor GI groups P ordOf depth g := by
+    ∃ depth, PlanOk P depth ∧
+      ∀ g : Group, Follows P g → g.hosts.Nodup → EntriesFor GI groups P ordOf depth g := by
   obtain ⟨depth, hP⟩ := planOk_of_admissible hA hnd hs
-  exact ⟨depth, fun g hg hh => entry_spec hG hP (keyOk_inj hG.ordInj hP.unique) g hg hh⟩
+  exact ⟨depth, hP, fun g hg hh => entry_spec hG hP (keyOk_inj hG.ordInj hP.unique) g hg hh⟩
 
 end CollectiveProof

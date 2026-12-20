@@ -1,12 +1,9 @@
-import Proof.Collective.Entry
+import Proof.Collective.DependencyTable
 
-/-! CI lowers `tests/fixtures/dependency_witness.toml` and compares its plan and the entry waits
-of every collective root and compute stage with this instance. The captured plan is admissible
-(`DependencySpec.Admissible`) with distinct hosts per group within the limits, so
-`entry_admissible`'s plan premises hold for it; every captured entry is the walk model's waits at
-its group and host (up to order), so its local waits are the specification's `Local` stages, its
-inbound stages and bytes are the model's, and for any group table meeting the boundary contract
-`GroupsOk` the entries are the specification's `Waits`. -/
+/-! CI lowers `tests/fixtures/dependency_witness.toml` and compares all 12 groups and 39
+entries to this capture. The table below meets the entire groups contract. The captured
+local and inbound keys (including their bytes) are the specification's waits at each host.
+The same table also instantiates the extracted entry theorem. -/
 
 namespace DependencyWitness
 
@@ -39,49 +36,16 @@ structure Entry where
   bytes : Nat
   deriving Repr, DecidableEq
 
-/-- One captured stage group: name, hosts in rank order, `after` names, and for a collective its
-algorithm (AllGather, ReduceScatter, all-reduce, all-to-all, send/recv from 0), size, chunk
-policy (EqualRemainderLast, UniformFloor, seeded from 0), channel rings and pair sizes. -/
-structure GroupRow where
-  label : String
-  hosts : List Nat
-  after : List String
-  compute : Bool
-  algorithm : Nat
-  total : Nat
-  chunk : Nat
-  channels : List (List Nat)
-  pairs : List Nat
-  deriving Repr, DecidableEq
-
 structure Capture where
   groups : List GroupRow
   entries : List Entry
   deriving Repr, DecidableEq
-
-def algorithmOf : Nat → Algorithm
-  | 0 => .allGather
-  | 1 => .reduceScatter
-  | 2 => .allReduce
-  | 3 => .allToAll
-  | _ => .sendRecv
 
 def phaseOf : Nat → Phase
   | 0 => .reduceScatter
   | 1 => .allGather
   | 2 => .allToAll
   | _ => .sendRecv
-
-def chunkOf : Nat → Chunk
-  | 0 => .equalRemainderLast
-  | 1 => .uniformFloor
-  | _ => .seeded
-
-/-- The specification group a captured row is. -/
-def groupOf (g : GroupRow) : Group :=
-  ⟨g.label, g.hosts, g.after, if g.compute then .compute else
-    .collective ⟨algorithmOf g.algorithm, g.hosts.length, g.total, chunkOf g.chunk, g.channels,
-      g.pairs⟩⟩
 
 def planOf (c : Capture) : Plan := c.groups.map groupOf
 
@@ -177,71 +141,22 @@ noncomputable instance (P : Plan) (depth : String → Nat) (e : Entry) :
     Decidable (EntryMatches P depth e) := by
   unfold EntryMatches; split <;> infer_instance
 
-/-- Everything the dependency theorems say about the capture: the plan is admissible with
-distinct hosts per group within the limits and the explicit depth, and every captured entry is
-the model's. -/
-def Realized (c : Capture) : Prop :=
+/-- The finite checks on the plan and the captured entries against the model. -/
+def Matches (c : Capture) : Prop :=
   (∀ g ∈ planOf c, followsB (planOf c) g = true) ∧ ((planOf c).map (·.name)).Nodup ∧
     (∀ g ∈ planOf c, ∀ x ∈ g.after, depth c x < depth c g.name) ∧
     (∀ g ∈ planOf c, g.hosts.Nodup ∧ g.hosts.length ≤ 2 ^ 31) ∧
     ∀ e ∈ c.entries, EntryMatches (planOf c) (depth c) e
 
-/-- The plan facts the walk uses, from a realized capture. -/
-theorem planOk_of {c : Capture} (h : Realized c) : PlanOk (planOf c) (depth c) := by
+/-- The plan facts the walk uses, from the finite checks. -/
+theorem planOk_of {c : Capture} (h : Matches c) : PlanOk (planOf c) (depth c) := by
   obtain ⟨hf, hu, hd, hs, -⟩ := h
   exact ⟨hu, fun g hg => (follows_of (hf g hg)).known, fun q hq => (hs q hq).1,
     fun q hq => (hs q hq).2, hd⟩
 
 /-- **The captured plan is admissible.** -/
-theorem admissible_of {c : Capture} (h : Realized c) : Admissible (planOf c) :=
+theorem admissible_of {c : Capture} (h : Matches c) : Admissible (planOf c) :=
   ⟨h.2.1, fun g hg => follows_of (h.1 g hg), ⟨depth c, h.2.2.1⟩⟩
-
-/-- **The captured local waits are the specification's.** Each captured entry's local keys are
-distinct and are exactly the `Local` stages its group waits for at its host. -/
-theorem locals_of {c : Capture} (h : Realized c) (e : Entry) (he : e ∈ c.entries) :
-    ∃ g, find (planOf c) e.group = some g ∧ (e.locals.map keyOf).Nodup ∧
-      ∀ k, k ∈ e.locals.map keyOf ↔ Local (planOf c) g e.host k := by
-  have hm := h.2.2.2.2 e he
-  unfold EntryMatches at hm
-  split at hm
-  · next g hf =>
-    obtain ⟨-, hl, -, hnd, -, -⟩ := hm
-    refine ⟨g, hf, hnd, fun k => ?_⟩
-    rw [hl.mem_iff, entryModel, mem_mFollow_local (planOf c) (depth c) (planOk_of h) _ g
-      (Nat.lt_succ_self _), local_iff]
-    simp
-  · exact hm.elim
-
-/-- **Against the boundary.** For any group table that meets the boundary contract `GroupsOk`
-for the captured plan, every captured entry is the specification's `Waits` at its group and
-host (`model_waits`). -/
-theorem waits_of {c : Capture} (h : Realized c) {G : Type}
-    {GI : scenario.compile.entries.Groups G} {groups : G} {ordOf : String → U64}
-    (hG : GroupsOk GI groups (planOf c) ordOf) (e : Entry) (he : e ∈ c.entries) :
-    ∃ g, find (planOf c) e.group = some g ∧
-      Waits (planOf c) g e.host (e.locals.map keyOf) (e.inbound.map inOf) e.bytes := by
-  have hm := h.2.2.2.2 e he
-  unfold EntryMatches at hm
-  split at hm
-  · next g hf =>
-    obtain ⟨-, hl, hi, hnd, hind, hb⟩ := hm
-    obtain ⟨hgP, -⟩ := find_mem hf
-    have W := (model_waits hG (planOk_of h) g ((admissible_of h).follows g hgP).once e.host).waits g rfl
-    refine ⟨g, hf, ⟨hnd, fun k => ?_, hind, fun m => ?_, hb⟩⟩
-    · rw [hl.mem_iff]; exact W.local_mem k
-    · rw [hi.mem_iff]; exact W.inbound_mem m
-  · exact hm.elim
-
-/-- **`entry_admissible` applies to the captured plan.** Its plan premises (admissible, distinct
-hosts per group, at most `2^31` hosts) hold, so for any group table meeting `GroupsOk` the
-shipped entry walk computes the specification's waits for every group and host of the plan. -/
-theorem entry_applies {c : Capture} (h : Realized c) {G : Type}
-    {GI : scenario.compile.entries.Groups G} {groups : G} {ordOf : String → U64}
-    (hG : GroupsOk GI groups (planOf c) ordOf) :
-    ∃ d, ∀ g ∈ planOf c, EntriesFor GI groups (planOf c) ordOf d g := by
-  have hp := planOk_of h
-  obtain ⟨d, ent⟩ := entry_admissible hG (admissible_of h) hp.nodup hp.small
-  exact ⟨d, fun g hg => ent g ((admissible_of h).follows g hg) (hp.nodup g hg)⟩
 
 /-! ## The captured fixture -/
 
@@ -364,8 +279,176 @@ def captured : Capture where
       inbound := [], bytes := 0 }]
 
 set_option maxRecDepth 100000 in
-/-- **The capture is realized.** -/
-theorem applies : Realized captured := by
-  unfold Realized; decide +kernel
+theorem capture_ok : Matches captured := by
+  unfold Matches; decide +kernel
+
+/-! ## The concrete group table -/
+
+/-- Both seeded shapes pass the Seeded specification's admission and generate exactly
+the captured pair bytes. This also checks the two fixture matrix IDs against their data. -/
+def SeededMatrices (rows : List GroupRow) : Prop :=
+  (rows.filter (·.chunk == 2)).map (·.label) = ["d1", "d2"] ∧
+    ∀ r ∈ rows, r.chunk = 2 → ∃ p,
+      scenario.compile.CollectiveKey.seeded (collectiveKey r) = ok (some p) ∧
+      SeededSpec.admission (paramsOf p) r.hosts.length r.total = none ∧
+      SeededSpec.bytes (2 ^ 64 - 1) (paramsOf p) r.hosts.length = some r.pairs
+
+set_option maxRecDepth 100000 in
+theorem seeded_matrices : SeededMatrices captured.groups := by
+  refine ⟨rfl, fun r hr hc => ?_⟩
+  have hm : r ∈ captured.groups.filter (·.chunk == 2) :=
+    List.mem_filter.mpr ⟨hr, by simp [hc]⟩
+  simp [captured] at hm
+  rcases hm with rfl | rfl
+  · exact ⟨matrix 1, rfl, by decide, by decide +kernel⟩
+  · exact ⟨matrix 2, rfl, by decide, by decide +kernel⟩
+
+set_option maxRecDepth 100000 in
+/-- **The dependency fixture has a group table.** All lookups use the actual ordering and
+host IDs of the capture, including the two nonuniform all-to-all layouts. -/
+theorem groups_ok : GroupsOk table captured.groups (planOf captured) (ordinal captured.groups) := by
+  have hu := (planOk_of capture_ok).unique
+  refine ⟨?_, ?_, tables_ok _ hu (by decide +kernel), ?_, ?_, ?_⟩
+  · intro a
+    refine ⟨names a, rfl, ?_⟩
+    cases a with
+    | none => rfl
+    | some a => cases a <;> rfl
+  · intro sl nm
+    exact ⟨_, rfl, decide_eq_true_eq.to_iff⟩
+  · intro q hq
+    have hf := find_self hu hq
+    unfold planOf at hf
+    simp only [table, hf]
+  · decide +kernel
+  · intro q hq C hk
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hq
+    simp only [groupOf] at hk
+    split at hk
+    · contradiction
+    · next hc =>
+      cases hk
+      have hm : r ∈ captured.groups.filter (fun t => !t.compute) :=
+        List.mem_filter.mpr ⟨hr, by simp [hc]⟩
+      simp [captured] at hm
+      rcases hm with rfl | rfl | rfl | rfl | rfl <;>
+        exact ⟨_, _, _, rfl, coll_ok_of _ rfl (by unfold admits orders; decide +kernel)
+          (by decide) (by decide) rfl rfl rfl rfl⟩
+
+/-! ## The certificate consumed by the live check -/
+
+def CapturedWaits (c : Capture) (e : Entry) : Prop :=
+  ∃ g, find (planOf c) e.group = some g ∧
+    Waits (planOf c) g e.host (e.locals.map keyOf) (e.inbound.map inOf) e.bytes
+
+/-- **Every entry has exactly the specified local keys, inbound keys and bytes.** -/
+theorem waits_of (e : Entry) (he : e ∈ captured.entries) : CapturedWaits captured e := by
+  have hm := capture_ok.2.2.2.2 e he
+  unfold EntryMatches at hm
+  split at hm
+  · next g hf =>
+    obtain ⟨-, hl, hi, hnd, hind, hb⟩ := hm
+    have hfollows := (admissible_of capture_ok).follows g (find_mem hf).1
+    have W := (model_waits groups_ok (planOk_of capture_ok) g hfollows.once e.host).waits g rfl
+    refine ⟨g, hf, ⟨hnd, fun k => ?_, hind, fun m => ?_, hb⟩⟩
+    · rw [hl.mem_iff]; exact W.local_mem k
+    · rw [hi.mem_iff]; exact W.inbound_mem m
+  · exact hm.elim
+
+theorem locals_of (e : Entry) (he : e ∈ captured.entries) :
+    ∃ g, find (planOf captured) e.group = some g ∧ (e.locals.map keyOf).Nodup ∧
+      ∀ k, k ∈ e.locals.map keyOf ↔ Local (planOf captured) g e.host k := by
+  obtain ⟨g, hg, hw⟩ := waits_of e he
+  exact ⟨g, hg, hw.local_nodup, hw.local_mem⟩
+
+def CompilerEntries (c : Capture) : Prop :=
+  ∃ d, PlanOk (planOf c) d ∧
+    ∀ g ∈ planOf c, EntriesFor table c.groups (planOf c) (ordinal c.groups) d g
+
+/-- **The extracted entry theorem instantiated with this table.** -/
+theorem entry_applies : CompilerEntries captured := by
+  have hp := planOk_of capture_ok
+  have ha := admissible_of capture_ok
+  obtain ⟨d, hd, ent⟩ := entry_admissible groups_ok ha hp.nodup hp.small
+  exact ⟨d, hd, fun g hg => ent g (ha.follows g hg) (hp.nodup g hg)⟩
+
+open CollectiveWitness (w64 vec usize_ge)
+
+/-- On the captured input, the shipped rank builder succeeds and the shipped entry returns
+the captured predecessor keys (up to join ordering) and the exact inbound byte total. -/
+def CompiledEntry (c : Capture) (e : Entry) : Prop :=
+  ∃ (g : Group) (rank : U32) (host : U64) (R : scenario.compile.entries.AfterRanks)
+      (w : CollectiveProof.Waits),
+    find (planOf c) e.group = some g ∧ rank.val < g.hosts.length ∧
+    g.hosts[rank.val]! = host.val ∧ host.val = e.host ∧
+    scenario.compile.entries.ranks table c.groups (afterOf g.after)
+      (alloc.vec.Vec.deref (vec (g.hosts.map w64))) = ok R ∧
+    scenario.compile.entries.entry table c.groups (afterOf g.after) R (rank, host) = ok (.Ok w) ∧
+    (keysOf w.1).Perm ((e.locals.map keyOf).map (toR (ordinal c.groups))) ∧
+    (keysOf w.2.1).Perm (((e.inbound.map inOf).map Prod.fst).map (toR (ordinal c.groups))) ∧
+    w.2.2.val = e.bytes
+
+set_option maxRecDepth 100000 in
+/-- Discharge the entry theorem's rank, encoding, capacity and byte bounds for every row.
+Its depth need not be the one used to decide the capture. The spec determines both lists. -/
+theorem compiled_entry (e : Entry) (he : e ∈ captured.entries) : CompiledEntry captured e := by
+  obtain ⟨d, hd, entries⟩ := entry_applies
+  obtain ⟨g, hf, hw⟩ := waits_of e he
+  have hg := (find_mem hf).1
+  have follows := (admissible_of capture_ok).follows g hg
+  have model := (model_waits groups_ok hd g follows.once e.host).waits g rfl
+  have hl := (List.perm_ext_iff_of_nodup model.local_nodup hw.local_nodup).mpr
+    (fun k => (model.local_mem k).trans (hw.local_mem k).symm)
+  have hi := (List.perm_ext_iff_of_nodup (List.Nodup.of_map _ model.inbound_nodup)
+    (List.Nodup.of_map _ hw.inbound_nodup)).mpr
+    (fun m => (model.inbound_mem m).trans (hw.inbound_mem m).symm)
+  have hb : isum (entryModel (planOf captured) d g e.host).2 = e.bytes :=
+    (hi.map Prod.snd).sum_eq.trans hw.bytes_sum.symm
+  have bounds : ∀ x ∈ captured.entries, x.host < 2 ^ 64 ∧ x.locals.length ≤ 4 ∧
+      x.inbound.length ≤ 4 ∧ x.bytes ≤ 4800 := by decide +kernel
+  obtain ⟨hostBound, localBound, inboundBound, byteBound⟩ := bounds e he
+  have enc : ∀ q ∈ planOf captured, afterNamesOf (afterOf q.after) = q.after ∧
+      ulist (alloc.vec.Vec.deref (vec (q.hosts.map w64))).val = q.hosts := by decide +kernel
+  obtain ⟨ha, hh⟩ := enc g hg
+  obtain ⟨R, hR, ranks⟩ := after_ranks_spec table captured.groups
+    (fun nm => ∃ q ∈ planOf captured, q.name = nm) (hostsOf (planOf captured)) groups_ok.tables
+    afterNamesOf groups_ok.names (afterOf g.after) (by
+      rw [ha]; intro nm hm
+      obtain ⟨q, hq, -⟩ := follows.known nm hm
+      exact ⟨q, find_mem hq⟩) (alloc.vec.Vec.deref (vec (g.hosts.map w64)))
+  rw [ha, hh] at ranks
+  have hm := capture_ok.2.2.2.2 e he
+  simp only [EntryMatches, hf] at hm
+  obtain ⟨i, hidx, hhost⟩ := List.mem_iff_getElem.mp hm.1
+  have i32 := u32_val i (by have := hd.small g hg; omega)
+  have h64 : (w64 e.host).val = e.host := by
+    simp only [w64, UScalar.ofNatCore_val_eq, Nat.mod_eq_of_lt hostBound]
+  have hr : (u32 i).val < g.hosts.length := by rw [i32]; exact hidx
+  have hv : g.hosts[(u32 i).val]! = (w64 e.host).val := by
+    simp [i32, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hidx, hhost, h64]
+  have ll := hl.length_eq
+  have il := hi.length_eq
+  simp only [List.length_map] at ll il
+  have hu := usize_ge
+  obtain ⟨res, hres, hout, -⟩ := entries g hg _ ha R ranks (u32 i) (w64 e.host) hr hv
+    (by rw [h64, ll]; omega) (by rw [h64, il]; omega)
+  rw [h64] at hout
+  obtain ⟨w, hwres, wl, wi, wb⟩ := hout.1 (by rw [hb, U64.max_eq]; omega)
+  refine ⟨g, u32 i, w64 e.host, R, w, hf, hr, hv, h64, hR, by rw [hres, hwres], ?_, ?_,
+    wb.trans hb⟩
+  · rw [wl]; exact hl.map _
+  · rw [wi]; exact (hi.map Prod.fst).map _
+
+structure Realized (c : Capture) : Prop where
+  checked : Matches c
+  seeded : SeededMatrices c.groups
+  groups : GroupsOk table c.groups (planOf c) (ordinal c.groups)
+  waits : ∀ e ∈ c.entries, CapturedWaits c e
+  compiler : CompilerEntries c
+  outputs : ∀ e ∈ c.entries, CompiledEntry c e
+
+/-- **The capture is realized**, including the inbound waits and the entry boundary. -/
+theorem applies : Realized captured :=
+  ⟨capture_ok, seeded_matrices, groups_ok, waits_of, entry_applies, compiled_entry⟩
 
 end DependencyWitness

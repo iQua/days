@@ -330,7 +330,9 @@ theorem ring_completion_spec {ordOf : String → U64} {P : Plan} (hinj : Inj ord
   obtain ⟨pkL', pkI', b', hr', hl, hi, hb⟩ := hok h
   exact ⟨(pkL', pkI', b'), hr', hl, hi, hb⟩
 
-/-- The walk theorem for one group `X` at one fuel. -/
+/-- The walk theorem for one group `X` at one fuel. Each step inserts at most one key
+per channel or per rank in each list. Both lists remain prefixes of their final values, so
+the same bound suffices at every step, including in recursive walks. -/
 def FollowRef {G : Type} (GI : scenario.compile.entries.Groups G) (groups : G) (P : Plan)
     (ordOf : String → U64) (fuel : Nat) (X : Group) : Prop :=
   ∀ (a : Option scenario.compile.AfterGroups), afterNamesOf a = X.after →
@@ -338,8 +340,8 @@ def FollowRef {G : Type} (GI : scenario.compile.entries.Groups G) (groups : G) (
   ∀ (rank : U32) (host : U64), rank.val < X.hosts.length → X.hosts[rank.val]! = host.val →
   ∀ (skip direct : Slice String) (d : Bool) (st : St) (w : Waits),
     Rel ordOf st w → StOk P st →
-    (mFollow P fuel skip.val direct.val d X host.val st).1.length + 2 ^ 33 < Usize.max →
-    (mFollow P fuel skip.val direct.val d X host.val st).2.length + 2 ^ 33 < Usize.max →
+    (mFollow P fuel skip.val direct.val d X host.val st).1.length + 2 ^ 31 < Usize.max →
+    (mFollow P fuel skip.val direct.val d X host.val st).2.length + 2 ^ 31 < Usize.max →
     ∃ res, scenario.compile.entries.follow GI groups (a, R, skip) (rank, host) (direct, d) w = ok res ∧
       Out ordOf (mFollow P fuel skip.val direct.val d X host.val st) res
 
@@ -498,8 +500,8 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
     (rank : U32) (hr : rank.val < C.n) (host : U64) (hh : q.hosts[rank.val]! = host.val)
     (hown : OwnOk P q C rank.val) (direct : Slice String) (d : Bool) (st : St) (w : Waits)
     (hrel : Rel ordOf st w) (hst : StOk P st)
-    (roomL : (stepC P fuel direct.val d q C rank.val host.val st).1.length + 2 ^ 33 < Usize.max)
-    (roomI : (stepC P fuel direct.val d q C rank.val host.val st).2.length + 2 ^ 33 < Usize.max) :
+    (roomL : (stepC P fuel direct.val d q C rank.val host.val st).1.length + 2 ^ 31 < Usize.max)
+    (roomI : (stepC P fuel direct.val d q C rank.val host.val st).2.length + 2 ^ 31 < Usize.max) :
     ∃ res, scenario.compile.entries.completion GI groups (ordOf q.name) rank (direct, d) w = ok res ∧
       Out ordOf (stepC P fuel direct.val d q C rank.val host.val st) res := by
   have hCn : C.n = key.flow_count.val := by rw [hco.spec]; rfl
@@ -755,9 +757,9 @@ theorem follow_one_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
     (rank : U32) (host : U64) (hr : rank.val < X.hosts.length) (hh : X.hosts[rank.val]! = host.val)
     (skip direct : Slice String) (d : Bool) (index : Usize) (hi : index.val < names.val.length)
     (st : St) (w : Waits) (hrel : Rel ordOf st w) (hst : StOk P st)
-    (roomL : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).1.length + 2 ^ 33
+    (roomL : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).1.length + 2 ^ 31
       < Usize.max)
-    (roomI : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).2.length + 2 ^ 33
+    (roomI : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).2.length + 2 ^ 31
       < Usize.max) :
     ∃ res, scenario.compile.entries.follow_one GI groups (names, R, skip) index (rank, host)
         (direct, d) w = ok res ∧
@@ -909,9 +911,9 @@ theorem follow_loop_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gr
     (skip direct : Slice String) (d : Bool) (index : Usize) (st : St) (w : Waits)
     (hi : index.val ≤ names.val.length) (hrel : Rel ordOf st w) (hst : StOk P st)
     (roomL : ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st).1.length
-      + 2 ^ 33 < Usize.max)
+      + 2 ^ 31 < Usize.max)
     (roomI : ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st).2.length
-      + 2 ^ 33 < Usize.max) :
+      + 2 ^ 31 < Usize.max) :
     ∃ res, scenario.compile.entries.follow_loop GI groups R skip rank host direct d names w index =
         ok res ∧
       Out ordOf ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st) res := by
