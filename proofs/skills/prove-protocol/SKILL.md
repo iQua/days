@@ -31,7 +31,7 @@ The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust c
 4. **Prove refinement.** State theorems over *all* admitted inputs, with minimal, named preconditions. Use no `sorry` or `admit`. The only allowed axioms are `propext`, `Classical.choice` and `Quot.sound`; `check.sh` enforces this.
 
 5. **Register the row in `proofs/Proof/<Group>/group.toml`.** See the [manifest example](../../README.md#register-a-proof-group). Use Python 3.11 or newer.
-   - Set `crate` and add `roots` with the same crate on the first line, then one Rust entry per line. Run `./proofs/extract.sh --write` and review the generated files. Omit `crate` and the `roots` file when reusing an existing extraction, as Queue does with Time.
+   - Set `crate` and add `roots` with the same crate on the first line, then one Rust entry per line. Add row-specific roots in `roots.d/<row>`; fragments are read in sorted filename order after `roots` and deduplicated. Run `./proofs/extract.sh` to generate the Lean files. Generated files are never committed. Omit `crate` and the `roots` file when reusing an existing extraction, as Queue does with Time.
    - List the entry modules in `imports` and full theorem names in `results`. The check generates `Proof/Result.lean` and `Audit.lean`. Leave the shared scripts and generated registration files alone.
    - Put the witness and any standalone Lean adapter in `tests/`. Add `{ test = "example_witness", expect = ["PASS 3 examples"] }` to `checks` with the actual test target and exact positive count. Each pattern matches a whole output line. See Shortest for a `lib` test and Pfc for a standalone `lean` check.
 
