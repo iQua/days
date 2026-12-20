@@ -12375,6 +12375,785 @@ def scalar.sp_record
       mechanism_trace.MechanismTransitionRecord (core.convert.FromSame
       scalar.ExecutionError) residual
 
+/-- [days_executor::tcp::CUBIC_WINDOW_SCALE]
+    Source: 'executor/src/tcp.rs', lines 15:0-15:50
+    Visibility: public -/
+@[global_simps, irreducible]
+def tcp.CUBIC_WINDOW_SCALE : Std.U64 := 1000000000#u64
+
+/-- [days_executor::tcp::CUBIC_MAX_SEGMENTS]
+    Source: 'executor/src/tcp.rs', lines 19:0-19:42 -/
+@[global_simps, irreducible]
+def tcp.CUBIC_MAX_SEGMENTS : Std.U64 := 2000000#u64
+
+/-- [days_executor::tcp::CUBIC_MAX_WINDOW_SCALED]
+    Source: 'executor/src/tcp.rs', lines 20:0-20:88 -/
+@[global_simps, irreducible]
+def tcp.CUBIC_MAX_WINDOW_SCALED : Result Std.U64 :=
+  tcp.CUBIC_MAX_SEGMENTS * tcp.CUBIC_WINDOW_SCALE
+
+/-- [days_executor::tcp::INITIAL_SSTHRESH_BYTES]
+    Source: 'executor/src/tcp.rs', lines 21:0-21:43 -/
+@[global_simps, irreducible]
+def tcp.INITIAL_SSTHRESH_BYTES : Std.U64 := 65535#u64
+
+/-- [days_executor::tcp::MIN_RTO_NS]
+    Source: 'executor/src/tcp.rs', lines 22:0-22:49 -/
+@[global_simps, irreducible] def tcp.MIN_RTO_NS : Std.U64 := 1000000000#u64
+
+/-- [days_executor::tcp::MAX_RTO_NS]
+    Source: 'executor/src/tcp.rs', lines 23:0-23:50 -/
+@[global_simps, irreducible] def tcp.MAX_RTO_NS : Std.U64 := 60000000000#u64
+
+/-- [days_executor::tcp::RTO_CLOCK_GRANULARITY_NS]
+    Source: 'executor/src/tcp.rs', lines 24:0-24:48 -/
+@[global_simps, irreducible]
+def tcp.RTO_CLOCK_GRANULARITY_NS : Std.U64 := 1000000#u64
+
+/-- [days_executor::tcp::{impl core::cmp::PartialEq<days_executor::tcp::TcpPhase> for days_executor::tcp::TcpPhase}::eq]:
+    Source: 'executor/src/tcp.rs', lines 28:33-28:42
+    Visibility: public -/
+def tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq
+  (self : tcp.TcpPhase) (other : tcp.TcpPhase) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [days_executor::tcp::initial_phase]:
+    Source: 'executor/src/tcp.rs', lines 35:0-41:1 -/
+def tcp.initial_phase
+  (window : Std.U64) (threshold : Std.U64) : Result tcp.TcpPhase := do
+  if window < threshold
+  then ok tcp.TcpPhase.SlowStart
+  else ok tcp.TcpPhase.CongestionAvoidance
+
+/-- [days_executor::tcp::nonzero_mss]:
+    Source: 'executor/src/tcp.rs', lines 596:0-598:1 -/
+def tcp.nonzero_mss (mss_bytes : Std.U64) : Result Std.U64 := do
+  if mss_bytes = 0#u64
+  then ok 1#u64
+  else ok mss_bytes
+
+/-- [days_executor::tcp::saturating_product]:
+    Source: 'executor/src/tcp.rs', lines 580:0-585:1 -/
+def tcp.saturating_product
+  (value : Std.U64) (factor : Std.U64) : Result Std.U64 := do
+  let o ← lift (U64.checked_mul value factor)
+  match o with
+  | none => ok core.num.U64.MAX
+  | some product => ok product
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::reno]:
+    Source: 'executor/src/tcp.rs', lines 103:4-114:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.reno
+  (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
+  let mss_bytes1 ← tcp.nonzero_mss mss_bytes
+  let i ← tcp.saturating_product mss_bytes1 2#u64
+  let tp ← tcp.initial_phase i tcp.INITIAL_SSTHRESH_BYTES
+  ok (tcp.TcpCongestionControl.Reno
+    {
+      mss_bytes := mss_bytes1,
+      cwnd_bytes := i,
+      ssthresh_bytes := tcp.INITIAL_SSTHRESH_BYTES,
+      phase := tp,
+      duplicate_acks := 0#u64,
+      recovery_high_sequence := 0#u64,
+      ca_credit := 0#u64
+    })
+
+/-- [days_executor::tcp::bytes_to_scaled_const]:
+    Source: 'executor/src/tcp.rs', lines 600:0-608:1 -/
+def tcp.bytes_to_scaled_const
+  (bytes : Std.U64) (mss_bytes : Std.U64) : Result Std.U64 := do
+  let i ← lift (UScalar.cast .U128 bytes)
+  let i1 ← lift (UScalar.cast .U128 tcp.CUBIC_WINDOW_SCALE)
+  let product ← i * i1
+  let i2 ← tcp.nonzero_mss mss_bytes
+  let i3 ← lift (UScalar.cast .U128 i2)
+  let result ← product / i3
+  let i4 ← lift (UScalar.cast .U128 core.num.U64.MAX)
+  if result > i4
+  then ok core.num.U64.MAX
+  else ok (UScalar.cast .U64 result)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::cubic]:
+    Source: 'executor/src/tcp.rs', lines 117:4-134:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.cubic
+  (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
+  let mss_bytes1 ← tcp.nonzero_mss mss_bytes
+  let threshold ←
+    tcp.bytes_to_scaled_const tcp.INITIAL_SSTHRESH_BYTES mss_bytes1
+  let tp ← tcp.initial_phase tcp.CUBIC_WINDOW_SCALE threshold
+  ok (tcp.TcpCongestionControl.Cubic
+    {
+      mss_bytes := mss_bytes1,
+      cwnd_scaled := tcp.CUBIC_WINDOW_SCALE,
+      ssthresh_scaled := threshold,
+      phase := tp,
+      duplicate_acks := 0#u64,
+      recovery_high_sequence := 0#u64,
+      w_max_scaled := 0#u64,
+      w_last_max_scaled := 0#u64,
+      w_est_scaled := 0#u64,
+      epoch_start_ns := core.num.U64.MAX,
+      srtt_ns := 0#u64,
+      k_ns := 0#u64
+    })
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::phase]:
+    Source: 'executor/src/tcp.rs', lines 136:4-141:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.phase
+  (self : tcp.TcpCongestionControl) : Result tcp.TcpPhase := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state => ok state.phase
+  | tcp.TcpCongestionControl.Cubic state => ok state.phase
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::recovery_high_sequence]:
+    Source: 'executor/src/tcp.rs', lines 172:4-177:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.recovery_high_sequence
+  (self : tcp.TcpCongestionControl) : Result Std.U64 := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state => ok state.recovery_high_sequence
+  | tcp.TcpCongestionControl.Cubic state => ok state.recovery_high_sequence
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::set_recovery_high_sequence]:
+    Source: 'executor/src/tcp.rs', lines 236:4-241:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.set_recovery_high_sequence
+  (self : tcp.TcpCongestionControl) (sequence : Std.U64) :
+  Result tcp.TcpCongestionControl
+  := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state =>
+    ok (tcp.TcpCongestionControl.Reno
+      { state with recovery_high_sequence := sequence })
+  | tcp.TcpCongestionControl.Cubic state =>
+    ok (tcp.TcpCongestionControl.Cubic
+      { state with recovery_high_sequence := sequence })
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_recovery_exit]:
+    Source: 'executor/src/tcp.rs', lines 540:4-546:5 -/
+def tcp.TcpCubic.on_recovery_exit
+  (self : tcp.TcpCubic) : Result tcp.TcpCubic := do
+  let i ← tcp.CUBIC_MAX_WINDOW_SCALED
+  let i1 ←
+    core.cmp.impls.OrdU64.clamp self.ssthresh_scaled tcp.CUBIC_WINDOW_SCALE i
+  ok
+    {
+      self
+        with
+        cwnd_scaled := i1,
+        phase := tcp.TcpPhase.CongestionAvoidance,
+        duplicate_acks := 0#u64
+    }
+
+/-- [days_executor::tcp::CUBIC_DIVISOR]
+    Source: 'executor/src/tcp.rs', lines 631:0-631:54 -/
+@[global_simps, irreducible]
+def tcp.CUBIC_DIVISOR : Std.U128 := 2500000000000000000#u128
+
+/-- [days_executor::tcp::distance]:
+    Source: 'executor/src/tcp.rs', lines 588:0-594:1 -/
+def tcp.distance (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
+  if left < right
+  then right - left
+  else left - right
+
+/-- [days_executor::tcp::cubic_window_scaled]:
+    Source: 'executor/src/tcp.rs', lines 654:0-672:1 -/
+def tcp.cubic_window_scaled
+  (w_max_scaled : Std.U64) (k_ns : Std.U64) (elapsed_ns : Std.U64) :
+  Result Std.U64
+  := do
+  let i ← tcp.distance elapsed_ns k_ns
+  let gap ← lift (core.convert.num.FromU128U64.from i)
+  let i1 ← gap * gap
+  let o ← lift (U128.checked_mul i1 gap)
+  let cube ←
+    match o with
+    | none => ok core.num.U128.MAX
+    | some cube1 => ok cube1
+  let magnitude ← cube / tcp.CUBIC_DIVISOR
+  let i2 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+  let i3 ← lift (core.cmp.impls.OrdU128.min magnitude i2)
+  let magnitude1 ← lift (UScalar.cast .U64 i3)
+  if elapsed_ns < k_ns
+  then
+    let i4 ← lift (core.num.U64.saturating_sub w_max_scaled magnitude1)
+    ok (core.cmp.impls.OrdU64.max i4 tcp.CUBIC_WINDOW_SCALE)
+  else
+    let i4 ← lift (core.num.U64.saturating_add w_max_scaled magnitude1)
+    let i5 ← tcp.CUBIC_MAX_WINDOW_SCALED
+    core.cmp.impls.OrdU64.clamp i4 tcp.CUBIC_WINDOW_SCALE i5
+
+/-- [days_executor::tcp::mul_ratio]:
+    Source: 'executor/src/tcp.rs', lines 624:0-627:1 -/
+def tcp.mul_ratio
+  (value : Std.U64) (numerator : Std.U64) (denominator : Std.U64) :
+  Result Std.U64
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from value)
+  let i1 ← lift (core.convert.num.FromU128U64.from numerator)
+  let i2 ← i * i1
+  let i3 ← lift (core.convert.num.FromU128U64.from denominator)
+  let i4 ← i2 / i3
+  let i5 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+  let i6 ← lift (core.cmp.impls.OrdU128.min i4 i5)
+  ok (UScalar.cast .U64 i6)
+
+/-- [days_executor::tcp::cubic_k_ns]: loop 0:
+    Source: 'executor/src/tcp.rs', lines 641:4-649:5 -/
+@[rust_loop]
+def tcp.cubic_k_ns_loop
+  (radicand : Std.U128) (low : Std.U64) (high : Std.U64) : Result Std.U64 := do
+  let i ← low + 1#u64
+  if i < high
+  then
+    let i1 ← high - low
+    let i2 ← i1 / 2#u64
+    let middle ← low + i2
+    let middle_wide ← lift (core.convert.num.FromU128U64.from middle)
+    let i3 ← middle_wide * middle_wide
+    let i4 ← i3 * middle_wide
+    if i4 <= radicand
+    then tcp.cubic_k_ns_loop radicand middle high
+    else tcp.cubic_k_ns_loop radicand low middle
+  else ok low
+partial_fixpoint
+
+/-- [days_executor::tcp::cubic_k_ns]:
+    Source: 'executor/src/tcp.rs', lines 633:0-651:1 -/
+def tcp.cubic_k_ns (gap_scaled : Std.U64) : Result Std.U64 := do
+  if gap_scaled = 0#u64
+  then ok 0#u64
+  else
+    let i ← lift (core.convert.num.FromU128U64.from gap_scaled)
+    let radicand ← i * tcp.CUBIC_DIVISOR
+    let high ← 1#u64 <<< 38#i32
+    tcp.cubic_k_ns_loop radicand 0#u64 high
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::start_epoch]:
+    Source: 'executor/src/tcp.rs', lines 467:4-478:5 -/
+def tcp.TcpCubic.start_epoch
+  (self : tcp.TcpCubic) (now_ns : Std.U64) : Result tcp.TcpCubic := do
+  let i ←
+    if self.w_max_scaled = 0#u64
+    then ok self.cwnd_scaled
+    else ok self.w_max_scaled
+  let i1 ←
+    if self.w_last_max_scaled = 0#u64
+    then ok self.cwnd_scaled
+    else ok self.w_last_max_scaled
+  let i2 ← lift (core.num.U64.saturating_sub i self.cwnd_scaled)
+  let i3 ← tcp.cubic_k_ns i2
+  ok
+    {
+      self
+        with
+        w_max_scaled := i,
+        w_last_max_scaled := i1,
+        w_est_scaled := self.cwnd_scaled,
+        epoch_start_ns := now_ns,
+        k_ns := i3
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::update_cubic_window]:
+    Source: 'executor/src/tcp.rs', lines 480:4-509:5 -/
+def tcp.TcpCubic.update_cubic_window
+  (self : tcp.TcpCubic) (now_ns : Std.U64) (acked : Std.U64) :
+  Result tcp.TcpCubic
+  := do
+  let self1 ←
+    if self.epoch_start_ns = core.num.U64.MAX
+    then tcp.TcpCubic.start_epoch self now_ns
+    else ok self
+  let elapsed ←
+    lift (core.num.U64.saturating_sub now_ns self1.epoch_start_ns)
+  let (num, den) ←
+    if self1.w_est_scaled < self1.w_last_max_scaled
+    then ok (9#u64, 17#u64)
+    else ok (1#u64, 1#u64)
+  let i ← num * tcp.CUBIC_WINDOW_SCALE
+  let i1 ← den * self1.cwnd_scaled
+  let growth ← tcp.mul_ratio acked i i1
+  let i2 ← lift (core.num.U64.saturating_add self1.w_est_scaled growth)
+  let i3 ← tcp.CUBIC_MAX_WINDOW_SCALED
+  let i4 ← lift (core.cmp.impls.OrdU64.min i2 i3)
+  let i5 ← tcp.cubic_window_scaled self1.w_max_scaled self1.k_ns elapsed
+  if i5 < i4
+  then
+    let i6 ← lift (core.cmp.impls.OrdU64.max self1.cwnd_scaled i4)
+    ok { self1 with cwnd_scaled := i6, w_est_scaled := i4 }
+  else
+    let i6 ← lift (core.num.U64.saturating_add elapsed self1.srtt_ns)
+    let i7 ← tcp.cubic_window_scaled self1.w_max_scaled self1.k_ns i6
+    let i8 ← self1.cwnd_scaled / 2#u64
+    let i9 ← self1.cwnd_scaled + i8
+    let target ← core.cmp.impls.OrdU64.clamp i7 self1.cwnd_scaled i9
+    let i10 ← target - self1.cwnd_scaled
+    let i11 ← tcp.mul_ratio i10 tcp.CUBIC_WINDOW_SCALE self1.cwnd_scaled
+    let i12 ← self1.cwnd_scaled + i11
+    let i13 ← lift (core.cmp.impls.OrdU64.min i12 i3)
+    ok { self1 with cwnd_scaled := i13, w_est_scaled := i4 }
+
+/-- [days_executor::tcp::partial_window]:
+    Source: 'executor/src/tcp.rs', lines 420:0-427:1 -/
+def tcp.partial_window
+  (window : Std.U64) (acked : Std.U64) (segment : Std.U64) :
+  Result Std.U64
+  := do
+  let debit ← if acked >= segment
+                then acked - segment
+                else ok acked
+  let i ← lift (core.num.U64.saturating_sub window debit)
+  ok (core.cmp.impls.OrdU64.max i segment)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_new_ack]:
+    Source: 'executor/src/tcp.rs', lines 430:4-465:5 -/
+def tcp.TcpCubic.on_new_ack
+  (self : tcp.TcpCubic) (acknowledged_bytes : Std.U64) (now_ns : Std.U64)
+  (rtt_sample_ns : Std.U64) (acknowledgment : Std.U64) :
+  Result tcp.TcpCubic
+  := do
+  let sample ← lift (core.cmp.impls.OrdU64.max rtt_sample_ns 1#u64)
+  let sample1 ←
+    if self.srtt_ns = 0#u64
+    then ok sample
+    else
+      do
+      let i ← lift (core.convert.num.FromU128U64.from self.srtt_ns)
+      let i1 ← i * 7#u128
+      let i2 ← lift (core.convert.num.FromU128U64.from sample)
+      let i3 ← i1 + i2
+      let i4 ← i3 / 8#u128
+      ok (UScalar.cast .U64 i4)
+  let acked ← tcp.bytes_to_scaled_const acknowledged_bytes self.mss_bytes
+  match self.phase with
+  | tcp.TcpPhase.SlowStart =>
+    let i ← lift (core.cmp.impls.OrdU64.min acked tcp.CUBIC_WINDOW_SCALE)
+    let i1 ← self.cwnd_scaled + i
+    let i2 ← tcp.CUBIC_MAX_WINDOW_SCALED
+    let i3 ← lift (core.cmp.impls.OrdU64.min i1 i2)
+    if i3 >= self.ssthresh_scaled
+    then
+      tcp.TcpCubic.start_epoch
+        {
+          self
+            with
+            cwnd_scaled := i3,
+            phase := tcp.TcpPhase.CongestionAvoidance,
+            duplicate_acks := 0#u64,
+            srtt_ns := sample1
+        } now_ns
+    else
+      ok
+        {
+          self
+            with
+            cwnd_scaled := i3, duplicate_acks := 0#u64, srtt_ns := sample1
+        }
+  | tcp.TcpPhase.CongestionAvoidance =>
+    tcp.TcpCubic.update_cubic_window
+      { self with duplicate_acks := 0#u64, srtt_ns := sample1 } now_ns acked
+  | tcp.TcpPhase.FastRecovery =>
+    if self.recovery_high_sequence != 0#u64
+    then
+      if acknowledgment >= self.recovery_high_sequence
+      then
+        let self1 ←
+          tcp.TcpCubic.on_recovery_exit
+            { self with duplicate_acks := 0#u64, srtt_ns := sample1 }
+        tcp.TcpCubic.start_epoch self1 now_ns
+      else
+        let i ←
+          tcp.partial_window self.cwnd_scaled acked tcp.CUBIC_WINDOW_SCALE
+        ok
+          {
+            self
+              with
+              cwnd_scaled := i, duplicate_acks := 0#u64, srtt_ns := sample1
+          }
+    else
+      let i ←
+        tcp.partial_window self.cwnd_scaled acked tcp.CUBIC_WINDOW_SCALE
+      ok
+        {
+          self
+            with
+            cwnd_scaled := i, duplicate_acks := 0#u64, srtt_ns := sample1
+        }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_recovery_exit]:
+    Source: 'executor/src/tcp.rs', lines 401:4-406:5 -/
+def tcp.TcpReno.on_recovery_exit
+  (self : tcp.TcpReno) : Result tcp.TcpReno := do
+  let i ← lift (core.cmp.impls.OrdU64.max self.ssthresh_bytes self.mss_bytes)
+  ok
+    {
+      self
+        with
+        cwnd_bytes := i,
+        phase := tcp.TcpPhase.CongestionAvoidance,
+        duplicate_acks := 0#u64,
+        ca_credit := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_new_ack]: loop 0:
+    Source: 'executor/src/tcp.rs', lines 368:16-371:17 -/
+@[rust_loop]
+def tcp.TcpReno.on_new_ack_loop
+  (i : Std.U64) (i1 : Std.U64) (i2 : Std.U64) :
+  Result (Std.U64 × Std.U64)
+  := do
+  let i3 ← lift (core.cmp.impls.OrdU64.max i1 1#u64)
+  if i2 >= i3
+  then
+    let i4 ← lift (core.cmp.impls.OrdU64.max i1 1#u64)
+    let i5 ← i2 - i4
+    let i6 ← lift (core.num.U64.saturating_add i1 i)
+    tcp.TcpReno.on_new_ack_loop i i6 i5
+  else ok (i1, i2)
+partial_fixpoint
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_new_ack]:
+    Source: 'executor/src/tcp.rs', lines 353:4-383:5 -/
+def tcp.TcpReno.on_new_ack
+  (self : tcp.TcpReno) (acknowledged_bytes : Std.U64)
+  (acknowledgment : Std.U64) :
+  Result tcp.TcpReno
+  := do
+  match self.phase with
+  | tcp.TcpPhase.SlowStart =>
+    let i ←
+      lift (core.cmp.impls.OrdU64.min self.mss_bytes acknowledged_bytes)
+    let i1 ← lift (core.num.U64.saturating_add self.cwnd_bytes i)
+    if i1 >= self.ssthresh_bytes
+    then
+      ok
+        {
+          self
+            with
+            cwnd_bytes := self.ssthresh_bytes,
+            phase := tcp.TcpPhase.CongestionAvoidance,
+            duplicate_acks := 0#u64,
+            ca_credit := 0#u64
+        }
+    else ok { self with cwnd_bytes := i1, duplicate_acks := 0#u64 }
+  | tcp.TcpPhase.CongestionAvoidance =>
+    let i ←
+      lift (core.num.U64.saturating_add self.ca_credit acknowledged_bytes)
+    let (i1, i2) ←
+      tcp.TcpReno.on_new_ack_loop self.mss_bytes self.cwnd_bytes i
+    ok { self with cwnd_bytes := i1, duplicate_acks := 0#u64, ca_credit := i2 }
+  | tcp.TcpPhase.FastRecovery =>
+    if self.recovery_high_sequence != 0#u64
+    then
+      if acknowledgment >= self.recovery_high_sequence
+      then tcp.TcpReno.on_recovery_exit { self with duplicate_acks := 0#u64 }
+      else
+        let i ←
+          tcp.partial_window self.cwnd_bytes acknowledged_bytes self.mss_bytes
+        ok { self with cwnd_bytes := i, duplicate_acks := 0#u64 }
+    else
+      let i ←
+        tcp.partial_window self.cwnd_bytes acknowledged_bytes self.mss_bytes
+      ok { self with cwnd_bytes := i, duplicate_acks := 0#u64 }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_new_ack]:
+    Source: 'executor/src/tcp.rs', lines 248:4-266:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_new_ack
+  (self : tcp.TcpCongestionControl) (acknowledged_bytes : Std.U64)
+  (now_ns : Std.U64) (rtt_sample_ns : Std.U64) (_flight_size_bytes : Std.U64)
+  (acknowledgment : Std.U64) :
+  Result tcp.TcpCongestionControl
+  := do
+  let self1 ←
+    match self with
+    | tcp.TcpCongestionControl.Reno state =>
+      do
+      let state1 ←
+        tcp.TcpReno.on_new_ack state acknowledged_bytes acknowledgment
+      ok (tcp.TcpCongestionControl.Reno state1)
+    | tcp.TcpCongestionControl.Cubic state =>
+      do
+      let state1 ←
+        tcp.TcpCubic.on_new_ack state acknowledged_bytes now_ns rtt_sample_ns
+          acknowledgment
+      ok (tcp.TcpCongestionControl.Cubic state1)
+  let high ← tcp.TcpCongestionControl.recovery_high_sequence self1
+  if high != 0#u64
+  then
+    if acknowledgment > high
+    then tcp.TcpCongestionControl.set_recovery_high_sequence self1 0#u64
+    else ok self1
+  else ok self1
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_more_duplicate_ack]:
+    Source: 'executor/src/tcp.rs', lines 534:4-538:5 -/
+def tcp.TcpCubic.on_more_duplicate_ack
+  (self : tcp.TcpCubic) : Result tcp.TcpCubic := do
+  let b ←
+    tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq self.phase
+      tcp.TcpPhase.FastRecovery
+  if b
+  then
+    let i ← self.cwnd_scaled + tcp.CUBIC_WINDOW_SCALE
+    let i1 ← tcp.CUBIC_MAX_WINDOW_SCALED
+    let i2 ← lift (core.cmp.impls.OrdU64.min i i1)
+    ok { self with cwnd_scaled := i2 }
+  else ok self
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_more_duplicate_ack]:
+    Source: 'executor/src/tcp.rs', lines 395:4-399:5 -/
+def tcp.TcpReno.on_more_duplicate_ack
+  (self : tcp.TcpReno) : Result tcp.TcpReno := do
+  let b ←
+    tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq self.phase
+      tcp.TcpPhase.FastRecovery
+  if b
+  then
+    let i ← lift (core.num.U64.saturating_add self.cwnd_bytes self.mss_bytes)
+    ok { self with cwnd_bytes := i }
+  else ok self
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_more_duplicate_ack]:
+    Source: 'executor/src/tcp.rs', lines 299:4-304:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_more_duplicate_ack
+  (self : tcp.TcpCongestionControl) : Result tcp.TcpCongestionControl := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state =>
+    let state1 ← tcp.TcpReno.on_more_duplicate_ack state
+    ok (tcp.TcpCongestionControl.Reno state1)
+  | tcp.TcpCongestionControl.Cubic state =>
+    let state1 ← tcp.TcpCubic.on_more_duplicate_ack state
+    ok (tcp.TcpCongestionControl.Cubic state1)
+
+/-- [days_executor::tcp::bytes_to_scaled]:
+    Source: 'executor/src/tcp.rs', lines 620:0-622:1 -/
+def tcp.bytes_to_scaled
+  (bytes : Std.U64) (mss_bytes : Std.U64) : Result Std.U64 := do
+  let i ← tcp.bytes_to_scaled_const bytes mss_bytes
+  let i1 ← tcp.CUBIC_MAX_WINDOW_SCALED
+  ok (core.cmp.impls.OrdU64.min i i1)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::reduce]:
+    Source: 'executor/src/tcp.rs', lines 511:4-518:5 -/
+def tcp.TcpCubic.reduce
+  (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
+  Result tcp.TcpCubic
+  := do
+  let flight ← tcp.bytes_to_scaled flight_size_bytes self.mss_bytes
+  let i ← tcp.mul_ratio flight 7#u64 10#u64
+  let i1 ← 2#u64 * tcp.CUBIC_WINDOW_SCALE
+  let i2 ← lift (core.cmp.impls.OrdU64.max i i1)
+  ok
+    {
+      self
+        with
+        ssthresh_scaled := i2,
+        w_last_max_scaled := self.cwnd_scaled,
+        w_est_scaled := 0#u64,
+        epoch_start_ns := core.num.U64.MAX,
+        k_ns := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_fast_retransmit]:
+    Source: 'executor/src/tcp.rs', lines 520:4-532:5 -/
+def tcp.TcpCubic.on_fast_retransmit
+  (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
+  Result tcp.TcpCubic
+  := do
+  let self1 ← tcp.TcpCubic.reduce self flight_size_bytes
+  let i ←
+    if self1.cwnd_scaled < self1.w_max_scaled
+    then tcp.mul_ratio self1.cwnd_scaled 17#u64 20#u64
+    else ok self1.cwnd_scaled
+  let i1 ← 3#u64 * tcp.CUBIC_WINDOW_SCALE
+  let i2 ← self1.ssthresh_scaled + i1
+  let i3 ← tcp.CUBIC_MAX_WINDOW_SCALED
+  let i4 ← lift (core.cmp.impls.OrdU64.min i2 i3)
+  ok
+    {
+      self1
+        with
+        cwnd_scaled := i4,
+        phase := tcp.TcpPhase.FastRecovery,
+        w_max_scaled := i
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_fast_retransmit]:
+    Source: 'executor/src/tcp.rs', lines 385:4-393:5 -/
+def tcp.TcpReno.on_fast_retransmit
+  (self : tcp.TcpReno) (flight_size_bytes : Std.U64) : Result tcp.TcpReno := do
+  let minimum ← tcp.saturating_product self.mss_bytes 2#u64
+  let i ← flight_size_bytes / 2#u64
+  let i1 ← lift (core.cmp.impls.OrdU64.max i minimum)
+  let i2 ← tcp.saturating_product self.mss_bytes 3#u64
+  let i3 ← lift (core.num.U64.saturating_add i1 i2)
+  ok
+    {
+      self
+        with
+        cwnd_bytes := i3,
+        ssthresh_bytes := i1,
+        phase := tcp.TcpPhase.FastRecovery,
+        ca_credit := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_fast_retransmit]:
+    Source: 'executor/src/tcp.rs', lines 291:4-296:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_fast_retransmit
+  (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
+  (_now_ns : Std.U64) :
+  Result tcp.TcpCongestionControl
+  := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state =>
+    let state1 ← tcp.TcpReno.on_fast_retransmit state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Reno state1)
+  | tcp.TcpCongestionControl.Cubic state =>
+    let state1 ← tcp.TcpCubic.on_fast_retransmit state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Cubic state1)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_duplicate_ack]:
+    Source: 'executor/src/tcp.rs', lines 270:4-288:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_duplicate_ack
+  (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
+  (now_ns : Std.U64) :
+  Result (Bool × tcp.TcpCongestionControl)
+  := do
+  let (self1, duplicate_acks) ←
+    match self with
+    | tcp.TcpCongestionControl.Reno state =>
+      do
+      let duplicate_acks1 ←
+        lift (core.num.U64.saturating_add state.duplicate_acks 1#u64)
+      ok (tcp.TcpCongestionControl.Reno
+        { state with duplicate_acks := duplicate_acks1 }, duplicate_acks1)
+    | tcp.TcpCongestionControl.Cubic state =>
+      do
+      let duplicate_acks1 ←
+        lift (core.num.U64.saturating_add state.duplicate_acks 1#u64)
+      ok (tcp.TcpCongestionControl.Cubic
+        { state with duplicate_acks := duplicate_acks1 }, duplicate_acks1)
+  let tp ← tcp.TcpCongestionControl.phase self1
+  let b ←
+    tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq tp tcp.TcpPhase.FastRecovery
+  if b
+  then
+    let self2 ← tcp.TcpCongestionControl.on_more_duplicate_ack self1
+    ok (false, self2)
+  else
+    if duplicate_acks = 3#u64
+    then
+      let i ← tcp.TcpCongestionControl.recovery_high_sequence self1
+      if i = 0#u64
+      then
+        let self2 ←
+          tcp.TcpCongestionControl.on_fast_retransmit self1 flight_size_bytes
+            now_ns
+        ok (true, self2)
+      else ok (false, self1)
+    else ok (false, self1)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_timeout]:
+    Source: 'executor/src/tcp.rs', lines 548:4-554:5 -/
+def tcp.TcpCubic.on_timeout
+  (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
+  Result tcp.TcpCubic
+  := do
+  let self1 ← tcp.TcpCubic.reduce self flight_size_bytes
+  ok
+    {
+      self1
+        with
+        cwnd_scaled := tcp.CUBIC_WINDOW_SCALE,
+        phase := tcp.TcpPhase.SlowStart,
+        duplicate_acks := 0#u64,
+        w_max_scaled := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_timeout]:
+    Source: 'executor/src/tcp.rs', lines 408:4-415:5 -/
+def tcp.TcpReno.on_timeout
+  (self : tcp.TcpReno) (flight_size_bytes : Std.U64) : Result tcp.TcpReno := do
+  let minimum ← tcp.saturating_product self.mss_bytes 2#u64
+  let i ← flight_size_bytes / 2#u64
+  let i1 ← lift (core.cmp.impls.OrdU64.max i minimum)
+  ok
+    {
+      self
+        with
+        cwnd_bytes := self.mss_bytes,
+        ssthresh_bytes := i1,
+        phase := tcp.TcpPhase.SlowStart,
+        duplicate_acks := 0#u64,
+        ca_credit := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_timeout]:
+    Source: 'executor/src/tcp.rs', lines 322:4-327:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_timeout
+  (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
+  (_now_ns : Std.U64) :
+  Result tcp.TcpCongestionControl
+  := do
+  match self with
+  | tcp.TcpCongestionControl.Reno state =>
+    let state1 ← tcp.TcpReno.on_timeout state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Reno state1)
+  | tcp.TcpCongestionControl.Cubic state =>
+    let state1 ← tcp.TcpCubic.on_timeout state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Cubic state1)
+
+/-- [days_executor::tcp::update_rto_ns]:
+    Source: 'executor/src/tcp.rs', lines 561:0-576:1
+    Visibility: public -/
+def tcp.update_rto_ns
+  (srtt_ns : Std.U64) (rtt_var_ns : Std.U64) (sample_ns : Std.U64) :
+  Result (Std.U64 × Std.U64 × Std.U64)
+  := do
+  let sample_ns1 ← lift (core.cmp.impls.OrdU64.max sample_ns 1#u64)
+  let (srtt_ns1, rtt_var_ns1) ←
+    if srtt_ns = 0#u64
+    then do
+         let rtt_var_ns2 ← sample_ns1 / 2#u64
+         ok (sample_ns1, rtt_var_ns2)
+    else
+      do
+      let deviation ← tcp.distance srtt_ns sample_ns1
+      let i ← lift (core.convert.num.FromU128U64.from rtt_var_ns)
+      let i1 ← i * 3#u128
+      let i2 ← lift (core.convert.num.FromU128U64.from deviation)
+      let i3 ← i1 + i2
+      let i4 ← i3 / 4#u128
+      let i5 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+      let i6 ← lift (core.cmp.impls.OrdU128.min i4 i5)
+      let rtt_var_ns2 ← lift (UScalar.cast .U64 i6)
+      let i7 ← lift (core.convert.num.FromU128U64.from srtt_ns)
+      let i8 ← i7 * 7#u128
+      let i9 ← lift (core.convert.num.FromU128U64.from sample_ns1)
+      let i10 ← i8 + i9
+      let i11 ← i10 / 8#u128
+      let i12 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+      let i13 ← lift (core.cmp.impls.OrdU128.min i11 i12)
+      let srtt_ns2 ← lift (UScalar.cast .U64 i13)
+      ok (srtt_ns2, rtt_var_ns2)
+  let i ← tcp.saturating_product rtt_var_ns1 4#u64
+  let i1 ← lift (core.cmp.impls.OrdU64.max i tcp.RTO_CLOCK_GRANULARITY_NS)
+  let i2 ← lift (core.num.U64.saturating_add srtt_ns1 i1)
+  let i3 ← core.cmp.impls.OrdU64.clamp i2 tcp.MIN_RTO_NS tcp.MAX_RTO_NS
+  ok (i3, srtt_ns1, rtt_var_ns1)
+
 /-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
     Source: 'executor/src/validate/control.rs', lines 24:4-42:5 -/
 def validate.control.Window.new
