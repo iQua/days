@@ -1,6 +1,7 @@
 import Proof.Sp.WitnessArrival
 import Proof.Sp.WitnessFeedback
 import Proof.Sp.Service
+import Proof.Sp.Schedule
 import Proof.Pfc.SwitchWitnessSelect
 
 /-! Exercise the selection and start theorems on the successor of the
@@ -87,9 +88,92 @@ theorem served : Served := by
       hit, reads, s, rest, b, signals, run, choice, win, win.position.trans bypass.2.1,
       start, left, post⟩
 
-def Realized (actual : Capture) : Prop :=
-  actual = captured ∧ Imported ∧ Inserted ∧ Served ∧ FeedbackChecked
+open RustTime.mechanism_trace
+open LeanGuard.Days.Sp.Semantics (SchedulerState ensureClassConfig stepSchedule)
 
-theorem applies : Realized captured := ⟨rfl, imported, inserted, served, feedback_checked⟩
+/-- Local state after the two arrivals and the departure of packet 72.
+The checker holds arrival order, while the switch holds physical order. -/
+def prior : SchedulerState :=
+  { classCount := 2, paused := [3], observed := some ready.key.time_ns.val,
+    rate := some outbound.rate_bps.val, queue := history.map (project priorities)
+    priorities := ((∅ : Std.HashMap Nat Nat).insert 0 2).insert 1 1 }
+
+private theorem configured : SpSpec.Config (table priorities) prior := by
+  refine ⟨.inr rfl, ?_⟩
+  intro k v h
+  simp only [prior, Std.HashMap.getElem?_insert] at h
+  by_cases zero : k = 0
+  · subst k
+    simp at h
+    subst v
+    rfl
+  by_cases one : k = 1
+  · subst k
+    simp at h
+    subst v
+    rfl
+  simp [Ne.symm zero, Ne.symm one] at h
+
+private theorem transmitted (l : LinkDescriptor) (rate : (TimeProof.link l).rateBps ≠ 0)
+    (serial : DaysExecutor.serializationTimeNs (1000#u64).val (TimeProof.link l).rateBps = 1000)
+    (total : DaysExecutor.linkArrivalTimeNs (TimeProof.link l) (7000#u64).val (1000#u64).val = 8000) :
+    l.arrival_time_ns 7000#u64 1000#u64 = ok (.Ok 8000#u64) := by
+  have h := TimeProof.arrival_time_ns_refines l 7000#u64 1000#u64
+  have fits : ¬ U64.max < 1000 := by scalar_tac
+  have due : ¬ U64.max < 8000 := by scalar_tac
+  rw [serial, total, TimeProof.Refines, ite_eq_right rate, ite_eq_right fits, ite_eq_right due] at h
+  obtain ⟨n, run, eq⟩ := h
+  have t : n = 8000#u64 := UScalar.eq_of_val_eq eq
+  exact t ▸ run
+
+def Scheduled : Prop :=
+  ∀ line, ∃ s r id next,
+    Winner priorities (mask held) physical history s (inputB 1#u64) ∧
+    sp_record .Schedule ready.key outbound.source 0#usize priorities s.packet (some 8000#u64) =
+      ok (.Ok (.Sp r)) ∧ sp_scheduler_id r.node r.queue_id = ok id ∧
+    sp_physical flow1 outbound.id = ok 0#u8 ∧
+    let e := observe r id 0 (some outbound.rate_bps.val)
+    ensureClassConfig line prior e = .ok next ∧
+    stepSchedule line next e = .ok { next with
+      queue := (initialQueue.tail ++ [high, low]).map (project priorities)
+      pending := some (SpSpec.pending (project priorities (inputB 1#u64)) 8000 line) }
+
+theorem scheduled : Scheduled := by
+  intro line
+  obtain ⟨_, _, _, s, _, _, _, _, _, win, _⟩ := served
+  let monitors : Slots := fun link => if link = outbound.id then some none else none
+  have safe : ReservedFrom flow1 monitors [] 1 := fun _ _ _ _ _ => .inl rfl
+  have source : SwitchLink flow1 outbound.id := by
+    change 14#u64 ∈ [2#u64, 9#u64, 17#u64, 13#u64, 6#u64] → _
+    simp
+  have data : TrafficAt flow1 monitors [] (inputB 1#u64).2 outbound.id := by
+    change 14#u64 ∈ [1#u64, 7#u64, 14#u64, 15#u64, 8#u64]
+    simp
+  have clear : ∀ c, Pfc.eligible (mask held) c = !prior.paused.contains c := by
+    intro c
+    by_cases h : c = 3
+    · subst c
+      simp [prior, Pfc.eligible, mask, held]
+    · simp [prior, Pfc.eligible, mask, Std.HashMap.getD_insert, h, Ne.symm h]
+  have clock : outbound.arrival_time_ns ready.key.time_ns s.packet.size_bytes =
+      ok (.Ok 8000#u64) := by
+    rw [win.descriptor]
+    exact transmitted outbound (by decide) (by decide) (by decide)
+  obtain ⟨deadline, r, id, c, next, sub, record, identify, lookup, cls, check, _, step⟩ :=
+    schedule_record (by simp [priorities]) inserted.2.2.2 win outbound ready.key 0#usize line
+      safe source ⟨none, by simp [monitors]⟩ rfl data (by decide) (by decide) clock
+      configured clear rfl (by decide) rfl
+  have due : deadline = 8000#u64 := Option.some.inj (sub.symm.trans (by rfl))
+  have which : c = 0#u8 := UScalar.eq_of_val_eq (cls.trans win.priority)
+  subst deadline c
+  have erased := inserted.2.2.2.erase win.first (project priorities) (by decide)
+  rw [← erased] at step
+  exact ⟨s, r, id, next, win, record, identify, lookup, check, step⟩
+
+def Realized (actual : Capture) : Prop :=
+  actual = captured ∧ Imported ∧ Inserted ∧ Served ∧ Scheduled ∧ FeedbackChecked
+
+theorem applies : Realized captured :=
+  ⟨rfl, imported, inserted, served, scheduled, feedback_checked⟩
 
 end SpProof.Witness

@@ -6,7 +6,7 @@ use std::fs;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, DropMarkPolicy, EventKind, ObservationMode, PacketKind, RunResult, SchedulerKind,
+    Backend, DropMarkPolicy, ObservationMode, PacketKind, RunResult, SchedulerKind,
     SimulationImage, run_scalar, run_scalar_with_observations, run_scalar_with_witnesses,
     sp_transitions_csv, validate,
 };
@@ -112,8 +112,11 @@ fn bypass() -> Value {
     else {
         panic!("expected SP")
     };
+    let link_id = cut.switch_states[slot].queues[0].egress_link.unwrap();
+    let link = &cut.links[link_id.0 as usize];
     json!({
         "priorities": priorities, "slot": slot, "seed": image.seed,
+        "egress": [link.id.0, link.source.0, link.target.0, link.rate_bps, link.propagation_ns],
         "flows": image.flows[..2].iter().map(descriptor).collect::<Vec<_>>(),
         "before": snapshot(&before, slot), "after": snapshot(&after, slot),
         "arrivals": arrivals, "events": parents, "rows": rows(&cut, &after, 14),
@@ -126,7 +129,11 @@ fn feedback() -> Value {
     let cut = checkpoint(&image, &before);
     let queue = &cut.switch_states[cut.nodes[2].state_slot as usize].queues[0];
     let d = packet(&before, queue.in_service.unwrap().0);
-    assert_eq!(cut.initial_packets.as_slice(), std::slice::from_ref(d));
+    let [serving, other] = cut.initial_packets.as_slice() else {
+        panic!("expected the CNP and a data packet")
+    };
+    assert_eq!(serving, d);
+    assert_eq!(other.kind, PacketKind::Data);
     assert!(!d.ecn_marked);
     let PacketKind::DcqcnCnp(cnp) = d.kind else {
         panic!("expected CNP")
@@ -137,7 +144,6 @@ fn feedback() -> Value {
     let pending = cut
         .initial_events
         .iter()
-        .filter(|e| e.kind == EventKind::TxComplete)
         .map(|e| {
             [
                 e.target.0,
@@ -146,6 +152,7 @@ fn feedback() -> Value {
                 e.key.phase.into(),
                 e.key.origin_node.0,
                 e.key.origin_seq,
+                e.kind as u64,
             ]
         })
         .collect::<Vec<_>>();
@@ -163,6 +170,7 @@ fn feedback() -> Value {
         "flow": descriptor(&cut.flows[d.flow.0 as usize]), "priorities": priorities,
         "links": cut.links.len(), "slots": slots, "pending": pending,
         "cnp": [d.id.0, d.flow.0, d.size_bytes, cnp.trigger_payload.0],
+        "other": [other.id.0, other.flow.0, other.size_bytes, u64::from(other.ecn_marked)],
         "rows": rows(&cut, &after, 2),
     })
 }

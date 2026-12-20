@@ -1,9 +1,9 @@
 import Proof.Sp.Capture
 import Proof.Sp.Physical
 
-/-! At the 753 ns checkpoint the only resident packet is a CNP.
-Link 5 has no transmission in progress. Link 2 is already serving the
-CNP, so neither the data class nor an empty busy slot would suffice. -/
+/-! At 753 ns a CNP and a data packet share the split flow. Neither
+contributes a generic feedback start, whatever the route positions.
+Link 5 is idle and link 2 is serving the CNP. -/
 namespace SpProof.Witness
 
 open Aeneas Aeneas.Std Result RustTime.event RustTime.image RustTime.mechanism_trace
@@ -14,8 +14,8 @@ def switches : Slots := fun l =>
   if l = 5#u64 then some none else if l = 2#u64 then some (some cnp) else none
 def monitors : Monitor Unit := reader fun _ => switches
 def scratch := Slice.from [false, false, false, false, false, false] (by simp; scalar_tac)
-def position : PfcControl.Scope.Position Unit := reader fun _ _ => 3#usize
-def events := Slice.from [complete] (by simp; scalar_tac)
+def position (pos : PayloadId → Usize) : PfcControl.Scope.Position Unit := reader fun _ => pos
+def events := Slice.from splitEvents (by simp [splitEvents]; scalar_tac)
 
 private theorem reverse : Reverse split scratch monitors () switches := by
   refine ⟨?_, fun _ _ _ => rfl⟩
@@ -43,9 +43,9 @@ private theorem reserved : ReservedFrom split switches [] 1 := by
     simp
 
 def FeedbackChecked : Prop :=
-  (∃ marked start reset,
+  (∀ pos, ∃ marked start reset,
     mark scratch split.route.deref true = ok marked ∧
-    RustTime.validate.pfc.scope.first items position [cnp] () = ok start ∧
+    RustTime.validate.pfc.scope.first items (position pos) splitPackets () = ok start ∧
     ambiguous monitors split marked start () = ok none ∧
     mark marked split.route.deref false = ok reset ∧ reset.val = scratch.val) ∧
   ReservedFrom split switches [] 1 ∧
@@ -66,10 +66,6 @@ theorem feedback_checked : FeedbackChecked := by
     change l ∈ [0#u64, 3#u64, 4#u64] at h
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with rfl | rfl | rfl <;> decide
-  obtain ⟨marked, start, out, reset, set, first, run, iff, clear, clean⟩ :=
-    check_m4 (location := position) (index := ()) (pos := fun _ => 3#usize)
-      (by decide) empty bounds reverse (enumeration [cnp]) (fun _ _ => rfl)
-  have passed : out = none := iff.mpr reserved
   have source : SwitchLink split 2#u64 := fun _ => ⟨2, by decide, rfl⟩
   have atLink : TrafficAt split switches [] cnp 2#u64 := by
     change 2#u64 ∈ [1#u64, 5#u64, 2#u64]
@@ -78,8 +74,13 @@ theorem feedback_checked : FeedbackChecked := by
   have physical : c = 1#u8 := UScalar.eq_of_val_eq eq
   obtain ⟨q, k, v, row, _, _, view⟩ :=
     packet_refines (t := feedbackTable) 2#u64 cnp (by simp [feedbackTable])
-  exact ⟨⟨marked, start, reset, set, first, passed ▸ run, clear, clean⟩, reserved,
-    physical ▸ get, physical ▸ kind, departure_refines events 2#u64 cnp.id,
+  refine ⟨?_, reserved, physical ▸ get, physical ▸ kind, departure_refines events 2#u64 cnp.id,
     q, k, v, row, view 1⟩
+  intro pos
+  obtain ⟨marked, start, out, reset, set, first, run, iff, clear, clean⟩ :=
+    check_m4 (location := position pos) (index := ()) (pos := pos)
+      (by decide) empty bounds reverse (enumeration splitPackets) (fun _ _ => rfl)
+  have passed : out = none := iff.mpr reserved
+  exact ⟨marked, start, reset, set, first, passed ▸ run, clear, clean⟩
 
 end SpProof.Witness

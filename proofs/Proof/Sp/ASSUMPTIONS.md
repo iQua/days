@@ -105,8 +105,10 @@ checkpoints.
   link time, emitted record and the checker's configuration and schedule
   steps. It needs a successful transmission at a positive link rate
   and agreement on the prior queue, idle slot and pause membership.
-  Unmonitored rows omit class and rate for PFC and the checker uses
-  zero for the missing physical class.
+  `plain_schedule_record` establishes the corresponding result with
+  no paused classes. Unmonitored rows omit the physical class and rate.
+  The checker uses zero for the missing physical class. The same link
+  computation fixes the reported deadline in either format.
 
 ## Boundaries and checks
 
@@ -122,7 +124,10 @@ internals, CPU scheduling or device code.
 [The CI capture](../../../tests/sp_witness.rs) checks two unedited
 Scalar checkpoints against [the witness](Witness.lean). At 7000 ns
 the proof exercises import, insertion ahead of five waiters, insertion
-after a tie and bypass of a higher paused packet. At 753 ns it exercises
-the split flow, a busy CNP, its physical class and its initial completion
-time. The test compares the actual rows too. The independent mutation
+after a tie and bypass of a higher paused packet. It uses the captured
+egress and selected packet to derive the 8000 ns deadline and the
+checker's pending service after the bypass. At 753 ns it exercises
+both residents of the split flow, for every route position function.
+It recovers the busy CNP's physical class and its initial completion
+time from the full pending event list. The test compares the actual rows too. The independent mutation
 script is [mutate-sp.sh](../../mutate-sp.sh).

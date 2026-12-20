@@ -18,6 +18,7 @@ structure Bypass where
   priorities : List Nat
   slot : Nat
   seed : Nat
+  egress : List Nat
   flows : List FlowRow
   before : Snapshot
   after : Snapshot
@@ -33,6 +34,7 @@ structure Feedback where
   slots : List (List Nat)
   pending : List (List Nat)
   cnp : List Nat
+  other : List Nat
   rows : List (List String)
   deriving DecidableEq
 
@@ -60,8 +62,22 @@ def split : FlowDescriptor :=
     alloc.vec.Vec.from [1#u64, 5#u64, 2#u64] (by simp; scalar_tac)⟩
 def trigger := 0#u64
 def cnp : PacketDescriptor := ⟨1#u64, 0#u64, 64#u64, false, .DcqcnCnp ⟨trigger⟩⟩
+def otherData : PacketDescriptor := ⟨6#u64, 0#u64, 1000#u64, false, .Data⟩
+def splitPackets := [cnp, otherData]
 def feedbackTable := Slice.from [7#u64] (by simp; scalar_tac)
 def complete : Event := ⟨⟨758#u64, 1#u16, 2#u64, 1#u64⟩, 2#u64, .TxComplete, cnp.id⟩
+
+def splitEvents : List Event := [complete,
+  ⟨⟨858#u64, 0#u16, 2#u64, 2#u64⟩, 0#u64, .RemoteArrival, cnp.id⟩,
+  ⟨⟨1000#u64, 1#u16, 0#u64, 1#u64⟩, 0#u64, .PacingTimer, otherData.id⟩]
+
+private def eventCode : EventKind → Nat
+  | .PacketArrival => 0
+  | .TxReady => 1
+  | .TxComplete => 2
+  | .RemoteArrival => 3
+  | .RetransmissionTimeout => 4
+  | .PacingTimer => 5
 
 private def columns (e : Option Event) : List String :=
   match e with
@@ -87,8 +103,13 @@ def pausedRows : List (List String) :=
       data (some doneEvent) "depart" (some 7000) crossed,
       data (some ready) "schedule" (some 8000) (inputB 1#u64)]
 
+def outbound := PfcControl.Validated.Witness.link 14#u64 17#u64
+
 def bypassCut : Bypass :=
-  ⟨table priorities, 10, 16, [flowRow flow0, flowRow flow1],
+  ⟨table priorities, 10, 16,
+    [outbound.id.val, outbound.source.val, outbound.target.val,
+      outbound.rate_bps.val, outbound.propagation_ns.val],
+    [flowRow flow0, flowRow flow1],
     snapshot initialQueue 72#u64 4#u64 15#u64 held (meters 0#u64 false),
     snapshot finalQueue 1#u64 5#u64 18#u64 held (meters 1000#u64 false),
     [dataRow high, dataRow low], [firstIn, secondIn, doneEvent, ready].map eventRow, pausedRows⟩
@@ -97,9 +118,11 @@ def feedbackCut : Feedback :=
   let data := row 2 100000000000 feedbackTable
   let time := complete.key.time_ns.val
   ⟨flowRow split, table feedbackTable, 6, [[5, 5, 0], [2, 2, cnp.id.val + 1]],
-    [[complete.target.val, complete.payload.val, time, complete.key.phase.val,
-      complete.key.origin_node.val, complete.key.origin_seq.val]],
+    splitEvents.map (fun e => [e.target.val, e.payload.val, e.key.time_ns.val, e.key.phase.val,
+      e.key.origin_node.val, e.key.origin_seq.val, eventCode e.kind]),
     [cnp.id.val, cnp.flow.val, cnp.size_bytes.val, trigger.val],
+    [otherData.id.val, otherData.flow.val, otherData.size_bytes.val,
+      if otherData.ecn_marked then 1 else 0],
     [data none "initial_in_service" (some time) (split, cnp),
       data (some complete) "depart" (some time) (split, cnp)]⟩
 
