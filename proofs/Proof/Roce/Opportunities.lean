@@ -10,7 +10,7 @@ open LeanGuard.Days.Roce
 open PfcControl.Grid (senderConfig senderState pacerFor status restart_time_refines
   checked_word widen_product limit)
 
-def checkedSlots (n : Nat) : core.result.Result U64 qp.Refusal :=
+def checkedSlots (n : Nat) : core.result.Result U64 qp.SenderRefusal :=
   if maxU64 < n then .Err .Ticks else .Ok ⟨BitVec.ofNat 64 n⟩
 
 theorem checked_slots_ok (n : Nat) (k : U64) :
@@ -30,7 +30,7 @@ private theorem narrow (slots : U128) :
       let r ← RustTime.U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from slots
       match r with
       | .Ok k => ok (core.result.Result.Ok k)
-      | .Err _ => ok (core.result.Result.Err qp.Refusal.Ticks)) =
+      | .Err _ => ok (core.result.Result.Err qp.SenderRefusal.Ticks)) =
       ok (checkedSlots slots.val) := by
   unfold RustTime.U64.Insts.CoreConvertTryFromU128TryFromIntError.try_from
   simp only [gt_iff_lt, UScalar.lt_equiv, checkedSlots,

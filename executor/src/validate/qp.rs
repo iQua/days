@@ -26,7 +26,7 @@ pub(super) fn mode(sender: &RoceGenerator) -> Result<(), &'static str> {
 }
 
 /// Keep diagnostics out of the numeric and protocol decisions.
-pub(super) enum Refusal {
+pub(super) enum SenderRefusal {
     Invalid(&'static str),
     Emitted,
     Bookkeeping(u128),
@@ -35,7 +35,7 @@ pub(super) enum Refusal {
     Ticks,
 }
 
-impl Refusal {
+impl SenderRefusal {
     pub(super) fn message(self, generator: &FlowGeneratorState, sender: &RoceGenerator) -> String {
         let flow = generator.flow;
         let total = sender.pacer.total_bytes;
@@ -61,28 +61,28 @@ impl Refusal {
     }
 }
 
-use Refusal::Invalid;
+use SenderRefusal::Invalid;
 
 /// First transmissions only. The product of two u64s fits in u128.
 pub(super) fn remaining(
     generator: &FlowGeneratorState,
     sender: &RoceGenerator,
-) -> Result<u64, Refusal> {
+) -> Result<u64, SenderRefusal> {
     let pacer = &sender.pacer;
     if generator.bytes_emitted > pacer.total_bytes {
-        return Err(Refusal::Emitted);
+        return Err(SenderRefusal::Emitted);
     }
     let bytes = u128::from(generator.packets_emitted) * u128::from(pacer.mtu_bytes);
     let expected = bytes.min(u128::from(pacer.total_bytes));
     if u128::from(generator.bytes_emitted) != expected {
-        return Err(Refusal::Bookkeeping(expected));
+        return Err(SenderRefusal::Bookkeeping(expected));
     }
     Ok((pacer.total_bytes - generator.bytes_emitted).div_ceil(pacer.mtu_bytes))
 }
 
 /// Every PSN names a whole packet boundary, even during replay. The outstanding
 /// count is measured from the high-water mark, not the retransmission cursor.
-fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), Refusal> {
+fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), SenderRefusal> {
     let pacer = &sender.pacer;
     if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
         return Err(Invalid("needs a positive pacing interval, MTU and total"));
@@ -98,7 +98,7 @@ fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), R
         || !roce_boundary(sender.next_psn, pacer.mtu_bytes, pacer.total_bytes)
         || !roce_boundary(high, pacer.mtu_bytes, pacer.total_bytes)
     {
-        return Err(Refusal::Sequence);
+        return Err(SenderRefusal::Sequence);
     }
     let outstanding = high - sender.snd_una;
     if generator.feedback.outstanding_bytes != outstanding
@@ -110,7 +110,7 @@ fn state(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), R
     }
     let status = generator.next_emission.status;
     if (status == GeneratorStatus::Finished) != (sender.snd_una == pacer.total_bytes) {
-        return Err(Refusal::Completion);
+        return Err(SenderRefusal::Completion);
     }
     if sender.variable_window && sender.window_bytes == 0 {
         return Err(Invalid("has a variable window without a window"));
@@ -133,7 +133,7 @@ fn token(
     generator: &FlowGeneratorState,
     sender: &RoceGenerator,
     resident: Option<&PacketDescriptor>,
-) -> Result<(), Refusal> {
+) -> Result<(), SenderRefusal> {
     let Some(packet) = resident else {
         return Err(Invalid("names a missing timer token"));
     };
@@ -159,7 +159,7 @@ fn schedule(
     gated: bool,
     ticks: usize,
     blocked: impl FnOnce() -> bool,
-) -> Result<(), Refusal> {
+) -> Result<(), SenderRefusal> {
     let departure = generator.next_emission.departure_time_ns;
     let status = generator.next_emission.status;
     let pacer = &sender.pacer;
@@ -213,7 +213,7 @@ fn stopped(
     sender: &RoceGenerator,
     stop: u64,
     first: Option<u64>,
-) -> Result<(), Refusal> {
+) -> Result<(), SenderRefusal> {
     let departure = generator.next_emission.departure_time_ns;
     let stopped = generator.next_emission.status == GeneratorStatus::Stopped;
     if stopped && departure <= stop {
@@ -239,7 +239,7 @@ pub(super) fn opportunities(
     gated: bool,
     stop: u64,
     first: Option<u64>,
-) -> Result<u64, Refusal> {
+) -> Result<u64, SenderRefusal> {
     let slots = if sender.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked
     {
         roce_grid_ticks(stop, generator, sender)
@@ -261,7 +261,7 @@ pub(super) fn opportunities(
     };
     match u64::try_from(slots) {
         Ok(count) => Ok(count),
-        Err(_) => Err(Refusal::Ticks),
+        Err(_) => Err(SenderRefusal::Ticks),
     }
 }
 
@@ -280,7 +280,7 @@ fn timeout(
     high: u64,
     count: u64,
     at_deadline: impl FnOnce() -> u64,
-) -> Result<(), Refusal> {
+) -> Result<(), SenderRefusal> {
     if sender.rto_ns == 0 || sender.snd_una == high {
         if count != 0 || sender.rto_deadline_ns != 0 {
             return Err(Invalid("owns a retransmission timer while none is armed"));
@@ -294,7 +294,7 @@ fn timeout(
 }
 
 /// A stage waiting for its prerequisites has neither sent nor earned credit.
-fn unreleased(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), Refusal> {
+fn unreleased(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<(), SenderRefusal> {
     if generator.packets_emitted != 0
         || generator.bytes_emitted != 0
         || generator.feedback.arrivals != 0
@@ -316,7 +316,11 @@ fn unreleased(generator: &FlowGeneratorState, sender: &RoceGenerator) -> Result<
     Ok(())
 }
 
-fn receiver(sender: &RoceGenerator, high: u64, peer: &RoceReceiverState) -> Result<(), Refusal> {
+fn receiver(
+    sender: &RoceGenerator,
+    high: u64,
+    peer: &RoceReceiverState,
+) -> Result<(), SenderRefusal> {
     let pacer = &sender.pacer;
     if peer.total_bytes != pacer.total_bytes
         || peer.ack_size_bytes == 0
@@ -355,7 +359,7 @@ pub(super) fn validate_sender(
     timers: impl Fn(Option<u64>) -> u64,
     reverse: bool,
     peer: impl FnOnce() -> Option<RoceReceiverState>,
-) -> Result<(), Refusal> {
+) -> Result<(), SenderRefusal> {
     state(generator, sender)?;
     token(generator, sender, resident)?;
     let departure = sender

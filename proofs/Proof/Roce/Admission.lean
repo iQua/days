@@ -42,8 +42,8 @@ structure Admitted (g : FlowGeneratorState) (r : RoceGenerator) (i : Inventory) 
   reverse : i.reverse = true
   receiver : ∃ p, i.peer = some p ∧ peerOk g r p
 
-private theorem step {m : Result (core.result.Result Unit qp.Refusal)}
-    {k : core.result.Result Unit qp.Refusal → Result (core.result.Result Unit qp.Refusal)}
+private theorem step {m : Result (core.result.Result Unit qp.SenderRefusal)}
+    {k : core.result.Result Unit qp.SenderRefusal → Result (core.result.Result Unit qp.SenderRefusal)}
     (h : Aeneas.Std.bind m k = ok (.Ok ())) (err : ∀ e, k (.Err e) ≠ ok (.Ok ())) :
     m = ok (.Ok ()) ∧ k (.Ok ()) = ok (.Ok ()) := by
   obtain ⟨x, hx, h⟩ := ran h
