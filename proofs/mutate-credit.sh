@@ -14,7 +14,7 @@ credit=executor/src/scalar/credit.rs
 if [[ $selected == all || $selected == return ]]; then
   mutate refund-short-of-grant "$credit" Refund.refund_refines \
     'if updated > egress.initial_credits {' 'if updated >= egress.initial_credits {' \
-    'unsolved goals'
+    'omega could not prove the goal'
   mutate release-late-batch "$credit" Release.release_refines \
     'if ingress.pending_return_units >= ingress.coalesce_units || ingress.occupancy_units == 0 {' \
     'if ingress.pending_return_units > ingress.coalesce_units || ingress.occupancy_units == 0 {' \
@@ -24,8 +24,8 @@ if [[ $selected == all || $selected == return ]]; then
     'unsolved goals'
 fi
 if [[ $selected == all || $selected == service ]]; then
-  mutate start-refuse-exact "$credit" Start.start_refines \
-    'if credit.available_credits < needed {' 'if credit.available_credits <= needed {' \
+  mutate start-forget-busy "$credit" Start.start_refines \
+    '    *busy = Some(id);' '    *busy = None;' \
     'unsolved goals'
   mutate next-empty-pool "$credit" Next.next_head \
     'if credit.available_credits == 0 {' 'if credit.available_credits == 1 {' \
@@ -35,5 +35,5 @@ if [[ $selected == all || $selected == arrival ]]; then
   mutate arrival-wake-exact "$credit" Arrival.accepted \
     'Some(credit) if credit.available_credits < credit.packet_units(bytes) => Wake::None,' \
     'Some(credit) if credit.available_credits <= credit.packet_units(bytes) => Wake::None,' \
-    'unsolved goals'
+    'omega could not prove the goal'
 fi
