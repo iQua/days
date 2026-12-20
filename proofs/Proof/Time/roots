@@ -187,3 +187,5 @@ scalar::credit::publish
 validate::credit::exclusive
 validate::credit::ready
 validate::credit::blocked
+validate::partitions::observe
+validate::partitions::judge

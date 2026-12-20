@@ -13654,7 +13654,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1358:38-1358:47
+    Source: 'executor/src/validate.rs', lines 1359:38-1359:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -13678,7 +13678,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1358:38-1358:47 -/
+    Source: 'executor/src/validate.rs', lines 1359:38-1359:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -14202,7 +14202,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8508:0-8511:1 -/
+    Source: 'executor/src/validate.rs', lines 8475:0-8478:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -14220,7 +14220,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5815:4-5818:5 -/
+    Source: 'executor/src/validate.rs', lines 5782:4-5785:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -14698,6 +14698,421 @@ def validate.parked.inventory
     coreopsfunctionFnMutT2PairUsizeUsizeTupleInst generators stages credit
     priority paused visit 0#usize
 
+/-- [days_executor::validate::partitions::same]:
+    Source: 'executor/src/validate/partitions.rs', lines 49:0-55:1 -/
+def validate.partitions.same
+  (shape : validate.partitions.Shape) (stage : image.CollectiveStageIdentity) :
+  Result Bool
+  := do
+  let i := read_discriminant shape.algorithm
+  let i1 ← lift (UScalar.cast .U8 i)
+  let i2 := read_discriminant stage.algorithm
+  let i3 ← lift (UScalar.cast .U8 i2)
+  if i1 = i3
+  then
+    if shape.group_size = stage.group_size
+    then
+      if shape.declared_total_bytes = stage.declared_total_bytes
+      then
+        let i4 := read_discriminant shape.chunk_policy
+        let i5 ← lift (UScalar.cast .U8 i4)
+        let i6 := read_discriminant stage.chunk_policy
+        let i7 ← lift (UScalar.cast .U8 i6)
+        if i5 = i7
+        then
+          let i8 := read_discriminant shape.channel_policy
+          let i9 ← lift (UScalar.cast .U8 i8)
+          let i10 := read_discriminant stage.channel_policy
+          let i11 ← lift (UScalar.cast .U8 i10)
+          ok (i9 = i11)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [days_executor::validate::partitions::one_ring]:
+    Source: 'executor/src/validate/partitions.rs', lines 58:0-61:1 -/
+def validate.partitions.one_ring
+  (shape : validate.partitions.Shape) : Result Bool := do
+  let b ←
+    match shape.chunk_policy with
+    | image.CollectiveChunkPolicy.EqualRemainderLast => ok true
+    | image.CollectiveChunkPolicy.UniformFloor => ok false
+    | image.CollectiveChunkPolicy.Seeded => ok false
+  if b
+  then
+    match shape.channel_policy with
+    | image.CollectiveChannelPolicy.RingNext => ok true
+    | image.CollectiveChannelPolicy.Channels => ok false
+    | image.CollectiveChannelPolicy.AllPairs => ok false
+    | image.CollectiveChannelPolicy.Pair => ok false
+  else ok false
+
+/-- [days_executor::validate::partitions::owner]:
+    Source: 'executor/src/validate/partitions.rs', lines 65:0-72:1 -/
+def validate.partitions.owner
+  (stage : image.CollectiveStageIdentity) : Result Std.U32 := do
+  let group_size ← lift (UScalar.cast .U64 stage.group_size)
+  let offset ←
+    match stage.algorithm with
+    | image.CollectiveAlgorithm.RingAllReduce =>
+      match stage.phase with
+      | image.CollectivePhase.ReduceScatter => ok 1#u64
+      | image.CollectivePhase.AllGather => ok 2#u64
+      | image.CollectivePhase.AllToAll => ok 1#u64
+      | image.CollectivePhase.SendRecv => ok 1#u64
+    | image.CollectiveAlgorithm.AllGather => ok 1#u64
+    | image.CollectiveAlgorithm.ReduceScatter => ok 1#u64
+    | image.CollectiveAlgorithm.AllToAll => ok 1#u64
+    | image.CollectiveAlgorithm.SendRecv => ok 1#u64
+  let i ← lift (UScalar.cast .U64 stage.rank)
+  let i1 ← i + group_size
+  let i2 ← lift (UScalar.cast .U64 stage.step)
+  let i3 ← i1 - i2
+  let i4 ← i3 + offset
+  let i5 ← i4 % group_size
+  ok (UScalar.cast .U32 i5)
+
+/-- [days_executor::validate::partitions::observe]:
+    Source: 'executor/src/validate/partitions.rs', lines 76:0-100:1 -/
+def validate.partitions.observe
+  {T0 : Type _} (TallyInst : validate.partitions.Tally T0)
+  (shape : validate.partitions.Shape) (stage : image.CollectiveStageIdentity)
+  (tally : T0) :
+  Result ((core.result.Result Unit validate.partitions.Unrecorded) × T0)
+  := do
+  let b ← validate.partitions.same shape stage
+  if b
+  then
+    let b1 ← validate.partitions.one_ring shape
+    if b1
+    then
+      let owner ← validate.partitions.owner stage
+      let o ← TallyInst.bounds tally owner
+      match o with
+      | none =>
+        let (b2, tally1) ←
+          TallyInst.propagate tally owner (stage.chunk_offset_bytes,
+            stage.chunk_bytes)
+        if b2
+        then ok (core.result.Result.Ok (), tally1)
+        else
+          ok (core.result.Result.Err validate.partitions.Unrecorded.Copies,
+            tally1)
+      | some expected =>
+        let (i, i1) := expected
+        if i != stage.chunk_offset_bytes
+        then
+          ok (core.result.Result.Err (validate.partitions.Unrecorded.Bounds
+            owner), tally)
+        else
+          if i1 != stage.chunk_bytes
+          then
+            ok (core.result.Result.Err (validate.partitions.Unrecorded.Bounds
+              owner), tally)
+          else
+            let (b2, tally1) ←
+              TallyInst.propagate tally owner (stage.chunk_offset_bytes,
+                stage.chunk_bytes)
+            if b2
+            then ok (core.result.Result.Ok (), tally1)
+            else
+              ok (core.result.Result.Err validate.partitions.Unrecorded.Copies,
+                tally1)
+    else
+      let tally1 ← TallyInst.stage tally stage.channel
+      let tally2 ← TallyInst.size tally1 stage.chunk_bytes
+      ok (core.result.Result.Ok (), tally2)
+  else
+    ok (core.result.Result.Err validate.partitions.Unrecorded.Metadata, tally)
+
+/-- [days_executor::validate::partitions::all_to_all]:
+    Source: 'executor/src/validate/partitions.rs', lines 140:0-156:1 -/
+def validate.partitions.all_to_all
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0) (n : Std.U64)
+  (total : Std.U64) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let stages ← SummaryInst.stages summary
+  let i ← n - 1#u64
+  let pairs ← n * i
+  let uniform ←
+    match shape.chunk_policy with
+    | image.CollectiveChunkPolicy.EqualRemainderLast => ok false
+    | image.CollectiveChunkPolicy.UniformFloor => ok true
+    | image.CollectiveChunkPolicy.Seeded => ok false
+  let i1 ← SummaryInst.channels summary
+  if i1 != 1#u64
+  then ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+  else
+    if stages > pairs
+    then ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+    else
+      if uniform
+      then
+        if stages != pairs
+        then
+          ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+        else
+          let i2 ← total / n
+          let b ← SummaryInst.every_size summary i2
+          if b
+          then ok (core.result.Result.Ok ())
+          else
+            ok (core.result.Result.Err validate.partitions.Unpartitioned.Pairs)
+      else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::partitions::send_recv]:
+    Source: 'executor/src/validate/partitions.rs', lines 159:0-164:1 -/
+def validate.partitions.send_recv
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (total : Std.U64) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let i ← SummaryInst.stages summary
+  if i != 1#u64
+  then ok (core.result.Result.Err validate.partitions.Unpartitioned.Message)
+  else
+    let b ← SummaryInst.every_size summary total
+    if b
+    then ok (core.result.Result.Ok ())
+    else ok (core.result.Result.Err validate.partitions.Unpartitioned.Message)
+
+/-- [days_executor::validate::partitions::uniform_floor]:
+    Source: 'executor/src/validate/partitions.rs', lines 168:0-184:1 -/
+def validate.partitions.uniform_floor
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0)
+  (t : (Std.U64 × Std.U64 × Std.U64)) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let (n, phases, total) := t
+  let channels ← SummaryInst.channels summary
+  let divisor ← if channels = 0#u64
+                  then ok 1#u64
+                  else ok channels
+  let i ← total / n
+  let bytes ← i / divisor
+  let b ← SummaryInst.contiguous summary
+  if b
+  then
+    let b1 ←
+      match shape.channel_policy with
+      | image.CollectiveChannelPolicy.RingNext => ok true
+      | image.CollectiveChannelPolicy.Channels => ok false
+      | image.CollectiveChannelPolicy.AllPairs => ok false
+      | image.CollectiveChannelPolicy.Pair => ok false
+    if b1
+    then
+      if channels != 1#u64
+      then
+        ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+      else
+        let i1 ← phases * n
+        let i2 ← n - 1#u64
+        let i3 ← i1 * i2
+        let b2 ← SummaryInst.every_channel summary i3
+        if b2
+        then
+          let b3 ← SummaryInst.every_size summary bytes
+          if b3
+          then ok (core.result.Result.Ok ())
+          else
+            ok (core.result.Result.Err
+              validate.partitions.Unpartitioned.Channels)
+        else
+          ok (core.result.Result.Err
+            validate.partitions.Unpartitioned.Channels)
+    else
+      let i1 ← phases * n
+      let i2 ← n - 1#u64
+      let i3 ← i1 * i2
+      let b2 ← SummaryInst.every_channel summary i3
+      if b2
+      then
+        let b3 ← SummaryInst.every_size summary bytes
+        if b3
+        then ok (core.result.Result.Ok ())
+        else
+          ok (core.result.Result.Err
+            validate.partitions.Unpartitioned.Channels)
+      else
+        ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+  else ok (core.result.Result.Err validate.partitions.Unpartitioned.Channels)
+
+/-- [days_executor::validate::partitions::owner_loop]: loop 0:
+    Source: 'executor/src/validate/partitions.rs', lines 203:4-221:1 -/
+@[rust_loop]
+def validate.partitions.owner_loop_loop
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (n : Std.U64) (total : Std.U64) (base : Std.U64) (owner : Std.U32) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let i ← lift (UScalar.cast .U64 owner)
+  if i < n
+  then
+    let i1 ← lift (UScalar.cast .U64 owner)
+    let offset ← i1 * base
+    let i2 ← lift (UScalar.cast .U64 owner)
+    let i3 ← i2 + 1#u64
+    let bytes ← if i3 = n
+                  then total - offset
+                  else ok base
+    let o ← SummaryInst.bounds_of summary owner
+    match o with
+    | none =>
+      ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+        owner))
+    | some bounds =>
+      let (i4, i5) := bounds
+      if i4 != offset
+      then
+        ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+          owner))
+      else
+        if i5 != bytes
+        then
+          ok (core.result.Result.Err (validate.partitions.Unpartitioned.Total
+            owner))
+        else
+          let owner1 ← owner + 1#u32
+          validate.partitions.owner_loop_loop SummaryInst summary n total base
+            owner1
+  else ok (core.result.Result.Ok ())
+partial_fixpoint
+
+/-- [days_executor::validate::partitions::owner_loop]:
+    Source: 'executor/src/validate/partitions.rs', lines 200:0-221:1 -/
+def validate.partitions.owner_loop
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (n : Std.U64) (total : Std.U64) (owner : Std.U32) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let base ← total / n
+  validate.partitions.owner_loop_loop SummaryInst summary n total base owner
+
+/-- [days_executor::validate::partitions::owners]:
+    Source: 'executor/src/validate/partitions.rs', lines 188:0-197:1 -/
+def validate.partitions.owners
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0) (summary : T0)
+  (t : (Std.U64 × Std.U64 × Std.U64)) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let (n, phases, total) := t
+  let i ← n - 1#u64
+  let copies ← phases * i
+  let i1 ← SummaryInst.owners summary
+  if i1 != n
+  then
+    ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+      copies))
+  else
+    let i2 ← SummaryInst.copied summary
+    if i2 != n
+    then
+      ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+        copies))
+    else
+      let b ← SummaryInst.every_copy summary copies
+      if b
+      then validate.partitions.owner_loop SummaryInst summary n total 0#u32
+      else
+        ok (core.result.Result.Err (validate.partitions.Unpartitioned.Owners
+          copies))
+
+/-- [days_executor::validate::partitions::judge]:
+    Source: 'executor/src/validate/partitions.rs', lines 224:0-242:1 -/
+def validate.partitions.judge
+  {T0 : Type _} (SummaryInst : validate.partitions.Summary T0)
+  (shape : validate.partitions.Shape) (summary : T0) :
+  Result (core.result.Result Unit validate.partitions.Unpartitioned)
+  := do
+  let n ← lift (UScalar.cast .U64 shape.group_size)
+  let (ca, phases) ←
+    match shape.algorithm with
+    | image.CollectiveAlgorithm.RingAllReduce =>
+      ok (image.CollectiveAlgorithm.RingAllReduce, 2#u64)
+    | image.CollectiveAlgorithm.AllGather =>
+      ok (image.CollectiveAlgorithm.AllGather, 1#u64)
+    | image.CollectiveAlgorithm.ReduceScatter =>
+      ok (image.CollectiveAlgorithm.ReduceScatter, 1#u64)
+    | image.CollectiveAlgorithm.AllToAll =>
+      ok (image.CollectiveAlgorithm.AllToAll, 1#u64)
+    | image.CollectiveAlgorithm.SendRecv =>
+      ok (image.CollectiveAlgorithm.SendRecv, 1#u64)
+  match ca with
+  | image.CollectiveAlgorithm.RingAllReduce =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.RingAllReduce,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.AllGather =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.AllGather,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.ReduceScatter =>
+    let (ccp, b) ←
+      match shape.chunk_policy with
+      | image.CollectiveChunkPolicy.EqualRemainderLast =>
+        ok (image.CollectiveChunkPolicy.EqualRemainderLast, false)
+      | image.CollectiveChunkPolicy.UniformFloor =>
+        ok (image.CollectiveChunkPolicy.UniformFloor, true)
+      | image.CollectiveChunkPolicy.Seeded =>
+        ok (image.CollectiveChunkPolicy.Seeded, false)
+    if b
+    then
+      validate.partitions.uniform_floor SummaryInst
+        {
+          shape
+            with
+            algorithm := image.CollectiveAlgorithm.ReduceScatter,
+            chunk_policy := ccp
+        } summary (n, phases, shape.declared_total_bytes)
+    else
+      validate.partitions.owners SummaryInst summary (n, phases,
+        shape.declared_total_bytes)
+  | image.CollectiveAlgorithm.AllToAll =>
+    validate.partitions.all_to_all SummaryInst
+      { shape with algorithm := image.CollectiveAlgorithm.AllToAll } summary n
+      shape.declared_total_bytes
+  | image.CollectiveAlgorithm.SendRecv =>
+    validate.partitions.send_recv SummaryInst summary
+      shape.declared_total_bytes
+
 /-- [days_executor::validate::pfc::forecast::include]: loop 0:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 45:4-52:5 -/
 @[rust_loop]
@@ -14744,7 +15159,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7379:0-7383:1 -/
+    Source: 'executor/src/validate.rs', lines 7346:0-7350:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -14849,7 +15264,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9045:0-9057:1 -/
+    Source: 'executor/src/validate.rs', lines 9012:0-9024:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -14872,7 +15287,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5806:4-5811:5
+    Source: 'executor/src/validate.rs', lines 5773:4-5778:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -16354,7 +16769,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2153:0-2168:1
+    Source: 'executor/src/validate.rs', lines 2154:0-2169:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -16474,7 +16889,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
+    Source: 'executor/src/validate.rs', lines 2183:18-2183:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -16484,7 +16899,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
+    Source: 'executor/src/validate.rs', lines 2183:18-2183:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -16495,7 +16910,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2173:0-2184:1
+    Source: 'executor/src/validate.rs', lines 2174:0-2185:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -18330,7 +18745,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5931:4-5940:5 -/
+    Source: 'executor/src/validate.rs', lines 5898:4-5907:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -18418,7 +18833,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5922:0-5942:1 -/
+    Source: 'executor/src/validate.rs', lines 5889:0-5909:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

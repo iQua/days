@@ -1978,7 +1978,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 7969:0-7973:1 -/
+    Source: 'executor/src/validate.rs', lines 7936:0-7940:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -2006,7 +2006,7 @@ inductive validate.control.ImportError where
 | Disabled : Std.U32 → validate.control.ImportError
 
 /-- [days_executor::validate::PendingControls]
-    Source: 'executor/src/validate.rs', lines 1465:0-1468:1 -/
+    Source: 'executor/src/validate.rs', lines 1466:0-1469:1 -/
 structure validate.PendingControls where
   assignments : alloc.vec.Vec Bool
   last_ns : Std.U64
@@ -2037,7 +2037,7 @@ inductive validate.credit.LaneError where
 | Minimum : Std.U64 → Std.U64 → validate.credit.LaneError
 
 /-- [days_executor::validate::PhysicalLocation]
-    Source: 'executor/src/validate.rs', lines 1359:0-1362:1 -/
+    Source: 'executor/src/validate.rs', lines 1360:0-1363:1 -/
 @[discriminant isize]
 inductive validate.PhysicalLocation where
 | Host : event.NodeId → validate.PhysicalLocation
@@ -2073,14 +2073,14 @@ inductive validate.credit.BalanceError where
 | Mismatch : Std.U128 → validate.credit.BalanceError
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 8494:0-8497:1 -/
+    Source: 'executor/src/validate.rs', lines 8461:0-8464:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
 | Frames : validate.CountError
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 5800:0-5803:1 -/
+    Source: 'executor/src/validate.rs', lines 5767:0-5770:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
@@ -2091,6 +2091,55 @@ structure validate.PacketPosition where
 def validate.parked.visit_parked.closure (T0 : Type _) (T1 : Type _) (T2 :
   Type _) :=
 Unit
+
+/-- [days_executor::validate::partitions::Shape]
+    Source: 'executor/src/validate/partitions.rs', lines 18:0-24:1 -/
+structure validate.partitions.Shape where
+  algorithm : image.CollectiveAlgorithm
+  group_size : Std.U32
+  declared_total_bytes : Std.U64
+  chunk_policy : image.CollectiveChunkPolicy
+  channel_policy : image.CollectiveChannelPolicy
+
+/-- Trait declaration: [days_executor::validate::partitions::Tally]
+    Source: 'executor/src/validate/partitions.rs', lines 27:0-36:1 -/
+structure validate.partitions.Tally (Self : Type _) where
+  stage : Self → Std.U32 → Result Self
+  size : Self → Std.U64 → Result Self
+  bounds : Self → Std.U32 → Result (Option (Std.U64 × Std.U64))
+  propagate : Self → Std.U32 → (Std.U64 × Std.U64) → Result (Bool ×
+    Self)
+
+/-- [days_executor::validate::partitions::Unrecorded]
+    Source: 'executor/src/validate/partitions.rs', lines 39:0-46:1 -/
+@[discriminant isize]
+inductive validate.partitions.Unrecorded where
+| Metadata : validate.partitions.Unrecorded
+| Bounds : Std.U32 → validate.partitions.Unrecorded
+| Copies : validate.partitions.Unrecorded
+
+/-- Trait declaration: [days_executor::validate::partitions::Summary]
+    Source: 'executor/src/validate/partitions.rs', lines 103:0-122:1 -/
+structure validate.partitions.Summary (Self : Type _) where
+  channels : Self → Result Std.U64
+  contiguous : Self → Result Bool
+  stages : Self → Result Std.U64
+  every_channel : Self → Std.U64 → Result Bool
+  every_size : Self → Std.U64 → Result Bool
+  owners : Self → Result Std.U64
+  copied : Self → Result Std.U64
+  every_copy : Self → Std.U64 → Result Bool
+  bounds_of : Self → Std.U32 → Result (Option (Std.U64 × Std.U64))
+
+/-- [days_executor::validate::partitions::Unpartitioned]
+    Source: 'executor/src/validate/partitions.rs', lines 125:0-136:1 -/
+@[discriminant isize]
+inductive validate.partitions.Unpartitioned where
+| Pairs : validate.partitions.Unpartitioned
+| Message : validate.partitions.Unpartitioned
+| Channels : validate.partitions.Unpartitioned
+| Owners : Std.U64 → validate.partitions.Unpartitioned
+| Total : Std.U32 → validate.partitions.Unpartitioned
 
 /-- Trait declaration: [days_executor::validate::pfc::forecast::Transport]
     Source: 'executor/src/validate/pfc/forecast.rs', lines 17:0-23:1 -/
@@ -2185,7 +2234,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
+    Source: 'executor/src/validate.rs', lines 2183:18-2183:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 
