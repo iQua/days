@@ -1,7 +1,7 @@
 import Proof.Source.Constant
 
 /-! The validator's constant-source checks (`validate::source`) accept
-exactly the generators the specification calls consistent, with the
+only generators the specification calls consistent, with the
 remaining packet count of `SourceSpec.Constant.Remaining`. -/
 
 namespace SourceProof
