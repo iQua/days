@@ -111,9 +111,6 @@ not all possible inputs.
   k = 2 fat tree's cables and a host on an aggregation switch that routes
   no flow lowers and runs; LeanGuard's ECMP checker rejects its manifest
   because every host must attach to an edge switch.
-- **One collective witness falsely refused.** A fresh one-rank TCP
-  AllGather with `channels = [[0]]` and implicit `EqualRemainderLast`
-  produces no stages. The collective checker rejects its group row.
 
 ## Verdicts
 
