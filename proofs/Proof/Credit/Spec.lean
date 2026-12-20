@@ -203,10 +203,12 @@ def member (active windowPark : Bool) (b : Balance) (config : Roce.SenderConfig)
 /-! ## Admission and lowering -/
 
 /-- A queue must cover the sum of the full grants of its input links.
-An absent packet limit is encoded by zero. -/
+An absent packet limit is encoded by zero. The byte depth still has
+to be representable even with no packet limit (decision 1055). -/
 def capacity (bytes : Bool) (limit : Nat) (inputs : List Grant) : Prop :=
   if bytes then (inputs.map fun g => g.units * g.quantum).sum ≤ limit
-  else limit = 0 ∨ (inputs.map Grant.units).sum ≤ limit
+  else (limit = 0 ∨ (inputs.map Grant.units).sum ≤ limit) ∧
+    (inputs.map fun g => g.units * g.quantum).sum ≤ 2 ^ 64 - 1
 
 /-- Return traffic is out of band. A checkpoint needs exactly one
 arrival for each control packet and a declared lane for that triple. -/
