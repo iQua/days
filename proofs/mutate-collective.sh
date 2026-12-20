@@ -79,3 +79,9 @@ mutate unique "$admission" Admission.participants_inv \
 mutate ascending "$admission" Admission.ascending_loop_inv \
   '        if hosts[index - 1] >= hosts[index] {' '        if hosts[index - 1] > hosts[index] {' \
   'Type mismatch'
+mutate set-route-feedback "$descriptors" Descriptor.set_route_spec \
+  '    descriptors[index].reverse_route = feedback;' \
+  '    descriptors[index].reverse_route = Vec::new();' 'unsolved goals'
+mutate uniform-message "$admission" Admission.message_eq \
+  '        (_, CollectiveChunkPolicy::UniformFloor) => total / n / channel_count(key),' \
+  '        (_, CollectiveChunkPolicy::UniformFloor) => total / channel_count(key),' 'unsolved goals'
