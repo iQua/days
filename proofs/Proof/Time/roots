@@ -116,6 +116,15 @@ mechanism_trace::sp_physical
 mechanism_trace::sp_departure
 model::SchedulerKind::sp_priorities
 scalar::scheduler_serves_head
+scalar::wfq::initial
+scalar::wfq::enqueue
+scalar::wfq::selected
+scalar::wfq::complete
+scalar::wfq::record
+scalar::wfq::lookup
+scalar::wfq::listing
+validate::wfq::bypassed_priorities
+validate::wfq::route
 model::DrrSchedulerState::from_weights
 model::WrrSchedulerState::new
 scalar::round_robin::serve

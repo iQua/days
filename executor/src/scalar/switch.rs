@@ -138,7 +138,7 @@ impl TransitionState<'_> {
                 if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
                     let rate_bps =
                         rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                    wfq_enqueue(
+                    wfq::enqueue::<wfq::Exact>(
                         wfq,
                         &mut queue.queue,
                         packet,
@@ -268,7 +268,7 @@ impl TransitionState<'_> {
                     SchedulerKind::WeightedFairQueue(wfq) => {
                         let rate_bps =
                             rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                        wfq_enqueue(
+                        wfq::enqueue::<wfq::Exact>(
                             wfq,
                             &mut queue.queue,
                             packet,
@@ -692,12 +692,7 @@ impl TransitionState<'_> {
                         #[inline(always)]
                         |payload| {
                             if let SchedulerKind::WeightedFairQueue(wfq) = scheduler {
-                                wfq.packet_finish_times.get(&payload).ok_or(
-                                    ExecutionError::MissingWfqFinishTag {
-                                        node: node.id,
-                                        payload,
-                                    },
-                                )?;
+                                wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
                             }
                             Ok(())
                         },
@@ -721,12 +716,7 @@ impl TransitionState<'_> {
                         #[inline(always)]
                         |_, payload| {
                             if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
-                                wfq.packet_finish_times.get(&payload).ok_or(
-                                    ExecutionError::MissingWfqFinishTag {
-                                        node: node.id,
-                                        payload,
-                                    },
-                                )?;
+                                wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
                             }
                             Ok(())
                         },
@@ -863,7 +853,13 @@ impl TransitionState<'_> {
                 #[inline(always)]
                 || {
                     if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                        wfq_complete(wfq, packet, event.key.time_ns, rate_bps, node.id)?;
+                        wfq::complete::<wfq::Exact>(
+                            wfq,
+                            packet,
+                            event.key.time_ns,
+                            rate_bps,
+                            node.id,
+                        )?;
                     }
                     Ok(())
                 },
@@ -1014,12 +1010,7 @@ impl TransitionState<'_> {
                 self.packets.get(&id).map(|packet| packet.descriptor.flow)
             });
             if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                wfq.packet_finish_times.get(&payload).ok_or(
-                    ExecutionError::MissingWfqFinishTag {
-                        node: node.id,
-                        payload,
-                    },
-                )?;
+                wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
             }
             queue.in_service = Some(payload);
             let credit = queue

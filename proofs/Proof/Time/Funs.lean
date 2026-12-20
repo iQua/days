@@ -1186,7 +1186,7 @@ def image.RemoteChannel.for_packet_link
   image.RemoteChannel.for_packet_link_to link link.target min_packet_size_bytes
 
 /-- [days_executor::mechanism_trace::sp_scheduler_id]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2019:0-2021:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2018:0-2020:1 -/
 def mechanism_trace.sp_scheduler_id
   (node : event.NodeId) (slot : Std.U64) : Result Std.U128 := do
   let i ← lift (core.convert.num.FromU128U64.from node)
@@ -1195,7 +1195,7 @@ def mechanism_trace.sp_scheduler_id
   i1 + i2
 
 /-- [days_executor::mechanism_trace::sp_changed]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2023:0-2025:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2022:0-2024:1 -/
 def mechanism_trace.sp_changed
   (control : mechanism_trace.PfcControlTransitionRecord) : Result Bool := do
   let b ← alloc.vec.Vec.is_empty control.before_controllers
@@ -1203,7 +1203,7 @@ def mechanism_trace.sp_changed
   ok (b != b1)
 
 /-- [days_executor::mechanism_trace::sp_physical]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2034:4-2041:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2033:4-2040:1 -/
 @[rust_loop]
 def mechanism_trace.sp_physical_loop
   (i : Std.U8) (i1 : Std.U8) (v : alloc.vec.Vec event.LinkId)
@@ -1225,7 +1225,7 @@ def mechanism_trace.sp_physical_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_physical]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2029:0-2041:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2028:0-2040:1 -/
 def mechanism_trace.sp_physical
   (flow : image.FlowDescriptor) (link : event.LinkId) : Result Std.U8 := do
   if flow.feedback_priority = flow.priority
@@ -1235,7 +1235,7 @@ def mechanism_trace.sp_physical
       flow.reverse_route link 0#usize
 
 /-- [days_executor::mechanism_trace::sp_departure]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2045:4-2056:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2044:4-2055:1 -/
 @[rust_loop]
 def mechanism_trace.sp_departure_loop
   (events : Slice event.Event) (node : event.NodeId)
@@ -1275,7 +1275,7 @@ def mechanism_trace.sp_departure_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_departure]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2043:0-2056:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2042:0-2055:1 -/
 @[reducible]
 def mechanism_trace.sp_departure
   (events : Slice event.Event) (node : event.NodeId)
@@ -1391,7 +1391,7 @@ def model.WrrSchedulerState.new
   ok { weights, packets_sent_in_round := v, current_class := 0#u64 }
 
 /-- [days_executor::model::{days_executor::model::SchedulerKind<Fair>}::sp_priorities]:
-    Source: 'executor/src/model.rs', lines 164:4-169:5 -/
+    Source: 'executor/src/model.rs', lines 156:4-161:5 -/
 def model.SchedulerKind.sp_priorities
   {Fair : Type _} (self : model.SchedulerKind Fair) :
   Result (Option (Slice Std.U64))
@@ -1406,7 +1406,7 @@ def model.SchedulerKind.sp_priorities
   | model.SchedulerKind.WeightedRoundRobin _ => ok none
 
 /-- [days_executor::model::resolve_transition]:
-    Source: 'executor/src/model.rs', lines 232:0-254:1
+    Source: 'executor/src/model.rs', lines 224:0-246:1
     Visibility: public -/
 def model.resolve_transition
   (node_kind : model.NodeKind) (event_kind : event.EventKind) :
@@ -2294,7 +2294,7 @@ def scalar.pfc.egress.record
       ok (true, sink1)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2053:4-2066:5 -/
+    Source: 'executor/src/scalar.rs', lines 2020:4-2033:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -2313,7 +2313,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1191:4-1217:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1182:4-1208:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :
@@ -3212,7 +3212,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3409:0-3431:1 -/
+    Source: 'executor/src/scalar.rs', lines 3191:0-3213:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -3223,7 +3223,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3395:0-3405:1 -/
+    Source: 'executor/src/scalar.rs', lines 3177:0-3187:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -3358,7 +3358,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3434:0-3443:1 -/
+    Source: 'executor/src/scalar.rs', lines 3216:0-3225:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -3494,7 +3494,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3679:37-3679:60 -/
+    Source: 'executor/src/scalar.rs', lines 3461:37-3461:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -3504,7 +3504,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3679:37-3679:60 -/
+    Source: 'executor/src/scalar.rs', lines 3461:37-3461:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -3515,7 +3515,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3678:44-3678:74 -/
+    Source: 'executor/src/scalar.rs', lines 3460:44-3460:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -3524,7 +3524,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3678:44-3678:74 -/
+    Source: 'executor/src/scalar.rs', lines 3460:44-3460:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -3535,7 +3535,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3645:0-3686:1 -/
+    Source: 'executor/src/scalar.rs', lines 3427:0-3468:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -4861,7 +4861,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3534:0-3588:1 -/
+    Source: 'executor/src/scalar.rs', lines 3316:0-3370:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -6664,7 +6664,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3309:0-3328:1 -/
+    Source: 'executor/src/scalar.rs', lines 3091:0-3110:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -6694,7 +6694,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3299:8-3299:69 -/
+    Source: 'executor/src/scalar.rs', lines 3081:8-3081:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -6703,7 +6703,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3299:8-3299:69 -/
+    Source: 'executor/src/scalar.rs', lines 3081:8-3081:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -6712,7 +6712,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3284:0-3305:1 -/
+    Source: 'executor/src/scalar.rs', lines 3066:0-3087:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -7292,7 +7292,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1486:0-1492:1 -/
+    Source: 'executor/src/scalar.rs', lines 1485:0-1491:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -7399,7 +7399,7 @@ def scalar.round_robin.valid
     else scalar.round_robin.valid_loop shares 0#usize
 
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 3035:0-3041:1 -/
+    Source: 'executor/src/scalar.rs', lines 2976:0-2982:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -7857,7 +7857,7 @@ def scalar.round_robin.record
         }))
 
 /-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 3202:0-3219:1 -/
+    Source: 'executor/src/scalar.rs', lines 2984:0-3001:1 -/
 def scalar.scheduler_select_position
   {Fair : Type _} (scheduler : model.SchedulerKind Fair)
   (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
@@ -8081,8 +8081,1046 @@ def scalar.sp.rank
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       Std.Usize (core.convert.FromSame scalar.ExecutionError) residual
 
+/-- [days_executor::scalar::wfq::initial]:
+    Source: 'executor/src/scalar/wfq.rs', lines 123:0-134:1 -/
+def scalar.wfq.initial
+  {A : Type _} {T : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T Clause0_Fraction)
+  (weights : alloc.vec.Vec Std.U64) :
+  Result (model.WfqSchedulerState T Clause0_Fraction)
+  := do
+  let t ← ArithmeticInst.zero
+  let i := alloc.vec.Vec.len weights
+  let v ← ArithmeticInst.repeated t i
+  let i1 := alloc.vec.Vec.len weights
+  let v1 ← alloc.vec.from_elem_global core.clone.CloneU64 0#u64 i1
+  let t1 ← TagsInst.empty
+  ok
+    {
+      weights,
+      virtual_time := t,
+      last_updated_ns := 0#u64,
+      finish_times := v,
+      active_packets := v1,
+      packet_finish_times := t1
+    }
+
+/-- [days_executor::scalar::wfq::idle]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 139:4-146:1 -/
+@[rust_loop]
+def scalar.wfq.idle_loop
+  (counts : Slice Std.U64) (i : Std.Usize) : Result Bool := do
+  let i1 := Slice.len counts
+  if i < i1
+  then
+    let i2 ← Slice.index_usize counts i
+    if i2 != 0#u64
+    then ok false
+    else let i3 ← i + 1#usize
+         scalar.wfq.idle_loop counts i3
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::idle]:
+    Source: 'executor/src/scalar/wfq.rs', lines 137:0-146:1 -/
+@[reducible]
+def scalar.wfq.idle (counts : Slice Std.U64) : Result Bool := do
+  scalar.wfq.idle_loop counts 0#usize
+
+/-- [days_executor::scalar::wfq::frontier]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 159:4-168:5 -/
+@[rust_loop]
+def scalar.wfq.frontier_loop
+  {A : Type _} {Clause0_Fraction : Type _} {Clause0_Natural : Type _}
+  (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural)
+  (weights : Slice Std.U64) (finishes : Slice Clause0_Fraction)
+  (time : Clause0_Fraction) (weight : Clause0_Natural)
+  (next : Option Std.Usize) (i : Std.Usize) :
+  Result (Clause0_Natural × (Option Std.Usize))
+  := do
+  let i1 := Slice.len finishes
+  if i < i1
+  then
+    let t ← Slice.index_usize finishes i
+    let b ← ArithmeticInst.less time t
+    let (weight1, next1) ←
+      if b
+      then
+        do
+        let i2 ← Slice.index_usize weights i
+        let weight2 ← ArithmeticInst.increase weight i2
+        let i3 ←
+          match next with
+          | none => ok i
+          | some j =>
+            do
+            let t1 ← Slice.index_usize finishes j
+            let b1 ← ArithmeticInst.less t t1
+            if b1
+            then ok i
+            else ok j
+        ok (weight2, some i3)
+      else ok (weight, next)
+    let i2 ← i + 1#usize
+    scalar.wfq.frontier_loop ArithmeticInst weights finishes time weight1 next1
+      i2
+  else ok (weight, next)
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::frontier]:
+    Source: 'executor/src/scalar/wfq.rs', lines 151:0-170:1 -/
+def scalar.wfq.frontier
+  {A : Type _} {Clause0_Fraction : Type _} {Clause0_Natural : Type _}
+  (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural)
+  (weights : Slice Std.U64) (finishes : Slice Clause0_Fraction)
+  (time : Clause0_Fraction) :
+  Result (Clause0_Natural × (Option Std.Usize))
+  := do
+  let weight ← ArithmeticInst.natural 0#u64
+  scalar.wfq.frontier_loop ArithmeticInst weights finishes time weight none
+    0#usize
+
+/-- [days_executor::scalar::wfq::advance]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 193:4-209:5 -/
+@[rust_loop]
+def scalar.wfq.advance_loop
+  {A : Type _} {Clause0_Fraction : Type _} {Clause0_Natural : Type _}
+  (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural)
+  (weights : Slice Std.U64) (finishes : Slice Clause0_Fraction)
+  (time : Clause0_Fraction) (work : Clause0_Fraction) :
+  Result Clause0_Fraction
+  := do
+  let (weight, next) ←
+    scalar.wfq.frontier ArithmeticInst weights finishes time
+  match next with
+  | none => ok time
+  | some i =>
+    let t ← Slice.index_usize finishes i
+    let t1 ← ArithmeticInst.sub t time
+    let cost ← ArithmeticInst.mul t1 weight
+    let b ← ArithmeticInst.less work cost
+    if b
+    then let t2 ← ArithmeticInst.div work weight
+         ArithmeticInst.add time t2
+    else
+      let time1 ← ArithmeticInst.copy t
+      let b1 ← ArithmeticInst.equal work cost
+      if b1
+      then ok time1
+      else
+        let work1 ← ArithmeticInst.sub work cost
+        scalar.wfq.advance_loop ArithmeticInst weights finishes time1 work1
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::advance]:
+    Source: 'executor/src/scalar/wfq.rs', lines 173:0-211:1 -/
+def scalar.wfq.advance
+  {A : Type _} {Clause0_Fraction : Type _} {Clause0_Natural : Type _}
+  (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural)
+  (weights : Slice Std.U64) (finishes : Slice Clause0_Fraction)
+  (time : Clause0_Fraction) (previous_ns : Std.U64) (now : Std.U64)
+  (rate : Std.U64) (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Clause0_Fraction)
+  := do
+  let o ← lift (U64.checked_sub now previous_ns)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.NonMonotoneWfqTime node
+      previous_ns now)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    if val = 0#u64
+    then ok (core.result.Result.Ok (), time)
+    else
+      let work ← ArithmeticInst.fraction val rate 1000000000#u64
+      let time1 ←
+        scalar.wfq.advance_loop ArithmeticInst weights finishes time work
+      ok (core.result.Result.Ok (), time1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, time)
+
+/-- [days_executor::scalar::wfq::stamp]:
+    Source: 'executor/src/scalar/wfq.rs', lines 214:0-226:1 -/
+def scalar.wfq.stamp
+  {A : Type _} {Clause0_Fraction : Type _} {Clause0_Natural : Type _}
+  (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural)
+  (time : Clause0_Fraction) (previous : Clause0_Fraction) (bytes : Std.U64)
+  (weight : Std.U64) :
+  Result Clause0_Fraction
+  := do
+  let service ← ArithmeticInst.fraction bytes 8#u64 weight
+  let b ← ArithmeticInst.less time previous
+  if b
+  then ArithmeticInst.add previous service
+  else ArithmeticInst.add time service
+
+/-- [days_executor::scalar::wfq::rank]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 238:4-249:1 -/
+@[rust_loop]
+def scalar.wfq.rank_loop
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction) (tags : T1)
+  (block : Slice event.PayloadId) (finish : Clause0_Fraction)
+  (node : event.NodeId) (i : Std.Usize) :
+  Result (core.result.Result Std.Usize scalar.ExecutionError)
+  := do
+  let i1 := Slice.len block
+  if i < i1
+  then
+    let payload ← Slice.index_usize block i
+    let o ← TagsInst.read tags payload
+    let r ←
+      core.option.Option.ok_or o (scalar.ExecutionError.MissingWfqFinishTag
+        node payload)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let b ← ArithmeticInst.less finish val
+      if b
+      then ok (core.result.Result.Ok i)
+      else
+        let i2 ← i + 1#usize
+        scalar.wfq.rank_loop ArithmeticInst TagsInst tags block finish node i2
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Std.Usize (core.convert.FromSame scalar.ExecutionError) residual
+  else ok (core.result.Result.Ok i)
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::rank]:
+    Source: 'executor/src/scalar/wfq.rs', lines 231:0-249:1 -/
+@[reducible]
+def scalar.wfq.rank
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction) (tags : T1)
+  (block : Slice event.PayloadId) (finish : Clause0_Fraction)
+  (node : event.NodeId) :
+  Result (core.result.Result Std.Usize scalar.ExecutionError)
+  := do
+  scalar.wfq.rank_loop ArithmeticInst TagsInst tags block finish node 0#usize
+
+/-- [days_executor::scalar::wfq::place]:
+    Source: 'executor/src/scalar/wfq.rs', lines 252:0-269:1 -/
+def scalar.wfq.place
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (ArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (TagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction) (pfchostQueueInst : scalar.pfc.host.Queue T2)
+  (queueWaitingInst : scalar.queue.Waiting T2) (tags : T1) (queue : T2)
+  (id : event.PayloadId) (finish : Clause0_Fraction) (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T1 × T2)
+  := do
+  let (left, right) ← pfchostQueueInst.slices queue
+  let r ← scalar.wfq.rank ArithmeticInst TagsInst tags left finish node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i := Slice.len left
+    if val = i
+    then
+      let r1 ← scalar.wfq.rank ArithmeticInst TagsInst tags right finish node
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let position ← val + val1
+        let (o, tags1) ← TagsInst.store tags id finish
+        let b := core.option.Option.is_some o
+        if b
+        then
+          ok (core.result.Result.Err
+            (scalar.ExecutionError.InvalidSchedulerState node), tags1, queue)
+        else
+          let queue1 ← queueWaitingInst.put queue position id
+          ok (core.result.Result.Ok (), tags1, queue1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, tags, queue)
+    else
+      let (o, tags1) ← TagsInst.store tags id finish
+      let b := core.option.Option.is_some o
+      if b
+      then
+        ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+          node), tags1, queue)
+      else
+        let queue1 ← queueWaitingInst.put queue val id
+        ok (core.result.Result.Ok (), tags1, queue1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, tags, queue)
+
+/-- [days_executor::scalar::wfq::enqueue]:
+    Source: 'executor/src/scalar/wfq.rs', lines 272:0-328:1 -/
+def scalar.wfq.enqueue
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (ArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (TagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction) (pfchostQueueInst : scalar.pfc.host.Queue T2)
+  (queueWaitingInst : scalar.queue.Waiting T2)
+  (state : model.WfqSchedulerState T1 Clause0_Fraction) (waiting : T2)
+  (packet : image.PacketDescriptor) (now : Std.U64) (rate : Std.U64)
+  (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (model.WfqSchedulerState T1 Clause0_Fraction) × T2)
+  := do
+  let i := alloc.vec.Vec.len state.weights
+  let o ← scalar.scheduler_class packet.flow i
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+      node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        state.weights val
+    if i1 = 0#u64
+    then
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node), state, waiting)
+    else
+      let i2 := alloc.vec.Vec.len state.finish_times
+      let i3 := alloc.vec.Vec.len state.weights
+      if i2 != i3
+      then
+        ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+          node), state, waiting)
+      else
+        let i4 := alloc.vec.Vec.len state.active_packets
+        let i5 := alloc.vec.Vec.len state.weights
+        if i4 != i5
+        then
+          ok (core.result.Result.Err
+            (scalar.ExecutionError.InvalidSchedulerState node), state, waiting)
+        else
+          if now < state.last_updated_ns
+          then
+            ok (core.result.Result.Err
+              (scalar.ExecutionError.NonMonotoneWfqTime node
+              state.last_updated_ns now), state, waiting)
+          else
+            let s := alloc.vec.Vec.deref state.active_packets
+            let b ← scalar.wfq.idle s
+            if b
+            then
+              let t ← ArithmeticInst.zero
+              let (s1, deref_mut_back) ←
+                lift (alloc.vec.Vec.deref_mut state.finish_times)
+              let s2 ← ArithmeticInst.fill s1 t
+              let v := deref_mut_back s2
+              let t1 ←
+                alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                  Clause0_Fraction) v val
+              let finish ←
+                scalar.wfq.stamp ArithmeticInst t t1 packet.size_bytes i1
+              let t2 ← ArithmeticInst.copy finish
+              let (_, index_mut_back) ←
+                alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+                  Clause0_Fraction) v val
+              let (r1, t3, waiting1) ←
+                scalar.wfq.place ArithmeticInst TagsInst pfchostQueueInst
+                  queueWaitingInst state.packet_finish_times waiting 
+                  packet.id finish node
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                let i6 ←
+                  alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                    Std.U64) state.active_packets val
+                let o1 ← lift (U64.checked_add i6 1#u64)
+                let r2 ←
+                  core.option.Option.ok_or o1
+                    (scalar.ExecutionError.CounterOverflow node)
+                let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                | core.ops.control_flow.ControlFlow.Continue val1 =>
+                  let (_, index_mut_back1) ←
+                    alloc.vec.Vec.index_mut
+                      (core.slice.index.SliceIndexUsizeSlice Std.U64)
+                      state.active_packets val
+                  let v1 := index_mut_back t2
+                  let v2 := index_mut_back1 val1
+                  ok (core.result.Result.Ok (),
+                    {
+                      state
+                        with
+                        virtual_time := t,
+                        last_updated_ns := now,
+                        finish_times := v1,
+                        active_packets := v2,
+                        packet_finish_times := t3
+                    }, waiting1)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r3 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      Unit (core.convert.FromSame scalar.ExecutionError)
+                      residual
+                  let v1 := index_mut_back t2
+                  ok (r3,
+                    {
+                      state
+                        with
+                        virtual_time := t,
+                        finish_times := v1,
+                        packet_finish_times := t3
+                    }, waiting1)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r2 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Unit (core.convert.FromSame scalar.ExecutionError) residual
+                let v1 := index_mut_back t2
+                ok (r2,
+                  {
+                    state
+                      with
+                      virtual_time := t,
+                      finish_times := v1,
+                      packet_finish_times := t3
+                  }, waiting1)
+            else
+              let s1 := alloc.vec.Vec.deref state.weights
+              let s2 := alloc.vec.Vec.deref state.finish_times
+              let (r1, t) ←
+                scalar.wfq.advance ArithmeticInst s1 s2 state.virtual_time
+                  state.last_updated_ns now rate node
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                let t1 ←
+                  alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                    Clause0_Fraction) state.finish_times val
+                let finish ←
+                  scalar.wfq.stamp ArithmeticInst t t1 packet.size_bytes i1
+                let t2 ← ArithmeticInst.copy finish
+                let (_, index_mut_back) ←
+                  alloc.vec.Vec.index_mut
+                    (core.slice.index.SliceIndexUsizeSlice Clause0_Fraction)
+                    state.finish_times val
+                let (r2, t3, waiting1) ←
+                  scalar.wfq.place ArithmeticInst TagsInst pfchostQueueInst
+                    queueWaitingInst state.packet_finish_times waiting
+                    packet.id finish node
+                let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                | core.ops.control_flow.ControlFlow.Continue _ =>
+                  let i6 ←
+                    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                      Std.U64) state.active_packets val
+                  let o1 ← lift (U64.checked_add i6 1#u64)
+                  let r3 ←
+                    core.option.Option.ok_or o1
+                      (scalar.ExecutionError.CounterOverflow node)
+                  let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+                  match cf3 with
+                  | core.ops.control_flow.ControlFlow.Continue val1 =>
+                    let (_, index_mut_back1) ←
+                      alloc.vec.Vec.index_mut
+                        (core.slice.index.SliceIndexUsizeSlice Std.U64)
+                        state.active_packets val
+                    let v := index_mut_back t2
+                    let v1 := index_mut_back1 val1
+                    ok (core.result.Result.Ok (),
+                      {
+                        state
+                          with
+                          virtual_time := t,
+                          last_updated_ns := now,
+                          finish_times := v,
+                          active_packets := v1,
+                          packet_finish_times := t3
+                      }, waiting1)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r4 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        Unit (core.convert.FromSame scalar.ExecutionError)
+                        residual
+                    let v := index_mut_back t2
+                    ok (r4,
+                      {
+                        state
+                          with
+                          virtual_time := t,
+                          finish_times := v,
+                          packet_finish_times := t3
+                      }, waiting1)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r3 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      Unit (core.convert.FromSame scalar.ExecutionError)
+                      residual
+                  let v := index_mut_back t2
+                  ok (r3,
+                    {
+                      state
+                        with
+                        virtual_time := t,
+                        finish_times := v,
+                        packet_finish_times := t3
+                    }, waiting1)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r2 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Unit (core.convert.FromSame scalar.ExecutionError) residual
+                ok (r2, { state with virtual_time := t }, waiting)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, state, waiting)
+
+/-- [days_executor::scalar::wfq::selected]:
+    Source: 'executor/src/scalar/wfq.rs', lines 331:0-339:1 -/
+def scalar.wfq.selected
+  {Fraction : Type _} {T1 : Type _} (TagsInst : scalar.wfq.Tags T1 Fraction)
+  (tags : T1) (payload : event.PayloadId) (node : event.NodeId) :
+  Result (core.result.Result Unit scalar.ExecutionError)
+  := do
+  let o ← TagsInst.read tags payload
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.MissingWfqFinishTag node
+      payload)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    ok (core.result.Result.Ok ())
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Unit (core.convert.FromSame scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::wfq::complete]:
+    Source: 'executor/src/scalar/wfq.rs', lines 342:0-381:1 -/
+def scalar.wfq.complete
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction)
+  (state : model.WfqSchedulerState T1 Clause0_Fraction)
+  (packet : image.PacketDescriptor) (now : Std.U64) (rate : Std.U64)
+  (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (model.WfqSchedulerState T1 Clause0_Fraction))
+  := do
+  let i := alloc.vec.Vec.len state.weights
+  let o ← scalar.scheduler_class packet.flow i
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+      node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        state.weights val
+    if i1 = 0#u64
+    then
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node), state)
+    else
+      let i2 := alloc.vec.Vec.len state.finish_times
+      let i3 := alloc.vec.Vec.len state.weights
+      if i2 != i3
+      then
+        ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+          node), state)
+      else
+        let i4 := alloc.vec.Vec.len state.active_packets
+        let i5 := alloc.vec.Vec.len state.weights
+        if i4 != i5
+        then
+          ok (core.result.Result.Err
+            (scalar.ExecutionError.InvalidSchedulerState node), state)
+        else
+          let i6 ←
+            alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+              state.active_packets val
+          if i6 = 0#u64
+          then
+            ok (core.result.Result.Err
+              (scalar.ExecutionError.InvalidSchedulerState node), state)
+          else
+            let s := alloc.vec.Vec.deref state.weights
+            let s1 := alloc.vec.Vec.deref state.finish_times
+            let (r1, t) ←
+              scalar.wfq.advance ArithmeticInst s s1 state.virtual_time
+                state.last_updated_ns now rate node
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue _ =>
+              let (o1, t1) ←
+                TagsInst.erase state.packet_finish_times packet.id
+              let r2 ←
+                core.option.Option.ok_or o1
+                  (scalar.ExecutionError.MissingWfqFinishTag node packet.id)
+              let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+              match cf2 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                let (i7, index_mut_back) ←
+                  alloc.vec.Vec.index_mut
+                    (core.slice.index.SliceIndexUsizeSlice Std.U64)
+                    state.active_packets val
+                let i8 ← i7 - 1#u64
+                let v := index_mut_back i8
+                let s2 := alloc.vec.Vec.deref v
+                let b ← scalar.wfq.idle s2
+                if b
+                then
+                  let t2 ← ArithmeticInst.zero
+                  let (_, index_mut_back1) ←
+                    alloc.vec.Vec.index_mut
+                      (core.slice.index.SliceIndexUsizeSlice Clause0_Fraction)
+                      state.finish_times val
+                  let v1 := index_mut_back1 t2
+                  ok (core.result.Result.Ok (),
+                    {
+                      state
+                        with
+                        virtual_time := t2,
+                        last_updated_ns := now,
+                        finish_times := v1,
+                        active_packets := v,
+                        packet_finish_times := t1
+                    })
+                else
+                  ok (core.result.Result.Ok (),
+                    {
+                      state
+                        with
+                        virtual_time := t,
+                        last_updated_ns := now,
+                        active_packets := v,
+                        packet_finish_times := t1
+                    })
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r3 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Unit (core.convert.FromSame scalar.ExecutionError) residual
+                ok (r3,
+                  { state with virtual_time := t, packet_finish_times := t1 })
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r2 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame scalar.ExecutionError) residual
+              ok (r2, { state with virtual_time := t })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, state)
+
+/-- [days_executor::scalar::wfq::snapshot]:
+    Source: 'executor/src/scalar/wfq.rs', lines 385:0-394:1 -/
+def scalar.wfq.snapshot
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction)
+  (state : model.WfqSchedulerState T1 Clause0_Fraction) :
+  Result (mechanism_trace.WfqReplayState Clause0_Fraction)
+  := do
+  let t ← ArithmeticInst.copy state.virtual_time
+  let s := alloc.vec.Vec.deref state.finish_times
+  let v ← ArithmeticInst.copy_slice s
+  let v1 ← alloc.vec.CloneVec.clone core.clone.CloneU64 state.active_packets
+  ok
+    {
+      virtual_time := t,
+      last_updated_ns := state.last_updated_ns,
+      finish_times := v,
+      active_packets := v1
+    }
+
+/-- [days_executor::scalar::wfq::tag]:
+    Source: 'executor/src/scalar/wfq.rs', lines 396:0-405:1 -/
+def scalar.wfq.tag
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction) (tags : T1)
+  (id : event.PayloadId) (node : event.NodeId) :
+  Result (core.result.Result Clause0_Fraction scalar.ExecutionError)
+  := do
+  let o ← TagsInst.read tags id
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.MissingWfqFinishTag node
+      id)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let t ← ArithmeticInst.copy val
+    ok (core.result.Result.Ok t)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Clause0_Fraction (core.convert.FromSame scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::wfq::listed]:
+    Source: 'executor/src/scalar/wfq.rs', lines 407:0-418:1 -/
+def scalar.wfq.listed
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction) (tags : T1)
+  (packet : image.PacketDescriptor) (priority : Std.U8) (node : event.NodeId) :
+  Result (core.result.Result (mechanism_trace.WfqQueuedPacket Clause0_Fraction)
+    scalar.ExecutionError)
+  := do
+  let sp ← scalar.scheduler_packet packet
+  let r ← scalar.wfq.tag ArithmeticInst TagsInst tags packet.id node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok
+      { packet := sp, pfc_priority := priority, finish := val })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (mechanism_trace.WfqQueuedPacket Clause0_Fraction) (core.convert.FromSame
+      scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::wfq::append]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 428:4-434:1 -/
+@[rust_loop]
+def scalar.wfq.append_loop
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (ArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (TagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+  : core.ops.function.Fn T2 event.PayloadId (core.result.Result
+  (image.PacketDescriptor × Std.U8) scalar.ExecutionError)) (tags : T1)
+  (node : event.NodeId) (block : Slice event.PayloadId) (read : T2)
+  (result : alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+  (i : Std.Usize) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    (mechanism_trace.WfqQueuedPacket Clause0_Fraction)))
+  := do
+  let i1 := Slice.len block
+  if i < i1
+  then
+    let pi ← Slice.index_usize block i
+    let r ←
+      coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst.call
+        read pi
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (packet, priority) := val
+      let r1 ←
+        scalar.wfq.listed ArithmeticInst TagsInst tags packet priority node
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let result1 ← alloc.vec.Vec.push result val1
+        let i2 ← i + 1#usize
+        scalar.wfq.append_loop ArithmeticInst TagsInst
+          coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+          tags node block read result1 i2
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, result)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, result)
+  else ok (core.result.Result.Ok (), result)
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::append]:
+    Source: 'executor/src/scalar/wfq.rs', lines 420:0-434:1 -/
+@[reducible]
+def scalar.wfq.append
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (ArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (TagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+  : core.ops.function.Fn T2 event.PayloadId (core.result.Result
+  (image.PacketDescriptor × Std.U8) scalar.ExecutionError)) (tags : T1)
+  (node : event.NodeId) (block : Slice event.PayloadId) (read : T2)
+  (result : alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction)) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    (mechanism_trace.WfqQueuedPacket Clause0_Fraction)))
+  := do
+  scalar.wfq.append_loop ArithmeticInst TagsInst
+    coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+    tags node block read result 0#usize
+
+/-- [days_executor::scalar::wfq::listing]:
+    Source: 'executor/src/scalar/wfq.rs', lines 438:0-453:1 -/
+def scalar.wfq.listing
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (ArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (TagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+  : core.ops.function.Fn T2 event.PayloadId (core.result.Result
+  (image.PacketDescriptor × Std.U8) scalar.ExecutionError)) (tags : T1)
+  (node : event.NodeId) (selected : Option (image.PacketDescriptor × Std.U8))
+  (waiting : ((Slice event.PayloadId) × (Slice event.PayloadId))) (read : T2)
+  :
+  Result (core.result.Result (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket
+    Clause0_Fraction)) scalar.ExecutionError)
+  := do
+  let (left, right) := waiting
+  let i := Slice.len left
+  let i1 := Slice.len right
+  let i2 ← i + i1
+  let b := core.option.Option.is_some selected
+  let i3 ← lift (core.convert.num.FromUsizeBool.from b)
+  let i4 ← i2 + i3
+  let result :=
+    alloc.vec.Vec.with_capacity (mechanism_trace.WfqQueuedPacket
+      Clause0_Fraction) i4
+  match selected with
+  | none =>
+    let (r, result1) ←
+      scalar.wfq.append ArithmeticInst TagsInst
+        coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+        tags node left read result
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let (r1, result2) ←
+        scalar.wfq.append ArithmeticInst TagsInst
+          coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+          tags node right read result1
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        ok (core.result.Result.Ok result2)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+          (core.convert.FromSame scalar.ExecutionError) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+        (core.convert.FromSame scalar.ExecutionError) residual
+  | some p =>
+    let (packet, priority) := p
+    let r ←
+      scalar.wfq.listed ArithmeticInst TagsInst tags packet priority node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let result1 ← alloc.vec.Vec.push result val
+      let (r1, result2) ←
+        scalar.wfq.append ArithmeticInst TagsInst
+          coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+          tags node left read result1
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let (r2, result3) ←
+          scalar.wfq.append ArithmeticInst TagsInst
+            coreopsfunctionFnT2TuplePayloadIdResultPairPacketDescriptorU8ExecutionErrorInst
+            tags node right read result2
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok result3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+            (core.convert.FromSame scalar.ExecutionError) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+          (core.convert.FromSame scalar.ExecutionError) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec (mechanism_trace.WfqQueuedPacket Clause0_Fraction))
+        (core.convert.FromSame scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::wfq::lookup]: loop 0:
+    Source: 'executor/src/scalar/wfq.rs', lines 464:4-466:5 -/
+@[rust_loop]
+def scalar.wfq.lookup_loop0
+  (packets : Slice image.PacketDescriptor) (id : event.PayloadId)
+  (i : Std.Usize) :
+  Result (event.PayloadId × Std.Usize)
+  := do
+  let i1 := Slice.len packets
+  if i < i1
+  then
+    let pd ← Slice.index_usize packets i
+    let i2 := pd.id
+    if i2 != id
+    then let i3 ← i + 1#usize
+         scalar.wfq.lookup_loop0 packets id i3
+    else ok (id, i)
+  else ok (id, i)
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::lookup]: loop 1:
+    Source: 'executor/src/scalar/wfq.rs', lines 475:4-483:1 -/
+@[rust_loop]
+def scalar.wfq.lookup_loop1
+  (flows : Slice image.FlowDescriptor) (packet : image.PacketDescriptor)
+  (j : Std.Usize) :
+  Result (core.result.Result (image.PacketDescriptor × Std.U8)
+    scalar.ExecutionError)
+  := do
+  let i := Slice.len flows
+  if j < i
+  then
+    let flow ← Slice.index_usize flows j
+    let i1 := flow.id
+    let i2 := packet.flow
+    if i1 = i2
+    then
+      let i3 ← image.FlowDescriptor.packet_priority flow packet.kind
+      ok (core.result.Result.Ok (packet, i3))
+    else let j1 ← j + 1#usize
+         scalar.wfq.lookup_loop1 flows packet j1
+  else
+    ok (core.result.Result.Err (scalar.ExecutionError.UnknownFlow packet.flow))
+partial_fixpoint
+
+/-- [days_executor::scalar::wfq::lookup]:
+    Source: 'executor/src/scalar/wfq.rs', lines 457:0-483:1 -/
+def scalar.wfq.lookup
+  (packets : Slice image.PacketDescriptor) (flows : Slice image.FlowDescriptor)
+  (monitored : Bool) (id : event.PayloadId) :
+  Result (core.result.Result (image.PacketDescriptor × Std.U8)
+    scalar.ExecutionError)
+  := do
+  let (id1, i) ← scalar.wfq.lookup_loop0 packets id 0#usize
+  let i1 := Slice.len packets
+  if i = i1
+  then ok (core.result.Result.Err (scalar.ExecutionError.UnknownPacket id1))
+  else
+    let packet ← Slice.index_usize packets i
+    if monitored
+    then scalar.wfq.lookup_loop1 flows packet 0#usize
+    else ok (core.result.Result.Ok (packet, 0#u8))
+
+/-- [days_executor::scalar::wfq::record]:
+    Source: 'executor/src/scalar/wfq.rs', lines 489:0-531:1 -/
+def scalar.wfq.record
+  {A : Type _} {T1 : Type _} {Clause0_Fraction : Type _} {Clause0_Natural :
+  Type _} (ArithmeticInst : scalar.wfq.Arithmetic A Clause0_Fraction
+  Clause0_Natural) (TagsInst : scalar.wfq.Tags T1 Clause0_Fraction)
+  (kind : mechanism_trace.WfqTransitionKind) (key : event.EventKey)
+  (node : event.NodeId) (queue_slot : Std.Usize) (rate_bps : Std.U64)
+  (state : model.WfqSchedulerState T1 Clause0_Fraction)
+  (packet : image.PacketDescriptor) (pfc_priority : Std.U8)
+  (queued_packets : alloc.vec.Vec (mechanism_trace.WfqQueuedPacket
+  Clause0_Fraction)) (paused_priorities : alloc.vec.Vec Std.U8) :
+  Result (core.result.Result (mechanism_trace.WfqTransitionRecord
+    Clause0_Fraction) scalar.ExecutionError)
+  := do
+  match kind with
+  | mechanism_trace.WfqTransitionKind.Enqueue =>
+    let r ←
+      scalar.wfq.tag ArithmeticInst TagsInst state.packet_finish_times
+        packet.id node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i := alloc.vec.Vec.len state.weights
+      let o ← scalar.scheduler_class packet.flow i
+      let r1 ←
+        core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+          node)
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let i1 ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+            state.weights val1
+        let service ← ArithmeticInst.fraction packet.size_bytes 8#u64 i1
+        let t ← ArithmeticInst.sub val service
+        let i2 ← lift (UScalar.cast .U64 queue_slot)
+        let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 state.weights
+        let sp ← scalar.scheduler_packet packet
+        let wrs ← scalar.wfq.snapshot ArithmeticInst TagsInst state
+        ok (core.result.Result.Ok
+          {
+            key,
+            node,
+            queue_id := i2,
+            kind := mechanism_trace.WfqTransitionKind.Enqueue,
+            rate_bps,
+            weights := v,
+            packet := sp,
+            virtual_start := (some t),
+            finish := (some val),
+            after := wrs,
+            queued_packets,
+            paused_priorities,
+            pfc_priority
+          })
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (mechanism_trace.WfqTransitionRecord Clause0_Fraction)
+          (core.convert.FromSame scalar.ExecutionError) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (mechanism_trace.WfqTransitionRecord Clause0_Fraction)
+        (core.convert.FromSame scalar.ExecutionError) residual
+  | mechanism_trace.WfqTransitionKind.Select =>
+    let r ←
+      scalar.wfq.tag ArithmeticInst TagsInst state.packet_finish_times
+        packet.id node
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i ← lift (UScalar.cast .U64 queue_slot)
+      let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 state.weights
+      let sp ← scalar.scheduler_packet packet
+      let wrs ← scalar.wfq.snapshot ArithmeticInst TagsInst state
+      ok (core.result.Result.Ok
+        {
+          key,
+          node,
+          queue_id := i,
+          kind := mechanism_trace.WfqTransitionKind.Select,
+          rate_bps,
+          weights := v,
+          packet := sp,
+          virtual_start := none,
+          finish := (some val),
+          after := wrs,
+          queued_packets,
+          paused_priorities,
+          pfc_priority
+        })
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (mechanism_trace.WfqTransitionRecord Clause0_Fraction)
+        (core.convert.FromSame scalar.ExecutionError) residual
+  | mechanism_trace.WfqTransitionKind.Complete =>
+    let i ← lift (UScalar.cast .U64 queue_slot)
+    let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 state.weights
+    let sp ← scalar.scheduler_packet packet
+    let wrs ← scalar.wfq.snapshot ArithmeticInst TagsInst state
+    ok (core.result.Result.Ok
+      {
+        key,
+        node,
+        queue_id := i,
+        kind := mechanism_trace.WfqTransitionKind.Complete,
+        rate_bps,
+        weights := v,
+        packet := sp,
+        virtual_start := none,
+        finish := none,
+        after := wrs,
+        queued_packets,
+        paused_priorities,
+        pfc_priority
+      })
+
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1495:0-1503:1 -/
+    Source: 'executor/src/scalar.rs', lines 1494:0-1502:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -8107,7 +9145,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1506:0-1529:1 -/
+    Source: 'executor/src/scalar.rs', lines 1505:0-1528:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -8144,7 +9182,7 @@ def scalar.sp_record
       scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1578:0-1585:1 -/
+    Source: 'executor/src/scalar.rs', lines 1545:0-1552:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
@@ -8798,7 +9836,7 @@ def validate.parked.inventory
     priority paused visit 0#usize
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6276:4-6279:5 -/
+    Source: 'executor/src/validate.rs', lines 6274:4-6277:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -8851,7 +9889,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7850:0-7854:1 -/
+    Source: 'executor/src/validate.rs', lines 7827:0-7831:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -8956,7 +9994,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9619:0-9631:1 -/
+    Source: 'executor/src/validate.rs', lines 9596:0-9608:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -8979,7 +10017,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6267:4-6272:5
+    Source: 'executor/src/validate.rs', lines 6265:4-6270:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -9275,7 +10313,7 @@ def validate.pfc.forecast.reachable
   else ok (0#u64, active)
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 9078:0-9081:1 -/
+    Source: 'executor/src/validate.rs', lines 9055:0-9058:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -10490,7 +11528,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2326:0-2341:1
+    Source: 'executor/src/validate.rs', lines 2324:0-2339:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -10610,7 +11648,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2355:18-2355:76 -/
+    Source: 'executor/src/validate.rs', lines 2353:18-2353:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -10620,7 +11658,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2355:18-2355:76 -/
+    Source: 'executor/src/validate.rs', lines 2353:18-2353:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -10631,7 +11669,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2346:0-2357:1
+    Source: 'executor/src/validate.rs', lines 2344:0-2355:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -10909,7 +11947,7 @@ def validate.pfc.Upstream.check
           controlled.source))
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1355:38-1355:47
+    Source: 'executor/src/validate.rs', lines 1356:38-1356:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -10933,7 +11971,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1355:38-1355:47 -/
+    Source: 'executor/src/validate.rs', lines 1356:38-1356:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -11491,8 +12529,277 @@ def validate.sp.ambiguous
     coreopsfunctionFnT1TupleLinkIdOptionOptionSharedAPacketDescriptorInst flow
     forward generic_from monitored 1#usize
 
+/-- [days_executor::validate::wfq::resident]:
+    Source: 'executor/src/validate/wfq.rs', lines 15:0-27:1 -/
+def validate.wfq.resident
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (scalarwfqArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (scalarwfqTagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst :
+  core.ops.function.Fn T2 event.PayloadId (image.PacketDescriptor × Std.U8))
+  (state : model.WfqSchedulerState T1 Clause0_Fraction) (id : event.PayloadId)
+  (read : T2) :
+  Result (Std.Usize × Std.U8 × Bool)
+  := do
+  let (packet, priority) ←
+    coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst.call read id
+  let i := packet.flow
+  let i1 := alloc.vec.Vec.len state.weights
+  let i2 ← lift (UScalar.cast .U64 i1)
+  let i3 ← i % i2
+  let «class» ← lift (UScalar.cast .Usize i3)
+  let o ← scalarwfqTagsInst.read state.packet_finish_times id
+  let tag ← core.option.Option.expect o (toStr "validated finish tag")
+  let t ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+      Clause0_Fraction) state.finish_times «class»
+  let b ← scalarwfqArithmeticInst.less tag t
+  ok («class», priority, b)
+
+/-- [days_executor::validate::wfq::waiting]: loop 0:
+    Source: 'executor/src/validate/wfq.rs', lines 36:4-46:5 -/
+@[rust_loop]
+def validate.wfq.waiting_loop
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (scalarwfqArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (scalarwfqTagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst :
+  core.ops.function.Fn T2 event.PayloadId (image.PacketDescriptor × Std.U8))
+  (state : model.WfqSchedulerState T1 Clause0_Fraction)
+  (block : Slice event.PayloadId) (read : T2) (skipped : Slice Std.U8)
+  (i : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  let i1 := Slice.len block
+  if i < i1
+  then
+    let pi ← Slice.index_usize block i
+    let («class», priority, older) ←
+      validate.wfq.resident scalarwfqArithmeticInst scalarwfqTagsInst
+        coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state pi
+        read
+    let skipped1 ←
+      if older
+      then
+        do
+        let i2 ← 1#u8 <<< priority
+        let i3 ← Slice.index_usize skipped «class»
+        let i4 ← lift (i3 ||| i2)
+        Slice.update skipped «class» i4
+      else Slice.update skipped «class» 0#u8
+    let i2 ← i + 1#usize
+    validate.wfq.waiting_loop scalarwfqArithmeticInst scalarwfqTagsInst
+      coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state block
+      read skipped1 i2
+  else ok skipped
+partial_fixpoint
+
+/-- [days_executor::validate::wfq::waiting]:
+    Source: 'executor/src/validate/wfq.rs', lines 29:0-47:1 -/
+@[reducible]
+def validate.wfq.waiting
+  {A : Type _} {T1 : Type _} {T2 : Type _} {Clause0_Fraction : Type _}
+  {Clause0_Natural : Type _} (scalarwfqArithmeticInst : scalar.wfq.Arithmetic A
+  Clause0_Fraction Clause0_Natural) (scalarwfqTagsInst : scalar.wfq.Tags T1
+  Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst :
+  core.ops.function.Fn T2 event.PayloadId (image.PacketDescriptor × Std.U8))
+  (state : model.WfqSchedulerState T1 Clause0_Fraction)
+  (block : Slice event.PayloadId) (read : T2) (skipped : Slice Std.U8) :
+  Result (Slice Std.U8)
+  := do
+  validate.wfq.waiting_loop scalarwfqArithmeticInst scalarwfqTagsInst
+    coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state block
+    read skipped 0#usize
+
+/-- [days_executor::validate::wfq::allowed]: loop 0:
+    Source: 'executor/src/validate/wfq.rs', lines 51:4-58:1 -/
+@[rust_loop]
+def validate.wfq.allowed_loop
+  {T0 : Type _} (coreopsfunctionFnT0TupleU8BoolInst : core.ops.function.Fn T0
+  Std.U8 Bool) (mask : Std.U8) (controlled : T0) (priority : Std.U8) :
+  Result Bool
+  := do
+  if priority < 8#u8
+  then
+    let i ← 1#u8 <<< priority
+    let i1 ← lift (mask &&& i)
+    if i1 != 0#u8
+    then
+      let b ← coreopsfunctionFnT0TupleU8BoolInst.call controlled priority
+      if b
+      then
+        let priority1 ← priority + 1#u8
+        validate.wfq.allowed_loop coreopsfunctionFnT0TupleU8BoolInst mask
+          controlled priority1
+      else ok false
+    else
+      let priority1 ← priority + 1#u8
+      validate.wfq.allowed_loop coreopsfunctionFnT0TupleU8BoolInst mask
+        controlled priority1
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::validate::wfq::allowed]:
+    Source: 'executor/src/validate/wfq.rs', lines 49:0-58:1 -/
+@[reducible]
+def validate.wfq.allowed
+  {T0 : Type _} (coreopsfunctionFnT0TupleU8BoolInst : core.ops.function.Fn T0
+  Std.U8 Bool) (mask : Std.U8) (controlled : T0) :
+  Result Bool
+  := do
+  validate.wfq.allowed_loop coreopsfunctionFnT0TupleU8BoolInst mask controlled
+    0#u8
+
+/-- [days_executor::validate::wfq::check]: loop 0:
+    Source: 'executor/src/validate/wfq.rs', lines 68:4-86:1 -/
+@[rust_loop]
+def validate.wfq.check_loop
+  {T0 : Type _} (coreopsfunctionFnT0TupleU8BoolInst : core.ops.function.Fn T0
+  Std.U8 Bool) (skipped : alloc.vec.Vec Std.U8)
+  (latest_in_service : Option Std.Usize) (controlled : T0)
+  (departures : Std.U64) (departed : Std.U64) («class» : Std.Usize) :
+  Result (core.result.Result (Option (alloc.vec.Vec Std.U8))
+    validate.wfq.BypassRefusal)
+  := do
+  let i := alloc.vec.Vec.len skipped
+  if «class» < i
+  then
+    let mask ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U8)
+        skipped «class»
+    if mask != 0#u8
+    then
+      let b ←
+        validate.wfq.allowed coreopsfunctionFnT0TupleU8BoolInst mask controlled
+      if b
+      then
+        let b1 ←
+          match latest_in_service with
+          | none => ok false
+          | some c => if c = «class»
+                      then ok true
+                      else ok false
+        let (skipped1, departed1) ←
+          if b1
+          then
+            do
+            let (_, index_mut_back) ←
+              alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+                Std.U8) skipped «class»
+            let skipped2 := index_mut_back 0#u8
+            ok (skipped2, departed)
+          else do
+               let departed2 ← departed + 1#u64
+               ok (skipped, departed2)
+        let class1 ← «class» + 1#usize
+        validate.wfq.check_loop coreopsfunctionFnT0TupleU8BoolInst skipped1
+          latest_in_service controlled departures departed1 class1
+      else
+        ok (core.result.Result.Err (validate.wfq.BypassRefusal.Uncontrolled
+          «class»))
+    else
+      let class1 ← «class» + 1#usize
+      validate.wfq.check_loop coreopsfunctionFnT0TupleU8BoolInst skipped
+        latest_in_service controlled departures departed class1
+  else
+    if departed > departures
+    then
+      ok (core.result.Result.Err (validate.wfq.BypassRefusal.Departures
+        departed))
+    else
+      let o ← core.bool.Bool.then_some (departed != 0#u64) skipped
+      ok (core.result.Result.Ok o)
+partial_fixpoint
+
+/-- [days_executor::validate::wfq::check]:
+    Source: 'executor/src/validate/wfq.rs', lines 60:0-86:1 -/
+@[reducible]
+def validate.wfq.check
+  {T0 : Type _} (coreopsfunctionFnT0TupleU8BoolInst : core.ops.function.Fn T0
+  Std.U8 Bool) (skipped : alloc.vec.Vec Std.U8)
+  (latest_in_service : Option Std.Usize) (controlled : T0)
+  (departures : Std.U64) :
+  Result (core.result.Result (Option (alloc.vec.Vec Std.U8))
+    validate.wfq.BypassRefusal)
+  := do
+  validate.wfq.check_loop coreopsfunctionFnT0TupleU8BoolInst skipped
+    latest_in_service controlled departures 0#u64 0#usize
+
+/-- [days_executor::validate::wfq::bypassed_priorities]:
+    Source: 'executor/src/validate/wfq.rs', lines 88:0-109:1 -/
+def validate.wfq.bypassed_priorities
+  {A : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _} {Clause0_Fraction :
+  Type _} {Clause0_Natural : Type _} (scalarwfqArithmeticInst :
+  scalar.wfq.Arithmetic A Clause0_Fraction Clause0_Natural) (scalarwfqTagsInst
+  : scalar.wfq.Tags T1 Clause0_Fraction)
+  (coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst :
+  core.ops.function.Fn T2 event.PayloadId (image.PacketDescriptor × Std.U8))
+  (coreopsfunctionFnT3TupleU8BoolInst : core.ops.function.Fn T3 Std.U8 Bool)
+  (state : model.WfqSchedulerState T1 Clause0_Fraction)
+  (serving : Option event.PayloadId)
+  (queue : ((Slice event.PayloadId) × (Slice event.PayloadId))) (read : T2)
+  (controlled : T3) (departures : Std.U64) :
+  Result (core.result.Result (Option (alloc.vec.Vec Std.U8))
+    validate.wfq.BypassRefusal)
+  := do
+  let (s, s1) := queue
+  let i := alloc.vec.Vec.len state.weights
+  let skipped ← alloc.vec.from_elem_global core.clone.CloneU8 0#u8 i
+  let (skipped1, latest) ←
+    match serving with
+    | none => ok (skipped, none)
+    | some id =>
+      do
+      let («class», priority, older) ←
+        validate.wfq.resident scalarwfqArithmeticInst scalarwfqTagsInst
+          coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state id
+          read
+      if older
+      then
+        let i1 ← 1#u8 <<< priority
+        let (_, index_mut_back) ←
+          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+            Std.U8) skipped «class»
+        let skipped2 := index_mut_back i1
+        ok (skipped2, none)
+      else ok (skipped, some «class»)
+  let (s2, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut skipped1)
+  let s3 ←
+    validate.wfq.waiting scalarwfqArithmeticInst scalarwfqTagsInst
+      coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state s read
+      s2
+  let skipped2 := deref_mut_back s3
+  let (s4, deref_mut_back1) ← lift (alloc.vec.Vec.deref_mut skipped2)
+  let s5 ←
+    validate.wfq.waiting scalarwfqArithmeticInst scalarwfqTagsInst
+      coreopsfunctionFnT2TuplePayloadIdPairPacketDescriptorU8Inst state s1 read
+      s4
+  let skipped3 := deref_mut_back1 s5
+  validate.wfq.check coreopsfunctionFnT3TupleU8BoolInst skipped3 latest
+    controlled departures
+
+/-- [days_executor::validate::wfq::route]:
+    Source: 'executor/src/validate/wfq.rs', lines 112:0-117:1 -/
+def validate.wfq.route
+  (masks : Slice Std.U8) (flow : event.FlowId) (priorities : Std.U8) :
+  Result (Slice Std.U8)
+  := do
+  let i := Slice.len masks
+  let i1 ← lift (UScalar.cast .U64 i)
+  let i2 ← flow % i1
+  let «class» ← lift (UScalar.cast .Usize i2)
+  let i3 ← Slice.index_usize masks «class»
+  let i4 ← lift (~~~ i3)
+  let i5 ← lift (priorities &&& i4)
+  if i5 != 0#u8
+  then Slice.update masks «class» 0#u8
+  else ok masks
+
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6392:4-6401:5 -/
+    Source: 'executor/src/validate.rs', lines 6390:4-6399:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -11580,7 +12887,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6383:0-6403:1 -/
+    Source: 'executor/src/validate.rs', lines 6381:0-6401:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

@@ -7,13 +7,12 @@ mod record;
 mod round_robin;
 mod sp;
 mod switch;
+pub(crate) mod wfq;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use num_bigint::BigUint;
-use num_rational::Ratio;
 use pfc::order::PfcClassOrder;
 
 use crate::fel::ScalarFutureEvents;
@@ -24,7 +23,7 @@ use crate::{
     GeneratorStatus, GeneratorTermination, HostState, LinkId, NodeDescriptor, NodeId, NodeKind,
     PacketDescriptor, PacketKind, PayloadId, SchedulerKind, SimulationImage, SwitchState,
     TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpReceiveRange, TcpTimerState, TimeError,
-    TransitionHandler, WfqSchedulerState, event_phase, resolve_transition,
+    TransitionHandler, event_phase, resolve_transition,
 };
 
 /// Outcome of one remote packet arrival at a switch queue or sink host.
@@ -1528,38 +1527,6 @@ fn sp_record(
     ))
 }
 
-/// The WFQ record of one transition at a WFQ queue, from its state `wfq` after the transition.
-#[allow(clippy::too_many_arguments)]
-fn wfq_record(
-    kind: crate::WfqTransitionKind,
-    key: EventKey,
-    node: NodeId,
-    queue_slot: usize,
-    rate_bps: u64,
-    wfq: &WfqSchedulerState,
-    packet: PacketDescriptor,
-    virtual_start: Option<crate::ExactRational>,
-    finish: Option<crate::ExactRational>,
-    queued_packets: Vec<crate::WfqQueuedPacket>,
-    paused_priorities: Vec<u8>,
-) -> crate::MechanismTransitionRecord {
-    crate::MechanismTransitionRecord::Wfq(Box::new(crate::WfqTransitionRecord {
-        key,
-        node,
-        queue_id: u64::try_from(queue_slot).unwrap_or(u64::MAX),
-        kind,
-        rate_bps,
-        weights: wfq.weights.clone(),
-        packet: scheduler_packet(packet),
-        virtual_start,
-        finish,
-        after: crate::WfqReplayState::of(wfq),
-        queued_packets,
-        paused_priorities,
-        pfc_priority: 0,
-    }))
-}
-
 /// Whether one queue's mechanisms always select the queue head with no per-packet inspection.
 ///
 /// A queue without a PFC monitor cannot report a paused priority, so every queued packet is
@@ -2261,18 +2228,6 @@ impl<'image> TransitionState<'image> {
                 sp_record(kind, key, node.id, queue_slot, priorities, packet, None)?
             }
             SchedulerKind::WeightedFairQueue(wfq) => {
-                let finish = wfq.packet_finish_times.get(&packet.id).cloned().ok_or(
-                    ExecutionError::MissingWfqFinishTag {
-                        node: node.id,
-                        payload: packet.id,
-                    },
-                )?;
-                let class = scheduler_class(packet.flow, wfq.weights.len())
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                let service = Ratio::new(
-                    BigUint::from(packet.size_bytes) * BigUint::from(8_u8),
-                    BigUint::from(wfq.weights[class]),
-                );
                 let egress_link = queue
                     .egress_link
                     .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
@@ -2281,7 +2236,7 @@ impl<'image> TransitionState<'image> {
                 } else {
                     0
                 };
-                let mut record = wfq_record(
+                crate::MechanismTransitionRecord::Wfq(Box::new(wfq::record::<wfq::Exact>(
                     crate::WfqTransitionKind::Enqueue,
                     key,
                     node.id,
@@ -2289,15 +2244,10 @@ impl<'image> TransitionState<'image> {
                     self.link(egress_link)?.rate_bps,
                     wfq,
                     packet,
-                    Some(finish.clone() - service),
-                    Some(finish),
+                    pfc_priority,
                     Vec::new(),
                     Vec::new(),
-                );
-                if let crate::MechanismTransitionRecord::Wfq(wfq_record) = &mut record {
-                    wfq_record.pfc_priority = pfc_priority;
-                }
-                record
+                )?))
             }
             _ => return Ok(()),
         };
@@ -2352,31 +2302,22 @@ impl<'image> TransitionState<'image> {
                 )?
             }
             SchedulerKind::WeightedFairQueue(wfq) => {
-                let tag = |payload: PayloadId| {
-                    wfq.packet_finish_times.get(&payload).cloned().ok_or(
-                        ExecutionError::MissingWfqFinishTag {
-                            node: node.id,
-                            payload,
-                        },
-                    )
+                let describe = |packet: PacketDescriptor| {
+                    let priority = if queue.pfc_state().is_some() {
+                        self.flow(packet.flow)?.packet_priority(packet.kind)
+                    } else {
+                        0
+                    };
+                    Ok((packet, priority))
                 };
-                let mut queued_packets = Vec::with_capacity(queue.queue.len() + 1);
-                for waiting in std::iter::once(Ok(selected))
-                    .chain(queue.queue.iter().map(|payload| self.packet(*payload)))
-                {
-                    let waiting = waiting?;
-                    queued_packets.push(crate::WfqQueuedPacket {
-                        packet: scheduler_packet(waiting),
-                        pfc_priority: if queue.pfc_state().is_some() {
-                            self.flow(waiting.flow)?.packet_priority(waiting.kind)
-                        } else {
-                            0
-                        },
-                        finish: tag(waiting.id)?,
-                    });
-                }
-                let paused_priorities = crate::mechanism_trace::paused_priorities(queue);
-                wfq_record(
+                let queued_packets = wfq::listing::<wfq::Exact>(
+                    &wfq.packet_finish_times,
+                    node.id,
+                    Some(describe(selected)?),
+                    queue.queue.as_slices(),
+                    |id| describe(self.packet(id)?),
+                )?;
+                crate::MechanismTransitionRecord::Wfq(Box::new(wfq::record::<wfq::Exact>(
                     crate::WfqTransitionKind::Select,
                     key,
                     node.id,
@@ -2384,11 +2325,10 @@ impl<'image> TransitionState<'image> {
                     link.rate_bps,
                     wfq,
                     selected,
-                    None,
-                    Some(tag(selected.id)?),
+                    0,
                     queued_packets,
-                    paused_priorities,
-                )
+                    crate::mechanism_trace::paused_priorities(queue),
+                )?))
             }
             _ => return Ok(()),
         };
@@ -2431,19 +2371,20 @@ impl<'image> TransitionState<'image> {
                     Some(key.time_ns),
                 )?
             }
-            SchedulerKind::WeightedFairQueue(wfq) => wfq_record(
-                crate::WfqTransitionKind::Complete,
-                key,
-                node.id,
-                queue_slot,
-                self.link(egress_link)?.rate_bps,
-                wfq,
-                packet,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            ),
+            SchedulerKind::WeightedFairQueue(wfq) => {
+                crate::MechanismTransitionRecord::Wfq(Box::new(wfq::record::<wfq::Exact>(
+                    crate::WfqTransitionKind::Complete,
+                    key,
+                    node.id,
+                    queue_slot,
+                    self.link(egress_link)?.rate_bps,
+                    wfq,
+                    packet,
+                    0,
+                    Vec::new(),
+                    Vec::new(),
+                )?))
+            }
             _ => return Ok(()),
         };
         self.mechanism_transitions.push(record);
@@ -3038,165 +2979,6 @@ pub(crate) fn scheduler_class(flow: FlowId, class_count: usize) -> Option<usize>
     }
     // The remainder is strictly smaller than the usize divisor.
     Some((flow.0 % class_count as u64) as usize)
-}
-
-fn zero_rational() -> Ratio<BigUint> {
-    Ratio::from_integer(BigUint::from(0_u8))
-}
-
-fn wfq_advance_virtual_time(
-    state: &mut WfqSchedulerState,
-    time_ns: u64,
-    rate_bps: u64,
-    node: NodeId,
-) -> Result<(), ExecutionError> {
-    let elapsed_ns =
-        time_ns
-            .checked_sub(state.last_updated_ns)
-            .ok_or(ExecutionError::NonMonotoneWfqTime {
-                node,
-                previous_ns: state.last_updated_ns,
-                current_ns: time_ns,
-            })?;
-    if elapsed_ns == 0 {
-        return Ok(());
-    }
-
-    // A class is fluidly backlogged through its last finish tag, even
-    // after the corresponding packet has left the physical link. Between
-    // arrivals only the last tag per class can change the service slope.
-    let mut work = Ratio::new(
-        BigUint::from(elapsed_ns) * BigUint::from(rate_bps),
-        BigUint::from(1_000_000_000_u64),
-    );
-    loop {
-        let mut weight = BigUint::from(0_u8);
-        let mut next = None;
-        for (finish, &class_weight) in state.finish_times.iter().zip(&state.weights) {
-            if finish > &state.virtual_time {
-                weight += class_weight;
-                next = Some(next.map_or(finish, |earliest: &Ratio<BigUint>| earliest.min(finish)));
-            }
-        }
-        let Some(finish) = next else {
-            // The fluid queue can idle while PFC or serialization rounding
-            // holds physical packets. Do not accrue virtual service in a gap.
-            break;
-        };
-        let to_finish = (finish - &state.virtual_time) * &weight;
-        if work < to_finish {
-            state.virtual_time += work / weight;
-            break;
-        }
-        state.virtual_time.clone_from(finish);
-        if work == to_finish {
-            break;
-        }
-        work -= to_finish;
-    }
-    Ok(())
-}
-
-fn wfq_enqueue(
-    state: &mut WfqSchedulerState,
-    queue: &mut std::collections::VecDeque<PayloadId>,
-    packet: PacketDescriptor,
-    arrival_time_ns: u64,
-    rate_bps: u64,
-    node: NodeId,
-) -> Result<(), ExecutionError> {
-    let class = scheduler_class(packet.flow, state.weights.len())
-        .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-    if state.weights[class] == 0
-        || state.finish_times.len() != state.weights.len()
-        || state.active_packets.len() != state.weights.len()
-    {
-        return Err(ExecutionError::InvalidSchedulerState(node));
-    }
-    if arrival_time_ns < state.last_updated_ns {
-        return Err(ExecutionError::NonMonotoneWfqTime {
-            node,
-            previous_ns: state.last_updated_ns,
-            current_ns: arrival_time_ns,
-        });
-    }
-
-    if state.active_packets.iter().all(|active| *active == 0) {
-        state.virtual_time = zero_rational();
-        state.finish_times.fill(zero_rational());
-    } else {
-        wfq_advance_virtual_time(state, arrival_time_ns, rate_bps, node)?;
-    }
-
-    let virtual_start = (&state.virtual_time).max(&state.finish_times[class]);
-    let service = Ratio::new(
-        BigUint::from(packet.size_bytes) * BigUint::from(8_u8),
-        BigUint::from(state.weights[class]),
-    );
-    let finish = virtual_start + service;
-    state.finish_times[class] = finish.clone();
-
-    // Walk both contiguous pieces in queue order. Unchecked callers can
-    // supply an unsorted queue or missing tags, so the first error matters.
-    let (left, right) = queue.as_slices();
-    let mut position = queue.len();
-    'search: for (offset, block) in [(0, left), (left.len(), right)] {
-        for (i, &payload) in block.iter().enumerate() {
-            let Some(tag) = state.packet_finish_times.get(&payload) else {
-                return Err(ExecutionError::MissingWfqFinishTag { node, payload });
-            };
-            if tag > &finish {
-                position = offset + i;
-                break 'search;
-            }
-        }
-    }
-    if state
-        .packet_finish_times
-        .insert(packet.id, finish)
-        .is_some()
-    {
-        return Err(ExecutionError::InvalidSchedulerState(node));
-    }
-    queue.insert(position, packet.id);
-    state.active_packets[class] = state.active_packets[class]
-        .checked_add(1)
-        .ok_or(ExecutionError::CounterOverflow(node))?;
-    state.last_updated_ns = arrival_time_ns;
-    Ok(())
-}
-
-fn wfq_complete(
-    state: &mut WfqSchedulerState,
-    packet: PacketDescriptor,
-    departure_time_ns: u64,
-    rate_bps: u64,
-    node: NodeId,
-) -> Result<(), ExecutionError> {
-    let class = scheduler_class(packet.flow, state.weights.len())
-        .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-    if state.weights[class] == 0
-        || state.finish_times.len() != state.weights.len()
-        || state.active_packets.len() != state.weights.len()
-        || state.active_packets[class] == 0
-    {
-        return Err(ExecutionError::InvalidSchedulerState(node));
-    }
-    wfq_advance_virtual_time(state, departure_time_ns, rate_bps, node)?;
-    state
-        .packet_finish_times
-        .remove(&packet.id)
-        .ok_or(ExecutionError::MissingWfqFinishTag {
-            node,
-            payload: packet.id,
-        })?;
-    state.active_packets[class] -= 1;
-    if state.active_packets.iter().all(|active| *active == 0) {
-        state.virtual_time = zero_rational();
-        state.finish_times[class] = zero_rational();
-    }
-    state.last_updated_ns = departure_time_ns;
-    Ok(())
 }
 
 pub(crate) fn scheduler_select_position<Fair>(

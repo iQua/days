@@ -61,6 +61,15 @@ CPU-1 and CPU-16 exercise the same backend.
   must pass the reverse-egress check for the kind-free SP projection.
   Credit grants, scheduler dispatch and complete trace joins remain
   separate obligations.
+- [WFQ](Proof/Wfq/ASSUMPTIONS.md) has zero known counterexamples to
+  the exact clock, admission, service, records and bypass-history
+  results. They require consistent descriptors, positive weights and
+  denominators, a complete ordered inventory, valid class counts,
+  monotone times, key-preserving map operations, successful allocation
+  and the stated arithmetic and queue contracts. The proofs check the
+  arithmetic ranges. Dispatch, route enumeration, the credit grant,
+  serialization and full-trace composition remain outside the claim.
+  Metal and CUDA refusal is tested.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
