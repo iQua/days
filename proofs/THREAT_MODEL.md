@@ -17,6 +17,10 @@ cannot establish that it came from a particular simulation.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
   protocol decisions still require proof.
+- `BTreeMap<u64, PacketDescriptor>` behind the TCP ledger's `Segments`
+  trait, implementing a sorted association list
+  (`TcpProof.Ledger.MapContract`: `split_off`, `pop_last`, `get`,
+  `insert` and `first_from`).
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -95,13 +99,16 @@ CPU-1 and CPU-16 exercise the same backend.
   arithmetic ranges. Dispatch, route enumeration, the credit grant,
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
-- [TCP congestion control](Proof/Tcp/ASSUMPTIONS.md) has zero known
-  counterexamples for the Reno, NewReno and CUBIC controller events, the
-  constructors and the RTO estimator on validation's controller domain
-  (positive MSS and CUBIC windows within two million segments). The host
-  handlers' inputs and call order are reviewed; the receiver, the segment
-  ledger, the host sender steps and preservation of the domain across
-  events remain open in the TCP row.
+- [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for the
+  Reno, NewReno and CUBIC controller events, the constructors and the RTO
+  estimator on validation's controller domain (positive MSS and CUBIC
+  windows within two million segments), which every event preserves; for
+  the receiver's range merge on canonical receivers; for the segment
+  ledger's record and cumulative-ACK steps on validation's queue domain,
+  which they preserve; and for validation's receiver, ledger-cover and
+  finite-run bound checks. The ledger relies on the `BTreeMap` contract
+  above. The host handlers' inputs and call order are reviewed, and the
+  host sender and receiver steps remain open in the TCP row (H4c).
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.

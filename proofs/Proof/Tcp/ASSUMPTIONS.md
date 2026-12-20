@@ -1,80 +1,140 @@
-# TCP congestion control and retransmission timeout (H4a)
+# TCP (H4a, H4b)
 
 The claim covers the congestion controller of a Days TCP sender
-(`executor/src/tcp.rs`) on every admitted controller state and every
-input: the constructors, a new cumulative ACK, a duplicate ACK followed by
-the sender's write of the recovery point, a timeout followed by that write,
-and the RFC 6298 estimator `update_rto_ns`. The
-[specification](Spec.lean) is written from RFC 5681 §§3.1–3.2, RFC 6582
-§3.2, RFC 9438 §4 and RFC 6298 §§2, 5, with a list of the documented Days
-differences. The functions are part of the [Time extraction](../Time/roots).
-The [threat model](../../THREAT_MODEL.md) applies.
+(`executor/src/tcp.rs`), the receiver's range merge
+(`executor/src/scalar.rs::tcp_receive_range`), the sender's segment ledger
+(`executor/src/tcp_ledger.rs::{record, acknowledge}`) and validation's TCP
+checks (`executor/src/validate/tcp.rs`), on every admitted state and every
+input. The [controller specification](Spec.lean) is written from RFC 5681
+§§3.1–3.2, RFC 6582 §3.2, RFC 9438 §4 and RFC 6298 §§2, 5; the
+[byte-stream specification](Stream.lean) from RFC 9293 §§3.3.1, 3.10.7.4 and
+RFC 1122 §4.2.2.15. Both list the documented Days differences. The functions
+are part of the [Time extraction](../Time/roots). The
+[threat model](../../THREAT_MODEL.md) applies.
 
 ## The results
 
-- `new_ack_refines`, `dup_ack_refines`, `timeout_refines`: the shipped
-  `TcpCongestionControl::{on_new_ack, on_duplicate_ack, on_timeout}`, with
-  `set_recovery_high_sequence` applied as the handler applies it, return
-  exactly the specification's `Control.newAck`, `dupAck` and `timeout`.
-  The view `controlOf` maps every Rust field, so the equations determine
-  the whole Rust state.
-- `reno_refines`, `cubic_refines`: the constructors are `Reno.initial` and
-  `Cubic.initial` for every positive MSS.
-- `rto_refines`: `update_rto_ns` writes the specification's SRTT and RTTVAR
-  and returns its RTO for every input word.
-- Supporting steps: `k_eq` (the binary search is the floor cube root of the
-  exact radicand for every gap within the window limit), `window_eq`
-  (W_cubic with the saturating cube), `count_loop` (RFC 5681 byte counting;
-  `count_closed` characterizes it in closed form: whole windows spent, one
-  SMSS each, and a remainder below the final window),
-  `grow_eq`, `cubic_new_ack`, `reduce_eq`, `fast_retransmit_eq` and the Reno
-  steps.
+- Controller (H4a): `new_ack_refines`, `dup_ack_refines`, `timeout_refines`
+  (the shipped `TcpCongestionControl::{on_new_ack, on_duplicate_ack,
+  on_timeout}`, with `set_recovery_high_sequence` as the handler applies it,
+  are the specification's `Control.newAck`, `dupAck` and `timeout`);
+  `reno_refines`, `cubic_refines`; `rto_refines`; `k_eq`, `window_eq`,
+  `count_loop`, `count_closed` and the step lemmas.
+- Domain preservation (H4b, [Domain](Domain.lean)): `Control.Valid mss nxt`
+  is validation's whole controller domain (the admitted windows, the
+  generator's MSS, and in fast recovery a recovery point within the sent
+  bytes). `Control.newAck_valid`, `dupAck_valid` (recovery point at most
+  `nxt`) and `timeout_valid` keep it, `initial_valid` gives it for both
+  constructors, and `new_ack_valid`, `dup_ack_valid`, `timeout_valid` state
+  it for the shipped controller, so the refinement theorems apply to every
+  event of a run.
+- Receiver (H4b, [Merge](Merge.lean), [Receive](Receive.lean)):
+  `receive_eq` (the shipped merge is `Merge.merge` on every receiver),
+  `receive_refines` (on a canonical receiver it is `TcpStream.Receive`: the
+  result is canonical and holds exactly the old bytes and the segment's) and
+  `receive_admitted` (a segment ending within the flow keeps
+  `TcpStream.ReceiverAdmitted`).
+- Segment ledger (H4b, [Ledger](Ledger.lean)): `acknowledge_refines` (on
+  `Ledger.Admitted una nxt` and an ACK at most `nxt`, `acknowledge` succeeds
+  and is `TcpStream.acknowledge`: entirely acknowledged segments are removed
+  and a partly acknowledged one is trimmed to begin at the ACK);
+  `acknowledge_admitted` (the result is admitted from the ACK);
+  `segment_at_ack` (below `nxt` a segment starts at the ACK, the one a
+  retransmission reads); `record_refines` (`record` stores the unmarked
+  segment as `TcpStream.record` does and refuses exactly a recorded segment
+  of another length); `acknowledge_keys` (any successful `acknowledge` of
+  TCP data leaves nothing below the ACK, the normalization checkpoint seeding
+  applies).
+- Validation (H4b, [Admit](Admit.lean)): `receive_ranges_spec` accepts
+  exactly `ReceiverAdmitted`; `ledger_cover_spec` accepts exactly a ledger
+  whose segments from the cumulative ACK below the next sequence tile those
+  bytes, and `ledger_cover_admitted` exactly `QueueAdmitted` on a normalized
+  ledger; `trigger_bound_spec`, `install_bound_spec` and
+  `attempt_bound_spec` compute `TcpStream.triggers`, `installBound` and
+  `attemptBound` and refuse exactly the bounds above 64 bits.
 
 ## The domain
 
-- `Control.Admitted`: a positive MSS; for CUBIC, `seg ≤ cwnd ≤ maxWindow`
-  and `ssthresh`, `W_est`, `W_max` and `cwnd_prior` at most `maxWindow`
-  (2 × 10⁶ segments). Validation refuses every other controller
-  (`validate.rs`: positive `mss_bytes` equal to the controller's, and the
-  CUBIC fixed-point window check). Reno needs no other premise.
-- Validation admits `FastRecovery` with a recovery point of 0. The proofs
-  cover it: with no recovery point, every new ACK is partial
-  (`TcpSpec.full`), exactly as the code does.
-- Inputs are arbitrary 64-bit words: acknowledged bytes, time, RTT sample,
-  flight, acknowledgment and recovery point.
+- Controller: `Control.Admitted` (a positive MSS; for CUBIC
+  `seg ≤ cwnd ≤ maxWindow` and `ssthresh`, `W_est`, `W_max`, `cwnd_prior`
+  at most `maxWindow`), and `Control.Valid` as above. Validation refuses
+  every other controller. FastRecovery with recovery point 0 is covered.
+- Receiver: `ReceiverAdmitted total frontier held` (frontier within the flow,
+  canonical held ranges ending within it), which validation's
+  `receive_ranges` accepts exactly. A representation premise: the held
+  ranges are fewer than `usize::MAX` (any vector of 16-byte ranges in memory
+  is).
+- Ledger: `Ledger.Admitted una nxt` = `QueueAdmitted` (no segment below
+  `una`, the segments below `nxt` tile `[una, nxt)`), every entry a TCP data
+  descriptor recorded under its own sequence number, every length positive.
+  Validation establishes `QueueAdmitted` (`ledger_cover_admitted` on the
+  ledger normalized by `acknowledge` at `una`, `acknowledge_keys`); the data
+  and length facts come from checkpoint seeding (`seed_segment` records only
+  `TcpData` under its header sequence; validation refuses empty packets),
+  which is reviewed glue.
+- Inputs are arbitrary 64-bit words.
+
+## Library contract
+
+`MapContract` states what `BTreeMap<u64, PacketDescriptor>` provides through
+the `Segments` trait: a sorted association list whose keys fit 64 bits;
+`split_off k` splits at `k`; `pop_last` removes the last entry; `get` and
+`insert` look up and replace by key, keeping sequence order
+(`TcpStream.record`); `first_from k` returns the first entry at or after `k`.
+This contract is in the trusted base. `CheckStream.lean` replays the witness
+through a sorted-list model of these operations.
 
 ## Caller obligations (H4c)
 
-The host handlers in `executor/src/scalar/host.rs` supply the inputs and
-the order of calls; these are reviewed, not yet proved:
+The host handlers in `executor/src/scalar/host.rs` supply the inputs and the
+order of calls; these are reviewed, not yet proved:
 
-- `host_tcp_ack_arrival` calls `update_rto_ns` and `on_new_ack` with the
-  RTT sample `max(now − echoed send time, 1)`, the flight before the ACK
-  and the cumulative acknowledgment `min(ack, next_sequence)` when it
-  advances `highest_ack`; for an ACK equal to `highest_ack` with data
-  outstanding it calls `on_duplicate_ack(bytes_in_flight, now)` and, when it
-  returns true, `set_recovery_high_sequence(next_sequence)`.
-- `host_retransmission_timeout` calls `on_timeout(bytes_in_flight, now)`
-  then `set_recovery_high_sequence(next_sequence)`, and backs off the RTO
-  as `min(2 × timer RTO, 60 s)` (`TcpSpec.backoff`).
+- `host_tcp_ack_arrival` calls `update_rto_ns` and `on_new_ack` with the RTT
+  sample `max(now − echoed send time, 1)`, the flight before the ACK and the
+  cumulative acknowledgment `min(ack, next_sequence)` when it advances
+  `highest_ack`, then `acknowledge_segments` at that acknowledgment; for an
+  ACK equal to `highest_ack` with data outstanding it calls
+  `on_duplicate_ack(bytes_in_flight, now)` and, when it returns true,
+  `set_recovery_high_sequence(next_sequence)`.
+- `host_retransmission_timeout` calls `on_timeout(bytes_in_flight, now)` then
+  `set_recovery_high_sequence(next_sequence)`, and backs off the RTO as
+  `min(2 × timer RTO, 60 s)` (`TcpSpec.backoff`).
+- `host_tcp_data_arrival` calls `tcp_receive_range` with the segment's
+  sequence and its end, which the sender keeps within the flow's bytes.
+- `prepare_tcp_attempts` records each sent segment with `seed_segment`: a
+  fresh one at `next_sequence`, a retransmission at a recorded sequence with
+  the recorded length (`segment_at_ack` gives the segment at the cumulative
+  ACK). The burst plan, the retry choice and timer arm, replacement and
+  retirement are H4c's sender step.
+- The validator's finite-run bounds are counts; that each trigger installs
+  at most one timer and adds at most one window fragment and one
+  retransmission is an H4c obligation on the handlers.
 - The constructors receive the flow's MSS from the compiler.
 
 ## Vacuity
 
-`tests/tcp_witness.rs` (run by `check.sh`, pinned at `PASS 21 TCP
-transitions`) takes the first transition of each (algorithm, event, phase
-before, phase after) class from three real Scalar runs. `TcpWitness.applies`
-proves every recorded state, before and after, is admitted and every word
-fits 64 bits, and `CheckTcp.lean` replays each row through the extracted
-controller and compares the whole state.
+- `tests/tcp_witness.rs` (pinned `PASS 21 TCP transitions`): the first
+  controller transition of each class from three real Scalar runs;
+  `TcpWitness.applies` proves every state admitted, and `CheckTcp.lean`
+  replays each row through the extracted controller.
+- `tests/tcp_stream_witness.rs` (pinned `PASS 6 TCP receivers, 54 TCP
+  ledgers`): cuts of the Reno loss fixture and a CUBIC variant at 1–400 µs.
+  `TcpStreamWitness.receivers_apply` and `ledgers_apply` prove every row is
+  in the receiver and ledger domains, and `CheckStream.lean` replays each
+  through the extracted validation checks, receive merge, `record` and
+  `acknowledge`. No real ACK in these runs falls strictly inside a segment,
+  so the trim branch is covered by the proofs and mutations only.
 
-## Not covered by H4a (open in the TCP row)
+## Not covered (open in the TCP row)
 
-- Preservation of `Control.Admitted` by every event (the H4a draft is in the
-  H4 evidence). The witness shows admitted states after many events.
-- The receiver (`scalar.rs::tcp_receive_range`), the segment ledger
-  (`tcp_ledger.rs`), the validation of the ledger and timer bounds, and the
-  host sender and receiver handlers (H4b, H4c).
-- LeanGuard's `TcpEventLog` checker: its `consumeRenoCredit` is a `partial
-  def`, so the agreement of the checker with the specification is not
-  proved.
+- The host sender and receiver handlers (H4c): ACK classification, the
+  retransmit and fill decision, the burst plan, timer arm and disarm and the
+  backoff, initial send and data arrival.
+- The outer ledger map (`acknowledge_segments` and `seed_segment`: the flow
+  lookup, creating a flow's map and removing an emptied one) and checkpoint
+  seeding (`seed_image`) are reviewed glue around the proved per-flow steps.
+- LeanGuard: `TcpEventLog.consumeRenoCredit` is a `partial def`, so the
+  agreement of the controller checker with the specification is not proved.
+  `TcpWitness.insert` and `retire` are `private` and narrower than the Rust
+  (`retire` refuses an ACK inside a segment, where the Rust trims), so a
+  bridge needs a LeanGuard change.
