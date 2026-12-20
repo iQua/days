@@ -6,6 +6,7 @@ imports = [
   "Proof.Tcp.Enqueue",
   "Proof.Tcp.Trace", "Proof.Tcp.ReplayWitness",
   "Proof.Tcp.Deadline", "Proof.Tcp.Prefix",
+  "Proof.Tcp.Holding",
 ]
 checks = [
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
@@ -247,4 +248,11 @@ results = [
   "TcpProof.Host.StatusCheck.before_start",
   "TcpProof.Host.StatusCheck.no_flight",
   "TcpProof.Host.source_of_checks",
+  "TcpProof.Host.StatusCheck.holding",
+  "TcpProof.Host.Holding.feedback",
+  "TcpProof.Host.Holding.initial",
+  "TcpProof.Host.Holding.start",
+  "TcpProof.Host.Holding.hit",
+  "TcpProof.Host.Holding.release",
+  "TcpProof.Host.Holding.planned",
 ]
