@@ -26,10 +26,10 @@
 //!
 //! **Size.** 24 B, the size of the `BTreeMap` it replaces, so `TransitionState` keeps its size.
 //!
-//! **Proof.** The Time extraction (`proofs/Proof/Time/roots`) includes this file, so it uses index
+//! **Proof.** The Time extraction (`proofs/Proof/Time/roots`) includes this file; it uses index
 //! loops and `Vec` operations Aeneas models (`push`, indexing, `resize` to shrink).
-//! `proofs/Proof/PacketStore` states the map the store must be (`StoreSpec.Map`) and proves the
-//! association list `Assoc` is that map.
+//! `proofs/Proof/PacketStore` proves that every operation sequence from `new` answers as the
+//! association list `Assoc` alone would: the slab is a faster representation of that list.
 
 use crate::event::PayloadId;
 
