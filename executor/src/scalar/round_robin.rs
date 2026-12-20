@@ -232,7 +232,7 @@ pub(super) struct Service {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[inline(never)]
 pub(super) fn serve<Fair, K: order::Lane, Q: host::Queue>(
     parent: Event,
     queue_id: u64,
