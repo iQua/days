@@ -70,6 +70,7 @@ structure Sent (g : FlowGeneratorState) (r : RoceGenerator) (next sourced : U64)
   config : senderConfig r' = senderConfig r
   control : r'.controller = r.controller
   kind : g'.kind = g.kind
+  flow : g'.flow = g.flow
   token : r'.pacing_timer_payload = r.pacing_timer_payload
   armed : r'.pacer_armed = r.pacer_armed
   floor : r'.window_parked = r.window_parked
@@ -91,6 +92,7 @@ theorem send_refines (g : FlowGeneratorState) (r : RoceGenerator)
       send_paid g r next sourced node count now flow ord hp fund id k v ha
     have hi := debit.outstanding ord hp
     have kind : (firstSend g r pos packets).kind = g.kind := by unfold firstSend; split <;> rfl
+    have flowId : (firstSend g r pos packets).flow = g.flow := by unfold firstSend; split <;> rfl
     by_cases start : armOnSend g r
     · have hd := check_add now r.rto_ns
       rw [ite_eq_left (time start)] at hd
@@ -98,14 +100,14 @@ theorem send_refines (g : FlowGeneratorState) (r : RoceGenerator)
       rw [startRto, ite_eq_left start, hd] at step
       exact ⟨_, _, _, _, _, _, step,
         paid_refines g r id now n pos packets d q debit ord hp fund (by simpa [start]),
-        fresh, by simp [sendTimer, start, vd], rfl, rfl, kind, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
+        fresh, by simp [sendTimer, start, vd], rfl, rfl, kind, flowId, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
     · rw [startRto, ite_eq_right start] at step
       exact ⟨_, _, _, _, _, _, step,
         paid_refines g r id now n pos packets r.rto_deadline_ns q debit ord hp fund (by simp [start]),
-        fresh, by simp [sendTimer, start], rfl, rfl, kind, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
+        fresh, by simp [sendTimer, start], rfl, rfl, kind, flowId, rfl, rfl, rfl, rfl, hi.le, fun _ => hi⟩
   · obtain ⟨q, step, vq⟩ :=
       send_unfunded g r next sourced node count now flow hp fits.1 (Nat.lt_of_not_ge enough)
-    refine ⟨_, _, _, _, _, _, step, ?_, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    refine ⟨_, _, _, _, _, _, step, ?_, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       ord.una.trans ord.high, by simp⟩
     simp only [price, credited] at enough vq
     simp [pay, senderState, deposit, vq, hp, enough,
