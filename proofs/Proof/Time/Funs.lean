@@ -10115,7 +10115,7 @@ def tcp.nonzero_mss (mss_bytes : Std.U64) : Result Std.U64 := do
   else ok mss_bytes
 
 /-- [days_executor::tcp::saturating_product]:
-    Source: 'executor/src/tcp.rs', lines 581:0-586:1 -/
+    Source: 'executor/src/tcp.rs', lines 580:0-585:1 -/
 def tcp.saturating_product
   (value : Std.U64) (factor : Std.U64) : Result Std.U64 := do
   let o ← lift (U64.checked_mul value factor)
@@ -10244,7 +10244,7 @@ def tcp.distance (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
   else left - right
 
 /-- [days_executor::tcp::cubic_window_scaled]:
-    Source: 'executor/src/tcp.rs', lines 653:0-671:1 -/
+    Source: 'executor/src/tcp.rs', lines 654:0-672:1 -/
 def tcp.cubic_window_scaled
   (w_max_scaled : Std.U64) (k_ns : Std.U64) (elapsed_ns : Std.U64) :
   Result Std.U64

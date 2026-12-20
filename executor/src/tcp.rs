@@ -575,9 +575,8 @@ pub fn update_rto_ns(srtt_ns: &mut u64, rtt_var_ns: &mut u64, sample_ns: u64) ->
         .clamp(MIN_RTO_NS, MAX_RTO_NS)
 }
 
-// The arithmetic helpers below use only operations the proof extraction models:
-// a checked product instead of `saturating_mul`, branches instead of `abs_diff`,
-// and explicit products instead of `pow` and `saturating_pow`.
+// Helpers built from operations the proof extraction models: a checked product
+// for `saturating_mul`, a branch for `abs_diff`, explicit products for `pow`.
 const fn saturating_product(value: u64, factor: u64) -> u64 {
     match value.checked_mul(factor) {
         Some(product) => product,
@@ -585,6 +584,7 @@ const fn saturating_product(value: u64, factor: u64) -> u64 {
     }
 }
 
+#[allow(clippy::manual_abs_diff)] // the extraction has no model of `abs_diff`
 const fn distance(left: u64, right: u64) -> u64 {
     if left < right {
         right - left
@@ -650,6 +650,7 @@ fn cubic_k_ns(gap_scaled: u64) -> u64 {
     low
 }
 
+#[allow(clippy::manual_unwrap_or)] // the saturating cube stays a match for the extraction
 fn cubic_window_scaled(w_max_scaled: u64, k_ns: u64, elapsed_ns: u64) -> u64 {
     // An overflowing cube already exceeds the entire fixed-point window range.
     let gap = u128::from(distance(elapsed_ns, k_ns));
