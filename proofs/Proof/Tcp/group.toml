@@ -1,6 +1,40 @@
-imports = ["Proof.Tcp.Spec"]
-checks = []
+imports = ["Proof.Tcp.Witness"]
+checks = [
+  { test = "tcp_witness", expect = ["PASS 21 TCP transitions"] },
+]
 
 results = [
-  "TcpSpec.count",
+  "TcpProof.product_eq",
+  "TcpProof.distance_eq",
+  "TcpProof.mul_ratio_eq",
+  "TcpProof.to_seg_eq",
+  "TcpProof.clamp_eq",
+  "TcpProof.cbrt_eq",
+  "TcpProof.k_loop",
+  "TcpProof.k_eq",
+  "TcpProof.window_eq",
+  "TcpProof.deflate_eq",
+  "TcpProof.count_loop",
+  "TcpProof.reno_new_ack",
+  "TcpProof.reno_more_dup",
+  "TcpProof.reno_fast_retransmit",
+  "TcpProof.reno_timeout",
+  "TcpProof.start_eq",
+  "TcpProof.grow_eq",
+  "TcpProof.smooth_val",
+  "TcpProof.exit_eq",
+  "TcpProof.cubic_new_ack",
+  "TcpProof.reduce_eq",
+  "TcpProof.more_dup_eq",
+  "TcpProof.fast_retransmit_eq",
+  "TcpProof.timeout_eq",
+  "TcpProof.rto_refines",
+  "TcpProof.new_ack_refines",
+  "TcpProof.dup_ack_refines",
+  "TcpProof.timeout_refines",
+  "TcpProof.reno_refines",
+  "TcpProof.cubic_refines",
+  "TcpWitness.admittedB_iff",
+  "TcpWitness.applies",
+  "TcpWitness.admitted",
 ]

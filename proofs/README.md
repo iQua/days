@@ -417,6 +417,24 @@ The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
 conditions, PFC and storage contracts, and the boundary with credit and
 dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
+## TCP congestion control
+
+The [controller proofs](Proof/Tcp/Control.lean) connect the
+[shipped Reno, NewReno and CUBIC controller](../executor/src/tcp.rs) to the
+[independent specification](Proof/Tcp/Spec.lean), written from RFC 5681,
+RFC 6582, RFC 9438 and RFC 6298. For every admitted controller state and
+every input word, a new ACK, a duplicate ACK followed by the recovery-point
+write on fast retransmit, a timeout followed by that write, and both
+constructors compute the specification's state exactly. `update_rto_ns`
+computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
+the exact radicand.
+
+CI checks [21 transition classes from three real runs](../tests/tcp_witness.rs):
+every recorded state is admitted, and the extracted controller replays each
+transition. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain, the
+handler obligations and what the TCP row still needs. Run
+`./proofs/mutate-tcp.sh` for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

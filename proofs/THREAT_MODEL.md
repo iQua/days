@@ -76,6 +76,13 @@ CPU-1 and CPU-16 exercise the same backend.
   arithmetic ranges. Dispatch, route enumeration, the credit grant,
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
+- [TCP congestion control](Proof/Tcp/ASSUMPTIONS.md) has zero known
+  counterexamples for the Reno, NewReno and CUBIC controller events, the
+  constructors and the RTO estimator on validation's controller domain
+  (positive MSS and CUBIC windows within two million segments). The host
+  handlers' inputs and call order are reviewed; the receiver, the segment
+  ledger, the host sender steps and preservation of the domain across
+  events remain open in the TCP row.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
