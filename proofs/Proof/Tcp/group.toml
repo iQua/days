@@ -67,6 +67,8 @@ results = [
   "TcpProof.Ledger.segment_at_ack",
   "TcpProof.Ledger.record_refines",
   "TcpProof.Ledger.acknowledge_keys",
+  "TcpProof.Ledger.record_retransmit",
+  "TcpProof.Ledger.record_fresh",
   "TcpProof.Admit.trigger_bound_spec",
   "TcpProof.Admit.install_bound_spec",
   "TcpProof.Admit.attempt_bound_spec",

@@ -42,9 +42,11 @@ are part of the [Time extraction](../Time/roots). The
   `segment_at_ack` (below `nxt` a segment starts at the ACK, the one a
   retransmission reads); `record_refines` (`record` stores the unmarked
   segment as `TcpStream.record` does and refuses exactly a recorded segment
-  of another length); `acknowledge_keys` (any successful `acknowledge` of
-  TCP data leaves nothing below the ACK, the normalization checkpoint seeding
-  applies).
+  of another length); `record_retransmit` (recording a recorded segment again
+  with its length keeps the domain) and `record_fresh` (a fresh segment at the
+  next sequence extends the domain to its end); `acknowledge_keys` (any
+  successful `acknowledge` of TCP data leaves nothing below the ACK, the
+  normalization checkpoint seeding applies).
 - Validation (H4b, [Admit](Admit.lean)): `receive_ranges_spec` accepts
   exactly `ReceiverAdmitted`; `ledger_cover_spec` accepts exactly a ledger
   whose segments from the cumulative ACK below the next sequence tile those
@@ -102,10 +104,11 @@ order of calls; these are reviewed, not yet proved:
 - `host_tcp_data_arrival` calls `tcp_receive_range` with the segment's
   sequence and its end, which the sender keeps within the flow's bytes.
 - `prepare_tcp_attempts` records each sent segment with `seed_segment`: a
-  fresh one at `next_sequence`, a retransmission at a recorded sequence with
-  the recorded length (`segment_at_ack` gives the segment at the cumulative
-  ACK). The burst plan, the retry choice and timer arm, replacement and
-  retirement are H4c's sender step.
+  fresh one at `next_sequence` (`record_fresh`), a retransmission at a
+  recorded sequence with the recorded length (`record_retransmit`;
+  `segment_at_ack` gives the segment at the cumulative ACK). The burst plan,
+  the retry choice and timer arm, replacement and retirement are H4c's
+  sender step.
 - The validator's finite-run bounds are counts; that each trigger installs
   at most one timer and adds at most one window fragment and one
   retransmission is an H4c obligation on the handlers.

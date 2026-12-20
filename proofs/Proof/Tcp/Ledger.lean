@@ -540,4 +540,141 @@ theorem acknowledge_keys {S : Type} {ops : tcp_ledger.Segments S} {view : S → 
     · rw [if_neg lt] at run
       simp only [ok.injEq, Prod.mk.injEq] at run; rw [← run.2]; exact hiKeys
 
+/-! ### Recording keeps the queue domain -/
+
+theorem record_replace {s : ℕ} {d e : D} {q : List (ℕ × D)}
+    (sorted : q.Pairwise (fun a b => a.1 < b.1)) (mem : (s, e) ∈ q) :
+    TcpStream.record s d q = q.map (fun x => if x.1 = s then (s, d) else x) := by
+  induction q with
+  | nil => simp at mem
+  | cons x q ih =>
+    rw [List.pairwise_cons] at sorted
+    rcases List.mem_cons.mp mem with rfl | mem
+    · have rest : q.map (fun x => if x.1 = s then (s, d) else x) = q := by
+        rw [List.map_congr_left (g := id)]; · simp
+        intro y hy; have := sorted.1 y hy; simp; omega
+      simp [TcpStream.record, rest]
+    · have lt := sorted.1 _ mem
+      simp only at lt
+      simp only [TcpStream.record, show ¬s < x.1 by omega, show ¬s = x.1 by omega, ↓reduceIte,
+        List.map_cons, show ¬x.1 = s by omega, ih sorted.2 mem]
+
+theorem tiles_replace {a b s : ℕ} {d : D} {q : List (ℕ × D)} (t : Tiles size a q b)
+    (same : ∀ e, (s, e) ∈ q → size d = size e) :
+    Tiles size a (q.map (fun x => if x.1 = s then (s, d) else x)) b := by
+  induction q generalizing a with
+  | nil => exact t
+  | cons x q ih =>
+    obtain ⟨xs, p, rest⟩ := t
+    have tail := ih rest (fun e he => same e (List.mem_cons_of_mem _ he))
+    simp only [List.map_cons]
+    split_ifs with h
+    · have sz := same x.2 (by rw [← h]; exact List.mem_cons_self ..)
+      have e1 : s = a := by rw [← h]; exact xs
+      have e2 : s + size d = x.1 + size x.2 := by rw [← h, sz]
+      exact ⟨e1, by rw [sz]; exact p, by rw [e2]; exact tail⟩
+    · exact ⟨xs, p, tail⟩
+
+/-- A retransmission records a recorded segment again with the same length: the queue domain is
+unchanged. -/
+theorem record_retransmit {una nxt s : ℕ} {d e : D} {q : List (ℕ × D)}
+    (adm : Admitted una nxt q) (sorted : q.Pairwise (fun a b => a.1 < b.1)) (mem : (s, e) ∈ q)
+    (same : size d = size e) (data : ∃ h, d.kind = .TcpData h ∧ h.sequence.val = s) :
+    Admitted una nxt (TcpStream.record s d q) := by
+  obtain ⟨⟨keys, tiles⟩, dq, pq⟩ := adm
+  have uniq : ∀ e', (s, e') ∈ q → size d = size e' := by
+    intro e' he'
+    have : e' = e := by
+      have h1 := find_key sorted mem; have h2 := find_key sorted he'
+      rw [h1] at h2; simp at h2; exact h2.symm
+    rw [this]; exact same
+  rw [record_replace sorted mem]
+  refine ⟨⟨fun p hp => ?_, ?_⟩, fun x hx => ?_, fun x hx => ?_⟩
+  · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hp
+    split_ifs with h
+    · rw [← h]; exact keys y hy
+    · exact keys y hy
+  · rw [show (q.map (fun x => if x.1 = s then (s, d) else x)).filter (fun e => decide (e.1 < nxt)) =
+        (q.filter (fun e => decide (e.1 < nxt))).map (fun x => if x.1 = s then (s, d) else x) by
+      rw [List.filter_map]; congr 1; apply List.filter_congr; intro y _
+      simp only [Function.comp]; split_ifs with h <;> simp [h]]
+    exact tiles_replace tiles (fun e' he' => uniq e' (List.mem_of_mem_filter he'))
+  · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    split_ifs with h
+    · exact data
+    · exact dq y hy
+  · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    split_ifs with h
+    · rw [uniq y.2 (by rw [← h]; exact hy)]; exact pq y hy
+    · exact pq y hy
+
+theorem tiles_snoc {a b : ℕ} {T : List (ℕ × D)} (t : Tiles size a T b) (d : D)
+    (pos : 0 < size d) : Tiles size a (T ++ [(b, d)]) (b + size d) := by
+  induction T generalizing a with
+  | nil => simp only [Tiles] at t; subst t; exact ⟨rfl, pos, rfl⟩
+  | cons x T ih => obtain ⟨xs, p, rest⟩ := t; exact ⟨xs, p, ih rest⟩
+
+/-- A fresh segment sent at the next sequence extends the queue domain to its end, when nothing
+else is recorded at or after the next sequence (a recorded scheduled send at `nxt` of the same
+length is replaced). -/
+theorem record_fresh {una nxt : ℕ} {d : D} {q : List (ℕ × D)} (adm : Admitted una nxt q)
+    (sorted : q.Pairwise (fun a b => a.1 < b.1))
+    (beyond : ∀ e ∈ q, nxt ≤ e.1 → e.1 = nxt ∧ size e.2 = size d)
+    (data : ∃ h, d.kind = .TcpData h ∧ h.sequence.val = nxt) (pos : 0 < size d) :
+    Admitted una (nxt + size d) (TcpStream.record nxt d q) := by
+  obtain ⟨⟨keys, tiles⟩, dq, pq⟩ := adm
+  have qTU := filter_split nxt q sorted
+  set T := q.filter (fun e => decide (e.1 < nxt))
+  have Tk : ∀ e ∈ T, e.1 < nxt := fun e he => by simpa using (List.mem_filter.mp he).2
+  have result : TcpStream.record nxt d q = T ++ [(nxt, d)] := by
+    have rT : ∀ L : List (ℕ × D), (∀ e ∈ L, e.1 < nxt) → ∀ U : List (ℕ × D),
+        (∀ e ∈ U, e.1 = nxt) → U.length ≤ 1 → TcpStream.record nxt d (L ++ U) = L ++ [(nxt, d)] := by
+      intro L hL U hU len
+      induction L with
+      | nil =>
+        cases U with
+        | nil => rfl
+        | cons u U =>
+          have : U = [] := by simpa using len
+          subst this
+          simp [TcpStream.record, hU u (List.mem_cons_self ..)]
+      | cons x L ih =>
+        have hx := hL x (List.mem_cons_self ..)
+        simp only [List.cons_append, TcpStream.record, show ¬nxt < x.1 by omega,
+          show ¬nxt = x.1 by omega, ↓reduceIte]
+        rw [ih (fun e he => hL e (List.mem_cons_of_mem _ he))]
+    set U := q.filter (fun e => decide (nxt ≤ e.1))
+    have Ueq : ∀ e ∈ U, e.1 = nxt := fun e he =>
+      (beyond e (List.mem_of_mem_filter he) (by simpa using (List.mem_filter.mp he).2)).1
+    have Ulen : U.length ≤ 1 := by
+      have Us : U.Pairwise (fun a b => a.1 < b.1) := List.Pairwise.filter _ sorted
+      cases hU : U with
+      | nil => simp
+      | cons u U' =>
+        cases U' with
+        | nil => simp
+        | cons v V =>
+          rw [hU] at Us Ueq
+          have := (List.pairwise_cons.mp Us).1 v (List.mem_cons_self ..)
+          have := Ueq u (List.mem_cons_self ..)
+          have := Ueq v (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+          omega
+    rw [qTU]; exact rT T Tk U Ueq Ulen
+  rw [result]
+  have memq : ∀ e ∈ T, e ∈ q := fun e he => List.mem_of_mem_filter he
+  have una_le : una ≤ nxt := (tiles_keys tiles).1
+  refine ⟨⟨fun p hp => ?_, ?_⟩, fun x hx => ?_, fun x hx => ?_⟩
+  · rcases List.mem_append.mp hp with hp | hp
+    · exact keys p (memq p hp)
+    · simp at hp; rw [hp]; exact una_le
+  · rw [List.filter_append, List.filter_eq_self.mpr (fun e he => by have := Tk e he; simp; omega)]
+    rw [show [(nxt, d)].filter (fun e => decide (e.1 < nxt + size d)) = [(nxt, d)] by simp [pos]]
+    exact tiles_snoc tiles d pos
+  · rcases List.mem_append.mp hx with hx | hx
+    · exact dq x (memq x hx)
+    · simp at hx; rw [hx]; exact data
+  · rcases List.mem_append.mp hx with hx | hx
+    · exact pq x (memq x hx)
+    · simp at hx; rw [hx]; exact pos
+
 end TcpProof.Ledger
