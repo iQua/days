@@ -39,7 +39,7 @@ def model : scalar.record.Sink Model where
 theorem model_ops : SinkOps model id (fun _ _ => .Ok ()) where
   full _ := rfl
   totals _ := ⟨_, rfl, fun _ => rfl⟩
-  resident _ _ := ⟨_, rfl, fun _ => rfl, fun _ => rfl⟩
+  resident _ _ := ⟨_, rfl, fun _ _ _ => rfl, fun _ => rfl⟩
   retained _ _ := ⟨_, rfl, fun _ => rfl, fun _ => rfl⟩
   retain _ _ := ⟨_, rfl, rfl⟩
   arrived _ _ _ := ⟨_, rfl, rfl⟩
@@ -198,7 +198,7 @@ theorem marked_step (n : NodeId) (e : Event) (he : e.payload = packet.id) :
       out.arrivals = [(e.key, ⟨packet.id, e.key.time_ns, .Admitted⟩)] ∧
       out.scheduled = [.enqueue n e.key { packet with ecn_marked := true }] := by
   obtain ⟨t', vt', run⟩ := decided_marked model_ops start n e packet true resident
-    (by simp [he, start, put])
+    (by simp [he, start, put]) (by simp [resident, he])
   have h := arrival_refines model_ops t' n { packet with ecn_marked := true } e.key .Admitted
   simp only [id] at vt'
   subst vt'

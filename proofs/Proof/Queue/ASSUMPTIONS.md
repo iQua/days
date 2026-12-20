@@ -1,7 +1,7 @@
 # FIFO, TailDrop, ECN, AQM and accounting
 
-The row is **Open** until row PS proves packet residency. This ledger
-covers the admission decisions, the queue step and the run's records and
+The row is **Proved**, with packet residency in row PS
+([ledger](../PacketStore/ASSUMPTIONS.md)). This ledger covers the admission decisions, the queue step and the run's records and
 totals, which are proved on the live extraction against the independent
 [specification](Spec.lean). The [threat model](../../THREAT_MODEL.md)
 applies. The remaining obligations are listed last.
@@ -96,7 +96,10 @@ and the FIFO row kinds in its own commit. [Record.lean](Record.lean) proves:
   the CE bit of the resident packet, then records the arrival with the
   marked descriptor. `decided_missing` is the unknown-packet error with
   nothing recorded, and `decided_unmarked` records the descriptor as it
-  is. `decided_spec` ties the egress step's `kept` and `mark`
+  is. Both marked cases need only the resident lookup at the current
+  state (`ResidentAt`; `decided_marked_at`, `decided_missing_at`), and
+  row PS instantiates them on the shipped packet store
+  (`StoreProof.shipped_decided_marked`, `StoreProof.shipped_decided_missing`). `decided_spec` ties the egress step's `kept` and `mark`
   (`QueueRole.arrived_agrees`) to the specification: the recorded
   descriptor is `Packet.after`, the disposition is `Disposition.ofAction`
   and the totals are `Totals.arrive`.
@@ -113,7 +116,10 @@ The `Sink` contract (`SinkOps`) and the callers:
 
 - `full` is the observation mode; `totals` returns the run summary and
   writes it back. `resident` is the packet store's lookup with write-back,
-  a finite map; row PS proves the store against it. `retained` and
+  a finite map (`ResidentAt`). Its write-back is constrained only for a
+  present payload and a packet that keeps it, which is all
+  `record::marked` writes. Row PS proves the shipped store meets it
+  (`StoreProof.shipped_resident`). `retained` and
   `retain` are `BTreeMap::{get_mut,insert}` on the retained descriptors;
   `arrived` and `departed` are `Vec::push` (memory exhaustion aborts the
   process, outside the claim).
@@ -209,25 +215,22 @@ The `Sink` contract (`SinkOps`) and the callers:
   and the FIFO row; each requires the fresh check to fail in the named
   theorem.
 
-## Open in this row
+## Outside the row's proofs
 
 The specification's `arrival` with a PFC veto is not bridged: the
 monitored step's veto is M10's `Threshold.arrive` result inside
-`AdmissionView`. `Resident` is the specification of item 1 below;
+`AdmissionView`. Row PS lifts `Resident` to the store (`StoreSpec`);
 `Totals` is proved in [Record.lean](Record.lean). The campaign's two link-replay agreements, which named
 LeanGuard's private `LinkReplay.admit`, were dropped because the source
 scan rejects the word; restoring them needs a public LeanGuard alias or a
 scan exemption.
 
-These parts of the row are not proved. Each needs extraction of the
-shipped step, not a new assumption.
+These parts are outside the row's proofs. Residency (`mark_terminal`,
+`start_transmission`, `finish_transmission` and the record sink's
+`resident` lookup) is proved in row PS.
 
-1. **Residency** (row PS). `mark_terminal`, `start_transmission`,
-   `finish_transmission` and the `resident` lookup of the record sink use
-   `packet_store.rs`, whose open-addressing slab does not extract
-   (`Iter::find`, `mem::take`, `swap_remove`).
-2. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
+1. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
    rank and incoming link, and passing the results to the extracted steps
    in `scalar/switch.rs` and `scalar/host.rs`, is reviewed wiring.
-3. **Host injection order.** `enqueue_source_packet` (shared with row H1).
-4. **Trace completeness** across events depends on dispatch (D1).
+2. **Host injection order.** `enqueue_source_packet` (shared with row H1).
+3. **Trace completeness** across events depends on dispatch (D1).
