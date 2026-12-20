@@ -97,6 +97,16 @@ pub(in crate::validate) fn declare(
     }
 }
 
+/// The whole credited link is one vertex, regardless of packet priority.
+pub(in crate::validate) fn credit(
+    edges: &mut impl Adjacency,
+    degrees: &mut impl Counts,
+    flow: &FlowDescriptor,
+) {
+    path(edges, degrees, &flow.route, 0, 0);
+    path(edges, degrees, &flow.reverse_route, 0, 0);
+}
+
 trait Frontier {
     fn schedule(&mut self, v: Vertex);
     fn next(&mut self) -> Option<Vertex>;

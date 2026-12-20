@@ -932,8 +932,23 @@ def event.is_same_time_tx_ready_continuation
     else ok false
   else ok false
 
+/-- [days_executor::image::CREDIT_RETURN_FRAME_BYTES]
+    Source: 'executor/src/image.rs', lines 359:0-359:46
+    Visibility: public -/
+@[global_simps, irreducible]
+def image.CREDIT_RETURN_FRAME_BYTES : Std.U64 := 64#u64
+
+/-- [days_executor::image::{days_executor::image::CreditEgressState}::new]:
+    Source: 'executor/src/image.rs', lines 375:4-381:5
+    Visibility: public -/
+def image.CreditEgressState.new
+  (initial_credits : Std.U64) (unit_bytes : Std.U64) :
+  Result image.CreditEgressState
+  := do
+  ok { available_credits := initial_credits, initial_credits, unit_bytes }
+
 /-- [days_executor::image::{days_executor::image::CreditEgressState}::packet_units]:
-    Source: 'executor/src/image.rs', lines 376:4-382:5
+    Source: 'executor/src/image.rs', lines 385:4-391:5
     Visibility: public -/
 def image.CreditEgressState.packet_units
   (self : image.CreditEgressState) (size_bytes : Std.U64) :
@@ -943,8 +958,37 @@ def image.CreditEgressState.packet_units
   then ok 0#u64
   else core.num.U64.div_ceil size_bytes self.unit_bytes
 
+/-- [days_executor::image::{days_executor::image::CreditIngressState}::new]:
+    Source: 'executor/src/image.rs', lines 413:4-427:5
+    Visibility: public -/
+def image.CreditIngressState.new
+  (controlled_link : event.LinkId) (control_channel_index : Std.U32)
+  (unit_bytes : Std.U64) (coalesce_units : Std.U64) :
+  Result image.CreditIngressState
+  := do
+  ok
+    {
+      controlled_link,
+      control_channel_index,
+      unit_bytes,
+      coalesce_units,
+      occupancy_units := 0#u64,
+      pending_return_units := 0#u64
+    }
+
+/-- [days_executor::image::{days_executor::image::CreditIngressState}::packet_units]:
+    Source: 'executor/src/image.rs', lines 431:4-437:5
+    Visibility: public -/
+def image.CreditIngressState.packet_units
+  (self : image.CreditIngressState) (size_bytes : Std.U64) :
+  Result Std.U64
+  := do
+  if size_bytes = 0#u64
+  then ok 0#u64
+  else core.num.U64.div_ceil size_bytes self.unit_bytes
+
 /-- [days_executor::image::{days_executor::image::FlowDescriptor}::packet_priority]:
-    Source: 'executor/src/image.rs', lines 570:4-577:5
+    Source: 'executor/src/image.rs', lines 596:4-603:5
     Visibility: public -/
 def image.FlowDescriptor.packet_priority
   (self : image.FlowDescriptor) (kind : image.PacketKind) : Result Std.U8 := do
@@ -963,7 +1007,7 @@ def image.FlowDescriptor.packet_priority
   | image.PacketKind.CreditReturn _ => ok self.priority
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}::eq]:
-    Source: 'executor/src/image.rs', lines 582:33-582:42
+    Source: 'executor/src/image.rs', lines 608:33-608:42
     Visibility: public -/
 def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   (self : image.GeneratorStatus) (other : image.GeneratorStatus) :
@@ -974,7 +1018,7 @@ def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}]
-    Source: 'executor/src/image.rs', lines 582:33-582:42 -/
+    Source: 'executor/src/image.rs', lines 608:33-608:42 -/
 @[reducible]
 impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
   core.cmp.PartialEq image.GeneratorStatus image.GeneratorStatus := {
@@ -984,7 +1028,7 @@ impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
 }
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_data]:
-    Source: 'executor/src/image.rs', lines 1303:4-1305:5
+    Source: 'executor/src/image.rs', lines 1329:4-1331:5
     Visibility: public -/
 def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1002,7 +1046,7 @@ def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_control_frame]:
-    Source: 'executor/src/image.rs', lines 1310:4-1312:5
+    Source: 'executor/src/image.rs', lines 1336:4-1338:5
     Visibility: public -/
 def image.PacketKind.is_control_frame
   (self : image.PacketKind) : Result Bool := do
@@ -1021,7 +1065,7 @@ def image.PacketKind.is_control_frame
   | image.PacketKind.CreditReturn _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_feedback]:
-    Source: 'executor/src/image.rs', lines 1315:4-1326:5
+    Source: 'executor/src/image.rs', lines 1341:4-1352:5
     Visibility: public -/
 def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1134,7 +1178,7 @@ def time.link_arrival_time_ns
       Std.U64 (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::delay_ns]:
-    Source: 'executor/src/image.rs', lines 1402:4-1404:5
+    Source: 'executor/src/image.rs', lines 1428:4-1430:5
     Visibility: public -/
 def image.LinkDescriptor.delay_ns
   (self : image.LinkDescriptor) (bytes : Std.U64) :
@@ -1143,7 +1187,7 @@ def image.LinkDescriptor.delay_ns
   time.link_arrival_time_ns 0#u64 bytes self.rate_bps self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::arrival_time_ns]:
-    Source: 'executor/src/image.rs', lines 1407:4-1409:5
+    Source: 'executor/src/image.rs', lines 1433:4-1435:5
     Visibility: public -/
 def image.LinkDescriptor.arrival_time_ns
   (self : image.LinkDescriptor) (start_time_ns : Std.U64) (bytes : Std.U64) :
@@ -1153,7 +1197,7 @@ def image.LinkDescriptor.arrival_time_ns
     self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link_to]:
-    Source: 'executor/src/image.rs', lines 1435:4-1447:5
+    Source: 'executor/src/image.rs', lines 1461:4-1473:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link_to
   (link : image.LinkDescriptor) (target : event.NodeId)
@@ -1177,7 +1221,7 @@ def image.RemoteChannel.for_packet_link_to
       image.RemoteChannel (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link]:
-    Source: 'executor/src/image.rs', lines 1427:4-1432:5
+    Source: 'executor/src/image.rs', lines 1453:4-1458:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link
   (link : image.LinkDescriptor) (min_packet_size_bytes : Std.U64) :
@@ -10473,6 +10517,830 @@ def validate.control.mismatch
     coreopsfunctionFnT2PairU32U8SharedASliceBoolInst controller ingress held
     history 0#usize
 
+/-- [days_executor::validate::credit::valid]:
+    Source: 'executor/src/validate/credit.rs', lines 11:0-15:1 -/
+def validate.credit.valid
+  (egress : image.CreditEgressState) : Result Bool := do
+  if egress.initial_credits > 0#u64
+  then
+    if egress.unit_bytes > 0#u64
+    then ok (egress.available_credits <= egress.initial_credits)
+    else ok false
+  else ok false
+
+/-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
+    Source: 'executor/src/validate.rs', lines 1357:38-1357:47
+    Visibility: public -/
+def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
+  (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | validate.PhysicalLocation.Host __self_0 =>
+      match other with
+      | validate.PhysicalLocation.Host __arg1_0 =>
+        event.NodeId.Insts.CoreCmpPartialEqNodeId.eq __self_0 __arg1_0
+      | validate.PhysicalLocation.Switch _ => fail panic
+    | validate.PhysicalLocation.Switch __self_0 =>
+      match other with
+      | validate.PhysicalLocation.Host _ => fail panic
+      | validate.PhysicalLocation.Switch __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+  else ok false
+
+/-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
+    Source: 'executor/src/validate.rs', lines 1357:38-1357:47 -/
+@[reducible]
+impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
+  core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
+  eq := validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation
+}
+
+/-- [days_executor::validate::credit::lane]:
+    Source: 'executor/src/validate/credit.rs', lines 36:0-95:1 -/
+def validate.credit.lane
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _} {T5 : Type _}
+  (coreopsfunctionFnT1TupleLinkIdOptionSharedALinkDescriptorInst :
+  core.ops.function.Fn T1 event.LinkId (Option image.LinkDescriptor))
+  (coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst : core.ops.function.Fn T2
+  event.NodeId validate.PhysicalLocation)
+  (coreopsfunctionFnT3PairNodeIdLinkIdOptionCreditEgressStateInst :
+  core.ops.function.Fn T3 (event.NodeId × event.LinkId) (Option
+  image.CreditEgressState)) (coreopsfunctionFnMutT4PairLinkIdNodeIdBoolInst :
+  core.ops.function.FnMut T4 (event.LinkId × event.NodeId) Bool)
+  (coreopsfunctionFnMutT5TupleUsizeBoolInst : core.ops.function.FnMut T5
+  Std.Usize Bool) (p : (event.NodeId × image.CreditIngressState))
+  (channels : Slice image.RemoteChannel) (link : T1) (site : T2)
+  (upstream : T3) (remember : T4) (claim : T5) :
+  Result ((core.result.Result (image.LinkDescriptor × image.CreditEgressState)
+    validate.credit.LaneError) × T4 × T5)
+  := do
+  let (owner, ingress) := p
+  let o ←
+    coreopsfunctionFnT1TupleLinkIdOptionSharedALinkDescriptorInst.call link
+      ingress.controlled_link
+  match o with
+  | none =>
+    ok (core.result.Result.Err validate.credit.LaneError.Unknown, remember,
+      claim)
+  | some controlled =>
+    let pl ←
+      coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst.call site
+        controlled.target
+    let pl1 ←
+      coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst.call site owner
+    let b ←
+      core.cmp.PartialEq.ne.trait_default
+        validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation pl pl1
+    if b
+    then
+      ok (core.result.Result.Err validate.credit.LaneError.Target, remember,
+        claim)
+    else
+      let (b1, remember1) ←
+        coreopsfunctionFnMutT4PairLinkIdNodeIdBoolInst.call_mut remember
+          (controlled.id, owner)
+      if b1
+      then
+        if ingress.unit_bytes = 0#u64
+        then
+          ok (core.result.Result.Err validate.credit.LaneError.Zero, remember1,
+            claim)
+        else
+          if ingress.coalesce_units = 0#u64
+          then
+            ok (core.result.Result.Err validate.credit.LaneError.Zero,
+              remember1, claim)
+          else
+            let o1 ←
+              coreopsfunctionFnT3PairNodeIdLinkIdOptionCreditEgressStateInst.call
+                upstream (controlled.source, controlled.id)
+            match o1 with
+            | none =>
+              ok (core.result.Result.Err (validate.credit.LaneError.Missing
+                controlled.source), remember1, claim)
+            | some egress =>
+              let b2 ← validate.credit.valid egress
+              if b2
+              then
+                if egress.unit_bytes != ingress.unit_bytes
+                then
+                  ok (core.result.Result.Err
+                    (validate.credit.LaneError.Inconsistent egress), remember1,
+                    claim)
+                else
+                  if ingress.coalesce_units > egress.initial_credits
+                  then
+                    ok (core.result.Result.Err
+                      (validate.credit.LaneError.Threshold
+                      egress.initial_credits), remember1, claim)
+                  else
+                    let i ←
+                      lift (UScalar.cast .Usize ingress.control_channel_index)
+                    let i1 := Slice.len channels
+                    if i >= i1
+                    then
+                      ok (core.result.Result.Err
+                        validate.credit.LaneError.Channel, remember1, claim)
+                    else
+                      let (b3, claim1) ←
+                        coreopsfunctionFnMutT5TupleUsizeBoolInst.call_mut claim
+                          i
+                      if b3
+                      then
+                        let channel ← Slice.index_usize channels i
+                        let o2 ←
+                          coreopsfunctionFnT1TupleLinkIdOptionSharedALinkDescriptorInst.call
+                            link channel.link
+                        match o2 with
+                        | none =>
+                          ok (core.result.Result.Err
+                            (validate.credit.LaneError.Reverse channel.link),
+                            remember1, claim1)
+                        | some reverse =>
+                          let b4 ←
+                            core.cmp.PartialEq.ne.trait_default
+                              event.EventKind.Insts.CoreCmpPartialEqEventKind
+                              channel.event_kind event.EventKind.RemoteArrival
+                          if b4
+                          then
+                            ok (core.result.Result.Err
+                              (validate.credit.LaneError.Endpoints
+                              controlled.source), remember1, claim1)
+                          else
+                            let b5 ←
+                              core.cmp.PartialEq.ne.trait_default
+                                event.NodeId.Insts.CoreCmpPartialEqNodeId
+                                channel.source owner
+                            if b5
+                            then
+                              ok (core.result.Result.Err
+                                (validate.credit.LaneError.Endpoints
+                                controlled.source), remember1, claim1)
+                            else
+                              let b6 ←
+                                core.cmp.PartialEq.ne.trait_default
+                                  event.NodeId.Insts.CoreCmpPartialEqNodeId
+                                  channel.target controlled.source
+                              if b6
+                              then
+                                ok (core.result.Result.Err
+                                  (validate.credit.LaneError.Endpoints
+                                  controlled.source), remember1, claim1)
+                              else
+                                let pl2 ←
+                                  coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst.call
+                                    site reverse.source
+                                let b7 ←
+                                  core.cmp.PartialEq.ne.trait_default
+                                    validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation
+                                    pl2 pl1
+                                if b7
+                                then
+                                  ok (core.result.Result.Err
+                                    (validate.credit.LaneError.Physical
+                                    reverse.id), remember1, claim1)
+                                else
+                                  let pl3 ←
+                                    coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst.call
+                                      site reverse.target
+                                  let pl4 ←
+                                    coreopsfunctionFnT2TupleNodeIdPhysicalLocationInst.call
+                                      site controlled.source
+                                  let b8 ←
+                                    core.cmp.PartialEq.ne.trait_default
+                                      validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation
+                                      pl3 pl4
+                                  if b8
+                                  then
+                                    ok (core.result.Result.Err
+                                      (validate.credit.LaneError.Physical
+                                      reverse.id), remember1, claim1)
+                                  else
+                                    let r ←
+                                      image.LinkDescriptor.delay_ns reverse
+                                        image.CREDIT_RETURN_FRAME_BYTES
+                                    match r with
+                                    | core.result.Result.Ok delay =>
+                                      if channel.min_delay_ns != delay
+                                      then
+                                        ok (core.result.Result.Err
+                                          (validate.credit.LaneError.Minimum
+                                          channel.min_delay_ns delay),
+                                          remember1, claim1)
+                                      else
+                                        ok (core.result.Result.Ok (controlled,
+                                          egress), remember1, claim1)
+                                    | core.result.Result.Err error =>
+                                      ok (core.result.Result.Err
+                                        (validate.credit.LaneError.Delay
+                                        error), remember1, claim1)
+                      else
+                        ok (core.result.Result.Err
+                          validate.credit.LaneError.Shared, remember1, claim1)
+              else
+                ok (core.result.Result.Err
+                  (validate.credit.LaneError.Inconsistent egress), remember1,
+                  claim)
+      else
+        ok (core.result.Result.Err validate.credit.LaneError.Duplicate,
+          remember1, claim)
+
+/-- [days_executor::validate::credit::occupancy]: loop 0:
+    Source: 'executor/src/validate/credit.rs', lines 111:4-130:1 -/
+@[rust_loop]
+def validate.credit.occupancy_loop
+  {T0 : Type _} (coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst :
+  core.ops.function.FnMut T0 Unit (Option ((Option event.LinkId) × Std.U64)))
+  (ingress : image.CreditIngressState) (next : T0) (units : Std.U64) :
+  Result (core.result.Result Unit validate.credit.OccupancyError)
+  := do
+  let (o, next1) ←
+    coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst.call_mut next ()
+  match o with
+  | none =>
+    if ingress.occupancy_units != units
+    then
+      ok (core.result.Result.Err (validate.credit.OccupancyError.Mismatch
+        units))
+    else
+      if ingress.pending_return_units >= ingress.coalesce_units
+      then ok (core.result.Result.Err validate.credit.OccupancyError.Pending)
+      else
+        if units = 0#u64
+        then
+          if ingress.pending_return_units != 0#u64
+          then ok (core.result.Result.Err validate.credit.OccupancyError.Empty)
+          else ok (core.result.Result.Ok ())
+        else ok (core.result.Result.Ok ())
+  | some p =>
+    let (incoming, size) := p
+    match incoming with
+    | none =>
+      validate.credit.occupancy_loop
+        coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst ingress next1
+        units
+    | some link =>
+      let b ←
+        event.LinkId.Insts.CoreCmpPartialEqLinkId.eq link
+          ingress.controlled_link
+      if b
+      then
+        let i ← image.CreditIngressState.packet_units ingress size
+        let o1 ← lift (U64.checked_add units i)
+        let r ←
+          core.option.Option.ok_or o1 validate.credit.OccupancyError.Overflow
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          validate.credit.occupancy_loop
+            coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst ingress
+            next1 val
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame validate.credit.OccupancyError)
+            residual
+      else
+        validate.credit.occupancy_loop
+          coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst ingress
+          next1 units
+partial_fixpoint
+
+/-- [days_executor::validate::credit::occupancy]:
+    Source: 'executor/src/validate/credit.rs', lines 106:0-130:1 -/
+@[reducible]
+def validate.credit.occupancy
+  {T0 : Type _} (coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst :
+  core.ops.function.FnMut T0 Unit (Option ((Option event.LinkId) × Std.U64)))
+  (ingress : image.CreditIngressState) (next : T0) :
+  Result (core.result.Result Unit validate.credit.OccupancyError)
+  := do
+  validate.credit.occupancy_loop
+    coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst ingress next 0#u64
+
+/-- [days_executor::validate::credit::{days_executor::validate::credit::Reservation}::include]:
+    Source: 'executor/src/validate/credit.rs', lines 139:4-145:5 -/
+def validate.credit.Reservation.include
+  (self : validate.credit.Reservation) (egress : image.CreditEgressState) :
+  Result validate.credit.Reservation
+  := do
+  let grant ← lift (core.convert.num.FromU128U64.from egress.initial_credits)
+  let i ← lift (core.num.U128.saturating_add self.packets grant)
+  let i1 ← lift (core.convert.num.FromU128U64.from egress.unit_bytes)
+  let i2 ← grant * i1
+  let i3 ← lift (core.num.U128.saturating_add self.bytes i2)
+  ok { packets := i, bytes := i3 }
+
+/-- [days_executor::validate::credit::{days_executor::validate::credit::Reservation}::fits]:
+    Source: 'executor/src/validate/credit.rs', lines 147:4-152:5 -/
+def validate.credit.Reservation.fits
+  (self : validate.credit.Reservation) (policy : model.DropMarkPolicy)
+  (capacity : Std.U64) :
+  Result Bool
+  := do
+  match policy with
+  | model.DropMarkPolicy.TailDrop =>
+    if capacity = 0#u64
+    then ok true
+    else
+      let i ← lift (core.convert.num.FromU128U64.from capacity)
+      ok (self.packets <= i)
+  | model.DropMarkPolicy.EcnRamp ramp =>
+    let i ← lift (core.convert.num.FromU128U64.from ramp.capacity_bytes)
+    ok (self.bytes <= i)
+
+/-- [days_executor::validate::credit::uncovered]: loop 0:
+    Source: 'executor/src/validate/credit.rs', lines 163:4-172:1 -/
+@[rust_loop]
+def validate.credit.uncovered_loop
+  {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT0TupleLinkIdNodeIdInst : core.ops.function.Fn T0
+  event.LinkId event.NodeId) (coreopsfunctionFnT1TupleLinkIdBoolInst :
+  core.ops.function.Fn T1 event.LinkId Bool)
+  (coreopsfunctionFnT2TupleNodeIdBoolInst : core.ops.function.Fn T2
+  event.NodeId Bool) (coreopsfunctionFnT3PairLinkIdNodeIdBoolInst :
+  core.ops.function.Fn T3 (event.LinkId × event.NodeId) Bool)
+  (route : Slice event.LinkId) (source : T0) (credited : T1) (monitored : T2)
+  (declared : T3) (i : Std.Usize) :
+  Result (Option (event.LinkId × event.NodeId))
+  := do
+  let i1 := Slice.len route
+  if i < i1
+  then
+    let i2 ← i - 1#usize
+    let link ← Slice.index_usize route i2
+    let li ← Slice.index_usize route i
+    let queue ← coreopsfunctionFnT0TupleLinkIdNodeIdInst.call source li
+    let b ← coreopsfunctionFnT1TupleLinkIdBoolInst.call credited link
+    if b
+    then
+      let b1 ←
+        coreopsfunctionFnT3PairLinkIdNodeIdBoolInst.call declared (link, queue)
+      if b1
+      then
+        let i3 ← i + 1#usize
+        validate.credit.uncovered_loop coreopsfunctionFnT0TupleLinkIdNodeIdInst
+          coreopsfunctionFnT1TupleLinkIdBoolInst
+          coreopsfunctionFnT2TupleNodeIdBoolInst
+          coreopsfunctionFnT3PairLinkIdNodeIdBoolInst route source credited
+          monitored declared i3
+      else ok (some (link, queue))
+    else
+      let b1 ← coreopsfunctionFnT2TupleNodeIdBoolInst.call monitored queue
+      if b1
+      then
+        let b2 ←
+          coreopsfunctionFnT3PairLinkIdNodeIdBoolInst.call declared (link,
+            queue)
+        if b2
+        then
+          let i3 ← i + 1#usize
+          validate.credit.uncovered_loop
+            coreopsfunctionFnT0TupleLinkIdNodeIdInst
+            coreopsfunctionFnT1TupleLinkIdBoolInst
+            coreopsfunctionFnT2TupleNodeIdBoolInst
+            coreopsfunctionFnT3PairLinkIdNodeIdBoolInst route source credited
+            monitored declared i3
+        else ok (some (link, queue))
+      else
+        let i3 ← i + 1#usize
+        validate.credit.uncovered_loop coreopsfunctionFnT0TupleLinkIdNodeIdInst
+          coreopsfunctionFnT1TupleLinkIdBoolInst
+          coreopsfunctionFnT2TupleNodeIdBoolInst
+          coreopsfunctionFnT3PairLinkIdNodeIdBoolInst route source credited
+          monitored declared i3
+  else ok none
+partial_fixpoint
+
+/-- [days_executor::validate::credit::uncovered]:
+    Source: 'executor/src/validate/credit.rs', lines 155:0-172:1 -/
+@[reducible]
+def validate.credit.uncovered
+  {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT0TupleLinkIdNodeIdInst : core.ops.function.Fn T0
+  event.LinkId event.NodeId) (coreopsfunctionFnT1TupleLinkIdBoolInst :
+  core.ops.function.Fn T1 event.LinkId Bool)
+  (coreopsfunctionFnT2TupleNodeIdBoolInst : core.ops.function.Fn T2
+  event.NodeId Bool) (coreopsfunctionFnT3PairLinkIdNodeIdBoolInst :
+  core.ops.function.Fn T3 (event.LinkId × event.NodeId) Bool)
+  (route : Slice event.LinkId) (source : T0) (credited : T1) (monitored : T2)
+  (declared : T3) :
+  Result (Option (event.LinkId × event.NodeId))
+  := do
+  validate.credit.uncovered_loop coreopsfunctionFnT0TupleLinkIdNodeIdInst
+    coreopsfunctionFnT1TupleLinkIdBoolInst
+    coreopsfunctionFnT2TupleNodeIdBoolInst
+    coreopsfunctionFnT3PairLinkIdNodeIdBoolInst route source credited monitored
+    declared 1#usize
+
+/-- [days_executor::validate::credit::shortfall]:
+    Source: 'executor/src/validate/credit.rs', lines 174:0-181:1 -/
+def validate.credit.shortfall
+  (egress : image.CreditEgressState) (max_bytes : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let units ← image.CreditEgressState.packet_units egress max_bytes
+  if egress.initial_credits < units
+  then ok (some units)
+  else ok none
+
+/-- [days_executor::validate::credit::frame]:
+    Source: 'executor/src/validate/credit.rs', lines 188:0-196:1 -/
+def validate.credit.frame
+  (size : Std.U64) (header : image.CreditReturnHeader) :
+  Result (core.result.Result Unit validate.credit.FrameError)
+  := do
+  if size != image.CREDIT_RETURN_FRAME_BYTES
+  then ok (core.result.Result.Err validate.credit.FrameError.Size)
+  else
+    if header.credits = 0#u64
+    then ok (core.result.Result.Err validate.credit.FrameError.Empty)
+    else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::credit::returned]:
+    Source: 'executor/src/validate/credit.rs', lines 200:0-214:1 -/
+def validate.credit.returned
+  {T0 : Type _} {T1 : Type _}
+  (coreopsfunctionFnT0TupleNodeIdNodeIdLinkIdOptionU32Inst :
+  core.ops.function.Fn T0 (event.NodeId × event.NodeId × event.LinkId)
+  (Option Std.U32)) (coreopsfunctionFnMutT1TupleU32TupleInst :
+  core.ops.function.FnMut T1 Std.U32 Unit) (origin : event.NodeId)
+  (target : event.NodeId) (header : image.CreditReturnHeader) (lane : T0)
+  (units : Std.U128) (count : T1) :
+  Result (Bool × Std.U128)
+  := do
+  let o ←
+    coreopsfunctionFnT0TupleNodeIdNodeIdLinkIdOptionU32Inst.call lane (origin,
+      target, header.controlled_link)
+  match o with
+  | none => ok (false, units)
+  | some index =>
+    let i ← lift (core.convert.num.FromU128U64.from header.credits)
+    let units1 ← units + i
+    let _ ← coreopsfunctionFnMutT1TupleU32TupleInst.call_mut count index
+    ok (true, units1)
+
+/-- [days_executor::validate::credit::sent]:
+    Source: 'executor/src/validate/credit.rs', lines 216:0-218:1 -/
+def validate.credit.sent
+  (egress : image.CreditEgressState) (size : Std.U64) (units : Std.U128) :
+  Result Std.U128
+  := do
+  let i ← image.CreditEgressState.packet_units egress size
+  let i1 ← lift (core.convert.num.FromU128U64.from i)
+  units + i1
+
+/-- [days_executor::validate::credit::downstream]:
+    Source: 'executor/src/validate/credit.rs', lines 221:0-229:1 -/
+def validate.credit.downstream
+  (ingress : image.CreditIngressState) (total : Std.U128) :
+  Result ((core.result.Result Unit Unit) × Std.U128)
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from ingress.occupancy_units)
+  let o ← lift (U128.checked_add total i)
+  let r ← core.option.Option.ok_or o ()
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i1 ←
+      lift (core.convert.num.FromU128U64.from ingress.pending_return_units)
+    let o1 ← lift (U128.checked_add val i1)
+    let r1 ← core.option.Option.ok_or o1 ()
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      ok (core.result.Result.Ok (), val1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame Unit) residual
+      ok (r2, total)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame Unit) residual
+    ok (r1, total)
+
+/-- [days_executor::validate::credit::conservation]:
+    Source: 'executor/src/validate/credit.rs', lines 236:0-253:1 -/
+def validate.credit.conservation
+  (egress : image.CreditEgressState) (forward : Std.U128)
+  (occupied_and_pending : Std.U128) (returning : Std.U128) :
+  Result (core.result.Result Unit validate.credit.BalanceError)
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from egress.available_credits)
+  let o ← lift (U128.checked_add i forward)
+  let r ← core.option.Option.ok_or o validate.credit.BalanceError.Overflow
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U128.checked_add val occupied_and_pending)
+    let r1 ←
+      core.option.Option.ok_or o1 validate.credit.BalanceError.Overflow
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o2 ← lift (U128.checked_add val1 returning)
+      let r2 ←
+        core.option.Option.ok_or o2 validate.credit.BalanceError.Overflow
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        let i1 ←
+          lift (core.convert.num.FromU128U64.from egress.initial_credits)
+        if val2 != i1
+        then
+          ok (core.result.Result.Err (validate.credit.BalanceError.Mismatch
+            val2))
+        else ok (core.result.Result.Ok ())
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame validate.credit.BalanceError) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame validate.credit.BalanceError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Unit (core.convert.FromSame validate.credit.BalanceError) residual
+
+/-- [days_executor::validate::add_packet_count]:
+    Source: 'executor/src/validate.rs', lines 8854:0-8857:1 -/
+def validate.add_packet_count
+  (total : Std.U64) (count : Std.U64) :
+  Result ((core.result.Result Unit validate.CountError) × Std.U64)
+  := do
+  let o ← lift (U64.checked_add total count)
+  let r ← core.option.Option.ok_or o validate.CountError.Packets
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok (), val)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame validate.CountError) residual
+    ok (r1, total)
+
+/-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
+    Source: 'executor/src/validate.rs', lines 6098:4-6101:5 -/
+def validate.PacketPosition.can_cross
+  (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
+  if self.first_crossing = core.num.Usize.MAX
+  then ok true
+  else ok (self.first_crossing <= index)
+
+/-- [days_executor::validate::pfc::forecast::crossing]: loop 0:
+    Source: 'executor/src/validate/pfc/forecast.rs', lines 172:4-174:5 -/
+@[rust_loop]
+def validate.pfc.forecast.crossing_loop
+  (route : Slice event.LinkId) (controlled : event.LinkId) (hop : Std.Usize) :
+  Result Std.Usize
+  := do
+  let li ← Slice.index_usize route hop
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      event.LinkId.Insts.CoreCmpPartialEqLinkId li controlled
+  if b
+  then
+    let hop1 ← hop + 1#usize
+    validate.pfc.forecast.crossing_loop route controlled hop1
+  else ok hop
+partial_fixpoint
+
+/-- [days_executor::validate::pfc::forecast::crossing]:
+    Source: 'executor/src/validate/pfc/forecast.rs', lines 170:0-176:1 -/
+@[reducible]
+def validate.pfc.forecast.crossing
+  (route : Slice event.LinkId) (controlled : event.LinkId) :
+  Result Std.Usize
+  := do
+  validate.pfc.forecast.crossing_loop route controlled 0#usize
+
+/-- [days_executor::validate::credit::direction]: loop 1:
+    Source: 'executor/src/validate/credit.rs', lines 308:8-312:9 -/
+@[rust_loop]
+def validate.credit.direction_loop0_loop0
+  {R : Type _} {T4 : Type _}
+  (coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst :
+  core.ops.function.FnMut R Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT4TuplePayloadIdPacketPositionInst : core.ops.function.Fn
+  T4 event.PayloadId validate.PacketPosition) (data : Bool) (position : T4)
+  (remaining : Std.U64) (hop : Std.Usize) (resident : R) :
+  Result Std.U64
+  := do
+  let (o, resident1) ←
+    coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst.call_mut
+      resident ()
+  match o with
+  | none => ok remaining
+  | some packet =>
+    let b ← image.PacketKind.is_data packet.kind
+    if b = data
+    then
+      let pp ←
+        coreopsfunctionFnT4TuplePayloadIdPacketPositionInst.call position
+          packet.id
+      let b1 ← validate.PacketPosition.can_cross pp hop
+      if b1
+      then
+        validate.credit.direction_loop0_loop0
+          coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst
+          coreopsfunctionFnT4TuplePayloadIdPacketPositionInst data position
+          remaining hop resident1
+      else
+        let remaining1 ← remaining - 1#u64
+        validate.credit.direction_loop0_loop0
+          coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst
+          coreopsfunctionFnT4TuplePayloadIdPacketPositionInst data position
+          remaining1 hop resident1
+    else
+      validate.credit.direction_loop0_loop0
+        coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT4TuplePayloadIdPacketPositionInst data position
+        remaining hop resident1
+partial_fixpoint
+
+/-- [days_executor::validate::credit::direction]: loop 0:
+    Source: 'executor/src/validate/credit.rs', lines 299:4-317:1 -/
+@[rust_loop]
+def validate.credit.direction_loop0
+  {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst :
+  core.ops.function.FnMut R Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT2TupleUsizeTupleSharedFlowDescriptorU64U64Inst :
+  core.ops.function.Fn T2 Std.Usize (image.FlowDescriptor × Std.U64 ×
+  Std.U64)) (coreopsfunctionFnT3TupleFlowIdRInst : core.ops.function.Fn T3
+  event.FlowId R) (coreopsfunctionFnT4TuplePayloadIdPacketPositionInst :
+  core.ops.function.Fn T4 event.PayloadId validate.PacketPosition)
+  (link : event.LinkId) (selected : Slice Std.Usize) (data : Bool) (flow : T2)
+  (group : T3) (position : T4) (frames : Std.U64) (i : Std.Usize) :
+  Result ((core.result.Result Unit validate.CountError) × Std.U64)
+  := do
+  let i1 := Slice.len selected
+  if i < i1
+  then
+    let i2 ← Slice.index_usize selected i
+    let (entry, packets, replies) ←
+      coreopsfunctionFnT2TupleUsizeTupleSharedFlowDescriptorU64U64Inst.call
+        flow i2
+    let (route, remaining) ←
+      if data
+      then ok (entry.route, packets)
+      else ok (entry.reverse_route, replies)
+    let s := alloc.vec.Vec.deref route
+    let hop ← validate.pfc.forecast.crossing s link
+    let resident ← coreopsfunctionFnT3TupleFlowIdRInst.call group entry.id
+    let remaining1 ←
+      validate.credit.direction_loop0_loop0
+        coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT4TuplePayloadIdPacketPositionInst data position
+        remaining hop resident
+    let (r, frames1) ← validate.add_packet_count frames remaining1
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let i3 ← i + 1#usize
+      validate.credit.direction_loop0
+        coreopsfunctionFnMutRTupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TupleUsizeTupleSharedFlowDescriptorU64U64Inst
+        coreopsfunctionFnT3TupleFlowIdRInst
+        coreopsfunctionFnT4TuplePayloadIdPacketPositionInst link selected data
+        flow group position frames1 i3
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame validate.CountError) residual
+      ok (r1, frames1)
+  else ok (core.result.Result.Ok (), frames)
+partial_fixpoint
+
+/-- [days_executor::validate::credit::direction]:
+    Source: 'executor/src/validate/credit.rs', lines 289:0-317:1 -/
+@[reducible]
+def validate.credit.direction
+  {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst :
+  core.ops.function.FnMut R Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT2TupleUsizeTupleSharedAFlowDescriptorU64U64Inst :
+  core.ops.function.Fn T2 Std.Usize (image.FlowDescriptor × Std.U64 ×
+  Std.U64)) (coreopsfunctionFnT3TupleFlowIdRInst : core.ops.function.Fn T3
+  event.FlowId R) (coreopsfunctionFnT4TuplePayloadIdPacketPositionInst :
+  core.ops.function.Fn T4 event.PayloadId validate.PacketPosition)
+  (link : event.LinkId) (selected : Slice Std.Usize) (data : Bool) (flow : T2)
+  (group : T3) (position : T4) (frames : Std.U64) :
+  Result ((core.result.Result Unit validate.CountError) × Std.U64)
+  := do
+  validate.credit.direction_loop0
+    coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst
+    coreopsfunctionFnT2TupleUsizeTupleSharedAFlowDescriptorU64U64Inst
+    coreopsfunctionFnT3TupleFlowIdRInst
+    coreopsfunctionFnT4TuplePayloadIdPacketPositionInst link selected data flow
+    group position frames 0#usize
+
+/-- [days_executor::validate::credit::work]:
+    Source: 'executor/src/validate/credit.rs', lines 257:0-287:1 -/
+def validate.credit.work
+  {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst :
+  core.ops.function.FnMut R Unit (Option image.PacketDescriptor))
+  (coreopsfunctionFnT2TupleUsizeTupleSharedAFlowDescriptorU64U64Inst :
+  core.ops.function.Fn T2 Std.Usize (image.FlowDescriptor × Std.U64 ×
+  Std.U64)) (coreopsfunctionFnT3TupleFlowIdRInst : core.ops.function.Fn T3
+  event.FlowId R) (coreopsfunctionFnT4TuplePayloadIdPacketPositionInst :
+  core.ops.function.Fn T4 event.PayloadId validate.PacketPosition)
+  (ingress : image.CreditIngressState)
+  (selected : ((Slice Std.Usize) × (Slice Std.Usize))) (flow : T2)
+  (group : T3) (position : T4) :
+  Result (core.result.Result Std.U64 validate.CountError)
+  := do
+  let (s, s1) := selected
+  let (r, frames) ←
+    validate.credit.direction
+      coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst
+      coreopsfunctionFnT2TupleUsizeTupleSharedAFlowDescriptorU64U64Inst
+      coreopsfunctionFnT3TupleFlowIdRInst
+      coreopsfunctionFnT4TuplePayloadIdPacketPositionInst
+      ingress.controlled_link s true flow group position 0#u64
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let (r1, frames1) ←
+      validate.credit.direction
+        coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst
+        coreopsfunctionFnT2TupleUsizeTupleSharedAFlowDescriptorU64U64Inst
+        coreopsfunctionFnT3TupleFlowIdRInst
+        coreopsfunctionFnT4TuplePayloadIdPacketPositionInst
+        ingress.controlled_link s1 false flow group position frames
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      if ingress.pending_return_units != 0#u64
+      then
+        let (r2, frames2) ← validate.add_packet_count frames1 1#u64
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          ok (core.result.Result.Ok frames2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Std.U64 (core.convert.FromSame validate.CountError) residual
+      else ok (core.result.Result.Ok frames1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Std.U64 (core.convert.FromSame validate.CountError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Std.U64 (core.convert.FromSame validate.CountError) residual
+
+/-- [days_executor::validate::credit::host_events]: loop 0:
+    Source: 'executor/src/validate/credit.rs', lines 327:4-332:5 -/
+@[rust_loop]
+def validate.credit.host_events_loop
+  {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
+  Std.U32 Std.U64) (owner : event.NodeId)
+  (channels : Slice image.RemoteChannel) (imported : T0) (count : Std.U128)
+  (i : Std.Usize) :
+  Result Std.U128
+  := do
+  let i1 := Slice.len channels
+  if i < i1
+  then
+    let rc ← Slice.index_usize channels i
+    let i2 := rc.target
+    let count1 ←
+      if i2 = owner
+      then
+        do
+        let i3 ← lift (UScalar.cast .U32 i)
+        let i4 ← coreopsfunctionFnT0TupleU32U64Inst.call imported i3
+        let i5 ← lift (core.convert.num.FromU128U64.from i4)
+        count + i5
+      else ok count
+    let i3 ← i + 1#usize
+    validate.credit.host_events_loop coreopsfunctionFnT0TupleU32U64Inst owner
+      channels imported count1 i3
+  else ok count
+partial_fixpoint
+
+/-- [days_executor::validate::credit::host_events]:
+    Source: 'executor/src/validate/credit.rs', lines 319:0-334:1 -/
+@[reducible]
+def validate.credit.host_events
+  {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
+  Std.U32 Std.U64) (owner : event.NodeId)
+  (channels : Slice image.RemoteChannel) (transmissions : Std.U128)
+  (imported : T0) :
+  Result Std.U128
+  := do
+  validate.credit.host_events_loop coreopsfunctionFnT0TupleU32U64Inst owner
+    channels imported transmissions 0#usize
+
 /-- [days_executor::validate::parked::visit_parked::{impl core::ops::function::FnOnce<(days_executor::image::CollectiveStage,), bool> for days_executor::validate::parked::visit_parked::{closure}<'_0, '_1, '_2, '_3, '_4, T0, T1, T2>}::call_once]:
     Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
 def
@@ -10698,14 +11566,6 @@ def validate.parked.inventory
     coreopsfunctionFnMutT2PairUsizeUsizeTupleInst generators stages credit
     priority paused visit 0#usize
 
-/-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6274:4-6277:5 -/
-def validate.PacketPosition.can_cross
-  (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
-  if self.first_crossing = core.num.Usize.MAX
-  then ok true
-  else ok (self.first_crossing <= index)
-
 /-- [days_executor::validate::pfc::forecast::include]: loop 0:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 45:4-52:5 -/
 @[rust_loop]
@@ -10752,7 +11612,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7827:0-7831:1 -/
+    Source: 'executor/src/validate.rs', lines 7662:0-7666:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -10857,7 +11717,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9596:0-9608:1 -/
+    Source: 'executor/src/validate.rs', lines 9391:0-9403:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -10880,7 +11740,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6265:4-6270:5
+    Source: 'executor/src/validate.rs', lines 6089:4-6094:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -11020,33 +11880,6 @@ def validate.pfc.forecast.entering
       let i3 ← lift (core.cmp.impls.OrdUsize.min a b)
       ok (some (i3, a <= b, b <= a))
 
-/-- [days_executor::validate::pfc::forecast::crossing]: loop 0:
-    Source: 'executor/src/validate/pfc/forecast.rs', lines 172:4-174:5 -/
-@[rust_loop]
-def validate.pfc.forecast.crossing_loop
-  (route : Slice event.LinkId) (controlled : event.LinkId) (hop : Std.Usize) :
-  Result Std.Usize
-  := do
-  let li ← Slice.index_usize route hop
-  let b ←
-    core.cmp.PartialEq.ne.trait_default
-      event.LinkId.Insts.CoreCmpPartialEqLinkId li controlled
-  if b
-  then
-    let hop1 ← hop + 1#usize
-    validate.pfc.forecast.crossing_loop route controlled hop1
-  else ok hop
-partial_fixpoint
-
-/-- [days_executor::validate::pfc::forecast::crossing]:
-    Source: 'executor/src/validate/pfc/forecast.rs', lines 170:0-176:1 -/
-@[reducible]
-def validate.pfc.forecast.crossing
-  (route : Slice event.LinkId) (controlled : event.LinkId) :
-  Result Std.Usize
-  := do
-  validate.pfc.forecast.crossing_loop route controlled 0#usize
-
 /-- [days_executor::validate::pfc::forecast::relevant]:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 179:0-182:1 -/
 def validate.pfc.forecast.relevant
@@ -11174,24 +12007,6 @@ def validate.pfc.forecast.reachable
       else ok (count, active1)
     else ok (count, active1)
   else ok (0#u64, active)
-
-/-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 9055:0-9058:1 -/
-def validate.add_packet_count
-  (total : Std.U64) (count : Std.U64) :
-  Result ((core.result.Result Unit validate.CountError) × Std.U64)
-  := do
-  let o ← lift (U64.checked_add total count)
-  let r ← core.option.Option.ok_or o validate.CountError.Packets
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    ok (core.result.Result.Ok (), val)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    let r1 ←
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame validate.CountError) residual
-    ok (r1, total)
 
 /-- [days_executor::validate::pfc::forecast::contribution]:
     Source: 'executor/src/validate/pfc/forecast.rs', lines 224:0-250:1 -/
@@ -12272,8 +13087,24 @@ def validate.pfc.scope.declare
       flow.priority i
   else ok (edges2, degrees2)
 
+/-- [days_executor::validate::pfc::scope::credit]:
+    Source: 'executor/src/validate/pfc/scope.rs', lines 101:0-108:1 -/
+def validate.pfc.scope.credit
+  {T0 : Type _} {T1 : Type _} (AdjacencyInst : validate.pfc.scope.Adjacency T0)
+  (CountsInst : validate.pfc.scope.Counts T1) (edges : T0) (degrees : T1)
+  (flow : image.FlowDescriptor) :
+  Result (T0 × T1)
+  := do
+  let s := alloc.vec.Vec.deref flow.route
+  let (edges1, degrees1) ←
+    validate.pfc.scope.path AdjacencyInst CountsInst edges degrees s 0#u8
+      0#usize
+  let s1 := alloc.vec.Vec.deref flow.reverse_route
+  validate.pfc.scope.path AdjacencyInst CountsInst edges1 degrees1 s1 0#u8
+    0#usize
+
 /-- [days_executor::validate::pfc::scope::seed]: loop 0:
-    Source: 'executor/src/validate/pfc/scope.rs', lines 116:4-120:5 -/
+    Source: 'executor/src/validate/pfc/scope.rs', lines 126:4-130:5 -/
 @[rust_loop]
 def validate.pfc.scope.seed_loop
   {T0 : Type _} {T1 : Type _} (FrontierInst : validate.pfc.scope.Frontier T0)
@@ -12299,7 +13130,7 @@ def validate.pfc.scope.seed_loop
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::scope::seed]:
-    Source: 'executor/src/validate/pfc/scope.rs', lines 115:0-121:1 -/
+    Source: 'executor/src/validate/pfc/scope.rs', lines 125:0-131:1 -/
 @[reducible]
 def validate.pfc.scope.seed
   {T0 : Type _} {T1 : Type _} (FrontierInst : validate.pfc.scope.Frontier T0)
@@ -12312,7 +13143,7 @@ def validate.pfc.scope.seed
     coreopsfunctionFnMutT1TupleOptionPairPairLinkIdU8UsizeInst ready rows
 
 /-- [days_executor::validate::pfc::scope::strip]: loop 1:
-    Source: 'executor/src/validate/pfc/scope.rs', lines 133:8-139:9 -/
+    Source: 'executor/src/validate/pfc/scope.rs', lines 143:8-149:9 -/
 @[rust_loop]
 def validate.pfc.scope.strip_loop0_loop0
   {I : Type _} {T1 : Type _} {T2 : Type _}
@@ -12344,7 +13175,7 @@ def validate.pfc.scope.strip_loop0_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::scope::strip]: loop 0:
-    Source: 'executor/src/validate/pfc/scope.rs', lines 130:4-140:5 -/
+    Source: 'executor/src/validate/pfc/scope.rs', lines 140:4-150:5 -/
 @[rust_loop]
 def validate.pfc.scope.strip_loop0
   {I : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
@@ -12373,7 +13204,7 @@ def validate.pfc.scope.strip_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::scope::strip]:
-    Source: 'executor/src/validate/pfc/scope.rs', lines 123:0-142:1 -/
+    Source: 'executor/src/validate/pfc/scope.rs', lines 133:0-152:1 -/
 def validate.pfc.scope.strip
   {I : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
   (coreopsfunctionFnMutITupleOptionPairLinkIdU8Inst : core.ops.function.FnMut I
@@ -12391,7 +13222,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2324:0-2339:1
+    Source: 'executor/src/validate.rs', lines 2148:0-2163:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -12511,7 +13342,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2353:18-2353:76 -/
+    Source: 'executor/src/validate.rs', lines 2177:18-2177:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -12521,7 +13352,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2353:18-2353:76 -/
+    Source: 'executor/src/validate.rs', lines 2177:18-2177:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -12532,7 +13363,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2344:0-2355:1
+    Source: 'executor/src/validate.rs', lines 2168:0-2179:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -12808,40 +13639,6 @@ def validate.pfc.Upstream.check
       else
         ok (core.result.Result.Err (validate.pfc.LaneError.Queue
           controlled.source))
-
-/-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1356:38-1356:47
-    Visibility: public -/
-def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
-  (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
-  Result Bool
-  := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  if self1 = other1
-  then
-    match self with
-    | validate.PhysicalLocation.Host __self_0 =>
-      match other with
-      | validate.PhysicalLocation.Host __arg1_0 =>
-        event.NodeId.Insts.CoreCmpPartialEqNodeId.eq __self_0 __arg1_0
-      | validate.PhysicalLocation.Switch _ => fail panic
-    | validate.PhysicalLocation.Switch __self_0 =>
-      match other with
-      | validate.PhysicalLocation.Host _ => fail panic
-      | validate.PhysicalLocation.Switch __arg1_0 =>
-        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
-  else ok false
-
-/-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1356:38-1356:47 -/
-@[reducible]
-impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
-  core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
-  eq := validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation
-}
 
 /-- [days_executor::validate::pfc::lane]:
     Source: 'executor/src/validate/pfc.rs', lines 223:0-271:1 -/
@@ -13662,7 +14459,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6390:4-6399:5 -/
+    Source: 'executor/src/validate.rs', lines 6214:4-6223:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -13750,7 +14547,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6381:0-6401:1 -/
+    Source: 'executor/src/validate.rs', lines 6205:0-6225:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

@@ -1,0 +1,33 @@
+imports = [
+  "Proof.Credit.Units",
+]
+checks = []
+
+results = [
+  "CreditSpec.initial_conserved",
+  "CreditSpec.send_conserved",
+  "CreditSpec.arrive_conserved",
+  "CreditSpec.release_conserved",
+  "CreditSpec.receive_conserved",
+  "CreditSpec.inventory_zero",
+  "CreditSpec.inventory_pool",
+  "CreditSpec.inventory_send",
+  "CreditSpec.inventory_arrive",
+  "CreditSpec.inventory_issue",
+  "CreditSpec.inventory_receive",
+  "CreditSpec.tracker_bound",
+  "CreditSpec.refund_of_conserved",
+  "CreditSpec.flush_rule",
+  "CreditSpec.cost_le",
+  "CreditSpec.cost_positive",
+  "CreditSpec.reservation_bounds",
+  "CreditSpec.reserved_bounds",
+  "CreditSpec.packets_bound",
+  "CreditProof.initial_grant",
+  "CreditProof.initial_tracker",
+  "CreditProof.egress_units",
+  "CreditProof.ingress_units",
+  "CreditProof.same_units",
+  "CreditProof.valid_egress",
+  "CreditProof.largest_frame",
+]
