@@ -39,6 +39,7 @@ def cut (d : D) (k : ℕ) : D :=
 /-- `BTreeMap<u64, PacketDescriptor>` as a sorted association list `view`. -/
 structure MapContract {S : Type} (ops : tcp_ledger.Segments S) (view : S → List (ℕ × D)) :
     Prop where
+  is_empty : ∀ m, ops.is_empty m = ok (view m).isEmpty
   sorted : ∀ m, (view m).Pairwise (fun a b => a.1 < b.1)
   fits : ∀ m, ∀ e ∈ view m, e.1 < 2 ^ 64
   split_off : ∀ m (k : U64), ∃ hi lo, ops.split_off m k = ok (hi, lo) ∧
