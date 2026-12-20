@@ -1,4 +1,6 @@
+mod admission;
 mod all_to_all;
+mod descriptors;
 mod flow_sets;
 mod notify;
 mod roce_keys;
@@ -962,7 +964,10 @@ struct CollectiveStageInput {
 impl FlowInput {
     /// Message delay if this flow lowers to a stage notification.
     fn notify_delay_ns(&self) -> Option<u64> {
-        self.collective.as_deref()?.notify_delay_ns
+        match &self.collective {
+            Some(stage) => stage.notify_delay_ns,
+            None => None,
+        }
     }
 
     /// Compute stages and stage notifies send nothing over the fabric and have no route; every
@@ -1037,8 +1042,13 @@ impl routes::Ordinals for BTreeMap<(u64, u64), u64> {
 
 impl routes::Routed<LinkId> for [FlowDescriptor] {
     fn set(&mut self, index: usize, forward: Vec<LinkId>, feedback: Vec<LinkId>) {
-        self[index].route = forward;
-        self[index].reverse_route = feedback;
+        descriptors::set_route(self, index, forward, feedback);
+    }
+}
+
+impl descriptors::Nodes for StableIds {
+    fn host(&self, host: u64) -> NodeId {
+        self.node(LpKey::Host(host))
     }
 }
 
@@ -2366,16 +2376,6 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
     }
 }
 
-/// Whether `algorithm` runs on rings (and so has channels and ring sinks).
-const fn is_ring_algorithm(algorithm: CollectiveAlgorithm) -> bool {
-    matches!(
-        algorithm,
-        CollectiveAlgorithm::RingAllReduce
-            | CollectiveAlgorithm::AllGather
-            | CollectiveAlgorithm::ReduceScatter
-    )
-}
-
 /// Collectives run over a reliable transport, TCP or RoCE queue pairs: a stage completes when its
 /// last byte is acknowledged, which fixed-rate and unreliable DCQCN streams cannot report.
 fn validate_collective_transport(flow_type: Option<&str>) -> Result<SourceFlowKind, CompileError> {
@@ -2434,78 +2434,20 @@ fn collective_key(
             "collective priority must be in IEEE 802.1Q range 0..=7".to_owned(),
         ));
     }
-    if flow_count == 0
-        || algorithm == CollectiveAlgorithm::RingAllReduce && flow_count < 2
-        || algorithm == CollectiveAlgorithm::SendRecv && flow_count != 2
-    {
-        return Err(CompileError::Invalid(match algorithm {
-            CollectiveAlgorithm::RingAllReduce => {
-                "RingAllReduce flow_count must be at least 2".to_owned()
-            }
-            CollectiveAlgorithm::SendRecv => {
-                "SendRecv flow_count must be 2: sources = [sender, receiver]".to_owned()
-            }
-            other => format!("{other:?} flow_count must be at least 1"),
-        }));
-    }
-    // Only omission selects every host. An explicitly empty list is not a
-    // permutation of a positive number of ranks.
-    if sources.as_ref().is_some_and(Vec::is_empty) || sinks.as_ref().is_some_and(Vec::is_empty) {
-        return Err(CompileError::Invalid(
-            "collective endpoint lists must be nonempty".into(),
-        ));
-    }
-    let sources = sources.unwrap_or_default();
-    let sinks = sinks.unwrap_or_default();
-    if !is_ring_algorithm(algorithm) {
-        if !sinks.is_empty() {
-            return Err(CompileError::Invalid(format!(
-                "{algorithm:?} takes `sources` only: no `sinks`"
-            )));
-        }
-        if algorithm == CollectiveAlgorithm::SendRecv && sources.len() != 2 {
-            return Err(CompileError::Invalid(
-                "SendRecv requires sources = [sender, receiver]".to_owned(),
-            ));
-        }
-        if !sources.is_empty() && sources.len() != flow_count as usize {
-            return Err(CompileError::Invalid(format!(
-                "collective sources must contain flow_count={flow_count} entries"
-            )));
-        }
-    } else if has_channels {
-        // Ring channels replace `sinks`; `shape_collective` checks them against the sources.
-        if sources.len() != flow_count as usize || !sinks.is_empty() {
-            return Err(CompileError::Invalid(format!(
-                "ring channels take flow_count={flow_count} `sources` and no `sinks`"
-            )));
-        }
-    } else if sources.is_empty() != sinks.is_empty() {
-        return Err(CompileError::Invalid(
-            "collective sources and sinks must either both be provided or both be omitted"
-                .to_owned(),
-        ));
-    }
-    if is_ring_algorithm(algorithm)
-        && !has_channels
-        && !sources.is_empty()
-        && (sources.len() != flow_count as usize || sinks.len() != flow_count as usize)
-    {
-        return Err(CompileError::Invalid(format!(
-            "collective sources and sinks must each contain flow_count={flow_count} entries"
-        )));
-    }
-    if is_ring_algorithm(algorithm) && !has_channels && !sources.is_empty() {
-        for rank in 0..sources.len() {
-            if sinks[rank] != sources[(rank + 1) % sources.len()] {
-                return Err(CompileError::Invalid(format!(
-                    "collective ring-next mismatch at rank {rank}: sink {} must equal next source {}",
-                    sinks[rank],
-                    sources[(rank + 1) % sources.len()]
-                )));
-            }
-        }
-    }
+    admission::endpoints(
+        algorithm,
+        flow_count,
+        sources.as_deref(),
+        sinks.as_deref(),
+        has_channels,
+    )
+    .map_err(|refusal| {
+        admission_error(
+            refusal,
+            (algorithm, flow_count),
+            (sources.as_deref(), sinks.as_deref()),
+        )
+    })?;
     // A RoCE collective records its key with the flows', so its stage queue pairs lower with
     // their `[collective.traffic.roce]` configuration and hash its content into their seeds.
     let traffic = validate_traffic(
@@ -2515,34 +2457,120 @@ fn collective_key(
         scenario_text,
         roce_keys,
     )?;
-    let Termination::Bytes(total_bytes) = traffic.termination else {
-        return Err(CompileError::Unsupported(
+    let total_bytes = match traffic.termination {
+        Termination::Bytes(total) => total,
+        Termination::DurationNs(_) => 0,
+    };
+    admission::key(
+        (algorithm, flow_count),
+        (sources.unwrap_or_default(), sinks.unwrap_or_default()),
+        priority.unwrap_or(0),
+        traffic,
+    )
+    .map_err(|refusal| match refusal {
+        admission::Rejection::Duration => CompileError::Unsupported(
             "unsupported duration-terminated collective traffic. Set `size` to an exact byte count"
                 .to_owned(),
-        ));
-    };
-    if algorithm == CollectiveAlgorithm::RingAllReduce && total_bytes < flow_count {
-        return Err(CompileError::Invalid(format!(
+        ),
+        _ => CompileError::Invalid(format!(
             "RingAllReduce byte size {total_bytes} must be at least flow_count {flow_count}"
-        )));
-    }
-    Ok(CollectiveKey {
-        issue_order: 0,
-        algorithm,
-        flow_count,
-        sources,
-        sinks,
-        priority: priority.unwrap_or(0),
-        traffic,
-        name: None,
-        after: None,
-        shape: None,
-        chunk: CollectiveChunkPolicy::EqualRemainderLast,
+        )),
     })
 }
 
+/// The message of an endpoint refusal ([`admission::endpoints`]).
+fn admission_error(
+    refusal: admission::Rejection,
+    (algorithm, flow_count): (CollectiveAlgorithm, u64),
+    (sources, sinks): (Option<&[u64]>, Option<&[u64]>),
+) -> CompileError {
+    use admission::Rejection;
+    CompileError::Invalid(match refusal {
+        Rejection::Count => match algorithm {
+            CollectiveAlgorithm::RingAllReduce => {
+                "RingAllReduce flow_count must be at least 2".to_owned()
+            }
+            CollectiveAlgorithm::SendRecv => {
+                "SendRecv flow_count must be 2: sources = [sender, receiver]".to_owned()
+            }
+            other => format!("{other:?} flow_count must be at least 1"),
+        },
+        Rejection::EmptyList => "collective endpoint lists must be nonempty".into(),
+        Rejection::Sinks => format!("{algorithm:?} takes `sources` only: no `sinks`"),
+        Rejection::SendRecvSources => "SendRecv requires sources = [sender, receiver]".to_owned(),
+        Rejection::SourcesCount => {
+            format!("collective sources must contain flow_count={flow_count} entries")
+        }
+        Rejection::ChannelEndpoints => {
+            format!("ring channels take flow_count={flow_count} `sources` and no `sinks`")
+        }
+        Rejection::BothOrNeither => {
+            "collective sources and sinks must either both be provided or both be omitted"
+                .to_owned()
+        }
+        Rejection::EachCount => format!(
+            "collective sources and sinks must each contain flow_count={flow_count} entries"
+        ),
+        Rejection::RingNext(rank) => {
+            let (sources, sinks) = (sources.unwrap_or_default(), sinks.unwrap_or_default());
+            format!(
+                "collective ring-next mismatch at rank {rank}: sink {} must equal next source {}",
+                sinks[rank],
+                sources[(rank + 1) % sources.len()]
+            )
+        }
+        other => unreachable!("endpoint admission refuses only endpoints, not {other:?}"),
+    })
+}
+
+/// The library calls of collective admission over the configured hosts.
+struct AdmissionTools<'a> {
+    hosts: &'a BTreeSet<u64>,
+}
+
+impl admission::Tools for AdmissionTools<'_> {
+    fn sorted(&self, hosts: &[u64]) -> Vec<u64> {
+        let mut sorted = hosts.to_vec();
+        sorted.sort_unstable();
+        sorted
+    }
+
+    fn seeded(
+        &self,
+        seeded: &SeededAllToAll,
+        n: u64,
+        total: u64,
+    ) -> Result<(), admission::SeededRejection> {
+        seeded.admission(n, total).map_err(|refusal| match refusal {
+            Inadmissible::Experts => admission::SeededRejection::Experts,
+            Inadmissible::Choices => admission::SeededRejection::Choices,
+            Inadmissible::Size => admission::SeededRejection::Size,
+        })
+    }
+
+    fn host_count(&self) -> u64 {
+        self.hosts.len() as u64
+    }
+
+    fn hosts(&self) -> Vec<u64> {
+        self.hosts.iter().copied().collect()
+    }
+
+    fn is_host(&self, host: u64) -> bool {
+        self.hosts.contains(&host)
+    }
+
+    fn distinct(&self, hosts: &[u64]) -> bool {
+        hosts.iter().collect::<BTreeSet<_>>().len() == hosts.len()
+    }
+}
+
+/// No hosts: shaping reads only `sorted` and `seeded`.
+static NO_HOSTS: BTreeSet<u64> = BTreeSet::new();
+
 /// Attach ring channels, chunk policy and seeded all-to-all sizes, and require at least one byte
-/// per message. The AICB adapter applies SimAI's size clamps and skips empty rings.
+/// per message ([`admission::shape`]). The AICB adapter applies SimAI's size clamps and skips
+/// empty rings.
 fn shape_collective(
     key: &mut CollectiveKey,
     channels: Option<Vec<Vec<u64>>>,
@@ -2551,121 +2579,67 @@ fn shape_collective(
 ) -> Result<(), CompileError> {
     let algorithm = key.algorithm;
     let n = key.flow_count;
-    let Termination::Bytes(total_bytes) = key.traffic.termination else {
-        unreachable!("collective validation requires byte termination")
-    };
-    // Sparse seeded matrices omit empty pairs. Only their matrix determines pair sizes.
-    if total_bytes < n && !(algorithm == CollectiveAlgorithm::AllToAll && seeded.is_some()) {
-        let transport = if matches!(key.traffic.kind, TrafficKind::Roce(_)) {
-            "RoCE"
-        } else {
-            "TCP"
-        };
-        return Err(CompileError::Invalid(format!(
-            "{transport} collective byte size {total_bytes} must be at least flow_count {n}"
-        )));
-    }
-    key.chunk = match chunk {
-        None => match algorithm {
-            CollectiveAlgorithm::AllToAll => CollectiveChunkPolicy::UniformFloor,
-            _ => CollectiveChunkPolicy::EqualRemainderLast,
-        },
-        Some("EqualRemainderLast") if is_ring_algorithm(algorithm) => {
-            CollectiveChunkPolicy::EqualRemainderLast
-        }
-        Some("UniformFloor") if algorithm != CollectiveAlgorithm::SendRecv => {
-            CollectiveChunkPolicy::UniformFloor
-        }
-        Some(other) => {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported {algorithm:?} chunk policy `{other}`; rings take EqualRemainderLast or UniformFloor, an all-to-all UniformFloor"
-            )));
-        }
-    };
-    if let Some(channels) = channels {
-        if !is_ring_algorithm(algorithm) {
-            return Err(CompileError::Invalid(format!(
-                "{algorithm:?} has no ring channels"
-            )));
-        }
-        if !key.sinks.is_empty() || key.sources.is_empty() {
-            return Err(CompileError::Invalid(
-                "ring channels take `sources` (the ranks in order) and no `sinks`".to_owned(),
-            ));
-        }
-        if channels.is_empty() {
-            return Err(CompileError::Invalid("`channels` lists no ring".to_owned()));
-        }
-        let mut sorted = key.sources.clone();
-        sorted.sort_unstable();
-        let mut rings = Vec::with_capacity(channels.len());
-        for ring in &channels {
-            let mut members = ring.clone();
-            members.sort_unstable();
-            if members != sorted {
-                return Err(CompileError::Invalid(
-                    "every ring channel must order exactly the collective's sources".to_owned(),
+    let total_bytes = stages::total_bytes(key);
+    let declared = chunk.map(|chunk| match chunk {
+        "EqualRemainderLast" => admission::DeclaredChunk::EqualRemainderLast,
+        "UniformFloor" => admission::DeclaredChunk::UniformFloor,
+        _ => admission::DeclaredChunk::Other,
+    });
+    let experts = seeded.map(|seeded| (seeded.experts, seeded.topk));
+    let tools = AdmissionTools { hosts: &NO_HOSTS };
+    admission::shape(key, channels, declared, seeded, &tools).map_err(|refusal| {
+        use admission::Rejection;
+        let message = match refusal {
+            Rejection::TooFewBytes => {
+                let transport = if matches!(key.traffic.kind, TrafficKind::Roce(_)) {
+                    "RoCE"
+                } else {
+                    "TCP"
+                };
+                format!("{transport} collective byte size {total_bytes} must be at least flow_count {n}")
+            }
+            Rejection::Chunk => {
+                return CompileError::Unsupported(format!(
+                    "unsupported {algorithm:?} chunk policy `{}`; rings take EqualRemainderLast or UniformFloor, an all-to-all UniformFloor",
+                    chunk.unwrap_or_default()
                 ));
             }
-            rings.push(
-                ring.iter()
-                    .map(|host| {
-                        let rank = key
-                            .sources
-                            .iter()
-                            .position(|source| source == host)
-                            .expect("a channel member is a source");
-                        u32::try_from(rank).expect("the group size fits u32")
-                    })
-                    .collect(),
-            );
-        }
-        if rings.len() > 1 && key.chunk != CollectiveChunkPolicy::UniformFloor {
-            return Err(CompileError::Invalid(
-                "a collective of several ring channels requires chunk = \"UniformFloor\""
-                    .to_owned(),
-            ));
-        }
-        key.shape.get_or_insert_with(Box::default).channels = rings;
-    }
-    if let Some(seeded) = seeded {
-        if algorithm != CollectiveAlgorithm::AllToAll {
-            return Err(CompileError::Invalid(
-                "`[collective.alltoall]` sizes apply to an AllToAll only".to_owned(),
-            ));
-        }
-        if let Err(refusal) = seeded.admission(n, total_bytes) {
-            return Err(CompileError::Invalid(match refusal {
-                Inadmissible::Experts => format!(
-                    "all-to-all experts {} must be a positive multiple of the {n} ranks",
-                    seeded.experts
-                ),
-                Inadmissible::Choices => format!(
-                    "all-to-all topk {} exceeds the {} distinct experts",
-                    seeded.topk, seeded.experts
-                ),
-                Inadmissible::Size => format!(
-                    "a seeded all-to-all's size {total_bytes} must equal tokens x topk x bytes_per_copy"
-                ),
-            }));
-        }
-        key.chunk = CollectiveChunkPolicy::Seeded;
-        key.shape.get_or_insert_with(Box::default).seeded = Some(seeded);
-    }
-    let channel_count = key.channels().len().max(1) as u64;
-    let message = match algorithm {
-        CollectiveAlgorithm::SendRecv => total_bytes,
-        _ if key.chunk == CollectiveChunkPolicy::Seeded => 1,
-        CollectiveAlgorithm::AllToAll => total_bytes / n,
-        _ if key.chunk == CollectiveChunkPolicy::UniformFloor => total_bytes / n / channel_count,
-        _ => total_bytes / n,
-    };
-    if message == 0 && n > 1 {
-        return Err(CompileError::Invalid(format!(
-            "{algorithm:?} of {total_bytes} bytes over {n} ranks and {channel_count} channels sends empty messages; every message must carry a byte"
-        )));
-    }
-    Ok(())
+            Rejection::NotRing => format!("{algorithm:?} has no ring channels"),
+            Rejection::ChannelSources => {
+                "ring channels take `sources` (the ranks in order) and no `sinks`".to_owned()
+            }
+            Rejection::NoRing => "`channels` lists no ring".to_owned(),
+            Rejection::ChannelMembers => {
+                "every ring channel must order exactly the collective's sources".to_owned()
+            }
+            Rejection::SeveralChannels => {
+                "a collective of several ring channels requires chunk = \"UniformFloor\"".to_owned()
+            }
+            Rejection::SeededAlgorithm => {
+                "`[collective.alltoall]` sizes apply to an AllToAll only".to_owned()
+            }
+            Rejection::Seeded(refusal) => {
+                let (experts, topk) = experts.unwrap_or_default();
+                match refusal {
+                    admission::SeededRejection::Experts => format!(
+                        "all-to-all experts {experts} must be a positive multiple of the {n} ranks"
+                    ),
+                    admission::SeededRejection::Choices => {
+                        format!("all-to-all topk {topk} exceeds the {experts} distinct experts")
+                    }
+                    admission::SeededRejection::Size => format!(
+                        "a seeded all-to-all's size {total_bytes} must equal tokens x topk x bytes_per_copy"
+                    ),
+                }
+            }
+            Rejection::EmptyMessage => format!(
+                "{algorithm:?} of {total_bytes} bytes over {n} ranks and {} channels sends empty messages; every message must carry a byte",
+                admission::channel_count(key)
+            ),
+            other => unreachable!("shaping refuses only shapes, not {other:?}"),
+        };
+        CompileError::Invalid(message)
+    })
 }
 
 fn validate_compute(source: SourceCompute) -> Result<ComputeKey, CompileError> {
@@ -4623,40 +4597,18 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     } else {
         BTreeMap::new()
     };
-    let mut table_routes = route_table.into_iter();
-    let mut flow_descriptors = flows
-        .iter()
-        .enumerate()
-        .map(|(index, flow)| {
-            let routed = flow.routed();
-            let (route, reverse_route) = if routed && shortest {
-                let (routed, switch_path) = table_routes
-                    .next()
-                    .expect("the route table holds every routed flow");
-                debug_assert_eq!(routed, index, "route tables are keyed in flow order");
-                let reverse_switch_path = switch_path.iter().rev().copied().collect::<Vec<_>>();
-                (
-                    routes::image_route(ids, flow.source, flow.target, &switch_path),
-                    routes::image_route(ids, flow.target, flow.source, &reverse_switch_path),
-                )
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            FlowDescriptor {
-                id: FlowId(index as u64),
-                source: ids.node(LpKey::Host(flow.source)),
-                target: ids.node(LpKey::Host(flow.target)),
-                priority: flow.priority,
-                feedback_priority: if routed {
-                    flow.traffic.feedback_priority(flow.priority, &roce_keys)
-                } else {
-                    flow.priority
-                },
-                route,
-                reverse_route,
-            }
-        })
-        .collect::<Vec<_>>();
+    let mut flow_descriptors = descriptors::descriptors(&flows, ids, &roce_keys);
+    // The route table holds every routed flow, keyed in flow order.
+    for (index, switch_path) in route_table {
+        let flow = &flows[index];
+        let reverse_switch_path = switch_path.iter().rev().copied().collect::<Vec<_>>();
+        descriptors::set_route(
+            &mut flow_descriptors,
+            index,
+            routes::image_route(ids, flow.source, flow.target, &switch_path),
+            routes::image_route(ids, flow.target, flow.source, &reverse_switch_path),
+        );
+    }
     let refused = |refusal| match refusal {
         routes::Refusal::NotRail => CompileError::Unsupported(
             "unsupported `routing.policy = \"SimAiEcmp\"` on a topology that is not the \
@@ -6248,7 +6200,7 @@ fn ring_view(key: &CollectiveKey) -> notify::Ring<'_> {
         unreachable!("collective validation requires byte termination")
     };
     notify::Ring {
-        ring: is_ring_algorithm(key.algorithm),
+        ring: admission::is_ring(key.algorithm),
         all_reduce: key.algorithm == CollectiveAlgorithm::RingAllReduce,
         hosts: &key.sources,
         channels: key.channels().len(),
@@ -6376,38 +6328,22 @@ fn canonical_flows<const CAPTURE: bool>(
         .map_err(|error| CompileError::Invalid(error.to_string()))?;
     let stage_start = flows.len();
 
-    // Resolve defaults before assigning identities or testing locality. Explicit rings
-    // already have a checked successor list or channel permutation.
+    // Resolve defaults before assigning identities or testing locality.
+    let tools = AdmissionTools { hosts };
     for semantic in &mut collectives {
-        if semantic.sources.is_empty() {
-            if hosts.len() as u64 != semantic.flow_count {
-                return Err(CompileError::Invalid(format!(
+        admission::participants(semantic, &tools).map_err(|refusal| {
+            CompileError::Invalid(match refusal {
+                admission::Rejection::HostCount => format!(
                     "collective flow_count {} must match the {} configured hosts when sources/sinks are omitted",
                     semantic.flow_count,
                     hosts.len()
-                )));
-            }
-            semantic.sources = hosts.iter().copied().collect();
-            if is_ring_algorithm(semantic.algorithm) {
-                semantic.sinks = semantic.sources.clone();
-                semantic.sinks.rotate_left(1);
-            }
-            continue;
-        }
-        for participant in semantic.sources.iter().chain(&semantic.sinks) {
-            if !hosts.contains(participant) {
-                return Err(CompileError::Invalid(format!(
+                ),
+                admission::Rejection::Participant(participant) => format!(
                     "collective participant {participant} must be a configured host attachment"
-                )));
-            }
-        }
-        if !semantic.sources.is_sorted_by(|a, b| a < b)
-            && semantic.sources.iter().collect::<BTreeSet<_>>().len() != semantic.sources.len()
-        {
-            return Err(CompileError::Invalid(
-                "collective ring participants must be unique".to_owned(),
-            ));
-        }
+                ),
+                _ => "collective ring participants must be unique".to_owned(),
+            })
+        })?;
     }
     collectives.sort_unstable();
     for compute in &computes {
