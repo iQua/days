@@ -6489,67 +6489,8 @@ impl StagePlan<'_> {
     }
 }
 
-/// A dependent rank waits for the rank on the same host in each listed group that runs there.
-/// Identical host lists map rank to rank without allocation. Otherwise look up ranks in a table of
-/// `(host, rank)` pairs sorted by host.
-struct AfterRanks {
-    /// Per listed group, in `after` order: `None` when it runs on the dependent's hosts in order.
-    /// `None` overall when every listed group does.
-    tables: Option<Vec<Option<HostRanks>>>,
-}
-
-/// A group's `(host, rank)` pairs, sorted by host.
-type HostRanks = Vec<(u64, u32)>;
-
-impl AfterRanks {
-    fn new(plan: &StagePlan<'_>, after: Option<&AfterGroups>, hosts: &[u64]) -> Self {
-        let names = after_names(after);
-        let hosts_of = |name: &String| match plan.groups[name.as_str()] {
-            StageGroup::Compute(compute) => compute.hosts.as_slice(),
-            StageGroup::Collective(collective) => collective.sources.as_slice(),
-        };
-        if names.iter().all(|name| hosts_of(name) == hosts) {
-            return Self { tables: None };
-        }
-        let tables = names
-            .iter()
-            .map(|name| {
-                let theirs = hosts_of(name);
-                (theirs != hosts).then(|| {
-                    let mut table = (0_u32..)
-                        .zip(theirs)
-                        .map(|(rank, &host)| (host, rank))
-                        .collect::<Vec<_>>();
-                    table.sort_unstable();
-                    table
-                })
-            })
-            .collect();
-        Self {
-            tables: Some(tables),
-        }
-    }
-
-    /// The rank at `host` of the `index`-th listed group, given the dependent's rank there.
-    fn rank(&self, index: usize, rank: u32, host: u64) -> Option<u32> {
-        match self
-            .tables
-            .as_ref()
-            .and_then(|tables| tables[index].as_ref())
-        {
-            None => Some(rank),
-            Some(table) => table
-                .binary_search_by_key(&host, |&(host, _)| host)
-                .ok()
-                .map(|position| table[position].1),
-        }
-    }
-}
-
 /// The stage groups by name, for the dependency rules ([`entries`]).
 impl entries::Groups for StagePlan<'_> {
-    type Ranks = AfterRanks;
-
     fn names<'a>(&self, after: &'a Option<AfterGroups>) -> &'a [String] {
         after_names(after.as_ref())
     }
@@ -6569,12 +6510,20 @@ impl entries::Groups for StagePlan<'_> {
         names.contains(name)
     }
 
-    fn ranks(&self, after: &Option<AfterGroups>, hosts: &[u64]) -> AfterRanks {
-        AfterRanks::new(self, after.as_ref(), hosts)
+    fn hosts(&self, name: &String) -> &[u64] {
+        match self.groups[name.as_str()] {
+            StageGroup::Compute(compute) => &compute.hosts,
+            StageGroup::Collective(collective) => &collective.sources,
+        }
     }
 
-    fn rank(&self, ranks: &AfterRanks, index: usize, rank: u32, host: u64) -> Option<u32> {
-        ranks.rank(index, rank, host)
+    fn sorted(&self, mut table: entries::HostRanks) -> entries::HostRanks {
+        table.sort_unstable();
+        table
+    }
+
+    fn search(&self, table: &[(u64, u32)], host: u64) -> Option<usize> {
+        table.binary_search_by_key(&host, |&(host, _)| host).ok()
     }
 
     fn collective(&self, ordinal: u64) -> (&CollectiveKey, &CollectiveLayout) {
@@ -6605,7 +6554,7 @@ fn expand_collective(
     let entries = entries::Entries {
         groups: plan,
         after: &semantic.after,
-        ranks: AfterRanks::new(plan, semantic.after.as_ref(), &semantic.sources),
+        ranks: entries::ranks(plan, &semantic.after, &semantic.sources),
         hosts: &semantic.sources,
     };
     let group_size = u32::try_from(semantic.flow_count)
@@ -6730,19 +6679,12 @@ fn resolve_stage_groups<'a>(
     let dependents = collectives
         .iter()
         .map(|collective| {
-            // A Send/Recv starts at its sender alone; every other collective at all its ranks.
-            let starts = if collective.algorithm == CollectiveAlgorithm::SendRecv {
-                &collective.sources[..1]
-            } else {
-                &collective.sources[..]
-            };
             (
                 "collective",
                 collective.name.as_deref().unwrap_or("<unnamed>"),
                 &collective.sources[..],
-                starts,
+                Some(collective.algorithm),
                 collective.after.as_ref(),
-                true,
             )
         })
         .chain(computes.iter().map(|compute| {
@@ -6750,47 +6692,44 @@ fn resolve_stage_groups<'a>(
                 "compute",
                 compute.name.as_str(),
                 &compute.hosts[..],
-                &compute.hosts[..],
+                None,
                 compute.after.as_ref(),
-                false,
             )
         }));
-    for (kind, label, hosts, starts, after, is_collective) in dependents {
+    for (kind, label, hosts, algorithm, after) in dependents {
         let names = after_names(after);
-        groups::dependent(&lookup, (hosts, starts), names, is_collective).map_err(|refusal| {
-            match refusal {
-                groups::Refusal::Repeated(index) => CompileError::Invalid(format!(
-                    "{kind} `{label}` names stage group `{}` more than once",
+        groups::check(&lookup, hosts, algorithm, names).map_err(|refusal| match refusal {
+            groups::Refusal::Repeated(index) => CompileError::Invalid(format!(
+                "{kind} `{label}` names stage group `{}` more than once",
+                names[index]
+            )),
+            groups::Refusal::Unknown(index) => CompileError::Invalid(format!(
+                "{kind} `{label}` depends on unknown stage group `{}`",
+                names[index]
+            )),
+            groups::Refusal::Stageless(index) => CompileError::Invalid(format!(
+                "{kind} `{label}` depends on collective `{}`, which has no stages",
+                names[index]
+            )),
+            groups::Refusal::Disjoint(index) => CompileError::Invalid(if algorithm.is_some() {
+                format!(
+                    "collective `{label}` names stage group `{}`, which runs on none of the hosts it starts at",
                     names[index]
-                )),
-                groups::Refusal::Unknown(index) => CompileError::Invalid(format!(
-                    "{kind} `{label}` depends on unknown stage group `{}`",
+                )
+            } else {
+                format!(
+                    "compute `{label}` names stage group `{}`, which runs on none of its hosts",
                     names[index]
-                )),
-                groups::Refusal::Stageless(index) => CompileError::Invalid(format!(
-                    "{kind} `{label}` depends on collective `{}`, which has no stages",
-                    names[index]
-                )),
-                groups::Refusal::Disjoint(index) => CompileError::Invalid(if is_collective {
-                    format!(
-                        "collective `{label}` names stage group `{}`, which runs on none of the hosts it starts at",
-                        names[index]
-                    )
-                } else {
-                    format!(
-                        "compute `{label}` names stage group `{}`, which runs on none of its hosts",
-                        names[index]
-                    )
-                }),
-                groups::Refusal::Uncovered(rank) => CompileError::Invalid(format!(
-                    "{kind} `{label}` rank {rank} (host {}) starts after no operation its `after` lists",
-                    starts[rank]
-                )),
-                groups::Refusal::Collective => CompileError::Unsupported(format!(
-                    "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
-                    names[0]
-                )),
-            }
+                )
+            }),
+            groups::Refusal::Uncovered(rank) => CompileError::Invalid(format!(
+                "{kind} `{label}` rank {rank} (host {}) starts after no operation its `after` lists",
+                hosts[rank]
+            )),
+            groups::Refusal::Collective => CompileError::Unsupported(format!(
+                "unsupported collective `{label}` dependency on collective `{}` alone; a collective follows at least one compute group",
+                names[0]
+            )),
         })?;
     }
     if groups.values().all(|group| afters_of(group).is_empty()) {

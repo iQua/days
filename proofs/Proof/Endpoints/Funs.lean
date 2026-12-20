@@ -1369,7 +1369,7 @@ def scenario.compile.descriptors.set_route
   ok (index_mut_back3 { fd3 with reverse_route := feedback })
 
 /-- [days::scenario::compile::entries::{impl core::clone::Clone for days::scenario::compile::entries::Group}::clone]:
-    Source: 'src/scenario/compile/entries.rs', lines 19:9-19:14
+    Source: 'src/scenario/compile/entries.rs', lines 20:9-20:14
     Visibility: public -/
 def scenario.compile.entries.Group.Insts.CoreCloneClone.clone
   (self : scenario.compile.entries.Group) :
@@ -1378,7 +1378,7 @@ def scenario.compile.entries.Group.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl core::clone::Clone for days::scenario::compile::entries::Group}]
-    Source: 'src/scenario/compile/entries.rs', lines 19:9-19:14 -/
+    Source: 'src/scenario/compile/entries.rs', lines 20:9-20:14 -/
 @[reducible]
 def scenario.compile.entries.Group.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.entries.Group := {
@@ -1386,7 +1386,7 @@ def scenario.compile.entries.Group.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl core::marker::Copy for days::scenario::compile::entries::Group}]
-    Source: 'src/scenario/compile/entries.rs', lines 19:16-19:20 -/
+    Source: 'src/scenario/compile/entries.rs', lines 20:16-20:20 -/
 @[reducible]
 def scenario.compile.entries.Group.Insts.CoreMarkerCopy : core.marker.Copy
   scenario.compile.entries.Group := {
@@ -1394,7 +1394,7 @@ def scenario.compile.entries.Group.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [days::scenario::compile::entries::{impl core::clone::Clone for days::scenario::compile::entries::Overflow}::clone]:
-    Source: 'src/scenario/compile/entries.rs', lines 26:9-26:14
+    Source: 'src/scenario/compile/entries.rs', lines 27:9-27:14
     Visibility: public -/
 def scenario.compile.entries.Overflow.Insts.CoreCloneClone.clone
   (self : scenario.compile.entries.Overflow) :
@@ -1403,7 +1403,7 @@ def scenario.compile.entries.Overflow.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl core::clone::Clone for days::scenario::compile::entries::Overflow}]
-    Source: 'src/scenario/compile/entries.rs', lines 26:9-26:14 -/
+    Source: 'src/scenario/compile/entries.rs', lines 27:9-27:14 -/
 @[reducible]
 def scenario.compile.entries.Overflow.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.entries.Overflow := {
@@ -1411,15 +1411,187 @@ def scenario.compile.entries.Overflow.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl core::marker::Copy for days::scenario::compile::entries::Overflow}]
-    Source: 'src/scenario/compile/entries.rs', lines 26:16-26:20 -/
+    Source: 'src/scenario/compile/entries.rs', lines 27:16-27:20 -/
 @[reducible]
 def scenario.compile.entries.Overflow.Insts.CoreMarkerCopy : core.marker.Copy
   scenario.compile.entries.Overflow := {
   cloneInst := scenario.compile.entries.Overflow.Insts.CoreCloneClone
 }
 
+/-- [days::scenario::compile::groups::same_hosts]: loop 0:
+    Source: 'src/scenario/compile/groups.rs', lines 55:4-62:1 -/
+@[rust_loop]
+def scenario.compile.groups.same_hosts_loop
+  (a : Slice Std.U64) (b : Slice Std.U64) (index : Std.Usize) :
+  Result Bool
+  := do
+  let i := Slice.len a
+  if index < i
+  then
+    let i1 ← Slice.index_usize a index
+    let i2 ← Slice.index_usize b index
+    if i1 != i2
+    then ok false
+    else
+      let index1 ← index + 1#usize
+      scenario.compile.groups.same_hosts_loop a b index1
+  else ok true
+partial_fixpoint
+
+/-- [days::scenario::compile::groups::same_hosts]:
+    Source: 'src/scenario/compile/groups.rs', lines 50:0-62:1 -/
+def scenario.compile.groups.same_hosts
+  (a : Slice Std.U64) (b : Slice Std.U64) : Result Bool := do
+  let i := Slice.len a
+  let i1 := Slice.len b
+  if i != i1
+  then ok false
+  else scenario.compile.groups.same_hosts_loop a b 0#usize
+
+/-- [days::scenario::compile::entries::all_same]: loop 0:
+    Source: 'src/scenario/compile/entries.rs', lines 65:4-72:1 -/
+@[rust_loop]
+def scenario.compile.entries.all_same_loop
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (names : Slice String) (hosts : Slice Std.U64) (index : Std.Usize) :
+  Result Bool
+  := do
+  let i := Slice.len names
+  if index < i
+  then
+    let s ← Slice.index_usize names index
+    let s1 ← GroupsInst.hosts groups s
+    let b ← scenario.compile.groups.same_hosts s1 hosts
+    if b
+    then
+      let index1 ← index + 1#usize
+      scenario.compile.entries.all_same_loop GroupsInst groups names hosts
+        index1
+    else ok false
+  else ok true
+partial_fixpoint
+
+/-- [days::scenario::compile::entries::all_same]:
+    Source: 'src/scenario/compile/entries.rs', lines 63:0-72:1 -/
+@[reducible]
+def scenario.compile.entries.all_same
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (names : Slice String) (hosts : Slice Std.U64) :
+  Result Bool
+  := do
+  scenario.compile.entries.all_same_loop GroupsInst groups names hosts 0#usize
+
+/-- [days::scenario::compile::entries::table]: loop 0:
+    Source: 'src/scenario/compile/entries.rs', lines 78:4-81:5 -/
+@[rust_loop]
+def scenario.compile.entries.table_loop
+  (theirs : Slice Std.U64) (table : alloc.vec.Vec (Std.U64 × Std.U32))
+  (rank : Std.U32) :
+  Result (alloc.vec.Vec (Std.U64 × Std.U32))
+  := do
+  let i ← lift (UScalar.cast .Usize rank)
+  let i1 := Slice.len theirs
+  if i < i1
+  then
+    let i2 ← lift (UScalar.cast .Usize rank)
+    let i3 ← Slice.index_usize theirs i2
+    let table1 ← alloc.vec.Vec.push table (i3, rank)
+    let rank1 ← rank + 1#u32
+    scenario.compile.entries.table_loop theirs table1 rank1
+  else ok table
+partial_fixpoint
+
+/-- [days::scenario::compile::entries::table]:
+    Source: 'src/scenario/compile/entries.rs', lines 75:0-83:1 -/
+def scenario.compile.entries.table
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (theirs : Slice Std.U64) :
+  Result (alloc.vec.Vec (Std.U64 × Std.U32))
+  := do
+  let i := Slice.len theirs
+  let table := alloc.vec.Vec.with_capacity (Std.U64 × Std.U32) i
+  let table1 ← scenario.compile.entries.table_loop theirs table 0#u32
+  GroupsInst.sorted groups table1
+
+/-- [days::scenario::compile::entries::ranks]: loop 0:
+    Source: 'src/scenario/compile/entries.rs', lines 97:4-105:5 -/
+@[rust_loop]
+def scenario.compile.entries.ranks_loop
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (hosts : Slice Std.U64) (names : Slice String)
+  (tables : alloc.vec.Vec (Option (alloc.vec.Vec (Std.U64 × Std.U32))))
+  (index : Std.Usize) :
+  Result (alloc.vec.Vec (Option (alloc.vec.Vec (Std.U64 × Std.U32))))
+  := do
+  let i := Slice.len names
+  if index < i
+  then
+    let s ← Slice.index_usize names index
+    let theirs ← GroupsInst.hosts groups s
+    let b ← scenario.compile.groups.same_hosts theirs hosts
+    let tables1 ←
+      if b
+      then alloc.vec.Vec.push tables none
+      else
+        do
+        let v ← scenario.compile.entries.table GroupsInst groups theirs
+        alloc.vec.Vec.push tables (some v)
+    let index1 ← index + 1#usize
+    scenario.compile.entries.ranks_loop GroupsInst groups hosts names tables1
+      index1
+  else ok tables
+partial_fixpoint
+
+/-- [days::scenario::compile::entries::ranks]:
+    Source: 'src/scenario/compile/entries.rs', lines 86:0-109:1 -/
+def scenario.compile.entries.ranks
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (after : Option scenario.compile.AfterGroups) (hosts : Slice Std.U64) :
+  Result scenario.compile.entries.AfterRanks
+  := do
+  let names ← GroupsInst.names groups after
+  let b ← scenario.compile.entries.all_same GroupsInst groups names hosts
+  if b
+  then ok { tables := none }
+  else
+    let i := Slice.len names
+    let tables :=
+      alloc.vec.Vec.with_capacity (Option (alloc.vec.Vec (Std.U64 × Std.U32)))
+        i
+    let tables1 ←
+      scenario.compile.entries.ranks_loop GroupsInst groups hosts names tables
+        0#usize
+    ok { tables := (some tables1) }
+
+/-- [days::scenario::compile::entries::rank_at]:
+    Source: 'src/scenario/compile/entries.rs', lines 114:0-131:1 -/
+def scenario.compile.entries.rank_at
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (ranks : scenario.compile.entries.AfterRanks) (index : Std.Usize)
+  (rank : Std.U32) (host : Std.U64) :
+  Result (Option Std.U32)
+  := do
+  match ranks.tables with
+  | none => ok (some rank)
+  | some tables =>
+    let o ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Option
+        (alloc.vec.Vec (Std.U64 × Std.U32)))) tables index
+    match o with
+    | none => ok (some rank)
+    | some table =>
+      let s := alloc.vec.Vec.deref table
+      let o1 ← GroupsInst.search groups s host
+      match o1 with
+      | none => ok none
+      | some position =>
+        let (_, i) ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Std.U64
+            × Std.U32)) table position
+        ok (some i)
+
 /-- [days::scenario::compile::entries::same]:
-    Source: 'src/scenario/compile/entries.rs', lines 51:0-81:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 135:0-165:1 -/
 def scenario.compile.entries.same
   (a : scenario.compile.StageKey) (b : scenario.compile.StageKey) :
   Result Bool
@@ -1457,7 +1629,7 @@ def scenario.compile.entries.same
       else ok false
 
 /-- [days::scenario::compile::entries::listed]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 90:12-99:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 174:12-183:1 -/
 @[rust_loop]
 def scenario.compile.entries.listed_loop
   (keys : alloc.vec.Vec scenario.compile.StageKey)
@@ -1480,7 +1652,7 @@ def scenario.compile.entries.listed_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::listed]:
-    Source: 'src/scenario/compile/entries.rs', lines 84:0-99:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 168:0-183:1 -/
 def scenario.compile.entries.listed
   (keys : scenario.compile.PredecessorKeys) (key : scenario.compile.StageKey) :
   Result Bool
@@ -1493,7 +1665,7 @@ def scenario.compile.entries.listed
     scenario.compile.entries.listed_loop keys1 key 0#usize
 
 /-- [days::scenario::compile::entries::push]:
-    Source: 'src/scenario/compile/entries.rs', lines 103:0-115:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 187:0-199:1 -/
 def scenario.compile.entries.push
   (keys : scenario.compile.PredecessorKeys) (key : scenario.compile.StageKey) :
   Result scenario.compile.PredecessorKeys
@@ -1511,7 +1683,7 @@ def scenario.compile.entries.push
     ok (scenario.compile.PredecessorKeys.Many many1)
 
 /-- [days::scenario::compile::entries::insert]:
-    Source: 'src/scenario/compile/entries.rs', lines 120:0-126:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 204:0-210:1 -/
 def scenario.compile.entries.insert
   (keys : scenario.compile.PredecessorKeys) (key : scenario.compile.StageKey)
   (dedup : Bool) :
@@ -1528,7 +1700,7 @@ def scenario.compile.entries.insert
        ok (true, keys1)
 
 /-- [days::scenario::compile::entries::add]:
-    Source: 'src/scenario/compile/entries.rs', lines 129:0-134:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 213:0-218:1 -/
 def scenario.compile.entries.add
   (bytes : Std.U64) (more : Std.U64) :
   Result (core.result.Result Std.U64 scenario.compile.entries.Overflow)
@@ -1539,7 +1711,7 @@ def scenario.compile.entries.add
   | some sum => ok (core.result.Result.Ok sum)
 
 /-- [days::scenario::compile::entries::final_key]:
-    Source: 'src/scenario/compile/entries.rs', lines 138:0-149:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 222:0-233:1 -/
 def scenario.compile.entries.final_key
   (ordinal : Std.U64) (phase : days_executor.image.CollectivePhase)
   (channel : Std.U32) (rank : Std.U32) (step : Std.U32) :
@@ -1549,7 +1721,7 @@ def scenario.compile.entries.final_key
     { phase, channel, rank, step })
 
 /-- [days::scenario::compile::entries::{impl days::scenario::compile::all_to_all::Stages<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Sends}::send]:
-    Source: 'src/scenario/compile/entries.rs', lines 159:4-163:5 -/
+    Source: 'src/scenario/compile/entries.rs', lines 243:4-247:5 -/
 def
   scenario.compile.entries.Sends.Insts.DaysScenarioCompileAll_to_allStagesOverflow.send
   (self : scenario.compile.entries.Sends) (rank : Std.U32) (step : Std.U32)
@@ -1564,7 +1736,7 @@ def
   ok (core.result.Result.Ok (), { self with keys := pk })
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl days::scenario::compile::all_to_all::Stages<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Sends}]
-    Source: 'src/scenario/compile/entries.rs', lines 158:0-164:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 242:0-248:1 -/
 @[reducible]
 def
   scenario.compile.entries.Sends.Insts.DaysScenarioCompileAll_to_allStagesOverflow
@@ -1575,7 +1747,7 @@ def
 }
 
 /-- [days::scenario::compile::entries::{impl days::scenario::compile::all_to_all::Stages<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Receipts}::send]:
-    Source: 'src/scenario/compile/entries.rs', lines 175:4-181:5 -/
+    Source: 'src/scenario/compile/entries.rs', lines 259:4-265:5 -/
 def
   scenario.compile.entries.Receipts.Insts.DaysScenarioCompileAll_to_allStagesOverflow.send
   (self : scenario.compile.entries.Receipts) (source : Std.U32)
@@ -1603,7 +1775,7 @@ def
   else ok (core.result.Result.Ok (), { self with keys := pk })
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl days::scenario::compile::all_to_all::Stages<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Receipts}]
-    Source: 'src/scenario/compile/entries.rs', lines 174:0-182:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 258:0-266:1 -/
 @[reducible]
 def
   scenario.compile.entries.Receipts.Insts.DaysScenarioCompileAll_to_allStagesOverflow
@@ -1787,7 +1959,7 @@ def scenario.compile.stages.phase_count
   | days_executor.image.CollectiveAlgorithm.SendRecv => ok 1#u32
 
 /-- [days::scenario::compile::entries::ring_completion]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 201:4-216:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 285:4-300:1 -/
 @[rust_loop]
 def scenario.compile.entries.ring_completion_loop
   (ordinal : Std.U64) (rank : Std.U32) (dedup : Bool) (i : Std.U32)
@@ -1858,7 +2030,7 @@ def scenario.compile.entries.ring_completion_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::ring_completion]:
-    Source: 'src/scenario/compile/entries.rs', lines 186:0-216:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 270:0-300:1 -/
 def scenario.compile.entries.ring_completion
   (p : (scenario.compile.CollectiveKey ×
   scenario.compile.stages.CollectiveLayout)) (ordinal : Std.U64)
@@ -1885,10 +2057,9 @@ def scenario.compile.entries.ring_completion
 mutual
 
 /-- [days::scenario::compile::entries::completion]:
-    Source: 'src/scenario/compile/entries.rs', lines 224:0-276:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 308:0-360:1 -/
 def scenario.compile.entries.completion
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) (groups : G)
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
   (ordinal : Std.U64) (rank : Std.U32) (p : ((Slice String) × Bool))
   (waits : (scenario.compile.PredecessorKeys ×
   scenario.compile.PredecessorKeys × Std.U64)) :
@@ -1933,7 +2104,8 @@ def scenario.compile.entries.completion
             receipts.bytes))
         else
           let s2 := alloc.vec.Vec.deref semantic.sources
-          let ranks ← GroupsInst.ranks groups semantic.after s2
+          let ranks ←
+            scenario.compile.entries.ranks GroupsInst groups semantic.after s2
           let i ← lift (UScalar.cast .Usize rank)
           let host ←
             alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
@@ -1981,12 +2153,12 @@ def scenario.compile.entries.completion
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow_one]:
-    Source: 'src/scenario/compile/entries.rs', lines 280:0-303:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 364:0-387:1 -/
 def scenario.compile.entries.follow_one
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) (groups : G)
-  (t : ((Slice String) × Clause0_Ranks × (Slice String))) (index : Std.Usize)
-  (p : (Std.U32 × Std.U64)) (p1 : ((Slice String) × Bool))
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (t : ((Slice String) × scenario.compile.entries.AfterRanks × (Slice
+  String))) (index : Std.Usize) (p : (Std.U32 × Std.U64))
+  (p1 : ((Slice String) × Bool))
   (waits : (scenario.compile.PredecessorKeys ×
   scenario.compile.PredecessorKeys × Std.U64)) :
   Result (core.result.Result (scenario.compile.PredecessorKeys ×
@@ -2001,7 +2173,8 @@ def scenario.compile.entries.follow_one
   if b
   then ok (core.result.Result.Ok waits)
   else
-    let o ← GroupsInst.rank groups ranks index rank host
+    let o ←
+      scenario.compile.entries.rank_at GroupsInst groups ranks index rank host
     match o with
     | none => ok (core.result.Result.Ok waits)
     | some rank1 =>
@@ -2019,13 +2192,12 @@ def scenario.compile.entries.follow_one
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 319:4-331:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 403:4-415:1 -/
 @[rust_loop]
 def scenario.compile.entries.follow_loop
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) (groups : G)
-  (ranks : Clause0_Ranks) (skip : Slice String) (rank : Std.U32)
-  (host : Std.U64) (direct : Slice String) (dedup : Bool)
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (ranks : scenario.compile.entries.AfterRanks) (skip : Slice String)
+  (rank : Std.U32) (host : Std.U64) (direct : Slice String) (dedup : Bool)
   (names : Slice String)
   (waits : (scenario.compile.PredecessorKeys ×
   scenario.compile.PredecessorKeys × Std.U64)) (index : Std.Usize) :
@@ -2054,12 +2226,12 @@ def scenario.compile.entries.follow_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow]:
-    Source: 'src/scenario/compile/entries.rs', lines 309:0-331:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 393:0-415:1 -/
 def scenario.compile.entries.follow
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) (groups : G)
-  (t : ((Option scenario.compile.AfterGroups) × Clause0_Ranks × (Slice
-  String))) (p : (Std.U32 × Std.U64)) (p1 : ((Slice String) × Bool))
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (t : ((Option scenario.compile.AfterGroups) ×
+  scenario.compile.entries.AfterRanks × (Slice String)))
+  (p : (Std.U32 × Std.U64)) (p1 : ((Slice String) × Bool))
   (waits : (scenario.compile.PredecessorKeys ×
   scenario.compile.PredecessorKeys × Std.U64)) :
   Result (core.result.Result (scenario.compile.PredecessorKeys ×
@@ -2077,12 +2249,11 @@ partial_fixpoint
 end
 
 /-- [days::scenario::compile::entries::entry]:
-    Source: 'src/scenario/compile/entries.rs', lines 335:0-350:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 419:0-434:1 -/
 def scenario.compile.entries.entry
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) (groups : G)
-  (after : Option scenario.compile.AfterGroups) (ranks : Clause0_Ranks)
-  (p : (Std.U32 × Std.U64)) :
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
+  (after : Option scenario.compile.AfterGroups)
+  (ranks : scenario.compile.entries.AfterRanks) (p : (Std.U32 × Std.U64)) :
   Result (core.result.Result (scenario.compile.PredecessorKeys ×
     scenario.compile.PredecessorKeys × Std.U64)
     scenario.compile.entries.Overflow)
@@ -2093,13 +2264,12 @@ def scenario.compile.entries.entry
     (names, false) (scenario.compile.PredecessorKeys.None,
     scenario.compile.PredecessorKeys.None, 0#u64)
 
-/-- [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G, Clause0_Ranks>}::entry]:
-    Source: 'src/scenario/compile/entries.rs', lines 361:4-368:5 -/
+/-- [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G>}::entry]:
+    Source: 'src/scenario/compile/entries.rs', lines 445:4-452:5 -/
 def
   scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow.entry
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks)
-  (self : scenario.compile.entries.Entries G Clause0_Ranks) (rank : Std.U32) :
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
+  (self : scenario.compile.entries.Entries G) (rank : Std.U32) :
   Result (core.result.Result (scenario.compile.PredecessorKeys ×
     scenario.compile.PredecessorKeys × Std.U64)
     scenario.compile.entries.Overflow)
@@ -2109,30 +2279,28 @@ def
   scenario.compile.entries.entry GroupsInst self.groups self.after self.ranks
     (rank, i1)
 
-/-- Trait implementation: [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G, Clause0_Ranks>}]
-    Source: 'src/scenario/compile/entries.rs', lines 360:0-369:1 -/
+/-- Trait implementation: [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G>}]
+    Source: 'src/scenario/compile/entries.rs', lines 444:0-453:1 -/
 @[reducible]
 def
   scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks) :
-  scenario.compile.stages.Entries (scenario.compile.entries.Entries G
-  Clause0_Ranks) scenario.compile.entries.Overflow := {
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) :
+  scenario.compile.stages.Entries (scenario.compile.entries.Entries G)
+  scenario.compile.entries.Overflow := {
   entry :=
     scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow.entry
     GroupsInst
 }
 
 /-- [days::scenario::compile::entries::compute]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 386:4-419:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 470:4-503:1 -/
 @[rust_loop]
 def scenario.compile.entries.compute_loop
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks)
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
   (flows : alloc.vec.Vec scenario.compile.FlowInput) (groups : G)
   (v : alloc.vec.Vec Std.U64) (i : Std.U64) (compute_id : Std.U64)
   (group_size : Std.U32) (after : Option scenario.compile.AfterGroups)
-  (ranks : Clause0_Ranks) (rank : Std.U32) :
+  (ranks : scenario.compile.entries.AfterRanks) (rank : Std.U32) :
   Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput)
     scenario.compile.entries.Overflow)
   := do
@@ -2188,10 +2356,9 @@ def scenario.compile.entries.compute_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::compute]:
-    Source: 'src/scenario/compile/entries.rs', lines 376:0-419:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 460:0-503:1 -/
 def scenario.compile.entries.compute
-  {G : Type _} {Clause0_Ranks : Type _} (GroupsInst :
-  scenario.compile.entries.Groups G Clause0_Ranks)
+  {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
   (flows : alloc.vec.Vec scenario.compile.FlowInput) (groups : G)
   (compute : scenario.compile.ComputeKey) (compute_id : Std.U64) :
   Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput)
@@ -2200,7 +2367,8 @@ def scenario.compile.entries.compute
   let i := alloc.vec.Vec.len compute.hosts
   let group_size ← lift (UScalar.cast .U32 i)
   let s := alloc.vec.Vec.deref compute.hosts
-  let ranks ← GroupsInst.ranks groups compute.after s
+  let ranks ←
+    scenario.compile.entries.ranks GroupsInst groups compute.after s
   scenario.compile.entries.compute_loop GroupsInst flows groups compute.hosts
     compute.duration_ns compute_id group_size compute.after ranks 0#u32
 
@@ -3122,7 +3290,7 @@ def scenario.compile.flow_sets.assemble
     ok (r1, explicit1, sets1, rng)
 
 /-- [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Refusal}::clone]:
-    Source: 'src/scenario/compile/groups.rs', lines 31:9-31:14
+    Source: 'src/scenario/compile/groups.rs', lines 33:9-33:14
     Visibility: public -/
 def scenario.compile.groups.Refusal.Insts.CoreCloneClone.clone
   (self : scenario.compile.groups.Refusal) :
@@ -3131,7 +3299,7 @@ def scenario.compile.groups.Refusal.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [days::scenario::compile::groups::{impl core::clone::Clone for days::scenario::compile::groups::Refusal}]
-    Source: 'src/scenario/compile/groups.rs', lines 31:9-31:14 -/
+    Source: 'src/scenario/compile/groups.rs', lines 33:9-33:14 -/
 @[reducible]
 def scenario.compile.groups.Refusal.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.groups.Refusal := {
@@ -3139,45 +3307,15 @@ def scenario.compile.groups.Refusal.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days::scenario::compile::groups::{impl core::marker::Copy for days::scenario::compile::groups::Refusal}]
-    Source: 'src/scenario/compile/groups.rs', lines 31:16-31:20 -/
+    Source: 'src/scenario/compile/groups.rs', lines 33:16-33:20 -/
 @[reducible]
 def scenario.compile.groups.Refusal.Insts.CoreMarkerCopy : core.marker.Copy
   scenario.compile.groups.Refusal := {
   cloneInst := scenario.compile.groups.Refusal.Insts.CoreCloneClone
 }
 
-/-- [days::scenario::compile::groups::same_hosts]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 53:4-60:1 -/
-@[rust_loop]
-def scenario.compile.groups.same_hosts_loop
-  (a : Slice Std.U64) (b : Slice Std.U64) (index : Std.Usize) :
-  Result Bool
-  := do
-  let i := Slice.len a
-  if index < i
-  then
-    let i1 ← Slice.index_usize a index
-    let i2 ← Slice.index_usize b index
-    if i1 != i2
-    then ok false
-    else
-      let index1 ← index + 1#usize
-      scenario.compile.groups.same_hosts_loop a b index1
-  else ok true
-partial_fixpoint
-
-/-- [days::scenario::compile::groups::same_hosts]:
-    Source: 'src/scenario/compile/groups.rs', lines 48:0-60:1 -/
-def scenario.compile.groups.same_hosts
-  (a : Slice Std.U64) (b : Slice Std.U64) : Result Bool := do
-  let i := Slice.len a
-  let i1 := Slice.len b
-  if i != i1
-  then ok false
-  else scenario.compile.groups.same_hosts_loop a b 0#usize
-
 /-- [days::scenario::compile::groups::repeated]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 65:4-72:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 67:4-74:1 -/
 @[rust_loop]
 def scenario.compile.groups.repeated_loop
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3199,7 +3337,7 @@ def scenario.compile.groups.repeated_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::repeated]:
-    Source: 'src/scenario/compile/groups.rs', lines 63:0-72:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 65:0-74:1 -/
 @[reducible]
 def scenario.compile.groups.repeated
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3209,7 +3347,7 @@ def scenario.compile.groups.repeated
   scenario.compile.groups.repeated_loop LookupInst lookup names index 0#usize
 
 /-- [days::scenario::compile::groups::meets]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 77:4-84:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 79:4-86:1 -/
 @[rust_loop]
 def scenario.compile.groups.meets_loop
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3230,7 +3368,7 @@ def scenario.compile.groups.meets_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::meets]:
-    Source: 'src/scenario/compile/groups.rs', lines 75:0-84:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 77:0-86:1 -/
 @[reducible]
 def scenario.compile.groups.meets
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3240,7 +3378,7 @@ def scenario.compile.groups.meets
   scenario.compile.groups.meets_loop LookupInst lookup sorted starts 0#usize
 
 /-- [days::scenario::compile::groups::covered]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 89:4-96:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 91:4-98:1 -/
 @[rust_loop]
 def scenario.compile.groups.covered_loop
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3263,7 +3401,7 @@ def scenario.compile.groups.covered_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::covered]:
-    Source: 'src/scenario/compile/groups.rs', lines 87:0-96:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 89:0-98:1 -/
 @[reducible]
 def scenario.compile.groups.covered
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3273,7 +3411,7 @@ def scenario.compile.groups.covered
   scenario.compile.groups.covered_loop LookupInst lookup others host 0#usize
 
 /-- [days::scenario::compile::groups::uncovered]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 101:4-108:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 103:4-110:1 -/
 @[rust_loop]
 def scenario.compile.groups.uncovered_loop
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3296,7 +3434,7 @@ def scenario.compile.groups.uncovered_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::uncovered]:
-    Source: 'src/scenario/compile/groups.rs', lines 99:0-108:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 101:0-110:1 -/
 @[reducible]
 def scenario.compile.groups.uncovered
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3307,7 +3445,7 @@ def scenario.compile.groups.uncovered
     0#usize
 
 /-- [days::scenario::compile::groups::dependent]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 123:4-159:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 142:4-178:1 -/
 @[rust_loop]
 def scenario.compile.groups.dependent_loop
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
@@ -3436,7 +3574,7 @@ def scenario.compile.groups.dependent_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::dependent]:
-    Source: 'src/scenario/compile/groups.rs', lines 112:0-159:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 131:0-178:1 -/
 def scenario.compile.groups.dependent
   {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
   (p : ((Slice Std.U64) × (Slice Std.U64))) (names : Slice String)
@@ -3447,8 +3585,41 @@ def scenario.compile.groups.dependent
   scenario.compile.groups.dependent_loop LookupInst lookup names collective
     hosts starts false (alloc.vec.Vec.new (alloc.vec.Vec Std.U64)) 0#usize
 
+/-- [days::scenario::compile::groups::check]:
+    Source: 'src/scenario/compile/groups.rs', lines 115:0-127:1 -/
+def scenario.compile.groups.check
+  {T0 : Type _} (LookupInst : scenario.compile.groups.Lookup T0) (lookup : T0)
+  (hosts : Slice Std.U64)
+  (algorithm : Option days_executor.image.CollectiveAlgorithm)
+  (names : Slice String) :
+  Result (core.result.Result Unit scenario.compile.groups.Refusal)
+  := do
+  let (count, collective) ←
+    match algorithm with
+    | none => let i := Slice.len hosts
+              ok (i, false)
+    | some ca =>
+      do
+      let i ←
+        match ca with
+        | days_executor.image.CollectiveAlgorithm.RingAllReduce =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.AllGather =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.ReduceScatter =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.AllToAll =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.SendRecv => ok 1#usize
+      ok (i, true)
+  let s ←
+    core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice
+      Std.U64) hosts { «end» := count }
+  scenario.compile.groups.dependent LookupInst lookup (hosts, s) names
+    collective
+
 /-- [days::scenario::compile::groups::set]:
-    Source: 'src/scenario/compile/groups.rs', lines 172:0-178:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 191:0-197:1 -/
 def scenario.compile.groups.set
   (stack : alloc.vec.Vec (Std.Usize × Std.Usize)) (depth : Std.Usize)
   (frame : (Std.Usize × Std.Usize)) :
@@ -3464,7 +3635,7 @@ def scenario.compile.groups.set
   else alloc.vec.Vec.push stack frame
 
 /-- [days::scenario::compile::groups::walk]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 192:4-211:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 211:4-230:1 -/
 @[rust_loop]
 def scenario.compile.groups.walk_loop
   {T0 : Type _} (GraphInst : scenario.compile.groups.Graph T0) (graph : T0)
@@ -3511,7 +3682,7 @@ def scenario.compile.groups.walk_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::walk]:
-    Source: 'src/scenario/compile/groups.rs', lines 183:0-211:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 202:0-230:1 -/
 def scenario.compile.groups.walk
   {T0 : Type _} (GraphInst : scenario.compile.groups.Graph T0) (graph : T0)
   (state : Slice Std.U8) (stack : alloc.vec.Vec (Std.Usize × Std.Usize))
@@ -3524,7 +3695,7 @@ def scenario.compile.groups.walk
   scenario.compile.groups.walk_loop GraphInst graph s stack1 1#usize
 
 /-- [days::scenario::compile::groups::acyclic]: loop 0:
-    Source: 'src/scenario/compile/groups.rs', lines 221:4-228:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 240:4-247:1 -/
 @[rust_loop]
 def scenario.compile.groups.acyclic_loop
   {T0 : Type _} (GraphInst : scenario.compile.groups.Graph T0) (graph : T0)
@@ -3560,7 +3731,7 @@ def scenario.compile.groups.acyclic_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::groups::acyclic]:
-    Source: 'src/scenario/compile/groups.rs', lines 216:0-228:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 235:0-247:1 -/
 def scenario.compile.groups.acyclic
   {T0 : Type _} (GraphInst : scenario.compile.groups.Graph T0) (graph : T0) :
   Result (core.result.Result Unit Std.Usize)
@@ -5153,7 +5324,7 @@ def scenario.compile.DcqcnTrafficKey.seed_words
       ])
 
 /-- [days::scenario::compile::mix_seed]:
-    Source: 'src/scenario/compile.rs', lines 7136:0-7141:1 -/
+    Source: 'src/scenario/compile.rs', lines 7075:0-7080:1 -/
 def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   let value1 ←
     lift (core.num.U64.wrapping_add value 11400714819323198485#u64)
@@ -5167,7 +5338,7 @@ def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   ok (value3 ^^^ i4)
 
 /-- [days::scenario::compile::mix_bytes]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7129:4-7132:5 -/
+    Source: 'src/scenario/compile.rs', lines 7068:4-7071:5 -/
 @[rust_loop]
 def scenario.compile.mix_bytes_loop
   (state : Std.U64) (bytes : Slice Std.U8) (index : Std.Usize) :
@@ -5186,14 +5357,14 @@ def scenario.compile.mix_bytes_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_bytes]:
-    Source: 'src/scenario/compile.rs', lines 7127:0-7134:1 -/
+    Source: 'src/scenario/compile.rs', lines 7066:0-7073:1 -/
 @[reducible]
 def scenario.compile.mix_bytes
   (state : Std.U64) (bytes : Slice Std.U8) : Result Std.U64 := do
   scenario.compile.mix_bytes_loop state bytes 0#usize
 
 /-- [days::scenario::compile::mix_words]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7119:4-7122:5 -/
+    Source: 'src/scenario/compile.rs', lines 7058:4-7061:5 -/
 @[rust_loop]
 def scenario.compile.mix_words_loop
   (state : Std.U64) (words : Slice Std.U64) (index : Std.Usize) :
@@ -5211,14 +5382,14 @@ def scenario.compile.mix_words_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_words]:
-    Source: 'src/scenario/compile.rs', lines 7117:0-7124:1 -/
+    Source: 'src/scenario/compile.rs', lines 7056:0-7063:1 -/
 @[reducible]
 def scenario.compile.mix_words
   (state : Std.U64) (words : Slice Std.U64) : Result Std.U64 := do
   scenario.compile.mix_words_loop state words 0#usize
 
 /-- [days::scenario::compile::mix_traffic_seed]:
-    Source: 'src/scenario/compile.rs', lines 7057:0-7114:1 -/
+    Source: 'src/scenario/compile.rs', lines 6996:0-7053:1 -/
 def scenario.compile.mix_traffic_seed
   (state : Std.U64) (traffic : scenario.compile.TrafficKey)
   (roce_keys : Slice scenario.compile.RoceTrafficKey) :
@@ -5297,7 +5468,7 @@ def scenario.compile.mix_traffic_seed
     else ok state7
 
 /-- [days::scenario::compile::generator_seed]:
-    Source: 'src/scenario/compile.rs', lines 6979:0-7055:1 -/
+    Source: 'src/scenario/compile.rs', lines 6918:0-6994:1 -/
 def scenario.compile.generator_seed
   {C : Type _} (ComputeNamesInst : scenario.compile.ComputeNames C)
   (image_seed : Std.U64) (key : scenario.compile.FlowKey)

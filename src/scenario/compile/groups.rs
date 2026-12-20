@@ -6,6 +6,8 @@
 //! least one listed group; a collective with dependencies follows at least one compute group.
 //! The `after` edges form no cycle.
 
+use days_executor::CollectiveAlgorithm;
+
 /// A listed group as the rules read it: a compute group's hosts, or a collective's sources and
 /// rank count.
 pub(super) enum Found<'a> {
@@ -45,7 +47,7 @@ pub(super) enum Refusal {
 }
 
 /// Whether two host lists are equal.
-fn same_hosts(a: &[u64], b: &[u64]) -> bool {
+pub(super) fn same_hosts(a: &[u64], b: &[u64]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -107,9 +109,26 @@ fn uncovered(lookup: &impl Lookup, others: &[Vec<u64>], starts: &[u64]) -> Optio
     None
 }
 
+/// Checks the `after` list `names` of a dependent that runs on `hosts`: a collective of
+/// `algorithm`, or a compute group (`None`). A send/recv starts at its sender alone, every other
+/// group at all its hosts.
+pub(super) fn check(
+    lookup: &impl Lookup,
+    hosts: &[u64],
+    algorithm: Option<CollectiveAlgorithm>,
+    names: &[String],
+) -> Result<(), Refusal> {
+    let (count, collective) = match algorithm {
+        Some(CollectiveAlgorithm::SendRecv) => (1, true),
+        Some(_) => (hosts.len(), true),
+        None => (hosts.len(), false),
+    };
+    dependent(lookup, (hosts, &hosts[..count]), names, collective)
+}
+
 /// Checks one dependent's `after` list `names`. The dependent runs on `hosts` and starts at
-/// `starts`: a send/recv at its sender alone, every other group at all its hosts.
-pub(super) fn dependent(
+/// `starts`.
+fn dependent(
     lookup: &impl Lookup,
     (hosts, starts): (&[u64], &[u64]),
     names: &[String],

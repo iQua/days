@@ -2,7 +2,7 @@
 -- [days]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 558fa595ccb74bb52a8c3bccceba8f5092ef4e211b27497eaca9af44d68e9814
+-- SHA-256 before sharing types 998d3abd096dd956ec7f1f78689240e6d493a57449a4ea9418f0d0b592dc3556
 public import Proof.Time.RawTypes
 public import Proof.Seeded.Types
 @[expose] public section
@@ -417,14 +417,14 @@ structure scenario.compile.RoceTrafficKey where
   variable_window : scenario.compile.KeyFlag
 
 /-- [days::scenario::compile::entries::Group]
-    Source: 'src/scenario/compile/entries.rs', lines 20:0-23:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 21:0-24:1 -/
 @[discriminant isize]
 inductive scenario.compile.entries.Group where
 | Compute : Std.U64 → scenario.compile.entries.Group
 | Collective : Std.U64 → scenario.compile.entries.Group
 
 /-- [days::scenario::compile::entries::Overflow]
-    Source: 'src/scenario/compile/entries.rs', lines 27:0-27:27 -/
+    Source: 'src/scenario/compile/entries.rs', lines 28:0-28:27 -/
 @[reducible]
 def scenario.compile.entries.Overflow := Unit
 
@@ -436,29 +436,34 @@ structure scenario.compile.stages.CollectiveLayout where
   pair_bytes : alloc.vec.Vec Std.U64
 
 /-- Trait declaration: [days::scenario::compile::entries::Groups]
-    Source: 'src/scenario/compile/entries.rs', lines 32:0-47:1 -/
-structure scenario.compile.entries.Groups (Self : Type _) (Self_Ranks : Type _)
-  where
+    Source: 'src/scenario/compile/entries.rs', lines 33:0-48:1 -/
+structure scenario.compile.entries.Groups (Self : Type _) where
   names : Self → Option scenario.compile.AfterGroups → Result (Slice
     String)
   group : Self → String → Result scenario.compile.entries.Group
   lists : Self → Slice String → String → Result Bool
-  ranks : Self → Option scenario.compile.AfterGroups → Slice Std.U64 →
-    Result Self_Ranks
-  rank : Self → Self_Ranks → Std.Usize → Std.U32 → Std.U64 → Result
-    (Option Std.U32)
+  hosts : Self → String → Result (Slice Std.U64)
+  sorted : Self → alloc.vec.Vec (Std.U64 × Std.U32) → Result
+    (alloc.vec.Vec (Std.U64 × Std.U32))
+  search : Self → Slice (Std.U64 × Std.U32) → Std.U64 → Result (Option
+    Std.Usize)
   collective : Self → Std.U64 → Result (scenario.compile.CollectiveKey ×
     scenario.compile.stages.CollectiveLayout)
 
+/-- [days::scenario::compile::entries::AfterRanks]
+    Source: 'src/scenario/compile/entries.rs', lines 56:0-60:1 -/
+structure scenario.compile.entries.AfterRanks where
+  tables : Option (alloc.vec.Vec (Option (alloc.vec.Vec (Std.U64 × Std.U32))))
+
 /-- [days::scenario::compile::entries::Sends]
-    Source: 'src/scenario/compile/entries.rs', lines 152:0-156:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 236:0-240:1 -/
 structure scenario.compile.entries.Sends where
   ordinal : Std.U64
   dedup : Bool
   keys : scenario.compile.PredecessorKeys
 
 /-- [days::scenario::compile::entries::Receipts]
-    Source: 'src/scenario/compile/entries.rs', lines 167:0-172:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 251:0-256:1 -/
 structure scenario.compile.entries.Receipts where
   ordinal : Std.U64
   dedup : Bool
@@ -466,12 +471,11 @@ structure scenario.compile.entries.Receipts where
   bytes : Std.U64
 
 /-- [days::scenario::compile::entries::Entries]
-    Source: 'src/scenario/compile/entries.rs', lines 353:0-358:1 -/
-structure scenario.compile.entries.Entries (G : Type _) (Clause0_Ranks :
-  Type _) where
+    Source: 'src/scenario/compile/entries.rs', lines 437:0-442:1 -/
+structure scenario.compile.entries.Entries (G : Type _) where
   groups : G
   after : Option scenario.compile.AfterGroups
-  ranks : Clause0_Ranks
+  ranks : scenario.compile.entries.AfterRanks
   hosts : Slice Std.U64
 
 /-- Trait declaration: [days::scenario::compile::stages::Entries]
@@ -568,14 +572,14 @@ structure topos.build.endpoints.Draws (Self : Type _) where
     Self)
 
 /-- [days::scenario::compile::groups::Found]
-    Source: 'src/scenario/compile/groups.rs', lines 11:0-14:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 13:0-16:1 -/
 @[discriminant isize]
 inductive scenario.compile.groups.Found where
 | Compute : Slice Std.U64 → scenario.compile.groups.Found
 | Collective : Slice Std.U64 → Std.U64 → scenario.compile.groups.Found
 
 /-- Trait declaration: [days::scenario::compile::groups::Lookup]
-    Source: 'src/scenario/compile/groups.rs', lines 19:0-28:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 21:0-30:1 -/
 structure scenario.compile.groups.Lookup (Self : Type _) where
   find : Self → String → Result (Option scenario.compile.groups.Found)
   same : Self → String → String → Result Bool
@@ -583,7 +587,7 @@ structure scenario.compile.groups.Lookup (Self : Type _) where
   contains : Self → Slice Std.U64 → Std.U64 → Result Bool
 
 /-- [days::scenario::compile::groups::Refusal]
-    Source: 'src/scenario/compile/groups.rs', lines 32:0-45:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 34:0-47:1 -/
 @[discriminant isize]
 inductive scenario.compile.groups.Refusal where
 | Repeated : Std.Usize → scenario.compile.groups.Refusal
@@ -594,7 +598,7 @@ inductive scenario.compile.groups.Refusal where
 | Collective : scenario.compile.groups.Refusal
 
 /-- Trait declaration: [days::scenario::compile::groups::Graph]
-    Source: 'src/scenario/compile/groups.rs', lines 162:0-169:1 -/
+    Source: 'src/scenario/compile/groups.rs', lines 181:0-188:1 -/
 structure scenario.compile.groups.Graph (Self : Type _) where
   count : Self → Result Std.Usize
   degree : Self → Std.Usize → Result Std.Usize

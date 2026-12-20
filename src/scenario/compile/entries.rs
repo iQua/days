@@ -9,6 +9,7 @@
 
 use days_executor::{CollectiveAlgorithm, CollectivePhase};
 
+use super::groups::same_hosts;
 use super::stages::{self, CollectiveLayout, Waits};
 use super::{
     AfterGroups, CollectiveKey, CollectiveStagePosition, ComputeKey, ComputeStageInput, FlowInput,
@@ -30,20 +31,103 @@ pub(super) struct Overflow;
 /// `&String` because the extraction models `String`, not `str`.
 #[allow(clippy::ptr_arg)]
 pub(super) trait Groups {
-    /// The rank tables of one dependent ([`super::AfterRanks`]).
-    type Ranks;
     /// The names `after` lists, in order.
     fn names<'a>(&self, after: &'a Option<AfterGroups>) -> &'a [String];
     /// The group `name` names; group resolution checked that every listed name resolves.
     fn group(&self, name: &String) -> Group;
     /// Whether `names` lists `name`.
     fn lists(&self, names: &[String], name: &String) -> bool;
-    /// The rank tables of a group that runs on `hosts` and follows `after`.
-    fn ranks(&self, after: &Option<AfterGroups>, hosts: &[u64]) -> Self::Ranks;
-    /// The rank at `host` of the `index`-th listed group, given the dependent's `rank` there.
-    fn rank(&self, ranks: &Self::Ranks, index: usize, rank: u32, host: u64) -> Option<u32>;
+    /// The hosts of the group `name` names, in rank order.
+    fn hosts(&self, name: &String) -> &[u64];
+    /// `table`, sorted ascending.
+    fn sorted(&self, table: HostRanks) -> HostRanks;
+    /// The position of `host` in the ascending `table`, if it is there.
+    fn search(&self, table: &[(u64, u32)], host: u64) -> Option<usize>;
     /// The collective of ordinal `ordinal` and its layout.
     fn collective(&self, ordinal: u64) -> (&CollectiveKey, &CollectiveLayout);
+}
+
+/// A group's `(host, rank)` pairs, sorted by host.
+pub(super) type HostRanks = Vec<(u64, u32)>;
+
+/// A dependent rank waits for the rank on the same host in each listed group that runs there.
+/// Identical host lists map rank to rank without allocation. Otherwise look up ranks in a table of
+/// `(host, rank)` pairs sorted by host.
+pub(super) struct AfterRanks {
+    /// Per listed group, in `after` order: `None` when it runs on the dependent's hosts in order.
+    /// `None` overall when every listed group does.
+    tables: Option<Vec<Option<HostRanks>>>,
+}
+
+/// Whether every group `names` lists runs on exactly `hosts`, in order.
+fn all_same<G: Groups>(groups: &G, names: &[String], hosts: &[u64]) -> bool {
+    let mut index = 0;
+    while index < names.len() {
+        if !same_hosts(groups.hosts(&names[index]), hosts) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// The `(host, rank)` pairs of a group that runs on `theirs`, sorted by host.
+fn table<G: Groups>(groups: &G, theirs: &[u64]) -> HostRanks {
+    let mut table = Vec::with_capacity(theirs.len());
+    let mut rank = 0_u32;
+    while (rank as usize) < theirs.len() {
+        table.push((theirs[rank as usize], rank));
+        rank += 1;
+    }
+    groups.sorted(table)
+}
+
+/// The rank tables of a dependent that runs on `hosts` and follows `after`.
+pub(super) fn ranks<G: Groups>(
+    groups: &G,
+    after: &Option<AfterGroups>,
+    hosts: &[u64],
+) -> AfterRanks {
+    let names = groups.names(after);
+    if all_same(groups, names, hosts) {
+        return AfterRanks { tables: None };
+    }
+    let mut tables = Vec::with_capacity(names.len());
+    let mut index = 0;
+    while index < names.len() {
+        let theirs = groups.hosts(&names[index]);
+        if same_hosts(theirs, hosts) {
+            tables.push(None);
+        } else {
+            tables.push(Some(table(groups, theirs)));
+        }
+        index += 1;
+    }
+    AfterRanks {
+        tables: Some(tables),
+    }
+}
+
+/// The rank at `host` of the `index`-th listed group, given the dependent's `rank` there.
+/// (A `match`, not `Option::map`, which the extraction does not model.)
+#[allow(clippy::manual_map)]
+fn rank_at<G: Groups>(
+    groups: &G,
+    ranks: &AfterRanks,
+    index: usize,
+    rank: u32,
+    host: u64,
+) -> Option<u32> {
+    match &ranks.tables {
+        None => Some(rank),
+        Some(tables) => match &tables[index] {
+            None => Some(rank),
+            Some(table) => match groups.search(table, host) {
+                Some(position) => Some(table[position].1),
+                None => None,
+            },
+        },
+    }
 }
 
 /// Whether two stage keys are equal. (Phases compare by their `u8` tags, as the executor's derived
@@ -251,7 +335,7 @@ pub(super) fn completion<G: Groups>(
                 return Ok(waits);
             }
             let after = &semantic.after;
-            let ranks = groups.ranks(after, &semantic.sources);
+            let ranks = ranks(groups, after, &semantic.sources);
             let host = semantic.sources[rank as usize];
             follow(
                 groups,
@@ -279,7 +363,7 @@ pub(super) fn completion<G: Groups>(
 /// it does not run there.
 fn follow_one<G: Groups>(
     groups: &G,
-    (names, ranks, skip): (&[String], &G::Ranks, &[String]),
+    (names, ranks, skip): (&[String], &AfterRanks, &[String]),
     index: usize,
     (rank, host): (u32, u64),
     (direct, dedup): (&[String], bool),
@@ -289,7 +373,7 @@ fn follow_one<G: Groups>(
     if groups.lists(skip, name) {
         return Ok(waits);
     }
-    let Some(rank) = groups.rank(ranks, index, rank, host) else {
+    let Some(rank) = rank_at(groups, ranks, index, rank, host) else {
         return Ok(waits);
     };
     match groups.group(name) {
@@ -308,7 +392,7 @@ fn follow_one<G: Groups>(
 /// such a completion, whose keys may repeat ([`completion`]).
 pub(super) fn follow<G: Groups>(
     groups: &G,
-    (after, ranks, skip): (&Option<AfterGroups>, &G::Ranks, &[String]),
+    (after, ranks, skip): (&Option<AfterGroups>, &AfterRanks, &[String]),
     (rank, host): (u32, u64),
     (direct, dedup): (&[String], bool),
     waits: Waits,
@@ -335,7 +419,7 @@ pub(super) fn follow<G: Groups>(
 pub(super) fn entry<G: Groups>(
     groups: &G,
     after: &Option<AfterGroups>,
-    ranks: &G::Ranks,
+    ranks: &AfterRanks,
     (rank, host): (u32, u64),
 ) -> Result<Waits, Overflow> {
     let names = groups.names(after);
@@ -353,7 +437,7 @@ pub(super) fn entry<G: Groups>(
 pub(super) struct Entries<'a, G: Groups> {
     pub(super) groups: &'a G,
     pub(super) after: &'a Option<AfterGroups>,
-    pub(super) ranks: G::Ranks,
+    pub(super) ranks: AfterRanks,
     pub(super) hosts: &'a [u64],
 }
 
@@ -381,7 +465,7 @@ pub(super) fn compute<G: Groups>(
 ) -> Result<Vec<FlowInput>, Overflow> {
     let group_size = compute.hosts.len() as u32;
     let after = &compute.after;
-    let ranks = groups.ranks(after, &compute.hosts);
+    let ranks = ranks(groups, after, &compute.hosts);
     let mut rank = 0;
     while (rank as usize) < compute.hosts.len() {
         let host = compute.hosts[rank as usize];
