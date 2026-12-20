@@ -585,7 +585,7 @@ prefix. An equal NACK rewinds to the first outstanding byte.
   [ordered timer requests](Proof/Roce/Timers.lean).
   [Continuity](Proof/Roce/Continuity.lean) carries the local premises
   across these steps. [Signal](Proof/Roce/Signal.lean) applies the
-  [controller refinements](Proof/Roce/Reaction.lean) to a CE echo
+  [controller refinements](Proof/Dcqcn/Transitions.lean) to a CE echo
   and to settlement after a final ACK.
 - [Sender replay](Proof/Roce/ReplayRecord.lean) and
   [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to

@@ -1,4 +1,4 @@
-import Proof.Roce.Reaction
+import Proof.Dcqcn.Transitions
 import Proof.Roce.Echo
 
 /-! The reaction point freezes exactly once, on the transition to
@@ -76,8 +76,8 @@ theorem call_edge {r : RoceGenerator} {now : U64}
   have hv : validConfig (cfg c.config) = true := by rw [prior.config]; exact ready.valid
   have run : Refines c (edgeCall finish c now) (applyEdge finish (cfg c.config) (state c) now.val) := by
     cases finish
-    · exact Reaction.on_feedback_refines c now hv prior.alpha
-    · exact Reaction.settle_refines c now hv prior.alpha
+    · exact DcqcnProof.on_feedback_refines c now hv prior.alpha
+    · exact DcqcnProof.settle_refines c now hv prior.alpha
   obtain ⟨b, d, run, fixed, alpha, view⟩ := run
   have h := prefix_edge prior live finish
   rw [← view] at h

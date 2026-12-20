@@ -352,8 +352,6 @@ results = [
   "RoceProof.Guard.feedback_requested",
   "RoceProof.Guard.timeout_requested",
   "RoceProof.Guard.resume_requested",
-  "RoceProof.Reaction.on_feedback_refines",
-  "RoceProof.Reaction.settle_refines",
   "RoceProof.Guard.check_sender_item_sound",
   "RoceProof.Guard.disclosed_replay",
 ]

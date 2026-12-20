@@ -97,7 +97,7 @@ imports. [Registration](group.toml) lists the checked results.
   egress after those calls. The history sink, stage effects, actual
   future-event list and serialization of records remain outside
   these equations.
-  [Reaction](Reaction.lean) checks the two DCQCN controller operations
+  [H2](../Dcqcn/Transitions.lean) checks the two DCQCN controller operations
   used in [Signal](Signal.lean) against LeanGuard. [Action](Action.lean)
   composes these with the exclusive prefix. The proofs use a valid
   configuration and the alpha bound from the admitted controller.
