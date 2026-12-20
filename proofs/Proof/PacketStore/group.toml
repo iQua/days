@@ -1,0 +1,19 @@
+imports = ["Proof.PacketStore.Residency"]
+checks = []
+
+results = [
+  "StoreProof.position_loop_spec",
+  "StoreProof.position_spec",
+  "StoreProof.assoc_get",
+  "StoreProof.assoc_get_mut",
+  "StoreProof.assoc_insert",
+  "StoreProof.assoc_remove",
+  "StoreProof.lookup_set",
+  "StoreProof.lookup_push",
+  "StoreProof.lookup_swap_remove",
+  "StoreProof.start_refines",
+  "StoreProof.finish_refines",
+  "StoreProof.terminal_refines",
+  "StoreProof.enter_refines",
+  "StoreProof.assoc_ops",
+]

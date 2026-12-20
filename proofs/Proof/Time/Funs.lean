@@ -1332,6 +1332,636 @@ def model.resolve_transition
     | event.EventKind.RetransmissionTimeout => ok none
     | event.EventKind.PacingTimer => ok none
 
+/-- [days_executor::packet_store::SMALL_LIMIT]
+    Source: 'executor/src/packet_store.rs', lines 42:0-42:30 -/
+@[global_simps, irreducible]
+def packet_store.SMALL_LIMIT : Std.Usize := 16#usize
+
+/-- [days_executor::packet_store::FIRST_BUCKETS]
+    Source: 'executor/src/packet_store.rs', lines 44:0-44:32 -/
+@[global_simps, irreducible]
+def packet_store.FIRST_BUCKETS : Std.Usize := 64#usize
+
+/-- [days_executor::packet_store::FIRST_SHIFT]
+    Source: 'executor/src/packet_store.rs', lines 47:0-47:28 -/
+@[global_simps, irreducible] def packet_store.FIRST_SHIFT : Std.U32 := 58#u32
+
+/-- [days_executor::packet_store::EMPTY]
+    Source: 'executor/src/packet_store.rs', lines 49:0-49:28 -/
+@[global_simps, irreducible]
+def packet_store.EMPTY : Std.U32 := core.num.U32.MAX
+
+/-- [days_executor::packet_store::NO_SLOT]
+    Source: 'executor/src/packet_store.rs', lines 51:0-51:30 -/
+@[global_simps, irreducible]
+def packet_store.NO_SLOT : Std.U32 := core.num.U32.MAX
+
+/-- [days_executor::packet_store::FIBONACCI]
+    Source: 'executor/src/packet_store.rs', lines 53:0-53:45 -/
+@[global_simps, irreducible]
+def packet_store.FIBONACCI : Std.U64 := 11400714819323198485#u64
+
+/-- [days_executor::packet_store::{impl core::clone::Clone for days_executor::packet_store::Bucket}::clone]:
+    Source: 'executor/src/packet_store.rs', lines 67:9-67:14
+    Visibility: public -/
+def packet_store.Bucket.Insts.CoreCloneClone.clone
+  (self : packet_store.Bucket) : Result packet_store.Bucket := do
+  ok self
+
+/-- Trait implementation: [days_executor::packet_store::{impl core::clone::Clone for days_executor::packet_store::Bucket}]
+    Source: 'executor/src/packet_store.rs', lines 67:9-67:14 -/
+@[reducible]
+def packet_store.Bucket.Insts.CoreCloneClone : core.clone.Clone
+  packet_store.Bucket := {
+  clone := packet_store.Bucket.Insts.CoreCloneClone.clone
+}
+
+/-- [days_executor::packet_store::EMPTY_BUCKET]
+    Source: 'executor/src/packet_store.rs', lines 73:0-76:2 -/
+@[global_simps, irreducible]
+def packet_store.EMPTY_BUCKET : packet_store.Bucket :=
+  { payload := 0#u64, slot := packet_store.EMPTY }
+
+/-- [days_executor::packet_store::bucket_of]:
+    Source: 'executor/src/packet_store.rs', lines 99:0-101:1 -/
+def packet_store.bucket_of
+  (payload : Std.U64) (shift : Std.U32) : Result Std.Usize := do
+  let i ← lift (core.num.U64.wrapping_mul payload packet_store.FIBONACCI)
+  let i1 ← i >>> shift
+  ok (UScalar.cast .Usize i1)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::position]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 108:8-115:5 -/
+@[rust_loop]
+def packet_store.Assoc.position_loop
+  {V : Type _} (ResidentInst : packet_store.Resident V)
+  (self : packet_store.Assoc V) (payload : Std.U64) (index : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let i := alloc.vec.Vec.len self
+  if index < i
+  then
+    let t ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice V) self index
+    let pi ← ResidentInst.payload t
+    if pi = payload
+    then ok (some index)
+    else
+      let index1 ← index + 1#usize
+      packet_store.Assoc.position_loop ResidentInst self payload index1
+  else ok none
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::position]:
+    Source: 'executor/src/packet_store.rs', lines 106:4-115:5 -/
+@[reducible]
+def packet_store.Assoc.position
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.Assoc V) (payload : Std.U64) :
+  Result (Option Std.Usize)
+  := do
+  packet_store.Assoc.position_loop ResidentInst self payload 0#usize
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::get]:
+    Source: 'executor/src/packet_store.rs', lines 118:4-123:5 -/
+def packet_store.Assoc.get
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.Assoc V) (payload : Std.U64) :
+  Result (Option V)
+  := do
+  let o ←
+    packet_store.Assoc.position ResidentInst coremarkerCopyInst self payload
+  match o with
+  | none => ok none
+  | some index =>
+    let t ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice V) self index
+    ok (some t)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::get_mut]:
+    Source: 'executor/src/packet_store.rs', lines 126:4-131:5 -/
+def packet_store.Assoc.get_mut
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.Assoc V) (payload : Std.U64) :
+  Result ((Option V) × (Option V → packet_store.Assoc V))
+  := do
+  let o ←
+    packet_store.Assoc.position ResidentInst coremarkerCopyInst self payload
+  match o with
+  | none => let back := fun o1 => self
+            ok (none, back)
+  | some index =>
+    let (t, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice V) self
+        index
+    let back :=
+      fun o1 =>
+        let t1 := match o1 with
+                  | some t2 => t2
+                  | _ => t
+        let v := index_mut_back t1
+        v
+    ok (some t, back)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::insert]:
+    Source: 'executor/src/packet_store.rs', lines 135:4-143:5 -/
+def packet_store.Assoc.insert
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.Assoc V) (packet : V) :
+  Result ((Option V) × (packet_store.Assoc V))
+  := do
+  let pi ← ResidentInst.payload packet
+  let o ← packet_store.Assoc.position ResidentInst coremarkerCopyInst self pi
+  match o with
+  | none => let v ← alloc.vec.Vec.push self packet
+            ok (none, v)
+  | some index =>
+    let (t, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice V) self
+        index
+    let (t1, t2) := core.mem.replace t packet
+    let v := index_mut_back t2
+    ok (some t1, v)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Assoc<V>}::remove]:
+    Source: 'executor/src/packet_store.rs', lines 148:4-159:5 -/
+def packet_store.Assoc.remove
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.Assoc V) (payload : Std.U64) :
+  Result ((Option V) × (packet_store.Assoc V))
+  := do
+  let o ←
+    packet_store.Assoc.position ResidentInst coremarkerCopyInst self payload
+  match o with
+  | none => ok (none, self)
+  | some index =>
+    let i := alloc.vec.Vec.len self
+    let last ← i - 1#usize
+    let removed ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice V) self index
+    let t ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice V) self last
+    let (_, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice V) self
+        index
+    let v := index_mut_back t
+    let v1 ← alloc.vec.Vec.resize coremarkerCopyInst.cloneInst v last removed
+    ok (some removed, v1)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::new]:
+    Source: 'executor/src/packet_store.rs', lines 164:4-172:5 -/
+def packet_store.Slab.new (V : Type _) : Result (packet_store.Slab V) := do
+  let v ←
+    alloc.vec.from_elem_global packet_store.Bucket.Insts.CoreCloneClone
+      packet_store.EMPTY_BUCKET packet_store.FIRST_BUCKETS
+  ok
+    {
+      buckets := v,
+      shift := packet_store.FIRST_SHIFT,
+      len := 0#usize,
+      slots := (alloc.vec.Vec.new (packet_store.Slot V)),
+      free := packet_store.NO_SLOT
+    }
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::mask]:
+    Source: 'executor/src/packet_store.rs', lines 175:4-177:5 -/
+def packet_store.Slab.mask
+  {V : Type _} (self : packet_store.Slab V) : Result Std.Usize := do
+  let i := alloc.vec.Vec.len self.buckets
+  i - 1#usize
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::find]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 184:8-194:5 -/
+@[rust_loop]
+def packet_store.Slab.find_loop
+  (v : alloc.vec.Vec packet_store.Bucket) (payload : Std.U64)
+  (mask : Std.Usize) (index : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let bucket ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+      packet_store.Bucket) v index
+  if bucket.slot = packet_store.EMPTY
+  then ok none
+  else
+    if bucket.payload = payload
+    then ok (some index)
+    else
+      let i ← index + 1#usize
+      let index1 ← lift (i &&& mask)
+      packet_store.Slab.find_loop v payload mask index1
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::find]:
+    Source: 'executor/src/packet_store.rs', lines 181:4-194:5 -/
+def packet_store.Slab.find
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64) :
+  Result (Option Std.Usize)
+  := do
+  let mask ← packet_store.Slab.mask self
+  let index ← packet_store.bucket_of payload self.shift
+  packet_store.Slab.find_loop self.buckets payload mask index
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::place]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 201:8-203:9 -/
+@[rust_loop]
+def packet_store.Slab.place_loop
+  (v : alloc.vec.Vec packet_store.Bucket) (mask : Std.Usize)
+  (index : Std.Usize) :
+  Result Std.Usize
+  := do
+  let b ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+      packet_store.Bucket) v index
+  if b.slot != packet_store.EMPTY
+  then
+    let i ← index + 1#usize
+    let index1 ← lift (i &&& mask)
+    packet_store.Slab.place_loop v mask index1
+  else ok index
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::place]:
+    Source: 'executor/src/packet_store.rs', lines 198:4-205:5 -/
+def packet_store.Slab.place
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64)
+  (slot : Std.U32) :
+  Result (packet_store.Slab V)
+  := do
+  let mask ← packet_store.Slab.mask self
+  let index ← packet_store.bucket_of payload self.shift
+  let index1 ← packet_store.Slab.place_loop self.buckets mask index
+  let (_, index_mut_back) ←
+    alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+      packet_store.Bucket) self.buckets index1
+  let v := index_mut_back { payload, slot }
+  ok { self with buckets := v }
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::grow]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 213:8-219:9 -/
+@[rust_loop]
+def packet_store.Slab.grow_loop
+  {V : Type _} (self : packet_store.Slab V)
+  (old : alloc.vec.Vec packet_store.Bucket) (index : Std.Usize) :
+  Result (packet_store.Slab V)
+  := do
+  let i := alloc.vec.Vec.len old
+  if index < i
+  then
+    let bucket ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        packet_store.Bucket) old index
+    let self1 ←
+      if bucket.slot != packet_store.EMPTY
+      then packet_store.Slab.place self bucket.payload bucket.slot
+      else ok self
+    let index1 ← index + 1#usize
+    packet_store.Slab.grow_loop self1 old index1
+  else ok self
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::grow]:
+    Source: 'executor/src/packet_store.rs', lines 208:4-220:5 -/
+def packet_store.Slab.grow
+  {V : Type _} (self : packet_store.Slab V) :
+  Result (packet_store.Slab V)
+  := do
+  let i := alloc.vec.Vec.len self.buckets
+  let buckets ← i * 2#usize
+  let v ←
+    alloc.vec.from_elem_global packet_store.Bucket.Insts.CoreCloneClone
+      packet_store.EMPTY_BUCKET buckets
+  let (old, v1) := core.mem.replace self.buckets v
+  let i1 ← self.shift - 1#u32
+  packet_store.Slab.grow_loop { self with buckets := v1, shift := i1 } old
+    0#usize
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::get]:
+    Source: 'executor/src/packet_store.rs', lines 223:4-231:5 -/
+def packet_store.Slab.get
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64) :
+  Result (Option V)
+  := do
+  let o ← packet_store.Slab.find self payload
+  match o with
+  | none => ok none
+  | some index =>
+    let b ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        packet_store.Bucket) self.buckets index
+    let i ← lift (UScalar.cast .Usize b.slot)
+    let s ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        (packet_store.Slot V)) self.slots i
+    match s with
+    | packet_store.Slot.Full value => ok (some value)
+    | packet_store.Slot.Vacant _ => fail panic
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::get_mut]:
+    Source: 'executor/src/packet_store.rs', lines 234:4-242:5 -/
+def packet_store.Slab.get_mut
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64) :
+  Result ((Option V) × (Option V → packet_store.Slab V))
+  := do
+  let o ← packet_store.Slab.find self payload
+  match o with
+  | none => let back := fun o1 => self
+            ok (none, back)
+  | some index =>
+    let b ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        packet_store.Bucket) self.buckets index
+    let i ← lift (UScalar.cast .Usize b.slot)
+    let (s, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+        (packet_store.Slot V)) self.slots i
+    match s with
+    | packet_store.Slot.Full value =>
+      let back :=
+        fun o1 =>
+          let t := match o1 with
+                   | some t1 => t1
+                   | _ => value
+          let v := index_mut_back (packet_store.Slot.Full t)
+          { self with slots := v }
+      ok (some value, back)
+    | packet_store.Slot.Vacant _ => fail panic
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::insert]:
+    Source: 'executor/src/packet_store.rs', lines 245:4-275:5 -/
+def packet_store.Slab.insert
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64) (value : V) :
+  Result ((Option V) × (packet_store.Slab V))
+  := do
+  let o ← packet_store.Slab.find self payload
+  match o with
+  | none =>
+    let i ← self.len + 1#usize
+    let i1 ← i * 2#usize
+    let i2 := alloc.vec.Vec.len self.buckets
+    let self1 ← if i1 > i2
+                  then packet_store.Slab.grow self
+                  else ok self
+    let slot := alloc.vec.Vec.len self1.slots
+    let i3 ← lift (UScalar.cast .Usize packet_store.EMPTY)
+    massert ((¬ (self1.free = packet_store.NO_SLOT)) || (slot < i3))
+    if self1.free = packet_store.NO_SLOT
+    then
+      let v ← alloc.vec.Vec.push self1.slots (packet_store.Slot.Full value)
+      let slot1 ← lift (UScalar.cast .U32 slot)
+      let self2 ←
+        packet_store.Slab.place { self1 with slots := v } payload slot1
+      let i4 ← self2.len + 1#usize
+      ok (none, { self2 with len := i4 })
+    else
+      let i4 ← lift (UScalar.cast .Usize self1.free)
+      let (s, index_mut_back) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+          (packet_store.Slot V)) self1.slots i4
+      let (s1, s2) := core.mem.replace s (packet_store.Slot.Full value)
+      match s1 with
+      | packet_store.Slot.Full _ => fail panic
+      | packet_store.Slot.Vacant next =>
+        let v := index_mut_back s2
+        let self2 ←
+          packet_store.Slab.place { self1 with slots := v, free := next }
+            payload self1.free
+        let i5 ← self2.len + 1#usize
+        ok (none, { self2 with len := i5 })
+  | some index =>
+    let b ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        packet_store.Bucket) self.buckets index
+    let slot ← lift (UScalar.cast .Usize b.slot)
+    let (s, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+        (packet_store.Slot V)) self.slots slot
+    let (s1, s2) := core.mem.replace s (packet_store.Slot.Full value)
+    match s1 with
+    | packet_store.Slot.Full old =>
+      let v := index_mut_back s2
+      ok (some old, { self with slots := v })
+    | packet_store.Slot.Vacant _ => fail panic
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::remove]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 295:16-306:17 -/
+@[rust_loop]
+def packet_store.Slab.remove_loop
+  (v : alloc.vec.Vec packet_store.Bucket) (i : Std.U32) (hole : Std.Usize)
+  (mask : Std.Usize) (next : Std.Usize) :
+  Result ((alloc.vec.Vec packet_store.Bucket) × Std.Usize)
+  := do
+  let b ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+      packet_store.Bucket) v next
+  if b.slot != packet_store.EMPTY
+  then
+    let home ← packet_store.bucket_of b.payload i
+    let i1 ← lift (core.num.Usize.wrapping_sub home hole)
+    let to_home ← lift (i1 &&& mask)
+    let i2 ← lift (core.num.Usize.wrapping_sub next hole)
+    let to_next ← lift (i2 &&& mask)
+    let (v1, hole1) ←
+      if to_home = 0#usize
+      then
+        do
+        let (_, index_mut_back) ←
+          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+            packet_store.Bucket) v hole
+        let v2 := index_mut_back b
+        ok (v2, next)
+      else
+        if to_home > to_next
+        then
+          do
+          let (_, index_mut_back) ←
+            alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+              packet_store.Bucket) v hole
+          let v2 := index_mut_back b
+          ok (v2, next)
+        else ok (v, hole)
+    let i3 ← next + 1#usize
+    let next1 ← lift (i3 &&& mask)
+    packet_store.Slab.remove_loop v1 i hole1 mask next1
+  else ok (v, hole)
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::Slab<V>}::remove]:
+    Source: 'executor/src/packet_store.rs', lines 278:4-312:5 -/
+def packet_store.Slab.remove
+  {V : Type _} (self : packet_store.Slab V) (payload : Std.U64) :
+  Result ((Option V) × (packet_store.Slab V))
+  := do
+  let o ← packet_store.Slab.find self payload
+  match o with
+  | none => ok (none, self)
+  | some hole =>
+    let b ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        packet_store.Bucket) self.buckets hole
+    let i ← lift (UScalar.cast .Usize b.slot)
+    let (s, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+        (packet_store.Slot V)) self.slots i
+    let (s1, s2) := core.mem.replace s (packet_store.Slot.Vacant self.free)
+    match s1 with
+    | packet_store.Slot.Full value =>
+      let i1 ← self.len - 1#usize
+      let v := index_mut_back s2
+      let mask ←
+        packet_store.Slab.mask
+          { self with len := i1, slots := v, free := b.slot }
+      let i2 ← hole + 1#usize
+      let next ← lift (i2 &&& mask)
+      let (v1, hole1) ←
+        packet_store.Slab.remove_loop self.buckets self.shift hole mask next
+      let (_, index_mut_back1) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+          packet_store.Bucket) v1 hole1
+      let v2 := index_mut_back1 packet_store.EMPTY_BUCKET
+      ok (some value,
+        { self with buckets := v2, len := i1, slots := v, free := b.slot })
+    | packet_store.Slot.Vacant _ => fail panic
+
+/-- [days_executor::packet_store::{impl core::default::Default for days_executor::packet_store::PacketStore<V>}::default]:
+    Source: 'executor/src/packet_store.rs', lines 316:4-318:5
+    Visibility: public -/
+def packet_store.PacketStore.Insts.CoreDefaultDefault.default
+  (V : Type _) : Result (packet_store.PacketStore V) := do
+  ok (packet_store.Repr.Small (alloc.vec.Vec.new V))
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::new]:
+    Source: 'executor/src/packet_store.rs', lines 322:4-324:5 -/
+def packet_store.PacketStore.new
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) :
+  Result (packet_store.PacketStore V)
+  := do
+  packet_store.PacketStore.Insts.CoreDefaultDefault.default V
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::get]:
+    Source: 'executor/src/packet_store.rs', lines 327:4-332:5 -/
+def packet_store.PacketStore.get
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.PacketStore V)
+  (payload : event.PayloadId) :
+  Result (Option V)
+  := do
+  match self with
+  | packet_store.Repr.Small list =>
+    packet_store.Assoc.get ResidentInst coremarkerCopyInst list payload
+  | packet_store.Repr.Large slab => packet_store.Slab.get slab payload
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::get_mut]:
+    Source: 'executor/src/packet_store.rs', lines 343:4-348:5 -/
+def packet_store.PacketStore.get_mut
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.PacketStore V)
+  (payload : event.PayloadId) :
+  Result ((Option V) × (Option V → packet_store.PacketStore V))
+  := do
+  match self with
+  | packet_store.Repr.Small list =>
+    let (o, get_mut_back) ←
+      packet_store.Assoc.get_mut ResidentInst coremarkerCopyInst list payload
+    let back :=
+      fun o1 => let list1 := get_mut_back o1
+                packet_store.Repr.Small list1
+    ok (o, back)
+  | packet_store.Repr.Large slab =>
+    let (o, get_mut_back) ← packet_store.Slab.get_mut slab payload
+    let back :=
+      fun o1 => let slab1 := get_mut_back o1
+                packet_store.Repr.Large slab1
+    ok (o, back)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::contains_key]:
+    Source: 'executor/src/packet_store.rs', lines 351:4-353:5 -/
+def packet_store.PacketStore.contains_key
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.PacketStore V)
+  (payload : event.PayloadId) :
+  Result Bool
+  := do
+  let o ←
+    packet_store.PacketStore.get ResidentInst coremarkerCopyInst self payload
+  ok (core.option.Option.is_some o)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::insert]: loop 0:
+    Source: 'executor/src/packet_store.rs', lines 371:16-375:17 -/
+@[rust_loop]
+def packet_store.PacketStore.insert_loop
+  {V : Type _} (ResidentInst : packet_store.Resident V)
+  (list : packet_store.Assoc V) (slab : packet_store.Slab V)
+  (index : Std.Usize) :
+  Result (packet_store.Slab V)
+  := do
+  let i := alloc.vec.Vec.len list
+  if index < i
+  then
+    let old ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice V) list index
+    let pi ← ResidentInst.payload old
+    let (_, slab1) ← packet_store.Slab.insert slab pi old
+    let index1 ← index + 1#usize
+    packet_store.PacketStore.insert_loop ResidentInst list slab1 index1
+  else ok slab
+partial_fixpoint
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::insert]:
+    Source: 'executor/src/packet_store.rs', lines 359:4-382:5 -/
+def packet_store.PacketStore.insert
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.PacketStore V) (packet : V) :
+  Result ((Option V) × (packet_store.PacketStore V))
+  := do
+  let payload ← ResidentInst.payload packet
+  match self with
+  | packet_store.Repr.Small list =>
+    let i := alloc.vec.Vec.len list
+    if i < packet_store.SMALL_LIMIT
+    then
+      let (o, a) ←
+        packet_store.Assoc.insert ResidentInst coremarkerCopyInst list packet
+      ok (o, packet_store.Repr.Small a)
+    else
+      let (o, get_mut_back) ←
+        packet_store.Assoc.get_mut ResidentInst coremarkerCopyInst list payload
+      match o with
+      | none =>
+        let s ← packet_store.Slab.new V
+        let list1 := get_mut_back none
+        let slab ←
+          packet_store.PacketStore.insert_loop ResidentInst list1 s 0#usize
+        let (_, slab1) ← packet_store.Slab.insert slab payload packet
+        ok (none, packet_store.Repr.Large slab1)
+      | some old =>
+        let (t, old1) := core.mem.replace old packet
+        let list1 := get_mut_back (some old1)
+        ok (some t, packet_store.Repr.Small list1)
+  | packet_store.Repr.Large slab =>
+    let (o, slab1) ← packet_store.Slab.insert slab payload packet
+    ok (o, packet_store.Repr.Large slab1)
+
+/-- [days_executor::packet_store::{days_executor::packet_store::PacketStore<V>}::remove]:
+    Source: 'executor/src/packet_store.rs', lines 385:4-397:5 -/
+def packet_store.PacketStore.remove
+  {V : Type _} (ResidentInst : packet_store.Resident V) (coremarkerCopyInst :
+  core.marker.Copy V) (self : packet_store.PacketStore V)
+  (payload : event.PayloadId) :
+  Result ((Option V) × (packet_store.PacketStore V))
+  := do
+  match self with
+  | packet_store.Repr.Small list =>
+    let (removed, list1) ←
+      packet_store.Assoc.remove ResidentInst coremarkerCopyInst list payload
+    ok (removed, packet_store.Repr.Small list1)
+  | packet_store.Repr.Large slab =>
+    let (removed, slab1) ← packet_store.Slab.remove slab payload
+    if slab1.len = 0#usize
+    then ok (removed, packet_store.Repr.Small (alloc.vec.Vec.new V))
+    else ok (removed, packet_store.Repr.Large slab1)
+
 /-- [days_executor::roce::packet_size]:
     Source: 'executor/src/roce.rs', lines 18:0-25:1 -/
 def roce.packet_size
@@ -2188,7 +2818,7 @@ def scalar.pfc.egress.record
       ok (true, sink1)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2031:4-2044:5 -/
+    Source: 'executor/src/scalar.rs', lines 2032:4-2045:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -3106,7 +3736,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3274:0-3296:1 -/
+    Source: 'executor/src/scalar.rs', lines 3221:0-3243:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -3117,7 +3747,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3260:0-3270:1 -/
+    Source: 'executor/src/scalar.rs', lines 3207:0-3217:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -3252,7 +3882,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3299:0-3308:1 -/
+    Source: 'executor/src/scalar.rs', lines 3246:0-3255:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -3388,7 +4018,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3544:37-3544:60 -/
+    Source: 'executor/src/scalar.rs', lines 3491:37-3491:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -3398,7 +4028,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3544:37-3544:60 -/
+    Source: 'executor/src/scalar.rs', lines 3491:37-3491:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -3409,7 +4039,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3543:44-3543:74 -/
+    Source: 'executor/src/scalar.rs', lines 3490:44-3490:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -3418,7 +4048,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3543:44-3543:74 -/
+    Source: 'executor/src/scalar.rs', lines 3490:44-3490:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -3429,7 +4059,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3510:0-3551:1 -/
+    Source: 'executor/src/scalar.rs', lines 3457:0-3498:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -4755,7 +5385,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3399:0-3453:1 -/
+    Source: 'executor/src/scalar.rs', lines 3346:0-3400:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -6558,7 +7188,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3174:0-3193:1 -/
+    Source: 'executor/src/scalar.rs', lines 3121:0-3140:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -6588,7 +7218,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3164:8-3164:69 -/
+    Source: 'executor/src/scalar.rs', lines 3111:8-3111:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -6597,7 +7227,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3164:8-3164:69 -/
+    Source: 'executor/src/scalar.rs', lines 3111:8-3111:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -6606,7 +7236,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3149:0-3170:1 -/
+    Source: 'executor/src/scalar.rs', lines 3096:0-3117:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -7186,7 +7816,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1496:0-1502:1 -/
+    Source: 'executor/src/scalar.rs', lines 1497:0-1503:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -7260,8 +7890,241 @@ def scalar.record.fifo
         paused_priorities := listed
       })
 
+/-- [days_executor::scalar::residency::enter]:
+    Source: 'executor/src/scalar/residency.rs', lines 22:0-37:1 -/
+def scalar.residency.enter
+  {T0 : Type _} (StoreInst : scalar.residency.Store T0) (packets : T0)
+  (packet : image.PacketDescriptor) (source_time_ns : Option Std.U64) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let b ← StoreInst.contains packets packet.id
+  if b
+  then
+    ok (core.result.Result.Err (scalar.ExecutionError.DuplicatePayload
+      packet.id), packets)
+  else
+    let (_, packets1) ←
+      StoreInst.insert packets
+        {
+          descriptor := packet,
+          source_time_ns,
+          transmitters := 0#u64,
+          terminal := false
+        }
+    ok (core.result.Result.Ok (), packets1)
+
+/-- [days_executor::scalar::residency::start]:
+    Source: 'executor/src/scalar/residency.rs', lines 41:0-54:1 -/
+def scalar.residency.start
+  {T0 : Type _} (StoreInst : scalar.residency.Store T0) (packets : T0)
+  (node : event.NodeId) (payload : event.PayloadId) :
+  Result ((core.result.Result image.PacketDescriptor scalar.ExecutionError) ×
+    T0)
+  := do
+  let (o, get_mut_back) ← StoreInst.get_mut packets payload
+  match o with
+  | none =>
+    let packets1 := get_mut_back none
+    ok (core.result.Result.Err (scalar.ExecutionError.UnknownPacket payload),
+      packets1)
+  | some packet =>
+    let o1 ← lift (U64.checked_add packet.transmitters 1#u64)
+    let r ←
+      core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow node)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let packets1 := get_mut_back (some { packet with transmitters := val })
+      ok (core.result.Result.Ok packet.descriptor, packets1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          image.PacketDescriptor (core.convert.FromSame scalar.ExecutionError)
+          residual
+      let packets1 := get_mut_back o
+      ok (r1, packets1)
+
+/-- [days_executor::scalar::residency::finish]:
+    Source: 'executor/src/scalar/residency.rs', lines 60:0-82:1 -/
+def scalar.residency.finish
+  {T0 : Type _} (StoreInst : scalar.residency.Store T0) (packets : T0)
+  (node : event.NodeId) (payload : event.PayloadId) (partitioned : Bool) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let (o, get_mut_back) ← StoreInst.get_mut packets payload
+  match o with
+  | none =>
+    let packets1 := get_mut_back none
+    ok (core.result.Result.Err (scalar.ExecutionError.UnknownPacket payload),
+      packets1)
+  | some packet =>
+    let o1 ← lift (U64.checked_sub packet.transmitters 1#u64)
+    let r ←
+      core.option.Option.ok_or o1 (scalar.ExecutionError.UnexpectedTxComplete
+        node none payload)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      if val = 0#u64
+      then
+        if packet.terminal
+        then
+          let packets1 :=
+            get_mut_back (some { packet with transmitters := val })
+          let (_, packets2) ← StoreInst.remove packets1 payload
+          ok (core.result.Result.Ok (), packets2)
+        else
+          if partitioned
+          then
+            let packets1 :=
+              get_mut_back (some { packet with transmitters := val })
+            let (_, packets2) ← StoreInst.remove packets1 payload
+            ok (core.result.Result.Ok (), packets2)
+          else
+            let packets1 :=
+              get_mut_back (some { packet with transmitters := val })
+            ok (core.result.Result.Ok (), packets1)
+      else
+        let packets1 := get_mut_back (some { packet with transmitters := val })
+        ok (core.result.Result.Ok (), packets1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      let packets1 := get_mut_back o
+      ok (r1, packets1)
+
+/-- [days_executor::scalar::residency::terminal]:
+    Source: 'executor/src/scalar/residency.rs', lines 87:0-99:1 -/
+def scalar.residency.terminal
+  {T0 : Type _} (StoreInst : scalar.residency.Store T0) (packets : T0)
+  (payload : event.PayloadId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × T0)
+  := do
+  let (o, get_mut_back) ← StoreInst.get_mut packets payload
+  match o with
+  | none =>
+    let packets1 := get_mut_back none
+    ok (core.result.Result.Err (scalar.ExecutionError.UnknownPacket payload),
+      packets1)
+  | some packet =>
+    if packet.transmitters = 0#u64
+    then
+      let packets1 := get_mut_back (some { packet with terminal := true })
+      let (_, packets2) ← StoreInst.remove packets1 payload
+      ok (core.result.Result.Ok (), packets2)
+    else
+      let packets1 := get_mut_back (some { packet with terminal := true })
+      ok (core.result.Result.Ok (), packets1)
+
+/-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
+    Source: 'executor/src/scalar.rs', lines 1323:4-1325:5 -/
+def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
+  (self : scalar.ResidentPacket) : Result event.PayloadId := do
+  ok self.descriptor.id
+
+/-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
+    Source: 'executor/src/scalar.rs', lines 1321:0-1326:1 -/
+@[reducible]
+def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
+  packet_store.Resident scalar.ResidentPacket := {
+  payload :=
+    scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
+}
+
+/-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
+    Source: 'executor/src/scalar.rs', lines 1313:9-1313:14
+    Visibility: public -/
+def scalar.ResidentPacket.Insts.CoreCloneClone.clone
+  (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
+  ok self
+
+/-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
+    Source: 'executor/src/scalar.rs', lines 1313:9-1313:14 -/
+@[reducible]
+def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
+  scalar.ResidentPacket := {
+  clone := scalar.ResidentPacket.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
+    Source: 'executor/src/scalar.rs', lines 1313:16-1313:20 -/
+@[reducible]
+def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
+  scalar.ResidentPacket := {
+  cloneInst := scalar.ResidentPacket.Insts.CoreCloneClone
+}
+
+/-- [days_executor::scalar::residency::{impl days_executor::scalar::residency::Store for days_executor::packet_store::PacketStore<days_executor::scalar::ResidentPacket>}::remove]:
+    Source: 'executor/src/scalar/residency.rs', lines 118:4-120:5 -/
+def
+  packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.remove
+  (self : packet_store.PacketStore scalar.ResidentPacket)
+  (payload : event.PayloadId) :
+  Result ((Option scalar.ResidentPacket) × (packet_store.PacketStore
+    scalar.ResidentPacket))
+  := do
+  packet_store.PacketStore.remove
+    scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+    scalar.ResidentPacket.Insts.CoreMarkerCopy self payload
+
+/-- [days_executor::scalar::residency::{impl days_executor::scalar::residency::Store for days_executor::packet_store::PacketStore<days_executor::scalar::ResidentPacket>}::insert]:
+    Source: 'executor/src/scalar/residency.rs', lines 113:4-115:5 -/
+def
+  packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.insert
+  (self : packet_store.PacketStore scalar.ResidentPacket)
+  (packet : scalar.ResidentPacket) :
+  Result ((Option scalar.ResidentPacket) × (packet_store.PacketStore
+    scalar.ResidentPacket))
+  := do
+  packet_store.PacketStore.insert
+    scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+    scalar.ResidentPacket.Insts.CoreMarkerCopy self packet
+
+/-- [days_executor::scalar::residency::{impl days_executor::scalar::residency::Store for days_executor::packet_store::PacketStore<days_executor::scalar::ResidentPacket>}::get_mut]:
+    Source: 'executor/src/scalar/residency.rs', lines 108:4-110:5 -/
+def
+  packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.get_mut
+  (self : packet_store.PacketStore scalar.ResidentPacket)
+  (payload : event.PayloadId) :
+  Result ((Option scalar.ResidentPacket) × (Option scalar.ResidentPacket →
+    packet_store.PacketStore scalar.ResidentPacket))
+  := do
+  packet_store.PacketStore.get_mut
+    scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+    scalar.ResidentPacket.Insts.CoreMarkerCopy self payload
+
+/-- [days_executor::scalar::residency::{impl days_executor::scalar::residency::Store for days_executor::packet_store::PacketStore<days_executor::scalar::ResidentPacket>}::contains]:
+    Source: 'executor/src/scalar/residency.rs', lines 103:4-105:5 -/
+def
+  packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.contains
+  (self : packet_store.PacketStore scalar.ResidentPacket)
+  (payload : event.PayloadId) :
+  Result Bool
+  := do
+  packet_store.PacketStore.contains_key
+    scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
+    scalar.ResidentPacket.Insts.CoreMarkerCopy self payload
+
+/-- Trait implementation: [days_executor::scalar::residency::{impl days_executor::scalar::residency::Store for days_executor::packet_store::PacketStore<days_executor::scalar::ResidentPacket>}]
+    Source: 'executor/src/scalar/residency.rs', lines 101:0-121:1 -/
+@[reducible]
+def
+  packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore
+  : scalar.residency.Store (packet_store.PacketStore scalar.ResidentPacket)
+  := {
+  contains :=
+    packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.contains
+  get_mut :=
+    packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.get_mut
+  insert :=
+    packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.insert
+  remove :=
+    packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.remove
+}
+
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2987:0-2993:1 -/
+    Source: 'executor/src/scalar.rs', lines 2934:0-2940:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -8416,7 +9279,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1505:0-1513:1 -/
+    Source: 'executor/src/scalar.rs', lines 1506:0-1514:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -8441,7 +9304,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1516:0-1539:1 -/
+    Source: 'executor/src/scalar.rs', lines 1517:0-1540:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -8478,7 +9341,7 @@ def scalar.sp_record
       scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1556:0-1563:1 -/
+    Source: 'executor/src/scalar.rs', lines 1557:0-1564:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
