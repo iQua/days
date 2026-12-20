@@ -29,6 +29,14 @@ checkpoints and image-API generators.
   and the next emission `SourceSpec.Rate.after`; it records the typed
   `RateTransitionRecord` of the tick. A stale token returns `None` only when
   the premise fails. `Err` is an overflow.
+- `rate_guarded` shows that, under the same premises, the shipped tick
+  agrees with `LeanGuard.Days.Semantics.Rate.tick`, the quanta tick that
+  LeanGuard replays over the rate transition records
+  (`MechanismEventLog.checkRow`) and over the senders that
+  `certificate_capture/transport.rs` captures (`Sources.lean`): the bytes
+  sent, the bytes and credit after the tick, the next status and deadline,
+  and the packet count. The capture's text format is tested
+  (`leanguard_capture_transport`).
 - `position_eq` runs the extracted injection position
   (`scalar::source::position`) on any queue given as two slices in order,
   with a store read `Reads` that returns each resident packet: a control
@@ -75,13 +83,18 @@ checkpoints and image-API generators.
   differ, and its next tick then errors with `CounterOverflow`. A run keeps
   a pending source's credit below one packet's cost, which validation
   bounds by `u128::MAX + 1 - tick`.
-- Lowering is not proved to produce admitted images; validation runs
-  before every execution, so a lowered source reaches the steps only
-  through `constant_admitted`. Lowering never builds a `Rate` generator.
-- The remaining pacing-tick and executable-packet bounds
-  (`remaining_rate_pacing_ticks`, `rate_packets_within_ticks`) size device
-  capacity and the payload sequence space. They are resource bounds, not
-  part of the per-step claim; a run-level no-overflow result belongs to D1.
+- **Open (H1 remainder).** Lowering (`src/scenario/compile.rs`) is not
+  proved to build admitted constant sources (`SourceSpec.Constant.Consistent`
+  with no emissions, the matching initial packet and first event).
+  Validation runs before every execution, so a lowered source reaches the
+  steps only through `constant_admitted`. Lowering never builds a `Rate`
+  generator.
+- **Open (H1 remainder).** The remaining pacing-tick and executable-packet
+  bounds (`remaining_rate_pacing_ticks`, `rate_packets_within_ticks`,
+  `rate_payload_allocations`, in `num-bigint`) are not proved against
+  `SourceSpec.Rate.RemainingTicks`. They size device capacity and the
+  payload sequence space; the proved steps return `Err` on a payload
+  sequence or counter overflow instead of taking a wrong step.
 
 ## Checks
 
