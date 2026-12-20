@@ -1,6 +1,13 @@
-imports = ["Proof.Roce.Admission", "Proof.Roce.ReceiverRow", "Proof.Roce.Stale", "Proof.Roce.Timeout"]
+imports = ["Proof.Roce.Opening", "Proof.Roce.Admission", "Proof.Roce.ReceiverRow", "Proof.Roce.Stale", "Proof.Roce.Timeout"]
 checks = []
 results = [
+  "RoceProof.Setup.fixed_rate_refines",
+  "RoceProof.Setup.dcqcn_pacer_refines",
+  "RoceProof.Setup.packet_count_roce",
+  "RoceProof.Setup.line_rate_refines",
+  "RoceProof.Setup.paced_refines",
+  "RoceProof.Setup.opening_refines",
+  "RoceProof.Setup.receiver_opening_refines",
   "RoceProof.receive_refines",
   "RoceProof.receive_overflow",
   "RoceProof.fits_of_valid",
