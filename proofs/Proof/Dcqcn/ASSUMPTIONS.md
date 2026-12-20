@@ -1,6 +1,7 @@
 # DCQCN at the hosts of an unreliable flow
 
-[The specification](HostSpec.lean) and the [threat model](../../THREAT_MODEL.md)
+[The host steps](HostSpec.lean), [the remaining grid and trace contract](CoverageSpec.lean)
+and the [threat model](../../THREAT_MODEL.md)
 apply. The controller is the Mellanox-form reaction point of
 `LeanGuard.Days.Dcqcn` (`materialize`, `onFeedback`, `settle`); the pacer is
 the rate source of `SourceSpec.Rate` (Source group). The unit is one
@@ -56,19 +57,28 @@ admission establishes `Admitted` is open (below).
 
 ## Premises
 
-- `Admitted g d`: the generator's kind is `Dcqcn d`; `validConfig` and
-  `validState` of the controller (alpha in Q63 `0..=1`, the stage bound,
-  both rates in `[rateFloor, maximum]`, pristine until armed); denominator
-  one; the rate mirror equals the controller's current rate; at most the
-  total sent; a pending status is the prediction at the current rate; and
-  room for one tick at the maximum rate in `u128`.
-- The tick also needs `credit + k · maximum · interval ≤ u128::MAX`, with
-  `k = 2` when a successor tick falls by the stop time and `k = 1`
-  otherwise. The validator checks
-  `credit + maximum · interval · ticks_left ≤ u128::MAX` with the grid's
-  remaining ticks `(stop − departure) / interval + 1`, which is at least 2
-  exactly when a successor tick falls by the stop; that this check implies
-  the premise is part of the open admission theorem.
+- `Admitted g d stop` requires kind `Dcqcn d`, a valid configuration
+  and controller (Q63 alpha in [0,1], bounded stage, both rates in
+  [rateFloor, maximum], pristine until armed), denominator one, a positive
+  pacing interval, a rate mirror equal to the current rate and at most
+  the total bytes sent. A pending deadline must lie at or before the stop
+  and its status must predict the next tick at the current rate.
+- `Room` requires `credit + future · (maximum · interval) ≤ 2^128 − 1`.
+  A pending timer in range has `future = (stop − deadline) / interval + 1`.
+  This covers a deposit for feedback's prediction (`Admitted.deposit`)
+  and the tick plus its next prediction if still in range
+  (`Admitted.tick_room`). A finished or stopped sender has zero deposits.
+  Its credit already fits by type. For example, at 18,000,000,000,000,000,000
+  bps and a 10,000,000,000,000,000,000 ns interval, one deposit less one
+  packet can fit even though a second deposit would overflow. No second
+  deposit executes on the finished sender.
+- **LOW, edited checkpoint.** The shipped validator counts zero future
+  ticks for a pending deadline beyond the stop. An imported pending
+  sender at maximum credit can then pass as blocked because checked
+  addition overflows, while the unbounded prediction is scheduled. The
+  admission and preservation domain excludes exactly this timing case
+  via `InWindow` for pending timers. Fresh producers and the tick's
+  successor rule do not issue such a timer. This adds no refusal.
 - Words: the arithmetic is on `u64`/`u128` values with the Q63 alpha of
   `LeanGuard.Days.Dcqcn` (`wide_bound`, `try_from_saturates`).
 
@@ -77,8 +87,8 @@ admission establishes `Admitted` is open (below).
 `tests/dcqcn_witness.rs` runs `configs/dcqcn/dcqcn_single_flow.toml` and
 captures every transition of the sender with its controller record
 (22 steps: 20 ticks, two CNPs). `CheckDcqcn.lean` requires them to equal
-`DcqcnWitness.captured`; `DcqcnWitness.applies` checks that every tick meets
-the premises above, that its pacer is the specification's rate tick at the
+`DcqcnWitness.captured`; `DcqcnWitness.applies` checks the premises above on both
+sides of each live step, that its pacer is the specification's rate tick at the
 record's rate with the next emission of `Rate.after`, that its bound is
 `now + 1` and its freeze flag `¬ pending`, and that every live CNP meets the
 premises and re-predicts at the new rate. The manifest pins
