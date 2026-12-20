@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Change one shipped TCP controller expression at a time. Only the named TCP proof may reject it.
+# Change one shipped TCP expression at a time. Only the named TCP proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:reno|1:cubic|1:control) ;;
-  *) echo "usage: $0 [reno|cubic|control]" >&2; exit 2 ;;
+  0:|1:reno|1:cubic|1:control|1:receive|1:ledger|1:admit) ;;
+  *) echo "usage: $0 [reno|cubic|control|receive|ledger|admit]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -40,4 +40,37 @@ if [[ $selected == all || $selected == control ]]; then
   mutate recovery-clear "$tcp" Control.new_ack_refines \
     'if high != 0 && acknowledgment > high {' 'if high != 0 && acknowledgment >= high {' \
     'Type mismatch'
+fi
+
+scalar=executor/src/scalar.rs
+ledger=executor/src/tcp_ledger.rs
+admit=executor/src/validate/tcp.rs
+
+if [[ $selected == all || $selected == receive ]]; then
+  mutate adjacent-before "$scalar" Receive.loop0_spec \
+    'ranges[index].end < start' 'ranges[index].end <= start' 'Type mismatch'
+  mutate touching-join "$scalar" Receive.loop1_spec \
+    'ranges[index].start <= high' 'ranges[index].start < high' 'Type mismatch'
+  mutate frontier-advance "$scalar" Receive.receive_eq \
+    'let next = if low <= frontier {' 'let next = if low < frontier {' "Tactic \`rewrite\` failed"
+fi
+
+if [[ $selected == all || $selected == ledger ]]; then
+  mutate trim-inside "$ledger" Ledger.acknowledge_refines \
+    'if acknowledged_bytes < packet.size_bytes {' 'if acknowledged_bytes <= packet.size_bytes {' \
+    "Tactic \`rewrite\` failed"
+  mutate trim-sequence "$ledger" Ledger.acknowledge_refines \
+    'header.sequence = acknowledgment;' 'header.sequence = sequence;' 'Application type mismatch'
+  mutate record-unmarked "$ledger" Ledger.record_refines \
+    'packet.ecn_marked = false;' 'packet.ecn_marked = true;' '`simp` made no progress'
+fi
+
+if [[ $selected == all || $selected == admit ]]; then
+  mutate range-gap "$admit" Admit.receive_ranges_loop_spec \
+    'if range.start <= previous_end || range.start >= range.end' \
+    'if range.start < previous_end || range.start >= range.end' 'Type mismatch'
+  mutate cover-end "$admit" Admit.tile_loop_spec \
+    'if expected > next_sequence {' 'if expected >= next_sequence {' "Tactic \`rewrite\` failed"
+  mutate trigger-instant "$admit" Admit.trigger_bound_spec \
+    '.checked_add(1)' '.checked_add(2)' 'Application type mismatch'
 fi

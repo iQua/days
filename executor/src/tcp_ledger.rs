@@ -129,26 +129,16 @@ fn normalize_image(
 
 pub(crate) fn seed_segment(
     segments: &mut TcpSegmentLedger,
-    mut packet: PacketDescriptor,
+    packet: PacketDescriptor,
 ) -> Result<(), TcpSegmentConflict> {
     let PacketKind::TcpData(header) = packet.kind else {
         return Ok(());
     };
-    // A checkpoint prefers the live wire descriptor. CE belongs to that copy alone,
-    // including when an imported initial send records the same segment again.
-    packet.ecn_marked = false;
-    let flow_segments = segments.entry(packet.flow).or_default();
-    if let Some(original) = flow_segments.insert(header.sequence, packet) {
-        if original.size_bytes != packet.size_bytes {
-            return Err(TcpSegmentConflict {
-                flow: packet.flow,
-                sequence: header.sequence,
-                original_size_bytes: original.size_bytes,
-                replacement_size_bytes: packet.size_bytes,
-            });
-        }
-    }
-    Ok(())
+    record(
+        segments.entry(packet.flow).or_default(),
+        packet,
+        header.sequence,
+    )
 }
 
 pub(crate) fn acknowledge_segments(
@@ -159,7 +149,84 @@ pub(crate) fn acknowledge_segments(
     let Some(flow_segments) = segments.get_mut(&flow) else {
         return Ok(());
     };
-    let mut unacknowledged = flow_segments.split_off(&acknowledgment);
+    acknowledge(flow_segments, flow, acknowledgment)?;
+    if flow_segments.is_empty() {
+        segments.remove(&flow);
+    }
+    Ok(())
+}
+
+/// The ordered-map operations one flow's segment ledger needs, keyed by sequence number.
+/// `BTreeMap` supplies them; the proofs assume this contract (`Proof/Tcp/ASSUMPTIONS.md`).
+pub(crate) trait Segments {
+    /// Remove and return the entries at or after `sequence`.
+    fn split_off(&mut self, sequence: u64) -> Self;
+    /// Remove and return the entry with the greatest sequence.
+    fn pop_last(&mut self) -> Option<(u64, PacketDescriptor)>;
+    /// The entry at `sequence`.
+    fn get(&self, sequence: u64) -> Option<&PacketDescriptor>;
+    /// Store `packet` at `sequence`, returning the entry it replaces.
+    fn insert(&mut self, sequence: u64, packet: PacketDescriptor) -> Option<PacketDescriptor>;
+    /// The entry with the least sequence at or after `sequence`.
+    fn first_from(&self, sequence: u64) -> Option<(u64, &PacketDescriptor)>;
+}
+
+impl Segments for BTreeMap<u64, PacketDescriptor> {
+    #[inline]
+    fn split_off(&mut self, sequence: u64) -> Self {
+        BTreeMap::split_off(self, &sequence)
+    }
+    #[inline]
+    fn pop_last(&mut self) -> Option<(u64, PacketDescriptor)> {
+        BTreeMap::pop_last(self)
+    }
+    #[inline]
+    fn get(&self, sequence: u64) -> Option<&PacketDescriptor> {
+        BTreeMap::get(self, &sequence)
+    }
+    #[inline]
+    fn insert(&mut self, sequence: u64, packet: PacketDescriptor) -> Option<PacketDescriptor> {
+        BTreeMap::insert(self, sequence, packet)
+    }
+    #[inline]
+    fn first_from(&self, sequence: u64) -> Option<(u64, &PacketDescriptor)> {
+        self.range(sequence..)
+            .next()
+            .map(|(&sequence, packet)| (sequence, packet))
+    }
+}
+
+/// Record a sent TCP segment, fresh or retransmitted, at its sequence number. CE belongs to the
+/// live wire copy alone, so the recorded copy is unmarked. A retransmission repeats the size.
+pub(crate) fn record<S: Segments>(
+    flow_segments: &mut S,
+    mut packet: PacketDescriptor,
+    sequence: u64,
+) -> Result<(), TcpSegmentConflict> {
+    // A checkpoint prefers the live wire descriptor. CE belongs to that copy alone,
+    // including when an imported initial send records the same segment again.
+    packet.ecn_marked = false;
+    if let Some(original) = flow_segments.insert(sequence, packet) {
+        if original.size_bytes != packet.size_bytes {
+            return Err(TcpSegmentConflict {
+                flow: packet.flow,
+                sequence,
+                original_size_bytes: original.size_bytes,
+                replacement_size_bytes: packet.size_bytes,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// RFC 9293 §3.10.7.4: a cumulative ACK removes every segment it covers entirely. A segment it
+/// covers in part is trimmed to start at the ACK, as RFC 1122 §4.2.2.15 repacketizes.
+pub(crate) fn acknowledge<S: Segments>(
+    flow_segments: &mut S,
+    flow: FlowId,
+    acknowledgment: u64,
+) -> Result<(), TcpSegmentConflict> {
+    let mut unacknowledged = flow_segments.split_off(acknowledgment);
     if let Some((sequence, mut packet)) = flow_segments.pop_last() {
         let acknowledged_bytes = acknowledgment - sequence;
         if acknowledged_bytes < packet.size_bytes {
@@ -168,7 +235,7 @@ pub(crate) fn acknowledge_segments(
                 unreachable!("TCP segment ledgers contain only TCP data")
             };
             header.sequence = acknowledgment;
-            if let Some(original) = unacknowledged.get(&acknowledgment) {
+            if let Some(original) = unacknowledged.get(acknowledgment) {
                 if original.size_bytes != packet.size_bytes {
                     return Err(TcpSegmentConflict {
                         flow,
@@ -183,8 +250,5 @@ pub(crate) fn acknowledge_segments(
         }
     }
     *flow_segments = unacknowledged;
-    if flow_segments.is_empty() {
-        segments.remove(&flow);
-    }
     Ok(())
 }

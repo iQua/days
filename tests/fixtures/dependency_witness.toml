@@ -1,0 +1,173 @@
+# Dependency witness (proofs/CheckDependency.lean): every completion kind, a seeded all-to-all whose rank 1 sends nothing, compute joins and a send/recv; CI captures each root's and compute stage's entry waits.
+# C5c dependency fixture: host-matched after lists across groups of different sizes and orders,
+# a ring after a compute, two seeded all-to-alls (seed 9: rank 1 sends nothing) after the ring
+# and a compute (a diamond into `expert`, which also names the ring directly), and a send/recv
+# whose receiver joins a later compute with an interleaved all-gather.
+seed = 26
+edges = [[0, 6], [1, 6], [2, 6], [3, 6], [4, 6], [5, 6]]
+hosts = [0, 1, 2, 3, 4, 5]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "fwd"
+hosts = [0, 1, 2, 3]
+duration_ns = 2000
+
+[[compute]]
+name = "g"
+hosts = [0, 1, 2, 3]
+duration_ns = 100
+
+[[compute]]
+name = "ep0"
+hosts = [0, 1]
+duration_ns = 1500
+
+[[compute]]
+name = "ep1"
+hosts = [3, 2]
+duration_ns = 2500
+
+[[compute]]
+name = "pre"
+hosts = [4]
+duration_ns = 700
+
+[[collective]]
+name = "ar"
+collective_type = "RingAllReduce"
+flow_type = "RoCE"
+flow_count = 4
+sources = [0, 1, 2, 3]
+sinks = [1, 2, 3, 0]
+after = "fwd"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[collective]]
+name = "d1"
+collective_type = "AllToAll"
+flow_type = "RoCE"
+flow_count = 4
+sources = [0, 1, 2, 3]
+after = ["ar", "g"]
+
+[collective.alltoall]
+seed = 9
+matrix = 1
+group = 0
+transpose = false
+experts = 4
+topk = 1
+tokens = 2
+bytes_per_copy = 700
+skew = "Uniform"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 1400
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[collective]]
+name = "d2"
+collective_type = "AllToAll"
+flow_type = "RoCE"
+flow_count = 4
+sources = [0, 1, 2, 3]
+after = ["ar", "g"]
+
+[collective.alltoall]
+seed = 9
+matrix = 2
+group = 0
+transpose = false
+experts = 4
+topk = 1
+tokens = 2
+bytes_per_copy = 700
+skew = "Uniform"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 1400
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[compute]]
+name = "expert"
+hosts = [0, 1, 2, 3]
+duration_ns = 1000
+after = ["d1", "d2", "ar"]
+
+[[collective]]
+name = "dp"
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 4
+sources = [0, 2, 1, 3]
+sinks = [2, 1, 3, 0]
+after = ["ep0", "ep1"]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4001
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[collective]]
+name = "p2p"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [4, 5]
+after = "pre"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 3000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "post"
+hosts = [5, 1, 3]
+duration_ns = 800
+after = ["p2p", "dp"]

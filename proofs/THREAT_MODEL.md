@@ -17,6 +17,11 @@ cannot establish that it came from a particular simulation.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
   protocol decisions still require proof.
+- `BTreeMap<u64, PacketDescriptor>` behind the TCP ledger's `Segments`
+  trait, implementing a sorted association list
+  (`TcpProof.Ledger.MapContract`: `split_off`, `pop_last`, `get`,
+  `insert` and `first_from`). `TcpProof.MapModel.contract` shows a sorted
+  list meets it.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -109,13 +114,16 @@ CPU-1 and CPU-16 exercise the same backend.
   arithmetic ranges. Dispatch, route enumeration, the credit grant,
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
-- [TCP congestion control](Proof/Tcp/ASSUMPTIONS.md) has zero known
-  counterexamples for the Reno, NewReno and CUBIC controller events, the
-  constructors and the RTO estimator on validation's controller domain
-  (positive MSS and CUBIC windows within two million segments). The host
-  handlers' inputs and call order are reviewed; the receiver, the segment
-  ledger, the host sender steps and preservation of the domain across
-  events remain open in the TCP row.
+- [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for the
+  Reno, NewReno and CUBIC controller events, the constructors and the RTO
+  estimator on validation's controller domain (positive MSS and CUBIC
+  windows within two million segments), which every event preserves; for
+  the receiver's range merge on canonical receivers; for the segment
+  ledger's record and cumulative-ACK steps on validation's queue domain,
+  which they preserve; and for validation's receiver, ledger-cover and
+  finite-run bound checks. The ledger relies on the `BTreeMap` contract
+  above. The host handlers' inputs and call order are reviewed, and the
+  host sender and receiver steps remain open in the TCP row (H4c).
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
@@ -143,11 +151,16 @@ CPU-1 and CPU-16 exercise the same backend.
   identity, nodes, priority and feedback class; and for the dependency
   rules, the cycle check and, in an admissible plan, every root's and
   compute stage's entry waits.
-  The resolved group table, the seeded matrix, sorting, the seeded table's
-  own admission and the configured hosts are boundary traits. Up to `2^31`
-  ranks and channels is a documented limit. Collective IDs, the flow sort,
-  the group-name table, the single-server fold's names and the partition
-  validator are outside it.
+  Group resolution accepts exactly the admissible plans (unnamed
+  collectives' lists checked against them); collective and
+  compute identities, duplicate ordinals, the seeded and stream tables, the
+  canonical flow order, stage joins, the single-server fold's names and the
+  AICB and set declarations are covered too.
+  The resolved group table, the seeded matrix, sorting, binary search, the
+  name table, the seeded table's own admission and the configured hosts are
+  boundary traits. Up to `2^31` ranks and channels is a documented limit.
+  The executor's partition check accepts exactly the aggregates that form
+  the specified partition; its map glue and the seeded-table check are tested.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of

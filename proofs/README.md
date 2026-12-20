@@ -377,11 +377,23 @@ and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
 specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
 meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
 each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
+[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans (unnamed collectives' lists checked against them),
+[the single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
+`after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
+`j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
+[the flow order and joins](Proof/Collective/Joins.lean) check the canonical order and store
+each stage's predecessors as ascending distinct runs, and [the declarations](Proof/Collective/Declare.lean)
+name a typed workload's operations `@i` with their hosts, `after` names, ring-next sinks and
+chunk choice and give a set's members their rows, against [the flow](Proof/Collective/FlowSpec.lean)
+and [workload](Proof/Collective/WorkloadSpec.lean) specifications.
+[The executor's partition check](Proof/Collective/Partition.lean) records each stage and accepts
+a collective exactly when its stages form [the specified partition](Proof/Collective/PartitionSpec.lean).
 The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, group-table, matrix,
-admission-tool and node boundaries, the `2^31` rank and channel limits and the
-remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
+admission-tool, node, name-table, ordinal and join boundaries, the `2^31` rank and channel
+limits and the remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
 of every algorithm and chunk policy, the fixture's seven declarations and its
-89 descriptors. Run `./proofs/mutate-collective.sh` separately for the mutation
+89 descriptors, and [39 live entry waits](Proof/Collective/DependencyWitness.lean) of an
+admissible 12-group plan. Run `./proofs/mutate-collective.sh` separately for the mutation
 tests.
 
 ## Strict priority
@@ -429,11 +441,26 @@ constructors compute the specification's state exactly. `update_rto_ns`
 computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
 the exact radicand.
 
+Every controller event keeps validation's controller domain
+([Domain](Proof/Tcp/Domain.lean)). The [byte-stream specification](Proof/Tcp/Stream.lean),
+written from RFC 9293 and RFC 1122, covers the receiver and the sender's
+retransmission queue: the shipped receive merge
+(`scalar::tcp_receive_range`) holds exactly the old bytes and the segment's in
+canonical form ([Receive](Proof/Tcp/Receive.lean)); the ledger steps
+(`tcp_ledger::{record, acknowledge}`, generic over the ordered-map trait
+`Segments`) record a sent segment and remove entirely acknowledged segments,
+trimming a partly acknowledged one ([Ledger](Proof/Tcp/Ledger.lean)); and
+validation's checks in `validate/tcp.rs` accept exactly those domains and the
+finite-run bounds that fit 64 bits ([Admit](Proof/Tcp/Admit.lean)).
+
 CI checks [21 transition classes from three real runs](../tests/tcp_witness.rs):
 every recorded state is admitted, and the extracted controller replays each
-transition. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain, the
-handler obligations and what the TCP row still needs. Run
-`./proofs/mutate-tcp.sh` for the semantic mutations.
+transition. It also checks [6 receivers and 54 ledgers from cuts of two real
+runs](../tests/tcp_stream_witness.rs) against the receiver and ledger
+domains and replays them through the extracted merge, ledger steps and
+validation checks. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain,
+the map contract, the handler obligations and what the TCP row still needs.
+Run `./proofs/mutate-tcp.sh` for the semantic mutations.
 
 ## Constant and rational rate sources
 

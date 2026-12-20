@@ -148,3 +148,45 @@ mutate skip-listed "$entries" Follow.follow_one_spec \
 mutate compute-interval "$entries" Entry.compute_loop_spec \
   '                interval_ns: compute.duration_ns,' \
   '                interval_ns: 0,' 'Application type mismatch'
+plan=src/scenario/compile/plan.rs
+identities=src/scenario/compile/identities.rs
+declare=src/scenario/compile/declare.rs
+mutate index-insert "$plan" Plan.index_loop_spec \
+  '        if plan.name(group).is_some() && !names.insert(group) {' \
+  '        if plan.name(group).is_some() && names.insert(group) {' "Tactic \`apply\` failed"
+mutate edges-unnamed "$plan" Plan.check_all_loop_spec \
+  '        if plan.name(group).is_some() && !after.is_empty() {' \
+  '        if !after.is_empty() {' "Tactic \`apply\` failed"
+mutate fold-after "$plan" Fold.fold_loop_spec \
+  '                after: key.after,' \
+  '                after: None,' "Type mismatch"
+mutate resolve-one "$identities" Joins.resolve_spec \
+  '            if count == 1 {' \
+  '            if count == 0 {' "Application type mismatch"
+mutate unordered-self "$identities" Joins.unordered_loop_spec \
+  '        if !order.below(index - 1, index) {' \
+  '        if !order.below(index, index) {' "\`simp\` made no progress"
+mutate record-inbound "$identities" Joins.record_spec \
+  '    let inbound = resolve(ids, &stage.inbound, joins)?;' \
+  '    let inbound = resolve(ids, &stage.local, joins)?;' "unsolved goals"
+mutate dup-reuse "$identities" Identities.collectives_loop_spec \
+  '        duplicates[ordinal as usize] = duplicate + 1;' \
+  '        duplicates[ordinal as usize] = duplicate;' "Application type mismatch"
+mutate id-ordinal "$identities" Identities.collectives_loop_spec \
+  '        let id = index as u64;' \
+  '        let id = ordinal;' "Type mismatch"
+mutate staged-equal "$identities" Identities.collectives_loop_spec \
+  '        if flows.len() != first {' \
+  '        if flows.len() == first {' "Application type mismatch"
+mutate after-first "$declare" Declare.after_names_spec \
+  '        return Some(AfterGroups::One(declare.name(after[0])));' \
+  '        return Some(AfterGroups::One(declare.name(0)));' "unsolved goals"
+mutate ring-last "$declare" Declare.decl_ring_next_spec \
+  '        sinks.push(hosts[0]);' \
+  '        sinks.push(hosts[hosts.len() - 1]);' "\`simp\` made no progress"
+mutate stream-zero "$declare" Declare.record_stream_spec \
+  '    if stream != 0 {' \
+  '    if stream != 1 {' "unsolved goals"
+mutate chunk-uniform "$declare" Declare.collective_spec \
+  '        _ => Some(collective.uniform_floor),' \
+  '        _ => Some(true),' "unsolved goals"

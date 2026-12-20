@@ -4,9 +4,11 @@ mod control;
 mod credit;
 mod dcqcn;
 mod parked;
+mod partitions;
 mod pfc;
 mod source;
 mod sp;
+mod tcp;
 mod wfq;
 
 use pfc::reserve;
@@ -3497,11 +3499,7 @@ fn validate_generators(
 
 #[derive(Clone)]
 struct CollectivePartitionState {
-    algorithm: crate::CollectiveAlgorithm,
-    group_size: u32,
-    declared_total_bytes: u64,
-    chunk_policy: crate::CollectiveChunkPolicy,
-    channel_policy: crate::CollectiveChannelPolicy,
+    shape: partitions::Shape,
     /// Stages per channel.
     stages_by_channel: BTreeMap<u32, u64>,
     /// One ring under `EqualRemainderLast`: each owner's chunk and its propagation count.
@@ -3509,6 +3507,76 @@ struct CollectivePartitionState {
     copies_by_owner: BTreeMap<u32, u64>,
     /// Every other policy: the chunk bytes of each stage.
     chunk_sizes: BTreeSet<u64>,
+}
+
+impl partitions::Tally for CollectivePartitionState {
+    fn stage(&mut self, channel: u32) {
+        *self.stages_by_channel.entry(channel).or_default() += 1;
+    }
+
+    fn size(&mut self, bytes: u64) {
+        self.chunk_sizes.insert(bytes);
+    }
+
+    fn bounds(&self, owner: u32) -> Option<(u64, u64)> {
+        self.bounds_by_owner.get(&owner).copied()
+    }
+
+    fn propagate(&mut self, owner: u32, bounds: (u64, u64)) -> bool {
+        self.bounds_by_owner.insert(owner, bounds);
+        let copies = self.copies_by_owner.entry(owner).or_default();
+        match copies.checked_add(1) {
+            Some(more) => {
+                *copies = more;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl partitions::Summary for CollectivePartitionState {
+    fn channels(&self) -> u64 {
+        self.stages_by_channel.len() as u64
+    }
+
+    fn contiguous(&self) -> bool {
+        let channels = self.stages_by_channel.len() as u64;
+        self.stages_by_channel
+            .keys()
+            .copied()
+            .eq(0..u32::try_from(channels).unwrap_or(u32::MAX))
+    }
+
+    fn stages(&self) -> u64 {
+        self.stages_by_channel.values().sum::<u64>()
+    }
+
+    fn every_channel(&self, count: u64) -> bool {
+        self.stages_by_channel
+            .values()
+            .all(|&stages| stages == count)
+    }
+
+    fn every_size(&self, bytes: u64) -> bool {
+        self.chunk_sizes.iter().all(|&size| size == bytes)
+    }
+
+    fn owners(&self) -> u64 {
+        self.bounds_by_owner.len() as u64
+    }
+
+    fn copied(&self) -> u64 {
+        self.copies_by_owner.len() as u64
+    }
+
+    fn every_copy(&self, copies: u64) -> bool {
+        self.copies_by_owner.values().all(|&count| count == copies)
+    }
+
+    fn bounds_of(&self, owner: u32) -> Option<(u64, u64)> {
+        self.bounds_by_owner.get(&owner).copied()
+    }
 }
 
 /// The stage streams name existing stage groups, strictly ascending, each on a stream other than
@@ -3555,10 +3623,7 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
 /// `c` channels has `n (n - 1)` stages per phase. A uniform all-to-all has `n (n - 1)` messages of
 /// `floor(S / n)`; a seeded one at most that many; a send/recv one message of `S`.
 fn validate_collective_partitions(image: &SimulationImage) -> Result<(), ValidationError> {
-    use crate::{
-        CollectiveAlgorithm as Algorithm, CollectiveChannelPolicy as Channels,
-        CollectiveChunkPolicy as Chunk,
-    };
+    use crate::CollectiveChunkPolicy as Chunk;
     let mut collectives = BTreeMap::<u64, CollectivePartitionState>::new();
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let Some(crate::CollectiveStage {
@@ -3572,62 +3637,34 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
             collectives
                 .entry(stage.collective_id)
                 .or_insert_with(|| CollectivePartitionState {
-                    algorithm: stage.algorithm,
-                    group_size: stage.group_size,
-                    declared_total_bytes: stage.declared_total_bytes,
-                    chunk_policy: stage.chunk_policy,
-                    channel_policy: stage.channel_policy,
+                    shape: partitions::Shape {
+                        algorithm: stage.algorithm,
+                        group_size: stage.group_size,
+                        declared_total_bytes: stage.declared_total_bytes,
+                        chunk_policy: stage.chunk_policy,
+                        channel_policy: stage.channel_policy,
+                    },
                     stages_by_channel: BTreeMap::new(),
                     bounds_by_owner: BTreeMap::new(),
                     copies_by_owner: BTreeMap::new(),
                     chunk_sizes: BTreeSet::new(),
                 });
-        if state.algorithm != stage.algorithm
-            || state.group_size != stage.group_size
-            || state.declared_total_bytes != stage.declared_total_bytes
-            || state.chunk_policy != stage.chunk_policy
-            || state.channel_policy != stage.channel_policy
-        {
-            return Err(ValidationError::new(format!(
-                "collective partition {} metadata is inconsistent across propagation stages",
-                stage.collective_id
-            )));
-        }
-        // One ring under `EqualRemainderLast` is checked by owner
-        // below and allocates nothing more; the other forms are counted by channel and size.
-        let one_ring = state.chunk_policy == Chunk::EqualRemainderLast
-            && state.channel_policy == Channels::RingNext;
-        if !one_ring {
-            *state.stages_by_channel.entry(stage.channel).or_default() += 1;
-            state.chunk_sizes.insert(stage.chunk_bytes);
-            continue;
-        }
-        let group_size = u64::from(stage.group_size);
-        let owner_offset = match (stage.algorithm, stage.phase) {
-            (Algorithm::RingAllReduce, crate::CollectivePhase::AllGather) => 2,
-            _ => 1,
-        };
-        let owner = (u64::from(stage.rank) + group_size - u64::from(stage.step) + owner_offset)
-            % group_size;
-        let owner = u32::try_from(owner).expect("collective owner is bounded by u32 group size");
-        let bounds = (stage.chunk_offset_bytes, stage.chunk_bytes);
-        if state
-            .bounds_by_owner
-            .get(&owner)
-            .is_some_and(|expected| *expected != bounds)
-        {
-            return Err(ValidationError::new(format!(
-                "collective partition {} owner {owner} has inconsistent bounds across propagation stages",
-                stage.collective_id
-            )));
-        }
-        state.bounds_by_owner.insert(owner, bounds);
-        let copies = state.copies_by_owner.entry(owner).or_default();
-        *copies = copies.checked_add(1).ok_or_else(|| {
-            ValidationError::new(format!(
-                "collective partition {} propagation count exceeds u32",
-                stage.collective_id
-            ))
+        let shape = state.shape;
+        partitions::observe(&shape, stage, state).map_err(|refusal| {
+            ValidationError::new(match refusal {
+                partitions::Unrecorded::Metadata => format!(
+                    "collective partition {} metadata is inconsistent across propagation stages",
+                    stage.collective_id
+                ),
+                partitions::Unrecorded::Bounds(owner) => format!(
+                    "collective partition {} owner {owner} has inconsistent bounds across propagation stages",
+                    stage.collective_id
+                ),
+                partitions::Unrecorded::Copies => format!(
+                    "collective partition {} propagation count exceeds u32",
+                    stage.collective_id
+                ),
+            })
         })?;
     }
 
@@ -3641,10 +3678,10 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
         || table.iter().any(|entry| {
             collectives
                 .get(&entry.collective_id)
-                .is_none_or(|state| state.chunk_policy != Chunk::Seeded)
+                .is_none_or(|state| state.shape.chunk_policy != Chunk::Seeded)
         })
         || collectives.iter().any(|(collective_id, state)| {
-            state.chunk_policy == Chunk::Seeded
+            state.shape.chunk_policy == Chunk::Seeded
                 && table
                     .binary_search_by_key(collective_id, |entry| entry.collective_id)
                     .is_err()
@@ -3655,96 +3692,27 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
                 .to_owned(),
         ));
     }
-    for (collective_id, state) in collectives {
-        let n = u64::from(state.group_size);
-        let phases = match state.algorithm {
-            Algorithm::RingAllReduce => 2,
-            _ => 1,
-        };
-        let channels = state.stages_by_channel.len() as u64;
-        let contiguous = state
-            .stages_by_channel
-            .keys()
-            .copied()
-            .eq(0..u32::try_from(channels).unwrap_or(u32::MAX));
-        let total = state.declared_total_bytes;
-        let mismatch = |what: &str| {
-            Err(ValidationError::new(format!(
-                "collective partition {collective_id} {what}"
-            )))
-        };
-        match (state.algorithm, state.chunk_policy, state.channel_policy) {
-            (Algorithm::AllToAll, chunk, _) => {
-                let stages = state.stages_by_channel.values().sum::<u64>();
-                let uniform = chunk == Chunk::UniformFloor;
-                if channels != 1
-                    || stages > n * (n - 1)
-                    || uniform
-                        && (stages != n * (n - 1)
-                            || state.chunk_sizes.iter().any(|&bytes| bytes != total / n))
-                {
-                    return mismatch("does not send each ordered pair its floor share");
-                }
-            }
-            (Algorithm::SendRecv, ..) => {
-                if state.stages_by_channel.values().sum::<u64>() != 1
-                    || state.chunk_sizes.iter().any(|&bytes| bytes != total)
-                {
-                    return mismatch("is not one message of its declared size");
-                }
-            }
-            (_, Chunk::UniformFloor, _) => {
-                let bytes = total / n / channels.max(1);
-                if !contiguous
-                    || state.channel_policy == Channels::RingNext && channels != 1
-                    || state
-                        .stages_by_channel
-                        .values()
-                        .any(|&count| count != phases * n * (n - 1))
-                    || state.chunk_sizes.iter().any(|&chunk| chunk != bytes)
-                {
-                    return mismatch("does not send every channel its uniform-floor messages");
-                }
-            }
-            _ => {
-                let expected_copies = phases * (n - 1);
-                if state.bounds_by_owner.len() != state.group_size as usize
-                    || state.copies_by_owner.len() != state.group_size as usize
-                    || state
-                        .copies_by_owner
-                        .values()
-                        .any(|copies| *copies != expected_copies)
-                {
-                    return Err(ValidationError::new(format!(
-                        "collective partition {collective_id} does not propagate every owner exactly {expected_copies} times"
-                    )));
-                }
-                let base = total / n;
-                for (index, (owner, (offset, bytes))) in
-                    state.bounds_by_owner.into_iter().enumerate()
-                {
-                    let owner_u64 = u64::from(owner);
-                    let expected_offset = owner_u64.checked_mul(base).ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "collective partition {collective_id} declared-total offset exceeds u64"
-                        ))
-                    })?;
-                    let expected_bytes = if owner + 1 == state.group_size {
-                        total - expected_offset
-                    } else {
-                        base
-                    };
-                    if usize::try_from(owner).ok() != Some(index)
-                        || offset != expected_offset
-                        || bytes != expected_bytes
-                    {
-                        return Err(ValidationError::new(format!(
-                            "collective partition {collective_id} does not match declared total {total} under EqualRemainderLast at owner {owner}"
-                        )));
-                    }
-                }
-            }
-        }
+    for (collective_id, state) in &collectives {
+        partitions::judge(&state.shape, state).map_err(|refusal| {
+            ValidationError::new(match refusal {
+                partitions::Unpartitioned::Pairs => format!(
+                    "collective partition {collective_id} does not send each ordered pair its floor share"
+                ),
+                partitions::Unpartitioned::Message => format!(
+                    "collective partition {collective_id} is not one message of its declared size"
+                ),
+                partitions::Unpartitioned::Channels => format!(
+                    "collective partition {collective_id} does not send every channel its uniform-floor messages"
+                ),
+                partitions::Unpartitioned::Owners(copies) => format!(
+                    "collective partition {collective_id} does not propagate every owner exactly {copies} times"
+                ),
+                partitions::Unpartitioned::Total(owner) => format!(
+                    "collective partition {collective_id} does not match declared total {} under EqualRemainderLast at owner {owner}",
+                    state.shape.declared_total_bytes
+                ),
+            })
+        })?;
     }
     Ok(())
 }
@@ -3786,22 +3754,21 @@ fn validate_tcp_sequences(
     tcp: &crate::TcpGenerator,
     receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
-    let mut previous_end = receiver.next_expected_sequence;
-    if previous_end > tcp.total_bytes {
-        return Err(ValidationError::new(format!(
+    tcp::receive_ranges(
+        receiver.next_expected_sequence,
+        &receiver.out_of_order,
+        tcp.total_bytes,
+    )
+    .map_err(|refusal| match refusal {
+        tcp::ReceiveRefusal::Frontier => ValidationError::new(format!(
             "flow {:?} TCP receive frontier exceeds total bytes",
             generator.flow
-        )));
-    }
-    for range in &receiver.out_of_order {
-        if range.start <= previous_end || range.start >= range.end || range.end > tcp.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} has a noncanonical TCP receive range {}..{} after byte {}",
-                generator.flow, range.start, range.end, previous_end
-            )));
-        }
-        previous_end = range.end;
-    }
+        )),
+        tcp::ReceiveRefusal::Range { start, end, after } => ValidationError::new(format!(
+            "flow {:?} has a noncanonical TCP receive range {start}..{end} after byte {after}",
+            generator.flow
+        )),
+    })?;
     for packet in flow_index.packets_for_flow(image, generator.flow) {
         let PacketKind::TcpData(header) = packet.kind else {
             continue;
@@ -3845,41 +3812,23 @@ fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), Validation
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
-        let mut expected_sequence = tcp.highest_ack;
-        if let Some(segments) = ledger.get(&generator.flow) {
-            for (&sequence, packet) in segments.range(tcp.highest_ack..tcp.next_sequence) {
-                if sequence != expected_sequence {
-                    return Err(incomplete_tcp_segment_ledger(
-                        generator.flow,
-                        tcp.highest_ack,
-                        tcp.next_sequence,
-                        expected_sequence,
-                    ));
-                }
-                expected_sequence = sequence.checked_add(packet.size_bytes).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} TCP segment at sequence {sequence} overflows the byte sequence domain",
-                        generator.flow
-                    ))
-                })?;
-                if expected_sequence > tcp.next_sequence {
-                    return Err(incomplete_tcp_segment_ledger(
-                        generator.flow,
-                        tcp.highest_ack,
-                        tcp.next_sequence,
-                        sequence,
-                    ));
-                }
-            }
-        }
-        if expected_sequence != tcp.next_sequence {
-            return Err(incomplete_tcp_segment_ledger(
+        tcp::ledger_cover(
+            ledger.get(&generator.flow),
+            tcp.highest_ack,
+            tcp.next_sequence,
+        )
+        .map_err(|gap| match gap {
+            tcp::LedgerGap::Missing(sequence) => incomplete_tcp_segment_ledger(
                 generator.flow,
                 tcp.highest_ack,
                 tcp.next_sequence,
-                expected_sequence,
-            ));
-        }
+                sequence,
+            ),
+            tcp::LedgerGap::Overflow(sequence) => ValidationError::new(format!(
+                "flow {:?} TCP segment at sequence {sequence} overflows the byte sequence domain",
+                generator.flow
+            )),
+        })?;
     }
     Ok(())
 }
@@ -8247,15 +8196,14 @@ fn tcp_trigger_upper_bound(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Option<u64> {
-    let Some(first) = flow_index.first_admissible_event_time_ns else {
-        return Some(0);
-    };
     let extra = flow_index
         .preloaded_tcp_acks(generator.flow)
         .extra_triggers(generator.next_emission.status);
-    (image.stop_time_ns - first)
-        .checked_add(1)?
-        .checked_add(extra)
+    tcp::trigger_bound(
+        image.stop_time_ns,
+        flow_index.first_admissible_event_time_ns,
+        extra,
+    )
 }
 
 /// A Scheduled emission beyond the stop time cannot install a timer in this run.
@@ -8264,22 +8212,18 @@ fn tcp_timer_install_upper_bound(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
-    if matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Finished | GeneratorStatus::Stopped
-    ) {
-        return Ok(0);
-    }
     let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
         return Ok(0);
     };
-    if tcp.highest_ack >= tcp.total_bytes
-        || generator.next_emission.status == GeneratorStatus::Scheduled
-            && generator.next_emission.departure_time_ns > image.stop_time_ns
-    {
-        return Ok(0);
-    }
-    tcp_trigger_upper_bound(image, flow_index, generator).ok_or_else(|| {
+    tcp::install_bound(
+        generator.next_emission.status,
+        generator.next_emission.departure_time_ns,
+        image.stop_time_ns,
+        tcp.highest_ack,
+        tcp.total_bytes,
+        tcp_trigger_upper_bound(image, flow_index, generator),
+    )
+    .ok_or_else(|| {
         ValidationError::new(format!(
             "flow {:?} TCP finite-run timer installation bound exceeds u64",
             generator.flow
@@ -8325,15 +8269,16 @@ fn tcp_attempt_upper_bound(
         return Ok(0);
     }
     let remaining = remaining_generator_packets(generator)?;
-    tcp_trigger_upper_bound(image, flow_index, generator)
-        .and_then(|count| count.checked_mul(2))
-        .and_then(|extra| remaining.checked_add(extra))
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} TCP finite-run attempt bound exceeds u64",
-                generator.flow
-            ))
-        })
+    tcp::attempt_bound(
+        remaining,
+        tcp_trigger_upper_bound(image, flow_index, generator),
+    )
+    .ok_or_else(|| {
+        ValidationError::new(format!(
+            "flow {:?} TCP finite-run attempt bound exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 enum CountError {

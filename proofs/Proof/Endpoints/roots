@@ -29,4 +29,7 @@ scenario::compile::admission::shape
 scenario::compile::admission::participants
 scenario::compile::entries
 scenario::compile::groups
+scenario::compile::plan
+scenario::compile::identities
+scenario::compile::declare
 scenario::compile::packet_count

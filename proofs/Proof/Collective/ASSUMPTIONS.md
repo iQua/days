@@ -122,6 +122,58 @@ Endpoints roots.
   one timer stage per rank in rank order, each after its entry, or the
   first overflowing entry's refusal.
 
+- [Group resolution](Plan.lean): `index_spec` shows that `plan::index`
+  accepts exactly when the named groups' names are distinct, `check_all_spec`
+  that `plan::check_all` accepts exactly when every group's `after` list meets
+  the rules and reports whether a named group lists another, and
+  `resolution_admissible` that the shipped resolution (`index`, `check_all`,
+  then `acyclic` when a named group lists another) accepts exactly when the
+  named groups form an admissible plan (`DependencySpec.Admissible`) and every
+  unnamed group's list meets the rules against it. An unnamed collective (every
+  set member, for example) cannot be listed, so it is not a node of the cycle
+  check; `admissible_extend` shows that naming it with any string no group uses
+  or lists keeps the plan admissible. The entry theorems (`entry_admissible`,
+  `roots_entries`) are stated for groups of the plan under `GroupsOk`, whose
+  `group` and `hosts` must answer by name for every group; the shipped table
+  answers for named groups only, so an unnamed collective's root waits are not
+  yet covered by them (tested; the Collectives remainder). Both calls of `resolve_stage_groups`, before and after the
+  single-server fold, are this resolution.
+- [The fold](Fold.lean): `fold_spec` shows that `plan::fold` keeps the
+  collectives without a fold delay in order and turns each folded ring, in
+  order, into a compute group with its name (or the internal one), its hosts
+  in rank order, its delay and its `after` list (`FlowSpec.fold`).
+- [Identities and tables](Identities.lean): `expand_spec` shows that
+  `identities::expand` expands collective `j` of the key-ordered
+  declarations with identity `j` (stage-free ones included) and the next
+  duplicate ordinal of its key, then compute group `j` with identity `j`, and
+  that the image's seeded and stream tables are `FlowSpec.seededTable` and
+  `FlowSpec.streamTable` over the groups whose expansion appended stages.
+  The expansions themselves are `expand_refines`, `roots_entries` and
+  `compute_spec` above.
+- [The flow order and joins](Joins.lean): `unordered_spec` shows that
+  `identities::unordered` finds no flow out of order exactly when the keys
+  strictly increase (`FlowSpec.Canonical`, so flow `i` has identity `i`);
+  `resolve_spec` that `identities::resolve` stores a stage's predecessors of
+  one kind as `FlowSpec.Stored` (nothing, the one distinct flow, or the
+  distinct flows ascending as one run of the join table), refusing only a
+  table or join past `u32::MAX`; and `record_spec` that `identities::record`
+  copies the stage's identity fields into the image record and resolves its
+  local, then its inbound predecessors.
+
+- [The partition check](Partition.lean), against [its specification](PartitionSpec.lean):
+  `observe_spec` shows that `validate::partitions::observe` accepts a validated stage exactly
+  when its metadata is its collective's and, on one ring under `EqualRemainderLast`, its
+  owner's chunk has no other bounds yet, and then records it as the aggregate gathers it
+  (`record`); `kept_record` shows that recording keeps every owner below `n`, each owner's
+  bounds the same and owners only on one ring. `owner_spec` gives the owner's closed form, and
+  `ownerOf_eq_owner` equates it with the specification's forwarding recursion
+  (`CollectiveSpec.owner`, through C5a's `owner_closed`). `judge_spec` shows that
+  `validate::partitions::judge` accepts a collective's aggregate exactly when it is
+  `PartitionSpec.Partition`: an all-to-all's one channel and pair count (all `n (n − 1)` pairs
+  at `⌊S/n⌋` when uniform), a send/recv's one message of `S`, a `UniformFloor` ring's channels
+  `0 … c − 1` with `phases · n (n − 1)` messages of `⌊⌊S/n⌋/c⌋` each, and one ring's owners
+  `0 … n − 1`, each forwarded `phases (n − 1)` times with its `EqualRemainderLast` bounds.
+
 ## Boundary contracts, premises and limits
 
 - `Entries` is the lowering theorems' boundary to the entry waits (`hE`);
@@ -182,25 +234,50 @@ Endpoints roots.
   (also to read `flow_count as usize`), at most `2^31` channels and `n²`
   within `usize`. They are not checked.
 
+- `Plan` (`PlanAnswers`), `Names` (`NamesOk`, `BTreeMap::insert` answers
+  whether a name is new) and the `Lookup` and `Graph` contracts above are
+  group resolution's boundaries; `Describes` relates the table to its groups,
+  named or not, and `namedOf` gives the specification plan of the named ones.
+- `Keys` (`KeysOk`, `vec::IntoIter::next`) and `Fresh` (the internal name,
+  `format!`) are the fold's boundaries; its delays are C4's `notify::fold`.
+- `Collectives` (`CollectivesOk`: the key-ordered declarations, each key's
+  position in the distinct table by binary search, and the stream map) is the
+  identities' boundary; `expand_spec` also takes `collectives + computes`
+  within `usize`.
+- `Order` (`Ord` on `FlowKey`) and `Ids` (`IdsOk`: `binary_search_by` on the
+  sorted flow table, `sort_unstable` with `dedup`, `Vec::extend`) are the
+  canonical order's and joins' boundaries. `resolve_spec` takes the keys a
+  stage names to be lowered flows' keys (`binary_search_by` expects them)
+  and a `Many` list to be nonempty, as `entries::insert` builds it.
+
+- `Tally` (`TallyOk`) and `Summary` (`SumOk`) are the partition check's boundaries over the
+  validator's `BTreeMap`s and `BTreeSet`: the record stands for the aggregate of the stages
+  recorded so far (`BTreeMap::len` is a distinct count, key order is `0 … c − 1`). `Validated`
+  lists what `validate_collective_stage` checks first (`2 ≤ n`, rank below `n`,
+  `1 ≤ step < n`); `judge_spec` also takes `n ≤ 2^31`, the documented limit, and
+  `observe_spec` a propagation count below `u64`.
+
 ## Outside the theorem
 
-- The glue in `compile.rs`: `expand_collective` builds `Stamp` from the
-  collective's ordinal, duplicate ordinal and ID, checks the group size fits
-  `u32` and skips the rank table for a collective without stages;
-  `canonical_flows` assigns collective IDs, sorts the flows and resolves
-  predecessors to `FlowId`s; `emit` copies the stage records into the image.
+- The glue in `compile.rs`: `identities::collective` (the former
+  `expand_collective`: the `Stamp` and the skipped rank table), the
+  exact reservation and the sort of the stage flows, which
+  `identities::unordered` then checks; `emit` copies the records into the
+  image. The trait impls (`GroupPlan`, `GroupNames`, `GroupLookup`,
+  `GroupGraph`, `Declared`, `CanonicalFlowIds`, `FoldNames`) are one-line
+  library calls, checked by reading.
 - Around admission: `collective_key`'s first checks (no `first_flow_id`,
   routing, nonempty `graph` or `paths`, a priority in `0..=7`), which only
   refuse; `validate_traffic`, the traffic rows' validation, which runs
-  between `endpoints` and `key`; each refusal's wording; the AICB adapter's
-  operation names `@i`, `after` lists and streams (`workload_keys`) and the
-  collective set's row counts and member iteration (`expand_collective_set`),
-  which then call the proved steps; refusal order is tested, not proved.
-- Around the dependency rules: `stage_group_index`'s name table and its
-  duplicate-name refusal, the `Lookup`, `Graph` and `Groups` impls over it,
-  `resolve_stage_groups`' wiring and each refusal's wording. The
-  single-server ring fold's names and DAG, and the executor's
-  `validate_collective_partitions` and stage validators.
+  between `endpoints` and `key`; each refusal's wording; refusal order is
+  tested, not proved.
+- The pre-fold capture (`folded`, witness builds only).
+- Around the partition check: `validate_collective_partitions`' loop over the image's staged
+  generators (one map entry per collective, its metadata from the first stage), the seeded-table
+  check and each message. That the specification's own stages (`CollectiveSpec.stages`) meet
+  `Partition`, so that the check never refuses a lowered image, is tested by the identity corpus,
+  not proved. The executor's per-stage collective validators belong to the role proofs
+  (decision 1013).
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
   every channel independently, so the theorems hold for any producer
   (decision 1044); it stays with workload generation.
@@ -228,5 +305,26 @@ members) and all 89 descriptors: `declarations_match` proves that each
 declaration is admissible over the six hosts and denotes a captured
 group's collective, and `descriptors_match` that every descriptor is the
 spec's for its flow. No seeded, RoCE or DCQCN collective is in the
-witness; the identity corpus covers them. Run
-`./proofs/mutate-collective.sh` separately for the mutation tests.
+witness; the identity corpus covers them.
+
+CI also lowers [the dependency fixture](../../../tests/fixtures/dependency_witness.toml)
+(a ring after a compute group, two seeded all-to-alls in which rank 1 sends
+nothing, after the ring and a compute group, a compute join over both and the
+ring, an all-gather in another rank order after two compute groups, and a
+send/recv joined by a later compute group) and runs Scalar to completion.
+[The Rust test](../../../tests/dependency_witness.rs) sends the 12 groups
+(names, hosts, `after` lists, algorithms, sizes, channels and the seeded pair
+sizes) and the entry waits of all 39 root and compute stages, resolved through
+the join table, to [CheckDependency](../../CheckDependency.lean). The kernel
+instance [`applies`](DependencyWitness.lean) proves that the plan is
+`Admissible` (`admissible_of`, with an explicit depth and a Boolean rule check
+proved sound against `Follows`) and meets `PlanOk`, and that every captured
+entry equals the walk model `mFollow` for its group and host; its local waits
+are then exactly the specification's `Local` stages (`locals_of`). The inbound
+side and `entry_admissible` (`waits_of`, `entry_applies`) are invoked under the
+`GroupsOk` contract; no Lean group table for the fixture is built. No CI
+instance evaluates the flow, workload or partition specifications
+(`FlowSpec`, `WorkloadSpec`, `PartitionSpec`) on captured data; their
+theorems are checked by the mutants and the identity corpus. Run
+`./proofs/mutate-collective.sh` and `./proofs/mutate-partition.sh` separately
+for the mutation tests.
