@@ -3611,6 +3611,18 @@ mod tests {
                 "`{sig}` must keep its inline attribute"
             );
         }
+        let residency = include_str!("scalar/residency.rs");
+        for sig in [
+            "#[inline(always)]\npub(in crate::scalar) fn enter(",
+            "#[inline(always)]\npub(in crate::scalar) fn start(",
+            "#[inline(always)]\npub(in crate::scalar) fn finish(",
+            "#[inline(always)]\npub(in crate::scalar) fn terminal(",
+        ] {
+            assert!(
+                residency.contains(sig),
+                "`{sig}` must stay #[inline(always)]"
+            );
+        }
     }
 
     /// On windowless RoCE (`window_bytes = 0`), the floor rule must cost
