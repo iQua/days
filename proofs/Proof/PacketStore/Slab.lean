@@ -253,3 +253,358 @@ theorem slab_get_mut {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S :
         simp [this]
 
 end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- The map depends on the occupied buckets as a set and on the slots. -/
+theorem slabMap_congr {V : Type} {pid : V → U64} {s t : packet_store.Slab V}
+    (S : SlabInv pid s) (T : SlabInv pid t) (slots : t.slots = s.slots)
+    (has : ∀ x, HasB t.buckets.val x ↔ HasB s.buckets.val x) : slabMap t = slabMap s := by
+  funext q
+  by_cases ex : ∃ i, i < s.buckets.val.length ∧ occ (bat s.buckets.val i) ∧
+      (bat s.buckets.val i).payload.val = q
+  · obtain ⟨i, hi, oi, qi⟩ := ex
+    obtain ⟨i', hi', oi', ei'⟩ := (has (bat s.buckets.val i)).mpr ⟨i, hi, oi, rfl⟩
+    obtain ⟨w, hw, -, mw⟩ := slabMap_at S i hi oi
+    obtain ⟨w', hw', -, mw'⟩ := slabMap_at T i' hi' oi'
+    rw [ei'] at hw' mw'
+    rw [qi] at mw mw'
+    rw [mw, mw']
+    rw [slots, hw] at hw'
+    cases hw'; rfl
+  · have n1 : slabMap s q = none := slabMap_none fun i hi oi h => ex ⟨i, hi, oi, h⟩
+    have n2 : slabMap t q = none := slabMap_none fun i hi oi h => by
+      obtain ⟨i', hi', oi', ei'⟩ := (has (bat t.buckets.val i)).mp ⟨i, hi, oi, rfl⟩
+      exact ex ⟨i', hi', oi', by rw [ei', h]⟩
+    rw [n1, n2]
+
+/-- Writing a packet of the same payload into the slot of an occupied bucket. -/
+theorem slab_write {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : SlabInv pid s)
+    (j : Nat) (hj : j < s.buckets.val.length) (oj : occ (bat s.buckets.val j)) (r : V)
+    (pr : pid r = (bat s.buckets.val j).payload) (ci : Usize)
+    (hci : ci.val = (bat s.buckets.val j).slot.val) :
+    SlabInv pid { s with slots := s.slots.set ci (.Full r) } ∧
+    slabMap { s with slots := s.slots.set ci (.Full r) } =
+      (slabMap s).put (bat s.buckets.val j).payload.val r := by
+  obtain ⟨v, hv, pv, mv⟩ := slabMap_at S j hj oj
+  set y := (bat s.buckets.val j).slot.val
+  have sl : y < s.slots.val.length := (List.getElem?_eq_some_iff.mp hv).1
+  set s' := { s with slots := s.slots.set ci (.Full r) }
+  have sv : s'.slots.val = s.slots.val.set y (.Full r) := by
+    simp [s', alloc.vec.Vec.set_val_eq, hci, y]
+  have at_ : ∀ i, s'.slots.val[i]? = if y = i then some (.Full r) else s.slots.val[i]? := by
+    intro i; rw [sv, List.getElem?_set]
+    by_cases h : y = i
+    · simp [h, (show i < s.slots.val.length by rw [← h]; exact sl)]
+    · simp [h]
+  have S' : SlabInv pid s' := by
+    refine ⟨S.index, S.count, fun i hi oi => ?_, S.inj, ?_, ?_⟩
+    · by_cases e : (bat s.buckets.val i).slot.val = y
+      · have := S.inj i j hi hj oi oj (UScalar.eq_of_val_eq e)
+        subst this
+        exact ⟨r, by show s'.slots.val[_]? = _; rw [at_, ite_eq_left rfl], pr⟩
+      · obtain ⟨w, hw, pw⟩ := S.holds i hi oi
+        exact ⟨w, by show s'.slots.val[_]? = _; rw [at_, ite_eq_right (Ne.symm e)]; exact hw, pw⟩
+    · show ∃ L, Chain s'.slots.val s.free.val L ∧ L.Nodup ∧
+        s'.slots.val.length = s.len.val + L.length
+      rw [sv]; exact free_set_full S y v hv _
+    · show s'.slots.val.length ≤ 2 ^ 30
+      rw [sv, List.length_set]; exact S.cap
+  refine ⟨S', map_ext fun q x => ?_⟩
+  rw [put_some]
+  by_cases ex : ∃ i, i < s.buckets.val.length ∧ occ (bat s.buckets.val i) ∧
+      (bat s.buckets.val i).payload.val = q
+  · obtain ⟨i, hi, oi, qi⟩ := ex
+    obtain ⟨w', hw', -, mw'⟩ := slabMap_at S' i hi oi
+    obtain ⟨w, hw, -, mw⟩ := slabMap_at S i hi oi
+    rw [qi] at mw' mw
+    rw [mw', mw]
+    by_cases e : i = j
+    · subst e
+      have hw'' := hw'; rw [at_, ite_eq_left rfl] at hw''
+      cases hw''
+      simp [← qi, eq_comm]
+    · have ys : (bat s.buckets.val i).slot.val ≠ y := fun h =>
+        e (S.inj i j hi hj oi oj (UScalar.eq_of_val_eq h))
+      have hw'' := hw'; rw [at_, ite_eq_right (Ne.symm ys), hw] at hw''
+      cases hw''
+      have : q ≠ (bat s.buckets.val j).payload.val := fun h => e (S.index.distinct i j hi hj oi oj
+        (UScalar.eq_of_val_eq (by rw [qi, h])))
+      simp [this]
+  · have none' : slabMap s' q = none := slabMap_none fun i hi oi h => ex ⟨i, hi, oi, h⟩
+    have none : slabMap s q = none := slabMap_none fun i hi oi h => ex ⟨i, hi, oi, h⟩
+    rw [none', none]
+    have : q ≠ (bat s.buckets.val j).payload.val := fun h => ex ⟨j, hj, oj, h.symm⟩
+    simp [this]
+
+end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+theorem no_slot_val : packet_store.NO_SLOT.val = 4294967295 := by
+  simp [packet_store.NO_SLOT, U32.rMax]
+
+theorem chain_mem_lt {V : Type} {slots : List (packet_store.Slot V)} {f : Nat} {L : List Nat}
+    (ch : Chain slots f L) : ∀ x ∈ L, x < slots.length := fun x hx => by
+  obtain ⟨nxt, h⟩ := chain_vacant ch x hx
+  exact (List.getElem?_eq_some_iff.mp h).1
+
+theorem chain_head {V : Type} {slots : List (packet_store.Slot V)} {f : Nat} {L : List Nat}
+    (ch : Chain slots f L) :
+    (f = 4294967295 ∧ L = []) ∨ (∃ L', L = f :: L' ∧ f < slots.length ∧
+      ∃ nxt : U32, slots[f]? = some (.Vacant nxt) ∧ Chain slots nxt.val L') := by
+  cases L with
+  | nil => exact Or.inl ⟨ch, rfl⟩
+  | cons x L =>
+    obtain ⟨hf, nxt, hx, rest⟩ := ch
+    subst hf
+    exact Or.inr ⟨L, rfl, (List.getElem?_eq_some_iff.mp hx).1, nxt, hx, rest⟩
+
+/-- Growth keeps the slab invariant and the map. -/
+theorem slab_grow {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : SlabInv pid s)
+    (small : 34 ≤ s.shift.val) :
+    ∃ N sh, packet_store.Slab.grow s = ok { s with buckets := N, shift := sh } ∧
+      SlabInv pid { s with buckets := N, shift := sh } ∧
+      N.val.length = 2 * s.buckets.val.length ∧
+      ∀ x, HasB N.val x ↔ HasB s.buckets.val x := by
+  obtain ⟨N, sh, run, shv, IN, lN, cN, hN⟩ := grow_spec s S.index small
+  refine ⟨N, sh, run, ⟨IN, by rw [cN]; exact S.count, fun i hi oi => ?_, fun i j hi hj oi oj e => ?_,
+    S.free, S.cap⟩, lN, hN⟩
+  · obtain ⟨i', hi', oi', ei'⟩ := (hN (bat N.val i)).mp ⟨i, hi, oi, rfl⟩
+    rw [← ei']; exact S.holds i' hi' oi'
+  · obtain ⟨i', hi', oi', ei'⟩ := (hN (bat N.val i)).mp ⟨i, hi, oi, rfl⟩
+    obtain ⟨j', hj', oj', ej'⟩ := (hN (bat N.val j)).mp ⟨j, hj, oj, rfl⟩
+    have := S.inj i' j' hi' hj' oi' oj' (by rw [ei', ej', e])
+    subst this
+    exact IN.distinct i j hi hj oi oj (by rw [← ei', ← ej'])
+
+end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- A new payload with its packet in slot `y`: placing the bucket and counting the packet keep
+the invariant and add the payload to the map. -/
+theorem slab_add {V : Type} {pid : V → U64} (s1 : packet_store.Slab V) (S1 : SlabInv pid s1)
+    (p : U64) (v : V) (pv : pid v = p)
+    (absent : ∀ j, j < s1.buckets.val.length → occ (bat s1.buckets.val j) →
+      (bat s1.buckets.val j).payload ≠ p)
+    (fits : 2 * (s1.buckets.val.countP occb + 1) ≤ s1.buckets.val.length)
+    (slots' : alloc.vec.Vec (packet_store.Slot V)) (free' y : U32) (hy : y.val < 2 ^ 30)
+    (a : slots'.val[y.val]? = some (.Full v))
+    (b : ∀ i, i ≠ y.val → slots'.val[i]? = s1.slots.val[i]?)
+    (c : ∀ j, j < s1.buckets.val.length → occ (bat s1.buckets.val j) →
+      (bat s1.buckets.val j).slot.val ≠ y.val)
+    (d : ∃ L, Chain slots'.val free'.val L ∧ L.Nodup ∧
+      slots'.val.length = s1.len.val + 1 + L.length)
+    (e : slots'.val.length ≤ 2 ^ 30) :
+    ∃ s2 : packet_store.Slab V,
+      (do
+        let self2 ← packet_store.Slab.place { s1 with slots := slots', free := free' } p y
+        let i ← self2.len + 1#usize
+        ok ((none : Option V), { self2 with len := i })) = ok (none, s2) ∧
+      SlabInv pid s2 ∧ slabMap s2 = (slabMap s1).put p.val v ∧ s2.len.val = s1.len.val + 1 := by
+  have oy : y.val ≠ 4294967295 := by omega
+  obtain ⟨B', pl, IB, lB, cB, hB⟩ := place_spec { s1 with slots := slots', free := free' } p y
+    S1.index oy absent fits
+  have lenb : s1.len.val + 1 ≤ Usize.max := by
+    have := S1.count; have := S1.index.big
+    have : s1.buckets.val.countP occb ≤ s1.buckets.val.length := List.countP_le_length
+    scalar_tac
+  obtain ⟨l1, add, lv⟩ := succ_usize s1.len lenb
+  set s2 : packet_store.Slab V :=
+    { s1 with slots := slots', free := free', buckets := B', len := l1 }
+  have new : ∀ i, i < B'.val.length → occ (bat B'.val i) →
+      bat B'.val i = ⟨p, y⟩ ∨ HasB s1.buckets.val (bat B'.val i) := by
+    intro i hi oi
+    rcases (hB (bat B'.val i)).mp ⟨i, hi, oi, rfl⟩ with h | h
+    · exact Or.inr h
+    · exact Or.inl h
+  have S2 : SlabInv pid s2 := by
+    refine ⟨IB, by rw [cB, S1.count, lv], fun i hi oi => ?_, fun i j hi hj oi oj ex => ?_,
+      d.imp fun L ⟨ch, nd, len⟩ => ⟨ch, nd, by rw [len, lv]⟩, e⟩
+    · rcases new i hi oi with h | ⟨i', hi', oi', ei'⟩
+      · rw [h]; exact ⟨v, a, pv⟩
+      · obtain ⟨w, hw, pw⟩ := S1.holds i' hi' oi'
+        refine ⟨w, ?_, by rw [← ei']; exact pw⟩
+        show slots'.val[_]? = _
+        rw [← ei', b _ (c i' hi' oi')]; exact hw
+    · have same : bat B'.val i = bat B'.val j := by
+        rcases new i hi oi with h1 | ⟨i', hi', oi', ei'⟩ <;>
+          rcases new j hj oj with h2 | ⟨j', hj', oj', ej'⟩
+        · rw [h1, h2]
+        · exfalso; apply c j' hj' oj'; rw [ej', ← ex, h1]
+        · exfalso; apply c i' hi' oi'; rw [ei', ex, h2]
+        · have := S1.inj i' j' hi' hj' oi' oj' (by rw [ei', ej', ex])
+          subst this; rw [← ei', ← ej']
+      exact IB.distinct i j hi hj oi oj (by rw [same])
+  refine ⟨s2, by simp [pl, add]; rfl, S2, map_ext fun q x => ?_, lv⟩
+  rw [put_some]
+  by_cases ex : ∃ i, i < B'.val.length ∧ occ (bat B'.val i) ∧ (bat B'.val i).payload.val = q
+  · obtain ⟨i, hi, oi, qi⟩ := ex
+    obtain ⟨w, hw, -, mw⟩ := slabMap_at S2 i hi oi
+    rw [qi] at mw; rw [mw]
+    rcases new i hi oi with h | ⟨i', hi', oi', ei'⟩
+    · have hw' := hw; rw [h] at hw' qi
+      rw [show (⟨p, y⟩ : packet_store.Bucket).slot.val = y.val from rfl] at hw'
+      have : slots'.val[y.val]? = some (.Full w) := hw'
+      rw [a] at this; cases this
+      simp [← qi, eq_comm]
+    · obtain ⟨w', hw', -, mw'⟩ := slabMap_at S1 i' hi' oi'
+      rw [ei', qi] at mw'
+      have hw'' : slots'.val[(bat B'.val i).slot.val]? = some (.Full w) := hw
+      rw [← ei', b _ (c i' hi' oi'), hw'] at hw''
+      cases hw''
+      have : q ≠ p.val := fun h => absent i' hi' oi' (UScalar.eq_of_val_eq (by rw [ei', qi, h]))
+      simp [this, mw']
+  · have n2 : slabMap s2 q = none := slabMap_none fun i hi oi h => ex ⟨i, hi, oi, h⟩
+    have n1 : slabMap s1 q = none := slabMap_none fun i hi oi h => by
+      obtain ⟨i', hi', oi', ei'⟩ := (hB (bat s1.buckets.val i)).mpr (Or.inl ⟨i, hi, oi, rfl⟩)
+      exact ex ⟨i', hi', oi', by rw [ei', h]⟩
+    have : q ≠ p.val := fun h => by
+      obtain ⟨i', hi', oi', ei'⟩ := (hB ⟨p, y⟩).mpr (Or.inr rfl)
+      exact ex ⟨i', hi', oi', by rw [ei', h]⟩
+    rw [n1, n2]; simp [this]
+
+end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- `insert` stores a packet under its payload: it replaces the packet of a present payload,
+and gives a new payload a slot (reused from the free list, or pushed) and a bucket, growing
+the index first when it would pass half full. -/
+theorem slab_insert {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : SlabInv pid s)
+    (p : U64) (v : V) (pv : pid v = p) (room : slabMap s p.val = none → s.len.val < 2 ^ 30) :
+    ∃ s', packet_store.Slab.insert s p v = ok (slabMap s p.val, s') ∧ SlabInv pid s' ∧
+      slabMap s' = (slabMap s).put p.val v ∧
+      s'.len.val = s.len.val + (if slabMap s p.val = none then 1 else 0) := by
+  obtain ⟨o, run, spec⟩ := find_spec s S.index p
+  unfold packet_store.Slab.insert
+  rw [run]
+  cases o with
+  | some j =>
+    obtain ⟨hj, oj, pj⟩ := spec
+    obtain ⟨w, hw, -, mw, sl⟩ := slot_read S j hj oj
+    rw [pj] at mw
+    have sl' : (UScalar.cast .Usize (bat s.buckets.val j.val).slot).val < s.slots.val.length := by
+      rw [cast_u32]; exact sl
+    have gv : s.slots.val[(UScalar.cast .Usize (bat s.buckets.val j.val).slot).val] = .Full w := by
+      have := hw; rw [← cast_u32] at this; exact (List.getElem?_eq_some_iff.mp this).2
+    obtain ⟨S', m'⟩ := slab_write s S j.val hj oj v (by rw [pv, pj])
+      (UScalar.cast .Usize (bat s.buckets.val j.val).slot) (cast_u32 _)
+    refine ⟨_, ?_, S', by rw [m', pj], by simp [mw]⟩
+    simp only [vindex s.buckets j hj, ← bat_lt hj, bind_ok, lift, vindex_mut s.slots _ sl', gv,
+      core.mem.replace, mw]
+    rfl
+  | none =>
+    have absent := absent_map spec
+    have lt := room absent
+    have big := S.index.big
+    have cnt := S.count
+    have half := S.index.half
+    obtain ⟨l1, add1, l1v⟩ := succ_usize s.len (by scalar_tac)
+    obtain ⟨l2, mul2, l2v⟩ := Protocols.success
+      (Usize.mul_spec (x := l1) (y := 2#usize) (by simp; scalar_tac))
+    have l2v' : l2.val = (s.len.val + 1) * 2 := by simp at l2v; omega
+    -- The index after the optional growth.
+    obtain ⟨s1, prep, S1, sl1, len1, fr1, has1, fits1⟩ : ∃ s1 : packet_store.Slab V,
+        (if l2 > alloc.vec.Vec.len s.buckets then packet_store.Slab.grow s else ok s) = ok s1 ∧
+        SlabInv pid s1 ∧ s1.slots = s.slots ∧ s1.len = s.len ∧ s1.free = s.free ∧
+        (∀ x, HasB s1.buckets.val x ↔ HasB s.buckets.val x) ∧
+        2 * (s1.buckets.val.countP occb + 1) ≤ s1.buckets.val.length := by
+      by_cases g : l2 > alloc.vec.Vec.len s.buckets
+      · have small : 34 ≤ s.shift.val := by
+          have k := S.index.size
+          rw [gt_iff_lt, UScalar.lt_equiv, alloc.vec.Vec.len_val, l2v'] at g
+          simp only [alloc.vec.Vec.length] at g
+          by_contra c
+          have : 2 ^ 31 ≤ s.buckets.val.length := by
+            rw [k]; exact Nat.pow_le_pow_right (by norm_num) (by omega)
+          omega
+        obtain ⟨N, sh, gr, SN, lN, hN⟩ := slab_grow s S small
+        refine ⟨_, by rw [ite_eq_left g]; exact gr, SN, rfl, rfl, rfl, hN, ?_⟩
+        rw [SN.count, lN]; simp only; omega
+      · refine ⟨s, by rw [ite_eq_right g], S, rfl, rfl, rfl, fun _ => Iff.rfl, ?_⟩
+        rw [gt_iff_lt, UScalar.lt_equiv, alloc.vec.Vec.len_val, l2v'] at g
+        simp only [alloc.vec.Vec.length] at g
+        rw [cnt]; omega
+    have absent1 : ∀ j, j < s1.buckets.val.length → occ (bat s1.buckets.val j) →
+        (bat s1.buckets.val j).payload ≠ p := by
+      intro j hj oj e
+      obtain ⟨i, hi, oi, ei⟩ := (has1 (bat s1.buckets.val j)).mp ⟨j, hj, oj, rfl⟩
+      exact spec i hi oi (by rw [ei, e])
+    have m1 : slabMap s1 = slabMap s := slabMap_congr S S1 sl1 has1
+    obtain ⟨L, ch, nd, slen⟩ := S1.free
+    rw [len1] at slen
+    have cap1 := S1.cap
+    have emp : (UScalar.cast .Usize packet_store.EMPTY).val = 4294967295 := by
+      rw [cast_u32, empty_val]
+    simp only [add1, mul2, bind_ok, lift, prep]
+    rcases chain_head ch with ⟨f0, rfl⟩ | ⟨L', rfl, flt, nxt, hf, rest⟩
+    · -- No free slot: push a new one.
+      have fN : s1.free = packet_store.NO_SLOT := UScalar.eq_of_val_eq (by rw [f0, no_slot_val])
+      have sl : s1.slots.val.length = s.len.val := by simpa using slen
+      obtain ⟨v1, push, vv⟩ := Protocols.success
+        (alloc.vec.Vec.push_spec s1.slots (.Full v) (by scalar_tac))
+      have slotv : (UScalar.cast .U32 (alloc.vec.Vec.len s1.slots)).val = s.len.val := by
+        rw [UScalar.cast_val_eq, alloc.vec.Vec.len_val]
+        simp only [UScalarTy.U32_numBits_eq, alloc.vec.Vec.length, sl]
+        exact Nat.mod_eq_of_lt (by omega)
+      obtain ⟨s2, step, S2, m2, l2'⟩ := slab_add s1 S1 p v pv absent1 fits1 v1 s1.free
+        (UScalar.cast .U32 (alloc.vec.Vec.len s1.slots)) (by omega)
+        (by rw [vv, slotv, ← sl]; simp)
+        (fun i hi => by
+          rw [slotv, ← sl] at hi
+          rw [vv]
+          rcases Nat.lt_or_ge i s1.slots.val.length with h | h
+          · exact List.getElem?_append_left h
+          · rw [List.getElem?_append_right h, List.getElem?_eq_none (l := s1.slots.val) h]
+            simp; omega)
+        (fun j hj oj e => by
+          obtain ⟨w, hw, -⟩ := S1.holds j hj oj
+          have := (List.getElem?_eq_some_iff.mp hw).1
+          rw [e, slotv] at this; omega)
+        ⟨[], by simp only [Chain]; exact f0, List.nodup_nil, by
+          have := congrArg UScalar.val len1; rw [vv]; simp [sl]; omega⟩
+        (by rw [vv]; simp; omega)
+      refine ⟨s2, ?_, S2, by rw [m2, m1], by have := congrArg UScalar.val len1; rw [l2']; simp [absent]; omega⟩
+      have ma : alloc.vec.Vec.len s1.slots < UScalar.cast .Usize packet_store.EMPTY := by
+        rw [UScalar.lt_equiv, alloc.vec.Vec.len_val, emp]; simp only [alloc.vec.Vec.length, sl]
+        omega
+      rw [fN] at step
+      simp only [absent, massert, fN, push, ma, decide_true, Bool.or_true, ite_true, bind_ok]
+      exact step
+    · -- Reuse the first free slot.
+      have fl : s1.free.val < 2 ^ 30 := by omega
+      have fN : ¬ s1.free = packet_store.NO_SLOT := fun h => by
+        have := congrArg UScalar.val h; rw [no_slot_val] at this; omega
+      have fl' : (UScalar.cast .Usize s1.free).val < s1.slots.val.length := by rw [cast_u32]; exact flt
+      have gf : s1.slots.val[(UScalar.cast .Usize s1.free).val] = .Vacant nxt := by
+        have := hf; rw [← cast_u32] at this; exact (List.getElem?_eq_some_iff.mp this).2
+      set v1 := s1.slots.set (UScalar.cast .Usize s1.free) (.Full v)
+      have vv : v1.val = s1.slots.val.set s1.free.val (.Full v) := by
+        simp [v1, alloc.vec.Vec.set_val_eq]
+      obtain ⟨s2, step, S2, m2, l2'⟩ := slab_add s1 S1 p v pv absent1 fits1 v1 nxt s1.free fl
+        (by rw [vv, List.getElem?_set_self flt])
+        (fun i hi => by rw [vv, List.getElem?_set_ne (Ne.symm hi)])
+        (fun j hj oj e => by
+          obtain ⟨w, hw, -⟩ := S1.holds j hj oj
+          rw [e, hf] at hw; cases hw)
+        ⟨L', by rw [vv]; exact chain_set rest (List.nodup_cons.mp nd).1, (List.nodup_cons.mp nd).2,
+          by have := congrArg UScalar.val len1; rw [vv, List.length_set, slen]
+             simp only [List.length_cons]; omega⟩
+        (by rw [vv, List.length_set]; exact cap1)
+      refine ⟨s2, ?_, S2, by rw [m2, m1],
+        by have := congrArg UScalar.val len1; rw [l2']; simp [absent]; omega⟩
+      simp only [absent, massert, fN, decide_false, decide_not, Bool.not_false, Bool.true_or,
+        ite_true, ite_false, bind_ok, vindex_mut s1.slots _ fl', gf, core.mem.replace]
+      exact step
+
+end StoreProof
