@@ -12,3 +12,6 @@ scenario::compile::routes::fat_tree
 topos::build::fat_tree::admission
 topos::build::fat_tree::cables
 topos::build::fat_tree::attachments
+scenario::compile::credit::settings
+scenario::compile::credit::topology
+scenario::compile::credit::monitors

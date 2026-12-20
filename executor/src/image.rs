@@ -371,6 +371,15 @@ pub struct CreditEgressState {
 }
 
 impl CreditEgressState {
+    /// The link starts with its entire grant available to its single upstream owner.
+    pub const fn new(initial_credits: u64, unit_bytes: u64) -> Self {
+        Self {
+            initial_credits,
+            available_credits: initial_credits,
+            unit_bytes,
+        }
+    }
+
     /// Credit units required by a packet of `size_bytes`.
     #[inline(always)]
     pub const fn packet_units(self, size_bytes: u64) -> u64 {
@@ -400,6 +409,23 @@ pub struct CreditIngressState {
 }
 
 impl CreditIngressState {
+    /// Start one empty downstream tracker without creating another grant.
+    pub const fn new(
+        controlled_link: LinkId,
+        control_channel_index: u32,
+        unit_bytes: u64,
+        coalesce_units: u64,
+    ) -> Self {
+        Self {
+            controlled_link,
+            control_channel_index,
+            unit_bytes,
+            coalesce_units,
+            occupancy_units: 0,
+            pending_return_units: 0,
+        }
+    }
+
     /// Credit units accounted to a packet of `size_bytes`.
     #[inline(always)]
     pub const fn packet_units(self, size_bytes: u64) -> u64 {

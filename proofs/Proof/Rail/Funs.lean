@@ -21,6 +21,122 @@ set_option maxRecDepth 2048
 
 namespace RustRail
 
+/-- [days::scenario::compile::credit::settings]:
+    Source: 'src/scenario/compile/credit.rs', lines 12:0-35:1 -/
+def scenario.compile.credit.settings
+  (initial_credits : Std.U64) (unit_bytes : Std.U64)
+  (coalesce : Option Std.U64) :
+  Result (core.result.Result scenario.compile.CreditLowering
+    scenario.compile.credit.Setting)
+  := do
+  let coalesce_units ← lift (core.option.Option.unwrap_or coalesce 1#u64)
+  if initial_credits = 0#u64
+  then ok (core.result.Result.Err scenario.compile.credit.Setting.Grant)
+  else
+    if unit_bytes = 0#u64
+    then ok (core.result.Result.Err scenario.compile.credit.Setting.Unit)
+    else
+      if coalesce_units = 0#u64
+      then
+        ok (core.result.Result.Err scenario.compile.credit.Setting.Threshold)
+      else
+        if coalesce_units > initial_credits
+        then
+          ok (core.result.Result.Err (scenario.compile.credit.Setting.Oversized
+            coalesce_units))
+        else
+          ok (core.result.Result.Ok
+            { initial_credits, unit_bytes, coalesce_units })
+
+/-- [days::scenario::compile::credit::topology]:
+    Source: 'src/scenario/compile/credit.rs', lines 37:0-51:1 -/
+def scenario.compile.credit.topology
+  {T0 : Type _} (coreopsfunctionFnOnceT0TupleUsizeInst :
+  core.ops.function.FnOnce T0 Unit Std.Usize)
+  (profile : topos.build.TopologyProfile) (nodes : Std.Usize)
+  (edges : Std.Usize) (components : T0) :
+  Result Bool
+  := do
+  if nodes <= 1#usize
+  then ok true
+  else
+    match profile with
+    | topos.build.TopologyProfile.FatTree _ _ _ => ok true
+    | topos.build.TopologyProfile.Torus => ok false
+    | topos.build.TopologyProfile.Dragonfly _ _ => ok false
+    | topos.build.TopologyProfile.Rail _ => ok true
+    | topos.build.TopologyProfile.Custom =>
+      let i ← coreopsfunctionFnOnceT0TupleUsizeInst.call_once components ()
+      let i1 ← edges + i
+      ok (i1 = nodes)
+
+/-- [days::scenario::compile::credit::pairs]: loop 0:
+    Source: 'src/scenario/compile/credit.rs', lines 144:4-150:5 -/
+@[rust_loop]
+def scenario.compile.credit.pairs_loop
+  {L : Type _} {N : Type _} {T2 : Type _} {T3 : Type _}
+  (coreopsfunctionFnT2TupleLPairNBoolInst : core.ops.function.Fn T2 L (N ×
+  Bool)) (coreopsfunctionFnMutT3PairTupleInst : core.ops.function.FnMut T3 (L
+  × N) Unit) (route : Slice L) (source : T2) (add : T3) (i : Std.Usize) :
+  Result T3
+  := do
+  let i1 := Slice.len route
+  if i < i1
+  then
+    let t ← Slice.index_usize route i
+    let (downstream, switch) ←
+      coreopsfunctionFnT2TupleLPairNBoolInst.call source t
+    let add1 ←
+      if switch
+      then
+        do
+        let i2 ← i - 1#usize
+        let t1 ← Slice.index_usize route i2
+        let (_, add2) ←
+          coreopsfunctionFnMutT3PairTupleInst.call_mut add (t1, downstream)
+        ok add2
+      else ok add
+    let i2 ← i + 1#usize
+    scenario.compile.credit.pairs_loop coreopsfunctionFnT2TupleLPairNBoolInst
+      coreopsfunctionFnMutT3PairTupleInst route source add1 i2
+  else ok add
+partial_fixpoint
+
+/-- [days::scenario::compile::credit::pairs]:
+    Source: 'src/scenario/compile/credit.rs', lines 142:0-151:1 -/
+@[reducible]
+def scenario.compile.credit.pairs
+  {L : Type _} {N : Type _} {T2 : Type _} {T3 : Type _} (coremarkerCopyInst :
+  core.marker.Copy L) (coreopsfunctionFnT2TupleLPairNBoolInst :
+  core.ops.function.Fn T2 L (N × Bool)) (coreopsfunctionFnMutT3PairTupleInst :
+  core.ops.function.FnMut T3 (L × N) Unit) (route : Slice L) (source : T2)
+  (add : T3) :
+  Result T3
+  := do
+  scenario.compile.credit.pairs_loop coreopsfunctionFnT2TupleLPairNBoolInst
+    coreopsfunctionFnMutT3PairTupleInst route source add 1#usize
+
+/-- [days::scenario::compile::credit::monitors]:
+    Source: 'src/scenario/compile/credit.rs', lines 129:0-140:1 -/
+def scenario.compile.credit.monitors
+  {L : Type _} {N : Type _} {T2 : Type _} {T3 : Type _} (coremarkerCopyInst :
+  core.marker.Copy L) (coreopsfunctionFnT2TupleLPairNBoolInst :
+  core.ops.function.Fn T2 L (N × Bool)) (coreopsfunctionFnMutT3PairTupleInst :
+  core.ops.function.FnMut T3 (L × N) Unit) (route : Slice L)
+  (reverse : Slice L) (feedback : Bool) (source : T2) (add : T3) :
+  Result T3
+  := do
+  let add1 ←
+    scenario.compile.credit.pairs coremarkerCopyInst
+      coreopsfunctionFnT2TupleLPairNBoolInst
+      coreopsfunctionFnMutT3PairTupleInst route source add
+  if feedback
+  then
+    scenario.compile.credit.pairs coremarkerCopyInst
+      coreopsfunctionFnT2TupleLPairNBoolInst
+      coreopsfunctionFnMutT3PairTupleInst reverse source add1
+  else ok add1
+
 /-- [days::topos::rail::{days::topos::rail::ServerLocality}::new]:
     Source: 'src/topos/rail.rs', lines 449:4-451:5
     Visibility: public -/

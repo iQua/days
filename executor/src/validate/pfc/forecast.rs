@@ -167,7 +167,7 @@ fn entering(data: &[usize], feedback: &[usize], i: usize, j: usize) -> Option<(u
 
 /// A resident contributes only before the controlled hop. The route
 /// inventory has already established membership in this direction.
-fn crossing(route: &[LinkId], controlled: LinkId) -> usize {
+pub(in crate::validate) fn crossing(route: &[LinkId], controlled: LinkId) -> usize {
     let mut hop = 0;
     while route[hop] != controlled {
         hop += 1;

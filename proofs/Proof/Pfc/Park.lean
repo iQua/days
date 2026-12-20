@@ -55,7 +55,7 @@ private theorem record (parent : event.Event) (priority : U8) (g : FlowGenerator
 /-- Even the last short packet needs a whole number of credit units.
 A zero-byte remainder costs nothing. Compare with the available *bytes*
 over the natural numbers so a large credit pool cannot overflow. -/
-private theorem needed (c : CreditEgressState) (r : RoceGenerator) (unit : 0 < c.unit_bytes.val) :
+theorem needed (c : CreditEgressState) (r : RoceGenerator) (unit : 0 < c.unit_bytes.val) :
     ∃ n, (if r.next_psn < r.pacer.total_bytes then do
             let size ← packet_size r r.next_psn
             c.packet_units size

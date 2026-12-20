@@ -46,6 +46,16 @@ CPU-1 and CPU-16 exercise the same backend.
   are reviewed wiring. An imported rate credit within two ticks of
   `u128::MAX` is a documented limit. The remaining-tick bounds are open in
   the DCQCN row.
+- [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
+  counterexamples to the credit lowering, admission and import checks,
+  the arrival, preview, service, release, publication and return steps
+  at hosts and switches, and per-link conservation of the grant at every
+  local transition. Decision 1055 refuses a credited TailDrop queue whose
+  total grantable bytes exceed `u64::MAX` (LOW, one admission refusal).
+  The step results need positive sizes and units, distinct payloads,
+  representable cursors, times and tracker sums, and the reviewed handler
+  bindings of the extracted callbacks. Composition into a run and
+  progress remain with dispatch (D1).
 - [DRR and WRR](Proof/RoundRobin/ASSUMPTIONS.md) have zero known
   counterexamples to the local schedule, selection, physical removal,
   drain and observation results. The inputs include admitted imported

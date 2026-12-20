@@ -20,6 +20,57 @@ set_option maxRecDepth 2048
 
 namespace RustRail
 
+/-- [days::scenario::compile::credit::Setting]
+    Source: 'src/scenario/compile/credit.rs', lines 5:0-10:1 -/
+@[discriminant isize]
+inductive scenario.compile.credit.Setting where
+| Grant : scenario.compile.credit.Setting
+| Unit : scenario.compile.credit.Setting
+| Threshold : scenario.compile.credit.Setting
+| Oversized : Std.U64 → scenario.compile.credit.Setting
+
+/-- [days::scenario::compile::CreditLowering]
+    Source: 'src/scenario/compile.rs', lines 1550:0-1554:1 -/
+structure scenario.compile.CreditLowering where
+  initial_credits : Std.U64
+  unit_bytes : Std.U64
+  coalesce_units : Std.U64
+
+/-- [days::topos::config::NvlinkDelayModel]
+    Source: 'src/topos/config.rs', lines 143:0-149:1
+    Visibility: public -/
+@[discriminant isize]
+inductive topos.config.NvlinkDelayModel where
+| Port : topos.config.NvlinkDelayModel
+| Load : topos.config.NvlinkDelayModel
+
+/-- [days::topos::rail::RailProfile]
+    Source: 'src/topos/rail.rs', lines 30:0-42:1
+    Visibility: public -/
+structure topos.rail.RailProfile where
+  gpus : Std.U32
+  gpus_per_server : Std.U32
+  nics_per_asw : Std.U32
+  asws : Std.U32
+  psws : Std.U32
+  nic_rate_bps : Std.U64
+  uplink_rate_bps : Std.U64
+  nvlink_rate_bps : Std.U64
+  link_delay_ns : Std.U64
+  nvlink_delay_ns : Std.U64
+  nvlink_delay_model : topos.config.NvlinkDelayModel
+
+/-- [days::topos::build::TopologyProfile]
+    Source: 'src/topos/build.rs', lines 27:0-41:1
+    Visibility: public -/
+@[discriminant isize]
+inductive topos.build.TopologyProfile where
+| FatTree : Std.U64 → Std.U64 → Std.U64 → topos.build.TopologyProfile
+| Torus : topos.build.TopologyProfile
+| Dragonfly : Std.U64 → Std.U64 → topos.build.TopologyProfile
+| Rail : topos.rail.RailProfile → topos.build.TopologyProfile
+| Custom : topos.build.TopologyProfile
+
 /-- [days::scenario::compile::notify::Message]
     Source: 'src/scenario/compile/notify.rs', lines 17:0-28:1 -/
 structure scenario.compile.notify.Message where
@@ -60,46 +111,11 @@ inductive scenario.compile.notify.Refusal where
 | Incoming : Std.Usize → scenario.compile.notify.Refusal
 | Delay : Std.Usize → scenario.compile.notify.Refusal
 
-/-- [days::topos::config::NvlinkDelayModel]
-    Source: 'src/topos/config.rs', lines 143:0-149:1
-    Visibility: public -/
-@[discriminant isize]
-inductive topos.config.NvlinkDelayModel where
-| Port : topos.config.NvlinkDelayModel
-| Load : topos.config.NvlinkDelayModel
-
-/-- [days::topos::rail::RailProfile]
-    Source: 'src/topos/rail.rs', lines 30:0-42:1
-    Visibility: public -/
-structure topos.rail.RailProfile where
-  gpus : Std.U32
-  gpus_per_server : Std.U32
-  nics_per_asw : Std.U32
-  asws : Std.U32
-  psws : Std.U32
-  nic_rate_bps : Std.U64
-  uplink_rate_bps : Std.U64
-  nvlink_rate_bps : Std.U64
-  link_delay_ns : Std.U64
-  nvlink_delay_ns : Std.U64
-  nvlink_delay_model : topos.config.NvlinkDelayModel
-
 /-- [days::topos::rail::ServerLocality]
     Source: 'src/topos/rail.rs', lines 444:0-446:1
     Visibility: public -/
 structure topos.rail.ServerLocality where
   profile : topos.rail.RailProfile
-
-/-- [days::topos::build::TopologyProfile]
-    Source: 'src/topos/build.rs', lines 27:0-41:1
-    Visibility: public -/
-@[discriminant isize]
-inductive topos.build.TopologyProfile where
-| FatTree : Std.U64 → Std.U64 → Std.U64 → topos.build.TopologyProfile
-| Torus : topos.build.TopologyProfile
-| Dragonfly : Std.U64 → Std.U64 → topos.build.TopologyProfile
-| Rail : topos.rail.RailProfile → topos.build.TopologyProfile
-| Custom : topos.build.TopologyProfile
 
 /-- [days::scenario::compile::notify::Start]
     Source: 'src/scenario/compile/notify.rs', lines 212:0-219:1 -/
