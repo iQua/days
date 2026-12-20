@@ -262,7 +262,7 @@ namespace StoreProof
 
 open Aeneas Aeneas.Std Result RustTime
 
-/-- The shipped store is a finite map by payload: the open obligation of `Shipped.lean`. -/
+/-- The shipped store is a finite map by payload (`ShippedStoreIsMap`). -/
 theorem packet_store_ops :
     StoreOps shippedStore storeView (StoreInv payloadOf) storeRoom where
   keys t it k r h := by
@@ -287,7 +287,7 @@ theorem packet_store_ops :
       (fun h => (storeRoom_eq t).mp (room (by rw [storeView_eq]; exact h)))
     exact ⟨t', by rw [storeView_eq]; exact run, it', by rw [storeView_eq, storeView_eq]; exact m'⟩
 
-/-- Row PS's obligation holds. -/
+/-- `ShippedStoreIsMap` holds. -/
 theorem shipped_store_is_map : ShippedStoreIsMap :=
   ⟨StoreInv payloadOf, ⟨by simp [Distinct], by simp⟩, packet_store_ops⟩
 

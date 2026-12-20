@@ -1,49 +1,66 @@
 # Packet store and residency: assumption ledger
 
-Row PS (packet-store residency) of the protocol coverage. **Status: Open.** The
-residency steps and the association list are proved; the slab is not.
+Row PS (packet-store residency) of the protocol coverage closes row Q1. The packet store and
+the residency steps are proved for every state reachable from `PacketStore::new`.
 
 ## What is proved
 
-- `executor/src/packet_store.rs`, the association list `Assoc` (a small store's
-  representation): `assoc_get`, `assoc_get_mut`, `assoc_insert` and `assoc_remove`
-  give every result as the finite map `StoreSpec.Map` (the answers of the `BTreeMap`
-  the store replaces), for every list of distinct payloads and every payload
-  function the `Resident` trait returns. `position_loop_spec` covers the search.
-- `executor/src/scalar/residency.rs`: `enter_refines`, `start_refines`,
-  `finish_refines` and `terminal_refines` give every result of the shipped steps
-  as `StoreSpec.enter`, `start`, `finish` and `drop` with the executor error the
-  specification names, for **every** store meeting `StoreOps` (a finite map by
-  payload whose `get_mut` write-back keeps the payload). `assoc_ops` shows the
-  association list is such a store.
+- **The reference.** `packet_store::Assoc`, the association list a small store is, answers as
+  the finite map `StoreSpec.Map` (the answers of the `BTreeMap` the store replaces):
+  `assoc_get`, `assoc_get_mut`, `assoc_insert`, `assoc_remove`, for every list of distinct
+  payloads and every `Resident::payload` that is a function. `assoc_ops`: it meets `StoreOps`.
+- **The index.** `Index.lean`: the probe-run invariant on `2^k` buckets (`Index`), the lookup
+  (`find_loop_spec`), the first empty bucket of a run (`place_loop_spec`, `place_spec`), the
+  backward-shift deletion (`Shift`, `Shift.stay`, `Shift.move`, `Shift.finish`,
+  `remove_loop_spec`; Knuth's Algorithm R, probing upward, with the hole's test read as cyclic
+  distances) and growth (`grow_loop_spec`, `grow_spec`), including the multiply-shift hash
+  (`bucket_of_spec`) and the masked arithmetic (`masked_sub`).
+- **The slab.** `Slab.lean`: `SlabInv` (the index, one occupied bucket per packet, full slots
+  of the bucket's payload, distinct slots, and the free list as a chain of distinct vacant
+  slots with `slots.length = len + chain length ≤ 2^30`) and `slab_get`, `slab_get_mut`,
+  `slab_insert` (replacement, growth, slot reuse and push) and `slab_remove` (free-list push
+  and backward shift) against `slabMap`.
+- **The shipped store.** `Store.lean`: `StoreInv` holds of the new store, promotion at the
+  seventeenth payload (`insert_loop_spec`) and release when a slab empties keep it, and the
+  shipped `Store` impl meets `StoreOps` (`packet_store_ops`, `shipped_store_is_map`).
+- **Every operation sequence.** `Sequence.lean`: `run_spec` and `shipped_eq_reference`: from
+  `new` and from an empty association list, every sequence of lookups, payload-keeping
+  updates, insertions and removals with fewer than `2^30` insertions gives the same answers,
+  the map's.
+- **The residency steps.** `executor/src/scalar/residency.rs`: `enter_refines`,
+  `start_refines`, `finish_refines` and `terminal_refines` give every result as
+  `StoreSpec.enter`, `start`, `finish` and `drop` with the executor error the specification
+  names, for every store meeting `StoreOps`; `shipped_start`, `shipped_finish`,
+  `shipped_terminal` and `shipped_enter` are the one-line transports to the shipped store.
 
 ## Premises
 
-- `StoreOps`: the store's view is a finite map by payload, its packets carry their
-  own payloads, a write through `get_mut` stores a packet with the same payload,
-  and an insert of a new payload needs the store's room. Every caller in
-  `scalar.rs` and `scalar/switch.rs` passes `TransitionState::packets`.
-- The association list's room for a new payload is one more `Vec` entry
-  (`Usize.max`).
+- A write through `get_mut` keeps the packet's payload. The callers (`residency::{start,
+  finish,terminal}`, `record::marked`, `TransitionState::set_source_time`) change only the
+  transmitter count, the terminal flag, the source time and the congestion bit (reviewed).
+- A store holds at most `2^30` packets (the `room` of an insertion; `shipped_eq_reference`
+  counts insertions). The slab numbers slots in 32 bits and stops at `2^32 − 1`; the proof's
+  bound keeps the index doubling within a 32-bit `usize` as well. The largest measured store
+  (E6 UDP 60%) holds 1,667,684 packets.
 - `partitioned` is `TransitionState::local_node.is_some()` (reviewed wiring).
 
-## Open
+## Not covered
 
-- **The shipped store.** `StoreOps` for `PacketStore<ResidentPacket>` (the
-  `Store` impl in `residency.rs`): the slab behind the open-addressing index,
-  the probe-run and backward-shift invariants, growth, the free list and the
-  move from a small store to a slab. Until it is proved, the residency theorems
-  apply to the shipped store only through this premise.
-- **Every operation sequence.** The equality of the shipped store and the
-  association list for every operation sequence from `new` follows from
-  `StoreOps` for both and is not yet stated.
-- **Q1b's sink contract.** `QueueRecord.SinkOps.resident` asks the write-back to
-  store any packet even when the payload is absent. A store keyed by the packet's
-  own payload meets it only for present payloads and payload-preserving writes,
-  which is all `record::marked` does.
-- `indexed_reader`, `into_sorted`, `set_source_time` and the checkpoint loads
-  stay reviewed wiring; `into_sorted` also relies on `sort_unstable_by_key`.
+- `indexed_reader` (a closure over `Slab::get`, which is proved), `into_sorted` (also
+  `sort_unstable_by_key`) and the checkpoint loads that insert resident packets stay reviewed;
+  final state and checkpoint reconstruction belong to D1.
+- Which residency step each handler calls is handler wiring (D1).
+- `QueueRecord.SinkOps.resident` (Q1b) asks the sink's write-back to store any packet even for
+  an absent payload; a store keyed by the packet's own payload meets it only for present
+  payloads and payload-keeping writes, which is all `record::marked` does. Not changed here.
 
 ## Vacuity and sensitivity
 
-Not yet run for this row: no live witness and no mutation suite.
+- The store theorems have no runtime premise beyond payload-keeping updates and the insertion
+  bound. `Witness.applies` instantiates `shipped_eq_reference` on twenty consecutive payloads
+  of one host in a 1,280-node image (promotion at the seventeenth), transmissions, a drop and
+  removals that shift probe runs. The Rust model test
+  `the_store_matches_the_ordered_map_under_churn` drives 200,000 operations against
+  `BTreeMap` in the default `days-executor` suite.
+- `proofs/mutate-store.sh` (shards `residency`, `assoc`, `slab`) edits the shipped Rust and
+  requires the named theorem to fail.

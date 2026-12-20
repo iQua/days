@@ -1,13 +1,13 @@
 import Proof.PacketStore.Residency
 
-/-! # The shipped store: what remains
+/-! # The shipped store's map
 
 `PacketStore<ResidentPacket>` is the store every residency step runs on. A small store is the
 association list; a larger one is the slab behind the open-addressing index. Its view
 (`storeView`) reads the list, or the slot of the occupied bucket that holds the payload.
-`ShippedStoreIsMap` is the open obligation of row PS: some invariant holds of the new store
-and makes the shipped store a finite map by payload (`StoreOps`). Given it, the residency
-theorems hold for the shipped steps on every store state meeting that invariant. -/
+`ShippedStoreIsMap` says some invariant holds of the new store and makes the shipped store a
+finite map by payload (`StoreOps`); `Store.shipped_store_is_map` proves it. Given it, the
+residency theorems hold for the shipped steps on every store state meeting that invariant. -/
 
 namespace StoreProof
 
@@ -48,7 +48,7 @@ theorem new_store :
   refine ⟨rfl, ?_⟩
   funext k; simp [storeView, lookup, StoreSpec.Map.empty]
 
-/-- The open obligation of row PS. -/
+/-- The shipped store is a finite map by payload (proved in `Store.lean`). -/
 def ShippedStoreIsMap : Prop :=
   ∃ inv : packet_store.PacketStore scalar.ResidentPacket → Prop,
     inv (.Small (alloc.vec.Vec.new _)) ∧ StoreOps shippedStore storeView inv storeRoom
