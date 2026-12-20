@@ -35,6 +35,15 @@ CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
 
+- [Constant and rational rate sources](Proof/Source/ASSUMPTIONS.md) have
+  zero known counterexamples for the constant arrival, the rational rate
+  tick on the bucket its credit represents, the injection count and claim,
+  the host injection position, and the validator's admission and remaining
+  counts, and the rate tick agrees with LeanGuard's replayed tick. The
+  handlers' lookups and the order of their effects are reviewed wiring. An
+  imported rate credit within two ticks of `u128::MAX` is a documented
+  limit. Lowering to admitted sources and the remaining-tick bounds are
+  open.
 - [DRR and WRR](Proof/RoundRobin/ASSUMPTIONS.md) have zero known
   counterexamples to the local schedule, selection, physical removal,
   drain and observation results. The inputs include admitted imported

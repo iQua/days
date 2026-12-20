@@ -6,6 +6,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod source;
 mod sp;
 mod switch;
 pub(crate) mod wfq;
@@ -2902,19 +2903,19 @@ fn dcqcn_tick_status(rate: &crate::RateGenerator, size_bytes: u64) -> GeneratorS
 /// [`pacing_tick_credit`] quanta, and a packet is emitted when the credit covers
 /// [`paced_packet_cost`]. Every expression is exact in `u128`; `None` is an overflow.
 #[inline(always)]
-fn pacing_credit_scale(rate_denominator: u64) -> Option<u128> {
+pub(crate) fn pacing_credit_scale(rate_denominator: u64) -> Option<u128> {
     u128::from(rate_denominator).checked_mul(1_000_000_000)
 }
 
 /// Credit quanta one pacing tick adds: `rate_bps * pacing_interval_ns`.
 #[inline(always)]
-fn pacing_tick_credit(rate_bps: u64, pacing_interval_ns: u64) -> Option<u128> {
+pub(crate) fn pacing_tick_credit(rate_bps: u64, pacing_interval_ns: u64) -> Option<u128> {
     u128::from(rate_bps).checked_mul(u128::from(pacing_interval_ns))
 }
 
 /// Credit quanta a packet of `size_bytes` costs at `scale` quanta per bit.
 #[inline(always)]
-fn paced_packet_cost(size_bytes: u64, scale: u128) -> Option<u128> {
+pub(crate) fn paced_packet_cost(size_bytes: u64, scale: u128) -> Option<u128> {
     u128::from(size_bytes)
         .checked_mul(8)
         .and_then(|bits| bits.checked_mul(scale))
