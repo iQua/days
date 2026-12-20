@@ -32,7 +32,7 @@ checkpoints and image-API generators.
 - `rate_guarded` shows that, under the same premises, the shipped tick
   agrees with `LeanGuard.Days.Semantics.Rate.tick`, the quanta tick that
   LeanGuard replays over the rate transition records
-  (`MechanismEventLog.checkRow`) and over the senders that
+  (`MechanismEventLog.checkRow`) and over the rate senders that
   `certificate_capture/transport.rs` captures (`Sources.lean`): the bytes
   sent, the bytes and credit after the tick, the next status and deadline,
   and the packet count. The capture's text format is tested
@@ -98,6 +98,10 @@ checkpoints and image-API generators.
   `SourceSpec.Rate.RemainingTicks`. They size device capacity and the
   payload sequence space; the proved steps return `Err` on a payload
   sequence or counter overflow instead of taking a wrong step.
+- **Open (H1 remainder).** `Sources.lean` replays the captured constant
+  senders with its private `Source.step`; no theorem relates it to
+  `SourceSpec.Constant.emit`, so the constant capture is tested
+  (`leanguard_capture_transport`), not proved.
 
 ## Checks
 
