@@ -40,12 +40,12 @@ CPU-1 and CPU-16 exercise the same backend.
   tick on the bucket its credit represents, the injection count and claim,
   the host injection position, and the validator's admission and remaining
   counts, lowering's constant count and the admission of the fresh
-  constant source it builds, and the rate tick agrees with LeanGuard's
-  replayed tick. The handlers' lookups and the order of their effects, and
-  the lowering loop's construction of the fresh state, are reviewed wiring.
-  An imported rate credit within two ticks of `u128::MAX` is a documented
-  limit. The remaining-tick bounds (DCQCN row) and the constant replay's
-  agreement with LeanGuard are open.
+  constant source it builds, and the constant step and the rate tick agree
+  with LeanGuard's replayed steps. The handlers' lookups and the order of
+  their effects, and the lowering loop's construction of the fresh state,
+  are reviewed wiring. An imported rate credit within two ticks of
+  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
+  the DCQCN row.
 - [DRR and WRR](Proof/RoundRobin/ASSUMPTIONS.md) have zero known
   counterexamples to the local schedule, selection, physical removal,
   drain and observation results. The inputs include admitted imported

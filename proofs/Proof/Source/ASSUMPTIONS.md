@@ -37,6 +37,15 @@ checkpoints and image-API generators.
   sent, the bytes and credit after the tick, the next status and deadline,
   and the packet count. The capture's text format is tested
   (`leanguard_capture_transport`).
+- `replay_emit` (in [Replay](Replay.lean)) proves that LeanGuard's
+  constant step (`LeanGuard.Days.Sources.Source.step`, which `Sources.lean`
+  replays over the captured constant senders) is `SourceSpec.Constant.emit`
+  from a sender after `k` emissions at packet `k`'s departure, for a
+  positive packet size. `constant_replayed` composes it with
+  `constant_refines`: every `Ok` result of the shipped constant step is
+  LeanGuard's step from the captured source and sender rows (`replaySource`,
+  `replaySender`), with the successor's payload as the next payload. The
+  capture's columns and their parsing are tested, as for the rate senders.
 - `position_eq` runs the extracted injection position
   (`scalar::source::position`) on any queue given as two slices in order,
   with a store read `Reads` that returns each resident packet: a control
@@ -129,12 +138,6 @@ checkpoints and image-API generators.
   flows are their only TOML-reachable callers. They size device capacity
   and the payload sequence space; the proved steps return `Err` on a
   payload sequence or counter overflow instead of taking a wrong step.
-- **Open.** `Sources.lean` replays the captured constant senders with
-  `Source.step`, now public; no theorem relates it to
-  `SourceSpec.Constant.emit` yet, because its argument types `Source` and
-  `Sender` are private structures whose values another module cannot
-  build. The constant capture is tested (`leanguard_capture_transport`),
-  not proved.
 
 ## Checks
 

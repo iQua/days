@@ -455,6 +455,8 @@ tick. It also states the host queue's injection order.
   (`rate_refines`). [Transport](Proof/Source/Transport.lean) proves it
   agrees with the quanta tick LeanGuard replays over rate records and
   captured transport senders (`rate_guarded`).
+  [Replay](Proof/Source/Replay.lean) proves the same for the constant step
+  and LeanGuard's constant replay (`replay_emit`, `constant_replayed`).
 - [Inject](Proof/Source/Inject.lean) characterizes the injection position on
   every queue (`position_eq`), and [Order](Proof/Source/Order.lean) proves
   it is `SourceSpec.inject` on a queue in injection order (`place_sorted`).
@@ -467,9 +469,8 @@ tick. It also states the host queue's injection order.
   total and that the fresh constant source lowering builds passes the
   three constant checks and starts as `SourceSpec.Constant.start`
   (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
-  the wiring, the one documented limit and the open items (the
-  remaining-tick bounds and the constant replay's agreement with
-  LeanGuard).
+  the wiring, the one documented limit and the open remaining-tick
+  bounds.
 - `tests/source_witness.rs` feeds nine captured steps of two real runs,
   and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
