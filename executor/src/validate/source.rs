@@ -2,6 +2,7 @@
 //! source. Each check reads the generator, its image packet and its initial events through the
 //! caller's lookups; the caller turns a refusal into its message.
 
+use crate::scalar::{paced_packet_cost, pacing_credit_scale, pacing_tick_credit};
 use crate::{
     ConstantGenerator, FlowGeneratorState, FlowId, GeneratorStatus, GeneratorTermination,
     PacketDescriptor, PacketKind, PayloadId, RateGenerator,
@@ -340,10 +341,7 @@ pub(super) struct Credit {
 }
 
 /// A rate source's shape: a positive canonical rate, interval, packet size and total, at most the
-/// total emitted, and at most one full packet's credit per tick with room for one more tick below
-/// a full packet.
-// The remainder test is the one the extraction models.
-#[allow(clippy::manual_is_multiple_of)]
+/// total emitted, and its credit arithmetic.
 pub(super) fn rate_shape(rate: RateGenerator, bytes_emitted: u64) -> Result<Credit, Refusal> {
     if rate.pacing_interval_ns == 0
         || rate.packet_size_bytes == 0
@@ -362,16 +360,17 @@ pub(super) fn rate_shape(rate: RateGenerator, bytes_emitted: u64) -> Result<Cred
     if bytes_emitted > rate.total_bytes {
         return Err(Refusal::RateBytesExceed(bytes_emitted, rate.total_bytes));
     }
-    let scale = u128::from(rate.rate_denominator)
-        .checked_mul(1_000_000_000)
-        .ok_or(Refusal::RateScale)?;
-    let tick = u128::from(rate.rate_numerator_bits_per_second)
-        .checked_mul(u128::from(rate.pacing_interval_ns))
+    rate_credit(rate)
+}
+
+/// A rate source's credit arithmetic: at most one full packet's credit per tick, with room for
+/// one more tick below a full packet.
+fn rate_credit(rate: RateGenerator) -> Result<Credit, Refusal> {
+    let scale = pacing_credit_scale(rate.rate_denominator).ok_or(Refusal::RateScale)?;
+    let tick = pacing_tick_credit(rate.rate_numerator_bits_per_second, rate.pacing_interval_ns)
         .ok_or(Refusal::RateTick)?;
-    let full_packet_cost = u128::from(rate.packet_size_bytes)
-        .checked_mul(8)
-        .and_then(|bits| bits.checked_mul(scale))
-        .ok_or(Refusal::RateCost)?;
+    let full_packet_cost =
+        paced_packet_cost(rate.packet_size_bytes, scale).ok_or(Refusal::RateCost)?;
     if tick > full_packet_cost {
         return Err(Refusal::RateTickExceedsCost(tick, full_packet_cost));
     }
@@ -425,10 +424,8 @@ pub(super) fn rate_token(
     {
         return Err(Refusal::RateToken(packet.id));
     }
-    let packet_cost = u128::from(expected_size)
-        .checked_mul(8)
-        .and_then(|bits| bits.checked_mul(credit.scale))
-        .ok_or(Refusal::RateNextCost)?;
+    let packet_cost =
+        paced_packet_cost(expected_size, credit.scale).ok_or(Refusal::RateNextCost)?;
     let next_credit = rate
         .credit_quanta
         .checked_add(credit.tick)
