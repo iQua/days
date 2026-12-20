@@ -124,8 +124,13 @@ WFQ/PFC scenario, resumes an unedited 17,000 ns cut and sends its state
 and four ordered records to [the checker](../../../tests/CheckWfq.lean).
 [Capture](Capture.lean) checks both class arrays, tag pairs and packet
 lists. [Witness](Witness.lean) instantiates the extracted arrival and
-record on this state. Packet 217 passes paused packet 54 and completes
-at 18,000 ns. The [mutation suite](../../mutate-wfq.sh) targets elapsed
+record on this state. [ServiceWitness](ServiceWitness.lean) uses its
+returned queue and state in both departures, the tag check and the
+selection listing. Packet 217 passes paused packet 54 and completes
+at 18,000 ns. [HistoryWitness](HistoryWitness.lean) applies the extracted
+checkpoint validation at the same cut. The waiting maxima at 90 and
+253 explain both classes independently of the previous departure count.
+The [mutation suite](../../mutate-wfq.sh) targets elapsed
 work, packet bits, stable ties, the count debit, the recorded start and
 the controlled-priority mask.
 

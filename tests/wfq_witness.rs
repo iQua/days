@@ -43,6 +43,9 @@ fn wfq_bypass() {
     for id in std::iter::once(&busy).chain(&queue.queue) {
         let p = image.initial_packets.iter().find(|p| p.id == *id).unwrap();
         let flow = image.flows.iter().find(|f| f.id == p.flow).unwrap();
+        assert_eq!(p.kind, days_executor::PacketKind::Data);
+        assert!(!p.ecn_marked);
+        assert_eq!(flow.priority, flow.feedback_priority);
         let [n, d] = words(&state.packet_finish_times[id]);
         initial.push([
             id.0,

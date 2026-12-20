@@ -12,7 +12,7 @@ namespace WfqWitness
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
 open WfqProof LeanGuard.Days.Semantics alloc.vec
 
-private def deque : pfc.host.Queue (List PayloadId) where
+def deque : pfc.host.Queue (List PayloadId) where
   head xs := ok xs.head?
   slices xs := if h : xs.length ≤ Usize.max then
     ok (Slice.from xs h, Slice.from [] (Nat.zero_le _)) else fail .panic
@@ -69,7 +69,7 @@ def arrival : WfqSpec.Port :=
     waiting := [54,217,235,72,253,271,90]
     tags := WfqSpec.put source.tags 271 (some (128000/3))}
 
-private theorem except_ok {α : Type} {r : Except String α} {x : α}
+theorem except_ok {α : Type} {r : Except String α} {x : α}
     (h : r.toOption = some x) : r = .ok x := by
   cases r <;> simp_all [Except.toOption]
 

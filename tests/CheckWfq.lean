@@ -1,5 +1,5 @@
 import Lean
-import Proof.Wfq.Witness
+import Proof.Wfq.HistoryWitness
 
 open Lean WfqWitness
 
@@ -10,7 +10,7 @@ def main (args : List String) : IO Unit := do
   let text ← IO.FS.readFile path
   let actual ← IO.ofExcept (Json.parse text >>= fromJson? (α := Capture))
   if h : actual = captured then
-    have _proof : Realized actual := h.symm ▸ applies
+    have _proof := witnessed h
     IO.println s!"PASS {actual.rows.length} WFQ transitions"
   else
     throw (IO.userError s!"WFQ witness mismatch: {repr actual}")

@@ -1,7 +1,5 @@
 imports = [
-  "Proof.Wfq.History",
-  "Proof.Wfq.Steps",
-  "Proof.Wfq.Witness",
+  "Proof.Wfq.HistoryWitness",
 ]
 checks = [
   { test = "wfq_witness", expect = ["PASS 4 WFQ transitions"] },
@@ -75,5 +73,9 @@ results = [
   "WfqWitness.pairSort_eq",
   "WfqWitness.replay_matches",
   "WfqWitness.applies",
+  "WfqWitness.except_ok",
   "WfqWitness.enqueue_applies",
+  "WfqWitness.service_applies",
+  "WfqWitness.history_applies",
+  "WfqWitness.witnessed",
 ]
