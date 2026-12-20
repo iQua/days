@@ -1,5 +1,5 @@
 import Proof.Sp.Capture
-import Proof.Sp.Physical
+import Proof.Sp.Import
 
 /-! At 753 ns a CNP and a data packet share the split flow. Neither
 contributes a generic feedback start, whatever the route positions.
@@ -51,8 +51,12 @@ def FeedbackChecked : Prop :=
   ReservedFrom split switches [] 1 ∧
   sp_physical split 2#u64 = ok 1#u8 ∧ split.packet_priority cnp.kind = ok 1#u8 ∧
   sp_departure events 2#u64 cnp.id = ok (some 758#u64) ∧
-  ∃ q c v, sp_packet 2#u64 feedbackTable cnp = ok (.Ok (q, c, v)) ∧
-    fields q c v 1 = project feedbackTable (split, cnp)
+  ∃ q k v r id, sp_packet 2#u64 feedbackTable cnp = ok (.Ok (q, k, v)) ∧
+    fields q k v 1 = project feedbackTable (split, cnp) ∧
+    sp_record .Depart complete.key 2#u64 0#usize feedbackTable cnp (some 758#u64) =
+      ok (.Ok (.Sp r)) ∧ sp_scheduler_id r.node r.queue_id = ok id ∧
+    BusyPair id.val 1 (project feedbackTable (split, cnp)) 758 (some 100000000000)
+      (observe r id 1 (some 100000000000))
 
 theorem feedback_checked : FeedbackChecked := by
   have empty : Marks scratch [] := by
@@ -67,15 +71,17 @@ theorem feedback_checked : FeedbackChecked := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with rfl | rfl | rfl <;> decide
   have source : SwitchLink split 2#u64 := fun _ => ⟨2, by decide, rfl⟩
-  have atLink : TrafficAt split switches [] cnp 2#u64 := by
+  have atLink : 2#u64 ∈ split.reverse_route.val := by
     change 2#u64 ∈ [1#u64, 5#u64, 2#u64]
     simp
-  obtain ⟨c, get, kind, eq⟩ := physical_refines reserved source ⟨some cnp, rfl⟩ rfl atLink
+  obtain ⟨c, q, k, v, r, id, get, kind, eq, time, row, view, emit, identify, steps⟩ :=
+    busy_record (t := feedbackTable) (d := cnp) (route := split.reverse_route.deref)
+      (by simp [feedbackTable]) reserved source rfl rfl rfl atLink
+      2#u64 0#usize 100000000000#u64 events complete rfl rfl
   have physical : c = 1#u8 := UScalar.eq_of_val_eq eq
-  obtain ⟨q, k, v, row, _, _, view⟩ :=
-    packet_refines (t := feedbackTable) 2#u64 cnp (by simp [feedbackTable])
-  refine ⟨?_, reserved, physical ▸ get, physical ▸ kind, departure_refines events 2#u64 cnp.id,
-    q, k, v, row, view 1⟩
+  subst c
+  rw [view] at steps
+  refine ⟨?_, reserved, get, kind, time, q, k, v, r, id, row, view, emit, identify, steps⟩
   intro pos
   obtain ⟨marked, start, out, reset, set, first, run, iff, clear, clean⟩ :=
     check_m4 (location := position pos) (index := ()) (pos := pos)

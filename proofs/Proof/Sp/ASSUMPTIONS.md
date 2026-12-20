@@ -83,18 +83,29 @@ checkpoints.
   CNP and RoCE ACK and NACK use reverse links. TCP ACK requires equal
   classes. Generic feedback must still have a selection at the reverse
   occurrence or already occupy the service slot there. A link sourced
-  at a switch occurs beyond hop zero. Control frames, timers and stage
-  notifications are outside the packet queue. The theorem derives the
-  kind-aware class from the writer's kind-free lookup. M4 excludes
-  shared data links, active generic suffixes and same-flow data-class
-  service on these monitored reverse egresses.
+  at a switch occurs beyond hop zero. The theorem derives the kind-aware
+  class from the writer's kind-free lookup. M4 excludes shared data
+  links, active generic suffixes and same-flow data-class service on
+  these monitored reverse egresses.
+- PFC frames and credit returns bypass normal queue selection. A
+  checkpoint may nevertheless supply an in-service descriptor.
+  [`busy_physical`](Import.lean) requires only the monitored busy slot,
+  validated flow identity, M4 reservation and a switch egress on the
+  extracted `packet_route`. It covers every packet kind. Pacing and
+  notify events have empty routes. Even a PFC frame in a service slot
+  cannot be misclassified. This result gives no permission to enqueue
+  a control frame.
 - `packet_refines` covers the common initial and live packet fields.
   `record_refines` covers the three transition kinds and preserves the
   key, node, slot, count and optional deadline. The scheduler ID fits
   128 bits and is injective at slot zero, the only slot on a validated
   one-egress switch LP. `departure_refines` finds the first matching
   completion in the supplied initial event order. The caller supplies
-  the matching event for a busy import. `control_refines` derives the
+  the matching event for a busy import. `busy_record` connects that
+  deadline and the live departure to two complete checker steps for
+  a standalone service pair. It uses the phase-one completion event.
+  The separate local step theorems allow intervening observations.
+  `control_refines` derives the
   emitted pause or resume from the M10 controller edit with ordered
   holders. Initial pause membership comes from the controller sets.
 - The checker starts with no observations and learns the fixed table
@@ -123,11 +134,14 @@ internals, CPU scheduling or device code.
 
 [The CI capture](../../../tests/sp_witness.rs) checks two unedited
 Scalar checkpoints against [the witness](Witness.lean). At 7000 ns
-the proof exercises import, insertion ahead of five waiters, insertion
-after a tie and bypass of a higher paused packet. It uses the captured
-egress and selected packet to derive the 8000 ns deadline and the
-checker's pending service after the bypass. At 753 ns it exercises
-both residents of the split flow, for every route position function.
-It recovers the busy CNP's physical class and its initial completion
-time from the full pending event list. The test compares the actual rows too. The independent mutation
-script is [mutate-sp.sh](../../mutate-sp.sh).
+both live arrivals use the buffer resulting from the preceding step.
+Packet 90 precedes five waiters and packet 91 follows all ties. The
+completion of 72 issues a wake. Service bypasses the higher paused
+packet and removes packet 1. The proof checks the resulting meters
+and byte count, then uses the captured egress and selected packet to
+derive the 8000 ns deadline and the checker's pending service. At
+753 ns it exercises both residents of the split flow, for every route
+position function. The busy CNP's class follows from M4. Its 758 ns
+completion comes from the full pending event list. The checker sets
+and clears its pending slot. The test also compares all the rows at
+those egresses. Run [mutate-sp.sh](../../mutate-sp.sh) separately.
