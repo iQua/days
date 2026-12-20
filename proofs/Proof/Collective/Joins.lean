@@ -95,7 +95,7 @@ structure IdsOk {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     II.append ids joins run = ok j' ∧ j'.val = joins.val ++ run.val
 
 /-- The keys a stage's predecessors of one kind name. -/
-def keysOf : scenario.compile.PredecessorKeys → List scenario.compile.StageKey
+def predKeys : scenario.compile.PredecessorKeys → List scenario.compile.StageKey
   | .None => []
   | .One k => [k]
   | .Many ks => ks.val
@@ -154,27 +154,27 @@ appended to the join table as one run. It refuses only a join table or a join of
 theorem resolve_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     {known : scenario.compile.StageKey → Prop} {idf : scenario.compile.StageKey → Nat}
     (hI : IdsOk II ids known idf) (keys : scenario.compile.PredecessorKeys)
-    (hk : ∀ k ∈ keysOf keys, known k) (hmany : ∀ ks, keys = .Many ks → ks.val ≠ [])
+    (hk : ∀ k ∈ predKeys keys, known k) (hmany : ∀ ks, keys = .Many ks → ks.val ≠ [])
     (joins : alloc.vec.Vec days_executor.event.FlowId) :
     ∃ r joins', scenario.compile.identities.resolve II ids keys joins = ok (r, joins') ∧
       (∀ p, r = .Ok p →
-        FlowSpec.Stored ((keysOf keys).map idf) (fvals joins.val) (predOf p) (fvals joins'.val)) ∧
-      (joins.val.length ≤ U32.max → (keysOf keys).length ≤ U32.max → ∃ p, r = .Ok p) := by
+        FlowSpec.Stored ((predKeys keys).map idf) (fvals joins.val) (predOf p) (fvals joins'.val)) ∧
+      (joins.val.length ≤ U32.max → (predKeys keys).length ≤ U32.max → ∃ p, r = .Ok p) := by
   unfold scenario.compile.identities.resolve
   cases keys with
   | None =>
     refine ⟨_, _, rfl, ?_, fun _ _ => ⟨_, rfl⟩⟩
     intro p hp; cases hp
-    exact ⟨[], ⟨by simp, by simp [keysOf]⟩, rfl, rfl⟩
+    exact ⟨[], ⟨by simp, by simp [predKeys]⟩, rfl, rfl⟩
   | One k =>
-    obtain ⟨f, hfx, fv⟩ := hI.id k (hk k (by simp [keysOf]))
+    obtain ⟨f, hfx, fv⟩ := hI.id k (hk k (by simp [predKeys]))
     simp only [hfx, bind_ok]
     refine ⟨_, _, rfl, ?_, fun _ _ => ⟨_, rfl⟩⟩
     intro p hp; cases hp
-    exact ⟨[f.val], ⟨by simp, by simp [keysOf, fv]⟩, rfl, rfl⟩
+    exact ⟨[f.val], ⟨by simp, by simp [predKeys, fv]⟩, rfl, rfl⟩
   | Many ks =>
     have hne := hmany ks rfl
-    obtain ⟨fl, hfl, flv⟩ := resolve_loop_spec II ids hI ks (fun k h => hk k (by simpa [keysOf]))
+    obtain ⟨fl, hfl, flv⟩ := resolve_loop_spec II ids hI ks (fun k h => hk k (by simpa [predKeys]))
       0#usize (alloc.vec.Vec.with_capacity _ (alloc.vec.Vec.len ks)) (by simp)
       (by simp [fvals, alloc.vec.Vec.with_capacity, alloc.vec.Vec.new])
     obtain ⟨w, hw, wv⟩ := hI.ascending fl
@@ -207,7 +207,7 @@ theorem resolve_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : 
           have sub : (w.val.map (·.val)) ⊆ ks.val.map idf := fun x hx => (wv.2 x).mp hx
           have := nd.length_le_of_subset sub
           simpa using this
-        simp only [keysOf] at h2; rw [U32.max_eq] at h2; omega
+        simp only [predKeys] at h2; rw [U32.max_eq] at h2; omega
       · simp only [hj, ite_false]
         have wl : w.val.length ≤ 4294967295 := by
           have := u32max_usize'; simp at hj; scalar_tac
@@ -223,7 +223,7 @@ theorem resolve_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : 
           simp only [core.result.Result.Ok.injEq] at hp
           subst hp
           obtain ⟨x, hx⟩ := List.length_eq_one_iff.mp wlen
-          refine ⟨[x.val], by simpa [keysOf, hx] using wv, ?_, rfl⟩
+          refine ⟨[x.val], by simpa [predKeys, hx] using wv, ?_, rfl⟩
           simp [predOf, hx]
         · simp only [h1, ite_false]
           obtain ⟨j', hj', jv⟩ := hI.append joins w
@@ -237,8 +237,8 @@ theorem resolve_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : 
               apply UScalar.eq_of_val_eq; rw [c2, e]; rfl)
             have : w.val.length ≠ 0 := fun e => wne (List.eq_nil_of_length_eq_zero e)
             omega
-          have asc : FlowSpec.Ascending ((keysOf (.Many ks)).map idf) (fvals w.val) := by
-            simpa [fvals, keysOf] using wv
+          have asc : FlowSpec.Ascending ((predKeys (.Many ks)).map idf) (fvals w.val) := by
+            simpa [fvals, predKeys] using wv
           refine ⟨fvals w.val, asc, ?_⟩
           obtain ⟨a, b, rest, hw2⟩ : ∃ a b rest, fvals w.val = a :: b :: rest := by
             match h : fvals w.val with
@@ -263,7 +263,7 @@ local, then its inbound predecessors (`resolve_spec`), threading the join table.
 theorem record_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     {known : scenario.compile.StageKey → Prop} {idf : scenario.compile.StageKey → Nat}
     (hI : IdsOk II ids known idf) (stage : scenario.compile.CollectiveStageInput)
-    (hk : ∀ k ∈ keysOf stage.local ++ keysOf stage.inbound, known k)
+    (hk : ∀ k ∈ predKeys stage.local ++ predKeys stage.inbound, known k)
     (hmany : ∀ ks, stage.local = .Many ks ∨ stage.inbound = .Many ks → ks.val ≠ [])
     (joins : alloc.vec.Vec days_executor.event.FlowId) :
     ∃ r joins', scenario.compile.identities.record II ids stage joins = ok (r, joins') ∧
@@ -277,9 +277,9 @@ theorem record_spec {T : Type} (II : scenario.compile.identities.Ids T) (ids : T
         ident.chunk_offset_bytes = stage.chunk_offset_bytes ∧ ident.chunk_bytes = stage.chunk_bytes ∧
         deps.inbound_predecessor_bytes = stage.inbound_predecessor_bytes ∧
         deps.inbound_bytes_received.val = 0 ∧ deps.local_completed.val = 0 ∧
-        ∃ mid, FlowSpec.Stored ((keysOf stage.local).map idf) (fvals joins.val)
+        ∃ mid, FlowSpec.Stored ((predKeys stage.local).map idf) (fvals joins.val)
             (predOf deps.local) mid ∧
-          FlowSpec.Stored ((keysOf stage.inbound).map idf) mid (predOf deps.inbound)
+          FlowSpec.Stored ((predKeys stage.inbound).map idf) mid (predOf deps.inbound)
             (fvals joins'.val) := by
   unfold scenario.compile.identities.record
   obtain ⟨r1, j1, h1, v1, -⟩ := resolve_spec II ids hI stage.local

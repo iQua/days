@@ -1,5 +1,6 @@
 import Proof.Collective.Plan
 import Proof.Collective.FlowSpec
+import Proof.Collective.Entry
 
 /-! The collective and compute identities and the image's seeded and stream tables
 (`identities::expand`, with `collectives` and `computes`): collective `j` of the collectives in
@@ -479,5 +480,48 @@ theorem expand_spec {G C : Type} (GI : scenario.compile.entries.Groups G)
     by rw [hgsd]; exact hsd, by rw [hgst]; rfl⟩
   obtain ⟨d, i, dv, iv, hcall⟩ := hcalls j hj
   exact ⟨d, i, by rw [dv, duplicate_eq ord n j hj], iv, hcall⟩
+
+/-- **One collective's call.** `identities::collective` appends nothing to a one-rank or
+zero-byte collective, refuses more than `u32::MAX` ranks, and otherwise is `stages::expand` with
+the stamp `(ordinal, duplicate ordinal, identity, rank count)`, the ordinal's layout and the roots'
+entries (`RootsOf`, whose waits `roots_entries` proves), mapping a join overflow to `Join`. -/
+theorem collective_call_spec {G : Type} (GI : scenario.compile.entries.Groups G) (groups : G)
+    (flows : Flows) (key : scenario.compile.CollectiveKey) (o d i S : U64)
+    (hS : scenario.compile.stages.total_bytes key = ok S)
+    (R : scenario.compile.entries.AfterRanks)
+    (hR : scenario.compile.entries.ranks GI groups key.after (alloc.vec.Vec.deref key.sources) = ok R)
+    (k' : scenario.compile.CollectiveKey) (layout : scenario.compile.stages.CollectiveLayout)
+    (hL : GI.collective groups o = ok (k', layout)) :
+    scenario.compile.identities.collective GI groups flows key (o, d, i) =
+      if key.flow_count.val ≤ 1 ∨ S.val = 0 then ok (core.result.Result.Ok flows)
+      else if U32.max < key.flow_count.val then
+        ok (core.result.Result.Err scenario.compile.identities.Unexpanded.GroupSize)
+      else Aeneas.Std.bind (scenario.compile.stages.expand
+          (scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow GI) flows
+          (key, layout, (⟨o, d, i, UScalar.cast .U32 key.flow_count⟩ :
+            scenario.compile.stages.Stamp))
+          (RootsOf groups key R)) (fun r => match r with
+        | core.result.Result.Ok f => ok (core.result.Result.Ok f)
+        | core.result.Result.Err _ =>
+          ok (core.result.Result.Err scenario.compile.identities.Unexpanded.Join)) := by
+  unfold scenario.compile.identities.collective RootsOf
+  have m64 : (UScalar.cast .U64 core.num.U32.MAX).val = U32.max := by
+    rw [UScalar.cast_val_mod_pow_of_inBounds_eq] <;> simp [core.num.U32.MAX, U32.max_eq] <;> decide
+  by_cases h1 : key.flow_count.val ≤ 1
+  · have : key.flow_count ≤ 1#u64 := by scalar_tac
+    simp [this, h1]
+  · have : ¬ key.flow_count ≤ 1#u64 := by scalar_tac
+    simp only [this, ite_false, hS, bind_ok, h1, false_or]
+    by_cases h0 : S.val = 0
+    · have : S = 0#u64 := by scalar_tac
+      simp [this]
+    · have : ¬ S = 0#u64 := fun e => h0 (by rw [e]; rfl)
+      simp only [this, ite_false, h0, hR, bind_ok, lift]
+      by_cases hg : U32.max < key.flow_count.val
+      · have : key.flow_count > UScalar.cast .U64 core.num.U32.MAX := by scalar_tac
+        simp [this, hg]
+      · have : ¬ key.flow_count > UScalar.cast .U64 core.num.U32.MAX := by scalar_tac
+        simp only [this, ite_false, hg, hL, bind_ok, uncurry_apply_pair]
+        rfl
 
 end CollectiveProof
