@@ -295,12 +295,28 @@ theorem join_iff (rows : List Row) (xs : List CnpArrival) :
   rw [reconcile_iff _ _ _ _ _ _ bound]
   simp [DcqcnHostSpec.Joined, Matches, Fresh, counts, total, live, counted, hu, hf, and_assoc]
 
+/-- Ties in the arrival log are broken by flow, then payload. -/
+def earlier (a b : CnpArrival) : Prop :=
+  a.timeNs < b.timeNs ∨ (a.timeNs = b.timeNs ∧
+    (a.flowId < b.flowId ∨ (a.flowId = b.flowId ∧ a.payload < b.payload)))
+
+theorem cnp_order_iff (xs : List CnpArrival) :
+    checkCnpOrder xs = .ok () ↔ xs.IsChain earlier := by
+  induction xs with
+  | nil => exact iff_of_true rfl (by simp)
+  | cons x xs ih =>
+    cases xs with
+    | nil => exact iff_of_true rfl (by simp)
+    | cons y ys =>
+      rw [checkCnpOrder, require_then, ih, List.isChain_cons_cons]
+      simp only [earlier, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+
 /-- The coverage-emitting entry point imposes the same controller, history,
 grid and arrival obligations as the two independent logs. -/
 theorem logs_iff (rows : List Row) (xs : List CnpArrival) :
     (∃ cov, checkTraceWithCoverage rows xs = .ok cov) ∧ (∀ w ∈ rows, w.kind ≠ .advance) ↔
-      rows ≠ [] ∧ runRows {} rows ∧ checkCnpOrder xs = .ok () ∧
+      rows ≠ [] ∧ runRows {} rows ∧ xs.IsChain earlier ∧
         DcqcnHostSpec.Joined (unreliable rows) (freeze rows) rows xs := by
-  rw [observed_trace_iff, join_iff]
+  rw [observed_trace_iff, join_iff, cnp_order_iff]
 
 end DcqcnProof.Trace

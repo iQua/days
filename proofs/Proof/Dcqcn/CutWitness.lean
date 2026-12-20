@@ -1,4 +1,5 @@
 import Proof.Dcqcn.Admission
+import Proof.Dcqcn.Bounds
 import Proof.Dcqcn.Join
 import Proof.Dcqcn.Witness
 
@@ -85,5 +86,50 @@ theorem logs_checked : rows.length = captured.steps.length ∧ checkTrace rows c
     have eq := congrArg (List.countP (· == k)) pairs
     simp only [List.countP_map, List.countP_filter, Function.comp_def] at eq
     simpa only [Bool.and_comm] using eq
+
+/-- At the forecast rate the full window covers 20 sends and only
+19 successor descriptors. The first descriptor exists initially. -/
+theorem forecast :
+    let r := { initial.rate with
+      rate_numerator_bits_per_second := initial.controller.config.maximum_rate_bps }
+    let rate := SourceProof.rspec r
+    let s := SourceProof.sender generator r
+    let packets := captured.steps[21].t[0]!
+    rate.RemainingTicks s 20 ∧ DcqcnHostSpec.Packets rate s 501 packets ∧
+      DcqcnHostSpec.Allocations rate s (SourceProof.next generator.next_emission)
+        captured.stop (packets - 1) := by
+  let r := { initial.rate with
+    rate_numerator_bits_per_second := initial.controller.config.maximum_rate_bps }
+  obtain ⟨ticks, count, alloc⟩ := Bounds.generator r generator 500000#u64
+    (by change 0 < 1000; decide) (by change 0 < 1; decide)
+    (by change 0 < 20000000000; decide) (by change 0 < 1000; decide)
+  have cast {P : ℕ → Prop} {n m : ℕ} (h : P n) (e : n = m) : P m := e ▸ h
+  refine ⟨cast (P := (SourceProof.rspec r).RemainingTicks (SourceProof.sender generator r)) ticks ?_,
+    cast (P := DcqcnHostSpec.Packets (SourceProof.rspec r) (SourceProof.sender generator r) 501)
+      (count 501).1 ?_,
+    cast (P := DcqcnHostSpec.Allocations (SourceProof.rspec r) (SourceProof.sender generator r)
+      (SourceProof.next generator.next_emission) (500000#u64).val) alloc ?_⟩
+  all_goals dsimp only [r]
+  all_goals decide +kernel
+
+/-- A one-packet run cut at 1 ns after a tick at 0. The closing credit
+fits in u128 but a second maximum deposit would overflow. -/
+theorem frozen_cut :
+    let r := 18000000000000000000#u64
+    let dt := 10000000000000000000#u64
+    let c := {initial.controller.config with initial_rate_bps := r, maximum_rate_bps := r}
+    let d : DcqcnGenerator :=
+      ⟨⟨0#u64, dt, 1000#u64, 1000#u64, r, 1#u64, 179999999999999999999999992000000000000#u128⟩,
+        { initial.controller with config := c, current_rate_bps := r, target_rate_bps := r }, 64#u64⟩
+    let g : FlowGeneratorState :=
+      ⟨0#u64, 1#u64, 1000#u64, ⟨.Finished, 0#u64, 0#u64⟩, 5681097222202067744#u64,
+        ⟨0#u64, 0#u64, 0#u64⟩, .Dcqcn d⟩
+    Admitted g d 500000#u64 ∧
+      d.rate.credit_quanta.val = r.val * dt.val - 1000 * 8 * 1000000000 ∧
+      2^128 - 1 < d.rate.credit_quanta.val + r.val * dt.val := by
+  refine ⟨⟨rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩, ?_, ?_⟩
+  all_goals try unfold DcqcnHostSpec.Room
+  all_goals try unfold DcqcnHostSpec.InWindow
+  all_goals decide +kernel
 
 end DcqcnWitness
