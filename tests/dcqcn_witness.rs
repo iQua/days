@@ -100,7 +100,9 @@ fn dcqcn_steps() {
         let feedback = after[5] == before[5] + 1;
         let pending = before[2] <= 1;
         let record = if !feedback || pending {
-            let r = next.next().expect("a controller record for every tick and live CNP");
+            let r = next
+                .next()
+                .expect("a controller record for every tick and live CNP");
             let kind = match r.kind {
                 DcqcnTransitionKind::Feedback => 1,
                 DcqcnTransitionKind::Tick => 0,
@@ -122,7 +124,10 @@ fn dcqcn_steps() {
         };
         steps.push(json!({ "feedback": feedback, "record": record, "s": before, "t": after }));
     }
-    assert!(next.next().is_none(), "every controller record joins a step");
+    assert!(
+        next.next().is_none(),
+        "every controller record joins a step"
+    );
 
     let input = tempfile::NamedTempFile::new().unwrap();
     serde_json::to_writer(
