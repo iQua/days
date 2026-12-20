@@ -1,4 +1,4 @@
-imports = ["Proof.PacketStore.Residency"]
+imports = ["Proof.PacketStore.Shipped"]
 checks = []
 
 results = [
@@ -16,4 +16,6 @@ results = [
   "StoreProof.terminal_refines",
   "StoreProof.enter_refines",
   "StoreProof.assoc_ops",
+  "StoreProof.new_store",
+  "StoreProof.shipped_refines",
 ]
