@@ -3,6 +3,28 @@ use crate::WfqSchedulerState;
 use num_bigint::BigUint;
 use num_rational::Ratio;
 
+/// In Summary mode the switch skips both the snapshot and the diagnostic row.
+/// Out-of-line calls here cost instructions on every round-robin service.
+#[test]
+fn round_robin_observation_helpers_stay_inlined() {
+    let source = include_str!("../round_robin.rs");
+    for helper in ["snapshot", "record"] {
+        assert!(
+            source.contains(&format!("#[inline(always)]\npub(super) fn {helper}<")),
+            "round_robin::{helper} must stay inlined"
+        );
+    }
+}
+
+#[test]
+fn service_buffer_stays_inlined() {
+    let source = include_str!("../switch.rs");
+    assert!(
+        source.contains("#[inline(always)]\n                move |bytes|"),
+        "PFC and round-robin service must build the egress buffer inline"
+    );
+}
+
 #[test]
 fn pfc_handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");

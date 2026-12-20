@@ -1697,21 +1697,11 @@ impl SupportedModel {
             }
             "DRR" => {
                 let weights = validated_weights(source.switch.weights.clone(), "DRR")?;
-                let minimum = *weights.iter().min().expect("weights are nonempty");
-                let quanta = weights
-                    .into_iter()
-                    .map(|weight| {
-                        1_500_u64
-                            .checked_mul(weight)
-                            .map(|scaled| scaled / minimum)
-                            .ok_or_else(|| {
-                                CompileError::Invalid(
-                                    "DRR quantum normalization exceeds u64".to_owned(),
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                SchedulerKind::deficit_round_robin(quanta)
+                days_executor::DrrSchedulerState::from_weights(weights)
+                    .map(days_executor::SchedulerKind::DeficitRoundRobin)
+                    .ok_or_else(|| {
+                        CompileError::Invalid("DRR quantum normalization exceeds u64".to_owned())
+                    })?
             }
             "WRR" => SchedulerKind::weighted_round_robin(validated_weights(
                 source.switch.weights.clone(),

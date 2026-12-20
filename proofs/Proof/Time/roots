@@ -136,3 +136,6 @@ scalar::residency::start
 scalar::residency::finish
 scalar::residency::terminal
 --start-from={impl crate::scalar::residency::Store for _}
+model::DrrSchedulerState::from_weights
+model::WrrSchedulerState::new
+scalar::round_robin::serve

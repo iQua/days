@@ -35,6 +35,14 @@ CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
 
+- [DRR and WRR](Proof/RoundRobin/ASSUMPTIONS.md) have zero known
+  counterexamples to the local schedule, selection, physical removal,
+  drain and observation results. The inputs include admitted imported
+  states. The proofs require positive shares and sizes, valid shapes,
+  a DRR frame bound, distinct payloads and the PFC queue, descriptor
+  and buffer contracts. The caller supplies the packet-store and route
+  bindings. Establishing admission, outer dispatch, credit decisions
+  and complete histories remains outside this result.
 - [Queue admission](Proof/Queue/ASSUMPTIONS.md) has zero known
   counterexamples for the tail-drop and ECN-ramp decisions, the policy
   check, SplitMix64, LeanGuard's AQM decision, the switch arrival step

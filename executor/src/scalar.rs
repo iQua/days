@@ -5,6 +5,7 @@ mod pfc;
 mod queue;
 mod record;
 mod residency;
+mod round_robin;
 mod sp;
 mod switch;
 pub(crate) mod wfq;
@@ -1482,18 +1483,6 @@ impl PfcServiceProbe {
     }
 }
 
-/// Projects an eligible-packet list onto the record shape the round-robin certificates carry.
-fn scheduler_packets(packets: &[PacketDescriptor]) -> Vec<crate::SchedulerPacket> {
-    packets
-        .iter()
-        .map(|packet| crate::SchedulerPacket {
-            payload: packet.id,
-            flow: packet.flow,
-            size_bytes: packet.size_bytes,
-        })
-        .collect()
-}
-
 pub(crate) const fn scheduler_packet(packet: PacketDescriptor) -> crate::SchedulerPacket {
     crate::SchedulerPacket {
         payload: packet.id,
@@ -2939,8 +2928,8 @@ pub(crate) fn scheduler_class(flow: FlowId, class_count: usize) -> Option<usize>
     Some((flow.0 % class_count as u64) as usize)
 }
 
-pub(crate) fn scheduler_select_position(
-    scheduler: &mut SchedulerKind,
+pub(crate) fn scheduler_select_position<Fair>(
+    scheduler: &mut SchedulerKind<Fair>,
     packets: &[PacketDescriptor],
     node: NodeId,
 ) -> Result<Option<(usize, u128)>, ExecutionError> {
@@ -2953,80 +2942,8 @@ pub(crate) fn scheduler_select_position(
         SchedulerKind::Fifo
         | SchedulerKind::StaticPriority { .. }
         | SchedulerKind::WeightedFairQueue(_) => Ok(Some((0, 0))),
-        SchedulerKind::DeficitRoundRobin(state) => {
-            let class_count = state.quanta_bytes.len();
-            if class_count == 0
-                || state.deficits_bytes.len() != class_count
-                || state.quanta_bytes.contains(&0)
-            {
-                return Err(ExecutionError::InvalidSchedulerState(node));
-            }
-            let mut current = usize::try_from(state.current_class)
-                .ok()
-                .filter(|class| *class < class_count)
-                .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-            let head = |class| {
-                packets
-                    .iter()
-                    .position(|packet| scheduler_class(packet.flow, class_count) == Some(class))
-            };
-            let mut scan_steps = 0_u128;
-            loop {
-                if let Some(position) = head(current) {
-                    let size = packets[position].size_bytes;
-                    if size <= state.deficits_bytes[current] {
-                        state.deficits_bytes[current] -= size;
-                        state.current_class = current as u64;
-                        return Ok(Some((position, scan_steps)));
-                    }
-                }
-                current += 1;
-                scan_steps += 1;
-                if current == class_count {
-                    for class in 0..class_count {
-                        let Some(position) = head(class) else {
-                            continue;
-                        };
-                        let deficit = &mut state.deficits_bytes[class];
-                        // A paused class retains its grant. A resumed or bypassing
-                        // head that fits spends that grant before getting another.
-                        if *deficit < packets[position].size_bytes {
-                            *deficit = deficit
-                                .checked_add(state.quanta_bytes[class])
-                                .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-                        }
-                    }
-                    current = 0;
-                }
-            }
-        }
-        SchedulerKind::WeightedRoundRobin(state) => {
-            let class_count = state.weights.len();
-            if class_count == 0
-                || state.packets_sent_in_round.len() != class_count
-                || state.weights.contains(&0)
-            {
-                return Err(ExecutionError::InvalidSchedulerState(node));
-            }
-            let mut current = usize::try_from(state.current_class)
-                .ok()
-                .filter(|class| *class < class_count)
-                .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-            loop {
-                if state.packets_sent_in_round[current] < state.weights[current] {
-                    if let Some(position) = packets.iter().position(|packet| {
-                        scheduler_class(packet.flow, class_count) == Some(current)
-                    }) {
-                        state.packets_sent_in_round[current] += 1;
-                        state.current_class = current as u64;
-                        return Ok(Some((position, 0)));
-                    }
-                }
-                state.packets_sent_in_round[current] = 0;
-                current = (current + 1) % class_count;
-                state.current_class = current as u64;
-            }
-        }
+        SchedulerKind::DeficitRoundRobin(state) => round_robin::drr(state, packets, node),
+        SchedulerKind::WeightedRoundRobin(state) => round_robin::wrr(state, packets, node),
     }
 }
 

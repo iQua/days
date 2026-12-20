@@ -238,7 +238,7 @@ fn scan_slice(
     Ok((None, base + part.len()))
 }
 
-fn at<T: Copy>(left: &[T], right: &[T], i: usize) -> T {
+pub(super) fn at<T: Copy>(left: &[T], right: &[T], i: usize) -> T {
     if i < left.len() {
         left[i]
     } else {

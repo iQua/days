@@ -51,6 +51,35 @@ pub struct DrrSchedulerState {
 }
 
 impl DrrSchedulerState {
+    /// Convert relative weights to byte quanta, checking the product before division.
+    // An explicit match keeps Option's Try implementation out of the extraction.
+    #[allow(clippy::question_mark)]
+    pub fn from_weights(mut weights: Vec<u64>) -> Option<Self> {
+        let mut minimum = u64::MAX;
+        let mut i = 0;
+        while i < weights.len() {
+            if weights[i] < minimum {
+                minimum = weights[i];
+            }
+            i += 1;
+        }
+        if weights.is_empty() {
+            return None;
+        }
+        let mut i = 0;
+        while i < weights.len() {
+            match 1_500_u64
+                .checked_mul(weights[i])
+                .and_then(|bytes| bytes.checked_div(minimum))
+            {
+                Some(quantum) => weights[i] = quantum,
+                None => return None,
+            }
+            i += 1;
+        }
+        Some(Self::new(weights))
+    }
+
     pub fn new(quanta_bytes: Vec<u64>) -> Self {
         Self {
             deficits_bytes: vec![0; quanta_bytes.len()],

@@ -1284,8 +1284,114 @@ def mechanism_trace.sp_departure
   := do
   mechanism_trace.sp_departure_loop events node payload 0#usize
 
+/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::new]:
+    Source: 'executor/src/model.rs', lines 83:4-89:5
+    Visibility: public -/
+def model.DrrSchedulerState.new
+  (quanta_bytes : alloc.vec.Vec Std.U64) : Result model.DrrSchedulerState := do
+  let i := alloc.vec.Vec.len quanta_bytes
+  let v ← alloc.vec.from_elem_global core.clone.CloneU64 0#u64 i
+  ok { quanta_bytes, deficits_bytes := v, current_class := 0#u64 }
+
+/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{closure}<'_0>}::call_once]:
+    Source: 'executor/src/model.rs', lines 73:26-73:60 -/
+def
+  model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+  (c : model.DrrSchedulerState.from_weights.closure) (tupled_args : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  ok (U64.checked_div tupled_args c)
+
+/-- Trait implementation: [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{closure}<'_0>}]
+    Source: 'executor/src/model.rs', lines 73:26-73:60 -/
+@[reducible]
+def
+  model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+  : core.ops.function.FnOnce model.DrrSchedulerState.from_weights.closure
+  Std.U64 (Option Std.U64) := {
+  call_once :=
+    model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
+}
+
+/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]: loop 0:
+    Source: 'executor/src/model.rs', lines 60:8-65:9
+    Visibility: public -/
+@[rust_loop]
+def model.DrrSchedulerState.from_weights_loop0
+  (weights : alloc.vec.Vec Std.U64) (minimum : Std.U64) (i : Std.Usize) :
+  Result Std.U64
+  := do
+  let i1 := alloc.vec.Vec.len weights
+  if i < i1
+  then
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        weights i
+    let minimum1 ← if i2 < minimum
+                     then ok i2
+                     else ok minimum
+    let i3 ← i + 1#usize
+    model.DrrSchedulerState.from_weights_loop0 weights minimum1 i3
+  else ok minimum
+partial_fixpoint
+
+/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]: loop 1:
+    Source: 'executor/src/model.rs', lines 70:8-81:5
+    Visibility: public -/
+@[rust_loop]
+def model.DrrSchedulerState.from_weights_loop1
+  (weights : alloc.vec.Vec Std.U64) (minimum : Std.U64) (i : Std.Usize) :
+  Result (Option model.DrrSchedulerState)
+  := do
+  let i1 := alloc.vec.Vec.len weights
+  if i < i1
+  then
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        weights i
+    let o ← lift (U64.checked_mul 1500#u64 i2)
+    let o1 ←
+      core.option.Option.and_then
+        model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
+        o minimum
+    match o1 with
+    | none => ok none
+    | some quantum =>
+      let (_, index_mut_back) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
+          weights i
+      let i3 ← i + 1#usize
+      let weights1 := index_mut_back quantum
+      model.DrrSchedulerState.from_weights_loop1 weights1 minimum i3
+  else let dss ← model.DrrSchedulerState.new weights
+       ok (some dss)
+partial_fixpoint
+
+/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]:
+    Source: 'executor/src/model.rs', lines 57:4-81:5
+    Visibility: public -/
+def model.DrrSchedulerState.from_weights
+  (weights : alloc.vec.Vec Std.U64) :
+  Result (Option model.DrrSchedulerState)
+  := do
+  let minimum ←
+    model.DrrSchedulerState.from_weights_loop0 weights core.num.U64.MAX 0#usize
+  let b ← alloc.vec.Vec.is_empty weights
+  if b
+  then ok none
+  else model.DrrSchedulerState.from_weights_loop1 weights minimum 0#usize
+
+/-- [days_executor::model::{days_executor::model::WrrSchedulerState}::new]:
+    Source: 'executor/src/model.rs', lines 101:4-107:5
+    Visibility: public -/
+def model.WrrSchedulerState.new
+  (weights : alloc.vec.Vec Std.U64) : Result model.WrrSchedulerState := do
+  let i := alloc.vec.Vec.len weights
+  let v ← alloc.vec.from_elem_global core.clone.CloneU64 0#u64 i
+  ok { weights, packets_sent_in_round := v, current_class := 0#u64 }
+
 /-- [days_executor::model::{days_executor::model::SchedulerKind<Fair>}::sp_priorities]:
-    Source: 'executor/src/model.rs', lines 127:4-132:5 -/
+    Source: 'executor/src/model.rs', lines 156:4-161:5 -/
 def model.SchedulerKind.sp_priorities
   {Fair : Type _} (self : model.SchedulerKind Fair) :
   Result (Option (Slice Std.U64))
@@ -1300,7 +1406,7 @@ def model.SchedulerKind.sp_priorities
   | model.SchedulerKind.WeightedRoundRobin _ => ok none
 
 /-- [days_executor::model::resolve_transition]:
-    Source: 'executor/src/model.rs', lines 195:0-217:1
+    Source: 'executor/src/model.rs', lines 224:0-246:1
     Visibility: public -/
 def model.resolve_transition
   (node_kind : model.NodeKind) (event_kind : event.EventKind) :
@@ -2818,7 +2924,7 @@ def scalar.pfc.egress.record
       ok (true, sink1)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2032:4-2045:5 -/
+    Source: 'executor/src/scalar.rs', lines 2021:4-2034:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -2837,7 +2943,7 @@ def scalar.TransitionState.insert_child
     ok (core.result.Result.Ok (), children1)
 
 /-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1270:4-1296:5 -/
+    Source: 'executor/src/scalar/switch.rs', lines 1182:4-1208:5 -/
 def scalar.switch.ChildEmission.emit
   (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
   (parent : event.Event) (children : alloc.vec.Vec event.Event) :
@@ -3736,7 +3842,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3221:0-3243:1 -/
+    Source: 'executor/src/scalar.rs', lines 3138:0-3160:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -3747,7 +3853,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3207:0-3217:1 -/
+    Source: 'executor/src/scalar.rs', lines 3124:0-3134:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -3882,7 +3988,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3246:0-3255:1 -/
+    Source: 'executor/src/scalar.rs', lines 3163:0-3172:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -4018,7 +4124,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3491:37-3491:60 -/
+    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -4028,7 +4134,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3491:37-3491:60 -/
+    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -4039,7 +4145,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3490:44-3490:74 -/
+    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -4048,7 +4154,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3490:44-3490:74 -/
+    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -4059,7 +4165,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3457:0-3498:1 -/
+    Source: 'executor/src/scalar.rs', lines 3374:0-3415:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -5385,7 +5491,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3346:0-3400:1 -/
+    Source: 'executor/src/scalar.rs', lines 3263:0-3317:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -7188,7 +7294,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3121:0-3140:1 -/
+    Source: 'executor/src/scalar.rs', lines 3038:0-3057:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -7218,7 +7324,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3111:8-3111:69 -/
+    Source: 'executor/src/scalar.rs', lines 3028:8-3028:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -7227,7 +7333,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3111:8-3111:69 -/
+    Source: 'executor/src/scalar.rs', lines 3028:8-3028:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -7236,7 +7342,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3096:0-3117:1 -/
+    Source: 'executor/src/scalar.rs', lines 3013:0-3034:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -7816,7 +7922,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1497:0-1503:1 -/
+    Source: 'executor/src/scalar.rs', lines 1486:0-1492:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -8018,13 +8124,13 @@ def scalar.residency.terminal
       ok (core.result.Result.Ok (), packets1)
 
 /-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
-    Source: 'executor/src/scalar.rs', lines 1323:4-1325:5 -/
+    Source: 'executor/src/scalar.rs', lines 1324:4-1326:5 -/
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
   (self : scalar.ResidentPacket) : Result event.PayloadId := do
   ok self.descriptor.id
 
 /-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1321:0-1326:1 -/
+    Source: 'executor/src/scalar.rs', lines 1322:0-1327:1 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
   packet_store.Resident scalar.ResidentPacket := {
@@ -8033,14 +8139,14 @@ def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
 }
 
 /-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
-    Source: 'executor/src/scalar.rs', lines 1313:9-1313:14
+    Source: 'executor/src/scalar.rs', lines 1314:9-1314:14
     Visibility: public -/
 def scalar.ResidentPacket.Insts.CoreCloneClone.clone
   (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
   ok self
 
 /-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1313:9-1313:14 -/
+    Source: 'executor/src/scalar.rs', lines 1314:9-1314:14 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
   scalar.ResidentPacket := {
@@ -8048,7 +8154,7 @@ def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1313:16-1313:20 -/
+    Source: 'executor/src/scalar.rs', lines 1314:16-1314:20 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
   scalar.ResidentPacket := {
@@ -8123,8 +8229,40 @@ def
     packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.remove
 }
 
+/-- [days_executor::scalar::round_robin::valid]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 13:4-20:1 -/
+@[rust_loop]
+def scalar.round_robin.valid_loop
+  (shares : Slice Std.U64) (i : Std.Usize) : Result Bool := do
+  let i1 := Slice.len shares
+  if i < i1
+  then
+    let i2 ← Slice.index_usize shares i
+    if i2 = 0#u64
+    then ok false
+    else let i3 ← i + 1#usize
+         scalar.round_robin.valid_loop shares i3
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::valid]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 8:0-20:1 -/
+def scalar.round_robin.valid
+  (shares : Slice Std.U64) (counters : Std.Usize) (cursor : Std.U64) :
+  Result Bool
+  := do
+  let i := Slice.len shares
+  let i1 ← lift (UScalar.cast .U64 i)
+  if cursor >= i1
+  then ok false
+  else
+    let i2 := Slice.len shares
+    if counters != i2
+    then ok false
+    else scalar.round_robin.valid_loop shares 0#usize
+
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2934:0-2940:1 -/
+    Source: 'executor/src/scalar.rs', lines 2923:0-2929:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -8136,6 +8274,572 @@ def scalar.scheduler_class
     let i1 ← flow % i
     let i2 ← lift (UScalar.cast .Usize i1)
     ok (some i2)
+
+/-- [days_executor::scalar::round_robin::head]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 25:4-34:1 -/
+@[rust_loop]
+def scalar.round_robin.head_loop
+  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
+  («class» : Std.Usize) (i : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let i1 := Slice.len packets
+  if i < i1
+  then
+    let pd ← Slice.index_usize packets i
+    let o ← scalar.scheduler_class pd.flow count
+    match o with
+    | none =>
+      let i2 ← i + 1#usize
+      scalar.round_robin.head_loop packets count «class» i2
+    | some found =>
+      if found = «class»
+      then ok (some i)
+      else
+        let i2 ← i + 1#usize
+        scalar.round_robin.head_loop packets count «class» i2
+  else ok none
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::head]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 23:0-34:1 -/
+@[reducible]
+def scalar.round_robin.head
+  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
+  («class» : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  scalar.round_robin.head_loop packets count «class» 0#usize
+
+/-- [days_executor::scalar::round_robin::refill]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 45:4-57:1 -/
+@[rust_loop]
+def scalar.round_robin.refill_loop
+  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
+  (packets : Slice image.PacketDescriptor) (node : event.NodeId)
+  (count : Std.Usize) («class» : Std.Usize) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    Std.U64))
+  := do
+  if «class» < count
+  then
+    let o ← scalar.round_robin.head packets count «class»
+    match o with
+    | none =>
+      let class1 ← «class» + 1#usize
+      scalar.round_robin.refill_loop v v1 packets node count class1
+    | some position =>
+      let deficit ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v1
+          «class»
+      let pd ← Slice.index_usize packets position
+      if deficit < pd.size_bytes
+      then
+        let i ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v
+            «class»
+        let o1 ← lift (U64.checked_add deficit i)
+        let r ←
+          core.option.Option.ok_or o1
+            (scalar.ExecutionError.InvalidSchedulerState node)
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (_, index_mut_back) ←
+            alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+              Std.U64) v1 «class»
+          let class1 ← «class» + 1#usize
+          let v2 := index_mut_back val
+          scalar.round_robin.refill_loop v v2 packets node count class1
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r1, v1)
+      else
+        let class1 ← «class» + 1#usize
+        scalar.round_robin.refill_loop v v1 packets node count class1
+  else ok (core.result.Result.Ok (), v1)
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::refill]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 38:0-57:1 -/
+def scalar.round_robin.refill
+  (state : model.DrrSchedulerState) (packets : Slice image.PacketDescriptor)
+  (node : event.NodeId) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    model.DrrSchedulerState)
+  := do
+  let count := alloc.vec.Vec.len state.quanta_bytes
+  let (r, v) ←
+    scalar.round_robin.refill_loop state.quanta_bytes state.deficits_bytes
+      packets node count 0#usize
+  ok (r, { state with deficits_bytes := v })
+
+/-- [days_executor::scalar::round_robin::drr]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 74:4-89:5 -/
+@[rust_loop]
+def scalar.round_robin.drr_loop
+  (current : Std.Usize) (state : model.DrrSchedulerState)
+  (packets : Slice image.PacketDescriptor) (node : event.NodeId)
+  (count : Std.Usize) (steps : Std.U128) :
+  Result ((core.result.Result (Option (Std.Usize × Std.U128))
+    scalar.ExecutionError) × model.DrrSchedulerState)
+  := do
+  let o ← scalar.round_robin.head packets count current
+  match o with
+  | none =>
+    let current1 ← current + 1#usize
+    let steps1 ← steps + 1#u128
+    if current1 = count
+    then
+      let (r, state1) ← scalar.round_robin.refill state packets node
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        scalar.round_robin.drr_loop 0#usize state1 packets node count steps1
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option (Std.Usize × Std.U128)) (core.convert.FromSame
+            scalar.ExecutionError) residual
+        ok (r1, state1)
+    else scalar.round_robin.drr_loop current1 state packets node count steps1
+  | some position =>
+    let pd ← Slice.index_usize packets position
+    let i ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        state.deficits_bytes current
+    if pd.size_bytes <= i
+    then
+      let (i1, index_mut_back) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
+          state.deficits_bytes current
+      let i2 ← i1 - pd.size_bytes
+      let i3 ← lift (UScalar.cast .U64 current)
+      let v := index_mut_back i2
+      ok (core.result.Result.Ok (some (position, steps)),
+        { state with deficits_bytes := v, current_class := i3 })
+    else
+      let current1 ← current + 1#usize
+      let steps1 ← steps + 1#u128
+      if current1 = count
+      then
+        let (r, state1) ← scalar.round_robin.refill state packets node
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          scalar.round_robin.drr_loop 0#usize state1 packets node count steps1
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option (Std.Usize × Std.U128)) (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r1, state1)
+      else scalar.round_robin.drr_loop current1 state packets node count steps1
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::drr]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 59:0-90:1 -/
+def scalar.round_robin.drr
+  (state : model.DrrSchedulerState) (packets : Slice image.PacketDescriptor)
+  (node : event.NodeId) :
+  Result ((core.result.Result (Option (Std.Usize × Std.U128))
+    scalar.ExecutionError) × model.DrrSchedulerState)
+  := do
+  let s := alloc.vec.Vec.deref state.quanta_bytes
+  let i := alloc.vec.Vec.len state.deficits_bytes
+  let b ← scalar.round_robin.valid s i state.current_class
+  if b
+  then
+    let count := alloc.vec.Vec.len state.quanta_bytes
+    let current ← lift (UScalar.cast .Usize state.current_class)
+    scalar.round_robin.drr_loop current state packets node count 0#u128
+  else
+    ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+      node), state)
+
+/-- [days_executor::scalar::round_robin::wrr]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 106:4-116:5 -/
+@[rust_loop]
+def scalar.round_robin.wrr_loop
+  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
+  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
+  (current : Std.Usize) :
+  Result ((alloc.vec.Vec Std.U64) × Std.Usize × Std.Usize)
+  := do
+  let i ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v1
+      current
+  let i1 ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v
+      current
+  if i < i1
+  then
+    let o ← scalar.round_robin.head packets count current
+    match o with
+    | none =>
+      let (_, index_mut_back) ←
+        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
+          v1 current
+      let i2 ← current + 1#usize
+      let current1 ← i2 % count
+      let v2 := index_mut_back 0#u64
+      scalar.round_robin.wrr_loop v v2 packets count current1
+    | some i2 => ok (v1, current, i2)
+  else
+    let (_, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        v1 current
+    let i2 ← current + 1#usize
+    let current1 ← i2 % count
+    let v2 := index_mut_back 0#u64
+    scalar.round_robin.wrr_loop v v2 packets count current1
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::wrr]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 92:0-117:1 -/
+def scalar.round_robin.wrr
+  (state : model.WrrSchedulerState) (packets : Slice image.PacketDescriptor)
+  (node : event.NodeId) :
+  Result ((core.result.Result (Option (Std.Usize × Std.U128))
+    scalar.ExecutionError) × model.WrrSchedulerState)
+  := do
+  let s := alloc.vec.Vec.deref state.weights
+  let i := alloc.vec.Vec.len state.packets_sent_in_round
+  let b ← scalar.round_robin.valid s i state.current_class
+  if b
+  then
+    let count := alloc.vec.Vec.len state.weights
+    let current ← lift (UScalar.cast .Usize state.current_class)
+    let (v, current1, position) ←
+      scalar.round_robin.wrr_loop state.weights state.packets_sent_in_round
+        packets count current
+    let (i1, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64) v
+        current1
+    let i2 ← i1 + 1#u64
+    let i3 ← lift (UScalar.cast .U64 current1)
+    let v1 := index_mut_back i2
+    ok (core.result.Result.Ok (some (position, 0#u128)),
+      { state with packets_sent_in_round := v1, current_class := i3 })
+  else
+    ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+      node), state)
+
+/-- [days_executor::scalar::round_robin::drain]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 133:4-144:1 -/
+@[rust_loop]
+def scalar.round_robin.drain_loop
+  {T2 : Type _} (coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst :
+  core.ops.function.Fn T2 event.PayloadId (Option event.FlowId)) (flow : T2)
+  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
+  («class» : Std.Usize) (left : Slice event.PayloadId)
+  (right : Slice event.PayloadId) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U64)
+  := do
+  let i1 := Slice.len left
+  let i2 := Slice.len right
+  let i3 ← i1 + i2
+  if i < i3
+  then
+    let pi ← scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right i
+    let o ← coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst.call flow pi
+    match o with
+    | none =>
+      let i4 ← i + 1#usize
+      scalar.round_robin.drain_loop
+        coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1 «class»
+        left right i4
+    | some id =>
+      let i4 := alloc.vec.Vec.len v
+      let o1 ← scalar.scheduler_class id i4
+      match o1 with
+      | none =>
+        let i5 ← i + 1#usize
+        scalar.round_robin.drain_loop
+          coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1 «class»
+          left right i5
+      | some found =>
+        if found = «class»
+        then ok v1
+        else
+          let i5 ← i + 1#usize
+          scalar.round_robin.drain_loop
+            coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1
+            «class» left right i5
+  else
+    let (_, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        v1 «class»
+    ok (index_mut_back 0#u64)
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::drain]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 119:0-144:1 -/
+def scalar.round_robin.drain
+  {Fair : Type _} {T1 : Type _} {T2 : Type _} (pfchostQueueInst :
+  scalar.pfc.host.Queue T1) (coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst
+  : core.ops.function.Fn T2 event.PayloadId (Option event.FlowId))
+  (scheduler : model.SchedulerKind Fair) (remaining : T1) (flow : T2) :
+  Result (model.SchedulerKind Fair)
+  := do
+  match scheduler with
+  | model.SchedulerKind.Fifo => ok model.SchedulerKind.Fifo
+  | model.SchedulerKind.StaticPriority _ => ok scheduler
+  | model.SchedulerKind.WeightedFairQueue _ => ok scheduler
+  | model.SchedulerKind.DeficitRoundRobin state =>
+    let «class» ← lift (UScalar.cast .Usize state.current_class)
+    let i ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+        state.deficits_bytes «class»
+    if i = 0#u64
+    then ok scheduler
+    else
+      let (left, right) ← pfchostQueueInst.slices remaining
+      let v ←
+        scalar.round_robin.drain_loop
+          coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow
+          state.quanta_bytes state.deficits_bytes «class» left right 0#usize
+      ok (model.SchedulerKind.DeficitRoundRobin
+        { state with deficits_bytes := v })
+  | model.SchedulerKind.WeightedRoundRobin _ => ok scheduler
+
+/-- [days_executor::scalar::round_robin::snapshot]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 154:0-169:1 -/
+def scalar.round_robin.snapshot
+  {Fair : Type _} (scheduler : model.SchedulerKind Fair) (full : Bool) :
+  Result (Option scalar.round_robin.Before)
+  := do
+  if full
+  then
+    match scheduler with
+    | model.SchedulerKind.Fifo => ok none
+    | model.SchedulerKind.StaticPriority _ => ok none
+    | model.SchedulerKind.WeightedFairQueue _ => ok none
+    | model.SchedulerKind.DeficitRoundRobin state =>
+      let v ←
+        alloc.vec.CloneVec.clone core.clone.CloneU64 state.deficits_bytes
+      ok (some { cursor := state.current_class, counters := v })
+    | model.SchedulerKind.WeightedRoundRobin state =>
+      let v ←
+        alloc.vec.CloneVec.clone core.clone.CloneU64
+          state.packets_sent_in_round
+      ok (some { cursor := state.current_class, counters := v })
+  else ok none
+
+/-- [days_executor::scalar::round_robin::scheduler_packets]: loop 0:
+    Source: 'executor/src/scalar/round_robin.rs', lines 174:4-177:5 -/
+@[rust_loop]
+def scalar.round_robin.scheduler_packets_loop
+  (packets : Slice image.PacketDescriptor)
+  (rows : alloc.vec.Vec mechanism_trace.SchedulerPacket) (i : Std.Usize) :
+  Result (alloc.vec.Vec mechanism_trace.SchedulerPacket)
+  := do
+  let i1 := Slice.len packets
+  if i < i1
+  then
+    let pd ← Slice.index_usize packets i
+    let sp ← scalar.scheduler_packet pd
+    let rows1 ← alloc.vec.Vec.push rows sp
+    let i2 ← i + 1#usize
+    scalar.round_robin.scheduler_packets_loop packets rows1 i2
+  else ok rows
+partial_fixpoint
+
+/-- [days_executor::scalar::round_robin::scheduler_packets]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 171:0-179:1 -/
+def scalar.round_robin.scheduler_packets
+  (packets : Slice image.PacketDescriptor) :
+  Result (alloc.vec.Vec mechanism_trace.SchedulerPacket)
+  := do
+  let i := Slice.len packets
+  let rows := alloc.vec.Vec.with_capacity mechanism_trace.SchedulerPacket i
+  scalar.round_robin.scheduler_packets_loop packets rows 0#usize
+
+/-- [days_executor::scalar::round_robin::record]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 182:0-225:1 -/
+def scalar.round_robin.record
+  {Fair : Type _} (parent : event.Event) (queue_id : Std.U64)
+  (before : Option scalar.round_robin.Before)
+  (scheduler : model.SchedulerKind Fair)
+  (packets : Slice image.PacketDescriptor) (selected_payload : event.PayloadId)
+  (scan_steps : Std.U128) :
+  Result (Option mechanism_trace.MechanismTransitionRecord)
+  := do
+  match before with
+  | none => ok none
+  | some before1 =>
+    match scheduler with
+    | model.SchedulerKind.Fifo => ok none
+    | model.SchedulerKind.StaticPriority _ => ok none
+    | model.SchedulerKind.WeightedFairQueue _ => ok none
+    | model.SchedulerKind.DeficitRoundRobin after =>
+      let i := alloc.vec.Vec.len after.quanta_bytes
+      let i1 ← lift (UScalar.cast .U64 i)
+      let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 after.quanta_bytes
+      let v1 ← scalar.round_robin.scheduler_packets packets
+      let v2 ←
+        alloc.vec.CloneVec.clone core.clone.CloneU64 after.deficits_bytes
+      ok (some (mechanism_trace.MechanismTransitionRecord.Drr
+        {
+          key := parent.key,
+          node := parent.target,
+          queue_id,
+          class_count := i1,
+          quanta_bytes := v,
+          before_deficits_bytes := before1.counters,
+          before_current_class := before1.cursor,
+          scan_steps,
+          eligible_packets := v1,
+          selected_payload,
+          after_deficits_bytes := v2,
+          after_current_class := after.current_class
+        }))
+    | model.SchedulerKind.WeightedRoundRobin after =>
+      let i := alloc.vec.Vec.len after.weights
+      let i1 ← lift (UScalar.cast .U64 i)
+      let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 after.weights
+      let v1 ← scalar.round_robin.scheduler_packets packets
+      let v2 ←
+        alloc.vec.CloneVec.clone core.clone.CloneU64
+          after.packets_sent_in_round
+      ok (some (mechanism_trace.MechanismTransitionRecord.Wrr
+        {
+          key := parent.key,
+          node := parent.target,
+          queue_id,
+          class_count := i1,
+          weights := v,
+          before_packets_sent := before1.counters,
+          before_current_class := before1.cursor,
+          eligible_packets := v1,
+          selected_payload,
+          after_packets_sent := v2,
+          after_current_class := after.current_class
+        }))
+
+/-- [days_executor::scalar::scheduler_select_position]:
+    Source: 'executor/src/scalar.rs', lines 2931:0-2948:1 -/
+def scalar.scheduler_select_position
+  {Fair : Type _} (scheduler : model.SchedulerKind Fair)
+  (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
+  Result ((core.result.Result (Option (Std.Usize × Std.U128))
+    scalar.ExecutionError) × (model.SchedulerKind Fair))
+  := do
+  let b ← core.slice.Slice.is_empty packets
+  if b
+  then ok (core.result.Result.Ok none, scheduler)
+  else
+    match scheduler with
+    | model.SchedulerKind.Fifo =>
+      ok (core.result.Result.Ok (some (0#usize, 0#u128)),
+        model.SchedulerKind.Fifo)
+    | model.SchedulerKind.StaticPriority _ =>
+      ok (core.result.Result.Ok (some (0#usize, 0#u128)), scheduler)
+    | model.SchedulerKind.WeightedFairQueue _ =>
+      ok (core.result.Result.Ok (some (0#usize, 0#u128)), scheduler)
+    | model.SchedulerKind.DeficitRoundRobin state =>
+      let (r, state1) ← scalar.round_robin.drr state packets node
+      ok (r, model.SchedulerKind.DeficitRoundRobin state1)
+    | model.SchedulerKind.WeightedRoundRobin state =>
+      let (r, state1) ← scalar.round_robin.wrr state packets node
+      ok (r, model.SchedulerKind.WeightedRoundRobin state1)
+
+/-- [days_executor::scalar::round_robin::serve::{impl core::ops::function::FnOnce<(&'_5 Q, days_executor::event::PayloadId), core::result::Result<(), days_executor::scalar::ExecutionError>> for days_executor::scalar::round_robin::serve::{closure}<'_0, '_1, '_2, '_3, '_4, Fair, K, Q, T3>}::call_once]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 262:8-262:21 -/
+def
+  scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError.call_once
+  {Fair : Type _} {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
+  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
+  event.PayloadId (Option event.FlowId))
+  (c : scalar.round_robin.serve.closure Fair K Q T3)
+  (tupled_args : (Q × event.PayloadId)) :
+  Result (core.result.Result Unit scalar.ExecutionError)
+  := do
+  ok (core.result.Result.Ok ())
+
+/-- Trait implementation: [days_executor::scalar::round_robin::serve::{impl core::ops::function::FnOnce<(&'_5 Q, days_executor::event::PayloadId), core::result::Result<(), days_executor::scalar::ExecutionError>> for days_executor::scalar::round_robin::serve::{closure}<'_0, '_1, '_2, '_3, '_4, Fair, K, Q, T3>}]
+    Source: 'executor/src/scalar/round_robin.rs', lines 262:8-262:21 -/
+@[reducible]
+def
+  scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError
+  (Fair : Type _) {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
+  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
+  event.PayloadId (Option event.FlowId)) : core.ops.function.FnOnce
+  (scalar.round_robin.serve.closure Fair K Q T3) (Q × event.PayloadId)
+  (core.result.Result Unit scalar.ExecutionError) := {
+  call_once :=
+    scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError.call_once
+    pfcorderLaneInst pfchostQueueInst
+    coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst
+}
+
+/-- [days_executor::scalar::round_robin::serve]:
+    Source: 'executor/src/scalar/round_robin.rs', lines 236:0-284:1 -/
+def scalar.round_robin.serve
+  {Fair : Type _} {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
+  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
+  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
+  event.PayloadId (Option event.FlowId)) (parent : event.Event)
+  (queue_id : Std.U64) (scheduler : model.SchedulerKind Fair)
+  (eligible : scalar.pfc.order.Eligible) (buffer : scalar.pfc.egress.Buffer K)
+  (queue : Q) (busy : Option event.PayloadId) (flow : T3) (full : Bool) :
+  Result ((core.result.Result (Option scalar.round_robin.Service)
+    scalar.ExecutionError) × (model.SchedulerKind Fair) ×
+    (scalar.pfc.egress.Buffer K) × Q × (Option event.PayloadId))
+  := do
+  let before ← scalar.round_robin.snapshot scheduler full
+  let s := alloc.vec.Vec.deref eligible.packets
+  let (r, scheduler1) ←
+    scalar.scheduler_select_position scheduler s parent.target
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    match val with
+    | none => ok (core.result.Result.Ok none, scheduler1, buffer, queue, busy)
+    | some p =>
+      let (rank, steps) := p
+      let selected ← scalar.pfc.order.Eligible.winner eligible rank
+      let (started, b, queue1, busy1) ←
+        scalar.pfc.egress.start pfcorderLaneInst pfchostQueueInst
+          (scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError
+          Fair pfcorderLaneInst pfchostQueueInst
+          coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst) parent queue_id
+          selected buffer queue busy ()
+      let b1 := core.option.Option.is_some busy1
+      let scheduler2 ←
+        if b1
+        then
+          scalar.round_robin.drain pfchostQueueInst
+            coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst scheduler1 queue1
+            flow
+        else ok scheduler1
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch started
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let (payload, update) := val1
+        let s1 := alloc.vec.Vec.deref eligible.packets
+        let o ←
+          scalar.round_robin.record parent queue_id before scheduler2 s1
+            payload steps
+        ok (core.result.Result.Ok (some
+          { payload, packet := selected.packet, update, row := o }),
+          scheduler2, b, queue1, busy1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option scalar.round_robin.Service) (core.convert.FromSame
+            scalar.ExecutionError) residual
+        ok (r1, scheduler2, b, queue1, busy1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (Option scalar.round_robin.Service) (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, scheduler1, buffer, queue, busy)
 
 /-- [days_executor::scalar::sp::scan]: loop 0:
     Source: 'executor/src/scalar/sp.rs', lines 35:4-46:1 -/
@@ -9279,7 +9983,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1506:0-1514:1 -/
+    Source: 'executor/src/scalar.rs', lines 1495:0-1503:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -9304,7 +10008,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1517:0-1540:1 -/
+    Source: 'executor/src/scalar.rs', lines 1506:0-1529:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -9341,7 +10045,7 @@ def scalar.sp_record
       scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1557:0-1564:1 -/
+    Source: 'executor/src/scalar.rs', lines 1546:0-1553:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
