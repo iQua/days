@@ -1,0 +1,43 @@
+crate = "days"
+imports = [
+  "Proof.Shortest.Witness",
+  "Proof.Shortest.Existence",
+]
+checks = [
+  { lib = "topos::route::shortest::tests::shortest_witness", expect = ["PASS 7 shortest paths"] },
+]
+
+results = [
+  "ShortestWitness.applies",
+  "ShortestWitness.lib",
+  "ShortestWitness.ids",
+  "ShortestWitness.forward_ready",
+  "ShortestWitness.backward_ready",
+  "ShortestProof.published_table",
+  "ShortestProof.published_path",
+  "ShortestProof.publish_refines",
+  "ShortestProof.publish_one_refines",
+  "ShortestProof.Publishes.accept",
+  "ShortestProof.Publishes.refuse",
+  "ShortestProof.valid_refines",
+  "ShortestProof.same_path_refines",
+  "ShortestProof.repeated_refines",
+  "ShortestProof.walk_refines",
+  "ShortestProof.near_refines",
+  "ShortestProof.near_complete",
+  "ShortestProof.layout_refines",
+  "ShortestProof.pod_label_refines",
+  "ShortestProof.pod_labels",
+  "ShortestProof.gap_refines",
+  "ShortestProof.labels_ok_refines",
+  "ShortestProof.general_refines",
+  "ShortestSpec.Walk.bound",
+  "ShortestSpec.Labels.minimum",
+  "ShortestSpec.Labels.disconnected",
+  "ShortestSpec.labels_of_lower_bound",
+  "ShortestSpec.Minimum.labels",
+  "ShortestSpec.Disconnected.labels",
+  "ShortestSpec.Shortest.reverse",
+  "ShortestSpec.Disconnected.reverse",
+  "ShortestSpec.Table.reverse",
+]

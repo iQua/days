@@ -76,4 +76,5 @@ vectors to the [kernel instance](Witness.lean). The Rust test also
 checks the reverse image paths, all 49 adjacency reads and all seven
 neighbor lists. [Mutation tests](../../mutate-shortest.sh)
 rerun extraction and require the affected theorem to fail. See
-[Audit.lean](../../Audit.lean) for the named results and per-result axioms.
+the [manifest](group.toml) for the named results. The [audit](../../Audit.lean.in)
+prints each result's axioms.

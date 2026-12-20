@@ -53,24 +53,25 @@ extract() {
     echo "Unexpected external definitions in $dir" >&2
     exit 1
   fi
-  # Check both fresh outputs before sharing declarations across crates.
-  if [[ $1 == Endpoints ]]; then
-    python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/Seeded/Types.lean" \
-      "$scratch/$dir/Types.lean"
-  fi
-  if [[ $mode == --write ]]; then
-    cp "$scratch/$dir/Types.lean" "$dir/$3.lean"
-    cp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
-  else
-    cmp "$scratch/$dir/Types.lean" "$dir/$3.lean"
-    cmp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
-    echo "PASS extraction of $dir from $package"
-  fi
 }
 
-extract Time days-executor RawTypes
-extract Seeded days-executor Types
-extract Endpoints days Types
-extract Shortest days Types
-extract AllToAll days Types
-extract Rail days Types
+python3 -I groups.py extract > "$scratch/groups"
+while read -r group crate types; do
+  extract "$group" "$crate" < /dev/null
+done < "$scratch/groups"
+
+# Endpoints needs the fresh executor declarations, regardless of directory order.
+python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/Seeded/Types.lean" \
+  "$scratch/Proof/Endpoints/Types.lean"
+
+while read -r group crate types; do
+  dir="Proof/$group"
+  if [[ $mode == --write ]]; then
+    cp "$scratch/$dir/Types.lean" "$dir/$types.lean"
+    cp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
+  else
+    cmp "$scratch/$dir/Types.lean" "$dir/$types.lean"
+    cmp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
+    echo "PASS extraction of $dir from $crate"
+  fi
+done < "$scratch/groups"

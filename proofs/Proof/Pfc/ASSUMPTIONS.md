@@ -1,6 +1,6 @@
 # Priority flow control
 
-The [audited statements](../../Audit.lean) cover the PFC decisions and
+The [audited statements](group.toml) cover the PFC decisions and
 effects of each role on **every admitted input** satisfying its premises,
 including imported checkpoints. The specifications cite IEEE 802.1Qbb
 and describe Days' edge-triggered XOFF and XON, independent controllers

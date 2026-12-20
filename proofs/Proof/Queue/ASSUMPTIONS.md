@@ -116,7 +116,7 @@ applies. The remaining obligations are listed last.
   `Kmax`, and an unmarked and a marked arrival inside the ramp.
   `QueueWitness.applies` proves that the shipped policy meets the premise
   and that each recorded action and CE bit is the specification's.
-  `check.sh` pins `PASS 6 ECN decisions`.
+  The [manifest](group.toml) pins `PASS 6 ECN decisions`.
 - `QueueRole.Witness.monitored` applies the arrival step to the FIFO
   arrival that the PFC switch capture (`tests/pfc_switch_role.rs`) records
   on a TailDrop queue of capacity 100 holding four packets, with the

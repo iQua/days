@@ -1,0 +1,41 @@
+import Proof.Result
+import KernelAudit
+import Lean.Util.Path
+
+open Lean
+
+/-- Published protocol results. A missing or renamed theorem fails the check. -/
+private def results : Array Name := #[
+@RESULTS@
+]
+
+run_cmd do
+  let env ← getEnv
+  let mut modules := NameSet.empty
+  let mut declarations := NameSet.empty
+  for modName in env.header.moduleNames, data in env.header.moduleData do
+    if [`Proof, `DaysExecutor, `LeanGuard, `KernelAudit].contains modName.getRoot then
+      modules := modules.insert modName
+      declarations := data.constNames.foldl NameSet.insert declarations
+
+  forEachModuleInDir "Proof" fun path => do
+    unless modules.contains (`Proof ++ path) do
+      throwError m!"Unimported proof module Proof.{path}"
+
+  -- Audit all imported project declarations, including unused and private ones.
+  let graph ← KernelAudit.collect env declarations
+  for ax in graph.axioms do
+    unless KernelAudit.allowed.contains ax do
+      throwError m!"Forbidden kernel axiom {ax}"
+
+  unless (NameSet.ofList results.toList).toArray.size = results.size do
+    throwError "Duplicate result name"
+  for root in results do
+    unless declarations.contains root do
+      throwError m!"Missing theorem {root}"
+    let some (.thmInfo _) := env.checked.get.find? root
+      | throwError m!"Expected a theorem at {root}"
+    let axioms := (graph.axioms.filter (graph.closure root).contains).toArray.qsort Name.lt
+    logInfo m!"{root} axioms={axioms.toList}"
+  logInfo m!"PASS {declarations.toArray.size} declarations, {results.size} named results, \
+    axioms={graph.axioms.toArray.qsort Name.lt |>.toList}"

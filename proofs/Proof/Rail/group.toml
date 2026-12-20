@@ -1,0 +1,34 @@
+crate = "days"
+imports = ["Proof.Rail.Witness"]
+checks = [
+  { test = "rail_witness", expect = ["PASS 14 SimAI flows"] },
+]
+
+results = [
+  "RailWitness.applies",
+  "RailProof.admission_refines",
+  "RailProof.tail_agrees",
+  "RailProof.accept_rest",
+  "RailProof.cables_refines",
+  "RailProof.attachments_refines",
+  "RailProof.simai_rail",
+  "RailProof.simai_not_rail",
+  "RailProof.loop_refines",
+  "RailProof.message_refines",
+  "RailProof.psw_route_refines",
+  "RailProof.image_route_refines",
+  "RailProof.data_psw_refines",
+  "RailProof.feedback_psw_refines",
+  "RailProof.asw_of_refines",
+  "RailProof.psw_index_refines",
+  "RailProof.switch_id_refines",
+  "RailProof.hash_refines",
+  "RailProof.ip_refines",
+  "RailProof.sport_refines",
+  "RailProof.counters_eq",
+  "RailProof.aswOf_lt",
+  "RailProof.pick_eq",
+  "RailProof.data_valid",
+  "RailProof.feedback_valid",
+  "RailProof.routes_valid",
+]

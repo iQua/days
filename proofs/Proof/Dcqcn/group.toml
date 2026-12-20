@@ -1,0 +1,15 @@
+imports = ["Proof.Dcqcn.Wrapper"]
+checks = []
+
+results = [
+  "DcqcnProof.alpha_step_eq",
+  "DcqcnProof.alpha_through_refines",
+  "DcqcnProof.cut_identity",
+  "DcqcnProof.increase_fire_refines",
+  "DcqcnProof.decrease_check_refines",
+  "DcqcnProof.due_ns_refines",
+  "DcqcnProof.materialize_refines",
+  "DcqcnProof.applied_rate_change_refines",
+  "DcqcnProof.skipped_iff",
+  "DcqcnProof.materialize_host",
+]
