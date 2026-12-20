@@ -3,8 +3,8 @@
 # PacketStore proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:residency|1:assoc) ;;
-  *) echo "usage: $0 [residency|assoc]" >&2; exit 2 ;;
+  0:|1:residency|1:assoc|1:slab) ;;
+  *) echo "usage: $0 [residency|assoc|slab]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -27,4 +27,22 @@ fi
 if [[ $selected == all || $selected == assoc ]]; then
   mutate keep-hole "$store" Assoc.assoc_remove \
     'self.0[index] = self.0[last];' 'self.0[last] = self.0[index];' 'unsolved goals'
+fi
+
+# The slab: any proof error in the named theorem counts (the reason prefix is empty).
+if [[ $selected == all || $selected == slab ]]; then
+  mutate shift-zero "$store" Index.remove_loop_spec \
+    'if to_home == 0 || to_home > to_next {' 'if to_home > to_next {' ''
+  mutate shift-copy "$store" Index.remove_loop_spec \
+    'self.buckets[hole] = self.buckets[next];' 'self.buckets[next] = self.buckets[hole];' ''
+  mutate probe-step "$store" Index.find_loop_spec \
+    'return Some(index);
+            }
+            index = (index + 1) & mask;' 'return Some(index);
+            }
+            index = (index + 2) & mask;' ''
+  mutate grow-shift "$store" Index.grow_spec \
+    'self.shift -= 1;' 'self.shift -= 2;' ''
+  mutate free-head "$store" Slab.slab_remove \
+    'self.free = slot;' 'self.free = NO_SLOT;' ''
 fi
