@@ -1,5 +1,7 @@
 //! Hop-by-hop flow control. A ready event reserves one scheduling
 //! opportunity. Only service spends credits and releases input space.
+//! Each step is inlined into its cold handler, so a credited run executes
+//! one body per event, as before the steps were extracted.
 
 use super::*;
 use crate::{
@@ -7,6 +9,7 @@ use crate::{
 };
 
 /// Apply the return before reconsidering either the queue or the pacers.
+#[inline(always)]
 pub(super) fn refund(
     node: NodeId,
     link: LinkId,
@@ -27,6 +30,7 @@ pub(super) fn refund(
     Ok(())
 }
 
+#[inline(always)]
 pub(super) fn claim(
     candidate: Option<PayloadId>,
     busy: Option<PayloadId>,
@@ -41,6 +45,7 @@ pub(super) fn claim(
 
 /// Select independently against the post-return balance. Restart order
 /// is by generator position across all classes, never by packet size.
+#[inline(always)]
 pub(super) fn wakeups<'a>(
     node: NodeId,
     credit: CreditEgressState,
@@ -64,6 +69,7 @@ pub(super) fn wakeups<'a>(
     Ok(eligible)
 }
 
+#[inline(always)]
 pub(super) fn take(
     (position, class): (usize, usize),
     sets: &mut [impl pfc::reception::Parked; 8],
@@ -74,6 +80,7 @@ pub(super) fn take(
 
 /// A switch previews the ordinary discipline with no bypass on shortage.
 /// Uncredited outputs only need a label for their ready token.
+#[inline(always)]
 pub(crate) fn next<Fair>(
     head: Option<PayloadId>,
     egress: Option<CreditEgressState>,
@@ -141,6 +148,7 @@ pub(super) struct Admission {
 /// The queue policy has already decided. Insertion follows the configured
 /// discipline and reports whether this packet is the only waiter.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub(super) fn arrive(
     parent: Event,
     packet: PacketDescriptor,
@@ -201,6 +209,7 @@ pub(super) fn arrive(
 
 /// Release the input reservation on service, including any rounding
 /// slack. Flush either a complete batch or the remainder on a drain.
+#[inline(always)]
 fn release(
     node: NodeId,
     ingress: Option<&mut CreditIngressState>,
@@ -237,6 +246,7 @@ fn release(
 /// entire trial scheduler stay untouched. On success commit the choice
 /// before releasing space in the incoming pool.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub(super) fn start<Q: pfc::host::Queue>(
     node: NodeId,
     position: usize,
@@ -273,6 +283,7 @@ pub(super) fn start<Q: pfc::host::Queue>(
 /// Publish the return before the completion and the forward arrival.
 /// Use the parent's own cursor for both payload identity and event order.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub(super) fn publish(
     parent: Event,
     plan: Option<CreditReturnPlan>,
