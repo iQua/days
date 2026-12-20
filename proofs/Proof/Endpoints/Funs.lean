@@ -21,6 +21,167 @@ set_option maxRecDepth 2048
 
 namespace RustEndpoints
 
+/-- [days_executor::dcqcn::DCQCN_ALPHA_ONE]
+    Source: 'executor/src/dcqcn.rs', lines 21:0-21:30
+    Name pattern: [days_executor::dcqcn::DCQCN_ALPHA_ONE]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const
+  "days_executor::dcqcn::DCQCN_ALPHA_ONE"]
+def days_executor.dcqcn.DCQCN_ALPHA_ONE : Result Std.U64 := 1#u64 <<< 63#i32
+
+/-- [days_executor::dcqcn::DcqcnArithmeticError::InvalidConfiguration]:
+    Source: 'executor/src/dcqcn.rs', lines 135:4-135:24
+    Name pattern: [days_executor::dcqcn::DcqcnArithmeticError::InvalidConfiguration] -/
+@[rust_fun "days_executor::dcqcn::DcqcnArithmeticError::InvalidConfiguration"]
+def days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+  (s : Str) : Result days_executor.dcqcn.DcqcnArithmeticError := do
+  ok (days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration s)
+
+/-- [days_executor::dcqcn::{days_executor::dcqcn::DcqcnControllerConfig}::validate]:
+    Source: 'executor/src/dcqcn.rs', lines 163:4-163:61
+    Name pattern: [days_executor::dcqcn::{days_executor::dcqcn::DcqcnControllerConfig}::validate]
+    Visibility: public -/
+@[rust_fun
+  "days_executor::dcqcn::{days_executor::dcqcn::DcqcnControllerConfig}::validate"]
+def days_executor.dcqcn.DcqcnControllerConfig.validate
+  (self : days_executor.dcqcn.DcqcnControllerConfig) :
+  Result (core.result.Result Unit days_executor.dcqcn.DcqcnArithmeticError)
+  := do
+  if self.minimum_rate_bps < 3#u64
+  then
+    let dae ←
+      days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+        (toStr
+        "DCQCN minimum rate must be at least 3 bit/s: the rate average truncates each half, so the rate can fall to 2 * floor((minimum - 1) / 2)")
+    ok (core.result.Result.Err dae)
+  else
+    if self.minimum_rate_bps > self.initial_rate_bps
+    then
+      let dae ←
+        days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+          (toStr "DCQCN rates must satisfy minimum <= initial <= maximum")
+      ok (core.result.Result.Err dae)
+    else
+      if self.initial_rate_bps > self.maximum_rate_bps
+      then
+        let dae ←
+          days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+            (toStr "DCQCN rates must satisfy minimum <= initial <= maximum")
+        ok (core.result.Result.Err dae)
+      else
+        let i ← days_executor.dcqcn.DCQCN_ALPHA_ONE
+        if self.g_q63 > i
+        then
+          let dae ←
+            days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+              (toStr "DCQCN g must be in 0..=1")
+          ok (core.result.Result.Err dae)
+        else
+          if self.alpha_interval_ns = 0#u64
+          then
+            let dae ←
+              days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+                (toStr
+                "DCQCN alpha, rate-decrease and rate-increase intervals must be positive")
+            ok (core.result.Result.Err dae)
+          else
+            if self.decrease_interval_ns = 0#u64
+            then
+              let dae ←
+                days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+                  (toStr
+                  "DCQCN alpha, rate-decrease and rate-increase intervals must be positive")
+              ok (core.result.Result.Err dae)
+            else
+              if self.increase_interval_ns = 0#u64
+              then
+                let dae ←
+                  days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+                    (toStr
+                    "DCQCN alpha, rate-decrease and rate-increase intervals must be positive")
+                ok (core.result.Result.Err dae)
+              else
+                if self.fast_recovery_steps = core.num.U32.MAX
+                then
+                  let dae ←
+                    days_executor.dcqcn.DcqcnArithmeticError.InvalidConfiguration.constructor
+                      (toStr
+                      "DCQCN fast recovery times must be below 4294967295")
+                  ok (core.result.Result.Err dae)
+                else ok (core.result.Result.Ok ())
+
+/-- [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::pristine]:
+    Source: 'executor/src/dcqcn.rs', lines 204:4-204:64
+    Name pattern: [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::pristine]
+    Visibility: public -/
+@[rust_fun
+  "days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::pristine"]
+def days_executor.dcqcn.DcqcnController.pristine
+  (config : days_executor.dcqcn.DcqcnControllerConfig) :
+  Result days_executor.dcqcn.DcqcnController
+  := do
+  let i ← days_executor.dcqcn.DCQCN_ALPHA_ONE
+  ok
+    {
+      config,
+      alpha_q63 := i,
+      current_rate_bps := config.initial_rate_bps,
+      target_rate_bps := config.initial_rate_bps,
+      next_alpha_ns := 0#u64,
+      next_decrease_ns := 0#u64,
+      next_increase_ns := 0#u64,
+      stage := 0#u32,
+      armed := false,
+      alpha_pending := false,
+      decrease_pending := false,
+      increase_armed := false
+    }
+
+/-- [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::new]:
+    Source: 'executor/src/dcqcn.rs', lines 198:4-198:83
+    Name pattern: [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::new]
+    Visibility: public -/
+@[rust_fun
+  "days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::new"]
+def days_executor.dcqcn.DcqcnController.new
+  (config : days_executor.dcqcn.DcqcnControllerConfig) :
+  Result (core.result.Result days_executor.dcqcn.DcqcnController
+    days_executor.dcqcn.DcqcnArithmeticError)
+  := do
+  let r ← days_executor.dcqcn.DcqcnControllerConfig.validate config
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let dc ← days_executor.dcqcn.DcqcnController.pristine config
+    ok (core.result.Result.Ok dc)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      days_executor.dcqcn.DcqcnController (core.convert.FromSame
+      days_executor.dcqcn.DcqcnArithmeticError) residual
+
+/-- [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::fixed_rate]:
+    Source: 'executor/src/dcqcn.rs', lines 227:4-227:50
+    Name pattern: [days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::fixed_rate]
+    Visibility: public -/
+@[rust_fun
+  "days_executor::dcqcn::{days_executor::dcqcn::DcqcnController}::fixed_rate"]
+def days_executor.dcqcn.DcqcnController.fixed_rate
+  (rate_bps : Std.U64) : Result days_executor.dcqcn.DcqcnController := do
+  days_executor.dcqcn.DcqcnController.pristine
+    {
+      initial_rate_bps := rate_bps,
+      minimum_rate_bps := rate_bps,
+      maximum_rate_bps := rate_bps,
+      additive_rate_bps := 0#u64,
+      hyper_rate_bps := 0#u64,
+      g_q63 := 0#u64,
+      alpha_interval_ns := core.num.U64.MAX,
+      decrease_interval_ns := core.num.U64.MAX,
+      increase_interval_ns := core.num.U64.MAX,
+      fast_recovery_steps := 0#u32,
+      clamp_target_rate := false
+    }
+
 /-- [days::scenario::collective_shapes::{days::scenario::collective_shapes::CollectiveShape}::steps]:
     Source: 'src/scenario/collective_shapes.rs', lines 19:4-25:5
     Visibility: public -/
@@ -6250,8 +6411,42 @@ def scenario.compile.DcqcnTrafficKey.seed_words
       self.pacing_interval_ns, i2
       ])
 
+/-- [days::scenario::compile::dcqcn_controller_config]:
+    Source: 'src/scenario/compile.rs', lines 3046:0-3060:1 -/
+def scenario.compile.dcqcn_controller_config
+  (key : scenario.compile.DcqcnTrafficKey) :
+  Result days_executor.dcqcn.DcqcnControllerConfig
+  := do
+  let b := key.clamp_target_rate
+  ok
+    {
+      initial_rate_bps := key.initial_rate_bps,
+      minimum_rate_bps := key.minimum_rate_bps,
+      maximum_rate_bps := key.maximum_rate_bps,
+      additive_rate_bps := key.additive_rate_bps,
+      hyper_rate_bps := key.hyper_rate_bps,
+      g_q63 := key.g_q63,
+      alpha_interval_ns := key.alpha_interval_ns,
+      decrease_interval_ns := key.decrease_interval_ns,
+      increase_interval_ns := key.increase_interval_ns,
+      fast_recovery_steps := key.fast_recovery_steps,
+      clamp_target_rate := b
+    }
+
+/-- [days::scenario::compile::lowered_dcqcn_controller]:
+    Source: 'src/scenario/compile.rs', lines 6710:0-6715:1 -/
+def scenario.compile.lowered_dcqcn_controller
+  (config : scenario.compile.DcqcnTrafficKey) :
+  Result days_executor.dcqcn.DcqcnController
+  := do
+  let dcc ← scenario.compile.dcqcn_controller_config config
+  let r ← days_executor.dcqcn.DcqcnController.new dcc
+  match r with
+  | core.result.Result.Ok controller => ok controller
+  | core.result.Result.Err _ => fail panic
+
 /-- [days::scenario::compile::packet_count]:
-    Source: 'src/scenario/compile.rs', lines 6825:0-6843:1 -/
+    Source: 'src/scenario/compile.rs', lines 6884:0-6902:1 -/
 def scenario.compile.packet_count
   (traffic : scenario.compile.TrafficKey) : Result Std.U64 := do
   let b ←
@@ -6279,8 +6474,207 @@ def scenario.compile.packet_count
          let i1 ← i / step
          1#u64 + i1
 
+/-- [days::scenario::compile::roce_pacer]:
+    Source: 'src/scenario/compile.rs', lines 6748:0-6786:1 -/
+def scenario.compile.roce_pacer
+  (roce : scenario.compile.RoceTrafficKey)
+  (traffic : scenario.compile.TrafficKey) (line_rate_bps : Std.U64) :
+  Result (core.result.Result scenario.compile.RocePacerKey
+    scenario.compile.PacerError)
+  := do
+  match roce.control with
+  | scenario.compile.RoceControlKey.Dcqcn dcqcn =>
+    let dc ← scenario.compile.lowered_dcqcn_controller dcqcn
+    ok (core.result.Result.Ok
+      {
+        controller := dc,
+        interval_ns := dcqcn.pacing_interval_ns,
+        congestion_control := days_executor.image.RoceCongestionControl.Dcqcn
+      })
+  | scenario.compile.RoceControlKey.LineRate _ =>
+    let controller ←
+      days_executor.dcqcn.DcqcnController.fixed_rate line_rate_bps
+    let r ←
+      days_executor.dcqcn.DcqcnControllerConfig.validate controller.config
+    match r with
+    | core.result.Result.Ok _ =>
+      let i ←
+        lift (core.convert.num.FromU128U64.from traffic.packet_size_bytes)
+      let i1 ← i * 8#u128
+      let i2 ← i1 * 1000000000#u128
+      let i3 ← lift (core.convert.num.FromU128U64.from line_rate_bps)
+      let period ← core.num.U128.div_ceil i2 i3
+      let i4 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+      if period > i4
+      then ok (core.result.Result.Err scenario.compile.PacerError.Interval)
+      else
+        let interval_ns ← lift (UScalar.cast .U64 period)
+        let packets ← scenario.compile.packet_count traffic
+        let i5 ← lift (core.num.U64.saturating_sub packets 1#u64)
+        let o ← lift (U64.checked_mul interval_ns i5)
+        let r1 ← core.option.Option.ok_or o scenario.compile.PacerError.Time
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let o1 ← lift (U64.checked_add traffic.initial_delay_ns val)
+          let r2 ←
+            core.option.Option.ok_or o1 scenario.compile.PacerError.Time
+          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r2
+          match cf1 with
+          | core.ops.control_flow.ControlFlow.Continue _ =>
+            ok (core.result.Result.Ok
+              {
+                controller,
+                interval_ns,
+                congestion_control :=
+                  days_executor.image.RoceCongestionControl.None
+              })
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scenario.compile.RocePacerKey (core.convert.FromSame
+              scenario.compile.PacerError) residual
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            scenario.compile.RocePacerKey (core.convert.FromSame
+            scenario.compile.PacerError) residual
+    | core.result.Result.Err _ =>
+      ok (core.result.Result.Err scenario.compile.PacerError.Rate)
+
+/-- [days::scenario::compile::paced_status]:
+    Source: 'src/scenario/compile.rs', lines 6789:0-6797:1 -/
+def scenario.compile.paced_status
+  (rate : Std.U64) (interval : Std.U64) (mtu : Std.U64) (total : Std.U64) :
+  Result days_executor.image.GeneratorStatus
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from rate)
+  let i1 ← lift (core.convert.num.FromU128U64.from interval)
+  let tick_credit ← i * i1
+  let i2 ← lift (core.cmp.impls.OrdU64.min mtu total)
+  let i3 ← lift (core.convert.num.FromU128U64.from i2)
+  let i4 ← i3 * 8#u128
+  let cost ← i4 * 1000000000#u128
+  if tick_credit >= cost
+  then ok days_executor.image.GeneratorStatus.Scheduled
+  else ok days_executor.image.GeneratorStatus.Blocked
+
+/-- [days::scenario::compile::initial_roce]:
+    Source: 'src/scenario/compile.rs', lines 6809:0-6868:1 -/
+def scenario.compile.initial_roce
+  (key : scenario.compile.RoceTrafficKey)
+  (pacer : scenario.compile.RocePacerKey) (flow : days_executor.event.FlowId)
+  (token : days_executor.event.PayloadId) (mtu : Std.U64) (total : Std.U64)
+  (start : Std.U64) (gated : Bool) :
+  Result scenario.compile.RoceOpening
+  := do
+  let first ← if gated
+                then ok 0#u64
+                else ok start
+  let b := key.variable_window
+  let gs ←
+    if gated
+    then ok days_executor.image.GeneratorStatus.Blocked
+    else
+      scenario.compile.paced_status pacer.controller.current_rate_bps
+        pacer.interval_ns mtu total
+  if gated
+  then
+    ok
+      {
+        sender :=
+          {
+            pacer :=
+              {
+                first_pacing_time_ns := first,
+                pacing_interval_ns := pacer.interval_ns,
+                mtu_bytes := mtu,
+                total_bytes := total,
+                credit_quanta := 0#u128
+              },
+            controller := pacer.controller,
+            pacing_timer_payload := token,
+            next_psn := 0#u64,
+            snd_una := 0#u64,
+            rto_deadline_ns := 0#u64,
+            rto_ns := key.retransmit_timeout_ns,
+            window_bytes := key.window_bytes,
+            pacer_armed := (¬ gated),
+            variable_window := b,
+            window_parked := false,
+            congestion_control := pacer.congestion_control
+          },
+        emission :=
+          { status := gs, departure_time_ns := first, payload := token },
+        token :=
+          {
+            id := token,
+            flow,
+            size_bytes := 0#u64,
+            ecn_marked := false,
+            kind := days_executor.image.PacketKind.RocePacingTimer
+          },
+        first := none
+      }
+  else
+    ok
+      {
+        sender :=
+          {
+            pacer :=
+              {
+                first_pacing_time_ns := first,
+                pacing_interval_ns := pacer.interval_ns,
+                mtu_bytes := mtu,
+                total_bytes := total,
+                credit_quanta := 0#u128
+              },
+            controller := pacer.controller,
+            pacing_timer_payload := token,
+            next_psn := 0#u64,
+            snd_una := 0#u64,
+            rto_deadline_ns := 0#u64,
+            rto_ns := key.retransmit_timeout_ns,
+            window_bytes := key.window_bytes,
+            pacer_armed := (¬ gated),
+            variable_window := b,
+            window_parked := false,
+            congestion_control := pacer.congestion_control
+          },
+        emission :=
+          { status := gs, departure_time_ns := first, payload := token },
+        token :=
+          {
+            id := token,
+            flow,
+            size_bytes := 0#u64,
+            ecn_marked := false,
+            kind := days_executor.image.PacketKind.RocePacingTimer
+          },
+        first := (some days_executor.event.EventKind.PacingTimer)
+      }
+
+/-- [days::scenario::compile::initial_roce_receiver]:
+    Source: 'src/scenario/compile.rs', lines 6870:0-6882:1 -/
+def scenario.compile.initial_roce_receiver
+  (flow : days_executor.event.FlowId) (total_bytes : Std.U64)
+  (key : scenario.compile.RoceTrafficKey) :
+  Result days_executor.image.RoceReceiverState
+  := do
+  let b := key.duplicate_ack
+  ok
+    {
+      flow,
+      total_bytes,
+      expected_psn := 0#u64,
+      ack_every_packets := key.ack_every_packets,
+      packets_since_ack := 0#u64,
+      ack_size_bytes := key.ack_size_bytes,
+      nack_interval_ns := key.nack_interval_ns,
+      last_nack := none,
+      duplicate_ack := b
+    }
+
 /-- [days::scenario::compile::mix_seed]:
-    Source: 'src/scenario/compile.rs', lines 7017:0-7022:1 -/
+    Source: 'src/scenario/compile.rs', lines 7076:0-7081:1 -/
 def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   let value1 ←
     lift (core.num.U64.wrapping_add value 11400714819323198485#u64)
@@ -6294,7 +6688,7 @@ def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   ok (value3 ^^^ i4)
 
 /-- [days::scenario::compile::mix_bytes]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7010:4-7013:5 -/
+    Source: 'src/scenario/compile.rs', lines 7069:4-7072:5 -/
 @[rust_loop]
 def scenario.compile.mix_bytes_loop
   (state : Std.U64) (bytes : Slice Std.U8) (index : Std.Usize) :
@@ -6313,14 +6707,14 @@ def scenario.compile.mix_bytes_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_bytes]:
-    Source: 'src/scenario/compile.rs', lines 7008:0-7015:1 -/
+    Source: 'src/scenario/compile.rs', lines 7067:0-7074:1 -/
 @[reducible]
 def scenario.compile.mix_bytes
   (state : Std.U64) (bytes : Slice Std.U8) : Result Std.U64 := do
   scenario.compile.mix_bytes_loop state bytes 0#usize
 
 /-- [days::scenario::compile::mix_words]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7000:4-7003:5 -/
+    Source: 'src/scenario/compile.rs', lines 7059:4-7062:5 -/
 @[rust_loop]
 def scenario.compile.mix_words_loop
   (state : Std.U64) (words : Slice Std.U64) (index : Std.Usize) :
@@ -6338,14 +6732,14 @@ def scenario.compile.mix_words_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_words]:
-    Source: 'src/scenario/compile.rs', lines 6998:0-7005:1 -/
+    Source: 'src/scenario/compile.rs', lines 7057:0-7064:1 -/
 @[reducible]
 def scenario.compile.mix_words
   (state : Std.U64) (words : Slice Std.U64) : Result Std.U64 := do
   scenario.compile.mix_words_loop state words 0#usize
 
 /-- [days::scenario::compile::mix_traffic_seed]:
-    Source: 'src/scenario/compile.rs', lines 6938:0-6995:1 -/
+    Source: 'src/scenario/compile.rs', lines 6997:0-7054:1 -/
 def scenario.compile.mix_traffic_seed
   (state : Std.U64) (traffic : scenario.compile.TrafficKey)
   (roce_keys : Slice scenario.compile.RoceTrafficKey) :
@@ -6424,7 +6818,7 @@ def scenario.compile.mix_traffic_seed
     else ok state7
 
 /-- [days::scenario::compile::generator_seed]:
-    Source: 'src/scenario/compile.rs', lines 6860:0-6936:1 -/
+    Source: 'src/scenario/compile.rs', lines 6919:0-6995:1 -/
 def scenario.compile.generator_seed
   {C : Type _} (ComputeNamesInst : scenario.compile.ComputeNames C)
   (image_seed : Std.U64) (key : scenario.compile.FlowKey)
