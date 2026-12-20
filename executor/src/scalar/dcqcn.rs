@@ -17,15 +17,15 @@ pub(in crate::scalar) struct Tick {
     pub(in crate::scalar) fresh: Option<PacketDescriptor>,
     /// The token neither left nor carries a next tick.
     pub(in crate::scalar) terminal: bool,
-    /// The controller transition, for a full trace.
-    pub(in crate::scalar) record: Option<crate::DcqcnTransitionRecord>,
 }
 
 /// One pacing tick of an unreliable DCQCN flow at the parent's time, a phase-1 transition. The
 /// controller instants at or before the parent's time apply first; the rate source then ticks at
 /// the controller's current rate. When no tick follows (every byte sent, or the next tick lies
 /// beyond the stop time) the controller freezes at this tick. `None` when the token is stale: the
-/// generator is not DCQCN, is not pending, or is due at another payload or time.
+/// generator is not DCQCN, is not pending, or is due at another payload or time. A full trace's
+/// controller record is written to `record`, which the caller owns, so the returned decision
+/// stays small.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(in crate::scalar) fn tick(
@@ -38,6 +38,7 @@ pub(in crate::scalar) fn tick(
     generator: &mut crate::FlowGeneratorState,
     next_payload_seq: &mut u64,
     sourced: &mut u64,
+    record: &mut Option<crate::DcqcnTransitionRecord>,
 ) -> Result<Option<Tick>, ExecutionError> {
     let FlowGeneratorKind::Dcqcn(mut sender) = generator.kind else {
         return Ok(None);
@@ -101,8 +102,8 @@ pub(in crate::scalar) fn tick(
     generator.kind = FlowGeneratorKind::Dcqcn(sender);
     // Every tick of an unreliable flow is a row; the rate it read is the row's
     // `after.current_rate_bps`, unchanged by a freeze.
-    let record = if full {
-        Some(dcqcn_record(
+    if full {
+        *record = Some(dcqcn_record(
             parent.key,
             node,
             packet.flow,
@@ -112,16 +113,13 @@ pub(in crate::scalar) fn tick(
             frozen,
             before,
             sender.controller,
-        ))
-    } else {
-        None
-    };
+        ));
+    }
     Ok(Some(Tick {
         emitted,
         next,
         fresh,
         terminal,
-        record,
     }))
 }
 

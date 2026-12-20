@@ -1610,6 +1610,7 @@ impl TransitionState<'_> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
+        let mut record = None;
         let tick = {
             let (mut state, _) = self.host_parts_mut(node)?;
             dcqcn::tick(
@@ -1622,6 +1623,7 @@ impl TransitionState<'_> {
                 &mut state.generators[generator_index],
                 state.next_payload_seq,
                 state.sourced_packets,
+                &mut record,
             )?
         };
         let Some(tick) = tick else {
@@ -1630,7 +1632,7 @@ impl TransitionState<'_> {
 
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions
-                .extend(tick.record.map(crate::MechanismTransitionRecord::Dcqcn));
+                .extend(record.map(crate::MechanismTransitionRecord::Dcqcn));
         }
         if tick.emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
