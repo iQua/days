@@ -3,7 +3,7 @@ imports = [
   "Proof.Sp.Witness",
 ]
 checks = [
-  { test = "sp_witness", expect = ["PASS 2 SP checkpoints with bypass and feedback"] },
+  { test = "sp_witness", expect = ["PASS 3 SP checkpoints with ties, bypass and feedback"] },
 ]
 
 results = [
@@ -74,4 +74,11 @@ results = [
   "SpProof.Witness.imported",
   "SpProof.Witness.inserted",
   "SpProof.Witness.feedback_checked",
+  "SpProof.Witness.wake",
+  "SpProof.Witness.configured_pair",
+  "SpProof.Witness.transmitted",
+  "SpProof.Witness.Tie.arrived",
+  "SpProof.Witness.Tie.reserved",
+  "SpProof.Witness.Tie.served",
+  "SpProof.Witness.Tie.scheduled",
 ]

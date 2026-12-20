@@ -132,8 +132,11 @@ There is no fairness or progress claim. The result does not authenticate
 a CSV or prove parsing, formatting, canonical sorting, collection
 internals, CPU scheduling or device code.
 
-[The CI capture](../../../tests/sp_witness.rs) checks two unedited
-Scalar checkpoints against [the witness](Witness.lean). At 7000 ns
+[The CI capture](../../../tests/sp_witness.rs) checks three unedited
+Scalar checkpoints against [the witness](Witness.lean). At 4000 ns
+[the unmonitored port](WitnessTie.lean) has two classes at priority 7.
+Packet 24 follows all three waiters. After 37 departs, packet 12 starts,
+leaving 2000 bytes waiting. Its deadline is 5000 ns. At 7000 ns
 both live arrivals use the buffer resulting from the preceding step.
 Packet 90 precedes five waiters and packet 91 follows all ties. The
 completion of 72 issues a wake. Service bypasses the higher paused

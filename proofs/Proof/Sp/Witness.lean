@@ -1,7 +1,5 @@
-import Proof.Sp.WitnessArrival
+import Proof.Sp.WitnessTie
 import Proof.Sp.WitnessFeedback
-import Proof.Sp.Service
-import Proof.Sp.Schedule
 import Proof.Pfc.SwitchWitness
 
 /-! Exercise the selection and start theorems on the successor of the
@@ -72,23 +70,9 @@ theorem released : Released := by
   change SwitchRole.completion before = some 1 at selected
   change CompletionView doneEvent before (some 72#u64) 4#u64 (.Ok ())
     (status, busy, pending, n) at view
-  have actual := view
-  simp only [CompletionView, show 72#u64 = doneEvent.payload from rfl, ↓reduceIte,
-    release, selected, show (4#u64).val ≠ maxWord by decide, Option.map_eq_none_iff] at actual
-  obtain ⟨rfl, rfl, token, rfl, value, next⟩ := actual
-  have number : n = 5#u64 := UScalar.eq_of_val_eq next
-  have same : token = some 1#u64 := by
-    cases token
-    · cases value
-    · exact congrArg some (UScalar.eq_of_val_eq (Option.some.inj value))
-  subst token n
-  obtain ⟨result, cursor, after, emit, issued⟩ :=
-    view.emit rfl 15#u64 empty (by change 0 + 2 ≤ Usize.max; scalar_tac)
-  rw [selected] at issued
-  have done : result = .Ok () := issued.verdict
-  have seq : cursor = 16#u64 := UScalar.eq_of_val_eq issued.cursor
-  subst result cursor
-  exact ⟨i, reads, after, found, run, emit, issued.append⟩
+  obtain ⟨same, after, emit, child⟩ := wake (e := doneEvent) 1#u64 view rfl selected
+  rw [same] at run
+  exact ⟨i, reads, after, found, run, emit, child⟩
 
 private theorem concrete {s : PfcSelection}
     (sel : Selected false (mask held) incoming physical s)
@@ -196,34 +180,6 @@ def prior : SchedulerState :=
     rate := some outbound.rate_bps.val, queue := history.map (project priorities)
     priorities := ((∅ : Std.HashMap Nat Nat).insert 0 2).insert 1 1 }
 
-private theorem configured : SpSpec.Config (table priorities) prior := by
-  refine ⟨.inr rfl, ?_⟩
-  intro k v h
-  simp only [prior, Std.HashMap.getElem?_insert] at h
-  by_cases zero : k = 0
-  · subst k
-    simp at h
-    subst v
-    rfl
-  by_cases one : k = 1
-  · subst k
-    simp at h
-    subst v
-    rfl
-  simp [Ne.symm zero, Ne.symm one] at h
-
-private theorem transmitted (l : LinkDescriptor) (rate : (TimeProof.link l).rateBps ≠ 0)
-    (serial : DaysExecutor.serializationTimeNs (1000#u64).val (TimeProof.link l).rateBps = 1000)
-    (total : DaysExecutor.linkArrivalTimeNs (TimeProof.link l) (7000#u64).val (1000#u64).val = 8000) :
-    l.arrival_time_ns 7000#u64 1000#u64 = ok (.Ok 8000#u64) := by
-  have h := TimeProof.arrival_time_ns_refines l 7000#u64 1000#u64
-  have fits : ¬ U64.max < 1000 := by scalar_tac
-  have due : ¬ U64.max < 8000 := by scalar_tac
-  rw [serial, total, TimeProof.Refines, ite_eq_right rate, ite_eq_right fits, ite_eq_right due] at h
-  obtain ⟨n, run, eq⟩ := h
-  have t : n = 8000#u64 := UScalar.eq_of_val_eq eq
-  exact t ▸ run
-
 def Scheduled : Prop :=
   ∀ line, ∃ s r id next,
     Winner priorities (mask held) physical history s (inputB 1#u64) ∧
@@ -256,11 +212,11 @@ theorem scheduled : Scheduled := by
   have clock : outbound.arrival_time_ns ready.key.time_ns s.packet.size_bytes =
       ok (.Ok 8000#u64) := by
     rw [win.descriptor]
-    exact transmitted outbound (by decide) (by decide) (by decide)
+    exact transmitted outbound 7000#u64 8000#u64 (by decide) (by decide) (by decide)
   obtain ⟨deadline, r, id, c, next, sub, record, identify, lookup, cls, check, _, step⟩ :=
     schedule_record (by simp [priorities]) inserted.2.2.2 win outbound ready.key 0#usize line
       safe source ⟨none, by simp [monitors]⟩ rfl data (by decide) (by decide) clock
-      configured clear rfl (by decide) rfl
+      (configured_pair (st := prior) 2 1 rfl rfl) clear rfl (by decide) rfl
   have due : deadline = 8000#u64 := Option.some.inj (sub.symm.trans (by rfl))
   have which : c = 0#u8 := UScalar.eq_of_val_eq (cls.trans win.priority)
   subst deadline c
@@ -269,9 +225,11 @@ theorem scheduled : Scheduled := by
   exact ⟨s, r, id, next, win, record, identify, lookup, check, step⟩
 
 def Realized (actual : Capture) : Prop :=
-  actual = captured ∧ Imported ∧ Inserted ∧ Released ∧ Served ∧ Scheduled ∧ FeedbackChecked
+  actual = captured ∧ Imported ∧ Inserted ∧ Released ∧ Served ∧ Scheduled ∧
+    Tie.Arrived ∧ Tie.Reserved ∧ Tie.Served ∧ Tie.Scheduled ∧ FeedbackChecked
 
 theorem applies : Realized captured :=
-  ⟨rfl, imported, inserted, released, served, scheduled, feedback_checked⟩
+  ⟨rfl, imported, inserted, released, served, scheduled,
+    Tie.arrived, Tie.reserved, Tie.served, Tie.scheduled, feedback_checked⟩
 
 end SpProof.Witness

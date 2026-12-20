@@ -308,7 +308,7 @@ physical waiter, even when the ready event names a different packet.
 [Admission](Proof/Sp/Admission.lean) and [physical attribution](Proof/Sp/Physical.lean)
 explain why a row without a packet kind can carry the correct PFC class.
 [The schedule proof](Proof/Sp/Schedule.lean) connects the selected packet,
-link deadline, live record and checker. CI compares [two Scalar restarts](../tests/sp_witness.rs)
+link deadline, live record and checker. CI compares [three Scalar restarts](../tests/sp_witness.rs)
 with [the proof inputs](Proof/Sp/Witness.lean). The [ledger](Proof/Sp/ASSUMPTIONS.md)
 states the queue, packet store, control, credit and dispatch boundaries.
 Run `./proofs/mutate-sp.sh` separately for the sensitivity tests.

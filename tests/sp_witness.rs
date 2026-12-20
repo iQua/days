@@ -1,4 +1,4 @@
-//! Real checkpoint, placement, bypass and feedback inputs for the SP proof.
+//! Scalar restarts for SP ties, monitored bypass and split-priority feedback.
 #[path = "support/pfc_role.rs"]
 mod pfc_role;
 
@@ -32,21 +32,24 @@ fn data(run: &RunResult, id: u64) -> [u64; 3] {
     [p.id.0, p.flow.0, p.size_bytes]
 }
 
-fn snapshot(run: &RunResult, slot: usize) -> Value {
+fn snapshot(run: &RunResult, slot: usize, scheduler: &SchedulerKind) -> Value {
     let state = &run.switch_states[slot];
     let [q] = state.queues.as_slice() else {
         panic!("expected one switch queue")
     };
-    assert_eq!(q.scheduler, SchedulerKind::static_priority(vec![2, 1]));
+    assert_eq!(&q.scheduler, scheduler);
     assert!(matches!(q.drop_mark, DropMarkPolicy::TailDrop));
-    let port = q.pfc_state().unwrap();
-    let holders = port
-        .paused_by_controller
-        .each_ref()
-        .map(|ids| ids.iter().map(|id| id.0).collect::<Vec<_>>());
-    let meters = port
-        .ingresses
-        .iter()
+    assert!(q.credit_state().is_none());
+    let holders = q
+        .pfc_state()
+        .into_iter()
+        .flat_map(|port| &port.paused_by_controller)
+        .map(|ids| ids.iter().map(|id| id.0).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let meters = q
+        .pfc_state()
+        .into_iter()
+        .flat_map(|port| &port.ingresses)
         .map(|i| {
             json!({
                 "link": i.controlled_link.0, "channel": i.control_channel_index,
@@ -82,45 +85,58 @@ fn rows(image: &SimulationImage, run: &RunResult, node: u64) -> Vec<Vec<String>>
         .collect()
 }
 
-fn bypass() -> Value {
+fn service(source: String, node: u64, at: u64) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sp-pause.toml");
+    let path = dir.path().join("sp.toml");
+    fs::write(&path, source).unwrap();
+    let image = compile_config(path).unwrap();
+    let slot = image.nodes[node as usize].state_slot as usize;
+    let before = run_scalar(&image, Some(at)).unwrap();
+    let cut = checkpoint(&image, &before);
+    let (after, trace) = run_scalar_with_witnesses(&cut, Some(at + 1)).unwrap();
+    let continuous = run_scalar(&image, Some(at + 1)).unwrap();
+    assert_eq!(after.switch_states, continuous.switch_states);
+    assert_eq!(after.resident_packets, continuous.resident_packets);
+    assert_eq!(after.pending_events, continuous.pending_events);
+    let parents = dispatches(&trace.events, node, at);
+    assert!(parents.iter().all(|e| e.key().time_ns == at));
+    let arrivals = parents
+        .iter()
+        .filter(|e| e.kind == "remote_arrival")
+        .map(|e| data(&before, e.payload))
+        .collect::<Vec<_>>();
+    let queue = &cut.switch_states[slot].queues[0];
+    let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
+        panic!("expected SP")
+    };
+    let link_id = queue.egress_link.unwrap();
+    let link = &cut.links[link_id.0 as usize];
+    json!({
+        "priorities": priorities, "slot": slot, "seed": image.seed,
+        "egress": [link.id.0, link.source.0, link.target.0, link.rate_bps, link.propagation_ns],
+        "flows": image.flows[..2].iter().map(descriptor).collect::<Vec<_>>(),
+        "before": snapshot(&before, slot, &queue.scheduler),
+        "after": snapshot(&after, slot, &queue.scheduler),
+        "departing": data(&before, queue.in_service.unwrap().0),
+        "arrivals": arrivals, "events": parents, "rows": rows(&cut, &after, node),
+    })
+}
+
+fn bypass() -> Value {
     let source = fs::read_to_string("configs/leanguard/fifo_pfc.toml")
         .unwrap()
         .replace(
             "discipline = \"FIFO\"",
             "discipline = \"SP\"\npriorities = [2, 1]",
         );
-    fs::write(&path, source).unwrap();
-    let image = compile_config(path).unwrap();
-    let slot = image.nodes[14].state_slot as usize;
-    let before = run_scalar(&image, Some(7000)).unwrap();
-    let cut = checkpoint(&image, &before);
-    let (after, trace) = run_scalar_with_witnesses(&cut, Some(7001)).unwrap();
-    let continuous = run_scalar(&image, Some(7001)).unwrap();
-    assert_eq!(after.switch_states, continuous.switch_states);
-    assert_eq!(after.resident_packets, continuous.resident_packets);
-    assert_eq!(after.pending_events, continuous.pending_events);
-    let parents = dispatches(&trace.events, 14, 7000);
-    assert!(parents.iter().all(|e| e.key().time_ns == 7000));
-    let arrivals = parents
-        .iter()
-        .filter(|e| e.kind == "remote_arrival")
-        .map(|e| data(&before, e.payload))
-        .collect::<Vec<_>>();
-    let SchedulerKind::StaticPriority { priorities } = &cut.switch_states[slot].queues[0].scheduler
-    else {
-        panic!("expected SP")
-    };
-    let link_id = cut.switch_states[slot].queues[0].egress_link.unwrap();
-    let link = &cut.links[link_id.0 as usize];
-    json!({
-        "priorities": priorities, "slot": slot, "seed": image.seed,
-        "egress": [link.id.0, link.source.0, link.target.0, link.rate_bps, link.propagation_ns],
-        "flows": image.flows[..2].iter().map(descriptor).collect::<Vec<_>>(),
-        "before": snapshot(&before, slot), "after": snapshot(&after, slot),
-        "arrivals": arrivals, "events": parents, "rows": rows(&cut, &after, 14),
-    })
+    service(source, 14, 7000)
+}
+
+fn ties() -> Value {
+    let source = fs::read_to_string("configs/leanguard/sched_sp.toml")
+        .unwrap()
+        .replace("priorities = [1, 2]", "priorities = [7, 7]");
+    service(source, 11, 4000)
 }
 
 fn feedback() -> Value {
@@ -178,10 +194,10 @@ fn feedback() -> Value {
 #[test]
 #[ignore = "run by proofs/check.sh with the Lean proof package"]
 fn sp_witness() {
-    let capture = json!({"bypass": bypass(), "feedback": feedback()});
+    let capture = json!({"bypass": bypass(), "ties": ties(), "feedback": feedback()});
     check(
         "../tests/CheckSp.lean",
-        "PASS 2 SP checkpoints with bypass and feedback",
+        "PASS 3 SP checkpoints with ties, bypass and feedback",
         &capture,
     );
 }
