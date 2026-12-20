@@ -10,9 +10,10 @@ done. This file defines which stages a collective has, what each carries and wha
 for inside its collective.
 
 * **Operations.** AllGather, ReduceScatter, all-reduce and all-to-all follow MPI's definitions
-  (MPI Forum, *MPI: A Message-Passing Interface Standard*, version 4.1, 2023, §6.7
-  `MPI_Allgather`, §6.11.2 `MPI_Reduce_scatter_block`, §6.9.6 `MPI_Allreduce`, §6.8
-  `MPI_Alltoall`); send/recv is one point-to-point message (§3.2).
+  (MPI Forum, *MPI: A Message-Passing Interface Standard*, version 4.1, 2023, chapter
+  "Collective Communication": `MPI_Allgather`, `MPI_Reduce_scatter_block`, `MPI_Allreduce` and
+  `MPI_Alltoall`); send/recv is one point-to-point message (chapter "Point-to-Point
+  Communication").
 * **Ring algorithms.** The ranks form a ring: the rank at position `p` sends to the rank at
   position `p + 1 (mod n)`. The data is split into `n` blocks. A ring AllGather takes `n − 1`
   steps: in the first step every rank sends its own block to its successor, and in each later
