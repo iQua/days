@@ -21,6 +21,26 @@ structure Admitted (semantic : Key) (S : U64) : Prop where
   pair : semantic.algorithm = .SendRecv → semantic.flow_count.val = 2
   square : semantic.flow_count.val * semantic.flow_count.val ≤ Usize.max
 
+/-- A key whose spec collective satisfies the spec's admission rules, within the limits, is
+admitted. -/
+theorem admitted_of_admits (k : Key) (S : U64) (p : List Nat)
+    (hS : k.traffic.termination = .Bytes S) (h : admits (specOf k S.val p))
+    (hsmall : k.flow_count.val ≤ 2 ^ 31) (hsrc : k.sources.length = k.flow_count.val)
+    (hnarrow : (channelsOf k).length ≤ 2 ^ 31)
+    (hsq : k.flow_count.val * k.flow_count.val ≤ Usize.max) : Admitted k S where
+  bytes := hS
+  small := hsmall
+  sources := hsrc
+  orders := fun ring hr => (h.2.2.2.1 (List.ne_nil_of_mem hr)).2 ring hr
+  rings := fun hc => by
+    have := (h.2.2.2.1 hc).1
+    simp only [specOf, Algorithm.ring, Bool.not_eq_true', List.isEmpty_eq_false_iff] at this
+    exact this
+  narrow := hnarrow
+  message := fun hn => by have := h.2.2.2.2.2.2.2.2.2 hn; exact this
+  pair := fun ha => h.2.2.1 (by simp [specOf, ha, algOf])
+  square := hsq
+
 theorem message_pairs (semantic : Key) (S : U64) (p q : List Nat) :
     message (specOf semantic S.val p) = message (specOf semantic S.val q) := rfl
 

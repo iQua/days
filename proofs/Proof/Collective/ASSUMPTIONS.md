@@ -95,5 +95,8 @@ sends every collective's declaration and all 85 lowered stages, with their
 positions, targets, chunks and in-collective predecessors, to
 [CheckCollective](../../CheckCollective.lean). The kernel instance
 [`applies`](Witness.lean) proves that each declaration satisfies the spec's
-admission within the limits and that its stages are the spec's. Run
+admission within the limits and that its stages are the spec's
+(`stages_match`), and that the compiler key each declaration describes is
+`Admitted`, so the lowering theorems apply to it (`lowers`; `ring_instance`
+invokes `ring_lowers` for the captured rings). Run
 `./proofs/mutate-collective.sh` separately for the mutation tests.

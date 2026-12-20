@@ -5,6 +5,9 @@ checks = [
 
 results = [
   "CollectiveWitness.applies",
+  "CollectiveWitness.stages_match",
+  "CollectiveWitness.lowers",
+  "CollectiveWitness.ring_instance",
   "CollectiveSpec.block_tiles",
   "CollectiveSpec.block_last",
   "CollectiveSpec.uniform_inside",
@@ -53,6 +56,7 @@ results = [
   "CollectiveProof.steps_refines",
   "CollectiveProof.uniform_floor_refines",
   "CollectiveProof.ready_of",
+  "CollectiveProof.admitted_of_admits",
   "CollectiveProof.ring_lowers",
   "CollectiveProof.uniform_lowers",
   "CollectiveProof.seeded_lowers",
