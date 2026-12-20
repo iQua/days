@@ -658,6 +658,22 @@ structure image.FlowGeneratorState where
   feedback : image.GeneratorFeedbackState
   kind : image.FlowGeneratorKind
 
+/-- [days_executor::image::TcpReceiveRange]
+    Source: 'executor/src/image.rs', lines 1111:0-1114:1
+    Visibility: public -/
+structure image.TcpReceiveRange where
+  start : Std.U64
+  «end» : Std.U64
+
+/-- [days_executor::image::TcpReceiverState]
+    Source: 'executor/src/image.rs', lines 1118:0-1123:1
+    Visibility: public -/
+structure image.TcpReceiverState where
+  flow : event.FlowId
+  ack_size_bytes : Std.U64
+  next_expected_sequence : Std.U64
+  out_of_order : alloc.vec.Vec image.TcpReceiveRange
+
 /-- [days_executor::image::PacketDescriptor]
     Source: 'executor/src/image.rs', lines 1183:0-1190:1
     Visibility: public -/
@@ -1602,12 +1618,12 @@ def scalar.pfc.Response.finish.closure :=
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
 /-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3410:37-3410:60 -/
+    Source: 'executor/src/scalar.rs', lines 3421:37-3421:60 -/
 @[reducible]
 def scalar.roce_sender_record.closure_1 := Unit
 
 /-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3409:44-3409:74 -/
+    Source: 'executor/src/scalar.rs', lines 3420:44-3420:74 -/
 @[reducible]
 def scalar.roce_sender_record.closure := Unit
 
@@ -1958,6 +1974,26 @@ structure scalar.wfq.Tags (Self : Type _) (Fraction : Type _) where
     × Self)
   erase : Self → event.PayloadId → Result ((Option Fraction) × Self)
 
+/-- [days_executor::tcp_ledger::TcpSegmentConflict]
+    Source: 'executor/src/tcp_ledger.rs', lines 10:0-15:1 -/
+structure tcp_ledger.TcpSegmentConflict where
+  flow : event.FlowId
+  sequence : Std.U64
+  original_size_bytes : Std.U64
+  replacement_size_bytes : Std.U64
+
+/-- Trait declaration: [days_executor::tcp_ledger::Segments]
+    Source: 'executor/src/tcp_ledger.rs', lines 161:0-172:1 -/
+structure tcp_ledger.Segments (Self : Type _) where
+  split_off : Self → Std.U64 → Result (Self × Self)
+  pop_last : Self → Result ((Option (Std.U64 × image.PacketDescriptor)) ×
+    Self)
+  get : Self → Std.U64 → Result (Option image.PacketDescriptor)
+  insert : Self → Std.U64 → image.PacketDescriptor → Result ((Option
+    image.PacketDescriptor) × Self)
+  first_from : Self → Std.U64 → Result (Option (Std.U64 ×
+    image.PacketDescriptor))
+
 /-- [days_executor::validate::control::Window]
     Source: 'executor/src/validate/control.rs', lines 16:0-21:1 -/
 structure validate.control.Window where
@@ -1978,7 +2014,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 7969:0-7973:1 -/
+    Source: 'executor/src/validate.rs', lines 7951:0-7955:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -2006,7 +2042,7 @@ inductive validate.control.ImportError where
 | Disabled : Std.U32 → validate.control.ImportError
 
 /-- [days_executor::validate::PendingControls]
-    Source: 'executor/src/validate.rs', lines 1465:0-1468:1 -/
+    Source: 'executor/src/validate.rs', lines 1466:0-1469:1 -/
 structure validate.PendingControls where
   assignments : alloc.vec.Vec Bool
   last_ns : Std.U64
@@ -2037,7 +2073,7 @@ inductive validate.credit.LaneError where
 | Minimum : Std.U64 → Std.U64 → validate.credit.LaneError
 
 /-- [days_executor::validate::PhysicalLocation]
-    Source: 'executor/src/validate.rs', lines 1359:0-1362:1 -/
+    Source: 'executor/src/validate.rs', lines 1360:0-1363:1 -/
 @[discriminant isize]
 inductive validate.PhysicalLocation where
 | Host : event.NodeId → validate.PhysicalLocation
@@ -2073,14 +2109,14 @@ inductive validate.credit.BalanceError where
 | Mismatch : Std.U128 → validate.credit.BalanceError
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 8494:0-8497:1 -/
+    Source: 'executor/src/validate.rs', lines 8472:0-8475:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
 | Frames : validate.CountError
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 5800:0-5803:1 -/
+    Source: 'executor/src/validate.rs', lines 5782:0-5785:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
@@ -2185,7 +2221,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2182:18-2182:76 -/
+    Source: 'executor/src/validate.rs', lines 2183:18-2183:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 
@@ -2303,6 +2339,35 @@ def validate.source.rate_remaining.closure := Std.U64
 inductive validate.sp.OrderError where
 | Empty : validate.sp.OrderError
 | Inversion : event.PayloadId → validate.sp.OrderError
+
+/-- [days_executor::validate::tcp::ReceiveRefusal]
+    Source: 'executor/src/validate/tcp.rs', lines 9:0-15:1 -/
+@[discriminant isize]
+inductive validate.tcp.ReceiveRefusal where
+| Frontier : validate.tcp.ReceiveRefusal
+| Range : Std.U64 → Std.U64 → Std.U64 → validate.tcp.ReceiveRefusal
+
+/-- [days_executor::validate::tcp::LedgerGap]
+    Source: 'executor/src/validate/tcp.rs', lines 46:0-52:1 -/
+@[discriminant isize]
+inductive validate.tcp.LedgerGap where
+| Missing : Std.U64 → validate.tcp.LedgerGap
+| Overflow : Std.U64 → validate.tcp.LedgerGap
+
+/-- [days_executor::validate::tcp::trigger_bound::{closure}]
+    Source: 'executor/src/validate/tcp.rs', lines 108:18-108:56 -/
+@[reducible]
+def validate.tcp.trigger_bound.closure := Std.U64
+
+/-- [days_executor::validate::tcp::attempt_bound::{closure#1}]
+    Source: 'executor/src/validate/tcp.rs', lines 136:18-136:54 -/
+@[reducible]
+def validate.tcp.attempt_bound.closure_1 := Std.U64
+
+/-- [days_executor::validate::tcp::attempt_bound::{closure}]
+    Source: 'executor/src/validate/tcp.rs', lines 135:18-135:46 -/
+@[reducible]
+def validate.tcp.attempt_bound.closure := Unit
 
 /-- [days_executor::validate::wfq::BypassRefusal]
     Source: 'executor/src/validate/wfq.rs', lines 8:0-11:1 -/
