@@ -52,4 +52,9 @@ results = [
   "CollectiveProof.count_refines",
   "CollectiveProof.steps_refines",
   "CollectiveProof.uniform_floor_refines",
+  "CollectiveProof.ready_of",
+  "CollectiveProof.ring_lowers",
+  "CollectiveProof.uniform_lowers",
+  "CollectiveProof.seeded_lowers",
+  "CollectiveProof.send_recv_lowers",
 ]

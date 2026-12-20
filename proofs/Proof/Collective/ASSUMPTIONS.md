@@ -38,6 +38,10 @@ extracted with the Endpoints roots.
   rings and each rank's position on them, a uniform all-to-all gets `⌊S/n⌋`
   off the diagonal, a seeded one the boundary's matrix or the seeded
   refusal. Each layout agrees with the spec (`Agrees`).
+- [Lowering](Lowering.lean): `ring_lowers`, `uniform_lowers`, `seeded_lowers`
+  and `send_recv_lowers` compose the three for every key that admission
+  accepts (`Admitted`): `of` returns an agreeing layout, the count is the
+  spec's stage count and `expand` appends exactly the spec's stages.
 - [Count](Count.lean): `count_refines` shows that `collective_stage_count`,
   which reserves the stage table, is the number of stages `expand` appends
   whenever it fits in `u64`. `steps_refines` and `uniform_floor_refines`
@@ -52,7 +56,8 @@ extracted with the Endpoints roots.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
   the executor's `SeededAllToAll::bytes`, whose `bytes_in` the Seeded row
   proves; the one-line wrapper is outside both extractions.
-- `Ready` lists the premises of `expand_refines`. Admission establishes byte
+- `Admitted` lists what admission establishes for a key, and `Ready` the
+  premises of `expand_refines` that follow from it (`ready_of`). Admission establishes byte
   termination, one source per rank, the stamped group size, at least one
   byte per message (`shape_collective`) and, for an all-to-all, the pair
   table of `of`. Channels are permutations of the ranks (`shape_collective`

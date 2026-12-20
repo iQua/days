@@ -1,4 +1,4 @@
-import Proof.Collective.Count
+import Proof.Collective.Lowering
 
 /-! CI lowers `tests/fixtures/collective_witness.toml` and compares every collective's
 declaration and lowered stages with this instance: their positions, targets, chunks and
