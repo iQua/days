@@ -14,3 +14,4 @@ topos::build::grid::pairs
 scenario::compile::roce_keys::intern
 scenario::compile::roce_keys::canonical
 scenario::compile::flow_sets::assemble
+scenario::compile::generator_seed

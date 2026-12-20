@@ -266,6 +266,26 @@ totals, packet residency, the handler wiring, host injection order and
 trace completeness. Run `./proofs/mutate-queue.sh` separately for the
 mutation tests.
 
+## Fat-tree ECMP
+
+The [specification](Proof/FatTree/Spec.lean) defines the k-ary fat tree
+from Al-Fares et al., its equal-cost paths with RFC 2991's modulo-N
+choice, one path per flow, and the flow hash: SplitMix64 folded over the
+flow's semantic identity. It lists Days' differences, including the
+whole-path choice from one hash and the reversed feedback path.
+
+[The builder](Proof/FatTree/Builder.lean) covers every FatTree
+configuration, including each refusal and its order, the cables and the
+host numbering. [The classifier](Proof/FatTree/Shape.lean) accepts exactly
+the graphs that are a k-ary fat tree. [The router](Proof/FatTree/Route.lean)
+covers every flow sequence: each routed flow's selected path and its links
+through the shared switch-path conversion, and both refusals. [The
+hash](Proof/FatTree/Hash.lean) covers every flow key. The
+[ledger](Proof/FatTree/ASSUMPTIONS.md) lists the graph, hash-reader and
+link-ID contracts and the `emit` and public-table glue. CI checks a [live
+k = 4 workload](Proof/FatTree/Witness.lean). Run `./proofs/mutate-fattree.sh` and
+`./proofs/mutate-fattree-hash.sh` separately for the mutation tests.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

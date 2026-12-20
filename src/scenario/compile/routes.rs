@@ -5,11 +5,14 @@
 //! routed flow is one SimAI message: its source port comes from a counter per ordered host pair,
 //! the source ASW hashes the data tuple to pick a PSW ([`RailProfile::data_psw`]) and the target
 //! ASW hashes the swapped tuple for the feedback ([`RailProfile::feedback_psw`]). GPUs on one ASW
-//! skip the PSW. Canonical flow order stands in for runtime issue order.
+//! skip the PSW. Canonical flow order stands in for runtime issue order. Under the fat-tree
+//! policy each routed flow takes the equal-cost path its semantic hash selects
+//! ([`fat_tree::select`]), and its feedback takes that path reversed.
 
 use crate::scenario::ids::{LinkKey, PhysicalNodeKey};
 use crate::topos::build::TopologyProfile;
 use crate::topos::rail::RailProfile;
+use crate::topos::route::fat_tree::{self, Graph};
 
 /// Dense identities of the fabric's directed links.
 pub(super) trait Links {
@@ -25,6 +28,12 @@ pub(super) trait Switch {
 impl Switch for u32 {
     fn index(&self) -> u64 {
         u64::from(*self)
+    }
+}
+
+impl Switch for usize {
+    fn index(&self) -> u64 {
+        *self as u64
     }
 }
 
@@ -80,13 +89,26 @@ pub(super) trait Routed<I> {
     fn set(&mut self, index: usize, forward: Vec<I>, feedback: Vec<I>);
 }
 
-/// Why the SimAI policy cannot route a workload.
+/// The attachment switches and ECMP hashes of the canonical flows, as the fat-tree router reads
+/// them.
+pub(super) trait Hashes {
+    /// The switch host `host` attaches to.
+    fn switch(&self, host: u64) -> usize;
+    /// The ECMP hash of flow `index`.
+    fn hash(&self, index: usize) -> u64;
+}
+
+/// Why an ECMP policy cannot route a workload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Refusal {
     /// The topology is not the SpectrumX rail fabric.
     NotRail,
     /// A routed flow has an endpoint that is not a GPU of the fabric.
     Endpoint,
+    /// The switch graph is not a k-ary fat tree.
+    NotFatTree,
+    /// Routed flow `index` has an endpoint that is not on an edge switch of the fat tree.
+    Unreachable(usize),
 }
 
 /// Routes every flow that crosses the fabric, in flow order, and hands its forward and feedback
@@ -170,4 +192,59 @@ fn psw_route<L: Links>(
         None => image_route(links, source, target, &[from]),
         Some(psw) => image_route(links, source, target, &[from, rail.psw_index(psw), to]),
     }
+}
+
+/// Routes every flow that crosses the fabric, in flow order, on the fat tree `graph`, and hands
+/// its forward and feedback routes to `routed`. The forward route follows the switch path
+/// [`fat_tree::select`] picks with the flow's hash. The feedback route follows it reversed. Other
+/// flows keep their empty routes.
+pub(super) fn fat_tree<
+    G: Graph,
+    F: Flows + ?Sized,
+    H: Hashes + ?Sized,
+    L: Links,
+    R: Routed<L::Id> + ?Sized,
+>(
+    graph: &G,
+    flows: &F,
+    hashes: &H,
+    links: &L,
+    routed: &mut R,
+) -> Result<(), Refusal> {
+    let Some((leaves, width, _)) = fat_tree::shape(graph) else {
+        return Err(Refusal::NotFatTree);
+    };
+    let count = flows.count();
+    let mut index = 0;
+    while index < count {
+        if flows.routed(index) {
+            let source = flows.source(index);
+            let target = flows.target(index);
+            let Some(path) = fat_tree::select(
+                leaves,
+                width,
+                hashes.switch(source),
+                hashes.switch(target),
+                hashes.hash(index),
+            ) else {
+                return Err(Refusal::Unreachable(index));
+            };
+            let forward = image_route(links, source, target, &path);
+            let feedback = image_route(links, target, source, &reversed(&path));
+            routed.set(index, forward, feedback);
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// `path` from its last switch to its first.
+fn reversed(path: &[usize]) -> Vec<usize> {
+    let mut reverse = Vec::with_capacity(path.len());
+    let mut position = path.len();
+    while position > 0 {
+        position -= 1;
+        reverse.push(path[position]);
+    }
+    reverse
 }

@@ -31,7 +31,9 @@ mutate port-ordinal "$routes" Message.message_refines \
   'ordinals.put(source, target, ordinal.wrapping_add(1));' \
   'ordinals.put(source, target, ordinal);' 'unsolved goals'
 mutate unrouted "$routes" Flows.loop_refines \
-  'if flows.routed(index) {' 'if !flows.routed(index) {' 'unsolved goals'
+  $'if flows.routed(index) {\n            let source = flows.source(index);\n            let target = flows.target(index);\n            let (forward' \
+  $'if !flows.routed(index) {\n            let source = flows.source(index);\n            let target = flows.target(index);\n            let (forward' \
+  'unsolved goals'
 mutate switch-hop "$routes" Route.route_loop \
   'target: PhysicalNodeKey::Switch(switches[hop].index()),' \
   'target: PhysicalNodeKey::Switch(switches[hop - 1].index()),' 'unsolved goals'

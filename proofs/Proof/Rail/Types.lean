@@ -91,7 +91,7 @@ structure topos.rail.ServerLocality where
   profile : topos.rail.RailProfile
 
 /-- [days::topos::build::TopologyProfile]
-    Source: 'src/topos/build.rs', lines 26:0-40:1
+    Source: 'src/topos/build.rs', lines 27:0-41:1
     Visibility: public -/
 @[discriminant isize]
 inductive topos.build.TopologyProfile where
@@ -153,18 +153,18 @@ structure scenario.ids.LinkKey where
   target : scenario.ids.PhysicalNodeKey
 
 /-- Trait declaration: [days::scenario::compile::routes::Links]
-    Source: 'src/scenario/compile/routes.rs', lines 15:0-18:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 18:0-21:1 -/
 structure scenario.compile.routes.Links (Self : Type _) (Self_Id : Type _)
   where
   link : Self → scenario.ids.LinkKey → Result Self_Id
 
 /-- Trait declaration: [days::scenario::compile::routes::Switch]
-    Source: 'src/scenario/compile/routes.rs', lines 21:0-23:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 24:0-26:1 -/
 structure scenario.compile.routes.Switch (Self : Type _) where
   index : Self → Result Std.U64
 
 /-- Trait declaration: [days::scenario::compile::routes::Flows]
-    Source: 'src/scenario/compile/routes.rs', lines 59:0-67:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 68:0-76:1 -/
 structure scenario.compile.routes.Flows (Self : Type _) where
   count : Self → Result Std.Usize
   routed : Self → Std.Usize → Result Bool
@@ -172,26 +172,53 @@ structure scenario.compile.routes.Flows (Self : Type _) where
   target : Self → Std.Usize → Result Std.U64
 
 /-- Trait declaration: [days::scenario::compile::routes::Ordinals]
-    Source: 'src/scenario/compile/routes.rs', lines 70:0-73:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 79:0-82:1 -/
 structure scenario.compile.routes.Ordinals (Self : Type _) where
   get : Self → Std.U64 → Std.U64 → Result Std.U64
   put : Self → Std.U64 → Std.U64 → Std.U64 → Result Self
 
 /-- Trait declaration: [days::scenario::compile::routes::Routed]
-    Source: 'src/scenario/compile/routes.rs', lines 79:0-81:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 88:0-90:1 -/
 structure scenario.compile.routes.Routed (Self : Type _) (I : Type _) where
   set : Self → Std.Usize → alloc.vec.Vec I → alloc.vec.Vec I → Result
     Self
 
+/-- Trait declaration: [days::scenario::compile::routes::Hashes]
+    Source: 'src/scenario/compile/routes.rs', lines 94:0-99:1 -/
+structure scenario.compile.routes.Hashes (Self : Type _) where
+  switch : Self → Std.U64 → Result Std.Usize
+  hash : Self → Std.Usize → Result Std.U64
+
 /-- [days::scenario::compile::routes::Refusal]
-    Source: 'src/scenario/compile/routes.rs', lines 85:0-90:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 103:0-112:1 -/
 @[discriminant isize]
 inductive scenario.compile.routes.Refusal where
 | NotRail : scenario.compile.routes.Refusal
 | Endpoint : scenario.compile.routes.Refusal
+| NotFatTree : scenario.compile.routes.Refusal
+| Unreachable : Std.Usize → scenario.compile.routes.Refusal
+
+/-- Trait declaration: [days::topos::route::fat_tree::Graph]
+    Source: 'src/topos/route/fat_tree.rs', lines 13:0-18:1 -/
+structure topos.route.fat_tree.Graph (Self : Type _) where
+  node_count : Self → Result Std.Usize
+  edge_count : Self → Result Std.Usize
+  linked : Self → Std.Usize → Std.Usize → Result Bool
+
+/-- [days::topos::build::fat_tree::Refusal]
+    Source: 'src/topos/build/fat_tree.rs', lines 12:0-25:1 -/
+@[discriminant isize]
+inductive topos.build.fat_tree.Refusal where
+| Wide : topos.build.fat_tree.Refusal
+| Odd : topos.build.fat_tree.Refusal
+| Zero : topos.build.fat_tree.Refusal
+| Hosts : topos.build.fat_tree.Refusal
+| Layer : topos.build.fat_tree.Refusal
+| Switches : topos.build.fat_tree.Refusal
+| Cables : topos.build.fat_tree.Refusal
 
 /-- [days::topos::build::HostAttachment]
-    Source: 'src/topos/build.rs', lines 60:0-63:1
+    Source: 'src/topos/build.rs', lines 61:0-64:1
     Visibility: public -/
 structure topos.build.HostAttachment where
   host_id : Std.Usize

@@ -8,3 +8,7 @@ scenario::compile::notify::plan
 scenario::compile::notify::timer
 scenario::compile::notify::single_server
 scenario::compile::notify::fold
+scenario::compile::routes::fat_tree
+topos::build::fat_tree::admission
+topos::build::fat_tree::cables
+topos::build::fat_tree::attachments

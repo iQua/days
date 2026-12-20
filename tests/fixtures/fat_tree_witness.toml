@@ -1,0 +1,219 @@
+# The fat-tree ECMP proof witness (proofs/check.sh). A k = 4 FatTree, two hosts per edge switch
+# (host o * 8 + e on edge switch e), every flow routed by FatTreeEcmp.
+# - Explicit flows: same edge (0 -> 8), same pod (0 -> 1) and across pods, with zero and nonzero
+#   priority, constant, TCP Reno, CUBIC, unreliable DCQCN, RoCE-DCQCN without a window and line-rate
+#   RoCE with a window, byte and duration termination, and a duplicate.
+# - Flow sets with random, SwitchOffsetHalf and SameSwitchNext pairing.
+# - A two-channel ring AllGather over four hosts in different pods after a compute stage, and a
+#   line-rate RoCE SendRecv without a window; the compute stage itself takes no route.
+seed = 23
+duration = 0.0002
+model_host_attachment = true
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[routing]
+policy = "FatTreeEcmp"
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 8]]
+
+[flow.traffic]
+initial_delay = 0.0
+duration = 0.000005
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "TCP"
+priority = 2
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 3000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+priority = 2
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 3000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[9, 6]]
+
+[flow.traffic]
+initial_delay = 0.000001
+size = 5000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Cubic"
+
+[[flow]]
+flow_type = "DCQCN"
+priority = 1
+graph = [[2, 13]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+cnp_interval_ns = 50000
+pacing_interval_ns = 1000
+cnp_priority = 6
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[11, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 2
+clamp_target_rate = true
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+ack_every_packets = 1
+nack_interval_ns = 50000
+duplicate_ack = true
+ack_size_bytes = 64
+feedback_priority = 5
+window_bytes = 32000
+variable_window = true
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[7, 15]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 0
+window_bytes = 16000
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 4
+traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }, pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 } }
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 16
+priority = 1
+pairing = "SwitchOffsetHalf"
+traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }, pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 } }
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 16
+pairing = "SameSwitchNext"
+traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }, pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 } }
+
+[[compute]]
+name = "pre"
+hosts = [0, 5, 10, 15]
+duration_ns = 1000
+
+[[collective]]
+name = "ring"
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 4
+sources = [0, 5, 10, 15]
+channels = [[0, 5, 10, 15], [0, 15, 10, 5]]
+chunk = "UniformFloor"
+after = "pre"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 16000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[collective]]
+name = "pair"
+collective_type = "SendRecv"
+flow_type = "RoCE"
+flow_count = 2
+sources = [3, 12]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[collective.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 2000000
+feedback_priority = 4

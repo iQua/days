@@ -616,21 +616,35 @@ def scenario.compile.notify.fold
     0#usize
 
 /-- [days::scenario::compile::routes::{impl days::scenario::compile::routes::Switch for u32}::index]:
-    Source: 'src/scenario/compile/routes.rs', lines 26:4-28:5 -/
+    Source: 'src/scenario/compile/routes.rs', lines 29:4-31:5 -/
 def U32.Insts.DaysScenarioCompileRoutesSwitch.index
   (self : Std.U32) : Result Std.U64 := do
   ok (core.convert.num.FromU64U32.from self)
 
 /-- Trait implementation: [days::scenario::compile::routes::{impl days::scenario::compile::routes::Switch for u32}]
-    Source: 'src/scenario/compile/routes.rs', lines 25:0-29:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 28:0-32:1 -/
 @[reducible]
 def U32.Insts.DaysScenarioCompileRoutesSwitch : scenario.compile.routes.Switch
   Std.U32 := {
   index := U32.Insts.DaysScenarioCompileRoutesSwitch.index
 }
 
+/-- [days::scenario::compile::routes::{impl days::scenario::compile::routes::Switch for usize}::index]:
+    Source: 'src/scenario/compile/routes.rs', lines 35:4-37:5 -/
+def Usize.Insts.DaysScenarioCompileRoutesSwitch.index
+  (self : Std.Usize) : Result Std.U64 := do
+  ok (UScalar.cast .U64 self)
+
+/-- Trait implementation: [days::scenario::compile::routes::{impl days::scenario::compile::routes::Switch for usize}]
+    Source: 'src/scenario/compile/routes.rs', lines 34:0-38:1 -/
+@[reducible]
+def Usize.Insts.DaysScenarioCompileRoutesSwitch :
+  scenario.compile.routes.Switch Std.Usize := {
+  index := Usize.Insts.DaysScenarioCompileRoutesSwitch.index
+}
+
 /-- [days::scenario::compile::routes::image_route]: loop 0:
-    Source: 'src/scenario/compile/routes.rs', lines 44:4-50:5 -/
+    Source: 'src/scenario/compile/routes.rs', lines 53:4-59:5 -/
 @[rust_loop]
 def scenario.compile.routes.image_route_loop
   {L : Type _} {S : Type _} {Clause0_Id : Type _} (LinksInst :
@@ -661,7 +675,7 @@ def scenario.compile.routes.image_route_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::routes::image_route]:
-    Source: 'src/scenario/compile/routes.rs', lines 32:0-56:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 41:0-65:1 -/
 def scenario.compile.routes.image_route
   {L : Type _} {S : Type _} {Clause0_Id : Type _} (LinksInst :
   scenario.compile.routes.Links L Clause0_Id) (SwitchInst :
@@ -857,7 +871,7 @@ def topos.rail.RailProfile.psw_index
   self.asws + psw
 
 /-- [days::scenario::compile::routes::psw_route]:
-    Source: 'src/scenario/compile/routes.rs', lines 160:0-173:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 182:0-195:1 -/
 def scenario.compile.routes.psw_route
   {L : Type _} {Clause0_Id : Type _} (LinksInst : scenario.compile.routes.Links
   L Clause0_Id) (rail : topos.rail.RailProfile) (links : L) (source : Std.U64)
@@ -878,7 +892,7 @@ def scenario.compile.routes.psw_route
       U32.Insts.DaysScenarioCompileRoutesSwitch links source target s
 
 /-- [days::scenario::compile::routes::simai_message]:
-    Source: 'src/scenario/compile/routes.rs', lines 120:0-156:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 142:0-178:1 -/
 def scenario.compile.routes.simai_message
   {O : Type _} {L : Type _} {Clause1_Id : Type _} (OrdinalsInst :
   scenario.compile.routes.Ordinals O) (LinksInst :
@@ -918,7 +932,7 @@ def scenario.compile.routes.simai_message
       ok (core.result.Result.Ok (v, v1), ordinals1)
 
 /-- [days::scenario::compile::routes::simai]: loop 0:
-    Source: 'src/scenario/compile/routes.rs', lines 107:4-117:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 129:4-139:1 -/
 @[rust_loop]
 def scenario.compile.routes.simai_loop
   {F : Type _} {O : Type _} {L : Type _} {R : Type _} {Clause2_Id : Type _}
@@ -962,7 +976,7 @@ def scenario.compile.routes.simai_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::routes::simai]:
-    Source: 'src/scenario/compile/routes.rs', lines 95:0-117:1 -/
+    Source: 'src/scenario/compile/routes.rs', lines 117:0-139:1 -/
 def scenario.compile.routes.simai
   {F : Type _} {O : Type _} {L : Type _} {R : Type _} {Clause2_Id : Type _}
   (FlowsInst : scenario.compile.routes.Flows F) (OrdinalsInst :
@@ -990,6 +1004,480 @@ def scenario.compile.routes.simai
   | topos.build.TopologyProfile.Custom =>
     ok (core.result.Result.Err scenario.compile.routes.Refusal.NotRail,
       ordinals, routed)
+
+/-- [days::topos::route::fat_tree::select]:
+    Source: 'src/topos/route/fat_tree.rs', lines 111:0-143:1 -/
+def topos.route.fat_tree.select
+  (leaves : Std.Usize) (width : Std.Usize) (source : Std.Usize)
+  (target : Std.Usize) (hash : Std.U64) :
+  Result (Option (alloc.vec.Vec Std.Usize))
+  := do
+  if source >= leaves
+  then ok none
+  else
+    if target >= leaves
+    then ok none
+    else
+      let source_pod ← source / width
+      let target_pod ← target / width
+      let hops ←
+        if source = target
+        then ok 1#usize
+        else if source_pod = target_pod
+             then ok 3#usize
+             else ok 5#usize
+      let path := alloc.vec.Vec.with_capacity Std.Usize hops
+      let path1 ← alloc.vec.Vec.push path source
+      if source != target
+      then
+        let groups ← lift (UScalar.cast .U64 width)
+        let i ← hash % groups
+        let group ← lift (UScalar.cast .Usize i)
+        let i1 ← source_pod * width
+        let i2 ← leaves + i1
+        let i3 ← i2 + group
+        let path2 ← alloc.vec.Vec.push path1 i3
+        let path3 ←
+          if source_pod != target_pod
+          then
+            do
+            let i4 ← hash >>> 32#i32
+            let i5 ← i4 % groups
+            let core ← lift (UScalar.cast .Usize i5)
+            let i6 ← 2#usize * leaves
+            let i7 ← group * width
+            let i8 ← i6 + i7
+            let i9 ← i8 + core
+            let path4 ← alloc.vec.Vec.push path2 i9
+            let i10 ← target_pod * width
+            let i11 ← leaves + i10
+            let i12 ← i11 + group
+            alloc.vec.Vec.push path4 i12
+          else ok path2
+        let path4 ← alloc.vec.Vec.push path3 target
+        ok (some path4)
+      else ok (some path1)
+
+/-- [days::topos::route::fat_tree::uplinked]: loop 0:
+    Source: 'src/topos/route/fat_tree.rs', lines 93:4-100:1 -/
+@[rust_loop]
+def topos.route.fat_tree.uplinked_loop
+  {T0 : Type _} (GraphInst : topos.route.fat_tree.Graph T0) (graph : T0)
+  («from» : Std.Usize) (first : Std.Usize) (width : Std.Usize)
+  (offset : Std.Usize) :
+  Result Bool
+  := do
+  if offset < width
+  then
+    let i ← first + offset
+    let b ← GraphInst.linked graph «from» i
+    if b
+    then
+      let offset1 ← offset + 1#usize
+      topos.route.fat_tree.uplinked_loop GraphInst graph «from» first width
+        offset1
+    else ok false
+  else ok true
+partial_fixpoint
+
+/-- [days::topos::route::fat_tree::uplinked]:
+    Source: 'src/topos/route/fat_tree.rs', lines 91:0-100:1 -/
+@[reducible]
+def topos.route.fat_tree.uplinked
+  {T0 : Type _} (GraphInst : topos.route.fat_tree.Graph T0) (graph : T0)
+  («from» : Std.Usize) (first : Std.Usize) (width : Std.Usize) :
+  Result Bool
+  := do
+  topos.route.fat_tree.uplinked_loop GraphInst graph «from» first width
+    0#usize
+
+/-- [days::topos::route::fat_tree::first_uplink]:
+    Source: 'src/topos/route/fat_tree.rs', lines 82:0-88:1 -/
+def topos.route.fat_tree.first_uplink
+  (leaves : Std.Usize) (width : Std.Usize) (switch : Std.Usize) :
+  Result Std.Usize
+  := do
+  if switch < leaves
+  then let i ← switch / width
+       let i1 ← i * width
+       leaves + i1
+  else
+    let i ← 2#usize * leaves
+    let i1 ← switch - leaves
+    let i2 ← i1 % width
+    let i3 ← i2 * width
+    i + i3
+
+/-- [days::topos::route::fat_tree::cabled]: loop 0:
+    Source: 'src/topos/route/fat_tree.rs', lines 71:4-78:1 -/
+@[rust_loop]
+def topos.route.fat_tree.cabled_loop
+  {T0 : Type _} (GraphInst : topos.route.fat_tree.Graph T0) (graph : T0)
+  (leaves : Std.Usize) (width : Std.Usize) (switch : Std.Usize) :
+  Result Bool
+  := do
+  let i ← 2#usize * leaves
+  if switch < i
+  then
+    let i1 ← topos.route.fat_tree.first_uplink leaves width switch
+    let b ← topos.route.fat_tree.uplinked GraphInst graph switch i1 width
+    if b
+    then
+      let switch1 ← switch + 1#usize
+      topos.route.fat_tree.cabled_loop GraphInst graph leaves width switch1
+    else ok false
+  else ok true
+partial_fixpoint
+
+/-- [days::topos::route::fat_tree::cabled]:
+    Source: 'src/topos/route/fat_tree.rs', lines 69:0-78:1 -/
+@[reducible]
+def topos.route.fat_tree.cabled
+  {T0 : Type _} (GraphInst : topos.route.fat_tree.Graph T0) (graph : T0)
+  (leaves : Std.Usize) (width : Std.Usize) :
+  Result Bool
+  := do
+  topos.route.fat_tree.cabled_loop GraphInst graph leaves width 0#usize
+
+/-- [days::topos::route::fat_tree::even_root]: loop 0:
+    Source: 'src/topos/route/fat_tree.rs', lines 37:4-44:1 -/
+@[rust_loop]
+def topos.route.fat_tree.even_root_loop
+  (k : Std.Usize) (square : Std.Usize) : Result (Option Std.Usize) := do
+  let o ← lift (Usize.checked_mul k k)
+  match o with
+  | none => ok none
+  | some k_squared =>
+    if k_squared < square
+    then let k1 ← k + 2#usize
+         topos.route.fat_tree.even_root_loop k1 square
+    else if k_squared = square
+         then ok (some k)
+         else ok none
+partial_fixpoint
+
+/-- [days::topos::route::fat_tree::even_root]:
+    Source: 'src/topos/route/fat_tree.rs', lines 35:0-44:1 -/
+@[reducible]
+def topos.route.fat_tree.even_root
+  (square : Std.Usize) : Result (Option Std.Usize) := do
+  topos.route.fat_tree.even_root_loop 0#usize square
+
+/-- [days::topos::route::fat_tree::shape]:
+    Source: 'src/topos/route/fat_tree.rs', lines 50:0-65:1 -/
+def topos.route.fat_tree.shape
+  {T0 : Type _} (GraphInst : topos.route.fat_tree.Graph T0) (graph : T0) :
+  Result (Option (Std.Usize × Std.Usize × Std.Usize))
+  := do
+  let nodes ← GraphInst.node_count graph
+  if nodes = 0#usize
+  then ok none
+  else
+    let b ← core.num.Usize.is_multiple_of nodes 5#usize
+    if b
+    then
+      let i ← nodes / 5#usize
+      let leaves ← i * 2#usize
+      let i1 ← 2#usize * leaves
+      let o ← topos.route.fat_tree.even_root i1
+      match o with
+      | none => ok none
+      | some k =>
+        let o1 ← lift (Usize.checked_mul leaves k)
+        match o1 with
+        | none => ok none
+        | some cables =>
+          let i2 ← GraphInst.edge_count graph
+          if cables = i2
+          then
+            let i3 ← k / 2#usize
+            let b1 ← topos.route.fat_tree.cabled GraphInst graph leaves i3
+            if b1
+            then ok (some (leaves, i3, k))
+            else ok none
+          else ok none
+    else ok none
+
+/-- [days::scenario::compile::routes::reversed]: loop 0:
+    Source: 'src/scenario/compile/routes.rs', lines 245:4-248:5 -/
+@[rust_loop]
+def scenario.compile.routes.reversed_loop
+  (path : Slice Std.Usize) (reverse : alloc.vec.Vec Std.Usize)
+  (position : Std.Usize) :
+  Result (alloc.vec.Vec Std.Usize)
+  := do
+  if position > 0#usize
+  then
+    let position1 ← position - 1#usize
+    let i ← Slice.index_usize path position1
+    let reverse1 ← alloc.vec.Vec.push reverse i
+    scenario.compile.routes.reversed_loop path reverse1 position1
+  else ok reverse
+partial_fixpoint
+
+/-- [days::scenario::compile::routes::reversed]:
+    Source: 'src/scenario/compile/routes.rs', lines 242:0-250:1 -/
+def scenario.compile.routes.reversed
+  (path : Slice Std.Usize) : Result (alloc.vec.Vec Std.Usize) := do
+  let i := Slice.len path
+  let reverse := alloc.vec.Vec.with_capacity Std.Usize i
+  let position := Slice.len path
+  scenario.compile.routes.reversed_loop path reverse position
+
+/-- [days::scenario::compile::routes::fat_tree]: loop 0:
+    Source: 'src/scenario/compile/routes.rs', lines 219:4-239:1 -/
+@[rust_loop]
+def scenario.compile.routes.fat_tree_loop
+  {F : Type _} {H : Type _} {L : Type _} {R : Type _} {Clause3_Id : Type _}
+  (FlowsInst : scenario.compile.routes.Flows F) (HashesInst :
+  scenario.compile.routes.Hashes H) (LinksInst : scenario.compile.routes.Links
+  L Clause3_Id) (RoutedInst : scenario.compile.routes.Routed R Clause3_Id)
+  (flows : F) (hashes : H) (links : L) (routed : R) (leaves : Std.Usize)
+  (width : Std.Usize) (count : Std.Usize) (index : Std.Usize) :
+  Result ((core.result.Result Unit scenario.compile.routes.Refusal) × R)
+  := do
+  if index < count
+  then
+    let b ← FlowsInst.routed flows index
+    if b
+    then
+      let source ← FlowsInst.source flows index
+      let target ← FlowsInst.target flows index
+      let i ← HashesInst.switch hashes source
+      let i1 ← HashesInst.switch hashes target
+      let i2 ← HashesInst.hash hashes index
+      let o ← topos.route.fat_tree.select leaves width i i1 i2
+      match o with
+      | none =>
+        ok (core.result.Result.Err (scenario.compile.routes.Refusal.Unreachable
+          index), routed)
+      | some path =>
+        let s := alloc.vec.Vec.deref path
+        let forward ←
+          scenario.compile.routes.image_route LinksInst
+            Usize.Insts.DaysScenarioCompileRoutesSwitch links source target s
+        let s1 := alloc.vec.Vec.deref path
+        let v ← scenario.compile.routes.reversed s1
+        let s2 := alloc.vec.Vec.deref v
+        let feedback ←
+          scenario.compile.routes.image_route LinksInst
+            Usize.Insts.DaysScenarioCompileRoutesSwitch links target source s2
+        let routed1 ← RoutedInst.set routed index forward feedback
+        let index1 ← index + 1#usize
+        scenario.compile.routes.fat_tree_loop FlowsInst HashesInst LinksInst
+          RoutedInst flows hashes links routed1 leaves width count index1
+    else
+      let index1 ← index + 1#usize
+      scenario.compile.routes.fat_tree_loop FlowsInst HashesInst LinksInst
+        RoutedInst flows hashes links routed leaves width count index1
+  else ok (core.result.Result.Ok (), routed)
+partial_fixpoint
+
+/-- [days::scenario::compile::routes::fat_tree]:
+    Source: 'src/scenario/compile/routes.rs', lines 201:0-239:1 -/
+def scenario.compile.routes.fat_tree
+  {G : Type _} {F : Type _} {H : Type _} {L : Type _} {R : Type _} {Clause3_Id
+  : Type _} (toposroutefat_treeGraphInst : topos.route.fat_tree.Graph G)
+  (FlowsInst : scenario.compile.routes.Flows F) (HashesInst :
+  scenario.compile.routes.Hashes H) (LinksInst : scenario.compile.routes.Links
+  L Clause3_Id) (RoutedInst : scenario.compile.routes.Routed R Clause3_Id)
+  (graph : G) (flows : F) (hashes : H) (links : L) (routed : R) :
+  Result ((core.result.Result Unit scenario.compile.routes.Refusal) × R)
+  := do
+  let o ← topos.route.fat_tree.shape toposroutefat_treeGraphInst graph
+  match o with
+  | none =>
+    ok (core.result.Result.Err scenario.compile.routes.Refusal.NotFatTree,
+      routed)
+  | some t =>
+    let (leaves, width, _) := t
+    let count ← FlowsInst.count flows
+    scenario.compile.routes.fat_tree_loop FlowsInst HashesInst LinksInst
+      RoutedInst flows hashes links routed leaves width count 0#usize
+
+/-- [days::topos::build::fat_tree::admission]:
+    Source: 'src/topos/build/fat_tree.rs', lines 28:0-54:1 -/
+def topos.build.fat_tree.admission
+  (k : Std.Usize) (hosts_per_edge : Std.Usize) :
+  Result (core.result.Result (Std.U32 × Std.U32 × Std.U32)
+    topos.build.fat_tree.Refusal)
+  := do
+  let i ← lift (UScalar.cast .Usize core.num.U32.MAX)
+  if k > i
+  then ok (core.result.Result.Err topos.build.fat_tree.Refusal.Wide)
+  else
+    let k1 ← lift (UScalar.cast .U32 k)
+    let b ← core.num.U32.is_multiple_of k1 2#u32
+    if b
+    then
+      if k1 = 0#u32
+      then ok (core.result.Result.Err topos.build.fat_tree.Refusal.Zero)
+      else
+        if hosts_per_edge = 0#usize
+        then ok (core.result.Result.Err topos.build.fat_tree.Refusal.Hosts)
+        else
+          let i1 ← k1 / 2#u32
+          let i2 ← lift (UScalar.cast .Usize i1)
+          if hosts_per_edge > i2
+          then ok (core.result.Result.Err topos.build.fat_tree.Refusal.Hosts)
+          else
+            let o ← lift (U32.checked_mul k1 k1)
+            match o with
+            | none =>
+              ok (core.result.Result.Err topos.build.fat_tree.Refusal.Layer)
+            | some square =>
+              let cores ← square / 4#u32
+              let o1 ← lift (U32.checked_add square cores)
+              let b1 := core.option.Option.is_none o1
+              if b1
+              then
+                ok (core.result.Result.Err
+                  topos.build.fat_tree.Refusal.Switches)
+              else
+                let leaves ← square / 2#u32
+                let o2 ← lift (U32.checked_mul leaves k1)
+                match o2 with
+                | none =>
+                  ok (core.result.Result.Err
+                    topos.build.fat_tree.Refusal.Cables)
+                | some cables =>
+                  ok (core.result.Result.Ok (leaves, cores, cables))
+    else ok (core.result.Result.Err topos.build.fat_tree.Refusal.Odd)
+
+/-- [days::topos::build::fat_tree::uplinks]: loop 0:
+    Source: 'src/topos/build/fat_tree.rs', lines 78:4-81:5 -/
+@[rust_loop]
+def topos.build.fat_tree.uplinks_loop
+  (cables : alloc.vec.Vec (Std.U32 × Std.U32)) («from» : Std.U32)
+  (first : Std.U32) (width : Std.U32) (offset : Std.U32) :
+  Result (alloc.vec.Vec (Std.U32 × Std.U32))
+  := do
+  if offset < width
+  then
+    let i ← first + offset
+    let cables1 ← alloc.vec.Vec.push cables («from», i)
+    let offset1 ← offset + 1#u32
+    topos.build.fat_tree.uplinks_loop cables1 «from» first width offset1
+  else ok cables
+partial_fixpoint
+
+/-- [days::topos::build::fat_tree::uplinks]:
+    Source: 'src/topos/build/fat_tree.rs', lines 76:0-83:1 -/
+@[reducible]
+def topos.build.fat_tree.uplinks
+  (cables : alloc.vec.Vec (Std.U32 × Std.U32)) («from» : Std.U32)
+  (first : Std.U32) (width : Std.U32) :
+  Result (alloc.vec.Vec (Std.U32 × Std.U32))
+  := do
+  topos.build.fat_tree.uplinks_loop cables «from» first width 0#u32
+
+/-- [days::topos::build::fat_tree::cables]: loop 0:
+    Source: 'src/topos/build/fat_tree.rs', lines 62:4-65:5 -/
+@[rust_loop]
+def topos.build.fat_tree.cables_loop0
+  (leaves : Std.U32) (width : Std.U32)
+  (cables : alloc.vec.Vec (Std.U32 × Std.U32)) (edge : Std.U32) :
+  Result (alloc.vec.Vec (Std.U32 × Std.U32))
+  := do
+  if edge < leaves
+  then
+    let i ← edge / width
+    let i1 ← i * width
+    let i2 ← leaves + i1
+    let cables1 ← topos.build.fat_tree.uplinks cables edge i2 width
+    let edge1 ← edge + 1#u32
+    topos.build.fat_tree.cables_loop0 leaves width cables1 edge1
+  else ok cables
+partial_fixpoint
+
+/-- [days::topos::build::fat_tree::cables]: loop 1:
+    Source: 'src/topos/build/fat_tree.rs', lines 67:4-71:5 -/
+@[rust_loop]
+def topos.build.fat_tree.cables_loop1
+  (leaves : Std.U32) (width : Std.U32)
+  (cables : alloc.vec.Vec (Std.U32 × Std.U32)) (aggregation : Std.U32) :
+  Result (alloc.vec.Vec (Std.U32 × Std.U32))
+  := do
+  if aggregation < leaves
+  then
+    let i ← 2#u32 * leaves
+    let i1 ← aggregation % width
+    let i2 ← i1 * width
+    let row ← i + i2
+    let i3 ← leaves + aggregation
+    let cables1 ← topos.build.fat_tree.uplinks cables i3 row width
+    let aggregation1 ← aggregation + 1#u32
+    topos.build.fat_tree.cables_loop1 leaves width cables1 aggregation1
+  else ok cables
+partial_fixpoint
+
+/-- [days::topos::build::fat_tree::cables]:
+    Source: 'src/topos/build/fat_tree.rs', lines 59:0-73:1 -/
+def topos.build.fat_tree.cables
+  (leaves : Std.U32) (width : Std.U32) (count : Std.Usize) :
+  Result (alloc.vec.Vec (Std.U32 × Std.U32))
+  := do
+  let cables := alloc.vec.Vec.with_capacity (Std.U32 × Std.U32) count
+  let cables1 ← topos.build.fat_tree.cables_loop0 leaves width cables 0#u32
+  topos.build.fat_tree.cables_loop1 leaves width cables1 0#u32
+
+/-- [days::topos::build::fat_tree::rack]: loop 0:
+    Source: 'src/topos/build/fat_tree.rs', lines 105:4-111:5 -/
+@[rust_loop]
+def topos.build.fat_tree.rack_loop
+  (hosts : alloc.vec.Vec topos.build.HostAttachment) (base : Std.Usize)
+  (switch_count : Std.Usize) (switch_id : Std.Usize) :
+  Result (alloc.vec.Vec topos.build.HostAttachment)
+  := do
+  if switch_id < switch_count
+  then
+    let i ← base + switch_id
+    let hosts1 ←
+      alloc.vec.Vec.push hosts ({ host_id := i, switch_id } :
+        topos.build.HostAttachment)
+    let switch_id1 ← switch_id + 1#usize
+    topos.build.fat_tree.rack_loop hosts1 base switch_count switch_id1
+  else ok hosts
+partial_fixpoint
+
+/-- [days::topos::build::fat_tree::rack]:
+    Source: 'src/topos/build/fat_tree.rs', lines 103:0-113:1 -/
+@[reducible]
+def topos.build.fat_tree.rack
+  (hosts : alloc.vec.Vec topos.build.HostAttachment) (base : Std.Usize)
+  (switch_count : Std.Usize) :
+  Result (alloc.vec.Vec topos.build.HostAttachment)
+  := do
+  topos.build.fat_tree.rack_loop hosts base switch_count 0#usize
+
+/-- [days::topos::build::fat_tree::attachments]: loop 0:
+    Source: 'src/topos/build/fat_tree.rs', lines 95:4-98:5 -/
+@[rust_loop]
+def topos.build.fat_tree.attachments_loop
+  (hosts : alloc.vec.Vec topos.build.HostAttachment) (switch_count : Std.Usize)
+  (hosts_per_switch : Std.Usize) (ordinal : Std.Usize) :
+  Result (alloc.vec.Vec topos.build.HostAttachment)
+  := do
+  if ordinal < hosts_per_switch
+  then
+    let i ← ordinal * switch_count
+    let hosts1 ← topos.build.fat_tree.rack hosts i switch_count
+    let ordinal1 ← ordinal + 1#usize
+    topos.build.fat_tree.attachments_loop hosts1 switch_count hosts_per_switch
+      ordinal1
+  else ok hosts
+partial_fixpoint
+
+/-- [days::topos::build::fat_tree::attachments]:
+    Source: 'src/topos/build/fat_tree.rs', lines 89:0-100:1 -/
+@[reducible]
+def topos.build.fat_tree.attachments
+  (hosts : alloc.vec.Vec topos.build.HostAttachment) (switch_count : Std.Usize)
+  (hosts_per_switch : Std.Usize) :
+  Result (alloc.vec.Vec topos.build.HostAttachment)
+  := do
+  topos.build.fat_tree.attachments_loop hosts switch_count hosts_per_switch
+    0#usize
 
 /-- [days::topos::rail::narrow]:
     Source: 'src/topos/rail.rs', lines 243:0-249:1 -/

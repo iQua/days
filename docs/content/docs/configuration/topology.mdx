@@ -334,7 +334,7 @@ aggregation_to_core_ns = 4000
 policy = "ShortestPath" # or "FatTreeEcmp", "SimAiEcmp"
 ```
 
-`ShortestPath` is the default. `FatTreeEcmp` selects a deterministic equal-cost FatTree route from semantic flow identity. It requires a FatTree and the deterministic traffic forms accepted by its lowering path. `SimAiEcmp` requires Spectrum-X; see [SimAI ECMP](#simai-ecmp).
+`ShortestPath` is the default. `FatTreeEcmp` selects a deterministic equal-cost FatTree route from semantic flow identity. It requires a switch graph that is a k-ary fat tree: the FatTree builder's, or a custom graph with exactly its switches and cables in any order and orientation. Any other graph is refused before any flow. Every routed flow's hosts must attach to edge switches; the first routed flow in flow order that does not is refused. The edge switch picks aggregation switch `h mod (k/2)` of its pod, and across pods that switch picks core `⌊h / 2^32⌋ mod (k/2)` of its row; feedback follows the reversed path. `SimAiEcmp` requires Spectrum-X; see [SimAI ECMP](#simai-ecmp).
 
 Do not combine root `[routing]` with per-flow `routing` or `path`, or with `flow_set.routing`. Collective lowering derives its own deterministic routes.
 
