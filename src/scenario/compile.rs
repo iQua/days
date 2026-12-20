@@ -5559,7 +5559,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     let owner = links[link.0 as usize].source;
                     (owner, nodes[owner.0 as usize].kind == NodeKind::Switch)
                 },
-                |link, owner| {
+                &mut |link, owner| {
                     monitored_paths.insert((link, owner));
                 },
             );

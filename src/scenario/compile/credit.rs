@@ -131,11 +131,11 @@ pub(super) fn monitors<L: Copy, N>(
     reverse: &[L],
     feedback: bool,
     source: impl Fn(L) -> (N, bool),
-    mut add: impl FnMut(L, N),
+    add: &mut impl FnMut(L, N),
 ) {
-    pairs(route, &source, &mut add);
+    pairs(route, &source, add);
     if feedback {
-        pairs(reverse, &source, &mut add);
+        pairs(reverse, &source, add);
     }
 }
 

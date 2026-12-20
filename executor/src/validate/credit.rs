@@ -8,6 +8,47 @@ use crate::{
     RemoteChannel, TimeError,
 };
 
+/// The host control slot is shared by both protocols, but a credited
+/// image cannot carry an outstanding pause assignment in any class.
+pub(super) fn exclusive<T>(
+    credit: Option<CreditEgressState>,
+    controllers: &[T; 8],
+    empty: impl Fn(&T) -> bool,
+) -> bool {
+    if credit.is_none() {
+        return false;
+    }
+    let mut class = 0;
+    while class < 8 {
+        if !empty(&controllers[class]) {
+            return false;
+        }
+        class += 1;
+    }
+    true
+}
+
+/// Called before link validation. A missing descriptor or a zero
+/// quantum cannot justify parking an otherwise idle host.
+pub(super) fn ready(
+    credit: CreditEgressState,
+    head: Option<crate::PayloadId>,
+    size: impl FnOnce(crate::PayloadId) -> Option<u64>,
+) -> bool {
+    let Some(id) = head else {
+        return false;
+    };
+    let Some(bytes) = size(id) else {
+        return true;
+    };
+    credit.unit_bytes == 0 || credit.available_credits >= credit.packet_units(bytes)
+}
+
+pub(super) fn blocked(credit: CreditEgressState, sender: &crate::RoceGenerator) -> bool {
+    credit.available_credits
+        < credit.packet_units(crate::roce::packet_size(sender, sender.next_psn))
+}
+
 pub(super) fn valid(egress: CreditEgressState) -> bool {
     egress.initial_credits > 0
         && egress.unit_bytes > 0
@@ -203,7 +244,7 @@ pub(super) fn returned(
     header: CreditReturnHeader,
     lane: impl Fn(NodeId, NodeId, LinkId) -> Option<u32>,
     units: &mut u128,
-    mut count: impl FnMut(u32),
+    count: &mut impl FnMut(u32),
 ) -> bool {
     let Some(index) = lane(origin, target, header.controlled_link) else {
         return false;

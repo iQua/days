@@ -893,91 +893,53 @@ impl TransitionState<'_> {
         header: crate::CreditReturnHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if header.credits == 0 {
-            return Err(ExecutionError::InvalidSchedulerState(node.id));
-        }
-        let stop_time_ns = self.image.stop_time_ns;
         let image = self.image;
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
-            if state.egress_link != header.controlled_link {
-                return Err(ExecutionError::InvalidSchedulerState(node.id));
-            }
             let credit = state
                 .pfc
                 .as_deref_mut()
                 .and_then(|pfc| pfc.credit.as_deref_mut())
                 .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            let updated = credit
-                .available_credits
-                .checked_add(header.credits)
-                .filter(|&credits| credits <= credit.initial_credits)
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            credit.available_credits = updated;
+            credit::refund(node.id, state.egress_link, credit, header)?;
             *credit
         };
         self.mark_terminal(event.payload)?;
-        let ready_payload = {
-            let (state, _) = self.host_parts_mut(node)?;
-            let first = pfc::host::credit_head(state.queue, credit, |id| {
-                resident_packet(state.packets, id)
-            })?;
-            match first {
-                Some((payload, _)) if state.in_service.is_none() && !*state.tx_ready_pending => {
-                    *state.tx_ready_pending = true;
-                    Some(payload)
-                }
-                _ => None,
-            }
-        };
-        // Restart every credit-parked RoCE queue pair whose next packet now fits available_credits,
-        // in canonical generator-position (`FlowId`) order across all classes.
+        let (state, _) = self.host_parts_mut(node)?;
+        let head =
+            pfc::host::credit_head(state.queue, credit, |id| resident_packet(state.packets, id))?;
+        let ready_payload = credit::claim(
+            head.map(|(id, _)| id),
+            *state.in_service,
+            state.tx_ready_pending,
+        );
+
+        // Select against the same balance across all classes. Only the selected
+        // positions are unparked, in canonical generator order.
+        let sets = &mut state
+            .pfc
+            .as_deref_mut()
+            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?
+            .pause_parked;
+        let mut parked = sets
+            .iter()
+            .enumerate()
+            .flat_map(|(class, set)| set.iter().map(move |&position| (position, class)));
+        let mut eligible =
+            credit::wakeups(node.id, credit, || parked.next(), |i| &state.generators[i])?;
+        eligible.sort_unstable_by_key(|&(position, _)| position);
+        let mut selected = eligible.into_iter();
         let mut restarts = Vec::new();
         let mut records = Vec::new();
-        {
-            let (mut state, _) = self.host_parts_mut(node)?;
-            let mut eligible = Vec::new();
-            {
-                let pfc = state
-                    .pfc
-                    .as_deref()
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                for (class, set) in pfc.pause_parked.iter().enumerate() {
-                    for &position in set {
-                        let generator = &state.generators[position];
-                        let FlowGeneratorKind::Roce(roce) = generator.kind else {
-                            return Err(ExecutionError::InvalidSchedulerState(node.id));
-                        };
-                        let needed = if roce.next_psn < roce.pacer.total_bytes {
-                            credit.packet_units(crate::roce::packet_size(&roce, roce.next_psn))
-                        } else {
-                            0
-                        };
-                        if credit.available_credits >= needed {
-                            eligible.push((position, class));
-                        }
-                    }
-                }
-            }
-            eligible.sort_unstable_by_key(|&(position, _)| position);
-            for (position, class) in eligible {
-                state
-                    .pfc
-                    .as_deref_mut()
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?
-                    .pause_parked[class]
-                    .remove(&position);
-                if let Some(timer) = pfc::resume::restart_one(
-                    event,
-                    stop_time_ns,
-                    &mut state.generators[position],
-                    &|flow| image_flow_priority(image, flow),
-                    &mut records,
-                )? {
-                    restarts.push(timer);
-                }
-            }
-        }
+        pfc::resume::restart_all(
+            event,
+            image.stop_time_ns,
+            state.generators,
+            || selected.next().map(|entry| credit::take(entry, sets)),
+            |flow| image_flow_priority(image, flow),
+            &mut records,
+            &mut restarts,
+        )?;
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.extend(records);
         }

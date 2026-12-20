@@ -1752,12 +1752,11 @@ fn validate_credit<'image>(
         match owner.kind {
             NodeKind::Host => {
                 if let Some(pfc) = image.host_states[owner.state_slot as usize].pfc.as_deref() {
-                    if !pfc.has_credit()
-                        || pfc
-                            .paused_by_controller
-                            .iter()
-                            .any(|controllers| !controllers.is_empty())
-                    {
+                    if !credit::exclusive(
+                        pfc.credit.as_deref().copied(),
+                        &pfc.paused_by_controller,
+                        BTreeSet::is_empty,
+                    ) {
                         return Err(ValidationError::new(format!(
                             "host node {:?} cannot mix PFC pause state with hop-by-hop credit flow control",
                             owner.id
@@ -2134,8 +2133,7 @@ fn host_roce_pacer_blocked(
         })
         .is_some_and(|pfc| {
             if let Some(credit) = pfc.credit.as_deref().copied() {
-                credit.available_credits
-                    < credit.packet_units(crate::roce::packet_size(&roce, roce.next_psn))
+                credit::blocked(credit, &roce)
             } else {
                 pfc.is_paused(usize::from(priority))
             }
@@ -5727,11 +5725,8 @@ fn validate_owned_service_state(
                     .as_deref()
                     .copied()
                     .expect("credit host has credit state");
-                state.queue.front().is_some_and(|payload| {
-                    packet(image, *payload).is_none_or(|packet| {
-                        credit.unit_bytes == 0
-                            || credit.available_credits >= credit.packet_units(packet.size_bytes)
-                    })
+                credit::ready(credit, state.queue.front().copied(), |id| {
+                    packet(image, id).map(|p| p.size_bytes)
                 })
             }
             Some(pfc) => pfc::ready::eligible(
@@ -5859,52 +5854,31 @@ fn validate_owned_service_state(
                 )));
             }
             let has_eligible_packet = if let Some(credit) = queue.credit_state() {
-                if let Some(egress) = credit.egress {
-                    if queue.queue.is_empty() || egress.available_credits == 0 {
-                        false
-                    } else if egress.unit_bytes == 0 {
-                        true
-                    } else {
-                        match queue.scheduler {
-                            SchedulerKind::Fifo
-                            | SchedulerKind::StaticPriority { .. }
-                            | SchedulerKind::WeightedFairQueue(_) => {
-                                queue.queue.front().is_some_and(|payload| {
-                                    let packet = packet(image, *payload).expect(
-                                        "owned-state validation established queue payloads",
-                                    );
-                                    egress.available_credits
-                                        >= egress.packet_units(packet.size_bytes)
-                                })
-                            }
-                            SchedulerKind::DeficitRoundRobin(_)
-                            | SchedulerKind::WeightedRoundRobin(_) => {
-                                let packets = queue
-                                    .queue
-                                    .iter()
-                                    .map(|payload| {
-                                        *packet(image, *payload).expect(
-                                            "owned-state validation established queue payloads",
-                                        )
-                                    })
-                                    .collect::<Vec<_>>();
-                                let mut candidate = queue.scheduler.clone();
-                                crate::scalar::scheduler_select_position(
-                                    &mut candidate,
-                                    &packets,
-                                    owner.id,
-                                )
-                                .ok()
-                                .flatten()
-                                .is_some_and(|(position, _)| {
-                                    egress.available_credits
-                                        >= egress.packet_units(packets[position].size_bytes)
-                                })
-                            }
-                        }
-                    }
+                // Zero quantum is invalid, but the grant check comes later.
+                if let Some(egress) = credit.egress.filter(|e| e.unit_bytes == 0) {
+                    !queue.queue.is_empty() && egress.available_credits != 0
                 } else {
-                    !queue.queue.is_empty()
+                    let read = |id| {
+                        *packet(image, id)
+                            .expect("owned-state validation established queue payloads")
+                    };
+                    crate::scalar::credit::next(
+                        queue.queue.front().copied(),
+                        credit.egress,
+                        &queue.scheduler,
+                        |id| Ok(read(id)),
+                        || {
+                            let packets = queue.queue.iter().copied().map(read).collect::<Vec<_>>();
+                            let mut candidate = queue.scheduler.clone();
+                            Ok(crate::scalar::scheduler_select_position(
+                                &mut candidate,
+                                &packets,
+                                owner.id,
+                            )?
+                            .map(|(position, _)| packets[position]))
+                        },
+                    )
+                    .is_ok_and(|winner| winner.is_some())
                 }
             } else {
                 pfc::ready::eligible(
@@ -7212,7 +7186,7 @@ fn validate_events(
                             .return_units_by_link
                             .entry(header.controlled_link)
                             .or_default(),
-                        |index| {
+                        &mut |index| {
                             *credit_inflight
                                 .imported_returns_by_channel
                                 .entry(index)

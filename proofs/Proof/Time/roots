@@ -155,3 +155,14 @@ validate::credit::conservation
 validate::credit::work
 validate::credit::host_events
 validate::pfc::scope::credit
+scalar::credit::refund
+scalar::credit::claim
+scalar::credit::wakeups
+scalar::credit::take
+scalar::credit::next
+scalar::credit::arrive
+scalar::credit::start
+scalar::credit::publish
+validate::credit::exclusive
+validate::credit::ready
+validate::credit::blocked

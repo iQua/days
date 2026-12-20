@@ -1328,114 +1328,8 @@ def mechanism_trace.sp_departure
   := do
   mechanism_trace.sp_departure_loop events node payload 0#usize
 
-/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::new]:
-    Source: 'executor/src/model.rs', lines 83:4-89:5
-    Visibility: public -/
-def model.DrrSchedulerState.new
-  (quanta_bytes : alloc.vec.Vec Std.U64) : Result model.DrrSchedulerState := do
-  let i := alloc.vec.Vec.len quanta_bytes
-  let v ← alloc.vec.from_elem_global core.clone.CloneU64 0#u64 i
-  ok { quanta_bytes, deficits_bytes := v, current_class := 0#u64 }
-
-/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/model.rs', lines 73:26-73:60 -/
-def
-  model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-  (c : model.DrrSchedulerState.from_weights.closure) (tupled_args : Std.U64) :
-  Result (Option Std.U64)
-  := do
-  ok (U64.checked_div tupled_args c)
-
-/-- Trait implementation: [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights::{closure}<'_0>}]
-    Source: 'executor/src/model.rs', lines 73:26-73:60 -/
-@[reducible]
-def
-  model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-  : core.ops.function.FnOnce model.DrrSchedulerState.from_weights.closure
-  Std.U64 (Option Std.U64) := {
-  call_once :=
-    model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
-}
-
-/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]: loop 0:
-    Source: 'executor/src/model.rs', lines 60:8-65:9
-    Visibility: public -/
-@[rust_loop]
-def model.DrrSchedulerState.from_weights_loop0
-  (weights : alloc.vec.Vec Std.U64) (minimum : Std.U64) (i : Std.Usize) :
-  Result Std.U64
-  := do
-  let i1 := alloc.vec.Vec.len weights
-  if i < i1
-  then
-    let i2 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        weights i
-    let minimum1 ← if i2 < minimum
-                     then ok i2
-                     else ok minimum
-    let i3 ← i + 1#usize
-    model.DrrSchedulerState.from_weights_loop0 weights minimum1 i3
-  else ok minimum
-partial_fixpoint
-
-/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]: loop 1:
-    Source: 'executor/src/model.rs', lines 70:8-81:5
-    Visibility: public -/
-@[rust_loop]
-def model.DrrSchedulerState.from_weights_loop1
-  (weights : alloc.vec.Vec Std.U64) (minimum : Std.U64) (i : Std.Usize) :
-  Result (Option model.DrrSchedulerState)
-  := do
-  let i1 := alloc.vec.Vec.len weights
-  if i < i1
-  then
-    let i2 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        weights i
-    let o ← lift (U64.checked_mul 1500#u64 i2)
-    let o1 ←
-      core.option.Option.and_then
-        model.DrrSchedulerState.from_weights.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
-        o minimum
-    match o1 with
-    | none => ok none
-    | some quantum =>
-      let (_, index_mut_back) ←
-        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
-          weights i
-      let i3 ← i + 1#usize
-      let weights1 := index_mut_back quantum
-      model.DrrSchedulerState.from_weights_loop1 weights1 minimum i3
-  else let dss ← model.DrrSchedulerState.new weights
-       ok (some dss)
-partial_fixpoint
-
-/-- [days_executor::model::{days_executor::model::DrrSchedulerState}::from_weights]:
-    Source: 'executor/src/model.rs', lines 57:4-81:5
-    Visibility: public -/
-def model.DrrSchedulerState.from_weights
-  (weights : alloc.vec.Vec Std.U64) :
-  Result (Option model.DrrSchedulerState)
-  := do
-  let minimum ←
-    model.DrrSchedulerState.from_weights_loop0 weights core.num.U64.MAX 0#usize
-  let b ← alloc.vec.Vec.is_empty weights
-  if b
-  then ok none
-  else model.DrrSchedulerState.from_weights_loop1 weights minimum 0#usize
-
-/-- [days_executor::model::{days_executor::model::WrrSchedulerState}::new]:
-    Source: 'executor/src/model.rs', lines 101:4-107:5
-    Visibility: public -/
-def model.WrrSchedulerState.new
-  (weights : alloc.vec.Vec Std.U64) : Result model.WrrSchedulerState := do
-  let i := alloc.vec.Vec.len weights
-  let v ← alloc.vec.from_elem_global core.clone.CloneU64 0#u64 i
-  ok { weights, packets_sent_in_round := v, current_class := 0#u64 }
-
 /-- [days_executor::model::{days_executor::model::SchedulerKind<Fair>}::sp_priorities]:
-    Source: 'executor/src/model.rs', lines 156:4-161:5 -/
+    Source: 'executor/src/model.rs', lines 127:4-132:5 -/
 def model.SchedulerKind.sp_priorities
   {Fair : Type _} (self : model.SchedulerKind Fair) :
   Result (Option (Slice Std.U64))
@@ -1450,7 +1344,7 @@ def model.SchedulerKind.sp_priorities
   | model.SchedulerKind.WeightedRoundRobin _ => ok none
 
 /-- [days_executor::model::resolve_transition]:
-    Source: 'executor/src/model.rs', lines 224:0-246:1
+    Source: 'executor/src/model.rs', lines 195:0-217:1
     Visibility: public -/
 def model.resolve_transition
   (node_kind : model.NodeKind) (event_kind : event.EventKind) :
@@ -2363,6 +2257,1052 @@ def roce.RoceSenderView.of
       grid_anchor_ns := sender.pacer.first_pacing_time_ns
     }
 
+/-- [days_executor::scalar::credit::refund]:
+    Source: 'executor/src/scalar/credit.rs', lines 10:0-28:1 -/
+def scalar.credit.refund
+  (node : event.NodeId) (link : event.LinkId)
+  (egress : image.CreditEgressState) (header : image.CreditReturnHeader) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    image.CreditEgressState)
+  := do
+  if header.credits = 0#u64
+  then
+    ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+      node), egress)
+  else
+    let b ←
+      core.cmp.PartialEq.ne.trait_default
+        event.LinkId.Insts.CoreCmpPartialEqLinkId link header.controlled_link
+    if b
+    then
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node), egress)
+    else
+      let o ← lift (U64.checked_add egress.available_credits header.credits)
+      let r ←
+        core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+          node)
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        if val > egress.initial_credits
+        then
+          ok (core.result.Result.Err
+            (scalar.ExecutionError.InvalidSchedulerState node), egress)
+        else
+          ok (core.result.Result.Ok (),
+            { egress with available_credits := val })
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r1, egress)
+
+/-- [days_executor::scalar::credit::claim]:
+    Source: 'executor/src/scalar/credit.rs', lines 30:0-40:1 -/
+def scalar.credit.claim
+  (candidate : Option event.PayloadId) (busy : Option event.PayloadId)
+  (pending : Bool) :
+  Result ((Option event.PayloadId) × Bool)
+  := do
+  let b := core.option.Option.is_some busy
+  if b
+  then ok (none, pending)
+  else
+    if pending
+    then ok (none, pending)
+    else
+      let b1 := core.option.Option.is_none candidate
+      if b1
+      then ok (none, pending)
+      else ok (candidate, true)
+
+/-- [days_executor::scalar::credit::wakeups]: loop 0:
+    Source: 'executor/src/scalar/credit.rs', lines 51:4-65:1 -/
+@[rust_loop]
+def scalar.credit.wakeups_loop
+  {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst :
+  core.ops.function.FnMut T1 Unit (Option (Std.Usize × Std.Usize)))
+  (coreopsfunctionFnT2TupleUsizeSharedFlowGeneratorStateInst :
+  core.ops.function.Fn T2 Std.Usize image.FlowGeneratorState)
+  (node : event.NodeId) (credit : image.CreditEgressState) (parked : T1)
+  (read : T2) (eligible : alloc.vec.Vec (Std.Usize × Std.Usize)) :
+  Result (core.result.Result (alloc.vec.Vec (Std.Usize × Std.Usize))
+    scalar.ExecutionError)
+  := do
+  let (o, parked1) ←
+    coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst.call_mut parked ()
+  match o with
+  | none => ok (core.result.Result.Ok eligible)
+  | some p =>
+    let (position, _) := p
+    let fgs ←
+      coreopsfunctionFnT2TupleUsizeSharedFlowGeneratorStateInst.call read
+        position
+    match fgs.kind with
+    | image.FlowGeneratorKind.Constant _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node))
+    | image.FlowGeneratorKind.Tcp _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node))
+    | image.FlowGeneratorKind.Rate _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node))
+    | image.FlowGeneratorKind.Dcqcn _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
+        node))
+    | image.FlowGeneratorKind.Roce sender =>
+      let needed ←
+        if sender.next_psn < sender.pacer.total_bytes
+        then
+          do
+          let i ← roce.packet_size sender sender.next_psn
+          image.CreditEgressState.packet_units credit i
+        else ok 0#u64
+      if credit.available_credits >= needed
+      then
+        let eligible1 ← alloc.vec.Vec.push eligible p
+        scalar.credit.wakeups_loop
+          coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst
+          coreopsfunctionFnT2TupleUsizeSharedFlowGeneratorStateInst node credit
+          parked1 read eligible1
+      else
+        scalar.credit.wakeups_loop
+          coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst
+          coreopsfunctionFnT2TupleUsizeSharedFlowGeneratorStateInst node credit
+          parked1 read eligible
+partial_fixpoint
+
+/-- [days_executor::scalar::credit::wakeups]:
+    Source: 'executor/src/scalar/credit.rs', lines 44:0-65:1 -/
+@[reducible]
+def scalar.credit.wakeups
+  {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst :
+  core.ops.function.FnMut T1 Unit (Option (Std.Usize × Std.Usize)))
+  (coreopsfunctionFnT2TupleUsizeSharedAFlowGeneratorStateInst :
+  core.ops.function.Fn T2 Std.Usize image.FlowGeneratorState)
+  (node : event.NodeId) (credit : image.CreditEgressState) (parked : T1)
+  (read : T2) :
+  Result (core.result.Result (alloc.vec.Vec (Std.Usize × Std.Usize))
+    scalar.ExecutionError)
+  := do
+  scalar.credit.wakeups_loop
+    coreopsfunctionFnMutT1TupleOptionPairUsizeUsizeInst
+    coreopsfunctionFnT2TupleUsizeSharedAFlowGeneratorStateInst node credit
+    parked read (alloc.vec.Vec.new (Std.Usize × Std.Usize))
+
+/-- [days_executor::scalar::credit::take]:
+    Source: 'executor/src/scalar/credit.rs', lines 67:0-73:1 -/
+def scalar.credit.take
+  {T0 : Type _} (pfcreceptionParkedInst : scalar.pfc.reception.Parked T0)
+  (p : (Std.Usize × Std.Usize)) (sets : Array T0 8#usize) :
+  Result (Std.Usize × (Array T0 8#usize))
+  := do
+  let (position, «class») := p
+  let (t, index_mut_back) ← Array.index_mut_usize sets «class»
+  let t1 ← pfcreceptionParkedInst.remove t position
+  let sets1 := index_mut_back t1
+  ok (position, sets1)
+
+/-- [days_executor::scalar::scheduler_serves_head]:
+    Source: 'executor/src/scalar.rs', lines 1558:0-1565:1 -/
+def scalar.scheduler_serves_head
+  {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
+  match scheduler with
+  | model.SchedulerKind.Fifo => ok true
+  | model.SchedulerKind.StaticPriority _ => ok true
+  | model.SchedulerKind.WeightedFairQueue _ => ok true
+  | model.SchedulerKind.DeficitRoundRobin _ => ok false
+  | model.SchedulerKind.WeightedRoundRobin _ => ok false
+
+/-- [days_executor::scalar::credit::next]:
+    Source: 'executor/src/scalar/credit.rs', lines 77:0-102:1 -/
+def scalar.credit.next
+  {Fair : Type _} {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnOnceT1TuplePayloadIdResultPacketDescriptorExecutionErrorInst
+  : core.ops.function.FnOnce T1 event.PayloadId (core.result.Result
+  image.PacketDescriptor scalar.ExecutionError))
+  (coreopsfunctionFnOnceT2TupleResultOptionPacketDescriptorExecutionErrorInst :
+  core.ops.function.FnOnce T2 Unit (core.result.Result (Option
+  image.PacketDescriptor) scalar.ExecutionError))
+  (head : Option event.PayloadId) (egress : Option image.CreditEgressState)
+  (scheduler : model.SchedulerKind Fair) (packet : T1) (trial : T2) :
+  Result (core.result.Result (Option event.PayloadId) scalar.ExecutionError)
+  := do
+  match head with
+  | none => ok (core.result.Result.Ok none)
+  | some id =>
+    match egress with
+    | none => ok (core.result.Result.Ok head)
+    | some credit =>
+      if credit.available_credits = 0#u64
+      then ok (core.result.Result.Ok none)
+      else
+        let b ← scalar.scheduler_serves_head scheduler
+        if b
+        then
+          let r ←
+            coreopsfunctionFnOnceT1TuplePayloadIdResultPacketDescriptorExecutionErrorInst.call_once
+              packet id
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            let i ←
+              image.CreditEgressState.packet_units credit val.size_bytes
+            let o ←
+              core.bool.Bool.then_some (credit.available_credits >= i) val.id
+            ok (core.result.Result.Ok o)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option event.PayloadId) (core.convert.FromSame
+              scalar.ExecutionError) residual
+        else
+          let r ←
+            coreopsfunctionFnOnceT2TupleResultOptionPacketDescriptorExecutionErrorInst.call_once
+              trial ()
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            match val with
+            | none => ok (core.result.Result.Ok none)
+            | some winner =>
+              let i ←
+                image.CreditEgressState.packet_units credit winner.size_bytes
+              let o ←
+                core.bool.Bool.then_some (credit.available_credits >= i)
+                  winner.id
+              ok (core.result.Result.Ok o)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option event.PayloadId) (core.convert.FromSame
+              scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::credit::locate]: loop 0:
+    Source: 'executor/src/scalar/credit.rs', lines 106:4-113:1 -/
+@[rust_loop]
+def scalar.credit.locate_loop
+  (ingresses : Slice image.CreditIngressState) (link : event.LinkId)
+  (i : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let i1 := Slice.len ingresses
+  if i < i1
+  then
+    let cis ← Slice.index_usize ingresses i
+    let i2 := cis.controlled_link
+    if i2 = link
+    then ok (some i)
+    else let i3 ← i + 1#usize
+         scalar.credit.locate_loop ingresses link i3
+  else ok none
+partial_fixpoint
+
+/-- [days_executor::scalar::credit::locate]:
+    Source: 'executor/src/scalar/credit.rs', lines 104:0-113:1 -/
+@[reducible]
+def scalar.credit.locate
+  (ingresses : Slice image.CreditIngressState) (link : event.LinkId) :
+  Result (Option Std.Usize)
+  := do
+  scalar.credit.locate_loop ingresses link 0#usize
+
+/-- [days_executor::scalar::credit::monitor]:
+    Source: 'executor/src/scalar/credit.rs', lines 115:0-127:1 -/
+def scalar.credit.monitor
+  (ingresses : Slice image.CreditIngressState) (incoming : Option event.LinkId)
+  :
+  Result ((Option image.CreditIngressState) × (Option image.CreditIngressState
+    → Slice image.CreditIngressState))
+  := do
+  let position ←
+    match incoming with
+    | none => ok none
+    | some link => scalar.credit.locate ingresses link
+  match position with
+  | none => let back := fun o => ingresses
+            ok (none, back)
+  | some i =>
+    let (cis, index_mut_back) ← Slice.index_mut_usize ingresses i
+    let back :=
+      fun o =>
+        let cis1 := match o with
+                    | some cis2 => cis2
+                    | _ => cis
+        index_mut_back cis1
+    ok (some cis, back)
+
+/-- [days_executor::scalar::credit::arrive]:
+    Source: 'executor/src/scalar/credit.rs', lines 144:0-200:1 -/
+def scalar.credit.arrive
+  {T0 : Type _} (coreopsfunctionFnMutT0TupleResultBoolExecutionErrorInst :
+  core.ops.function.FnMut T0 Unit (core.result.Result Bool
+  scalar.ExecutionError)) (parent : event.Event)
+  (packet : image.PacketDescriptor) (action : scalar.QueueAdmissionAction)
+  (incoming : Option event.LinkId) (ingresses : Slice image.CreditIngressState)
+  (egress : Option image.CreditEgressState) (attached : Bool)
+  (busy : Option event.PayloadId) (pending : Bool) (dropped : Std.U64)
+  (depth : Std.U64) (insert : T0) :
+  Result ((core.result.Result scalar.credit.Admission scalar.ExecutionError) ×
+    (Slice image.CreditIngressState) × Bool × Std.U64 × Std.U64 × T0)
+  := do
+  match action with
+  | scalar.QueueAdmissionAction.Enqueue =>
+    let (r, insert1) ←
+      coreopsfunctionFnMutT0TupleResultBoolExecutionErrorInst.call_mut insert
+        ()
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (o, monitor_back) ← scalar.credit.monitor ingresses incoming
+      match o with
+      | none =>
+        let (ingresses1, pending1, insert2, wake) ←
+          if attached
+          then
+            let b := core.option.Option.is_some busy
+            if b
+            then
+              let ingresses2 := monitor_back none
+              ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+            else
+              if pending
+              then
+                let ingresses2 := monitor_back none
+                ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+              else
+                match egress with
+                | none =>
+                  let ingresses2 := monitor_back none
+                  ok (ingresses2, true, insert1, scalar.credit.Wake.Direct)
+                | some credit =>
+                  if val
+                  then
+                    do
+                    let i ←
+                      image.CreditEgressState.packet_units credit
+                        packet.size_bytes
+                    let (s, b1, w) ←
+                      if credit.available_credits < i
+                      then
+                        let ingresses2 := monitor_back none
+                        ok (ingresses2, pending, scalar.credit.Wake.None)
+                      else
+                        let ingresses2 := monitor_back none
+                        ok (ingresses2, true, scalar.credit.Wake.Direct)
+                    ok (s, b1, insert1, w)
+                  else
+                    let ingresses2 := monitor_back none
+                    ok (ingresses2, pending, insert1,
+                      scalar.credit.Wake.Select)
+          else
+            let ingresses2 := monitor_back none
+            ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+        let o1 ← lift (U64.checked_add depth packet.size_bytes)
+        let r1 ←
+          core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+            parent.target)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue val1 =>
+          ok (core.result.Result.Ok { kept := true, mark := false, wake },
+            ingresses1, pending1, dropped, val1, insert2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.credit.Admission (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r2, ingresses1, pending1, dropped, depth, insert2)
+      | some ingress =>
+        let i ←
+          image.CreditIngressState.packet_units ingress packet.size_bytes
+        let o1 ← lift (U64.checked_add ingress.occupancy_units i)
+        let r1 ←
+          core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+            parent.target)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue val1 =>
+          let (ingresses1, pending1, insert2, wake) ←
+            if attached
+            then
+              let b := core.option.Option.is_some busy
+              if b
+              then
+                let ingresses2 :=
+                  monitor_back (some { ingress with occupancy_units := val1 })
+                ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+              else
+                if pending
+                then
+                  let ingresses2 :=
+                    monitor_back (some
+                      { ingress with occupancy_units := val1 })
+                  ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+                else
+                  match egress with
+                  | none =>
+                    let ingresses2 :=
+                      monitor_back (some
+                        { ingress with occupancy_units := val1 })
+                    ok (ingresses2, true, insert1, scalar.credit.Wake.Direct)
+                  | some credit =>
+                    if val
+                    then
+                      do
+                      let i1 ←
+                        image.CreditEgressState.packet_units credit
+                          packet.size_bytes
+                      let (s, b1, w) ←
+                        if credit.available_credits < i1
+                        then
+                          let ingresses2 :=
+                            monitor_back (some
+                              { ingress with occupancy_units := val1 })
+                          ok (ingresses2, pending, scalar.credit.Wake.None)
+                        else
+                          let ingresses2 :=
+                            monitor_back (some
+                              { ingress with occupancy_units := val1 })
+                          ok (ingresses2, true, scalar.credit.Wake.Direct)
+                      ok (s, b1, insert1, w)
+                    else
+                      let ingresses2 :=
+                        monitor_back (some
+                          { ingress with occupancy_units := val1 })
+                      ok (ingresses2, pending, insert1,
+                        scalar.credit.Wake.Select)
+            else
+              let ingresses2 :=
+                monitor_back (some { ingress with occupancy_units := val1 })
+              ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+          let o2 ← lift (U64.checked_add depth packet.size_bytes)
+          let r2 ←
+            core.option.Option.ok_or o2 (scalar.ExecutionError.CounterOverflow
+              parent.target)
+          let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+          match cf2 with
+          | core.ops.control_flow.ControlFlow.Continue val2 =>
+            ok (core.result.Result.Ok { kept := true, mark := false, wake },
+              ingresses1, pending1, dropped, val2, insert2)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r3 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                scalar.credit.Admission (core.convert.FromSame
+                scalar.ExecutionError) residual
+            ok (r3, ingresses1, pending1, dropped, depth, insert2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.credit.Admission (core.convert.FromSame
+              scalar.ExecutionError) residual
+          let ingresses1 := monitor_back o
+          ok (r2, ingresses1, pending, dropped, depth, insert1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          scalar.credit.Admission (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r1, ingresses, pending, dropped, depth, insert1)
+  | scalar.QueueAdmissionAction.Mark =>
+    let (r, insert1) ←
+      coreopsfunctionFnMutT0TupleResultBoolExecutionErrorInst.call_mut insert
+        ()
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (o, monitor_back) ← scalar.credit.monitor ingresses incoming
+      match o with
+      | none =>
+        let (ingresses1, pending1, insert2, wake) ←
+          if attached
+          then
+            let b := core.option.Option.is_some busy
+            if b
+            then
+              let ingresses2 := monitor_back none
+              ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+            else
+              if pending
+              then
+                let ingresses2 := monitor_back none
+                ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+              else
+                match egress with
+                | none =>
+                  let ingresses2 := monitor_back none
+                  ok (ingresses2, true, insert1, scalar.credit.Wake.Direct)
+                | some credit =>
+                  if val
+                  then
+                    do
+                    let i ←
+                      image.CreditEgressState.packet_units credit
+                        packet.size_bytes
+                    let (s, b1, w) ←
+                      if credit.available_credits < i
+                      then
+                        let ingresses2 := monitor_back none
+                        ok (ingresses2, pending, scalar.credit.Wake.None)
+                      else
+                        let ingresses2 := monitor_back none
+                        ok (ingresses2, true, scalar.credit.Wake.Direct)
+                    ok (s, b1, insert1, w)
+                  else
+                    let ingresses2 := monitor_back none
+                    ok (ingresses2, pending, insert1,
+                      scalar.credit.Wake.Select)
+          else
+            let ingresses2 := monitor_back none
+            ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+        let o1 ← lift (U64.checked_add depth packet.size_bytes)
+        let r1 ←
+          core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+            parent.target)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue val1 =>
+          ok (core.result.Result.Ok { kept := true, mark := true, wake },
+            ingresses1, pending1, dropped, val1, insert2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.credit.Admission (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r2, ingresses1, pending1, dropped, depth, insert2)
+      | some ingress =>
+        let i ←
+          image.CreditIngressState.packet_units ingress packet.size_bytes
+        let o1 ← lift (U64.checked_add ingress.occupancy_units i)
+        let r1 ←
+          core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+            parent.target)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue val1 =>
+          let (ingresses1, pending1, insert2, wake) ←
+            if attached
+            then
+              let b := core.option.Option.is_some busy
+              if b
+              then
+                let ingresses2 :=
+                  monitor_back (some { ingress with occupancy_units := val1 })
+                ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+              else
+                if pending
+                then
+                  let ingresses2 :=
+                    monitor_back (some
+                      { ingress with occupancy_units := val1 })
+                  ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+                else
+                  match egress with
+                  | none =>
+                    let ingresses2 :=
+                      monitor_back (some
+                        { ingress with occupancy_units := val1 })
+                    ok (ingresses2, true, insert1, scalar.credit.Wake.Direct)
+                  | some credit =>
+                    if val
+                    then
+                      do
+                      let i1 ←
+                        image.CreditEgressState.packet_units credit
+                          packet.size_bytes
+                      let (s, b1, w) ←
+                        if credit.available_credits < i1
+                        then
+                          let ingresses2 :=
+                            monitor_back (some
+                              { ingress with occupancy_units := val1 })
+                          ok (ingresses2, pending, scalar.credit.Wake.None)
+                        else
+                          let ingresses2 :=
+                            monitor_back (some
+                              { ingress with occupancy_units := val1 })
+                          ok (ingresses2, true, scalar.credit.Wake.Direct)
+                      ok (s, b1, insert1, w)
+                    else
+                      let ingresses2 :=
+                        monitor_back (some
+                          { ingress with occupancy_units := val1 })
+                      ok (ingresses2, pending, insert1,
+                        scalar.credit.Wake.Select)
+            else
+              let ingresses2 :=
+                monitor_back (some { ingress with occupancy_units := val1 })
+              ok (ingresses2, pending, insert1, scalar.credit.Wake.None)
+          let o2 ← lift (U64.checked_add depth packet.size_bytes)
+          let r2 ←
+            core.option.Option.ok_or o2 (scalar.ExecutionError.CounterOverflow
+              parent.target)
+          let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+          match cf2 with
+          | core.ops.control_flow.ControlFlow.Continue val2 =>
+            ok (core.result.Result.Ok { kept := true, mark := true, wake },
+              ingresses1, pending1, dropped, val2, insert2)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r3 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                scalar.credit.Admission (core.convert.FromSame
+                scalar.ExecutionError) residual
+            ok (r3, ingresses1, pending1, dropped, depth, insert2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.credit.Admission (core.convert.FromSame
+              scalar.ExecutionError) residual
+          let ingresses1 := monitor_back o
+          ok (r2, ingresses1, pending, dropped, depth, insert1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          scalar.credit.Admission (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r1, ingresses, pending, dropped, depth, insert1)
+  | scalar.QueueAdmissionAction.Drop =>
+    let o ← lift (U64.checked_add dropped 1#u64)
+    let r ←
+      core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow
+        parent.target)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok
+        { kept := false, mark := false, wake := scalar.credit.Wake.None },
+        ingresses, pending, val, depth, insert)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          scalar.credit.Admission (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r1, ingresses, pending, dropped, depth, insert)
+
+/-- [days_executor::scalar::credit::release]:
+    Source: 'executor/src/scalar/credit.rs', lines 204:0-234:1 -/
+def scalar.credit.release
+  (node : event.NodeId) (ingress : Option image.CreditIngressState)
+  (packet : image.PacketDescriptor) :
+  Result ((core.result.Result (Option scalar.CreditReturnPlan)
+    scalar.ExecutionError) × (Option image.CreditIngressState))
+  := do
+  match ingress with
+  | none => ok (core.result.Result.Ok none, none)
+  | some ingress1 =>
+    let units ←
+      image.CreditIngressState.packet_units ingress1 packet.size_bytes
+    let o ← lift (U64.checked_sub ingress1.occupancy_units units)
+    let r ←
+      core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let o1 ← lift (U64.checked_add ingress1.pending_return_units units)
+      let r1 ←
+        core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow
+          node)
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        if val1 >= ingress1.coalesce_units
+        then
+          ok (core.result.Result.Ok (some
+            {
+              channel_index := ingress1.control_channel_index,
+              flow := packet.flow,
+              header :=
+                { controlled_link := ingress1.controlled_link, credits := val1
+                }
+            }), some
+            {
+              ingress1
+                with
+                occupancy_units := val, pending_return_units := 0#u64
+            })
+        else
+          if val = 0#u64
+          then
+            ok (core.result.Result.Ok (some
+              {
+                channel_index := ingress1.control_channel_index,
+                flow := packet.flow,
+                header :=
+                  {
+                    controlled_link := ingress1.controlled_link,
+                    credits := val1
+                  }
+              }), some
+              {
+                ingress1
+                  with
+                  occupancy_units := val, pending_return_units := 0#u64
+              })
+          else
+            ok (core.result.Result.Ok none, some
+              {
+                ingress1
+                  with
+                  occupancy_units := val, pending_return_units := val1
+              })
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option scalar.CreditReturnPlan) (core.convert.FromSame
+            scalar.ExecutionError) residual
+        ok (r2, some { ingress1 with occupancy_units := val })
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option scalar.CreditReturnPlan) (core.convert.FromSame
+          scalar.ExecutionError) residual
+      ok (r1, ingress)
+
+/-- [days_executor::scalar::credit::start]:
+    Source: 'executor/src/scalar/credit.rs', lines 240:0-271:1 -/
+def scalar.credit.start
+  {Q : Type _} {T1 : Type _} (pfchostQueueInst : scalar.pfc.host.Queue Q)
+  (coreopsfunctionFnMutT1PairShared0QPayloadIdResultTupleExecutionErrorInst :
+  core.ops.function.FnMut T1 (Q × event.PayloadId) (core.result.Result Unit
+  scalar.ExecutionError)) (node : event.NodeId) (position : Std.Usize)
+  (packet : image.PacketDescriptor) (incoming : Option event.LinkId)
+  (pending : Bool) (egress : Option image.CreditEgressState)
+  (ingresses : Slice image.CreditIngressState) (waiting : Q)
+  (busy : Option event.PayloadId) (depth : Std.U64) (discipline : T1) :
+  Result ((core.result.Result (Option (event.PayloadId × (Option
+    scalar.CreditReturnPlan))) scalar.ExecutionError) × Bool × (Option
+    image.CreditEgressState) × (Slice image.CreditIngressState) × Q ×
+    (Option event.PayloadId) × Std.U64 × T1)
+  := do
+  match egress with
+  | none =>
+    let (o, waiting1) ← pfchostQueueInst.remove waiting position
+    let r ←
+      core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+        node)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (r1, discipline1) ←
+        coreopsfunctionFnMutT1PairShared0QPayloadIdResultTupleExecutionErrorInst.call_mut
+          discipline (waiting1, val)
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let (o1, monitor_back) ← scalar.credit.monitor ingresses incoming
+        let (r2, o2) ← scalar.credit.release node o1 packet
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue val1 =>
+          let o3 ← lift (U64.checked_sub depth packet.size_bytes)
+          let r3 ←
+            core.option.Option.ok_or o3 (scalar.ExecutionError.CounterOverflow
+              node)
+          let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+          match cf3 with
+          | core.ops.control_flow.ControlFlow.Continue val2 =>
+            let ingresses1 := monitor_back o2
+            ok (core.result.Result.Ok (some (val, val1)), false, none,
+              ingresses1, waiting1, some val, val2, discipline1)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r4 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+                (core.convert.FromSame scalar.ExecutionError) residual
+            let ingresses1 := monitor_back o2
+            ok (r4, false, none, ingresses1, waiting1, some val, depth,
+              discipline1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r3 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+              (core.convert.FromSame scalar.ExecutionError) residual
+          let ingresses1 := monitor_back o2
+          ok (r3, false, none, ingresses1, waiting1, some val, depth,
+            discipline1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+            (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, false, none, ingresses, waiting1, busy, depth, discipline1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+          (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, false, none, ingresses, waiting1, busy, depth, discipline)
+  | some credit =>
+    let needed ←
+      image.CreditEgressState.packet_units credit packet.size_bytes
+    if credit.available_credits < needed
+    then
+      ok (core.result.Result.Ok none, false, egress, ingresses, waiting, busy,
+        depth, discipline)
+    else
+      let i ← credit.available_credits - needed
+      let (o, waiting1) ← pfchostQueueInst.remove waiting position
+      let r ←
+        core.option.Option.ok_or o (scalar.ExecutionError.InvalidSchedulerState
+          node)
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let (r1, discipline1) ←
+          coreopsfunctionFnMutT1PairShared0QPayloadIdResultTupleExecutionErrorInst.call_mut
+            discipline (waiting1, val)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let (o1, monitor_back) ← scalar.credit.monitor ingresses incoming
+          let (r2, o2) ← scalar.credit.release node o1 packet
+          let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+          match cf2 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            let o3 ← lift (U64.checked_sub depth packet.size_bytes)
+            let r3 ←
+              core.option.Option.ok_or o3
+                (scalar.ExecutionError.CounterOverflow node)
+            let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+            match cf3 with
+            | core.ops.control_flow.ControlFlow.Continue val2 =>
+              let ingresses1 := monitor_back o2
+              ok (core.result.Result.Ok (some (val, val1)), false, some
+                { credit with available_credits := i }, ingresses1, waiting1,
+                some val, val2, discipline1)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r4 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  (Option (event.PayloadId × (Option
+                  scalar.CreditReturnPlan))) (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              let ingresses1 := monitor_back o2
+              ok (r4, false, some { credit with available_credits := i },
+                ingresses1, waiting1, some val, depth, discipline1)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r3 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+                (core.convert.FromSame scalar.ExecutionError) residual
+            let ingresses1 := monitor_back o2
+            ok (r3, false, some { credit with available_credits := i },
+              ingresses1, waiting1, some val, depth, discipline1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+              (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, false, some { credit with available_credits := i },
+            ingresses, waiting1, busy, depth, discipline1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option (event.PayloadId × (Option scalar.CreditReturnPlan)))
+            (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r1, false, some { credit with available_credits := i }, ingresses,
+          waiting1, busy, depth, discipline)
+
+/-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
+    Source: 'executor/src/scalar.rs', lines 2033:4-2046:5 -/
+def scalar.TransitionState.insert_child
+  (parent : event.Event) (child : event.Event)
+  (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
+    event.Event))
+  := do
+  let b ←
+    core.cmp.PartialOrd.le.trait_default
+      event.EventKey.Insts.CoreCmpPartialOrdEventKey child.key parent.key
+  if b
+  then
+    ok (core.result.Result.Err (scalar.ExecutionError.NonMonotoneChild
+      parent.key child.key), children)
+  else
+    let children1 ← alloc.vec.Vec.push children child
+    ok (core.result.Result.Ok (), children1)
+
+/-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
+    Source: 'executor/src/scalar/switch.rs', lines 1105:4-1131:5 -/
+def scalar.switch.ChildEmission.emit
+  (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
+  (parent : event.Event) (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 ×
+    (alloc.vec.Vec event.Event))
+  := do
+  let o ← lift (U64.checked_add cursor 1#u64)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.OriginSequenceOverflow
+      origin)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let i ← event.event_phase self.kind
+    let (r1, children1) ←
+      scalar.TransitionState.insert_child parent
+        {
+          key :=
+            {
+              time_ns := self.time_ns,
+              phase := i,
+              origin_node := origin,
+              origin_seq := cursor
+            },
+          target := self.target,
+          kind := self.kind,
+          payload := self.payload
+        } children
+    ok (r1, val, children1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, cursor, children)
+
+/-- [days_executor::scalar::pfc::egress::{days_executor::scalar::pfc::egress::Suffix}::emit]:
+    Source: 'executor/src/scalar/pfc/egress.rs', lines 251:4-290:5 -/
+def scalar.pfc.egress.Suffix.emit
+  (self : scalar.pfc.egress.Suffix) (parent : event.Event) (cursor : Std.U64)
+  (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 ×
+    (alloc.vec.Vec event.Event))
+  := do
+  match self with
+  | scalar.pfc.egress.Suffix.Wake o =>
+    match o with
+    | none => ok (core.result.Result.Ok (), cursor, children)
+    | some payload =>
+      scalar.switch.ChildEmission.emit
+        {
+          target := parent.target,
+          kind := event.EventKind.TxReady,
+          payload,
+          time_ns := parent.key.time_ns
+        } parent.target cursor parent children
+  | scalar.pfc.egress.Suffix.Service payload departure delivery target =>
+    let (r, cursor1, children1) ←
+      scalar.switch.ChildEmission.emit
+        {
+          target := parent.target,
+          kind := event.EventKind.TxComplete,
+          payload,
+          time_ns := departure
+        } parent.target cursor parent children
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch target
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        scalar.switch.ChildEmission.emit
+          {
+            target := val,
+            kind := event.EventKind.RemoteArrival,
+            payload,
+            time_ns := delivery
+          } parent.target cursor1 parent children1
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r1, cursor1, children1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, cursor1, children1)
+
+/-- [days_executor::scalar::credit::publish]:
+    Source: 'executor/src/scalar/credit.rs', lines 276:0-319:1 -/
+def scalar.credit.publish
+  {T0 : Type _}
+  (coreopsfunctionFnMutT0PairPacketDescriptorU64ResultTupleExecutionErrorInst :
+  core.ops.function.FnMut T0 (image.PacketDescriptor × Std.U64)
+  (core.result.Result Unit scalar.ExecutionError)) (parent : event.Event)
+  (plan : Option scalar.CreditReturnPlan) (suffix : scalar.pfc.egress.Suffix)
+  (channels : Slice image.RemoteChannel) (nodes : Std.U64) (cursor : Std.U64)
+  (insert : T0) (children : alloc.vec.Vec event.Event) :
+  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 × T0 ×
+    (alloc.vec.Vec event.Event))
+  := do
+  match plan with
+  | none =>
+    let (r, cursor1, children1) ←
+      scalar.pfc.egress.Suffix.emit suffix parent cursor children
+    ok (r, cursor1, insert, children1)
+  | some plan1 =>
+    let index ← lift (UScalar.cast .Usize plan1.channel_index)
+    let i := Slice.len channels
+    if index >= i
+    then
+      ok (core.result.Result.Err (scalar.ExecutionError.UnknownLink
+        plan1.header.controlled_link), cursor, insert, children)
+    else
+      let channel ← Slice.index_usize channels index
+      let o ← event.PayloadId.from_node_sequence parent.target nodes cursor
+      let r ←
+        core.option.Option.ok_or o
+          (scalar.ExecutionError.PayloadSequenceOverflow parent.target)
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let (r1, insert1) ←
+          coreopsfunctionFnMutT0PairPacketDescriptorU64ResultTupleExecutionErrorInst.call_mut
+            insert
+            (({
+                id := val,
+                flow := plan1.flow,
+                size_bytes := image.CREDIT_RETURN_FRAME_BYTES,
+                ecn_marked := false,
+                kind := (image.PacketKind.CreditReturn plan1.header)
+              } : image.PacketDescriptor), parent.key.time_ns)
+        let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let o1 ←
+            lift (U64.checked_add parent.key.time_ns channel.min_delay_ns)
+          let r2 ←
+            core.option.Option.ok_or o1 (scalar.ExecutionError.Time
+              time.TimeError.ArrivalOverflow)
+          let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+          match cf2 with
+          | core.ops.control_flow.ControlFlow.Continue val1 =>
+            let (r3, cursor1, children1) ←
+              scalar.switch.ChildEmission.emit
+                {
+                  target := channel.target,
+                  kind := event.EventKind.RemoteArrival,
+                  payload := val,
+                  time_ns := val1
+                } parent.target cursor parent children
+            let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+            match cf3 with
+            | core.ops.control_flow.ControlFlow.Continue _ =>
+              let (r4, cursor2, children2) ←
+                scalar.pfc.egress.Suffix.emit suffix parent cursor1 children1
+              ok (r4, cursor2, insert1, children2)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r4 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame scalar.ExecutionError) residual
+              ok (r4, cursor1, insert1, children1)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r3 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                Unit (core.convert.FromSame scalar.ExecutionError) residual
+            ok (r3, cursor, insert1, children)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, cursor, insert1, children)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r1, cursor, insert, children)
+
 /-- [days_executor::scalar::pfc::egress::locate]: loop 0:
     Source: 'executor/src/scalar/pfc/egress.rs', lines 34:4-41:1 -/
 @[rust_loop]
@@ -2966,115 +3906,6 @@ def scalar.pfc.egress.record
         receptionSinkInst.push sink
           (mechanism_trace.MechanismTransitionRecord.PfcThreshold row1)
       ok (true, sink1)
-
-/-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2021:4-2034:5 -/
-def scalar.TransitionState.insert_child
-  (parent : event.Event) (child : event.Event)
-  (children : alloc.vec.Vec event.Event) :
-  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
-    event.Event))
-  := do
-  let b ←
-    core.cmp.PartialOrd.le.trait_default
-      event.EventKey.Insts.CoreCmpPartialOrdEventKey child.key parent.key
-  if b
-  then
-    ok (core.result.Result.Err (scalar.ExecutionError.NonMonotoneChild
-      parent.key child.key), children)
-  else
-    let children1 ← alloc.vec.Vec.push children child
-    ok (core.result.Result.Ok (), children1)
-
-/-- [days_executor::scalar::switch::{days_executor::scalar::ChildEmission}::emit]:
-    Source: 'executor/src/scalar/switch.rs', lines 1182:4-1208:5 -/
-def scalar.switch.ChildEmission.emit
-  (self : scalar.ChildEmission) (origin : event.NodeId) (cursor : Std.U64)
-  (parent : event.Event) (children : alloc.vec.Vec event.Event) :
-  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 ×
-    (alloc.vec.Vec event.Event))
-  := do
-  let o ← lift (U64.checked_add cursor 1#u64)
-  let r ←
-    core.option.Option.ok_or o (scalar.ExecutionError.OriginSequenceOverflow
-      origin)
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    let i ← event.event_phase self.kind
-    let (r1, children1) ←
-      scalar.TransitionState.insert_child parent
-        {
-          key :=
-            {
-              time_ns := self.time_ns,
-              phase := i,
-              origin_node := origin,
-              origin_seq := cursor
-            },
-          target := self.target,
-          kind := self.kind,
-          payload := self.payload
-        } children
-    ok (r1, val, children1)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    let r1 ←
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame scalar.ExecutionError) residual
-    ok (r1, cursor, children)
-
-/-- [days_executor::scalar::pfc::egress::{days_executor::scalar::pfc::egress::Suffix}::emit]:
-    Source: 'executor/src/scalar/pfc/egress.rs', lines 251:4-290:5 -/
-def scalar.pfc.egress.Suffix.emit
-  (self : scalar.pfc.egress.Suffix) (parent : event.Event) (cursor : Std.U64)
-  (children : alloc.vec.Vec event.Event) :
-  Result ((core.result.Result Unit scalar.ExecutionError) × Std.U64 ×
-    (alloc.vec.Vec event.Event))
-  := do
-  match self with
-  | scalar.pfc.egress.Suffix.Wake o =>
-    match o with
-    | none => ok (core.result.Result.Ok (), cursor, children)
-    | some payload =>
-      scalar.switch.ChildEmission.emit
-        {
-          target := parent.target,
-          kind := event.EventKind.TxReady,
-          payload,
-          time_ns := parent.key.time_ns
-        } parent.target cursor parent children
-  | scalar.pfc.egress.Suffix.Service payload departure delivery target =>
-    let (r, cursor1, children1) ←
-      scalar.switch.ChildEmission.emit
-        {
-          target := parent.target,
-          kind := event.EventKind.TxComplete,
-          payload,
-          time_ns := departure
-        } parent.target cursor parent children
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue _ =>
-      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch target
-      match cf1 with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        scalar.switch.ChildEmission.emit
-          {
-            target := val,
-            kind := event.EventKind.RemoteArrival,
-            payload,
-            time_ns := delivery
-          } parent.target cursor1 parent children1
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            Unit (core.convert.FromSame scalar.ExecutionError) residual
-        ok (r1, cursor1, children1)
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r1 ←
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          Unit (core.convert.FromSame scalar.ExecutionError) residual
-      ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::pfc::threshold::deliver]:
     Source: 'executor/src/scalar/pfc/threshold.rs', lines 128:0-167:1 -/
@@ -3886,7 +4717,7 @@ def scalar.pfc.host.snapshot
   else ok none
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3138:0-3160:1 -/
+    Source: 'executor/src/scalar.rs', lines 3222:0-3244:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -3897,7 +4728,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3124:0-3134:1 -/
+    Source: 'executor/src/scalar.rs', lines 3208:0-3218:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -4032,7 +4863,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3163:0-3172:1 -/
+    Source: 'executor/src/scalar.rs', lines 3247:0-3256:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -4168,7 +4999,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
+    Source: 'executor/src/scalar.rs', lines 3492:37-3492:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -4178,7 +5009,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
+    Source: 'executor/src/scalar.rs', lines 3492:37-3492:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -4189,7 +5020,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
+    Source: 'executor/src/scalar.rs', lines 3491:44-3491:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -4198,7 +5029,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
+    Source: 'executor/src/scalar.rs', lines 3491:44-3491:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -4209,7 +5040,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3374:0-3415:1 -/
+    Source: 'executor/src/scalar.rs', lines 3458:0-3499:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -5535,7 +6366,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3263:0-3317:1 -/
+    Source: 'executor/src/scalar.rs', lines 3347:0-3401:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -7338,7 +8169,7 @@ def scalar.pfc.reception.switch
     ok (r1, store, children1)
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3038:0-3057:1 -/
+    Source: 'executor/src/scalar.rs', lines 3122:0-3141:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -7368,7 +8199,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3028:8-3028:69 -/
+    Source: 'executor/src/scalar.rs', lines 3112:8-3112:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -7377,7 +8208,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3028:8-3028:69 -/
+    Source: 'executor/src/scalar.rs', lines 3112:8-3112:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -7386,7 +8217,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 3013:0-3034:1 -/
+    Source: 'executor/src/scalar.rs', lines 3097:0-3118:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -7966,7 +8797,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1486:0-1492:1 -/
+    Source: 'executor/src/scalar.rs', lines 1498:0-1504:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -8273,40 +9104,8 @@ def
     packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore.remove
 }
 
-/-- [days_executor::scalar::round_robin::valid]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 13:4-20:1 -/
-@[rust_loop]
-def scalar.round_robin.valid_loop
-  (shares : Slice Std.U64) (i : Std.Usize) : Result Bool := do
-  let i1 := Slice.len shares
-  if i < i1
-  then
-    let i2 ← Slice.index_usize shares i
-    if i2 = 0#u64
-    then ok false
-    else let i3 ← i + 1#usize
-         scalar.round_robin.valid_loop shares i3
-  else ok true
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::valid]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 8:0-20:1 -/
-def scalar.round_robin.valid
-  (shares : Slice Std.U64) (counters : Std.Usize) (cursor : Std.U64) :
-  Result Bool
-  := do
-  let i := Slice.len shares
-  let i1 ← lift (UScalar.cast .U64 i)
-  if cursor >= i1
-  then ok false
-  else
-    let i2 := Slice.len shares
-    if counters != i2
-    then ok false
-    else scalar.round_robin.valid_loop shares 0#usize
-
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2923:0-2929:1 -/
+    Source: 'executor/src/scalar.rs', lines 2935:0-2941:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -8318,572 +9117,6 @@ def scalar.scheduler_class
     let i1 ← flow % i
     let i2 ← lift (UScalar.cast .Usize i1)
     ok (some i2)
-
-/-- [days_executor::scalar::round_robin::head]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 25:4-34:1 -/
-@[rust_loop]
-def scalar.round_robin.head_loop
-  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
-  («class» : Std.Usize) (i : Std.Usize) :
-  Result (Option Std.Usize)
-  := do
-  let i1 := Slice.len packets
-  if i < i1
-  then
-    let pd ← Slice.index_usize packets i
-    let o ← scalar.scheduler_class pd.flow count
-    match o with
-    | none =>
-      let i2 ← i + 1#usize
-      scalar.round_robin.head_loop packets count «class» i2
-    | some found =>
-      if found = «class»
-      then ok (some i)
-      else
-        let i2 ← i + 1#usize
-        scalar.round_robin.head_loop packets count «class» i2
-  else ok none
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::head]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 23:0-34:1 -/
-@[reducible]
-def scalar.round_robin.head
-  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
-  («class» : Std.Usize) :
-  Result (Option Std.Usize)
-  := do
-  scalar.round_robin.head_loop packets count «class» 0#usize
-
-/-- [days_executor::scalar::round_robin::refill]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 45:4-57:1 -/
-@[rust_loop]
-def scalar.round_robin.refill_loop
-  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
-  (packets : Slice image.PacketDescriptor) (node : event.NodeId)
-  (count : Std.Usize) («class» : Std.Usize) :
-  Result ((core.result.Result Unit scalar.ExecutionError) × (alloc.vec.Vec
-    Std.U64))
-  := do
-  if «class» < count
-  then
-    let o ← scalar.round_robin.head packets count «class»
-    match o with
-    | none =>
-      let class1 ← «class» + 1#usize
-      scalar.round_robin.refill_loop v v1 packets node count class1
-    | some position =>
-      let deficit ←
-        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v1
-          «class»
-      let pd ← Slice.index_usize packets position
-      if deficit < pd.size_bytes
-      then
-        let i ←
-          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v
-            «class»
-        let o1 ← lift (U64.checked_add deficit i)
-        let r ←
-          core.option.Option.ok_or o1
-            (scalar.ExecutionError.InvalidSchedulerState node)
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
-          let (_, index_mut_back) ←
-            alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
-              Std.U64) v1 «class»
-          let class1 ← «class» + 1#usize
-          let v2 := index_mut_back val
-          scalar.round_robin.refill_loop v v2 packets node count class1
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          let r1 ←
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              Unit (core.convert.FromSame scalar.ExecutionError) residual
-          ok (r1, v1)
-      else
-        let class1 ← «class» + 1#usize
-        scalar.round_robin.refill_loop v v1 packets node count class1
-  else ok (core.result.Result.Ok (), v1)
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::refill]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 38:0-57:1 -/
-def scalar.round_robin.refill
-  (state : model.DrrSchedulerState) (packets : Slice image.PacketDescriptor)
-  (node : event.NodeId) :
-  Result ((core.result.Result Unit scalar.ExecutionError) ×
-    model.DrrSchedulerState)
-  := do
-  let count := alloc.vec.Vec.len state.quanta_bytes
-  let (r, v) ←
-    scalar.round_robin.refill_loop state.quanta_bytes state.deficits_bytes
-      packets node count 0#usize
-  ok (r, { state with deficits_bytes := v })
-
-/-- [days_executor::scalar::round_robin::drr]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 74:4-89:5 -/
-@[rust_loop]
-def scalar.round_robin.drr_loop
-  (current : Std.Usize) (state : model.DrrSchedulerState)
-  (packets : Slice image.PacketDescriptor) (node : event.NodeId)
-  (count : Std.Usize) (steps : Std.U128) :
-  Result ((core.result.Result (Option (Std.Usize × Std.U128))
-    scalar.ExecutionError) × model.DrrSchedulerState)
-  := do
-  let o ← scalar.round_robin.head packets count current
-  match o with
-  | none =>
-    let current1 ← current + 1#usize
-    let steps1 ← steps + 1#u128
-    if current1 = count
-    then
-      let (r, state1) ← scalar.round_robin.refill state packets node
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue _ =>
-        scalar.round_robin.drr_loop 0#usize state1 packets node count steps1
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            (Option (Std.Usize × Std.U128)) (core.convert.FromSame
-            scalar.ExecutionError) residual
-        ok (r1, state1)
-    else scalar.round_robin.drr_loop current1 state packets node count steps1
-  | some position =>
-    let pd ← Slice.index_usize packets position
-    let i ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        state.deficits_bytes current
-    if pd.size_bytes <= i
-    then
-      let (i1, index_mut_back) ←
-        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
-          state.deficits_bytes current
-      let i2 ← i1 - pd.size_bytes
-      let i3 ← lift (UScalar.cast .U64 current)
-      let v := index_mut_back i2
-      ok (core.result.Result.Ok (some (position, steps)),
-        { state with deficits_bytes := v, current_class := i3 })
-    else
-      let current1 ← current + 1#usize
-      let steps1 ← steps + 1#u128
-      if current1 = count
-      then
-        let (r, state1) ← scalar.round_robin.refill state packets node
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue _ =>
-          scalar.round_robin.drr_loop 0#usize state1 packets node count steps1
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          let r1 ←
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              (Option (Std.Usize × Std.U128)) (core.convert.FromSame
-              scalar.ExecutionError) residual
-          ok (r1, state1)
-      else scalar.round_robin.drr_loop current1 state packets node count steps1
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::drr]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 59:0-90:1 -/
-def scalar.round_robin.drr
-  (state : model.DrrSchedulerState) (packets : Slice image.PacketDescriptor)
-  (node : event.NodeId) :
-  Result ((core.result.Result (Option (Std.Usize × Std.U128))
-    scalar.ExecutionError) × model.DrrSchedulerState)
-  := do
-  let s := alloc.vec.Vec.deref state.quanta_bytes
-  let i := alloc.vec.Vec.len state.deficits_bytes
-  let b ← scalar.round_robin.valid s i state.current_class
-  if b
-  then
-    let count := alloc.vec.Vec.len state.quanta_bytes
-    let current ← lift (UScalar.cast .Usize state.current_class)
-    scalar.round_robin.drr_loop current state packets node count 0#u128
-  else
-    ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
-      node), state)
-
-/-- [days_executor::scalar::round_robin::wrr]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 106:4-116:5 -/
-@[rust_loop]
-def scalar.round_robin.wrr_loop
-  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
-  (packets : Slice image.PacketDescriptor) (count : Std.Usize)
-  (current : Std.Usize) :
-  Result ((alloc.vec.Vec Std.U64) × Std.Usize × Std.Usize)
-  := do
-  let i ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v1
-      current
-  let i1 ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v
-      current
-  if i < i1
-  then
-    let o ← scalar.round_robin.head packets count current
-    match o with
-    | none =>
-      let (_, index_mut_back) ←
-        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
-          v1 current
-      let i2 ← current + 1#usize
-      let current1 ← i2 % count
-      let v2 := index_mut_back 0#u64
-      scalar.round_robin.wrr_loop v v2 packets count current1
-    | some i2 => ok (v1, current, i2)
-  else
-    let (_, index_mut_back) ←
-      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        v1 current
-    let i2 ← current + 1#usize
-    let current1 ← i2 % count
-    let v2 := index_mut_back 0#u64
-    scalar.round_robin.wrr_loop v v2 packets count current1
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::wrr]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 92:0-117:1 -/
-def scalar.round_robin.wrr
-  (state : model.WrrSchedulerState) (packets : Slice image.PacketDescriptor)
-  (node : event.NodeId) :
-  Result ((core.result.Result (Option (Std.Usize × Std.U128))
-    scalar.ExecutionError) × model.WrrSchedulerState)
-  := do
-  let s := alloc.vec.Vec.deref state.weights
-  let i := alloc.vec.Vec.len state.packets_sent_in_round
-  let b ← scalar.round_robin.valid s i state.current_class
-  if b
-  then
-    let count := alloc.vec.Vec.len state.weights
-    let current ← lift (UScalar.cast .Usize state.current_class)
-    let (v, current1, position) ←
-      scalar.round_robin.wrr_loop state.weights state.packets_sent_in_round
-        packets count current
-    let (i1, index_mut_back) ←
-      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64) v
-        current1
-    let i2 ← i1 + 1#u64
-    let i3 ← lift (UScalar.cast .U64 current1)
-    let v1 := index_mut_back i2
-    ok (core.result.Result.Ok (some (position, 0#u128)),
-      { state with packets_sent_in_round := v1, current_class := i3 })
-  else
-    ok (core.result.Result.Err (scalar.ExecutionError.InvalidSchedulerState
-      node), state)
-
-/-- [days_executor::scalar::round_robin::drain]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 133:4-144:1 -/
-@[rust_loop]
-def scalar.round_robin.drain_loop
-  {T2 : Type _} (coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst :
-  core.ops.function.Fn T2 event.PayloadId (Option event.FlowId)) (flow : T2)
-  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64)
-  («class» : Std.Usize) (left : Slice event.PayloadId)
-  (right : Slice event.PayloadId) (i : Std.Usize) :
-  Result (alloc.vec.Vec Std.U64)
-  := do
-  let i1 := Slice.len left
-  let i2 := Slice.len right
-  let i3 ← i1 + i2
-  if i < i3
-  then
-    let pi ← scalar.pfc.at event.PayloadId.Insts.CoreMarkerCopy left right i
-    let o ← coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst.call flow pi
-    match o with
-    | none =>
-      let i4 ← i + 1#usize
-      scalar.round_robin.drain_loop
-        coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1 «class»
-        left right i4
-    | some id =>
-      let i4 := alloc.vec.Vec.len v
-      let o1 ← scalar.scheduler_class id i4
-      match o1 with
-      | none =>
-        let i5 ← i + 1#usize
-        scalar.round_robin.drain_loop
-          coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1 «class»
-          left right i5
-      | some found =>
-        if found = «class»
-        then ok v1
-        else
-          let i5 ← i + 1#usize
-          scalar.round_robin.drain_loop
-            coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow v v1
-            «class» left right i5
-  else
-    let (_, index_mut_back) ←
-      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        v1 «class»
-    ok (index_mut_back 0#u64)
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::drain]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 119:0-144:1 -/
-def scalar.round_robin.drain
-  {Fair : Type _} {T1 : Type _} {T2 : Type _} (pfchostQueueInst :
-  scalar.pfc.host.Queue T1) (coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst
-  : core.ops.function.Fn T2 event.PayloadId (Option event.FlowId))
-  (scheduler : model.SchedulerKind Fair) (remaining : T1) (flow : T2) :
-  Result (model.SchedulerKind Fair)
-  := do
-  match scheduler with
-  | model.SchedulerKind.Fifo => ok model.SchedulerKind.Fifo
-  | model.SchedulerKind.StaticPriority _ => ok scheduler
-  | model.SchedulerKind.WeightedFairQueue _ => ok scheduler
-  | model.SchedulerKind.DeficitRoundRobin state =>
-    let «class» ← lift (UScalar.cast .Usize state.current_class)
-    let i ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
-        state.deficits_bytes «class»
-    if i = 0#u64
-    then ok scheduler
-    else
-      let (left, right) ← pfchostQueueInst.slices remaining
-      let v ←
-        scalar.round_robin.drain_loop
-          coreopsfunctionFnT2TuplePayloadIdOptionFlowIdInst flow
-          state.quanta_bytes state.deficits_bytes «class» left right 0#usize
-      ok (model.SchedulerKind.DeficitRoundRobin
-        { state with deficits_bytes := v })
-  | model.SchedulerKind.WeightedRoundRobin _ => ok scheduler
-
-/-- [days_executor::scalar::round_robin::snapshot]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 154:0-169:1 -/
-def scalar.round_robin.snapshot
-  {Fair : Type _} (scheduler : model.SchedulerKind Fair) (full : Bool) :
-  Result (Option scalar.round_robin.Before)
-  := do
-  if full
-  then
-    match scheduler with
-    | model.SchedulerKind.Fifo => ok none
-    | model.SchedulerKind.StaticPriority _ => ok none
-    | model.SchedulerKind.WeightedFairQueue _ => ok none
-    | model.SchedulerKind.DeficitRoundRobin state =>
-      let v ←
-        alloc.vec.CloneVec.clone core.clone.CloneU64 state.deficits_bytes
-      ok (some { cursor := state.current_class, counters := v })
-    | model.SchedulerKind.WeightedRoundRobin state =>
-      let v ←
-        alloc.vec.CloneVec.clone core.clone.CloneU64
-          state.packets_sent_in_round
-      ok (some { cursor := state.current_class, counters := v })
-  else ok none
-
-/-- [days_executor::scalar::round_robin::scheduler_packets]: loop 0:
-    Source: 'executor/src/scalar/round_robin.rs', lines 174:4-177:5 -/
-@[rust_loop]
-def scalar.round_robin.scheduler_packets_loop
-  (packets : Slice image.PacketDescriptor)
-  (rows : alloc.vec.Vec mechanism_trace.SchedulerPacket) (i : Std.Usize) :
-  Result (alloc.vec.Vec mechanism_trace.SchedulerPacket)
-  := do
-  let i1 := Slice.len packets
-  if i < i1
-  then
-    let pd ← Slice.index_usize packets i
-    let sp ← scalar.scheduler_packet pd
-    let rows1 ← alloc.vec.Vec.push rows sp
-    let i2 ← i + 1#usize
-    scalar.round_robin.scheduler_packets_loop packets rows1 i2
-  else ok rows
-partial_fixpoint
-
-/-- [days_executor::scalar::round_robin::scheduler_packets]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 171:0-179:1 -/
-def scalar.round_robin.scheduler_packets
-  (packets : Slice image.PacketDescriptor) :
-  Result (alloc.vec.Vec mechanism_trace.SchedulerPacket)
-  := do
-  let i := Slice.len packets
-  let rows := alloc.vec.Vec.with_capacity mechanism_trace.SchedulerPacket i
-  scalar.round_robin.scheduler_packets_loop packets rows 0#usize
-
-/-- [days_executor::scalar::round_robin::record]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 182:0-225:1 -/
-def scalar.round_robin.record
-  {Fair : Type _} (parent : event.Event) (queue_id : Std.U64)
-  (before : Option scalar.round_robin.Before)
-  (scheduler : model.SchedulerKind Fair)
-  (packets : Slice image.PacketDescriptor) (selected_payload : event.PayloadId)
-  (scan_steps : Std.U128) :
-  Result (Option mechanism_trace.MechanismTransitionRecord)
-  := do
-  match before with
-  | none => ok none
-  | some before1 =>
-    match scheduler with
-    | model.SchedulerKind.Fifo => ok none
-    | model.SchedulerKind.StaticPriority _ => ok none
-    | model.SchedulerKind.WeightedFairQueue _ => ok none
-    | model.SchedulerKind.DeficitRoundRobin after =>
-      let i := alloc.vec.Vec.len after.quanta_bytes
-      let i1 ← lift (UScalar.cast .U64 i)
-      let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 after.quanta_bytes
-      let v1 ← scalar.round_robin.scheduler_packets packets
-      let v2 ←
-        alloc.vec.CloneVec.clone core.clone.CloneU64 after.deficits_bytes
-      ok (some (mechanism_trace.MechanismTransitionRecord.Drr
-        {
-          key := parent.key,
-          node := parent.target,
-          queue_id,
-          class_count := i1,
-          quanta_bytes := v,
-          before_deficits_bytes := before1.counters,
-          before_current_class := before1.cursor,
-          scan_steps,
-          eligible_packets := v1,
-          selected_payload,
-          after_deficits_bytes := v2,
-          after_current_class := after.current_class
-        }))
-    | model.SchedulerKind.WeightedRoundRobin after =>
-      let i := alloc.vec.Vec.len after.weights
-      let i1 ← lift (UScalar.cast .U64 i)
-      let v ← alloc.vec.CloneVec.clone core.clone.CloneU64 after.weights
-      let v1 ← scalar.round_robin.scheduler_packets packets
-      let v2 ←
-        alloc.vec.CloneVec.clone core.clone.CloneU64
-          after.packets_sent_in_round
-      ok (some (mechanism_trace.MechanismTransitionRecord.Wrr
-        {
-          key := parent.key,
-          node := parent.target,
-          queue_id,
-          class_count := i1,
-          weights := v,
-          before_packets_sent := before1.counters,
-          before_current_class := before1.cursor,
-          eligible_packets := v1,
-          selected_payload,
-          after_packets_sent := v2,
-          after_current_class := after.current_class
-        }))
-
-/-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 2931:0-2948:1 -/
-def scalar.scheduler_select_position
-  {Fair : Type _} (scheduler : model.SchedulerKind Fair)
-  (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
-  Result ((core.result.Result (Option (Std.Usize × Std.U128))
-    scalar.ExecutionError) × (model.SchedulerKind Fair))
-  := do
-  let b ← core.slice.Slice.is_empty packets
-  if b
-  then ok (core.result.Result.Ok none, scheduler)
-  else
-    match scheduler with
-    | model.SchedulerKind.Fifo =>
-      ok (core.result.Result.Ok (some (0#usize, 0#u128)),
-        model.SchedulerKind.Fifo)
-    | model.SchedulerKind.StaticPriority _ =>
-      ok (core.result.Result.Ok (some (0#usize, 0#u128)), scheduler)
-    | model.SchedulerKind.WeightedFairQueue _ =>
-      ok (core.result.Result.Ok (some (0#usize, 0#u128)), scheduler)
-    | model.SchedulerKind.DeficitRoundRobin state =>
-      let (r, state1) ← scalar.round_robin.drr state packets node
-      ok (r, model.SchedulerKind.DeficitRoundRobin state1)
-    | model.SchedulerKind.WeightedRoundRobin state =>
-      let (r, state1) ← scalar.round_robin.wrr state packets node
-      ok (r, model.SchedulerKind.WeightedRoundRobin state1)
-
-/-- [days_executor::scalar::round_robin::serve::{impl core::ops::function::FnOnce<(&'_5 Q, days_executor::event::PayloadId), core::result::Result<(), days_executor::scalar::ExecutionError>> for days_executor::scalar::round_robin::serve::{closure}<'_0, '_1, '_2, '_3, '_4, Fair, K, Q, T3>}::call_once]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 262:8-262:21 -/
-def
-  scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError.call_once
-  {Fair : Type _} {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
-  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
-  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
-  event.PayloadId (Option event.FlowId))
-  (c : scalar.round_robin.serve.closure Fair K Q T3)
-  (tupled_args : (Q × event.PayloadId)) :
-  Result (core.result.Result Unit scalar.ExecutionError)
-  := do
-  ok (core.result.Result.Ok ())
-
-/-- Trait implementation: [days_executor::scalar::round_robin::serve::{impl core::ops::function::FnOnce<(&'_5 Q, days_executor::event::PayloadId), core::result::Result<(), days_executor::scalar::ExecutionError>> for days_executor::scalar::round_robin::serve::{closure}<'_0, '_1, '_2, '_3, '_4, Fair, K, Q, T3>}]
-    Source: 'executor/src/scalar/round_robin.rs', lines 262:8-262:21 -/
-@[reducible]
-def
-  scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError
-  (Fair : Type _) {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
-  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
-  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
-  event.PayloadId (Option event.FlowId)) : core.ops.function.FnOnce
-  (scalar.round_robin.serve.closure Fair K Q T3) (Q × event.PayloadId)
-  (core.result.Result Unit scalar.ExecutionError) := {
-  call_once :=
-    scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError.call_once
-    pfcorderLaneInst pfchostQueueInst
-    coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst
-}
-
-/-- [days_executor::scalar::round_robin::serve]:
-    Source: 'executor/src/scalar/round_robin.rs', lines 236:0-284:1 -/
-def scalar.round_robin.serve
-  {Fair : Type _} {K : Type _} {Q : Type _} {T3 : Type _} (pfcorderLaneInst :
-  scalar.pfc.order.Lane K) (pfchostQueueInst : scalar.pfc.host.Queue Q)
-  (coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst : core.ops.function.Fn T3
-  event.PayloadId (Option event.FlowId)) (parent : event.Event)
-  (queue_id : Std.U64) (scheduler : model.SchedulerKind Fair)
-  (eligible : scalar.pfc.order.Eligible) (buffer : scalar.pfc.egress.Buffer K)
-  (queue : Q) (busy : Option event.PayloadId) (flow : T3) (full : Bool) :
-  Result ((core.result.Result (Option scalar.round_robin.Service)
-    scalar.ExecutionError) × (model.SchedulerKind Fair) ×
-    (scalar.pfc.egress.Buffer K) × Q × (Option event.PayloadId))
-  := do
-  let before ← scalar.round_robin.snapshot scheduler full
-  let s := alloc.vec.Vec.deref eligible.packets
-  let (r, scheduler1) ←
-    scalar.scheduler_select_position scheduler s parent.target
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue val =>
-    match val with
-    | none => ok (core.result.Result.Ok none, scheduler1, buffer, queue, busy)
-    | some p =>
-      let (rank, steps) := p
-      let selected ← scalar.pfc.order.Eligible.winner eligible rank
-      let (started, b, queue1, busy1) ←
-        scalar.pfc.egress.start pfcorderLaneInst pfchostQueueInst
-          (scalar.round_robin.serve.closure.Insts.CoreOpsFunctionFnOncePairShared5QPayloadIdResultTupleExecutionError
-          Fair pfcorderLaneInst pfchostQueueInst
-          coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst) parent queue_id
-          selected buffer queue busy ()
-      let b1 := core.option.Option.is_some busy1
-      let scheduler2 ←
-        if b1
-        then
-          scalar.round_robin.drain pfchostQueueInst
-            coreopsfunctionFnT3TuplePayloadIdOptionFlowIdInst scheduler1 queue1
-            flow
-        else ok scheduler1
-      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch started
-      match cf1 with
-      | core.ops.control_flow.ControlFlow.Continue val1 =>
-        let (payload, update) := val1
-        let s1 := alloc.vec.Vec.deref eligible.packets
-        let o ←
-          scalar.round_robin.record parent queue_id before scheduler2 s1
-            payload steps
-        ok (core.result.Result.Ok (some
-          { payload, packet := selected.packet, update, row := o }),
-          scheduler2, b, queue1, busy1)
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            (Option scalar.round_robin.Service) (core.convert.FromSame
-            scalar.ExecutionError) residual
-        ok (r1, scheduler2, b, queue1, busy1)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    let r1 ←
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        (Option scalar.round_robin.Service) (core.convert.FromSame
-        scalar.ExecutionError) residual
-    ok (r1, scheduler1, buffer, queue, busy)
 
 /-- [days_executor::scalar::sp::scan]: loop 0:
     Source: 'executor/src/scalar/sp.rs', lines 35:4-46:1 -/
@@ -10027,7 +10260,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1495:0-1503:1 -/
+    Source: 'executor/src/scalar.rs', lines 1507:0-1515:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -10052,7 +10285,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1506:0-1529:1 -/
+    Source: 'executor/src/scalar.rs', lines 1518:0-1541:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -10087,17 +10320,6 @@ def scalar.sp_record
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       mechanism_trace.MechanismTransitionRecord (core.convert.FromSame
       scalar.ExecutionError) residual
-
-/-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1546:0-1553:1 -/
-def scalar.scheduler_serves_head
-  {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
-  match scheduler with
-  | model.SchedulerKind.Fifo => ok true
-  | model.SchedulerKind.StaticPriority _ => ok true
-  | model.SchedulerKind.WeightedFairQueue _ => ok true
-  | model.SchedulerKind.DeficitRoundRobin _ => ok false
-  | model.SchedulerKind.WeightedRoundRobin _ => ok false
 
 /-- [days_executor::validate::control::{days_executor::validate::control::Window}::new]:
     Source: 'executor/src/validate/control.rs', lines 24:4-42:5 -/
@@ -10517,8 +10739,78 @@ def validate.control.mismatch
     coreopsfunctionFnT2PairU32U8SharedASliceBoolInst controller ingress held
     history 0#usize
 
+/-- [days_executor::validate::credit::exclusive]: loop 0:
+    Source: 'executor/src/validate/credit.rs', lines 22:4-29:1 -/
+@[rust_loop]
+def validate.credit.exclusive_loop
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleSharedTBoolInst :
+  core.ops.function.Fn T1 T Bool) (controllers : Array T 8#usize) (empty : T1)
+  («class» : Std.Usize) :
+  Result Bool
+  := do
+  if «class» < 8#usize
+  then
+    let t ← Array.index_usize controllers «class»
+    let b ← coreopsfunctionFnT1TupleSharedTBoolInst.call empty t
+    if b
+    then
+      let class1 ← «class» + 1#usize
+      validate.credit.exclusive_loop coreopsfunctionFnT1TupleSharedTBoolInst
+        controllers empty class1
+    else ok false
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::validate::credit::exclusive]:
+    Source: 'executor/src/validate/credit.rs', lines 13:0-29:1 -/
+def validate.credit.exclusive
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleShared0TBoolInst :
+  core.ops.function.Fn T1 T Bool) (credit : Option image.CreditEgressState)
+  (controllers : Array T 8#usize) (empty : T1) :
+  Result Bool
+  := do
+  let b := core.option.Option.is_none credit
+  if b
+  then ok false
+  else
+    validate.credit.exclusive_loop coreopsfunctionFnT1TupleShared0TBoolInst
+      controllers empty 0#usize
+
+/-- [days_executor::validate::credit::ready]:
+    Source: 'executor/src/validate/credit.rs', lines 33:0-45:1 -/
+def validate.credit.ready
+  {T0 : Type _} (coreopsfunctionFnOnceT0TuplePayloadIdOptionU64Inst :
+  core.ops.function.FnOnce T0 event.PayloadId (Option Std.U64))
+  (credit : image.CreditEgressState) (head : Option event.PayloadId)
+  (size : T0) :
+  Result Bool
+  := do
+  match head with
+  | none => ok false
+  | some id =>
+    let o ←
+      coreopsfunctionFnOnceT0TuplePayloadIdOptionU64Inst.call_once size id
+    match o with
+    | none => ok true
+    | some bytes =>
+      if credit.unit_bytes = 0#u64
+      then ok true
+      else
+        let i ← image.CreditEgressState.packet_units credit bytes
+        ok (credit.available_credits >= i)
+
+/-- [days_executor::validate::credit::blocked]:
+    Source: 'executor/src/validate/credit.rs', lines 47:0-50:1 -/
+def validate.credit.blocked
+  (credit : image.CreditEgressState) (sender : image.RoceGenerator) :
+  Result Bool
+  := do
+  let i ← roce.packet_size sender sender.next_psn
+  let i1 ← image.CreditEgressState.packet_units credit i
+  ok (credit.available_credits < i1)
+
 /-- [days_executor::validate::credit::valid]:
-    Source: 'executor/src/validate/credit.rs', lines 11:0-15:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 52:0-56:1 -/
 def validate.credit.valid
   (egress : image.CreditEgressState) : Result Bool := do
   if egress.initial_credits > 0#u64
@@ -10563,7 +10855,7 @@ impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
 }
 
 /-- [days_executor::validate::credit::lane]:
-    Source: 'executor/src/validate/credit.rs', lines 36:0-95:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 77:0-136:1 -/
 def validate.credit.lane
   {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _} {T5 : Type _}
   (coreopsfunctionFnT1TupleLinkIdOptionSharedALinkDescriptorInst :
@@ -10753,7 +11045,7 @@ def validate.credit.lane
           remember1, claim)
 
 /-- [days_executor::validate::credit::occupancy]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 111:4-130:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 152:4-171:1 -/
 @[rust_loop]
 def validate.credit.occupancy_loop
   {T0 : Type _} (coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst :
@@ -10813,7 +11105,7 @@ def validate.credit.occupancy_loop
 partial_fixpoint
 
 /-- [days_executor::validate::credit::occupancy]:
-    Source: 'executor/src/validate/credit.rs', lines 106:0-130:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 147:0-171:1 -/
 @[reducible]
 def validate.credit.occupancy
   {T0 : Type _} (coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst :
@@ -10825,7 +11117,7 @@ def validate.credit.occupancy
     coreopsfunctionFnMutT0TupleOptionPairOptionLinkIdU64Inst ingress next 0#u64
 
 /-- [days_executor::validate::credit::{days_executor::validate::credit::Reservation}::include]:
-    Source: 'executor/src/validate/credit.rs', lines 139:4-145:5 -/
+    Source: 'executor/src/validate/credit.rs', lines 180:4-186:5 -/
 def validate.credit.Reservation.include
   (self : validate.credit.Reservation) (egress : image.CreditEgressState) :
   Result validate.credit.Reservation
@@ -10838,7 +11130,7 @@ def validate.credit.Reservation.include
   ok { packets := i, bytes := i3 }
 
 /-- [days_executor::validate::credit::{days_executor::validate::credit::Reservation}::fits]:
-    Source: 'executor/src/validate/credit.rs', lines 147:4-152:5 -/
+    Source: 'executor/src/validate/credit.rs', lines 188:4-193:5 -/
 def validate.credit.Reservation.fits
   (self : validate.credit.Reservation) (policy : model.DropMarkPolicy)
   (capacity : Std.U64) :
@@ -10856,7 +11148,7 @@ def validate.credit.Reservation.fits
     ok (self.bytes <= i)
 
 /-- [days_executor::validate::credit::uncovered]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 163:4-172:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 204:4-213:1 -/
 @[rust_loop]
 def validate.credit.uncovered_loop
   {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
@@ -10919,7 +11211,7 @@ def validate.credit.uncovered_loop
 partial_fixpoint
 
 /-- [days_executor::validate::credit::uncovered]:
-    Source: 'executor/src/validate/credit.rs', lines 155:0-172:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 196:0-213:1 -/
 @[reducible]
 def validate.credit.uncovered
   {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
@@ -10940,7 +11232,7 @@ def validate.credit.uncovered
     declared 1#usize
 
 /-- [days_executor::validate::credit::shortfall]:
-    Source: 'executor/src/validate/credit.rs', lines 174:0-181:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 215:0-222:1 -/
 def validate.credit.shortfall
   (egress : image.CreditEgressState) (max_bytes : Std.U64) :
   Result (Option Std.U64)
@@ -10951,7 +11243,7 @@ def validate.credit.shortfall
   else ok none
 
 /-- [days_executor::validate::credit::frame]:
-    Source: 'executor/src/validate/credit.rs', lines 188:0-196:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 229:0-237:1 -/
 def validate.credit.frame
   (size : Std.U64) (header : image.CreditReturnHeader) :
   Result (core.result.Result Unit validate.credit.FrameError)
@@ -10964,7 +11256,7 @@ def validate.credit.frame
     else ok (core.result.Result.Ok ())
 
 /-- [days_executor::validate::credit::returned]:
-    Source: 'executor/src/validate/credit.rs', lines 200:0-214:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 241:0-255:1 -/
 def validate.credit.returned
   {T0 : Type _} {T1 : Type _}
   (coreopsfunctionFnT0TupleNodeIdNodeIdLinkIdOptionU32Inst :
@@ -10973,21 +11265,22 @@ def validate.credit.returned
   core.ops.function.FnMut T1 Std.U32 Unit) (origin : event.NodeId)
   (target : event.NodeId) (header : image.CreditReturnHeader) (lane : T0)
   (units : Std.U128) (count : T1) :
-  Result (Bool × Std.U128)
+  Result (Bool × Std.U128 × T1)
   := do
   let o ←
     coreopsfunctionFnT0TupleNodeIdNodeIdLinkIdOptionU32Inst.call lane (origin,
       target, header.controlled_link)
   match o with
-  | none => ok (false, units)
+  | none => ok (false, units, count)
   | some index =>
     let i ← lift (core.convert.num.FromU128U64.from header.credits)
     let units1 ← units + i
-    let _ ← coreopsfunctionFnMutT1TupleU32TupleInst.call_mut count index
-    ok (true, units1)
+    let (_, count1) ←
+      coreopsfunctionFnMutT1TupleU32TupleInst.call_mut count index
+    ok (true, units1, count1)
 
 /-- [days_executor::validate::credit::sent]:
-    Source: 'executor/src/validate/credit.rs', lines 216:0-218:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 257:0-259:1 -/
 def validate.credit.sent
   (egress : image.CreditEgressState) (size : Std.U64) (units : Std.U128) :
   Result Std.U128
@@ -10997,7 +11290,7 @@ def validate.credit.sent
   units + i1
 
 /-- [days_executor::validate::credit::downstream]:
-    Source: 'executor/src/validate/credit.rs', lines 221:0-229:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 262:0-270:1 -/
 def validate.credit.downstream
   (ingress : image.CreditIngressState) (total : Std.U128) :
   Result ((core.result.Result Unit Unit) × Std.U128)
@@ -11028,7 +11321,7 @@ def validate.credit.downstream
     ok (r1, total)
 
 /-- [days_executor::validate::credit::conservation]:
-    Source: 'executor/src/validate/credit.rs', lines 236:0-253:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 277:0-294:1 -/
 def validate.credit.conservation
   (egress : image.CreditEgressState) (forward : Std.U128)
   (occupied_and_pending : Std.U128) (returning : Std.U128) :
@@ -11070,7 +11363,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8854:0-8857:1 -/
+    Source: 'executor/src/validate.rs', lines 8828:0-8831:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -11088,7 +11381,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6098:4-6101:5 -/
+    Source: 'executor/src/validate.rs', lines 6072:4-6075:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -11123,7 +11416,7 @@ def validate.pfc.forecast.crossing
   validate.pfc.forecast.crossing_loop route controlled 0#usize
 
 /-- [days_executor::validate::credit::direction]: loop 1:
-    Source: 'executor/src/validate/credit.rs', lines 308:8-312:9 -/
+    Source: 'executor/src/validate/credit.rs', lines 349:8-353:9 -/
 @[rust_loop]
 def validate.credit.direction_loop0_loop0
   {R : Type _} {T4 : Type _}
@@ -11167,7 +11460,7 @@ def validate.credit.direction_loop0_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::credit::direction]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 299:4-317:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 340:4-358:1 -/
 @[rust_loop]
 def validate.credit.direction_loop0
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
@@ -11221,7 +11514,7 @@ def validate.credit.direction_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::credit::direction]:
-    Source: 'executor/src/validate/credit.rs', lines 289:0-317:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 330:0-358:1 -/
 @[reducible]
 def validate.credit.direction
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
@@ -11244,7 +11537,7 @@ def validate.credit.direction
     group position frames 0#usize
 
 /-- [days_executor::validate::credit::work]:
-    Source: 'executor/src/validate/credit.rs', lines 257:0-287:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 298:0-328:1 -/
 def validate.credit.work
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
   (coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst :
@@ -11299,7 +11592,7 @@ def validate.credit.work
       Std.U64 (core.convert.FromSame validate.CountError) residual
 
 /-- [days_executor::validate::credit::host_events]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 327:4-332:5 -/
+    Source: 'executor/src/validate/credit.rs', lines 368:4-373:5 -/
 @[rust_loop]
 def validate.credit.host_events_loop
   {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
@@ -11329,7 +11622,7 @@ def validate.credit.host_events_loop
 partial_fixpoint
 
 /-- [days_executor::validate::credit::host_events]:
-    Source: 'executor/src/validate/credit.rs', lines 319:0-334:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 360:0-375:1 -/
 @[reducible]
 def validate.credit.host_events
   {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
@@ -11612,7 +11905,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7662:0-7666:1 -/
+    Source: 'executor/src/validate.rs', lines 7636:0-7640:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -11717,7 +12010,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9391:0-9403:1 -/
+    Source: 'executor/src/validate.rs', lines 9365:0-9377:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -11740,7 +12033,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6089:4-6094:5
+    Source: 'executor/src/validate.rs', lines 6063:4-6068:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -13222,7 +13515,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2148:0-2163:1
+    Source: 'executor/src/validate.rs', lines 2146:0-2161:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -13342,7 +13635,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2177:18-2177:76 -/
+    Source: 'executor/src/validate.rs', lines 2175:18-2175:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -13352,7 +13645,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2177:18-2177:76 -/
+    Source: 'executor/src/validate.rs', lines 2175:18-2175:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -13363,7 +13656,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2168:0-2179:1
+    Source: 'executor/src/validate.rs', lines 2166:0-2177:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -14459,7 +14752,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6214:4-6223:5 -/
+    Source: 'executor/src/validate.rs', lines 6188:4-6197:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -14547,7 +14840,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6205:0-6225:1 -/
+    Source: 'executor/src/validate.rs', lines 6179:0-6199:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

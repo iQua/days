@@ -263,7 +263,7 @@ def scenario.compile.credit.monitors
   core.ops.function.Fn T2 L (N × Bool)) (coreopsfunctionFnMutT3PairTupleInst :
   core.ops.function.FnMut T3 (L × N) Unit) (route : Slice L)
   (reverse : Slice L) (feedback : Bool) (source : T2) (add : T3) :
-  Result Unit
+  Result T3
   := do
   let add1 ←
     scenario.compile.credit.pairs coremarkerCopyInst
@@ -271,12 +271,10 @@ def scenario.compile.credit.monitors
       coreopsfunctionFnMutT3PairTupleInst route source add
   if feedback
   then
-    let _ ←
-      scenario.compile.credit.pairs coremarkerCopyInst
-        coreopsfunctionFnT2TupleLPairNBoolInst
-        coreopsfunctionFnMutT3PairTupleInst reverse source add1
-    ok ()
-  else ok ()
+    scenario.compile.credit.pairs coremarkerCopyInst
+      coreopsfunctionFnT2TupleLPairNBoolInst
+      coreopsfunctionFnMutT3PairTupleInst reverse source add1
+  else ok add1
 
 /-- [days::topos::rail::{days::topos::rail::ServerLocality}::new]:
     Source: 'src/topos/rail.rs', lines 449:4-451:5
