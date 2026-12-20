@@ -12,8 +12,7 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 - **The index.** `Index.lean`: the probe-run invariant on `2^k` buckets (`Index`), the lookup
   (`find_loop_spec`), the first empty bucket of a run (`place_loop_spec`, `place_spec`), the
   backward-shift deletion (`Shift`, `Shift.stay`, `Shift.move`, `Shift.finish`,
-  `remove_loop_spec`; Knuth's Algorithm R, probing upward, with the hole's test read as cyclic
-  distances) and growth (`grow_loop_spec`, `grow_spec`), including the multiply-shift hash
+  `remove_loop_spec`, with the hole's test read as cyclic distances) and growth (`grow_loop_spec`, `grow_spec`), including the multiply-shift hash
   (`bucket_of_spec`) and the masked arithmetic (`masked_sub`).
 - **The slab.** `Slab.lean`: `SlabInv` (the index, one occupied bucket per packet, full slots
   of the bucket's payload, distinct slots, and the free list as a chain of distinct vacant
@@ -56,10 +55,16 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 
 ## Vacuity and sensitivity
 
-- The store theorems have no runtime premise beyond payload-keeping updates and the insertion
-  bound. `Witness.applies` instantiates `shipped_eq_reference` on twenty consecutive payloads
-  of one host in a 1,280-node image (promotion at the seventeenth), transmissions, a drop and
-  removals that shift probe runs. The Rust model test
+- `tests/packet_store_witness.rs` (ignored, run by `check.sh` from this group's manifest,
+  pinned `PASS 1 residency drop at 50 resident packets`) cuts
+  `configs/leanguard/aqm_roce_acks_ramp.toml` on Scalar just before and after the first switch
+  drop whose instant changes the store only by that packet. `Witness.live_drop` builds the
+  shipped store from `new` by entering the fifty packets resident before (a slab), applies the
+  shipped `terminal` step to the dropped payload and shows the store then holds exactly the
+  forty-nine packets resident after the cut. The premises (payload-keeping writes, the
+  insertion bound) hold for that run.
+- `Witness.applies` instantiates `shipped_eq_reference` on a sequence with promotion,
+  transmissions, a drop and removals that shift probe runs. The Rust model test
   `the_store_matches_the_ordered_map_under_churn` drives 200,000 operations against
   `BTreeMap` in the default `days-executor` suite.
 - `proofs/mutate-store.sh` (shards `residency`, `assoc`, `slab`) edits the shipped Rust and

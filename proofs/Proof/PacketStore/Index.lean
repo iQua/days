@@ -429,7 +429,8 @@ open Aeneas Aeneas.Std Result RustTime
 
 /-! ## Backward-shift deletion
 
-Knuth, TAOCP vol. 3, §6.4, Algorithm R, probing upward. While the loop runs, `T` is the
+The removed bucket becomes a hole; each later member of the run whose home is not in
+(hole, next] moves into the hole, which moves to that member's bucket. While the loop runs, `T` is the
 bucket list, `H` the hole (its bucket is stale) and `H + c` the next bucket. The members
 between the hole and the next bucket are occupied and stay; every member's probe run is
 occupied once the hole counts as occupied; the occupied buckets other than the hole are the
