@@ -30,7 +30,7 @@ private theorem config_eq (x y : DcqcnControllerConfig) :
   refine ⟨_, rfl, ?_⟩
   simp [DcqcnProof.cfg, UScalar.eq_equiv]
 
-private theorem controller_diff (x y : DcqcnController) :
+theorem controller_diff (x y : DcqcnController) :
     ∃ b, core.cmp.PartialEq.ne.trait_default DcqcnController.Insts.CoreCmpPartialEqDcqcnController
       x y = ok b ∧ (b = false ↔ DcqcnProof.state x = DcqcnProof.state y ∧
         DcqcnProof.cfg x.config = DcqcnProof.cfg y.config) := by
