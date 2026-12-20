@@ -165,7 +165,7 @@ private def Source.start (g : Source) (payload : Nat) : Sender :=
   let blocked := g.rate.any (fun r => Rate.tickCredit r < Rate.packetCost r (g.packet 0))
   ⟨0, 0, if blocked then .blocked else .scheduled, g.first, payload, 0⟩
 
-private def Source.step (g : Source) (s : Sender) (stop nextPayload : Nat) : Sender :=
+def Source.step (g : Source) (s : Sender) (stop nextPayload : Nat) : Sender :=
   let (bytes, credit, status) := match g.rate with
     | some r =>
       let result := Rate.tick { r with emittedBytes := s.bytes, creditQuanta := s.credit }
