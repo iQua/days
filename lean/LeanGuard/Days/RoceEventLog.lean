@@ -671,6 +671,48 @@ def checkControllerJoin (row : SenderRow) (controllerRow : Option DcqcnEventLog.
           revealRate "dcqcn" d.srcLine source d.before.currentRateBps rateLow rateHigh
       pure (some d.after.currentRateBps, some d.after)
 
+/-- Sender replay after the controller join. The stop check separately
+validates the choice of branch whenever a tick is requested. -/
+def replaySender (row : SenderRow) (rate : Nat) (windowParkFloor : Option Nat) :
+    Roce.SenderResult :=
+  let withinStop := row.after.pacer != .stopped
+  match row.kind, row.inputAcknowledgment with
+  | .tick, _ =>
+      if row.classPaused then Roce.onPausedTick row.config rate row.before
+      else if row.windowBlocked then Roce.onWindowBlockedTick row.config rate row.before
+      else Roce.onTick row.config rate rate row.key.timeNs row.controllerDueNs withinStop row.before
+  | .ack, some value =>
+      Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs false
+        row.inputCeEcho withinStop windowParkFloor row.before
+  | .nack, some value =>
+      Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs true
+        row.inputCeEcho withinStop windowParkFloor row.before
+  | .timeout, _ => Roce.onTimeout row.config rate row.key.timeNs withinStop row.before
+  | .resume, _ => Roce.onResume row.config rate row.key.timeNs withinStop row.before
+  | _, none => { state := row.before, emission := none, stopQuery := none }
+
+/-- The floor carried into the next sender transition. -/
+def replayFloor (row : SenderRow) (windowParkFloor : Option Nat) : Option Nat :=
+  -- A window-blocked tick sets the floor to `time_ns`. A send that closes the window
+  -- with packets left sets it to `time_ns + pacing_interval_ns`. ACKs and NACKs
+  -- preserve the floor while the pair remains parked and incomplete. All other
+  -- transitions clear it.
+  let closingParkFloor : Option Nat :=
+    if row.kind = .tick && !row.classPaused && !row.windowBlocked &&
+        row.emitted && row.after.pacer = .parked && row.after.nextPsn < row.config.totalBytes then
+      some (row.key.timeNs + row.config.pacingIntervalNs)
+    else
+      none
+  let nowWindowParkFloor : Option Nat :=
+    if row.windowBlocked then some row.key.timeNs
+    else if let some f := closingParkFloor then some f
+    else if (row.kind = .ack || row.kind = .nack) && row.after.pacer = .parked &&
+        row.after.sndUna < row.config.totalBytes then
+      windowParkFloor
+    else
+      none
+  nowWindowParkFloor
+
 /-- Check a sender transition against the tracked state, controller and pacing rate,
 then update the per-pair state and shared bounds. -/
 def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : SenderRow)
@@ -765,21 +807,7 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
     at_ (!row.windowBlocked) "RoCE window-blocked tick with nothing to send"
   let withinStop := row.after.pacer != .stopped
   let windowParkFloor := prior.bind (·.windowParkFloor)
-  let expected :=
-    match row.kind, row.inputAcknowledgment with
-    | .tick, _ =>
-        if row.classPaused then Roce.onPausedTick row.config rate row.before
-        else if row.windowBlocked then Roce.onWindowBlockedTick row.config rate row.before
-        else Roce.onTick row.config rate rate row.key.timeNs row.controllerDueNs withinStop row.before
-    | .ack, some value =>
-        Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs false
-          row.inputCeEcho withinStop windowParkFloor row.before
-    | .nack, some value =>
-        Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs true
-          row.inputCeEcho withinStop windowParkFloor row.before
-    | .timeout, _ => Roce.onTimeout row.config rate row.key.timeNs withinStop row.before
-    | .resume, _ => Roce.onResume row.config rate row.key.timeNs withinStop row.before
-    | _, none => { state := row.before, emission := none, stopQuery := none }
+  let expected := replaySender row rate windowParkFloor
   -- The executor's fixed-width arithmetic: anything beyond it is an execution error, not a row.
   at_ (row.before.creditQuanta + Roce.tickCredit row.config (row.rateBps.getD 0) ≤ Roce.maxU128)
     "RoCE pacing credit exceeds u128"
@@ -814,24 +842,7 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
         | none => pure ()
         pure (track.lastPayload.insert row.nodeId payload)
   let nowPauseParked := row.classPaused || (pauseParked && row.after.pacer = .parked)
-  -- A window-blocked tick sets the floor to `time_ns`. A send that closes the window
-  -- with packets left sets it to `time_ns + pacing_interval_ns`. ACKs and NACKs
-  -- preserve the floor while the pair remains parked and incomplete. All other
-  -- transitions clear it.
-  let closingParkFloor : Option Nat :=
-    if row.kind = .tick && !row.classPaused && !row.windowBlocked &&
-        row.emitted && row.after.pacer = .parked && row.after.nextPsn < row.config.totalBytes then
-      some (row.key.timeNs + row.config.pacingIntervalNs)
-    else
-      none
-  let nowWindowParkFloor : Option Nat :=
-    if row.windowBlocked then some row.key.timeNs
-    else if let some f := closingParkFloor then some f
-    else if (row.kind = .ack || row.kind = .nack) && row.after.pacer = .parked &&
-        row.after.sndUna < row.config.totalBytes then
-      windowParkFloor
-    else
-      none
+  let nowWindowParkFloor := replayFloor row windowParkFloor
   let pauseParkedIndex :=
     if nowPauseParked == pauseParked then track.pauseParkedIndex
     else
