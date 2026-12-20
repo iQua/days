@@ -32,3 +32,4 @@ scenario::compile::groups
 scenario::compile::plan
 scenario::compile::identities
 scenario::compile::declare
+scenario::compile::packet_count

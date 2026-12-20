@@ -467,6 +467,8 @@ tick. It also states the host queue's injection order.
   (`rate_refines`). [Transport](Proof/Source/Transport.lean) proves it
   agrees with the quanta tick LeanGuard replays over rate records and
   captured transport senders (`rate_guarded`).
+  [Replay](Proof/Source/Replay.lean) proves the same for the constant step
+  and LeanGuard's constant replay (`replay_emit`, `constant_replayed`).
 - [Inject](Proof/Source/Inject.lean) characterizes the injection position on
   every queue (`position_eq`), and [Order](Proof/Source/Order.lean) proves
   it is `SourceSpec.inject` on a queue in injection order (`place_sorted`).
@@ -474,10 +476,15 @@ tick. It also states the host queue's injection order.
   [RateAdmitted](Proof/Source/RateAdmitted.lean) prove the validator admits
   only consistent generators with the steps' premises and the remaining
   packet counts; [Preserve](Proof/Source/Preserve.lean) proves each step
-  keeps them. The [ledger](Proof/Source/ASSUMPTIONS.md) lists the wiring,
-  the one documented limit and the two open items (lowering and the
-  remaining-tick bounds).
-- `tests/source_witness.rs` feeds nine captured steps of two real runs to
+  keeps them. [Lowering](Proof/Source/Lowering.lean) proves that the
+  extracted `scenario::compile::packet_count` is the validator's constant
+  total and that the fresh constant source lowering builds passes the
+  three constant checks and starts as `SourceSpec.Constant.start`
+  (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
+  the wiring, the one documented limit and the open remaining-tick
+  bounds.
+- `tests/source_witness.rs` feeds nine captured steps of two real runs,
+  and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
 
