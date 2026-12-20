@@ -5,7 +5,7 @@
 use crate::scalar::wfq::{Arithmetic, Tags};
 use crate::{FlowId, PacketDescriptor, PayloadId, WfqSchedulerState};
 
-pub(super) enum Refusal {
+pub(super) enum BypassRefusal {
     Uncontrolled(usize),
     Departures(u64),
 }
@@ -62,14 +62,14 @@ fn check(
     latest_in_service: Option<usize>,
     controlled: impl Fn(u8) -> bool,
     departures: u64,
-) -> Result<Option<Vec<u8>>, Refusal> {
+) -> Result<Option<Vec<u8>>, BypassRefusal> {
     let mut departed = 0;
     let mut class = 0;
     while class < skipped.len() {
         let mask = skipped[class];
         if mask != 0 {
             if !allowed(mask, &controlled) {
-                return Err(Refusal::Uncontrolled(class));
+                return Err(BypassRefusal::Uncontrolled(class));
             }
             if matches!(latest_in_service, Some(c) if c == class) {
                 skipped[class] = 0;
@@ -80,7 +80,7 @@ fn check(
         class += 1;
     }
     if departed > departures {
-        return Err(Refusal::Departures(departed));
+        return Err(BypassRefusal::Departures(departed));
     }
     Ok((departed != 0).then_some(skipped))
 }
@@ -92,7 +92,7 @@ pub(super) fn bypassed_priorities<A: Arithmetic>(
     read: impl Fn(PayloadId) -> (PacketDescriptor, u8),
     controlled: impl Fn(u8) -> bool,
     departures: u64,
-) -> Result<Option<Vec<u8>>, Refusal> {
+) -> Result<Option<Vec<u8>>, BypassRefusal> {
     let mut skipped = vec![0; state.weights.len()];
     let mut latest = None;
     if let Some(id) = serving {

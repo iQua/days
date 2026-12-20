@@ -7,7 +7,7 @@ namespace WfqProof.History
 
 open Aeneas Aeneas.Std Result RustTime RustTime.validate WfqSpec alloc.vec
 
-abbrev Reply := core.result.Result (Option (Vec U8)) wfq.Refusal
+abbrev Reply := core.result.Result (Option (Vec U8)) wfq.BypassRefusal
 
 def project : Reply → Except WfqSpec.Refusal (Option (List Mask))
   | .Err (.Uncontrolled c) => .error (.uncontrolled c.val)

@@ -6978,10 +6978,10 @@ fn wfq_bypassed_priorities(
         switch.departed_packets,
     )
     .map_err(|reason| match reason {
-        wfq::Refusal::Uncontrolled(class) => ValidationError::new(format!(
+        wfq::BypassRefusal::Uncontrolled(class) => ValidationError::new(format!(
             "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
         )),
-        wfq::Refusal::Departures(departed) => ValidationError::new(format!(
+        wfq::BypassRefusal::Departures(departed) => ValidationError::new(format!(
             "link {link:?} WFQ history requires at least {departed} prior departures"
         )),
     })
