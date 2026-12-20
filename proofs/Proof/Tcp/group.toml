@@ -1,4 +1,4 @@
-imports = ["Proof.Tcp.Witness"]
+imports = ["Proof.Tcp.Witness", "Proof.Tcp.Count"]
 checks = [
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions"] },
 ]
@@ -15,6 +15,7 @@ results = [
   "TcpProof.window_eq",
   "TcpProof.deflate_eq",
   "TcpProof.count_loop",
+  "TcpProof.count_closed",
   "TcpProof.reno_new_ack",
   "TcpProof.reno_more_dup",
   "TcpProof.reno_fast_retransmit",

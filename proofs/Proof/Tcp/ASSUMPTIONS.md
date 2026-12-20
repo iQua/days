@@ -24,7 +24,9 @@ The [threat model](../../THREAT_MODEL.md) applies.
   and returns its RTO for every input word.
 - Supporting steps: `k_eq` (the binary search is the floor cube root of the
   exact radicand for every gap within the window limit), `window_eq`
-  (W_cubic with the saturating cube), `count_loop` (RFC 5681 byte counting),
+  (W_cubic with the saturating cube), `count_loop` (RFC 5681 byte counting;
+  `count_closed` characterizes it in closed form: whole windows spent, one
+  SMSS each, and a remainder below the final window),
   `grow_eq`, `cubic_new_ack`, `reduce_eq`, `fast_retransmit_eq` and the Reno
   steps.
 
@@ -70,8 +72,6 @@ controller and compares the whole state.
 
 - Preservation of `Control.Admitted` by every event (the H4a draft is in the
   H4 evidence). The witness shows admitted states after many events.
-- A closed characterization of RFC 5681 byte counting independent of the
-  iteration (`TcpSpec.count` restates the counting process).
 - The receiver (`scalar.rs::tcp_receive_range`), the segment ledger
   (`tcp_ledger.rs`), the validation of the ledger and timer bounds, and the
   host sender and receiver handlers (H4b, H4c).
