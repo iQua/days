@@ -78,21 +78,24 @@ def ownerOf (a : Algorithm) (ph : Phase) (n r s : Nat) : Nat :=
 /-- How many stages forwarded owner `o`'s block. -/
 def copies (g : Agg) (o : Nat) : Nat := (g.owned.filter (·.1 = o)).length
 
+/-- `l` has exactly `c` distinct members. -/
+def Distinct (l : List Nat) (c : Nat) : Prop :=
+  ∃ ks : List Nat, ks.Nodup ∧ ks.length = c ∧ ∀ k, k ∈ ks ↔ k ∈ l
+
 /-- The partition. -/
 def Partition (s : Shape) (g : Agg) : Prop :=
   match s.algorithm with
   | .allToAll =>
-    g.channels.eraseDups.length = 1 ∧ g.channels.length ≤ s.n * (s.n - 1) ∧
+    Distinct g.channels 1 ∧ g.channels.length ≤ s.n * (s.n - 1) ∧
       (s.chunk = .uniformFloor →
         g.channels.length = s.n * (s.n - 1) ∧ ∀ b ∈ g.sizes, b = s.total / s.n)
   | .sendRecv => g.channels.length = 1 ∧ ∀ b ∈ g.sizes, b = s.total
   | a =>
     if s.chunk = .uniformFloor then
       -- every channel `0 … c − 1` carries `phases · n (n − 1)` messages of `⌊⌊S/n⌋/c⌋`
-      (∀ k, k ∈ g.channels ↔ k < g.channels.eraseDups.length) ∧
-      (s.ringNext → g.channels.eraseDups.length = 1) ∧
-      (∀ k ∈ g.channels, g.channels.count k = phases a * (s.n * (s.n - 1))) ∧
-      (∀ b ∈ g.sizes, b = uniform s.total s.n (max g.channels.eraseDups.length 1))
+      ∃ c, Distinct g.channels c ∧ (∀ k, k ∈ g.channels ↔ k < c) ∧ (s.ringNext → c = 1) ∧
+        (∀ k ∈ g.channels, g.channels.count k = phases a * (s.n * (s.n - 1))) ∧
+        (∀ b ∈ g.sizes, b = uniform s.total s.n (max c 1))
     else
       -- one ring under `EqualRemainderLast`: every block `0 … n − 1` forwarded `phases (n − 1)`
       -- times, always with its `EqualRemainderLast` bounds
