@@ -563,4 +563,157 @@ theorem mFollow_nodup_true {G : Type} {GI : scenario.compile.entries.Groups G} {
                   | exact (mFollow_nodup_true hG hP fuel _ _ _ _ (_, _) o1 o2).2
                 · first | exact o1 | exact o2)
 
+theorem contribL_group {P : Plan} {S : List String} {q : Group} {h : Nat} {k : DKey}
+    (hc : ContribL P S q h k) (hq : q.name ∉ S) : keyGroup k ∉ S := by
+  rcases hc with ⟨-, rfl⟩ | ⟨C, -, hk | ⟨-, hl⟩⟩
+  · exact hq
+  · rw [sentAt_group _ _ _ _ hk]; exact hq
+  · exact localS_group hl
+
+theorem contribI_group {P : Plan} {S : List String} {q : Group} {h : Nat} {m : DKey × Nat}
+    (hc : ContribI P S q h m) (hq : q.name ∉ S) : keyGroup m.1 ∉ S := by
+  rcases hc with ⟨C, -, hk | ⟨-, hl⟩⟩
+  · rw [receivedAt_group _ _ _ _ (List.mem_map_of_mem hk)]; exact hq
+  · exact inboundS_group hl
+
+/-- Where the keys of the top walk's state come from: groups already walked, or groups the
+dependent does not list. -/
+def GroupsIn (done after : List String) (L : List DKey) : Prop :=
+  ∀ k ∈ L, keyGroup k ∈ done ∨ keyGroup k ∉ after
+
+theorem mStep_fn {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (fuel : Nat) (skip direct : List String) (d : Bool) (h : Nat) (st : St)
+    (nm : String) (hst : Fn P st.2) : Fn P (mStep P fuel skip direct d h st nm).2 := by
+  have := mFollow_fn hG hP (fuel + 1) skip direct d ⟨"", [], [nm], .compute⟩ h st hst
+  rw [mFollow_succ] at this; simpa using this
+
+theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (fuel : Nat) (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (h : Nat) (done : List String) (nm : String) (hnm : nm ∈ X.after) (st : St)
+    (h1 : st.1.Nodup) (h2 : (st.2.map Prod.fst).Nodup)
+    (keyNew : ∀ L : List DKey, GroupsIn done X.after L → ∀ k, keyGroup k = nm → k ∉ L)
+    (widen : ∀ L : List DKey, GroupsIn done X.after L → GroupsIn (done ++ [nm]) X.after L)
+    (g1 : GroupsIn done X.after st.1) (g2 : GroupsIn done X.after (st.2.map Prod.fst))
+    (hfn : Fn P st.2) :
+    (mStep P fuel [] X.after false h st nm).1.Nodup ∧
+      ((mStep P fuel [] X.after false h st nm).2.map Prod.fst).Nodup ∧
+      GroupsIn (done ++ [nm]) X.after (mStep P fuel [] X.after false h st nm).1 ∧
+      GroupsIn (done ++ [nm]) X.after ((mStep P fuel [] X.after false h st nm).2.map Prod.fst) := by
+  have base : st.1.Nodup ∧ (st.2.map Prod.fst).Nodup ∧ GroupsIn (done ++ [nm]) X.after st.1 ∧
+      GroupsIn (done ++ [nm]) X.after (st.2.map Prod.fst) := ⟨h1, h2, widen _ g1, widen _ g2⟩
+  unfold mStep
+  rw [if_neg (by simp)]
+  cases hf : find P nm with
+  | none => exact base
+  | some q =>
+    obtain ⟨hqP, hqn⟩ := find_mem hf
+    have hdq : depth q.name < fuel := by have := hP.down X hX nm hnm; rw [hqn]; omega
+    simp only
+    cases hr : rankIn q.hosts h with
+    | none => exact base
+    | some r =>
+      obtain ⟨hm, rfl⟩ := (rankIn_iff.2) r hr
+      simp only
+      cases hk : q.kind with
+      | compute =>
+        simp only
+        have kn : DependencySpec.Key.compute q.name (q.hosts.idxOf h) ∉ st.1 :=
+          keyNew _ g1 _ (by simp [keyGroup, hqn])
+        have e : insL false st.1 (.compute q.name (q.hosts.idxOf h)) =
+            st.1 ++ [.compute q.name (q.hosts.idxOf h)] := by unfold insL; simp
+        rw [e]
+        refine ⟨List.nodup_append.mpr ⟨h1, List.nodup_singleton _, ?_⟩, h2, ?_, widen _ g2⟩
+        · intro a ha b hb; simp at hb; subst hb; intro e'; subst e'; exact kn ha
+        · intro k hk'
+          rcases List.mem_append.mp hk' with h' | h'
+          · exact widen _ g1 k h'
+          · simp at h'; subst h'; left; simp [keyGroup, hqn]
+      | collective C =>
+        obtain ⟨key, layout, S, -, hco⟩ := hG.coll q hqP C hk
+        have hfq : find P q.name = some q := by rw [hqn]; exact hf
+        have rlt : q.hosts.idxOf h < C.n := by
+          rw [← collOk_len hco]; exact List.idxOf_lt_length_of_mem hm
+        have fr := recv_fn hfq hk _ rlt
+        have sg : ∀ k ∈ sentAt q.name C (q.hosts.idxOf h), keyGroup k = nm := by
+          intro k hk'; rw [sentAt_group _ _ _ _ hk', hqn]
+        have rg : ∀ k ∈ (receivedAt q.name C (q.hosts.idxOf h)).map Prod.fst, keyGroup k = nm := by
+          intro k hk'; rw [receivedAt_group _ _ _ _ hk', hqn]
+        have o1 : (foldL false st.1 (sentAt q.name C (q.hosts.idxOf h))).Nodup :=
+          nodup_foldL false _ _ h1 (sentAt_nodup _ _ _)
+            (Or.inr fun k hk' => keyNew _ g1 k (sg k hk'))
+        have o2 : ((foldI false st.2 (receivedAt q.name C (q.hosts.idxOf h))).map Prod.fst).Nodup := by
+          rw [foldI_keys]
+          exact nodup_foldL false _ _ h2 (receivedAt_nodup _ _ _)
+            (Or.inr fun k hk' => keyNew _ g2 k (rg k hk'))
+        have gO1 : GroupsIn (done ++ [nm]) X.after (foldL false st.1 (sentAt q.name C (q.hosts.idxOf h))) := by
+          intro k hk'
+          rcases (mem_foldL false _ _ k).mp hk' with h' | h'
+          · exact widen _ g1 k h'
+          · left; rw [sg k h']; simp
+        have gO2 : GroupsIn (done ++ [nm]) X.after
+            ((foldI false st.2 (receivedAt q.name C (q.hosts.idxOf h))).map Prod.fst) := by
+          intro k hk'
+          rw [foldI_keys] at hk'
+          rcases (mem_foldL false _ _ k).mp hk' with h' | h'
+          · exact widen _ g2 k h'
+          · left; rw [rg k h']; simp
+        show (stepC P fuel X.after false q C (q.hosts.idxOf h) h st).1.Nodup ∧
+          ((stepC P fuel X.after false q C (q.hosts.idxOf h) h st).2.map Prod.fst).Nodup ∧
+          GroupsIn (done ++ [nm]) X.after (stepC P fuel X.after false q C (q.hosts.idxOf h) h st).1 ∧
+          GroupsIn (done ++ [nm]) X.after
+            ((stepC P fuel X.after false q C (q.hosts.idxOf h) h st).2.map Prod.fst)
+        unfold stepC
+        split
+        · have fnO : Fn P (foldI false st.2 (receivedAt q.name C (q.hosts.idxOf h))) :=
+            fn_foldI false _ _ hfn fr
+          obtain ⟨n1, n2⟩ := mFollow_nodup_true hG hP fuel X.after X.after q h (_, _) o1 o2
+          refine ⟨n1, n2, ?_, ?_⟩
+          · intro k hk'
+            rcases (mem_mFollow_local P depth hP fuel q hqP hdq X.after X.after true h _ k).mp hk' with
+              h' | ⟨q', hq', hn', hc⟩
+            · exact gO1 k h'
+            · exact Or.inr (contribL_group hc hn')
+          · intro k hk'
+            obtain ⟨m, hm', rfl⟩ := List.mem_map.mp hk'
+            rcases (mem_mFollow_inbound hG hP fuel q hqP hdq X.after X.after true h _ fnO m).mp hm' with
+              h' | ⟨q', hq', hn', hc⟩
+            · exact gO2 _ (List.mem_map_of_mem h')
+            · exact Or.inr (contribI_group hc hn')
+        · exact ⟨o1, o2, gO1, gO2⟩
+
+/-- **The top walk keeps each key once.** Without deduplication a listed group's own keys are
+new: no earlier key names it, and a release adds only groups the dependent does not list. -/
+theorem top_nodup {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (fuel : Nat) (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (hnd : X.after.Nodup) (h : Nat) :
+    ∀ (rest done : List String) (st : St), done ++ rest = X.after → st.1.Nodup →
+      (st.2.map Prod.fst).Nodup → GroupsIn done X.after st.1 →
+      GroupsIn done X.after (st.2.map Prod.fst) → Fn P st.2 →
+      (rest.foldl (mStep P fuel [] X.after false h) st).1.Nodup ∧
+        ((rest.foldl (mStep P fuel [] X.after false h) st).2.map Prod.fst).Nodup
+  | [], _, st, _, h1, h2, _, _, _ => ⟨h1, h2⟩
+  | nm :: rest, done, st, he, h1, h2, g1, g2, hfn => by
+    simp only [List.foldl_cons]
+    have hnm : nm ∈ X.after := by rw [← he]; simp
+    have notdone : nm ∉ done := by
+      intro hm; rw [← he] at hnd
+      exact (List.nodup_append.mp hnd).2.2 nm hm nm List.mem_cons_self rfl
+    have he' : (done ++ [nm]) ++ rest = X.after := by rw [← he]; simp
+    have keyNew : ∀ L : List DKey, GroupsIn done X.after L → ∀ k, keyGroup k = nm → k ∉ L := by
+      intro L gL k hk hm
+      rcases gL k hm with h' | h'
+      · rw [hk] at h'; exact notdone h'
+      · rw [hk] at h'; exact h' hnm
+    have widen : ∀ L : List DKey, GroupsIn done X.after L → GroupsIn (done ++ [nm]) X.after L := by
+      intro L gL k hk; rcases gL k hk with h' | h'
+      · exact Or.inl (List.mem_append_left _ h')
+      · exact Or.inr h'
+    obtain ⟨n1, n2, gg1, gg2⟩ := top_step hG hP fuel X hX hd h done nm hnm st h1 h2 keyNew widen
+      g1 g2 hfn
+    exact top_nodup hG hP fuel X hX hd hnd h rest (done ++ [nm]) _ he' n1 n2 gg1 gg2
+      (mStep_fn hG hP fuel _ _ false h st nm hfn)
+
 end CollectiveProof
