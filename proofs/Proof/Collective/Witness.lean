@@ -3,7 +3,7 @@ import Proof.Collective.Admission
 /-! CI lowers `tests/fixtures/collective_witness.toml` and compares every collective's
 declaration and lowered stages with this instance: their positions, targets, chunks and
 in-collective predecessors equal the spec's stages, and the spec's admission holds. It also
-compares every declaration as the fixture writes it, which the documented admission rules admit
+compares every declaration as the fixture writes it, which meets the documented admission rules
 and whose denoted collective is a lowered group's, and every flow's descriptor fields. -/
 
 namespace CollectiveWitness
