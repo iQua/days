@@ -132,8 +132,11 @@ Endpoints roots.
   unnamed group's list meets the rules against it. An unnamed collective (every
   set member, for example) cannot be listed, so it is not a node of the cycle
   check; `admissible_extend` shows that naming it with any string no group uses
-  or lists keeps the plan admissible, so C5c's entry theorems apply to its
-  roots. Both calls of `resolve_stage_groups`, before and after the
+  or lists keeps the plan admissible. The entry theorems (`entry_admissible`,
+  `roots_entries`) are stated for groups of the plan under `GroupsOk`, whose
+  `group` and `hosts` must answer by name for every group; the shipped table
+  answers for named groups only, so an unnamed collective's root waits are not
+  yet covered by them (tested; the Collectives remainder). Both calls of `resolve_stage_groups`, before and after the
   single-server fold, are this resolution.
 - [The fold](Fold.lean): `fold_spec` shows that `plan::fold` keeps the
   collectives without a fold delay in order and turns each folded ring, in
@@ -319,5 +322,9 @@ proved sound against `Follows`) and meets `PlanOk`, and that every captured
 entry equals the walk model `mFollow` for its group and host; its local waits
 are then exactly the specification's `Local` stages (`locals_of`). The inbound
 side and `entry_admissible` (`waits_of`, `entry_applies`) are invoked under the
-`GroupsOk` contract; no Lean group table for the fixture is built. Run
-`./proofs/mutate-collective.sh` separately for the mutation tests.
+`GroupsOk` contract; no Lean group table for the fixture is built. No CI
+instance evaluates the flow, workload or partition specifications
+(`FlowSpec`, `WorkloadSpec`, `PartitionSpec`) on captured data; their
+theorems are checked by the mutants and the identity corpus. Run
+`./proofs/mutate-collective.sh` and `./proofs/mutate-partition.sh` separately
+for the mutation tests.
