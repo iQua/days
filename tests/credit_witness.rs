@@ -3,16 +3,37 @@
 //! flight on it, packets waiting at every downstream queue fed by it, the
 //! batched debt of those queues and the returns in flight back to it.
 
-#[path = "support/pfc_role.rs"]
-mod pfc_role;
+use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
     Backend, EventKind, LinkId, NodeId, NodeKind, PacketDescriptor, PacketKind, RunResult,
     SimulationImage, run_scalar, validate,
 };
-use pfc_role::{check, packet};
 use serde_json::{Value, json};
+
+fn packet(run: &RunResult, id: u64) -> &PacketDescriptor {
+    run.resident_packets.iter().find(|p| p.id.0 == id).unwrap()
+}
+
+/// Run the Lean checker on the capture and require its pass line.
+fn check(script: &str, expected: &str, capture: &Value) {
+    let input = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(input.as_file(), capture).unwrap();
+    let result = Command::new("lake")
+        .current_dir("proofs")
+        .args(["env", "lean", "--run", script])
+        .arg(input.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.lines().any(|line| line == expected),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    print!("{stdout}");
+}
 
 /// The link a non-control packet crossed to reach the queue owned by `at`.
 fn incoming(image: &SimulationImage, p: &PacketDescriptor, at: NodeId) -> Option<LinkId> {
