@@ -230,6 +230,7 @@ results = [
   "TcpHostWitness.initial_applies",
   "TcpHostWitness.ack_applies",
   "TcpHostWitness.plan_applies",
+  "TcpHostWitness.first_span",
   "TcpHostWitness.one_tick",
   "TcpHostWitness.bound_applies",
   "TcpHostWitness.replay_applies",

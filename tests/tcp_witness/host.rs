@@ -134,6 +134,15 @@ fn capture(path: &str) -> Value {
         .iter()
         .find(|e| e.kind == EventKind::PacketArrival && e.payload == reserved)
         .unwrap();
+    // The bound witness projects this ordered table with no imported ACKs.
+    assert_eq!(image.initial_events.first(), Some(start));
+    assert!(image.initial_events.is_sorted_by_key(|e| e.key));
+    assert!(
+        image
+            .initial_events
+            .iter()
+            .all(|e| e.kind == EventKind::PacketArrival)
+    );
     let initial = image
         .initial_packets
         .iter()

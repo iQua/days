@@ -1,4 +1,5 @@
 import Proof.Tcp.LaunchWitness
+import Proof.Tcp.Prefix
 
 /-! The application to a nonempty prefix and the first actual ACK.
 The proof starts with empty log state. The last equality is the executable
@@ -14,8 +15,12 @@ set_option maxHeartbeats 900000
 def lookup : core.ops.function.FnOnce Unit event.FlowId Admit.Acks :=
   ⟨fun _ _ => ok emptyIndex⟩
 
-theorem bound_applies (cc : Bool) :
+/-- All initial events are packet reservations. Other flows can follow
+this event in any order compatible with the event table. -/
+theorem bound_applies (cc : Bool) (rest : List event.Event)
+    (order : Runtime.sorted (parent :: rest)) (size : (parent :: rest).length ≤ word) :
     ∃ trig cap left answer,
+      scan stop none ((parent :: rest).map timestamp) = ok (some 0#u64) ∧
       validate.tcp.triggers lookup stop (some 0#u64) (gen cc) () = ok trig ∧
       validate.tcp.capacity (sender cc) (gen cc).next_emission stop trig = ok cap ∧
       validate.tcp.remaining (sender cc).total_bytes (sender cc).next_sequence (sender cc).mss_bytes
@@ -23,9 +28,15 @@ theorem bound_applies (cc : Bool) :
       (cap = .Ok () → (sender cc).timer_generation.val + 1 ≤ word) ∧
       (∀ b ∈ attemptAnswer (sender cc) (gen cc).next_emission answer,
         (sample cc).launch.data.length ≤ b.val) := by
-  exact Runtime.checked lookup () (gen cc) (sender cc) emptyIndex stop (some 0#u64) [] true _ _ _
-    ⟨fun h => (by cases h),fun _ => rfl,fun _ no => by cases no⟩ (initial_valid cc)
-    rfl rfl .nil (by simp [Admit.Within,stop]) (one_tick cc)
+  classical
+  let table := fun k : event.EventKey =>
+    (parent :: rest).find? (fun e => decide (e.key = k))
+  let read : Runtime.Lookup Unit := ⟨fun _ k => ok (table k)⟩
+  exact checked_prefix read () table (fun _ => rfl) lookup () stop 1000#u64 parent rest []
+    order size (by simp) (by decide) [] (by simp) (by simp) .nil (by simp)
+    (gen cc) (sender cc) emptyIndex true (initial_valid cc)
+    (.scheduled rfl rfl (by cases cc <;> decide)) rfl rfl
+    (by exact (by decide : 1 ≤ 3000000000 - 0 + 1)) (first_span cc)
 
 def Replayed (cc : Bool) : Prop :=
   ∃ note g r stats,

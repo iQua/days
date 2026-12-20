@@ -59,9 +59,10 @@ theorem plan_applies (cc : Bool) :
 
 def stop := 3000000000#u64
 
-theorem one_tick (cc : Bool) :
-    Run stop (gen cc).next_emission [] (point (sender cc) true) (some 0#u64)
-      (finish 0 (firstSend cc) true false) (sample cc).launch.data.length 1 := by
+theorem first_span (cc : Bool) :
+    Span (traffic stop.val 1000 [] []) (earliest (gen cc).next_emission)
+      0 1 (point (sender cc) true) (finish 0 (firstSend cc) true false)
+      (sample cc).launch.data.length 1 := by
   have time : Timed (sender cc) :=
     ⟨by exact (by decide : 0 < 1000000000),by intro tm h; cases h⟩
   have move := reserved_move (initial_valid cc) time rfl 1460#u64 1460#u64 packet.id
@@ -73,10 +74,15 @@ theorem one_tick (cc : Bool) :
   have size : (sample cc).launch.data.length = 1 + (chosen true (firstSend cc)).length := by
     rw [extra_packets]
     cases cc <;> rfl
+  rw [← need,size]
+  nth_rw 1 [need]
+  exact .cons (.cons move (.nil _) (by simp)) (Nat.zero_le _) (fun _ => Nat.zero_le _) (.nil _ _)
+
+theorem one_tick (cc : Bool) :
+    Run stop (gen cc).next_emission [] (point (sender cc) true) (some 0#u64)
+      (finish 0 (firstSend cc) true false) (sample cc).launch.data.length 1 := by
   have channel : Channel 0 1000 [] [] (fun _ => none) := by
     constructor <;> simp
-  rw [← need,size]
-  exact .active (len := 1) channel (by exact (by decide : 1 ≤ 3000000000 - 0 + 1))
-    (.cons (.cons move (.nil _) (by simp)) (Nat.zero_le _) (fun _ => Nat.zero_le _) (.nil _ _))
+  exact .active channel (by exact (by decide : 1 ≤ 3000000000 - 0 + 1)) (first_span cc)
 
 end TcpHostWitness
