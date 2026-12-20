@@ -554,10 +554,11 @@ standard are listed in the file.
   three `BigUint` callers to these results remains open.
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
   [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
-  [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the initial
-  premises, joint log, forecast and a frozen sender at extreme credit.
-  Run `./proofs/mutate-dcqcn.sh` for the
-  semantic mutations. The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
+  [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the joint log and
+  forecast. It proves that the extracted validator accepts the initial
+  generator and a frozen sender at extreme credit.
+  Run `./proofs/mutate-dcqcn.sh` for the semantic mutations.
+  The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
   the precise domains, live gaps and reviewed wiring.
 
 ## Credit flow control

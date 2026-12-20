@@ -156,7 +156,8 @@ remain open, in the resident inventory and the big-integer forecasts.
   suffix uses the first eligible selection on a validated route
   without repeated links. The dense per-flow counts and host sum in
   `future_work` and the payload reservation must supply the checked
-  additions above. The pinned translator fails on the iterator path.
+  additions above. The pinned translator fails on the iterator path
+  at the associated-type constraint on `Iterator::copied`.
 - [Bounds](Bounds.lean) and [Quanta](Quanta.lean) prove the natural-number
   formulas for the first finishing tick, packet count at every prefix
   and allocations through the penultimate executable tick. They allow
@@ -174,9 +175,10 @@ remain open, in the resident inventory and the big-integer forecasts.
 - **Open R2 link.** Relate successful
   `remaining_rate_pacing_ticks`, `rate_packets_within_ticks` and
   `rate_payload_allocations` to these formulas, including their early
-  exits and checked conversions. The extracted `divide_rounding_up`
-  alone requires external templates for `BigUint` and five operations.
-  No such templates or new arithmetic axioms enter the proof.
+  exits and checked conversions. Even with Time's library includes,
+  extracting `divide_rounding_up` produces an external template for
+  conversion from `u8`, addition, subtraction, division and equality
+  on `BigUint`. No such templates or new arithmetic axioms enter the proof.
 
 ## Live witness
 
@@ -185,14 +187,18 @@ remain open, in the resident inventory and the big-integer forecasts.
 ticks and two live CNPs to `DcqcnWitness.captured` and the manifest
 requires `PASS 22 DCQCN steps`. `DcqcnWitness.applies` checks the
 premises on both sides of every live step as well as the bucket,
-status, bound and freeze. [CutWitness](CutWitness.lean) connects the
-initial capture to the admitted generator and token and proves
-that all 22 rows and both arrivals pass `checkTrace`. The origin
-sequences and CNP payload IDs are from the same run's Full CSVs.
-They are fixed in Lean and absent from the sender capture.
+status, bound and freeze. [CutWitness](CutWitness.lean) proves that
+the extracted `sender` accepts the initial generator as active with
+its packet and timer queries (`initial_accepted`). `initial_admitted`
+applies `sender_admitted` to that result and ties the generator and
+token to the capture. All 22 rows and both arrivals pass `checkTrace`.
+The origin sequences and CNP payload IDs come from the same run's
+Full CSVs. They are fixed in Lean and absent from the sender capture.
 `DcqcnWitness.forecast` checks 20 ticks, 20 sends and 19 new descriptors
-at the maximum rate. `frozen_cut` checks the one-packet extreme case
-above, including the overflow that a further deposit would cause.
+at the maximum rate. `frozen_accepted` proves that the extracted validator
+accepts the finished one-packet example as inactive for any packet
+and timer queries. `frozen_cut` derives admission and checks the
+overflow that a further deposit would cause.
 
 ## Reviewed wiring and documented limits
 

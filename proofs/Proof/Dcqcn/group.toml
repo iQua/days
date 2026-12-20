@@ -119,8 +119,10 @@ results = [
   "DcqcnProof.Wire.late_feedback",
   "DcqcnProof.Wire.timer_iff",
   "DcqcnProof.Wire.tick_agrees",
+  "DcqcnWitness.initial_accepted",
   "DcqcnWitness.initial_admitted",
   "DcqcnWitness.logs_checked",
   "DcqcnWitness.forecast",
+  "DcqcnWitness.frozen_accepted",
   "DcqcnWitness.frozen_cut",
 ]

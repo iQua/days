@@ -1,5 +1,5 @@
 import Proof.Dcqcn.Quanta
-import Proof.Source.Bucket
+import Proof.Dcqcn.CoverageSpec
 
 /-! Arithmetic of the three rate bounds in executor/src/validate.rs.
 BigUint expressions are interpreted here as naturals. The recurrence

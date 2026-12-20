@@ -1,7 +1,4 @@
-import Proof.Dcqcn.CoverageSpec
-import Mathlib.Tactic.FieldSimp
-import Mathlib.Tactic.Positivity
-import Mathlib.Tactic.Ring
+import Proof.Source.Bucket
 
 /-! Connect the independent rate source in bits to whole quanta. This
 works both for integral DCQCN rates and for rational open-loop sources.

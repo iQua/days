@@ -14,12 +14,16 @@ namespace DcqcnWitness
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image DcqcnProof
 open LeanGuard.Days.DcqcnEventLog
 
+open RustTime.dcqcn
+
+private def fresh (c : DcqcnControllerConfig) : DcqcnController :=
+  ⟨c, 9223372036854775808#u64, c.initial_rate_bps, c.initial_rate_bps,
+    0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩
+
 private def initial : DcqcnGenerator :=
   ⟨⟨0#u64, 1000#u64, 1000#u64, 20000#u64, 10000000000#u64, 1#u64, 0#u128⟩,
-    ⟨⟨10000000000#u64, 1000000000#u64, 20000000000#u64, 500000000#u64, 1000000000#u64,
-      4611686018427387904#u64, 1000#u64, 4000#u64, 100000#u64, 1#u32, false⟩,
-      9223372036854775808#u64, 10000000000#u64, 10000000000#u64,
-      0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩, 64#u64⟩
+    fresh ⟨10000000000#u64, 1000000000#u64, 20000000000#u64, 500000000#u64, 1000000000#u64,
+      4611686018427387904#u64, 1000#u64, 4000#u64, 100000#u64, 1#u32, false⟩, 64#u64⟩
 
 private def generator : FlowGeneratorState :=
   ⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 3396033057391328846#u64,
@@ -30,6 +34,76 @@ private def packet (id : PayloadId) : Result (Option PacketDescriptor) :=
 
 private def timers (key : PayloadId × U64) : Result Usize :=
   ok (if key.1.val = 0 ∧ key.2.val = 0 then 1#usize else 0#usize)
+
+private theorem fresh_checked (c : DcqcnControllerConfig)
+    (valid : LeanGuard.Days.Dcqcn.validConfig (cfg c)) :
+    c.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state (fresh c) = ok (.Ok ()) := by
+  have cv := validate_refines c
+  rw [ite_eq_left valid] at cv
+  refine ⟨cv, ?_⟩
+  obtain ⟨v, eq, hv⟩ := rate_floor_refines c
+  have steps := (config_bounds valid).2.2.2.2
+  obtain ⟨n, hn, vn⟩ := success (U32.add_spec (x := c.fast_recovery_steps) (y := 1#u32)
+    (by rw [U32.max_eq, show (1#u32).val = 1 from rfl]; omega))
+  simp only [fresh, validate.dcqcn.controller_state, DcqcnController.validate_state, cv,
+    core.result.Result.map_err, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+    alpha_one_eq, hn, DcqcnController.pristine, eq, gt_iff_lt, UScalar.lt_equiv, vn, hv]
+  simp [LeanGuard.Days.Dcqcn.validConfig, cfg] at valid
+  simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+    DcqcnController.Insts.CoreCmpPartialEqDcqcnController.eq,
+    DcqcnControllerConfig.Insts.CoreCmpPartialEqDcqcnControllerConfig.eq]
+  simp only [LeanGuard.Days.Dcqcn.rateFloor, cfg]
+  split_ifs <;> grind only
+
+/-- Run the extracted admission check on the captured initial state. -/
+theorem initial_accepted :
+    validate.dcqcn.sender (BuiltinFn _ _) (BuiltinFn _ _) generator initial
+      500000#u64 packet timers = ok (.Ok true) := by
+  obtain ⟨valid_initial, controller_initial⟩ :=
+    fresh_checked initial.controller.config (by decide +kernel)
+  change validate.dcqcn.controller_state initial.controller = ok (.Ok ()) at controller_initial
+  obtain ⟨sc, esc, vsc⟩ := SourceProof.scale_spec initial.rate.rate_denominator
+  obtain ⟨v, ev, vv⟩ := SourceProof.tick_spec initial.controller.current_rate_bps
+    initial.rate.pacing_interval_ns
+  obtain ⟨t, et, vt⟩ := remaining_eq generator initial.rate.pacing_interval_ns 500000#u64
+    (by decide +kernel)
+  obtain ⟨left, eleft, vleft, -⟩ := success
+    (U64.sub_spec (x := initial.rate.total_bytes) (y := generator.bytes_emitted) (by decide +kernel))
+  have room : validate.dcqcn.credit_room initial.rate.credit_quanta
+      initial.controller.config.maximum_rate_bps initial.rate.pacing_interval_ns t = ok true := by
+    rw [credit_room_eq, vt, U128.max_eq]
+    exact congrArg ok (by decide +kernel)
+  obtain ⟨diff, ediff, vdiff, -⟩ := success (U64.sub_spec
+    (x := generator.next_emission.departure_time_ns) (y := initial.rate.first_pacing_time_ns)
+    (by decide +kernel))
+  obtain ⟨m, em, vm⟩ := success (U64.rem_spec diff (y := initial.rate.pacing_interval_ns)
+    (by decide +kernel))
+  have mod0 : m = 0#u64 := UScalar.eq_of_val_eq (by rw [vm, vdiff]; rfl)
+  have leftSize : left = 20000#u64 := UScalar.eq_of_val_eq (by rw [vleft]; rfl)
+  have size : core.cmp.impls.OrdU64.min initial.rate.packet_size_bytes 20000#u64 = 1000#u64 :=
+    UScalar.eq_of_val_eq (by rw [core.cmp.impls.OrdU64.min_val]; rfl)
+  obtain ⟨o, eco, co⟩ := SourceProof.cost_spec 1000#u64 sc
+  cases o with
+  | none =>
+    simp only [U128.max_eq, vsc] at co
+    exact False.elim ((by decide +kernel : ¬ (2 ^ 128 - 1 < 1000 * 8 * (1 * 1000000000))) co)
+  | some cost =>
+  have add := U128.checked_add_bv_spec initial.rate.credit_quanta v
+  cases eadd : U128.checked_add initial.rate.credit_quanta v with
+  | none =>
+    rw [eadd, U128.max_eq, vv] at add
+    exact False.elim ((by decide +kernel : ¬ (2 ^ 128 - 1 < 0 + 10000000000 * 1000)) add)
+  | some sum =>
+  rw [eadd] at add
+  have fits : sum ≥ cost := by
+    simp only [vsc] at co
+    rw [ge_iff_le, UScalar.le_equiv, add.2.1, vv, co]
+    decide +kernel
+  simp only [validate.dcqcn.sender, valid_initial, controller_initial, esc, ev, et, room,
+    eleft, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.ok_or,
+    SourceProof.status_eq, SourceProof.ne_status, SourceProof.ne_flow, SourceProof.plain_data_eq,
+    size, lift, eco, eadd, fits, ediff, em, mod0, leftSize]
+  simp [initial, generator, packet, timers, BuiltinFn, SourceProof.status, SourceProof.isData, fresh]
 
 /-- The CI capture starts with an admitted generator and the required token. -/
 theorem initial_admitted :
@@ -42,14 +116,11 @@ theorem initial_admitted :
       captured.stop = (500000#u64).val ∧
       Admitted generator initial 500000#u64 ∧
       Token (BuiltinFn _ _) (BuiltinFn _ _) packet timers generator initial := by
-  have admitted : Admitted generator initial 500000#u64 := by
-    refine ⟨rfl, ?_, ?_, rfl, rfl, ?_, fun _ => ?_, ?_, fun _ => ?_, ?_⟩
-    all_goals try unfold DcqcnHostSpec.Room
-    all_goals decide +kernel
-  refine ⟨rfl, rfl, rfl, ?_, rfl, rfl, admitted, ?_⟩
-  · simp only [SourceProof.sender, SourceProof.quanta, admitted.den, Nat.cast_one, one_mul]
-    rfl
-  · exact ⟨⟨0#u64, 0#u64, 1000#u64, false, .Data⟩, rfl, rfl, rfl, rfl, rfl, rfl, 0, rfl⟩
+  have ⟨admitted, pending⟩ := sender_admitted _ _ _ _ generator initial 500000#u64 true
+    rfl (by intro; decide +kernel) initial_accepted
+  refine ⟨rfl, rfl, rfl, ?_, rfl, rfl, admitted, (pending rfl).2⟩
+  simp only [SourceProof.sender, SourceProof.quanta, admitted.den, Nat.cast_one, one_mul]
+  rfl
 
 private def logged (s : Step) (seq : Nat) : Row :=
   let a := s.record
@@ -112,24 +183,50 @@ theorem forecast :
   all_goals dsimp only [r]
   all_goals decide +kernel
 
+private def extreme : DcqcnGenerator :=
+  let rate := 18000000000000000000#u64
+  let c := {initial.controller.config with initial_rate_bps := rate, maximum_rate_bps := rate}
+  ⟨⟨0#u64, 10000000000000000000#u64, 1000#u64, 1000#u64, rate, 1#u64,
+    179999999999999999999999992000000000000#u128⟩, fresh c, 64#u64⟩
+
+private def finished : FlowGeneratorState :=
+  ⟨0#u64, 1#u64, 1000#u64, ⟨.Finished, 0#u64, 0#u64⟩, 5681097222202067744#u64,
+    ⟨0#u64, 0#u64, 0#u64⟩, .Dcqcn extreme⟩
+
+/-- The validator makes no packet or timer query for the finished sender. -/
+theorem frozen_accepted (lookup : PayloadId → Result (Option PacketDescriptor))
+    (events : PayloadId × U64 → Result Usize) :
+    validate.dcqcn.sender (BuiltinFn _ _) (BuiltinFn _ _) finished extreme
+      500000#u64 lookup events = ok (.Ok false) := by
+  obtain ⟨cv, ctrl⟩ := fresh_checked extreme.controller.config (by decide +kernel)
+  change validate.dcqcn.controller_state extreme.controller = ok (.Ok ()) at ctrl
+  obtain ⟨_, sc, -⟩ := SourceProof.scale_spec extreme.rate.rate_denominator
+  obtain ⟨_, ev, -⟩ := SourceProof.tick_spec extreme.controller.current_rate_bps
+    extreme.rate.pacing_interval_ns
+  obtain ⟨t, et, vt⟩ := remaining_eq finished extreme.rate.pacing_interval_ns 500000#u64
+    (by decide +kernel)
+  obtain ⟨left, eleft, vleft, -⟩ := success
+    (U64.sub_spec (x := extreme.rate.total_bytes) (y := finished.bytes_emitted) (by decide +kernel))
+  have zero : left = 0#u64 := UScalar.eq_of_val_eq (by rw [vleft]; rfl)
+  have room : validate.dcqcn.credit_room extreme.rate.credit_quanta
+      extreme.controller.config.maximum_rate_bps extreme.rate.pacing_interval_ns t = ok true := by
+    rw [credit_room_eq, vt, U128.max_eq]
+    exact congrArg ok (by decide +kernel)
+  simp only [validate.dcqcn.sender, cv, ctrl, sc, ev, et, room, eleft, zero,
+    bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.ok_or,
+    SourceProof.status_eq, SourceProof.ne_status]
+  simp [extreme, finished, fresh, SourceProof.status]
+
 /-- A one-packet run cut at 1 ns after a tick at 0. The closing credit
 fits in u128 but a second maximum deposit would overflow. -/
 theorem frozen_cut :
-    let r := 18000000000000000000#u64
-    let dt := 10000000000000000000#u64
-    let c := {initial.controller.config with initial_rate_bps := r, maximum_rate_bps := r}
-    let d : DcqcnGenerator :=
-      ⟨⟨0#u64, dt, 1000#u64, 1000#u64, r, 1#u64, 179999999999999999999999992000000000000#u128⟩,
-        { initial.controller with config := c, current_rate_bps := r, target_rate_bps := r }, 64#u64⟩
-    let g : FlowGeneratorState :=
-      ⟨0#u64, 1#u64, 1000#u64, ⟨.Finished, 0#u64, 0#u64⟩, 5681097222202067744#u64,
-        ⟨0#u64, 0#u64, 0#u64⟩, .Dcqcn d⟩
-    Admitted g d 500000#u64 ∧
-      d.rate.credit_quanta.val = r.val * dt.val - 1000 * 8 * 1000000000 ∧
-      2^128 - 1 < d.rate.credit_quanta.val + r.val * dt.val := by
-  refine ⟨⟨rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩, ?_, ?_⟩
-  all_goals try unfold DcqcnHostSpec.Room
-  all_goals try unfold DcqcnHostSpec.InWindow
-  all_goals decide +kernel
+    let r := extreme.controller.config.maximum_rate_bps
+    let dt := extreme.rate.pacing_interval_ns
+    Admitted finished extreme 500000#u64 ∧
+      extreme.rate.credit_quanta.val = r.val * dt.val - 1000 * 8 * 1000000000 ∧
+      2^128 - 1 < extreme.rate.credit_quanta.val + r.val * dt.val := by
+  have admitted := (sender_admitted _ _ _ _ finished extreme 500000#u64 false rfl
+    (by intro h; cases h) (frozen_accepted packet timers)).1
+  exact ⟨admitted, by decide +kernel, by decide +kernel⟩
 
 end DcqcnWitness
