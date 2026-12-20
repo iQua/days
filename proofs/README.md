@@ -502,6 +502,10 @@ standard are listed in the file.
   [Transitions](Proof/Dcqcn/Transitions.lean) and
   [Validity](Proof/Dcqcn/Validity.lean) prove its feedback, freeze and
   first-decrease entries and that they keep the controller valid.
+- [Guard](Proof/Dcqcn/Guard.lean) proves that every record the
+  specification and the shipped steps write passes LeanGuard's DCQCN row
+  check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
+  `feedback_record_guarded`).
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
   [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`. Run
   `./proofs/mutate-dcqcn.sh` for the semantic mutations. The

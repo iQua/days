@@ -5,6 +5,7 @@ imports = [
   "Proof.Dcqcn.Feedback",
   "Proof.Dcqcn.TickSpec",
   "Proof.Dcqcn.Witness",
+  "Proof.Dcqcn.Guard",
 ]
 checks = [
   { test = "dcqcn_witness", expect = ["PASS 22 DCQCN steps"] },
@@ -51,5 +52,10 @@ results = [
   "DcqcnProof.spec_tick",
   "DcqcnProof.tick_value_parts",
   "DcqcnProof.tick_refines",
+  "DcqcnProof.checkRow_ok",
+  "DcqcnProof.tick_guarded",
+  "DcqcnProof.feedback_guarded",
+  "DcqcnProof.tick_record_guarded",
+  "DcqcnProof.feedback_record_guarded",
   "DcqcnWitness.applies",
 ]

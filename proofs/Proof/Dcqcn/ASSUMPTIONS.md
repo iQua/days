@@ -40,6 +40,15 @@ admission establishes `Admitted` is open (below).
   the rate mirror, the host count, the next token, and, for a full trace,
   the tick record with its bound, counts and freeze flag. `Err` is a time,
   payload-sequence or counter overflow.
+- `tick_guarded` and `feedback_guarded` (in [Guard](Guard.lean)) show that
+  every record of `DcqcnHostSpec.tick` and `DcqcnHostSpec.feedback` from a
+  valid controller passes LeanGuard's row check
+  (`LeanGuard.Days.DcqcnEventLog.checkRow`) at an event of the matching
+  phase, a tick below the largest time. `tick_record_guarded` and
+  `feedback_record_guarded` compose them with the step theorems: every
+  record the shipped steps write passes the row check at its own key, node
+  and flow. The event phase (1 for a pacing timer, 0 for an arrival) is the
+  dispatcher's (`event_phase_refines`, Time group).
 - `on_feedback_refines`, `settle_refines` and `first_decrease_refines` are
   the controller entries ported from the protocol campaign
   (`proof/protocols` at `97493f6f`); `successors_valid` keeps
@@ -89,6 +98,12 @@ step theorem's; its replay over all rows is LeanGuard's
   (its parts: `successors_valid` for the controller, `Rate.tick_consistent`
   for the pacer); the validator's reservation for CNPs that resident data
   can still trigger (`live_dcqcn_cnp_flows`) and the run-level data count.
+- **Open (bridge, trace level):** `DcqcnEventLog.stepRow`'s per-flow
+  continuity (each row's before-state is the previous after-state, nothing
+  after the freeze) and the grid check, and `LeanGuard.Days.DcqcnWitness`'s
+  origin and spacing pins, are not related to the specification by a
+  theorem; the step theorems give the continuity of a single flow's
+  controller.
 - **Open (R2):** the num-bigint tick bounds `remaining_rate_pacing_ticks`,
   `rate_packets_within_ticks` and `rate_payload_allocations` against
   `SourceSpec.Rate.RemainingTicks`.
