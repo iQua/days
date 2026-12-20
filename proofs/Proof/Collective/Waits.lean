@@ -718,7 +718,7 @@ theorem top_nodup {G : Type} {GI : scenario.compile.entries.Groups G} {groups : 
 
 /-! ## The entry against the specification -/
 
-/-- **The walk's model is the specification.** For a plan the walk theorems admit, a dependent
+/-- **The walk's model is the specification.** For a plan that meets the walk's premises, a dependent
 `g` and any host `h`, the top walk collects exactly `Local P g h` and `Inbound P g h`, each once,
 and the inbound bytes are their sum. -/
 theorem model_waits {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
