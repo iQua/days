@@ -462,10 +462,16 @@ tick. It also states the host queue's injection order.
   [RateAdmitted](Proof/Source/RateAdmitted.lean) prove the validator admits
   only consistent generators with the steps' premises and the remaining
   packet counts; [Preserve](Proof/Source/Preserve.lean) proves each step
-  keeps them. The [ledger](Proof/Source/ASSUMPTIONS.md) lists the wiring,
-  the one documented limit and the two open items (lowering and the
-  remaining-tick bounds).
-- `tests/source_witness.rs` feeds nine captured steps of two real runs to
+  keeps them. [Lowering](Proof/Source/Lowering.lean) proves that the
+  extracted `scenario::compile::packet_count` is the validator's constant
+  total and that the fresh constant source lowering builds passes the
+  three constant checks and starts as `SourceSpec.Constant.start`
+  (`lowering_admitted`). The [ledger](Proof/Source/ASSUMPTIONS.md) lists
+  the wiring, the one documented limit and the open items (the
+  remaining-tick bounds and the constant replay's agreement with
+  LeanGuard).
+- `tests/source_witness.rs` feeds nine captured steps of two real runs,
+  and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
 

@@ -9,6 +9,7 @@ imports = [
   "Proof.Source.Admit",
   "Proof.Source.RateAdmitted",
   "Proof.Source.Preserve",
+  "Proof.Source.Lowering",
   "Proof.Source.Witness",
 ]
 checks = [
@@ -53,6 +54,15 @@ results = [
   "SourceProof.rate_remaining_ok",
   "SourceProof.rate_token_ok",
   "SourceProof.rate_admitted",
+  "SourceProof.count_eq",
+  "SourceProof.count_spec",
+  "SourceProof.start_consistent",
+  "SourceProof.shape_accepts",
+  "SourceProof.remaining_accepts",
+  "SourceProof.recurrence_first",
+  "SourceProof.emission_accepts",
+  "SourceProof.fresh_admitted",
+  "SourceProof.lowering_admitted",
   "SourceSpec.Constant.emit_consistent",
   "SourceSpec.Constant.remaining_step",
   "SourceSpec.Rate.tick_consistent",

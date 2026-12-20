@@ -66,6 +66,41 @@ checkpoints and image-API generators.
   call sites and the closures that look up image packets and initial events
   are reviewed wiring.
 
+## Lowering
+
+- `lowering_admitted` (in [Lowering](Lowering.lean)) proves that a
+  `TrafficKind::Constant` flow lowers to a generator the validator admits.
+  `scenario::compile::packet_count` (the shipped function, extracted in
+  the Endpoints group) equals the validator's `constant_total` of the
+  lowered generator (`count_eq`), and the fresh state passes
+  `constant_shape`, `constant_remaining` (returning that count) and
+  `constant_emission`, is `SourceSpec.Constant.Consistent` before its first
+  emission with `Remaining` equal to the count, and starts as
+  `SourceSpec.Constant.start` (`fresh_admitted`).
+- Premises, each established outside the theorem:
+  - positive interval and packet size: refused while parsing the traffic
+    (`compile.rs`, the zero-interval refusal of `PacketDistribution`
+    traffic and `constant_packet_size_bytes`); configuration parsing is
+    outside the claim;
+  - a duration end and byte count within `u64`:
+    `validate_input_bounds` refuses the flow before lowering (two checked
+    operations, reviewed);
+  - the lowered state itself (`lowered` and `Fresh`): the struct literal
+    copying the traffic key into the `ConstantGenerator`, zero counters,
+    and the first emission, `Finished` at time 0 when the count is zero and
+    otherwise `Scheduled` at `initial_delay_ns` with a fresh `Data` packet
+    of the packet size and one `PacketArrival` at that time, are reviewed
+    wiring in the lowering loop, as are the payload identity's freshness
+    and `validate_scheduled_payload_sequence`, which every scheduled
+    generator kind shares.
+- The first departure is scheduled even when it lies beyond the scenario
+  stop; the specification's `start` and `Consistent` allow this, and the
+  run never dispatches it.
+- Stage notifies and compute intervals are also `FlowGeneratorKind::Constant`
+  generators, but validation skips the constant checks for them
+  (`validate_compute_stage` and `validate_notify_timer` own them); they
+  belong to the stage row (S1).
+
 ## Caller obligations and limits
 
 - The handlers in `scalar/host.rs` resolve the generator by flow
@@ -86,22 +121,20 @@ checkpoints and image-API generators.
   grows by at most one tick per tick, so the limit needs an imported credit
   or a tick credit (`rate · interval`) within a factor of the remaining
   ticks of `u128::MAX`.
-- **Open (H1 remainder).** Lowering (`src/scenario/compile.rs`) is not
-  proved to build admitted constant sources (`SourceSpec.Constant.Consistent`
-  with no emissions, the matching initial packet and first event).
-  Validation runs before every execution, so a lowered source reaches the
-  steps only through `constant_admitted`. Lowering never builds a `Rate`
-  generator.
-- **Open (H1 remainder).** The remaining pacing-tick and executable-packet
-  bounds (`remaining_rate_pacing_ticks`, `rate_packets_within_ticks`,
-  `rate_payload_allocations`, in `num-bigint`) are not proved against
-  `SourceSpec.Rate.RemainingTicks`. They size device capacity and the
-  payload sequence space; the proved steps return `Err` on a payload
-  sequence or counter overflow instead of taking a wrong step.
-- **Open (H1 remainder).** `Sources.lean` replays the captured constant
-  senders with its private `Source.step`; no theorem relates it to
-  `SourceSpec.Constant.emit`, so the constant capture is tested
-  (`leanguard_capture_transport`), not proved.
+- Lowering never builds a `Rate` generator.
+- **Open, in the DCQCN row.** The remaining pacing-tick and
+  executable-packet bounds (`remaining_rate_pacing_ticks`,
+  `rate_packets_within_ticks`, `rate_payload_allocations`, in
+  `num-bigint`) against `SourceSpec.Rate.RemainingTicks`; lowered DCQCN
+  flows are their only TOML-reachable callers. They size device capacity
+  and the payload sequence space; the proved steps return `Err` on a
+  payload sequence or counter overflow instead of taking a wrong step.
+- **Open.** `Sources.lean` replays the captured constant senders with
+  `Source.step`, now public; no theorem relates it to
+  `SourceSpec.Constant.emit` yet, because its argument types `Source` and
+  `Sender` are private structures whose values another module cannot
+  build. The constant capture is tested (`leanguard_capture_transport`),
+  not proved.
 
 ## Checks
 
@@ -111,7 +144,11 @@ checkpoints and image-API generators.
   `SourceWitness.captured`; `SourceWitness.applies` proves each is the
   specification's step from a state meeting the premises. The
   [manifest](group.toml) pins `PASS 9 source steps`.
+- The same witness requires each lowered constant source of the FIFO run
+  to meet the premises of `lowering_admitted` and to start as
+  `SourceSpec.Constant.start` with no emissions.
 - `proofs/mutate-source.sh` changes the exclusive duration end, the
-  credit comparison, the data injection rule and the stopped-admission
-  bound; each must fail in the named theorem (`constant_refines`,
-  `spend_spec`, `data_before_eq`, `emission_ok`).
+  inclusive scenario stop of the step (`next <= stop_time_ns`), the credit
+  comparison, the data injection rule and the stopped-admission bound;
+  each must fail in the named theorem (`constant_refines` for the first
+  two, `spend_spec`, `data_before_eq`, `emission_ok`).
