@@ -1845,6 +1845,12 @@ fn validate_credit<'image>(
             }
             if !reserved.fits(&queue.drop_mark, queue.queue_capacity_packets) {
                 return Err(ValidationError::new(match queue.drop_mark {
+                    crate::DropMarkPolicy::TailDrop if reserved.bytes > u128::from(u64::MAX) => {
+                        format!(
+                            "switch node {:?} queue {queue_index} credited TailDrop byte reservation exceeds u64::MAX ({} bytes)",
+                            owner.id, reserved.bytes
+                        )
+                    }
                     crate::DropMarkPolicy::TailDrop => format!(
                         "switch node {:?} queue {queue_index} capacity {} packets is below sum of credited input pools ({} units); credited switch queues must be lossless",
                         owner.id, queue.queue_capacity_packets, reserved.packets

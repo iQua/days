@@ -1,0 +1,46 @@
+seed = 23
+duration = 100.0
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
+hosts = [0, 1, 2, 3]
+
+[switch]
+port_rate = 9000000000000000000
+capacity = 3
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 3000
+
+[link.credit]
+initial_credits = 1
+unit_bytes = 6148914691236517206
+coalesce_units = 1
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 6148914691236517205
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 6148914691236517205, high = 6148914691236517205 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[1, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 6148914691236517205
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 6148914691236517205, high = 6148914691236517205 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[2, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 6148914691236517206
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 6148914691236517206, high = 6148914691236517206 }

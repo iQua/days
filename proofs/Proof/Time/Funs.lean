@@ -11130,7 +11130,7 @@ def validate.credit.Reservation.include
   ok { packets := i, bytes := i3 }
 
 /-- [days_executor::validate::credit::{days_executor::validate::credit::Reservation}::fits]:
-    Source: 'executor/src/validate/credit.rs', lines 188:4-193:5 -/
+    Source: 'executor/src/validate/credit.rs', lines 188:4-197:5 -/
 def validate.credit.Reservation.fits
   (self : validate.credit.Reservation) (policy : model.DropMarkPolicy)
   (capacity : Std.U64) :
@@ -11139,16 +11139,22 @@ def validate.credit.Reservation.fits
   match policy with
   | model.DropMarkPolicy.TailDrop =>
     if capacity = 0#u64
-    then ok true
+    then
+      let i ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+      ok (self.bytes <= i)
     else
       let i ← lift (core.convert.num.FromU128U64.from capacity)
-      ok (self.packets <= i)
+      if self.packets <= i
+      then
+        let i1 ← lift (core.convert.num.FromU128U64.from core.num.U64.MAX)
+        ok (self.bytes <= i1)
+      else ok false
   | model.DropMarkPolicy.EcnRamp ramp =>
     let i ← lift (core.convert.num.FromU128U64.from ramp.capacity_bytes)
     ok (self.bytes <= i)
 
 /-- [days_executor::validate::credit::uncovered]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 204:4-213:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 208:4-217:1 -/
 @[rust_loop]
 def validate.credit.uncovered_loop
   {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
@@ -11211,7 +11217,7 @@ def validate.credit.uncovered_loop
 partial_fixpoint
 
 /-- [days_executor::validate::credit::uncovered]:
-    Source: 'executor/src/validate/credit.rs', lines 196:0-213:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 200:0-217:1 -/
 @[reducible]
 def validate.credit.uncovered
   {T0 : Type _} {T1 : Type _} {T2 : Type _} {T3 : Type _}
@@ -11232,7 +11238,7 @@ def validate.credit.uncovered
     declared 1#usize
 
 /-- [days_executor::validate::credit::shortfall]:
-    Source: 'executor/src/validate/credit.rs', lines 215:0-222:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 219:0-226:1 -/
 def validate.credit.shortfall
   (egress : image.CreditEgressState) (max_bytes : Std.U64) :
   Result (Option Std.U64)
@@ -11243,7 +11249,7 @@ def validate.credit.shortfall
   else ok none
 
 /-- [days_executor::validate::credit::frame]:
-    Source: 'executor/src/validate/credit.rs', lines 229:0-237:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 233:0-241:1 -/
 def validate.credit.frame
   (size : Std.U64) (header : image.CreditReturnHeader) :
   Result (core.result.Result Unit validate.credit.FrameError)
@@ -11256,7 +11262,7 @@ def validate.credit.frame
     else ok (core.result.Result.Ok ())
 
 /-- [days_executor::validate::credit::returned]:
-    Source: 'executor/src/validate/credit.rs', lines 241:0-255:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 245:0-259:1 -/
 def validate.credit.returned
   {T0 : Type _} {T1 : Type _}
   (coreopsfunctionFnT0TupleNodeIdNodeIdLinkIdOptionU32Inst :
@@ -11280,7 +11286,7 @@ def validate.credit.returned
     ok (true, units1, count1)
 
 /-- [days_executor::validate::credit::sent]:
-    Source: 'executor/src/validate/credit.rs', lines 257:0-259:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 261:0-263:1 -/
 def validate.credit.sent
   (egress : image.CreditEgressState) (size : Std.U64) (units : Std.U128) :
   Result Std.U128
@@ -11290,7 +11296,7 @@ def validate.credit.sent
   units + i1
 
 /-- [days_executor::validate::credit::downstream]:
-    Source: 'executor/src/validate/credit.rs', lines 262:0-270:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 266:0-274:1 -/
 def validate.credit.downstream
   (ingress : image.CreditIngressState) (total : Std.U128) :
   Result ((core.result.Result Unit Unit) × Std.U128)
@@ -11321,7 +11327,7 @@ def validate.credit.downstream
     ok (r1, total)
 
 /-- [days_executor::validate::credit::conservation]:
-    Source: 'executor/src/validate/credit.rs', lines 277:0-294:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 281:0-298:1 -/
 def validate.credit.conservation
   (egress : image.CreditEgressState) (forward : Std.U128)
   (occupied_and_pending : Std.U128) (returning : Std.U128) :
@@ -11363,7 +11369,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8828:0-8831:1 -/
+    Source: 'executor/src/validate.rs', lines 8834:0-8837:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -11381,7 +11387,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6072:4-6075:5 -/
+    Source: 'executor/src/validate.rs', lines 6078:4-6081:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -11416,7 +11422,7 @@ def validate.pfc.forecast.crossing
   validate.pfc.forecast.crossing_loop route controlled 0#usize
 
 /-- [days_executor::validate::credit::direction]: loop 1:
-    Source: 'executor/src/validate/credit.rs', lines 349:8-353:9 -/
+    Source: 'executor/src/validate/credit.rs', lines 353:8-357:9 -/
 @[rust_loop]
 def validate.credit.direction_loop0_loop0
   {R : Type _} {T4 : Type _}
@@ -11460,7 +11466,7 @@ def validate.credit.direction_loop0_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::credit::direction]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 340:4-358:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 344:4-362:1 -/
 @[rust_loop]
 def validate.credit.direction_loop0
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
@@ -11514,7 +11520,7 @@ def validate.credit.direction_loop0
 partial_fixpoint
 
 /-- [days_executor::validate::credit::direction]:
-    Source: 'executor/src/validate/credit.rs', lines 330:0-358:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 334:0-362:1 -/
 @[reducible]
 def validate.credit.direction
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
@@ -11537,7 +11543,7 @@ def validate.credit.direction
     group position frames 0#usize
 
 /-- [days_executor::validate::credit::work]:
-    Source: 'executor/src/validate/credit.rs', lines 298:0-328:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 302:0-332:1 -/
 def validate.credit.work
   {R : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
   (coreopsfunctionFnMutRTupleOptionSharedAPacketDescriptorInst :
@@ -11592,7 +11598,7 @@ def validate.credit.work
       Std.U64 (core.convert.FromSame validate.CountError) residual
 
 /-- [days_executor::validate::credit::host_events]: loop 0:
-    Source: 'executor/src/validate/credit.rs', lines 368:4-373:5 -/
+    Source: 'executor/src/validate/credit.rs', lines 372:4-377:5 -/
 @[rust_loop]
 def validate.credit.host_events_loop
   {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
@@ -11622,7 +11628,7 @@ def validate.credit.host_events_loop
 partial_fixpoint
 
 /-- [days_executor::validate::credit::host_events]:
-    Source: 'executor/src/validate/credit.rs', lines 360:0-375:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 364:0-379:1 -/
 @[reducible]
 def validate.credit.host_events
   {T0 : Type _} (coreopsfunctionFnT0TupleU32U64Inst : core.ops.function.Fn T0
@@ -11905,7 +11911,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7636:0-7640:1 -/
+    Source: 'executor/src/validate.rs', lines 7642:0-7646:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -12010,7 +12016,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9365:0-9377:1 -/
+    Source: 'executor/src/validate.rs', lines 9371:0-9383:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -12033,7 +12039,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6063:4-6068:5
+    Source: 'executor/src/validate.rs', lines 6069:4-6074:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -13515,7 +13521,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2146:0-2161:1
+    Source: 'executor/src/validate.rs', lines 2152:0-2167:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -13635,7 +13641,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2175:18-2175:76 -/
+    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -13645,7 +13651,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2175:18-2175:76 -/
+    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -13656,7 +13662,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2166:0-2177:1
+    Source: 'executor/src/validate.rs', lines 2172:0-2183:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -14752,7 +14758,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6188:4-6197:5 -/
+    Source: 'executor/src/validate.rs', lines 6194:4-6203:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -14840,7 +14846,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6179:0-6199:1 -/
+    Source: 'executor/src/validate.rs', lines 6185:0-6205:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))

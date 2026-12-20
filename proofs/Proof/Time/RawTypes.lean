@@ -1925,7 +1925,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 8226:0-8230:1 -/
+    Source: 'executor/src/validate.rs', lines 8232:0-8236:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -2006,28 +2006,28 @@ structure validate.credit.Reservation where
   bytes : Std.U128
 
 /-- [days_executor::validate::credit::FrameError]
-    Source: 'executor/src/validate/credit.rs', lines 224:0-227:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 228:0-231:1 -/
 @[discriminant isize]
 inductive validate.credit.FrameError where
 | Size : validate.credit.FrameError
 | Empty : validate.credit.FrameError
 
 /-- [days_executor::validate::credit::BalanceError]
-    Source: 'executor/src/validate/credit.rs', lines 272:0-275:1 -/
+    Source: 'executor/src/validate/credit.rs', lines 276:0-279:1 -/
 @[discriminant isize]
 inductive validate.credit.BalanceError where
 | Overflow : validate.credit.BalanceError
 | Mismatch : Std.U128 → validate.credit.BalanceError
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 8814:0-8817:1 -/
+    Source: 'executor/src/validate.rs', lines 8820:0-8823:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
 | Frames : validate.CountError
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 6057:0-6060:1 -/
+    Source: 'executor/src/validate.rs', lines 6063:0-6066:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
@@ -2132,7 +2132,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2175:18-2175:76 -/
+    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 

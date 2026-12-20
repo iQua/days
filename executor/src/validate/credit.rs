@@ -187,7 +187,11 @@ impl Reservation {
 
     pub(super) fn fits(&self, policy: &DropMarkPolicy, capacity: u64) -> bool {
         match policy {
-            DropMarkPolicy::TailDrop => capacity == 0 || self.packets <= u128::from(capacity),
+            DropMarkPolicy::TailDrop => {
+                // The queue always tracks its byte depth, even with no packet limit.
+                (capacity == 0 || self.packets <= u128::from(capacity))
+                    && self.bytes <= u128::from(u64::MAX)
+            }
             DropMarkPolicy::EcnRamp(ramp) => self.bytes <= u128::from(ramp.capacity_bytes),
         }
     }
