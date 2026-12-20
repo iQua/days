@@ -92,6 +92,6 @@ checkpoints and image-API generators.
   specification's step from a state meeting the premises. The
   [manifest](group.toml) pins `PASS 9 source steps`.
 - `proofs/mutate-source.sh` changes the exclusive duration end, the
-  inclusive stop, the credit comparison, the short last packet, the data
-  injection rule and the stopped-admission bound; each must fail in the
-  named theorem.
+  credit comparison, the data injection rule and the stopped-admission
+  bound; each must fail in the named theorem (`constant_refines`,
+  `spend_spec`, `data_before_eq`, `emission_ok`).
