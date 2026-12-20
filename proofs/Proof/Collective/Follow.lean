@@ -162,7 +162,7 @@ theorem entryDepth_le {depth : String → Nat} {xs : List String} {fuel : Nat} :
     entryDepth depth xs ≤ fuel ↔ ∀ nm ∈ xs, depth nm < fuel := by
   induction xs with
   | nil => simp [entryDepth]
-  | cons x xs ih => simp [entryDepth, ih, Nat.succ_le_iff]
+  | cons x xs ih => simp [entryDepth, ih]
 
 /-- Facts needed at a single walk. The initial group can be unnamed. After following an
 edge, the named parent's facts come from the plan. -/
