@@ -43,9 +43,9 @@ pub(in crate::scalar) fn start(
     node: NodeId,
     payload: PayloadId,
 ) -> Result<PacketDescriptor, ExecutionError> {
-    let packet = packets
-        .get_mut(payload)
-        .ok_or(ExecutionError::UnknownPacket(payload))?;
+    let Some(packet) = packets.get_mut(payload) else {
+        return Err(ExecutionError::UnknownPacket(payload));
+    };
     packet.transmitters = packet
         .transmitters
         .checked_add(1)
@@ -63,9 +63,9 @@ pub(in crate::scalar) fn finish(
     payload: PayloadId,
     partitioned: bool,
 ) -> Result<(), ExecutionError> {
-    let packet = packets
-        .get_mut(payload)
-        .ok_or(ExecutionError::UnknownPacket(payload))?;
+    let Some(packet) = packets.get_mut(payload) else {
+        return Err(ExecutionError::UnknownPacket(payload));
+    };
     packet.transmitters =
         packet
             .transmitters
@@ -88,9 +88,9 @@ pub(in crate::scalar) fn terminal(
     packets: &mut impl Store,
     payload: PayloadId,
 ) -> Result<(), ExecutionError> {
-    let packet = packets
-        .get_mut(payload)
-        .ok_or(ExecutionError::UnknownPacket(payload))?;
+    let Some(packet) = packets.get_mut(payload) else {
+        return Err(ExecutionError::UnknownPacket(payload));
+    };
     packet.terminal = true;
     if packet.transmitters == 0 {
         packets.remove(payload);

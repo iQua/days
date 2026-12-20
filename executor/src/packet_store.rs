@@ -294,12 +294,11 @@ impl<V> Slab<V> {
                 let mut next = (hole + 1) & mask;
                 while self.buckets[next].slot != EMPTY {
                     let home = bucket_of(self.buckets[next].payload, self.shift);
-                    let stays = if hole <= next {
-                        hole < home && home <= next
-                    } else {
-                        hole < home || home <= next
-                    };
-                    if !stays {
+                    // Distances from the hole, cyclically: the home stays in (hole, next] when
+                    // its distance is positive and at most the next bucket's.
+                    let to_home = home.wrapping_sub(hole) & mask;
+                    let to_next = next.wrapping_sub(hole) & mask;
+                    if to_home == 0 || to_home > to_next {
                         self.buckets[hole] = self.buckets[next];
                         hole = next;
                     }
