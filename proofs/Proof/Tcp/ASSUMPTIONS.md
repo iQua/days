@@ -1,16 +1,19 @@
-# TCP (H4a, H4b)
+# TCP (H4a, H4b, H4c)
 
-The claim covers the congestion controller of a Days TCP sender
-(`executor/src/tcp.rs`), the receiver's range merge
-(`executor/src/scalar.rs::tcp_receive_range`), the sender's segment ledger
-(`executor/src/tcp_ledger.rs::{record, acknowledge}`) and validation's TCP
-checks (`executor/src/validate/tcp.rs`), on every admitted state and every
-input. The [controller specification](Spec.lean) is written from RFC 5681
-§§3.1–3.2, RFC 6582 §3.2, RFC 9438 §4 and RFC 6298 §§2, 5; the
-[byte-stream specification](Stream.lean) from RFC 9293 §§3.3.1, 3.10.7.4 and
-RFC 1122 §4.2.2.15. Both list the documented Days differences. The functions
-are part of the [Time extraction](../Time/roots). The
-[threat model](../../THREAT_MODEL.md) applies.
+The claim covers Days TCP v1 at the sender and receiver, including
+checkpoint admission, seeding, congestion control, recovery, ordered send
+plans, replies, timer decisions and finite-run demand. It applies to
+admitted inputs regardless of their producer. The separate log claim
+starts from the initial state expected by LeanGuard.
+
+The [controller specification](Spec.lean) follows RFC 5681 §§3.1–3.2,
+RFC 6582 §3.2, RFC 9438 §4 and RFC 6298 §§2, 5. The
+[byte-stream specification](Stream.lean) follows RFC 9293 §§3.3.1, 3.10.7.4
+and RFC 1122 §4.2.2.15. The [host specification](Host.lean) combines them
+with the Days TCP profile and executor semantics. Each lists the
+differences from the standards. The shipped functions are part of the
+[Time extraction](../Time/roots). The [threat model](../../THREAT_MODEL.md)
+applies.
 
 ## The results
 
@@ -55,6 +58,50 @@ are part of the [Time extraction](../Time/roots). The
   `attempt_bound_spec` compute `TcpStream.triggers`, `installBound` and
   `attemptBound` and refuse exactly the bounds above 64 bits.
 
+## Host and import results (H4c)
+
+- [Bank](Bank.lean) and [Image](Image.lean) prove the outer
+  `acknowledge_segments`, `seed_segment`, `normalize_image` and the
+  two passes of `seed_image`. The latter uses the extracted `seed` loop
+  shared by whole-image and owner-local imports. The proofs cover absent
+  flows, creation, removal, empty images, conflicting lengths and the
+  suffix of a straddling predecessor. [ImportValid](ImportValid.lean)
+  derives the tiled outstanding interval after admission. At or above
+  the next offset only the scheduled reservation may remain.
+- [Admission](Admission.lean), [Index](Index.lean), [Limits](Limits.lean)
+  and [Status](Status.lean) connect the byte and flight comparisons, the
+  entire per-flow packet pass, ledger lookup, earliest instant, sibling
+  lookup, per-flow ACK counts, extra triggers and checked capacity to
+  their specifications. The generation check includes the starting
+  generation. A scheduled flow pays for every imported ACK through stop.
+- [Initial](Initial.lean) and `Host.initial_record` consume the scheduled
+  packet, or reject a mismatched reservation. [Arrival](Arrival.lean)
+  proves the receiver delta and the reply, including an ACK for a duplicate
+  or a gap. The reply echoes the attempt's byte count and timestamp.
+  `end_of_import` and `batch_range` supply the end bound.
+- [Dispatch](Dispatch.lean) proves the ACK step, including stale, clipped,
+  duplicate and advancing ACKs, the update with the old flight and a
+  positive sample, the recovery point, partial recovery, cancellation,
+  ledger trim and append of the Full record. `Host.effect` gives the
+  exact stage-completion and plan decisions. [Expire](Expire.lean)
+  selects the first matching active attempt and deadline in the table.
+  A miss has no TCP effect. A hit clears the timer, uses the expired
+  timer's RTO for backoff and requests the gap at the cumulative ACK.
+- [Send](Send.lean) proves the ordered selection, preparation and ledger
+  writes. The selected retry uses the stored length at the current gap.
+  It precedes new data. The window rule permits one new segment in
+  recovery, a short Reno segment or a complete CUBIC segment or flow tail.
+  [Holding](Holding.lean) preserves the scheduled offset, size and
+  timer exclusion through intervening ACKs and retries.
+  [Clock](Clock.lean) preserves timer validity, including when later
+  sends leave the old timer armed. [Deadline](Deadline.lean) gives
+  the checked deadline error and exact partial writes.
+- [Publish](Publish.lean) threads the ordered sink through all descriptors
+  up to the first error. [Enqueue](Enqueue.lean) proves successful
+  publication followed by the queue-head claim and the exact stamped
+  children, timer first. `Host.commit` projects retirement to the old
+  target, attempt and deadline before any replacement is installed.
+
 ## The domain
 
 - Controller: `Control.Admitted` (a positive MSS; for CUBIC
@@ -69,52 +116,97 @@ are part of the [Time extraction](../Time/roots). The
 - Ledger: `Ledger.Admitted una nxt` = `QueueAdmitted` (no segment below
   `una`, the segments below `nxt` tile `[una, nxt)`), every entry a TCP data
   descriptor recorded under its own sequence number, every length positive.
-  Validation establishes `QueueAdmitted` (`ledger_cover_admitted` on the
-  ledger normalized by `acknowledge` at `una`, `acknowledge_keys`); the data
-  and length facts come from checkpoint seeding (`seed_segment` records only
-  `TcpData` under its header sequence; validation refuses empty packets),
-  which is reviewed glue.
-- Inputs are arbitrary 64-bit words.
+  `Host.source_of_checks` and `Host.import_valid` derive this domain
+  from packet checks, seeding, normalization and coverage. The additional
+  `Host.Tiled` condition tracks the reservation across trimming and recording.
+- The sender checks require a positive total, MSS, ACK size and RTO,
+  matching controller MSS, the admitted controller above, emitted bytes
+  equal to the next sequence, ACK ≤ next sequence ≤ total and an
+  outstanding count equal to their difference. An active timer has a
+  positive RTO, the current generation and the current ACK as its sequence
+  on a nonempty flight. Its attempt may precede the most recent send.
+  `Valid`, `Timed` and `Holding` state the facts used at each call.
+  ACK headers may contain arbitrary 64-bit words.
 
-## Library contract
+## Runtime bounds
 
-`MapContract` states what `BTreeMap<u64, PacketDescriptor>` provides through
-the `Segments` trait: a sorted association list whose keys fit 64 bits;
-`split_off k` splits at `k`; `pop_last` removes the last entry; `get` and
-`insert` look up and replace by key, keeping sequence order
-(`TcpStream.record`); `first_from k` returns the first entry at or after `k`.
-This contract is in the trusted base for `BTreeMap`. It is satisfiable:
-`MapModel.contract` proves that a sorted association list
-([MapModel](MapModel.lean)) meets it, and `CheckStream.lean` replays the
-witness through that model.
+[Prefix](Prefix.lean) and [Checked](Checked.lean) bound the attempts and
+new timer generations in any inclusive prefix of a flow, including the
+next batch's demand before checking its counters. [Projection](Projection.lean)
+maps release, initial send, ACK and timeout decisions to `Move`.
+`Runtime.batch_point` ties demand to actual batch length and generation.
+No per-instant installation count or bound on duplicate ACKs is assumed.
 
-## Caller obligations (H4c)
+- [Tick](Tick.lean) permits an arbitrary number of ordered arrivals and
+  expiries at an instant. If an arrival leaves a due timer in place,
+  the matching expiry can use the retry and installation it left unused.
+  The new timer is strictly later. [Span](Span.lean) charges a single
+  opening, even if it occurs after the first pending instant.
+- [Observations](Observations.lean) computes the imported classification.
+  [Channel](Channel.lean) uses positive nonoverlapping final reverse-link
+  services and the exclusion interval of an in-service sibling to prove
+  that a newly serialized ACK cannot share a credited slot.
+  [Bound](Bound.lean) also covers an empty horizon, a scheduled event
+  past stop and a finished stream.
+- [Resources](Resources.lean) connects the checked payload and origin
+  reservations to space for a batch, given the current cursor and the
+  host's aggregate usage. Attempts include the scheduled first packet.
+  Its preallocated ID consumes no new cursor slot.
 
-The host handlers in `executor/src/scalar/host.rs` supply the inputs and the
-order of calls; these are reviewed, not yet proved:
+## Library and caller contracts
 
-- `host_tcp_ack_arrival` calls `update_rto_ns` and `on_new_ack` with the RTT
-  sample `max(now − echoed send time, 1)`, the flight before the ACK and the
-  cumulative acknowledgment `min(ack, next_sequence)` when it advances
-  `highest_ack`, then `acknowledge_segments` at that acknowledgment; for an
-  ACK equal to `highest_ack` with data outstanding it calls
-  `on_duplicate_ack(bytes_in_flight, now)` and, when it returns true,
-  `set_recovery_high_sequence(next_sequence)`.
-- `host_retransmission_timeout` calls `on_timeout(bytes_in_flight, now)` then
-  `set_recovery_high_sequence(next_sequence)`, and backs off the RTO as
-  `min(2 × timer RTO, 60 s)` (`TcpSpec.backoff`).
-- `host_tcp_data_arrival` calls `tcp_receive_range` with the segment's
-  sequence and its end, which the sender keeps within the flow's bytes.
-- `prepare_tcp_attempts` records each sent segment with `seed_segment`: a
-  fresh one at `next_sequence` (`record_fresh`), a retransmission at a
-  recorded sequence with the recorded length (`record_retransmit`;
-  `segment_at_ack` gives the segment at the cumulative ACK). The burst plan,
-  the retry choice and timer arm, replacement and retirement are H4c's
-  sender step.
-- The validator's finite-run bounds are counts; that each trigger installs
-  at most one timer and adds at most one window fragment and one
-  retransmission is an H4c obligation on the handlers.
-- The constructors receive the flow's MSS from the compiler.
+- `Ledger.MapContract` treats each `BTreeMap<u64, PacketDescriptor>` as a
+  sorted association list with word keys, split, last removal, lookup,
+  insertion, emptiness and first-at-or-after. `Bank.Contract` treats
+  the outer `BTreeMap` as a map of these queues with empty construction,
+  emptiness, lookup, mutable writeback, entry-or-default and removal.
+  [MapModel](MapModel.lean) and [BankModel](BankModel.lean) exhibit
+  implementations and prove both contracts. The Rust library and its
+  adapters are trusted at these interfaces.
+- The host and validator bind indexed tables, per-flow subsequences,
+  packet IDs, owners, routes and generator kinds consistently. Generators
+  are unique by flow and packet IDs are unique. The iterators in
+  `Bank.Reads` enumerate the supplied image in order. The ACK index
+  selects remote ACK arrivals at the flow's sender, binary search
+  returns the matching key, and the count callback reads the folded
+  entry or the empty default. Scheduled data has the validated ID, time,
+  sequence and length. Data sizes are positive.
+- The surrounding executor supplies representable vector lengths and
+  allocation, node-strided IDs, remaining node and observation counters,
+  queue views, packet storage and record sinks. The payload and origin
+  budgets include other flows' use. The header and descriptor refer to
+  the same packet. The caller binds stage callbacks and observation mode
+  and invokes the extracted steps in the order in `scalar/host.rs`.
+  These bindings, the outer table adapters and diagnostic formatting
+  are reviewed wiring.
+- Dispatch supplies the event order and phase, delivery and physical
+  removal of cancellations (D1). The per-flow history counts only
+  delivered arrivals, each at most once. Source opening respects the
+  scheduled time or one stage activation (S1). Services on the last
+  reverse link start no earlier than the first pending instant and
+  serialize in order with the same propagation delay. A validated
+  pending completion blocks new service until that completion (Q1).
+  The bounds quantify over every such history. Whole-executor composition,
+  worker channels and device kernels remain separate.
+
+## LeanGuard agreement
+
+`TcpEventLog.consumeRenoCredit` terminates by decreasing credit.
+[Log](Log.lean) proves `Guard.guard_refines` for the actual `stepRow`
+including row domain, byte intervals, snapshots and the next replay
+state. [Replay](Replay.lean) applies it to the typed feedback and expiry
+records of both controllers. An ignored ACK or a stale expiry supplies
+no controller row. [Trace](Trace.lean) proves `Log.fresh_replay` for
+`replayCanonicalRowsWithCoverage` with arbitrary interleaving of flows.
+The final map agrees at every flow. The starting snapshot and recovery
+threshold floor follow from fresh initialization and preservation.
+
+The log contract requires positive event times, strict canonical key
+order, ACK phase 0, local expiry phase 1, fixed ownership and a continuous
+per-flow controller history from the standard initial state. An edited
+checkpoint need not be a fresh log. The claim excludes serialization and
+the separate `TcpWitness` packet checker, whose private retirement rule
+rejects a trim inside a segment.
 
 ## Vacuity
 
@@ -129,28 +221,12 @@ order of calls; these are reviewed, not yet proved:
   through the extracted validation checks, receive merge, `record` and
   `acknowledge`. No real ACK in these runs falls strictly inside a segment,
   so the trim branch is covered by the proofs and mutations only.
-
-## Premises the callers supply
-
-- `trigger_bound_spec`: the earliest pending instant is at most the stop (the
-  flow index takes it among events within the stop).
-- `ledger_cover_spec`: `highest_ack ≤ next_sequence` (validation's generator
-  check runs first). `acknowledge_refines`: the acknowledgment is at most
-  `next_sequence` (the handler passes `min(ack, next_sequence)`).
-- `receive_admitted`: the segment ends within the flow's bytes (the sender
-  keeps its data within `total_bytes`; validation checks imported data).
-- `Ledger.Admitted`'s data and positive-length facts come from checkpoint
-  seeding and validation's packet checks, which are not extracted.
-
-## Reviewed glue, not proved
-
-- `acknowledge_segments`, `seed_segment`, `seed_image` and `normalize_image`
-  (the per-flow map lookup and creation, removal of an emptied flow, and the
-  seeding loop) around the proved per-flow `record` and `acknowledge`.
-- In validation: the `checked_add` of `validate_tcp_timer_capacity`, the
-  packet loop of `validate_tcp_sequences` (data within the flow, no segment
-  beyond the next sequence except the scheduled send), the lookups feeding the
-  bounds and `PreloadedTcpAcks::extra_triggers`, and the message formatting.
+- [Host cuts](../../../tests/tcp_witness/host.rs) (pinned
+  `PASS 2 TCP host launches and ACKs`) capture Reno and CUBIC before and
+  after an initial send and an advancing ACK. The `TcpHostWitness`
+  results instantiate the sender, ledger, plan, bound and replay premises.
+  [CheckHost](../../CheckHost.lean) checks the actual packets in queue
+  order, state, timer, event and record effects, and replay.
 
 ## Admission (decision 1111)
 
@@ -176,16 +252,5 @@ formulas are unchanged. See `validator_rejects_an_ack_at_tcp_stage_release`.
   library caller running `run_scalar` on an unvalidated hand-built image sees
   the difference.
 
-## Not covered (open in the TCP row)
-
-- The host sender and receiver handlers (H4c): ACK classification, the
-  retransmit and fill decision, the burst plan, timer arm and disarm and the
-  backoff, initial send and data arrival.
-- The outer ledger map (`acknowledge_segments` and `seed_segment`: the flow
-  lookup, creating a flow's map and removing an emptied one) and checkpoint
-  seeding (`seed_image`) are reviewed glue around the proved per-flow steps.
-- LeanGuard: `TcpEventLog.consumeRenoCredit` is a `partial def`, so the
-  agreement of the controller checker with the specification is not proved.
-  `TcpWitness.insert` and `retire` are `private` and narrower than the Rust
-  (`retire` refuses an ACK inside a segment, where the Rust trims), so a
-  bridge needs a LeanGuard change.
+There are zero known counterexamples within the stated TCP domains.
+The two-timer input above is the only new admission refusal.
