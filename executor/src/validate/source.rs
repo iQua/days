@@ -313,7 +313,7 @@ pub(super) fn constant_emission(
 }
 
 /// A packet of the generator's own data kind, which only it creates.
-fn plain_data(kind: PacketKind) -> bool {
+pub(super) fn plain_data(kind: PacketKind) -> bool {
     matches!(kind, PacketKind::Data)
 }
 

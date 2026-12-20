@@ -29,7 +29,8 @@ before it) are `CollectiveSpec.Waits.previous`; this file defines `CollectiveSpe
   the collective's completion at that host only: the rank's own last sends, acknowledged, and
   the last messages to the rank, delivered.
 * **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`: "`[[collective]]`
-  fields" and "`[[compute]]` fields" (`name`, `after`; names unique across both tables;
+  fields", its `[[collective_set]]` paragraph and "`[[compute]]` fields" (a collective's name is
+  optional, a set supplies neither a name nor an `after` list, names are unique across both tables,
   lowering rejects an unknown or duplicate name and a cycle), "Host-matched `after`" (rank `r`
   of a group waits, at its host, for each listed group that runs on that host; a send/recv
   starts at its sender only; the coverage rules), "Release and completion" (a ring's
@@ -41,6 +42,9 @@ before it) are `CollectiveSpec.Waits.previous`; this file defines `CollectiveSpe
 
 ## Differences from the standard
 
+* Only named groups can be parents. A collective can depend on them without having a name
+  of its own. At a given host its entry waits depend only on its parent list. In particular,
+  each collective-set member starts without a dependency gate.
 * Ranks are hosts, and groups are matched by host: a dependent at host `h` waits for each
   listed group at its rank on `h`. Groups of different sizes and rank orders may follow each
   other. A listed group that does not run at `h` contributes nothing there.
@@ -72,7 +76,7 @@ structure Group where
   after : List String
   kind : Kind
 
-/-- A scenario's stage groups. -/
+/-- The named stage groups available as parents. -/
 abbrev Plan := List Group
 
 /-- The group named `name`. -/
@@ -199,6 +203,14 @@ structure Waits (P : Plan) (g : Group) (h : Nat) (locals : List Key) (inbound : 
   inbound_nodup : (inbound.map (·.1)).Nodup
   inbound_mem : ∀ m, m ∈ inbound ↔ Inbound P g h m
   bytes_sum : bytes = (inbound.map (·.2)).sum
+
+/-- Entry at a host, specified without a name for the dependent. The same list of parents
+gives the same waits for every dependent at that host, including one outside the named plan.
+An empty list leaves no local or inbound work to wait for. -/
+structure EntryWaits (P : Plan) (after : List String) (h : Nat) (locals : List Key)
+    (inbound : List (Key × Nat)) (bytes : Nat) : Prop where
+  waits : ∀ g : Group, g.after = after → Waits P g h locals inbound bytes
+  ungated : after = [] → locals = [] ∧ inbound = [] ∧ bytes = 0
 
 /-! ## Facts about the definitions -/
 

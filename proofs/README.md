@@ -374,11 +374,13 @@ and that the routing policies write only routes.
 [The after rules](Proof/Collective/Groups.lean), [the cycle check](Proof/Collective/Acyclic.lean)
 and [the entry waits](Proof/Collective/Entry.lean) cover the [rules](../src/scenario/compile/groups.rs)
 and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
-specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
-meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
-each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
-[Group resolution](Proof/Collective/Plan.lean) accepts exactly the admissible plans (unnamed collectives' lists checked against them),
-[the single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
+specification](Proof/Collective/DependencySpec.lean). An `after` list is accepted exactly when it
+meets the documented rules. The walk refuses exactly the cyclic plans. Each collective root
+and compute stage waits for the specified keys, once each, with their bytes. A dependent can
+be unnamed. Only its parents need names. Collective-set members have no entry waits.
+[Group resolution](Proof/Collective/Plan.lean) accepts exactly when the named plan is
+admissible and every unnamed group follows it.
+[The single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
 `after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
 `j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
 [the flow order and joins](Proof/Collective/Joins.lean) check the canonical order and store
@@ -393,8 +395,10 @@ admission-tool, node, name-table, ordinal and join boundaries, the `2^31` rank a
 limits and the remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
 of every algorithm and chunk policy, the fixture's seven declarations and its
 89 descriptors, and [39 live entry waits](Proof/Collective/DependencyWitness.lean) of an
-admissible 12-group plan. Run `./proofs/mutate-collective.sh` separately for the mutation
-tests.
+admissible 12-group plan. The [fixture table](Proof/Collective/DependencyTable.lean) meets
+the lookup and layout contracts, including both seeded all-to-alls. The proof checks
+the extracted entry results against the captured local keys, inbound keys and byte totals.
+Run `./proofs/mutate-collective.sh` separately for the mutation tests.
 
 ## Strict priority
 
@@ -502,6 +506,42 @@ tick. It also states the host queue's injection order.
   and the two lowered constant sources' first states, to
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
+
+## DCQCN at the hosts
+
+[The host specification](Proof/Dcqcn/HostSpec.lean) follows Zhu et al.
+(SIGCOMM 2015, §3.1) and the Mellanox form of HPCC/SimAI's `rdma-hw.cc`:
+the notification point sends at most one CNP per interval for CE-marked
+data, the reaction point applies each CNP with `onFeedback`, and each
+pacing tick advances the controller's timers to `now + 1` before the
+rate source spends tokens at the new rate. Its differences from the
+standard are listed in the file.
+
+- [Np](Proof/Dcqcn/Np.lean) proves the extracted notification point
+  (`scalar::dcqcn::notify`) sends exactly the CNPs of `Np.sends` and keeps
+  the arrival counts (`notify_refines`).
+- [Feedback](Proof/Dcqcn/Feedback.lean) proves the CNP step at the source
+  (`scalar::dcqcn::feedback`) is `DcqcnHostSpec.feedback`
+  (`feedback_refines`).
+- [Tick](Proof/Dcqcn/Tick.lean) composes the pacing tick from the
+  controller advance, the rate pieces of the Source group and the freeze,
+  and [TickSpec](Proof/Dcqcn/TickSpec.lean) proves it is
+  `DcqcnHostSpec.tick` (`tick_refines`), reusing the token-bucket proof
+  ([Pacer](Proof/Dcqcn/Pacer.lean)).
+- [Materialize](Proof/Dcqcn/Materialize.lean) proves the controller's
+  timer advance (`materialize_refines`), and
+  [Transitions](Proof/Dcqcn/Transitions.lean) and
+  [Validity](Proof/Dcqcn/Validity.lean) prove its feedback, freeze and
+  first-decrease entries and that they keep the controller valid.
+- [Guard](Proof/Dcqcn/Guard.lean) proves that every record the
+  specification and the shipped steps write passes LeanGuard's DCQCN row
+  check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
+  `feedback_record_guarded`).
+- `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
+  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`. Run
+  `./proofs/mutate-dcqcn.sh` for the semantic mutations. The
+  [ledger](Proof/Dcqcn/ASSUMPTIONS.md) lists the premises, the reviewed
+  wiring and the open admission and remaining-tick items.
 
 ## Credit flow control
 
