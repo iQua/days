@@ -400,4 +400,167 @@ theorem mem_mFollow_inbound {G : Type} {GI : scenario.compile.entries.Groups G} 
       · exact Or.inl h1
       · exact Or.inr ⟨q.name, hnm, hs, q, hq, hm, hc⟩
 
+/-! ## Each key once -/
+
+theorem sentAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    ∀ k ∈ sentAt nm C r, keyGroup k = nm := by
+  intro k hk; unfold sentAt at hk
+  split at hk
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
+  · split at hk
+    · simp at hk; subst hk; rfl
+    · simp at hk
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
+
+theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    ∀ k ∈ (receivedAt nm C r).map Prod.fst, keyGroup k = nm := by
+  intro k hk
+  obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hk
+  unfold receivedAt at hm
+  split at hm
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
+  · split at hm
+    · simp at hm; subst hm; rfl
+    · simp at hm
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
+
+theorem sends_steps_nodup (P : List Nat) (n r : Nat) :
+    ((SeededSpec.sends P n r).map fun x => (x.1, x.2.1)).Nodup := by
+  rw [AllToAllProof.sends_eq]
+  apply List.Nodup.map_on
+  · intro x hx y hy e
+    obtain ⟨a, ha, hxa⟩ := List.mem_filterMap.mp hx
+    obtain ⟨b, hb, hyb⟩ := List.mem_filterMap.mp hy
+    unfold AllToAllProof.sendStep at hxa hyb
+    dsimp only at hxa hyb
+    split at hxa <;> split at hyb <;> simp_all
+    obtain ⟨rfl, rfl, -⟩ := hxa; obtain ⟨rfl, rfl, -⟩ := hyb; simp_all
+  · apply List.Nodup.filterMap _ (List.nodup_range' _)
+    intro a a' b ha ha'
+    unfold AllToAllProof.sendStep at ha ha'
+    dsimp only at ha ha'
+    split at ha <;> split at ha' <;> simp_all
+    rw [← ha] at ha'; simp at ha'; exact ha'.1.symm
+
+theorem receipts_steps_nodup (P : List Nat) (n r : Nat) :
+    ((SeededSpec.receipts P n r).map fun x => (x.1, x.2.1)).Nodup := by
+  rw [AllToAllProof.receipts_eq]
+  apply List.Nodup.map_on
+  · intro x hx y hy e
+    obtain ⟨a, ha, hxa⟩ := List.mem_filterMap.mp hx
+    obtain ⟨b, hb, hyb⟩ := List.mem_filterMap.mp hy
+    unfold AllToAllProof.receiptStep at hxa hyb
+    dsimp only at hxa hyb
+    split at hxa <;> split at hyb <;> simp_all
+    obtain ⟨rfl, rfl, -⟩ := hxa; obtain ⟨rfl, rfl, -⟩ := hyb; simp_all
+  · apply List.Nodup.filterMap _ (List.nodup_range' _)
+    intro a a' b ha ha'
+    unfold AllToAllProof.receiptStep at ha ha'
+    dsimp only at ha ha'
+    split at ha <;> split at ha' <;> simp_all
+    rw [← ha] at ha'; simp at ha'; exact ha'.2.1.symm
+
+theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    (sentAt nm C r).Nodup := by
+  unfold sentAt
+  split
+  · have h := sends_steps_nodup C.pairs C.n r
+    have e : ((SeededSpec.sends C.pairs C.n r).map fun x =>
+        DependencySpec.Key.stage nm ⟨.allToAll, 0, x.1, x.2.1⟩) =
+        ((SeededSpec.sends C.pairs C.n r).map fun x => (x.1, x.2.1)).map
+          (fun p => DependencySpec.Key.stage nm ⟨.allToAll, 0, p.1, p.2⟩) := by
+      rw [List.map_map]; rfl
+    rw [e]
+    apply List.Nodup.map_on _ h
+    intro x _ y _ ex
+    simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at ex
+    exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
+  · split <;> simp
+  · apply List.Nodup.map_on _ List.nodup_range
+    intro x _ y _ e
+    simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
+    exact e.2.2.1
+
+theorem receivedAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    ((receivedAt nm C r).map Prod.fst).Nodup := by
+  unfold receivedAt
+  split
+  · have h := receipts_steps_nodup C.pairs C.n r
+    have e : (((SeededSpec.receipts C.pairs C.n r).map fun x =>
+        (DependencySpec.Key.stage nm ⟨.allToAll, 0, x.1, x.2.1⟩, x.2.2.2)).map Prod.fst) =
+        ((SeededSpec.receipts C.pairs C.n r).map fun x => (x.1, x.2.1)).map
+          (fun p => DependencySpec.Key.stage nm ⟨.allToAll, 0, p.1, p.2⟩) := by
+      rw [List.map_map, List.map_map]; rfl
+    rw [e]
+    apply List.Nodup.map_on _ h
+    intro x _ y _ ex
+    simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at ex
+    exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
+  · split <;> simp
+  · rw [List.map_map]
+    apply List.Nodup.map_on _ List.nodup_range
+    intro x _ y _ e
+    simp only [Function.comp, DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
+    exact e.2.2.1
+
+theorem localS_group {P : Plan} {S : List String} {X : Group} {h : Nat} {k : DKey}
+    (hl : LocalS P S X h k) : keyGroup k ∉ S := by
+  induction hl with
+  | compute _ hn _ => exact hn
+  | sent _ hn _ hk => rw [sentAt_group _ _ _ _ hk]; exact hn
+  | release _ _ _ _ _ ih => exact ih
+
+theorem inboundS_group {P : Plan} {S : List String} {X : Group} {h : Nat} {m : DKey × Nat}
+    (hl : InboundS P S X h m) : keyGroup m.1 ∉ S := by
+  induction hl with
+  | received _ hn _ hk => rw [receivedAt_group _ _ _ _ (List.mem_map_of_mem hk)]; exact hn
+  | release _ _ _ _ _ ih => exact ih
+
+theorem insL_nodup_true (L : List DKey) (k : DKey) (h : L.Nodup) : (insL true L k).Nodup := by
+  unfold insL; split
+  · exact h
+  · next hn =>
+    apply List.nodup_append.mpr
+    refine ⟨h, List.nodup_singleton _, ?_⟩
+    intro a ha b hb; simp at hb; subst hb; intro e; subst e; exact hn ⟨rfl, ha⟩
+
+/-- With deduplication the model keeps each key once. -/
+theorem mFollow_nodup_true {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) : ∀ (fuel : Nat) (skip direct : List String) (X : Group) (h : Nat)
+    (st : St), st.1.Nodup → (st.2.map Prod.fst).Nodup →
+      (mFollow P fuel skip direct true X h st).1.Nodup ∧
+        ((mFollow P fuel skip direct true X h st).2.map Prod.fst).Nodup
+  | 0, _, _, _, _, st, h1, h2 => by simpa [mFollow] using ⟨h1, h2⟩
+  | fuel + 1, skip, direct, X, h, st, h1, h2 => by
+    rw [mFollow_succ]
+    induction X.after generalizing st with
+    | nil => exact ⟨h1, h2⟩
+    | cons nm rest ih =>
+      simp only [List.foldl_cons]
+      apply ih
+      all_goals (
+        unfold mStep
+        split
+        · first | exact h1 | exact h2
+        · split
+          · first | exact h1 | exact h2
+          · next q hfq =>
+            split
+            · first | exact h1 | exact h2
+            · next r hr =>
+              split
+              · first | exact insL_nodup_true _ _ h1 | exact h2
+              · next C hk =>
+                have o1 : (foldL true st.1 (sentAt q.name C r)).Nodup :=
+                  nodup_foldL true _ _ h1 (sentAt_nodup _ _ _) (Or.inl rfl)
+                have o2 : ((foldI true st.2 (receivedAt q.name C r)).map Prod.fst).Nodup := by
+                  rw [foldI_keys]; exact nodup_foldL true _ _ h2 (receivedAt_nodup _ _ _) (Or.inl rfl)
+                unfold stepC
+                split
+                · first
+                  | exact (mFollow_nodup_true hG hP fuel _ _ _ _ (_, _) o1 o2).1
+                  | exact (mFollow_nodup_true hG hP fuel _ _ _ _ (_, _) o1 o2).2
+                · first | exact o1 | exact o2)
+
 end CollectiveProof
