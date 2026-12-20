@@ -417,6 +417,29 @@ The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
 conditions, PFC and storage contracts, and the boundary with credit and
 dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
+## Credit flow control
+
+[The specification](Proof/Credit/Spec.lean) gives each directed link one
+grant shared by every downstream queue it feeds, charged in whole units
+per packet. [The ledger](Proof/Credit/Ledger.lean) proves that its free,
+forward, waiting, batched and returning units always sum to the grant.
+The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
+[arrival](Proof/Credit/Arrival.lean), [preview](Proof/Credit/Next.lean),
+[service](Proof/Credit/Start.lean), [release](Proof/Credit/Release.lean),
+[publication](Proof/Credit/Publish.lean) and [return](Proof/Credit/Refund.lean),
+and at the host's [ready and partial wake](Proof/Credit/HostReady.lean)
+([wake](Proof/Credit/Wake.lean)). [Service](Proof/Credit/Service.lean)
+joins the grant with the head order of FIFO, strict priority and WFQ and
+with the DRR and WRR trial. Lowering, admission and import checks are in
+[Lowering](Proof/Credit/Lowering.lean), [Capacity](Proof/Credit/Capacity.lean),
+[Admission](Proof/Credit/Admission.lean), [Lane](Proof/Credit/Lane.lean),
+[Import](Proof/Credit/Import.lean), [Conservation](Proof/Credit/Conservation.lean)
+and [Work](Proof/Credit/Work.lean).
+
+CI checks conservation on [three unedited Scalar cuts](../tests/credit_witness.rs).
+The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
+word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger
