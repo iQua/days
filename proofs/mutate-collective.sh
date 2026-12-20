@@ -85,3 +85,9 @@ mutate set-route-feedback "$descriptors" Descriptor.set_route_spec \
 mutate uniform-message "$admission" Admission.message_eq \
   '        (_, CollectiveChunkPolicy::UniformFloor) => total / n / channel_count(key),' \
   '        (_, CollectiveChunkPolicy::UniformFloor) => total / channel_count(key),' 'unsolved goals'
+# Tighter admission: the converse must reject a refusal of an admissible declaration.
+mutate min-ranks "$admission" AdmissionComplete.count_ok \
+  '        _ => (1, u64::MAX),' '        _ => (2, u64::MAX),' 'scalar_tac failed'
+mutate omitted-sources "$admission" AdmissionComplete.lists_ok \
+  '        if !sources.is_empty() && sources.len() != n {' '        if sources.len() != n {' \
+  'omega could not prove'
