@@ -21,3 +21,9 @@ scenario::compile::stages::CollectiveLayout::of
 scenario::collective_shapes::CollectiveShape::steps
 scenario::collective_shapes::uniform_floor_message_bytes
 scenario::compile::all_to_all::receipts
+scenario::compile::descriptors::descriptors
+scenario::compile::descriptors::set_route
+scenario::compile::admission::endpoints
+scenario::compile::admission::key
+scenario::compile::admission::shape
+scenario::compile::admission::participants

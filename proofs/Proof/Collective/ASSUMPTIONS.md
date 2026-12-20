@@ -6,12 +6,18 @@ ring algorithms of Thakur et al. and Patarasuk and Yuan, and SimAI's
 forwarded step by step on every channel, an all-to-all's nonempty ordered
 pairs, a send/recv's one message, each stage's offset and size under
 `EqualRemainderLast` or `UniformFloor`, and what each stage waits for inside
-its collective. It lists Days' differences from those sources.
+its collective. It lists Days' differences from those sources. [The admission
+specification](AdmissionSpec.lean) states the documented rules a declaration must meet and
+the collective an admitted declaration denotes, and [the descriptor
+specification](DescriptorSpec.lean) the identity, nodes, priority and feedback class of every
+flow's descriptor.
 
 ## What the proof covers
 
 The shipped code is [`compile/stages.rs`](../../../src/scenario/compile/stages.rs),
-extracted with the Endpoints roots.
+[`compile/admission.rs`](../../../src/scenario/compile/admission.rs) and
+[`compile/descriptors.rs`](../../../src/scenario/compile/descriptors.rs), extracted with the
+Endpoints roots.
 
 - [Rings](Ring.lean): `owner_closed` shows that the spec's forwarding
   recursion is the owner offset lowering computes, two in an all-reduce's
@@ -42,6 +48,37 @@ extracted with the Endpoints roots.
   and `send_recv_lowers` compose the three for every key that admission
   accepts (`Admitted`): `of` returns an agreeing layout, the count is the
   spec's stage count and `expand` appends exactly the spec's stages.
+- [Admission](Admission.lean): `admission_refines` composes `endpoints`,
+  `key`, `shape` and `participants`, as `collective_key`, `shape_collective`
+  and `canonical_flows` call them, for every declaration they accept: it is
+  admissible by the documented rules (`Declaration.Admissible`: byte
+  termination, rank counts, nonempty lists, distinct configured hosts,
+  ring-next sinks, both lists or neither, channels that order the declared
+  sources, several channels only under `UniformFloor`, the chunk names each
+  algorithm takes, seeded sizes only on an all-to-all and admitted by the
+  Seeded row's rules, a byte per rank and per message). The final key's
+  ranks are the declared sources or every configured host, its sinks the
+  ring-next hosts of a ring without channels, and its spec collective, for
+  any pair sizes, the one the declaration denotes: its channels are the
+  declared host orders as rank orders and its chunk policy the declared or
+  default one. Within the documented limits the key is `Admitted`, which
+  discharges the lowering theorems' admission premise. The per-step
+  lemmas (`endpoints_inv`, `key_inv`, `shape_inv`, `participants_inv` and
+  the loops below them) state what each step establishes.
+- [The converse](AdmissionComplete.lean): `admission_complete` shows that
+  `endpoints`, `key`, `shape` and `participants` accept every declaration
+  that meets the documented rules, so together with `admission_refines`
+  admission accepts exactly the admissible declarations. Which refusal a
+  refused declaration gets, and in which order the checks run, is tested,
+  not proved.
+- [Descriptors](Descriptor.lean): `descriptors_refines` shows that
+  `descriptors` gives flow `i` of the canonical table identity `i`, its two
+  hosts' nodes, its priority and the spec's feedback class (a DCQCN flow's
+  CNP class, a queue pair's ACK and NACK class, otherwise its priority; the
+  priority for a flow that does not cross the fabric), and no route.
+  `set_route_spec` shows that `set_route`, through which ShortestPath and
+  both ECMP policies write every route (`routes::Routed::set`), changes only
+  one flow's route and feedback route.
 - [Count](Count.lean): `count_refines` shows that `collective_stage_count`,
   which reserves the stage table, is the number of stages `expand` appends
   whenever it fits in `u64`. `steps_refines` and `uniform_floor_refines`
@@ -61,18 +98,34 @@ extracted with the Endpoints roots.
   also assumes the returned matrix has `n²` entries, as every matrix from
   `bytes` does.
 - `Admitted` lists what admission establishes for a key, and `Ready` the
-  premises of `expand_refines` that follow from it (`ready_of`). Admission establishes byte
-  termination, one source per rank, the stamped group size, at least one
-  byte per message (`shape_collective`) and, for an all-to-all, the pair
-  table of `of`. Channels are permutations of the ranks (`shape_collective`
-  checks each against the sources, `canonical_flows` that the sources are
-  unique). The documented limits are at most `2^31` ranks and `2^31`
-  channels, and `n²` pair entries within `usize`, as in the Seeded row's
-  walker. They are not checked.
+  premises of `expand_refines` that follow from it (`ready_of`).
+  `admission_refines` proves `Admitted` for every key admission accepts
+  (byte termination, one source per rank, channels that order the ranks,
+  channels only on rings, a byte per message, two ranks for a send/recv),
+  given the documented limits below.
 - The table has room for every appended flow (`hcap`): `canonical_flows`
   reserves the exact count first and refuses a table that does not fit.
 - Rust `u32`, `u64`, `usize`, vectors, slices, casts and checked arithmetic
   use the Aeneas models, with the [common trusted base](../../THREAT_MODEL.md).
+- `Tools` is admission's library boundary. Its contracts (`ToolsOk`) hold
+  whenever a call returns: `sorted` returns a permutation of its input
+  (`slice::sort_unstable`); `seeded` accepts only what the Seeded row's
+  `SeededSpec.admission` accepts (the wrapper calls
+  `SeededAllToAll::admission`, which `admission_refines` in the Seeded row
+  proves equal to the spec, and renames its three refusals); `host_count`,
+  `hosts`, `is_host` and `distinct` answer for the configured hosts `H`,
+  ascending and distinct (a `BTreeSet`). Shaping uses an instance without
+  hosts; it reads only `sorted` and `seeded`. The converse uses the
+  answering form (`ToolsAnswer`): every call returns, `sorted` returns the
+  ascending permutation, and `seeded` accepts every table the Seeded row's
+  admission accepts.
+- `Nodes` is the descriptors' boundary: `host` returns the host's image
+  node (`StableIds::node`) for each flow's source and target, the only
+  hosts it is asked for; the shipped map is defined at every attached host. Every RoCE ordinal a flow names indexes the
+  interned keys (`Indexed`), as `roce_keys::intern` establishes.
+- Admission's documented limits are the lowering's: at most `2^31` ranks
+  (also to read `flow_count as usize`), at most `2^31` channels and `n²`
+  within `usize`. They are not checked.
 
 ## Outside the theorem
 
@@ -81,12 +134,19 @@ extracted with the Endpoints roots.
   `u32` and skips the rank table for a collective without stages;
   `canonical_flows` assigns collective IDs, sorts the flows and resolves
   predecessors to `FlowId`s; `emit` copies the stage records into the image.
-- Admission (`collective_key`, `shape_collective`, `workload_keys`,
-  `expand_collective_set`), stage-group resolution and the cycle check, the
+- Around admission: `collective_key`'s first checks (no `first_flow_id`,
+  routing, nonempty `graph` or `paths`, a priority in `0..=7`), which only
+  refuse; `validate_traffic`, the traffic rows' validation, which runs
+  between `endpoints` and `key`; each refusal's wording; the AICB adapter's
+  operation names `@i`, `after` lists and streams (`workload_keys`) and the
+  collective set's row counts and member iteration (`expand_collective_set`),
+  which then call the proved steps; refusal order is tested, not proved.
+- Stage-group resolution and the cycle check, the entry predecessors, the
   single-server ring fold's names and DAG, and the executor's
   `validate_collective_partitions` and stage validators.
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
-  every channel independently, so the theorems hold for any producer.
+  every channel independently, so the theorems hold for any producer
+  (decision 1044); it stays with workload generation.
 
 ## Checks
 
@@ -105,6 +165,11 @@ admission within the limits and that its stages are the spec's
 `ring_instance`, `uniform_instance` and `send_recv_instance` invoke them).
 The keys are rebuilt from `groups.csv` with the ranks as sources and a
 placeholder traffic key; host identities and traffic fields enter neither
-admission nor the stage structure. No seeded or RoCE collective is in the
-witness. Run
+admission nor the stage structure. The capture also holds the fixture's
+seven declarations as written (five `[[collective]]` tables and two set
+members) and all 89 descriptors: `declarations_match` proves that each
+declaration is admissible over the six hosts and denotes a captured
+group's collective, and `descriptors_match` that every descriptor is the
+spec's for its flow. No seeded, RoCE or DCQCN collective is in the
+witness; the identity corpus covers them. Run
 `./proofs/mutate-collective.sh` separately for the mutation tests.

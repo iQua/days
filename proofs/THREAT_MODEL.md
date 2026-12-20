@@ -88,10 +88,16 @@ CPU-1 and CPU-16 exercise the same backend.
   Collectives row.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
-  every stage's position, endpoints, chunk and in-collective predecessors.
-  The entry predecessors and the seeded matrix are boundary traits. Up to
-  `2^31` ranks and channels is a documented limit. Collective IDs, the
-  dependency rules, the flow sort and admission are outside it.
+  every stage's position, endpoints, chunk and in-collective predecessors;
+  for admission, which accepts exactly the declarations that meet the
+  documented rules, each with a key that is `Admitted` and denotes it; and
+  for every flow descriptor's
+  identity, nodes, priority and feedback class. The entry predecessors,
+  the seeded matrix, sorting, the seeded table's own admission and the
+  configured hosts are boundary traits. Up to `2^31` ranks and channels is
+  a documented limit. Collective IDs, the dependency rules, the flow sort,
+  the single-server fold's names and the partition validator are outside
+  it.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of
@@ -136,6 +142,12 @@ not all possible inputs.
   start times, delays and packet classes, and missing joins, sender
   bindings or zero-send gates in isolated collective logs. Witness
   modes check additional inputs.
+- **One late collective refusal.** A fresh `[[collective]]` with one
+  explicit channel over two or more ranks and the default
+  `EqualRemainderLast` lowers, and the executor's validator then refuses
+  it ("collective policy or phase is inconsistent with its algorithm").
+  The docs require `UniformFloor` for any channels that emit stages, so
+  the refusal is right but late (LOW, recorded, not fixed).
 - **One fat-tree capture falsely refused.** A fresh custom graph with the
   k = 2 fat tree's cables and a host on an aggregation switch that routes
   no flow lowers and runs; LeanGuard's ECMP checker rejects its manifest
