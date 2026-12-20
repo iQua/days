@@ -21,8 +21,7 @@ abbrev shippedStore :=
 def occupied (b : packet_store.Bucket) : Bool := b.slot.val != 4294967295
 
 /-- The slab's map: the packet in the slot of the occupied bucket holding the payload. -/
-def slabView (s : packet_store.Slab scalar.ResidentPacket) :
-    StoreSpec.Map scalar.ResidentPacket := fun k =>
+def slabMap {V : Type} (s : packet_store.Slab V) : StoreSpec.Map V := fun k =>
   match s.buckets.val.find? (fun b => occupied b && b.payload.val == k) with
   | some b =>
     match s.slots.val[b.slot.val]? with
@@ -34,7 +33,7 @@ def slabView (s : packet_store.Slab scalar.ResidentPacket) :
 def storeView : packet_store.PacketStore scalar.ResidentPacket →
     StoreSpec.Map scalar.ResidentPacket
   | .Small l => lookup payloadOf l.val
-  | .Large s => slabView s
+  | .Large s => slabMap s
 
 /-- Room for one more payload: at most `2^30` packets, so that index sizes and their
 doubling stay machine words. -/
