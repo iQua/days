@@ -18,7 +18,7 @@ def receiverInput (row : ReceiverRow) : Prop :=
 def receiverOutput (row : ReceiverRow) : ReceiverResult :=
   ⟨row.after, row.action, row.feedbackAcknowledgment, row.feedbackCeEcho⟩
 
-private theorem row_iff (row : ReceiverRow) (ht : row.key.timeNs ≤ maxU64) :
+theorem row_iff (row : ReceiverRow) (ht : row.key.timeNs ≤ maxU64) :
     checkReceiverRow row = .ok () ↔
       receiverInput row ∧ row.feedbackPayload.isSome = row.action.sendsFeedback ∧
       receiverOutput row = onData row.config row.before row.key.timeNs row.packet := by

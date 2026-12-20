@@ -1,4 +1,10 @@
-imports = ["Proof.Roce.Opening", "Proof.Roce.Admission", "Proof.Roce.ReceiverRow", "Proof.Roce.Stale", "Proof.Roce.Timeout"]
+imports = [
+  "Proof.Roce.Admission",
+  "Proof.Roce.Delivery",
+  "Proof.Roce.Opening",
+  "Proof.Roce.Stale",
+  "Proof.Roce.Timeout",
+]
 checks = []
 results = [
   "RoceProof.Setup.fixed_rate_refines",
@@ -58,4 +64,17 @@ results = [
   "RoceProof.stale_silent_refines",
   "RoceProof.stale_recheck_refines",
   "RoceProof.timeout_tail_refines",
+  "RoceProof.allocate_refines",
+  "RoceProof.allocate_exhausted",
+  "RoceProof.receiver_progress",
+  "RoceProof.arrival_refines",
+  "RoceProof.arrival_refused",
+  "RoceProof.answer_refines",
+  "RoceProof.answer_overflow",
+  "RoceProof.answer_exhausted",
+  "RoceProof.reply_refines",
+  "RoceProof.admitted_data",
+  "RoceProof.issued_reply",
+  "RoceProof.delivery_row",
+  "RoceProof.data_arrival_refines",
 ]
