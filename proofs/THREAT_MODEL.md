@@ -39,11 +39,13 @@ CPU-1 and CPU-16 exercise the same backend.
   zero known counterexamples for the constant arrival, the rational rate
   tick on the bucket its credit represents, the injection count and claim,
   the host injection position, and the validator's admission and remaining
-  counts, and the rate tick agrees with LeanGuard's replayed tick. The
-  handlers' lookups and the order of their effects are reviewed wiring. An
-  imported rate credit within two ticks of `u128::MAX` is a documented
-  limit. Lowering to admitted sources and the remaining-tick bounds are
-  open.
+  counts, lowering's constant count and the admission of the fresh
+  constant source it builds, and the constant step and the rate tick agree
+  with LeanGuard's replayed steps. The handlers' lookups and the order of
+  their effects, and the lowering loop's construction of the fresh state,
+  are reviewed wiring. An imported rate credit within two ticks of
+  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
+  the DCQCN row.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps

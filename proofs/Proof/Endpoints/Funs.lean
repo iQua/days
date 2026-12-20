@@ -5323,6 +5323,35 @@ def scenario.compile.DcqcnTrafficKey.seed_words
       self.pacing_interval_ns, i2
       ])
 
+/-- [days::scenario::compile::packet_count]:
+    Source: 'src/scenario/compile.rs', lines 6780:0-6798:1 -/
+def scenario.compile.packet_count
+  (traffic : scenario.compile.TrafficKey) : Result Std.U64 := do
+  let b ←
+    match traffic.kind with
+    | scenario.compile.TrafficKind.Constant => ok false
+    | scenario.compile.TrafficKind.Tcp _ => ok true
+    | scenario.compile.TrafficKind.Dcqcn _ => ok true
+    | scenario.compile.TrafficKind.Roce _ => ok true
+  if b
+  then
+    match traffic.termination with
+    | scenario.compile.Termination.Bytes bytes =>
+      core.num.U64.div_ceil bytes traffic.packet_size_bytes
+    | scenario.compile.Termination.DurationNs _ => fail panic
+  else
+    let (extent, step) ←
+      match traffic.termination with
+      | scenario.compile.Termination.Bytes bytes =>
+        ok (bytes, traffic.packet_size_bytes)
+      | scenario.compile.Termination.DurationNs duration_ns =>
+        ok (duration_ns, traffic.interval_ns)
+    if extent = 0#u64
+    then ok 0#u64
+    else let i ← extent - 1#u64
+         let i1 ← i / step
+         1#u64 + i1
+
 /-- [days::scenario::compile::mix_seed]:
     Source: 'src/scenario/compile.rs', lines 6972:0-6977:1 -/
 def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do

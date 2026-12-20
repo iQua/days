@@ -49,6 +49,10 @@ how one emission changes them.
 * A finished generator keeps the time of its last emission in its
   `ScheduledEmission` (0 before any emission); the field carries no
   meaning then.
+* A constant source's first departure is scheduled even when it lies
+  beyond the scenario stop (`Constant.start`); the run never reaches it.
+  A source whose bound admits no packet (a zero byte bound or duration)
+  starts finished instead of scheduling a first send.
 * The transmitter is claimed (a `TxReady` child at the same instant) only
   when nothing is in service and no `TxReady` is pending.
 -/
@@ -135,6 +139,12 @@ def Consistent (stop k bytes : ℕ) (next : Next) : Prop :=
 /-- The packets a generator after `k` emissions has still to send: packet
 `k + j` is sent exactly when `j < remaining`. -/
 def Remaining (k remaining : ℕ) : Prop := ∀ j, c.sends (k + j) ↔ j < remaining
+
+/-- A source before its first emission. ns-3 `UdpClient::StartApplication`
+schedules the first `Send` at the application's start; Days starts the
+source at its first departure (the flow's `initial_delay`) with nothing
+sent, and a source that sends no packet at all starts finished at time 0. -/
+def start : Next := if c.sends 0 then ⟨.scheduled, c.first⟩ else ⟨.finished, 0⟩
 
 end Constant
 

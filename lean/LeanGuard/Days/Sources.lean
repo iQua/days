@@ -18,7 +18,7 @@ def sourceHeader :=
 def senderHeader :=
   "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
 
-private structure Source where
+structure Source where
   node : Nat
   first : Nat
   interval : Nat
@@ -121,7 +121,7 @@ private def declarations (net : Network) (csv : String) :
   unless kinds.size == net.flows.size do throw "missing source declaration"
   return (kinds, inputs, tcpStarts)
 
-private structure Sender where
+structure Sender where
   count : Nat
   bytes : Nat
   status : Rate.Status
@@ -165,7 +165,7 @@ private def Source.start (g : Source) (payload : Nat) : Sender :=
   let blocked := g.rate.any (fun r => Rate.tickCredit r < Rate.packetCost r (g.packet 0))
   ⟨0, 0, if blocked then .blocked else .scheduled, g.first, payload, 0⟩
 
-private def Source.step (g : Source) (s : Sender) (stop nextPayload : Nat) : Sender :=
+def Source.step (g : Source) (s : Sender) (stop nextPayload : Nat) : Sender :=
   let (bytes, credit, status) := match g.rate with
     | some r =>
       let result := Rate.tick { r with emittedBytes := s.bytes, creditQuanta := s.credit }
