@@ -10,13 +10,20 @@ its collective. It lists Days' differences from those sources. [The admission
 specification](AdmissionSpec.lean) states the documented rules a declaration must meet and
 the collective an admitted declaration denotes, and [the descriptor
 specification](DescriptorSpec.lean) the identity, nodes, priority and feedback class of every
-flow's descriptor.
+flow's descriptor. [The dependency specification](DependencySpec.lean) states, after Chakra's
+data dependencies and ASTRA-sim's dependency-free issue, the rules a group's `after` list must
+meet, that the `after` edges form no cycle, and what a stage at a host waits for from the
+groups it follows (`Waits`: each listed group's work at its rank there, a collective's final
+sends and last messages to the rank with their bytes, and an all-to-all rank that sends
+nothing taking its own entry waits).
 
 ## What the proof covers
 
 The shipped code is [`compile/stages.rs`](../../../src/scenario/compile/stages.rs),
-[`compile/admission.rs`](../../../src/scenario/compile/admission.rs) and
-[`compile/descriptors.rs`](../../../src/scenario/compile/descriptors.rs), extracted with the
+[`compile/admission.rs`](../../../src/scenario/compile/admission.rs),
+[`compile/descriptors.rs`](../../../src/scenario/compile/descriptors.rs),
+[`compile/groups.rs`](../../../src/scenario/compile/groups.rs) and
+[`compile/entries.rs`](../../../src/scenario/compile/entries.rs), extracted with the
 Endpoints roots.
 
 - [Rings](Ring.lean): `owner_closed` shows that the spec's forwarding
@@ -83,15 +90,63 @@ Endpoints roots.
   which reserves the stage table, is the number of stages `expand` appends
   whenever it fits in `u64`. `steps_refines` and `uniform_floor_refines`
   cover the AICB producer's ring step count and SimAI message size.
+- [The after rules](Groups.lean) and [their resolution](Resolution.lean):
+  `dependent_spec` shows that `dependent` accepts an `after` list exactly
+  when it meets the rules (`Rules`): each name known and listed once, a
+  listed collective with stages, each listed group on a host where the
+  dependent starts, each such host running a listed group, and a collective
+  with dependencies after a compute group. `check_spec` adds where a
+  dependent starts (a send/recv at its first host, every other group at all
+  of its hosts), and `rules_iff_follows` equates the rules with the
+  specification's `Follows`.
+- [The cycle check](Acyclic.lean): `acyclic_spec` shows that `acyclic`'s
+  depth-first walk returns `Ok` exactly when the `after` graph has no cycle,
+  and otherwise names a group on one; `acyclic_names` restates it over names.
+- [Rank tables](Ranks.lean): `after_ranks_spec` and `rank_at_spec` show that
+  `ranks` and `rank_at` give, for each listed group that runs at a host, the
+  group's rank there, and none where it does not run.
+- [Entry waits](Follow.lean), [against the specification](Waits.lean):
+  `follow_all` shows that `follow`, `follow_one`, `completion` and
+  `ring_completion` compute a list model of the walk (`mFollow`): a compute
+  group's stage at the rank; a ring's final sends on every channel and the
+  previous ranks' final messages with their chunks; a send/recv's message;
+  an all-to-all's final sends and receipts with their bytes, and, for a rank
+  that sends nothing, the waits its own `after` list gives; or the `u64`
+  refusal when the bytes overflow. `model_waits` shows that the model is the
+  specification's `Waits`, each key once (`top_nodup`) and the bytes their
+  sum.
+- [Entries](Entry.lean): `entry_spec` composes the two for `entry`;
+  `roots_entries` discharges the lowering theorems' entry premise (`hE`) for
+  the `Entries` the roots use, and `ring_lowers_rooted` instantiates
+  `ring_lowers` with it. `compute_spec` covers `compute` (`expand_compute`):
+  one timer stage per rank in rank order, each after its entry, or the
+  first overflowing entry's refusal.
 
 ## Boundary contracts, premises and limits
 
-- `Entries` is the boundary to the dependency rules: `entry` must return
-  without failing for every rank of the collective (`hE`); the shipped glue
-  indexes the collective's hosts by rank, so it is defined exactly there.
-  Whatever waits it returns are what the roots carry.
-  The entry predecessors themselves (`entry_predecessors`, `follow_groups`,
-  `collective_completion`, `AfterRanks`) belong to the dependency increment.
+- `Entries` is the lowering theorems' boundary to the entry waits (`hE`);
+  `roots_entries` proves it for the shipped `Entries` impl.
+- `Groups` is the entry waits' boundary to the resolved plan (`GroupsOk`):
+  `names` returns a group's `after` names, `group` its kind and ordinal,
+  `hosts` its hosts, `lists` membership, `sorted` and `search` sort a rank
+  table and find a host in it (`slice::sort_unstable`,
+  `binary_search_by_key`), and `collective` an ordinal's admitted key and
+  agreeing layout. `Lookup` and `Graph` are the after rules' and cycle
+  check's boundaries (`LookupOk`, `GraphOk`), answered from the same table.
+- `PlanOk` lists the plan facts the walk uses: unique group names, every
+  listed name known, every listed collective with two ranks, distinct hosts
+  per group, at most `2^31` hosts per group, and a depth that decreases
+  along `after`. `planOk_of_admissible` derives it from the specification's
+  `Admissible` plans and the two host facts (admission refuses repeated
+  hosts in a collective, and `validate_compute` in a compute group), and
+  `entry_admissible` states `entry_spec` for them. Per group,
+  `check_spec` with `rules_iff_follows` shows that the shipped check
+  accepts exactly the lists that meet the rules, and `acyclic_spec` with
+  `acyclic_names` that the walk accepts exactly the plans with a
+  decreasing depth. That `resolve_stage_groups` runs them on every group of
+  a table with unique names is the glue below.
+- The waits a walk collects stay `2^33` below `usize::MAX`, a documented
+  limit far above any table the compiler can hold.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
   the executor's `SeededAllToAll::bytes`, whose `bytes_in` the Seeded row
   proves; the one-line wrapper is outside both extractions. `seeded_lowers`
@@ -141,7 +196,9 @@ Endpoints roots.
   operation names `@i`, `after` lists and streams (`workload_keys`) and the
   collective set's row counts and member iteration (`expand_collective_set`),
   which then call the proved steps; refusal order is tested, not proved.
-- Stage-group resolution and the cycle check, the entry predecessors, the
+- Around the dependency rules: `stage_group_index`'s name table and its
+  duplicate-name refusal, the `Lookup`, `Graph` and `Groups` impls over it,
+  `resolve_stage_groups`' wiring and each refusal's wording. The
   single-server ring fold's names and DAG, and the executor's
   `validate_collective_partitions` and stage validators.
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks

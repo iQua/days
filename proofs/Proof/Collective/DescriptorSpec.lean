@@ -7,16 +7,18 @@ receiver's feedback. This file defines those fields from the definitions below. 
 the feedback route are the routing policy's (ShortestPath, SimAI ECMP or fat-tree ECMP), proved
 in their own rows; the policies set them after the shared fields and change nothing else.
 
-* **Priority.** IEEE 802.1Q-2022, clause 6.9.3 ("Priority Code Point encoding"): every frame
-  carries a 3-bit priority, `0 … 7`; priority-based flow control pauses and resumes each priority
-  on its own (IEEE 802.1Q-2022, clause 36, "Priority-based Flow Control").
+* **Priority.** IEEE 802.1Q-2022, clause 6.9.3 ("Priority Code Point encoding") and 9.6 ("VLAN
+  Tag Control Information"): every frame carries a 3-bit priority, `0 … 7`; priority-based
+  flow control pauses and resumes each priority on its own (IEEE 802.1Q-2022, clause 36,
+  "Priority-based Flow Control (PFC)").
 * **Feedback.** DCQCN (Y. Zhu et al., "Congestion Control for Large-Scale RDMA Deployments",
-  SIGCOMM 2015, §3.1–3.2): the receiver (notification point) answers marked data with
-  congestion notification packets (CNPs), which the NIC sends on a configured priority of its
-  own (NVIDIA MLNX_OFED's DCQCN parameter `cnp_802p_prio`). A RoCEv2 reliable-connection queue
-  pair acknowledges data with ACK and NACK packets (InfiniBand Trade Association, *InfiniBand
-  Architecture Specification*, volume 1, chapter 9, "Transport Layer", and its RoCEv2 annex
-  A17), which Days lets ride a priority of their own.
+  SIGCOMM 2015, §3.1 "Algorithm", the NP algorithm, and §3.3 "Discussion"): the receiver
+  (notification point) answers marked data with congestion notification packets (CNPs), which
+  the NIC sends on a configured priority of its own (NVIDIA DOCA-Host, formerly MLNX_OFED,
+  "DCQCN CC Parameters", notification point parameter `cnp_802p_prio`). A RoCEv2
+  reliable-connection queue pair acknowledges data with ACK and NACK packets (InfiniBand Trade
+  Association, *InfiniBand Architecture Specification*, volume 1, chapter 9 (transport), and
+  its *Annex A17: RoCEv2*, 2014), which Days lets ride a priority of their own.
 * **Days' semantics.** `docs/content/docs/components/flows.mdx` ("Lowering creates a
   `FlowDescriptor` with a stable `FlowId`, source and target `NodeId` values, priority, a
   directed data route, and a reverse feedback route"); `docs/content/docs/configuration/flows.mdx`,

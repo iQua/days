@@ -27,3 +27,5 @@ scenario::compile::admission::endpoints
 scenario::compile::admission::key
 scenario::compile::admission::shape
 scenario::compile::admission::participants
+scenario::compile::entries
+scenario::compile::groups

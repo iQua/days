@@ -10,29 +10,32 @@ done. This file defines which stages a collective has, what each carries and wha
 for inside its collective.
 
 * **Operations.** AllGather, ReduceScatter, all-reduce and all-to-all follow MPI's definitions
-  (MPI Forum, *MPI: A Message-Passing Interface Standard*, version 4.1, 2023, chapter
-  "Collective Communication": `MPI_Allgather`, `MPI_Reduce_scatter_block`, `MPI_Allreduce` and
-  `MPI_Alltoall`); send/recv is one point-to-point message (chapter "Point-to-Point
-  Communication").
+  (MPI Forum, *MPI: A Message-Passing Interface Standard*, version 4.1, 2023, chapter 6
+  "Collective Communication": §6.7 "Gather-to-all" (`MPI_Allgather`), §6.10.1
+  "MPI_REDUCE_SCATTER_BLOCK", §6.9.6 "All-Reduce" (`MPI_Allreduce`) and §6.8 "All-to-All
+  Scatter/Gather" (`MPI_Alltoall`)); send/recv is one point-to-point message (chapter 3
+  "Point-to-Point Communication", §3.2 "Blocking Send and Receive Operations").
 * **Ring algorithms.** The ranks form a ring: the rank at position `p` sends to the rank at
   position `p + 1 (mod n)`. The data is split into `n` blocks. A ring AllGather takes `n − 1`
   steps: in the first step every rank sends its own block to its successor, and in each later
-  step it forwards the block it received in the previous step. A ring reduce-scatter has the
-  same message pattern, each rank adding its own contribution before it forwards, so after
-  `n − 1` steps each rank holds one fully reduced block. A ring all-reduce is a reduce-scatter
-  followed by an AllGather of the reduced blocks: `2(n − 1)` steps (R. Thakur,
-  R. Rabenseifner and W. Gropp, "Optimization of Collective Communication Operations in
-  MPICH", IJHPCA 19(1), 2005, ring allgather and the reduce-scatter/allgather all-reduce;
-  P. Patarasuk and X. Yuan, "Bandwidth Optimal All-reduce Algorithms for Clusters of
-  Workstations", JPDC 69(2), 2009, the ring all-reduce). `carried` states this forwarding
-  rule as a recursion on the step.
+  step it forwards the block it received in the previous step (R. Thakur, R. Rabenseifner and
+  W. Gropp, "Optimization of Collective Communication Operations in MPICH", IJHPCA 19(1):49–66,
+  2005, §4.1 "Allgather", the ring algorithm). A ring reduce-scatter has the same message
+  pattern, each rank adding its own contribution before it forwards, so after `n − 1` steps
+  each rank holds one fully reduced block; a ring all-reduce is that reduce-scatter followed by
+  a ring AllGather of the reduced blocks, `2(n − 1)` steps (P. Patarasuk and X. Yuan,
+  "Bandwidth Optimal All-reduce Algorithms for Clusters of Workstations", JPDC 69(2):117–124,
+  2009, §4 "A ring-based bandwidth optimal algorithm"; Thakur et al. §4.5 "Reduce and
+  Allreduce" give the same reduce-scatter-then-allgather structure with recursive halving and
+  doubling). `carried` states this forwarding rule as a recursion on the step.
 * **Channels.** NCCL runs a collective over several rings ("channels") at once, each carrying
-  a slice of every block. SimAI's `MockNcclGroup` builds the rings (`gen_local_ring` and
-  `genringchannels`, lines 197–278) and sizes every ring message as
+  a slice of every block. SimAI's `MockNcclGroup` builds the rings (`gen_local_ring`, lines
+  197–227, and `genringchannels`, lines 229–279) and sizes every ring message as
   `data_size / nranks / ringchannels.size()` with integer division (ReduceScatter lines
-  428–430, all-reduce lines 1077–1078, AllGather lines 1444–1446) and every all-to-all
-  message as `data_size / nranks` (lines 365–367). SimAI `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`,
-  `astra-sim-alibabacloud/astra-sim/system/MockNcclGroup.cc` [4daf68d5].
+  429–430, all-reduce lines 1077–1078, AllGather lines 1445–1446) and every all-to-all
+  message as `data_size / nranks` (lines 366–367). SimAI `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`,
+  `astra-sim-alibabacloud/astra-sim/system/MockNcclGroup.cc` [4daf68d5]. The documents'
+  excerpts are kept in days-gpu `evidence/proof/coverage/C5c/citations`.
 * **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`, "Stages and
   messages" (stage counts and the two chunk policies) and "`[[collective]]` fields" (the
   admission rules), and `docs/content/docs/internals.mdx` on stage release.

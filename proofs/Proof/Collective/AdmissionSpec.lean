@@ -9,14 +9,15 @@ channels, its chunk policy and a seeded all-to-all table, and a byte size. This 
 documented admission rules and the collective (`CollectiveSpec.Collective`) an admitted
 declaration denotes, so that the stage specification of `Spec.lean` applies to it.
 
-* **Ranks.** MPI 4.1, chapter "Groups, Contexts, Communicators, and Caching", section "Basic
-  Concepts": a group is an ordered set of process identifiers, each associated with a rank, and
-  the ranks are contiguous and start from zero. A collective's ranks are its hosts in declared
-  order.
+* **Ranks.** MPI 4.1, chapter 7 "Groups, Contexts, Communicators, and Caching", §7.2.1
+  "Groups": "A group is an ordered set of MPI process identifiers … Each MPI process in a group
+  is associated with an integer rank. Ranks are consecutive and start from zero." A
+  collective's ranks are its hosts in declared order.
 * **Ring channels.** NCCL runs a ring collective over several channels, each a ring through all
-  ranks of the communicator; SimAI's `MockNcclGroup` builds them as rank orders (`genringchannels`,
-  lines 197–278 of `MockNcclGroup.cc` at SimAI `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`,
-  pinned in `evidence/proof/coverage/C5/spec/vendor`). Each channel is a permutation of the ranks.
+  ranks of the communicator; SimAI's `MockNcclGroup` builds them as rank orders (`gen_local_ring`,
+  lines 197–227, and `genringchannels`, lines 229–279, of `MockNcclGroup.cc` at SimAI
+  `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`, pinned in `evidence/proof/coverage/C5/spec/vendor`).
+  Each channel is a permutation of the ranks.
 * **Seeded all-to-all.** The table's own admission is the Seeded row's `SeededSpec.admission`.
 * **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`: "`[[collective]]`
   fields" (`flow_count`: at least 2 for `RingAllReduce`, exactly 2 for `SendRecv`, at least 1

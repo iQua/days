@@ -371,9 +371,15 @@ theorems; [the converse](Proof/Collective/AdmissionComplete.lean) shows that it
 accepts every declaration that meets them. [The descriptors](Proof/Collective/Descriptor.lean) cover every flow's
 identity, nodes, priority and feedback class ([specification](Proof/Collective/DescriptorSpec.lean)),
 and that the routing policies write only routes.
-The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, matrix,
+[The after rules](Proof/Collective/Groups.lean), [the cycle check](Proof/Collective/Acyclic.lean)
+and [the entry waits](Proof/Collective/Entry.lean) cover the [rules](../src/scenario/compile/groups.rs)
+and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
+specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
+meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
+each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
+The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, group-table, matrix,
 admission-tool and node boundaries, the `2^31` rank and channel limits and the
-glue left to the dependency rules. CI checks [85 live stages](Proof/Collective/Witness.lean)
+remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)
 of every algorithm and chunk policy, the fixture's seven declarations and its
 89 descriptors. Run `./proofs/mutate-collective.sh` separately for the mutation
 tests.

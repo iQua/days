@@ -91,3 +91,60 @@ mutate min-ranks "$admission" AdmissionComplete.count_ok \
 mutate omitted-sources "$admission" AdmissionComplete.lists_ok \
   '        if !sources.is_empty() && sources.len() != n {' '        if sources.len() != n {' \
   'omega could not prove'
+# The after rules, the cycle check and the entry waits.
+groups=src/scenario/compile/groups.rs
+entries=src/scenario/compile/entries.rs
+mutate host-order "$groups" Groups.same_hosts_loop_spec \
+  '        if a[index] != b[index] {' \
+  '        if a[0] != b[index] {' "Tactic \`split\` failed"
+mutate repeated-self "$groups" Groups.repeated_loop_spec \
+  '    while earlier < index {' \
+  '    while earlier <= index {' "\`simp\` made no progress"
+mutate stageless "$groups" Groups.dependent_loop_spec \
+  '                if flow_count <= 1 {' \
+  '                if flow_count < 1 {' "\`simp\` made no progress"
+mutate uncovered "$groups" Groups.dependent_final \
+  '    if !others.is_empty() && others.len() == names.len() {' \
+  '    if !others.is_empty() && others.len() < names.len() {' 'Application type mismatch'
+mutate collective-compute "$groups" Groups.dependent_final \
+  '    if collective && !names.is_empty() && !follows_compute {' \
+  '    if collective && names.len() > 1 && !follows_compute {' 'Application type mismatch'
+mutate send-recv-starts "$groups" Resolution.check_spec \
+  '        Some(CollectiveAlgorithm::SendRecv) => (1, true),' \
+  '        Some(CollectiveAlgorithm::SendRecv) => (hosts.len(), true),' 'unsolved goals'
+mutate cycle-gray "$groups" Acyclic.walk_loop_spec \
+  '            if state[next] == 1 {' \
+  '            if state[next] == 2 {' "Tactic \`rfl\` failed"
+mutate key-step "$entries" Entries.same_spec \
+  '                && stage.step == other_stage.step' \
+  '                && stage.step <= other_stage.step' 'unsolved goals'
+mutate dedup-flag "$entries" Entries.insert_spec \
+  '    if dedup && listed(keys, key) {' \
+  '    if listed(keys, key) {' 'Application type mismatch'
+mutate ring-final-step "$entries" Follow.ring_completion_spec \
+  '    let step = n - 1;' \
+  '    let step = n - 2;' "\`simp\` made no progress"
+mutate ring-bytes-rank "$entries" Entries.ring_loop_spec \
+  '            let chunk = stages::ring_chunk(semantic, layout, phase, channel, previous, step as u64);' \
+  '            let chunk = stages::ring_chunk(semantic, layout, phase, channel, rank, step as u64);' "\`simp\` made no progress"
+mutate zero-send "$entries" Follow.completion_spec \
+  '            if any {' \
+  '            if true {' "\`simp\` made no progress"
+mutate send-recv-receiver "$entries" Follow.completion_spec \
+  '            if rank == 0 {' \
+  '            if rank == 1 {' "Tactic \`rewrite\` failed"
+mutate join-bytes "$entries" Entries.receipts_run \
+  '            self.bytes = add(self.bytes, bytes)?;' \
+  '            self.bytes = add(self.bytes, 0)?;' 'unsolved goals'
+mutate rank-table "$entries" Ranks.table_loop_spec \
+  '        table.push((theirs[rank as usize], rank));' \
+  '        table.push((theirs[rank as usize], 0));' "Tactic \`apply\` failed"
+mutate rank-at "$entries" Ranks.rank_at_spec \
+  '                Some(position) => Some(table[position].1),' \
+  '                Some(position) => Some(rank),' 'Application type mismatch'
+mutate skip-listed "$entries" Follow.follow_one_spec \
+  '    if groups.lists(skip, name) {' \
+  '    if groups.lists(names, name) {' "\`simp\` made no progress"
+mutate compute-interval "$entries" Entry.compute_loop_spec \
+  '                interval_ns: compute.duration_ns,' \
+  '                interval_ns: 0,' 'Application type mismatch'
