@@ -71,15 +71,6 @@ inductive topos.build.TopologyProfile where
 | Rail : topos.rail.RailProfile → topos.build.TopologyProfile
 | Custom : topos.build.TopologyProfile
 
-/-- [days::scenario::compile::credit::PathError]
-    Source: 'src/scenario/compile/credit.rs', lines 53:0-58:1 -/
-@[discriminant isize]
-inductive scenario.compile.credit.PathError where
-| Identity : scenario.compile.credit.PathError
-| FatTree : scenario.compile.credit.PathError
-| Rail : scenario.compile.credit.PathError
-| Repeated : Std.U64 → scenario.compile.credit.PathError
-
 /-- [days::scenario::compile::notify::Message]
     Source: 'src/scenario/compile/notify.rs', lines 17:0-28:1 -/
 structure scenario.compile.notify.Message where

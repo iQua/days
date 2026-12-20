@@ -14,5 +14,4 @@ topos::build::fat_tree::cables
 topos::build::fat_tree::attachments
 scenario::compile::credit::settings
 scenario::compile::credit::topology
-scenario::compile::credit::route
 scenario::compile::credit::monitors

@@ -74,28 +74,26 @@ theorem send_refines (c : CreditEgressState) (bytes : U64)
 
 /-- One successful service, with or without a downstream credit gate.
 Only the chosen monitor is written back. The removal and the call that
-commits the scheduler use the same payload, in that order. -/
+commits the scheduler use the same payload and the same remaining queue,
+in that order. -/
 theorem start_refines (pending : Bool) {next : Option CreditEgressState}
-    {plan : Option CreditReturnPlan} {changed : Option CreditIngressState}
-    (line : PfcControl.HostRole.Deque ops contents q)
+    {plan : Option CreditReturnPlan} {changed : Option CreditIngressState} {rest : Q}
     (atPos : (contents q)[pos.val]? = some pkt.id)
+    (remove : ops.remove q pos = ok (some pkt.id, rest))
+    (values : contents rest = (contents q).eraseIdx pos.val)
     (granted : Authorized pkt.size_bytes out next)
-    (transition : ∀ q', contents q' = (contents q).eraseIdx pos.val →
-      commit.call_mut trial (q', pkt.id) = ok (.Ok (), final))
+    (record : commit.call_mut trial (rest, pkt.id) = ok (.Ok (), final))
     (release : credit.release node (lookup ms input) pkt = ok (.Ok plan, changed))
     (waiting : pkt.size_bytes.val ≤ depth.val) :
-    ∃ rest updated bytes, credit.start ops commit node pos pkt input pending out ms q none depth trial =
+    ∃ updated bytes, credit.start ops commit node pos pkt input pending out ms q none depth trial =
       ok (.Ok (some (pkt.id, plan)), false, next, updated, rest, some pkt.id, bytes, final) ∧
-      contents rest = (contents q).eraseIdx pos.val ∧
       updated.val = replaced ms input changed ∧ bytes.val + pkt.size_bytes.val = depth.val ∧
       (port (contents q) none pending out trial).start
           (some (pos.val, pkt.size_bytes.val, final)) =
         some (port (contents rest) (some pkt.id) false next final) := by
-  obtain ⟨rest, remove, values⟩ := line.remove _ _ atPos
-  have record := transition rest values
   obtain ⟨back, get, _, replace⟩ := monitor_refines ms input
   obtain ⟨bytes, sub, val⟩ := minus waiting
-  refine ⟨rest, back changed, bytes, ?_, values, replace _, by omega, ?_⟩
+  refine ⟨back changed, bytes, ?_, replace _, by omega, ?_⟩
   · cases granted with
     | openPort =>
       simp only [credit.start, remove, bind_ok, uncurry, core.option.Option.ok_or,

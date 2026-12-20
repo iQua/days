@@ -16,7 +16,7 @@ abbrev Parked (S : Type) := core.ops.function.FnMut S Unit (Option (Usize × Usi
 abbrev Generators (T : Type) := core.ops.function.Fn T Usize FlowGeneratorState
 
 /-- The spec's `wakes` for the sender row at a table position. -/
-def fits (c : CreditEgressState) (r : RoceGenerator) : Bool :=
+def restartable (c : CreditEgressState) (r : RoceGenerator) : Bool :=
   decide (LeanGuard.Days.Roce.packetSize (PfcControl.Grid.senderConfig r) r.next_psn.val ≤
     c.available_credits.val * c.unit_bytes.val)
 
@@ -33,7 +33,7 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
     (enum : Enumerates parked it entries) (senders : Senders read ctx rs entries)
     (room : acc.val.length + entries.length ≤ Usize.max) :
     ∃ out, credit.wakeups_loop parked read node c it ctx acc = ok (.Ok out) ∧
-      out.val = acc.val ++ entries.filter fun e => fits c (rs e.1.val) := by
+      out.val = acc.val ++ entries.filter fun e => restartable c (rs e.1.val) := by
   induction entries generalizing it acc with
   | nil =>
     obtain ⟨done, last⟩ := enum
@@ -50,16 +50,16 @@ private theorem loop (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit_by
     rw [credit.wakeups_loop.eq_def]
     simp only [call, bind_ok]
     by_cases h : c.available_credits ≥ n
-    · have pass : fits c (rs pos.val) = true := by
-        simp only [fits, decide_eq_true_eq]; rw [Nat.mul_comm]; exact iff.mp h
+    · have pass : restartable c (rs pos.val) = true := by
+        simp only [restartable, decide_eq_true_eq]; rw [Nat.mul_comm]; exact iff.mp h
       obtain ⟨acc', push, value⟩ := Protocols.success
         (alloc.vec.Vec.push_spec acc (pos, cls) (by omega))
       obtain ⟨out, run, eq⟩ := ih next acc' more tail (by rw [value]; simp; omega)
       have h' : n.val ≤ c.available_credits.val := h
       refine ⟨out, by simp [h', push, run, get, roce, units], ?_⟩
       simp [eq, value, pass]
-    · have fail : fits c (rs pos.val) = false := by
-        simp only [fits, decide_eq_false_iff_not]; rw [Nat.mul_comm]; exact mt iff.mpr h
+    · have fail : restartable c (rs pos.val) = false := by
+        simp only [restartable, decide_eq_false_iff_not]; rw [Nat.mul_comm]; exact mt iff.mpr h
       obtain ⟨out, run, eq⟩ := ih next acc more tail (by omega)
       have h' : ¬ n.val ≤ c.available_credits.val := h
       refine ⟨out, by simp [h', run, get, roce, units], ?_⟩
@@ -72,16 +72,16 @@ theorem wakeups_refines (node : NodeId) (c : CreditEgressState) (hq : 0 < c.unit
     (enum : Enumerates parked it entries) (senders : Senders read ctx rs entries)
     (room : entries.length ≤ Usize.max) :
     ∃ out, credit.wakeups parked read node c it ctx = ok (.Ok out) ∧
-      out.val = entries.filter fun e => fits c (rs e.1.val) := by
+      out.val = entries.filter fun e => restartable c (rs e.1.val) := by
   obtain ⟨out, run, eq⟩ := loop node c hq rs entries it (alloc.vec.Vec.new _) enum senders
     (by simpa using room)
   exact ⟨out, by simpa [credit.wakeups] using run, by simpa using eq⟩
 
-/-- `fits` is the specification's `wakes` for the pair built from that row. -/
+/-- `restartable` is the specification's `wakes` for the pair built from that row. -/
 theorem fits_wakes (c : CreditEgressState) (r : RoceGenerator) (q : PfcControl.Host.Pair)
     (config : q.config = PfcControl.Grid.senderConfig r) (psn : q.before.nextPsn = r.next_psn.val) :
-    fits c r = wakes (balance c) q := by
-  simp [fits, wakes, balance, config, psn]
+    restartable c r = wakes (balance c) q := by
+  simp [restartable, wakes, balance, config, psn]
 
 /-- Removal from the parked set of the restarted class only. -/
 theorem take_refines {P : Type} (inst : pfc.reception.Parked P) (pos cls : Usize)
