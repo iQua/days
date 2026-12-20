@@ -104,9 +104,9 @@ impl TcpCongestionControl {
         let mss_bytes = nonzero_mss(mss_bytes);
         Self::Reno(TcpReno {
             mss_bytes,
-            cwnd_bytes: mss_bytes.saturating_mul(2),
+            cwnd_bytes: saturating_product(mss_bytes, 2),
             ssthresh_bytes: INITIAL_SSTHRESH_BYTES,
-            phase: initial_phase(mss_bytes.saturating_mul(2), INITIAL_SSTHRESH_BYTES),
+            phase: initial_phase(saturating_product(mss_bytes, 2), INITIAL_SSTHRESH_BYTES),
             duplicate_acks: 0,
             recovery_high_sequence: 0,
             ca_credit: 0,
@@ -383,11 +383,11 @@ impl TcpReno {
     }
 
     fn on_fast_retransmit(&mut self, flight_size_bytes: u64) {
-        let minimum = self.mss_bytes.saturating_mul(2);
+        let minimum = saturating_product(self.mss_bytes, 2);
         self.ssthresh_bytes = (flight_size_bytes / 2).max(minimum);
         self.cwnd_bytes = self
             .ssthresh_bytes
-            .saturating_add(self.mss_bytes.saturating_mul(3));
+            .saturating_add(saturating_product(self.mss_bytes, 3));
         self.phase = TcpPhase::FastRecovery;
         self.ca_credit = 0;
     }
@@ -406,7 +406,7 @@ impl TcpReno {
     }
 
     fn on_timeout(&mut self, flight_size_bytes: u64) {
-        let minimum = self.mss_bytes.saturating_mul(2);
+        let minimum = saturating_product(self.mss_bytes, 2);
         self.ssthresh_bytes = (flight_size_bytes / 2).max(minimum);
         self.cwnd_bytes = self.mss_bytes;
         self.phase = TcpPhase::SlowStart;
@@ -564,15 +564,33 @@ pub fn update_rto_ns(srtt_ns: &mut u64, rtt_var_ns: &mut u64, sample_ns: u64) ->
         *srtt_ns = sample_ns;
         *rtt_var_ns = sample_ns / 2;
     } else {
-        let deviation = srtt_ns.abs_diff(sample_ns);
+        let deviation = distance(*srtt_ns, sample_ns);
         *rtt_var_ns = ((u128::from(*rtt_var_ns) * 3 + u128::from(deviation)) / 4)
             .min(u128::from(u64::MAX)) as u64;
         *srtt_ns = ((u128::from(*srtt_ns) * 7 + u128::from(sample_ns)) / 8)
             .min(u128::from(u64::MAX)) as u64;
     }
     srtt_ns
-        .saturating_add(rtt_var_ns.saturating_mul(4).max(RTO_CLOCK_GRANULARITY_NS))
+        .saturating_add(saturating_product(*rtt_var_ns, 4).max(RTO_CLOCK_GRANULARITY_NS))
         .clamp(MIN_RTO_NS, MAX_RTO_NS)
+}
+
+// The arithmetic helpers below use only operations the proof extraction models:
+// a checked product instead of `saturating_mul`, branches instead of `abs_diff`,
+// and explicit products instead of `pow` and `saturating_pow`.
+const fn saturating_product(value: u64, factor: u64) -> u64 {
+    match value.checked_mul(factor) {
+        Some(product) => product,
+        None => u64::MAX,
+    }
+}
+
+const fn distance(left: u64, right: u64) -> u64 {
+    if left < right {
+        right - left
+    } else {
+        left - right
+    }
 }
 
 const fn nonzero_mss(mss_bytes: u64) -> u64 {
@@ -622,7 +640,8 @@ fn cubic_k_ns(gap_scaled: u64) -> u64 {
     let mut high = 1_u64 << 38;
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        if u128::from(middle).pow(3) <= radicand {
+        let middle_wide = u128::from(middle);
+        if middle_wide * middle_wide * middle_wide <= radicand {
             low = middle;
         } else {
             high = middle;
@@ -633,7 +652,12 @@ fn cubic_k_ns(gap_scaled: u64) -> u64 {
 
 fn cubic_window_scaled(w_max_scaled: u64, k_ns: u64, elapsed_ns: u64) -> u64 {
     // An overflowing cube already exceeds the entire fixed-point window range.
-    let magnitude = u128::from(elapsed_ns.abs_diff(k_ns)).saturating_pow(3) / CUBIC_DIVISOR;
+    let gap = u128::from(distance(elapsed_ns, k_ns));
+    let cube = match (gap * gap).checked_mul(gap) {
+        Some(cube) => cube,
+        None => u128::MAX,
+    };
+    let magnitude = cube / CUBIC_DIVISOR;
     let magnitude = magnitude.min(u128::from(u64::MAX)) as u64;
     if elapsed_ns < k_ns {
         w_max_scaled
@@ -703,6 +727,35 @@ mod tests {
         }
         assert_eq!(control.cwnd_bytes(MSS), 5 * MSS);
         assert_eq!(control.ca_credit(), 0);
+    }
+
+    #[test]
+    fn extractable_helpers_match_core_arithmetic() {
+        let half = u64::MAX / 2;
+        let words = [0, 1, 2, 3, 7, half / 2, half, half + 1, u64::MAX];
+        for left in words {
+            for right in words {
+                assert_eq!(saturating_product(left, right), left.saturating_mul(right));
+                assert_eq!(distance(left, right), left.abs_diff(right));
+                // W_max = K = `right`, elapsed = `left`: the former saturating cube.
+                let gap = u128::from(left.abs_diff(right));
+                let magnitude =
+                    (gap.saturating_pow(3) / CUBIC_DIVISOR).min(u128::from(u64::MAX)) as u64;
+                let expected = if left < right {
+                    right.saturating_sub(magnitude).max(CUBIC_WINDOW_SCALE)
+                } else {
+                    right
+                        .saturating_add(magnitude)
+                        .clamp(CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED)
+                };
+                assert_eq!(cubic_window_scaled(right, right, left), expected);
+            }
+        }
+        for gap in [1, 2, 7, 1 << 20, CUBIC_MAX_WINDOW_SCALED] {
+            let k = cubic_k_ns(gap);
+            let radicand = u128::from(gap) * CUBIC_DIVISOR;
+            assert!(u128::from(k).pow(3) <= radicand && u128::from(k + 1).pow(3) > radicand);
+        }
     }
 
     #[test]
