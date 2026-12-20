@@ -1168,6 +1168,27 @@ pkt_size_dist = { type = "DiscreteUniform", low = 64, high = 64 }
 }
 
 #[test]
+fn credited_taildrop_reserves_representable_bytes_even_without_a_packet_limit() {
+    // The three one-unit grants feed the same queue. At exactly u64::MAX
+    // all three packets fit, including the last one arriving at the same time.
+    let over = include_str!("credit_grant_bytes.toml");
+    let exact = over.replace("6148914691236517206", "6148914691236517205");
+    let image = compile_str("exact_grants", &exact).unwrap();
+    let result = run_scalar(&image, None).unwrap();
+    assert_eq!(result.summary.received_bytes, u128::from(u64::MAX));
+    assert_eq!(result.summary.dropped_packets, 0);
+    for limit in [3, 0] {
+        let cfg = over.replace("capacity = 3", &format!("capacity = {limit}"));
+        let err = compile_str("over_grants", &cfg).expect_err("unrepresentable grant sum");
+        assert!(
+            err.to_string()
+                .contains("credited TailDrop byte reservation exceeds u64::MAX"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn validator_rejects_corrupted_credit_state_and_cyclic_cdg() {
     let mut cfg = single_switch_spectrum_x_header(4, 25, 128, 4, 9000, 2);
     cfg.push_str(&roce_nocc_flow(1, 0, 180_000, 9000, "0.0"));

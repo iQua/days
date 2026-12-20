@@ -80,7 +80,7 @@ impl Port {
     }
 }
 
-fn restart_all(
+pub(in crate::scalar) fn restart_all(
     parent: Event,
     stop: u64,
     mut generators: ProbedTable<'_, FlowGeneratorState>,

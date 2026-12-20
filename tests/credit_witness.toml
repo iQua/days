@@ -1,0 +1,65 @@
+# Four flows cross a k = 4 fat tree to host 0. Every hop is credited:
+# four 1000-byte units per link, returned in batches of two.
+seed = 19
+duration = 0.0002
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[routing]
+policy = "FatTreeEcmp"
+
+[switch]
+port_rate = 100000000000
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 50
+
+[link.credit]
+initial_credits = 4
+unit_bytes = 1000
+coalesce_units = 2
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[1, 0]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[2, 0]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[4, 0]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[6, 0]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 700, high = 700 }

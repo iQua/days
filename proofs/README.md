@@ -469,6 +469,31 @@ tick. It also states the host queue's injection order.
   [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
   `./proofs/mutate-source.sh` for the semantic mutations.
 
+## Credit flow control
+
+[The specification](Proof/Credit/Spec.lean) gives each directed link one
+grant shared by every downstream queue it feeds, charged in whole units
+per packet. [The ledger laws](Proof/Credit/Ledger.lean) show that every
+local transition keeps its free, forward, waiting, batched and returning
+units summing to the grant.
+The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
+[arrival](Proof/Credit/Arrival.lean), [preview](Proof/Credit/Next.lean),
+[service](Proof/Credit/Start.lean), [release](Proof/Credit/Release.lean),
+[publication](Proof/Credit/Publish.lean) and [return](Proof/Credit/Refund.lean),
+and at the host's [ready and partial wake](Proof/Credit/HostReady.lean)
+([wake](Proof/Credit/Wake.lean)). [Service](Proof/Credit/Service.lean)
+joins the grant with Q3's DRR and WRR trial, removal and drain, and
+serves the physical head for FIFO, strict priority and WFQ. Lowering, admission and import checks are in
+[Lowering](Proof/Credit/Lowering.lean), [Capacity](Proof/Credit/Capacity.lean),
+[Admission](Proof/Credit/Admission.lean), [Lane](Proof/Credit/Lane.lean),
+[Import](Proof/Credit/Import.lean), [Conservation](Proof/Credit/Conservation.lean)
+and [Work](Proof/Credit/Work.lean).
+
+CI checks conservation on [three unedited Scalar cuts](../tests/credit_witness.rs)
+and runs the shipped return and release steps on their values.
+The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
+word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

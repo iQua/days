@@ -1,5 +1,6 @@
 mod admission;
 mod all_to_all;
+mod credit;
 mod descriptors;
 mod entries;
 mod flow_sets;
@@ -1854,33 +1855,17 @@ impl SupportedModel {
                         "`link.credit` is required when link mode is Credit".to_owned(),
                     )
                 })?;
-                let coalesce_units = config.coalesce_units.unwrap_or(1);
-                if config.initial_credits == 0 {
-                    return Err(CompileError::Invalid(
-                        "`link.credit.initial_credits` must be positive".to_owned(),
-                    ));
-                }
-                if config.unit_bytes == 0 {
-                    return Err(CompileError::Invalid(
-                        "`link.credit.unit_bytes` must be positive".to_owned(),
-                    ));
-                }
-                if coalesce_units == 0 {
-                    return Err(CompileError::Invalid(
-                        "`link.credit.coalesce_units` must be positive".to_owned(),
-                    ));
-                }
-                if coalesce_units > config.initial_credits {
-                    return Err(CompileError::Invalid(format!(
-                        "`link.credit.coalesce_units` ({coalesce_units}) cannot exceed `link.credit.initial_credits` ({})",
+                credit = Some(credit::settings(
+                    config.initial_credits, config.unit_bytes, config.coalesce_units,
+                ).map_err(|error| CompileError::Invalid(match error {
+                    credit::Setting::Grant => "`link.credit.initial_credits` must be positive".to_owned(),
+                    credit::Setting::Unit => "`link.credit.unit_bytes` must be positive".to_owned(),
+                    credit::Setting::Threshold => "`link.credit.coalesce_units` must be positive".to_owned(),
+                    credit::Setting::Oversized(m) => format!(
+                        "`link.credit.coalesce_units` ({m}) cannot exceed `link.credit.initial_credits` ({})",
                         config.initial_credits
-                    )));
-                }
-                credit = Some(CreditLowering {
-                    initial_credits: config.initial_credits,
-                    unit_bytes: config.unit_bytes,
-                    coalesce_units,
-                });
+                    ),
+                }))?);
             } else if mode != "None" {
                 return Err(CompileError::Unsupported(format!(
                     "unsupported link mode `{mode}`; Days executor supports None, Pfc, and Credit"
@@ -5566,36 +5551,20 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     &switch_states,
                 )?;
             }
-            let monitored = |controlled: LinkDescriptor, downstream: NodeId| {
-                nodes[downstream.0 as usize].kind == NodeKind::Switch
-                    && matches!(
-                        nodes[controlled.source.0 as usize].kind,
-                        NodeKind::Switch | NodeKind::Host
-                    )
-            };
-            for pair in descriptor.route.windows(2) {
-                let controlled = links[pair[0].0 as usize];
-                let downstream = links[pair[1].0 as usize].source;
-                if monitored(controlled, downstream) {
-                    monitored_paths.insert((controlled.id, downstream));
-                }
-            }
-            let feedback = input.traffic.feedback_frame(&roce_keys);
-            if feedback.is_some() {
-                for pair in descriptor.reverse_route.windows(2) {
-                    let controlled = links[pair[0].0 as usize];
-                    let downstream = links[pair[1].0 as usize].source;
-                    if monitored(controlled, downstream) {
-                        monitored_paths.insert((controlled.id, downstream));
-                    }
-                }
-            }
+            credit::monitors(
+                &descriptor.route,
+                &descriptor.reverse_route,
+                input.traffic.feedback_frame(&roce_keys).is_some(),
+                |link| {
+                    let owner = links[link.0 as usize].source;
+                    (owner, nodes[owner.0 as usize].kind == NodeKind::Switch)
+                },
+                &mut |link, owner| {
+                    monitored_paths.insert((link, owner));
+                },
+            );
         }
-        let egress_state = CreditEgressState {
-            initial_credits: credit.initial_credits,
-            available_credits: credit.initial_credits,
-            unit_bytes: credit.unit_bytes,
-        };
+        let egress_state = CreditEgressState::new(credit.initial_credits, credit.unit_bytes);
         for (controlled_id, downstream) in monitored_paths {
             let controlled = links[controlled_id.0 as usize];
             let upstream = nodes[controlled.source.0 as usize];
@@ -5657,14 +5626,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 .as_credit_mut()
                 .expect("credit queue holds credit control state")
                 .ingresses
-                .push(CreditIngressState {
-                    controlled_link: controlled_id,
+                .push(CreditIngressState::new(
+                    controlled_id,
                     control_channel_index,
-                    unit_bytes: credit.unit_bytes,
-                    coalesce_units: credit.coalesce_units,
-                    occupancy_units: 0,
-                    pending_return_units: 0,
-                });
+                    credit.unit_bytes,
+                    credit.coalesce_units,
+                ));
         }
     }
 
@@ -5701,29 +5668,20 @@ fn validate_credit_topology_scope(
     graph: &petgraph::graph::UnGraph<usize, ()>,
     profile: TopologyProfile,
 ) -> Result<(), CompileError> {
-    if graph.node_count() <= 1 {
+    if credit::topology(profile, graph.node_count(), graph.edge_count(), || {
+        petgraph::algo::connected_components(graph)
+    }) {
         return Ok(());
     }
-    match profile {
-        TopologyProfile::FatTree { .. } | TopologyProfile::Rail(_) => Ok(()),
-        TopologyProfile::Torus => Err(CompileError::Unsupported(
-            "multi-tier credit domain requires up/down routing; Torus topology is not up/down"
-                .to_owned(),
-        )),
-        TopologyProfile::Dragonfly { .. } => Err(CompileError::Unsupported(
-            "multi-tier credit domain requires up/down routing; Dragonfly topology is not up/down"
-                .to_owned(),
-        )),
-        TopologyProfile::Custom => {
-            let components = petgraph::algo::connected_components(graph);
-            if graph.edge_count() + components != graph.node_count() {
-                return Err(CompileError::Unsupported(
-                    "multi-tier credit domain requires up/down routing; cyclic custom switch graph is not up/down".to_owned(),
-                ));
-            }
-            Ok(())
-        }
-    }
+    let reason = match profile {
+        TopologyProfile::Torus => "Torus topology",
+        TopologyProfile::Dragonfly { .. } => "Dragonfly topology",
+        TopologyProfile::Custom => "cyclic custom switch graph",
+        _ => unreachable!("tiered credit topology"),
+    };
+    Err(CompileError::Unsupported(format!(
+        "multi-tier credit domain requires up/down routing; {reason} is not up/down"
+    )))
 }
 
 fn validate_credit_route_up_down(
@@ -5734,83 +5692,32 @@ fn validate_credit_route_up_down(
     nodes: &[NodeDescriptor],
     switch_states: &[SwitchState],
 ) -> Result<(), CompileError> {
-    if route.len() < 2 {
-        return Ok(());
-    }
-    let mut switches = Vec::with_capacity(route.len() - 1);
-    for &link_id in &route[1..] {
-        let node = nodes[links[link_id.0 as usize].source.0 as usize];
-        if node.kind == NodeKind::Switch {
-            switches.push(switch_states[node.state_slot as usize].physical_switch);
-        }
-    }
-    match profile {
-        TopologyProfile::FatTree {
-            edge_switches,
-            aggregation_switches,
-            ..
-        } => {
-            let agg_end = edge_switches.saturating_add(aggregation_switches);
-            let mut going_down = false;
-            let mut prev_tier = None::<u8>;
-            for switch in switches {
-                let tier = if switch < edge_switches {
-                    0
-                } else if switch < agg_end {
-                    1
-                } else {
-                    2
-                };
-                if let Some(prev) = prev_tier {
-                    if tier == prev || (going_down && tier > prev) {
-                        return Err(CompileError::Unsupported(format!(
-                            "multi-tier credit domain requires up/down routing; flow {flow_id:?} violates FatTree up/down tier monotonicity"
-                        )));
-                    }
-                    if tier < prev {
-                        going_down = true;
-                    }
-                }
-                prev_tier = Some(tier);
+    let mut seen = BTreeSet::new();
+    credit::route(
+        profile,
+        route,
+        |link| {
+            let node = nodes[links[link.0 as usize].source.0 as usize];
+            (node.kind == NodeKind::Switch)
+                .then(|| switch_states[node.state_slot as usize].physical_switch)
+        },
+        |id| seen.insert(id),
+    )
+    .map_err(|error| {
+        let reason = match error {
+            credit::PathError::Identity => {
+                return CompileError::Invalid("switch identity exceeds u32".to_owned());
             }
-            Ok(())
-        }
-        TopologyProfile::Rail(rail) => {
-            let mut going_down = false;
-            let mut prev_tier = None::<u8>;
-            for switch in switches {
-                let switch_u32 = u32::try_from(switch)
-                    .map_err(|_| CompileError::Invalid("switch identity exceeds u32".to_owned()))?;
-                let tier = u8::from(!rail.is_asw(switch_u32));
-                if let Some(prev) = prev_tier {
-                    if tier == prev || (going_down && tier > prev) {
-                        return Err(CompileError::Unsupported(format!(
-                            "multi-tier credit domain requires up/down routing; flow {flow_id:?} violates SpectrumX rail up/down tier monotonicity"
-                        )));
-                    }
-                    if tier < prev {
-                        going_down = true;
-                    }
-                }
-                prev_tier = Some(tier);
+            credit::PathError::FatTree => "violates FatTree up/down tier monotonicity".to_owned(),
+            credit::PathError::Rail => {
+                "violates SpectrumX rail up/down tier monotonicity".to_owned()
             }
-            Ok(())
-        }
-        TopologyProfile::Custom => {
-            let mut seen = BTreeSet::new();
-            for switch in switches {
-                if !seen.insert(switch) {
-                    return Err(CompileError::Unsupported(format!(
-                        "multi-tier credit domain requires up/down routing; flow {flow_id:?} revisits switch {switch}"
-                    )));
-                }
-            }
-            Ok(())
-        }
-        TopologyProfile::Torus | TopologyProfile::Dragonfly { .. } => {
-            unreachable!("rejected by validate_credit_topology_scope")
-        }
-    }
+            credit::PathError::Repeated(id) => format!("revisits switch {id}"),
+        };
+        CompileError::Unsupported(format!(
+            "multi-tier credit domain requires up/down routing; flow {flow_id:?} {reason}"
+        ))
+    })
 }
 
 #[cold]
