@@ -39,3 +39,43 @@ mutate send-recv-target "$stages" Expand.expand_refines \
 mutate phase-order "$stages" Expand.ring_phase_spec \
   'CollectiveAlgorithm::RingAllReduce if index == 0 =>' \
   'CollectiveAlgorithm::RingAllReduce if index == 1 =>' 'unsolved goals'
+admission=src/scenario/compile/admission.rs
+descriptors=src/scenario/compile/descriptors.rs
+compile=src/scenario/compile.rs
+mutate descriptor-id "$descriptors" Descriptor.descriptors_loop_spec \
+  '            id: FlowId(index as u64),' '            id: FlowId(0),' 'Type mismatch'
+mutate descriptor-source "$descriptors" Descriptor.descriptors_loop_spec \
+  '            source: nodes.host(flow.source),' '            source: nodes.host(flow.target),' \
+  'Type mismatch'
+mutate cnp-priority "$compile" Descriptor.feedback_spec \
+  '            TrafficKind::Dcqcn(dcqcn) => dcqcn.cnp_priority,' \
+  '            TrafficKind::Dcqcn(_) => priority,' 'unsolved goals'
+mutate admission-count "$admission" Admission.count_inv \
+  '        CollectiveAlgorithm::SendRecv => (2, 2),' '        CollectiveAlgorithm::SendRecv => (2, 3),' \
+  'scalar_tac failed'
+mutate channel-sinks "$admission" Admission.lists_inv \
+  '        if sources.len() != n || !sinks.is_empty() {' '        if sources.len() != n {' \
+  "Tactic \`split_ifs\` failed"
+mutate ring-next "$admission" Admission.ring_order_loop_inv \
+  '        if sinks[rank] != sources[(rank + 1) % sources.len()] {' \
+  '        if sinks[rank] != sources[rank] {' "Tactic \`split\` failed"
+mutate allreduce-bytes "$admission" Admission.key_inv \
+  '    if matches!(algorithm, CollectiveAlgorithm::RingAllReduce) && total < flow_count {' \
+  '    if matches!(algorithm, CollectiveAlgorithm::RingAllReduce) && total < 1 {' 'scalar_tac failed'
+mutate all-to-all-default "$admission" Admission.policy_inv \
+  '            CollectiveAlgorithm::AllToAll => CollectiveChunkPolicy::UniformFloor,' \
+  '            CollectiveAlgorithm::AllToAll => CollectiveChunkPolicy::EqualRemainderLast,' \
+  'unsolved goals'
+mutate channel-members "$admission" Admission.rank_orders_loop_inv \
+  '        if !same(&tools.sorted(ring), &sorted) {' \
+  '        if !same(&tools.sorted(ring), &tools.sorted(ring)) {' 'Application type mismatch'
+mutate several-channels "$admission" Admission.attach_channels_inv \
+  '    if rings.len() > 1 && !matches!(key.chunk, CollectiveChunkPolicy::UniformFloor) {' \
+  '    if rings.len() > 2 && !matches!(key.chunk, CollectiveChunkPolicy::UniformFloor) {' \
+  'Type mismatch'
+mutate unique "$admission" Admission.participants_inv \
+  '    if !ascending(&key.sources) && !tools.distinct(&key.sources) {' \
+  '    if !ascending(&key.sources) && tools.distinct(&key.sources) {' 'unsolved goals'
+mutate ascending "$admission" Admission.ascending_loop_inv \
+  '        if hosts[index - 1] >= hosts[index] {' '        if hosts[index - 1] > hosts[index] {' \
+  'Type mismatch'
