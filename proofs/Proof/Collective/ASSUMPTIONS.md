@@ -120,7 +120,8 @@ Endpoints roots.
   ascending permutation, and `seeded` accepts every table the Seeded row's
   admission accepts.
 - `Nodes` is the descriptors' boundary: `host` returns the host's image
-  node (`StableIds::node`). Every RoCE ordinal a flow names indexes the
+  node (`StableIds::node`) for each flow's source and target, the only
+  hosts it is asked for; the shipped map is defined at every attached host. Every RoCE ordinal a flow names indexes the
   interned keys (`Indexed`), as `roce_keys::intern` establishes.
 - Admission's documented limits are the lowering's: at most `2^31` ranks
   (also to read `flow_count as usize`), at most `2^31` channels and `n²`

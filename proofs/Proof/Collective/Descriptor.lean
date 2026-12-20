@@ -94,8 +94,9 @@ theorem feedback_spec (roce : Slice scenario.compile.RoceTrafficKey) (f : scenar
 
 theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descriptors.Nodes N)
     (nodes : N) (node : Nat → Nat)
-    (hN : ∀ h : U64, ∃ x, NodesInst.host nodes h = ok x ∧ x.val = node h.val)
     (flows : Slice scenario.compile.FlowInput) (roce : Slice scenario.compile.RoceTrafficKey)
+    (hN : ∀ f ∈ flows.val, (∃ x, NodesInst.host nodes f.source = ok x ∧ x.val = node f.source.val) ∧
+      ∃ x, NodesInst.host nodes f.target = ok x ∧ x.val = node f.target.val)
     (hR : ∀ f ∈ flows.val, Indexed roce.val f) :
     ∀ (index : Usize) (acc : alloc.vec.Vec Descriptor), index.val ≤ flows.length →
       acc.length = index.val →
@@ -114,12 +115,11 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
       scalar_tac
     obtain ⟨flow, hf, fv⟩ := success (Slice.index_usize_spec flows index hlt)
     have icast : (UScalar.cast .U64 index).val = index.val := usize_cast_u64 index
-    obtain ⟨ns, hns, nsv⟩ := hN flow.source
-    obtain ⟨nt, hnt, ntv⟩ := hN flow.target
     have fget : (flows.val.map (flowOf roce.val))[index.val]! = flowOf roce.val flow := by
       rw [fv]; simp [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hlt]
     have fmem : flow ∈ flows.val := by
       rw [fv]; simp
+    obtain ⟨⟨ns, hns, nsv⟩, ⟨nt, hnt, ntv⟩⟩ := hN flow fmem
     obtain ⟨p, hp, pv⟩ := feedback_spec roce flow (hR flow fmem)
     have bound : flows.length ≤ Usize.max := by
       have := flows.property; simpa [Slice.length] using this
@@ -135,7 +135,7 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
       have : acc1.val.length = acc.val.length + 1 := by rw [av]; simp
       simp only [alloc.vec.Vec.length] at *; omega
     obtain ⟨out, hout, ov, olen, oroute⟩ :=
-      descriptors_loop_spec NodesInst nodes node hN flows roce hR i1 acc1 (by omega) len1
+      descriptors_loop_spec NodesInst nodes node flows roce hN hR i1 acc1 (by omega) len1
     refine ⟨out, ?_, ?_, olen, ?_⟩
     · rw [scenario.compile.descriptors.descriptors_loop.eq_def]
       cases hr : routedOf flow
@@ -191,18 +191,20 @@ theorem range_describe (node : Nat → Nat) (flows : List Flow) :
     simp [DescriptorSpec.descriptors, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem h1]
 
 /-- **The descriptors' shared fields.** For every canonical flow table whose RoCE ordinals index
-the interned keys, and every node boundary, `descriptors` returns one descriptor per flow, in
+the interned keys, and every node boundary that answers for each flow's two hosts (the shipped
+`StableIds::node` is defined exactly at attached hosts), `descriptors` returns one descriptor per flow, in
 order: flow `i` has identity `i`, its hosts' nodes, its priority and the spec's feedback class,
 and no route yet. -/
 theorem descriptors_refines {N : Type} (NodesInst : scenario.compile.descriptors.Nodes N)
     (nodes : N) (node : Nat → Nat)
-    (hN : ∀ h : U64, ∃ x, NodesInst.host nodes h = ok x ∧ x.val = node h.val)
     (flows : Slice scenario.compile.FlowInput) (roce : Slice scenario.compile.RoceTrafficKey)
+    (hN : ∀ f ∈ flows.val, (∃ x, NodesInst.host nodes f.source = ok x ∧ x.val = node f.source.val) ∧
+      ∃ x, NodesInst.host nodes f.target = ok x ∧ x.val = node f.target.val)
     (hR : ∀ f ∈ flows.val, Indexed roce.val f) :
     ∃ out, scenario.compile.descriptors.descriptors NodesInst flows nodes roce = ok out ∧
       out.val.map fieldsOf = DescriptorSpec.descriptors node (flows.val.map (flowOf roce.val)) ∧
       ∀ d ∈ out.val, d.route.val = [] ∧ d.reverse_route.val = [] := by
-  obtain ⟨out, h, ov, -, oroute⟩ := descriptors_loop_spec NodesInst nodes node hN flows roce hR
+  obtain ⟨out, h, ov, -, oroute⟩ := descriptors_loop_spec NodesInst nodes node flows roce hN hR
     0#usize (alloc.vec.Vec.with_capacity days_executor.image.FlowDescriptor (Slice.len flows))
     (by simp) (by simp [alloc.vec.Vec.with_capacity, alloc.vec.Vec.length])
   refine ⟨out, by simp [scenario.compile.descriptors.descriptors, h], ?_, fun d hd => ?_⟩
