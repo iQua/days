@@ -263,7 +263,8 @@ pub(super) struct Tick {
     pub emission: Option<RoceEmission>,
     pub tick_ns: Option<u64>,
     pub timer_ns: Option<u64>,
-    pub record: Option<crate::MechanismTransitionRecord>,
+    rate: Option<u64>,
+    blocked_class: Option<u8>,
 }
 
 /// The host link is open and the phase-one rate has been applied. Check
@@ -281,7 +282,6 @@ pub(super) fn pace(
     parent: Event,
     flow: FlowId,
     stop: u64,
-    before: Option<RoceSenderView>,
     priority: impl FnOnce() -> Result<u8, ExecutionError>,
 ) -> Result<Tick, ExecutionError> {
     if sender.window_bytes != 0
@@ -292,27 +292,12 @@ pub(super) fn pace(
         let class = priority()?;
         settle_roce_sender(generator, sender, GeneratorStatus::Blocked);
         generator.kind = FlowGeneratorKind::Roce(*sender);
-        let record = before.map(|before| {
-            roce_sender_record(
-                parent.key,
-                node,
-                flow,
-                crate::RoceSenderKind::Tick,
-                Some(crate::roce::TickPark::WindowBlocked),
-                class,
-                sender,
-                None,
-                None,
-                None,
-                before,
-                RoceSenderView::of(generator, sender),
-            )
-        });
         return Ok(Tick {
             emission: None,
             tick_ns: None,
             timer_ns: None,
-            record,
+            rate: None,
+            blocked_class: Some(class),
         });
     }
     let now = parent.key.time_ns;
@@ -333,29 +318,48 @@ pub(super) fn pace(
         });
     };
     *live = *sender;
-    let record = match before {
-        Some(before) => Some(roce_sender_record(
-            parent.key,
-            node,
-            flow,
-            crate::RoceSenderKind::Tick,
-            None,
-            priority()?,
-            sender,
-            rate,
-            None,
-            emission,
-            before,
-            RoceSenderView::of(generator, sender),
-        )),
-        None => None,
-    };
     Ok(Tick {
         emission,
         tick_ns,
         timer_ns,
-        record,
+        rate,
+        blocked_class: None,
     })
+}
+
+impl Tick {
+    /// Full observation only. A window block has already looked up the class.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record(
+        &self,
+        parent: Event,
+        node: NodeId,
+        flow: FlowId,
+        generator: &FlowGeneratorState,
+        sender: &RoceGenerator,
+        before: RoceSenderView,
+        priority: impl FnOnce() -> Result<u8, ExecutionError>,
+    ) -> Result<crate::MechanismTransitionRecord, ExecutionError> {
+        let (park, class) = match self.blocked_class {
+            Some(class) => (Some(crate::roce::TickPark::WindowBlocked), class),
+            None => (None, priority()?),
+        };
+        Ok(roce_sender_record(
+            parent.key,
+            node,
+            flow,
+            crate::RoceSenderKind::Tick,
+            park,
+            class,
+            sender,
+            self.rate,
+            None,
+            self.emission,
+            before,
+            RoceSenderView::of(generator, sender),
+        ))
+    }
 }
 
 #[inline(always)]

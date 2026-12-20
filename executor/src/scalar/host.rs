@@ -1735,15 +1735,26 @@ impl TransitionState<'_> {
                 event,
                 packet.flow,
                 stop_time_ns,
-                before,
                 || image_flow_priority(image, packet.flow),
             )?;
+            let record = match before {
+                Some(before) => Some(step.record(
+                    event,
+                    node.id,
+                    packet.flow,
+                    generator,
+                    &roce,
+                    before,
+                    || image_flow_priority(image, packet.flow),
+                )?),
+                None => None,
+            };
             (
                 step.emission,
                 step.tick_ns,
                 step.timer_ns,
                 dcqcn_transition,
-                step.record,
+                record,
             )
         };
         pfc::host::publish(
