@@ -4022,7 +4022,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpPartialOrdFlowSetKey.partial_cmp
   ok (some o)
 
 /-- [days::scenario::compile::{days::scenario::compile::DcqcnTrafficKey}::seed_words]:
-    Source: 'src/scenario/compile.rs', lines 3014:4-3031:5 -/
+    Source: 'src/scenario/compile.rs', lines 3004:4-3021:5 -/
 def scenario.compile.DcqcnTrafficKey.seed_words
   (self : scenario.compile.DcqcnTrafficKey) :
   Result (Array Std.U64 14#usize)
@@ -4041,7 +4041,7 @@ def scenario.compile.DcqcnTrafficKey.seed_words
       ])
 
 /-- [days::scenario::compile::mix_seed]:
-    Source: 'src/scenario/compile.rs', lines 7255:0-7260:1 -/
+    Source: 'src/scenario/compile.rs', lines 7245:0-7250:1 -/
 def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   let value1 ←
     lift (core.num.U64.wrapping_add value 11400714819323198485#u64)
@@ -4055,7 +4055,7 @@ def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   ok (value3 ^^^ i4)
 
 /-- [days::scenario::compile::mix_bytes]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7248:4-7251:5 -/
+    Source: 'src/scenario/compile.rs', lines 7238:4-7241:5 -/
 @[rust_loop]
 def scenario.compile.mix_bytes_loop
   (state : Std.U64) (bytes : Slice Std.U8) (index : Std.Usize) :
@@ -4074,14 +4074,14 @@ def scenario.compile.mix_bytes_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_bytes]:
-    Source: 'src/scenario/compile.rs', lines 7246:0-7253:1 -/
+    Source: 'src/scenario/compile.rs', lines 7236:0-7243:1 -/
 @[reducible]
 def scenario.compile.mix_bytes
   (state : Std.U64) (bytes : Slice Std.U8) : Result Std.U64 := do
   scenario.compile.mix_bytes_loop state bytes 0#usize
 
 /-- [days::scenario::compile::mix_words]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7238:4-7241:5 -/
+    Source: 'src/scenario/compile.rs', lines 7228:4-7231:5 -/
 @[rust_loop]
 def scenario.compile.mix_words_loop
   (state : Std.U64) (words : Slice Std.U64) (index : Std.Usize) :
@@ -4099,14 +4099,14 @@ def scenario.compile.mix_words_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_words]:
-    Source: 'src/scenario/compile.rs', lines 7236:0-7243:1 -/
+    Source: 'src/scenario/compile.rs', lines 7226:0-7233:1 -/
 @[reducible]
 def scenario.compile.mix_words
   (state : Std.U64) (words : Slice Std.U64) : Result Std.U64 := do
   scenario.compile.mix_words_loop state words 0#usize
 
 /-- [days::scenario::compile::mix_traffic_seed]:
-    Source: 'src/scenario/compile.rs', lines 7176:0-7233:1 -/
+    Source: 'src/scenario/compile.rs', lines 7166:0-7223:1 -/
 def scenario.compile.mix_traffic_seed
   (state : Std.U64) (traffic : scenario.compile.TrafficKey)
   (roce_keys : Slice scenario.compile.RoceTrafficKey) :
@@ -4185,7 +4185,7 @@ def scenario.compile.mix_traffic_seed
     else ok state7
 
 /-- [days::scenario::compile::generator_seed]:
-    Source: 'src/scenario/compile.rs', lines 7098:0-7174:1 -/
+    Source: 'src/scenario/compile.rs', lines 7088:0-7164:1 -/
 def scenario.compile.generator_seed
   {C : Type _} (ComputeNamesInst : scenario.compile.ComputeNames C)
   (image_seed : Std.U64) (key : scenario.compile.FlowKey)
