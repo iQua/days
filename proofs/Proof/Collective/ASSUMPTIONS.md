@@ -15,7 +15,8 @@ data dependencies and ASTRA-sim's dependency-free issue, the rules a group's `af
 meet, that the `after` edges form no cycle, and what a stage at a host waits for from the
 groups it follows (`Waits`: each listed group's work at its rank there, a collective's final
 sends and last messages to the rank with their bytes, and an all-to-all rank that sends
-nothing taking its own entry waits).
+nothing taking its own entry waits). `EntryWaits` states these waits for a
+host and parent list, independently of the dependent's name.
 
 ## What the proof covers
 
@@ -105,22 +106,25 @@ Endpoints roots.
 - [Rank tables](Ranks.lean): `after_ranks_spec` and `rank_at_spec` show that
   `ranks` and `rank_at` give, for each listed group that runs at a host, the
   group's rank there, and none where it does not run.
-- [Entry waits](Follow.lean), [against the specification](Waits.lean):
-  `follow_all` shows that `follow`, `follow_one`, `completion` and
-  `ring_completion` compute a list model of the walk (`mFollow`): a compute
-  group's stage at the rank; a ring's final sends on every channel and the
-  previous ranks' final messages with their chunks; a send/recv's message;
-  an all-to-all's final sends and receipts with their bytes, and, for a rank
-  that sends nothing, the waits its own `after` list gives; or the `u64`
-  refusal when the bytes overflow. `model_waits` shows that the model is the
-  specification's `Waits`, each key once (`top_nodup`) and the bytes their
-  sum.
-- [Entries](Entry.lean): `entry_spec` composes the two for `entry`;
-  `roots_entries` discharges the lowering theorems' entry premise (`hE`) for
-  the `Entries` the roots use, and `ring_lowers_rooted` instantiates
-  `ring_lowers` with it. `compute_spec` covers `compute` (`expand_compute`):
-  one timer stage per rank in rank order, each after its entry, or the
-  first overflowing entry's refusal.
+- [The walk](Follow.lean) computes the list model `mFollow`, or refuses
+  when the inbound sum overflows `u64`. It collects a compute group's stage
+  at the rank, a ring's final sends and previous ranks' final chunks on each
+  channel, a send/recv's message, and an all-to-all's sends and receipts.
+  A rank that sends nothing in an all-to-all inherits its own entry waits.
+  `follow_spec` starts from the dependent's parent list. Only recursive
+  calls (`follow_all`) need the current group in the named plan.
+  [`model_waits`](Waits.lean) proves `EntryWaits`, including uniqueness
+  of each key (`top_nodup`) and the exact byte sum.
+- [`entry_spec`](Entry.lean) combines the walk and model proofs for every
+  dependent with distinct hosts satisfying `Follows P g`. The depth bound
+  comes from the listed parents. `roots_entries` discharges the lowering
+  theorems' entry premise (`hE`) for named and unnamed collectives, and
+  `ring_lowers_rooted` instantiates `ring_lowers` with it.
+  `set_member_entries` shows directly that a key with no `after`, as
+  supplied for every set member, gives two empty predecessor lists and
+  zero bytes for every rank. `compute_spec` covers one timer stage per
+  rank in rank order, each after its entry, or refusal at the first
+  overflowing entry.
 
 - [Group resolution](Plan.lean): `index_spec` shows that `plan::index`
   accepts exactly when the named groups' names are distinct, `check_all_spec`
@@ -129,15 +133,12 @@ Endpoints roots.
   `resolution_admissible` that the shipped resolution (`index`, `check_all`,
   then `acyclic` when a named group lists another) accepts exactly when the
   named groups form an admissible plan (`DependencySpec.Admissible`) and every
-  unnamed group's list meets the rules against it. An unnamed collective (every
-  set member, for example) cannot be listed, so it is not a node of the cycle
-  check; `admissible_extend` shows that naming it with any string no group uses
-  or lists keeps the plan admissible. The entry theorems (`entry_admissible`,
-  `roots_entries`) are stated for groups of the plan under `GroupsOk`, whose
-  `group` and `hosts` must answer by name for every group; the shipped table
-  answers for named groups only, so an unnamed collective's root waits are not
-  yet covered by them (tested; the Collectives remainder). Both calls of `resolve_stage_groups`, before and after the
-  single-server fold, are this resolution.
+  unnamed group's list meets the rules against it. An unnamed collective
+  can list parents but cannot be listed, so the cycle check has no node
+  for it. `entry_admissible` uses these same `Follows` facts directly,
+  with `GroupsOk` for just the named plan. Both calls of
+  `resolve_stage_groups`, before and after the single-server fold, use
+  this resolution.
 - [The fold](Fold.lean): `fold_spec` shows that `plan::fold` keeps the
   collectives without a fold delay in order and turns each folded ring, in
   order, into a compute group with its name (or the internal one), its hosts
@@ -186,7 +187,7 @@ Endpoints roots.
   agreeing layout. `Lookup` and `Graph` are the after rules' and cycle
   check's boundaries (`LookupOk`, `GraphOk`), answered from the same table.
 - `PlanOk` lists the plan facts the walk uses: unique group names, every
-  listed name known, every listed collective with two ranks, distinct hosts
+  listed name known, every listed collective with at least two ranks, distinct hosts
   per group, at most `2^31` hosts per group, and a depth that decreases
   along `after`. `planOk_of_admissible` derives it from the specification's
   `Admissible` plans and the two host facts (admission refuses repeated
@@ -197,8 +198,11 @@ Endpoints roots.
   `acyclic_names` that the walk accepts exactly the plans with a
   decreasing depth. That `resolve_stage_groups` runs them on every group of
   a table with unique names is the glue below.
-- The waits a walk collects stay `2^33` below `usize::MAX`, a documented
-  limit far above any table the compiler can hold.
+- The local and inbound list lengths each satisfy
+  `length + 2^31 < usize::MAX`. Each step needs room for at most one
+  key per rank or channel in each list, and the intermediate lists are
+  prefixes of the final ones. The fixture proves the bound for both
+  word sizes. The direct no-`after` result needs no list space.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
   the executor's `SeededAllToAll::bytes`, whose `bytes_in` the Seeded row
   proves; the one-line wrapper is outside both extractions. `seeded_lowers`
@@ -308,23 +312,33 @@ spec's for its flow. No seeded, RoCE or DCQCN collective is in the
 witness; the identity corpus covers them.
 
 CI also lowers [the dependency fixture](../../../tests/fixtures/dependency_witness.toml)
-(a ring after a compute group, two seeded all-to-alls in which rank 1 sends
-nothing, after the ring and a compute group, a compute join over both and the
-ring, an all-gather in another rank order after two compute groups, and a
-send/recv joined by a later compute group) and runs Scalar to completion.
+and runs Scalar to completion. Two seeded all-to-alls follow a ring and a
+compute group. Rank 1 sends nothing in `d1` and sends twice in `d2`.
+The compute join `expert` names both and the ring directly. The fixture
+also has a reordered all-gather and a send/recv followed by a compute group.
 [The Rust test](../../../tests/dependency_witness.rs) sends the 12 groups
 (names, hosts, `after` lists, algorithms, sizes, channels and the seeded pair
 sizes) and the entry waits of all 39 root and compute stages, resolved through
-the join table, to [CheckDependency](../../CheckDependency.lean). The kernel
-instance [`applies`](DependencyWitness.lean) proves that the plan is
-`Admissible` (`admissible_of`, with an explicit depth and a Boolean rule check
-proved sound against `Follows`) and meets `PlanOk`, and that every captured
-entry equals the walk model `mFollow` for its group and host; its local waits
-are then exactly the specification's `Local` stages (`locals_of`). The inbound
-side and `entry_admissible` (`waits_of`, `entry_applies`) are invoked under the
-`GroupsOk` contract; no Lean group table for the fixture is built. No CI
-instance evaluates the flow, workload or partition specifications
-(`FlowSpec`, `WorkloadSpec`, `PartitionSpec`) on captured data; their
-theorems are checked by the mutants and the identity corpus. Run
-`./proofs/mutate-collective.sh` and `./proofs/mutate-partition.sh` separately
-for the mutation tests.
+the join table, to [CheckDependency](../../CheckDependency.lean). It checks
+the ordered capture for equality with [the kernel instance](DependencyWitness.lean).
+
+- `applies` proves admission and supplies [a concrete table](DependencyTable.lean)
+  meeting `GroupsOk`. Ordinals are positions within each kind. The table
+  sorts by host and searches for the first match. `tables_ok` proves the
+  permutation and lookup properties on arbitrary rank tables. The Rust
+  library calls remain boundary assumptions.
+- Each collective key and layout meets `CollOk`, including the actual
+  host order, parent list and pair bytes. `seeded_matrices` checks the
+  two fixture matrix parameters against Seeded admission and regenerates
+  both captured matrices from the specification.
+- `waits_of` proves each captured list's local and inbound membership,
+  uniqueness and byte sum. `entry_applies` instantiates `entry_admissible`.
+  `compiled_entry` discharges the remaining rank, list-space and byte
+  bounds for every row. The extracted rank builder and entry call succeed
+  with the captured keys up to join ordering and exactly the captured byte
+  total. None of these fixture results assumes `GroupsOk`.
+
+CI does not evaluate `FlowSpec`, `WorkloadSpec` or `PartitionSpec` on
+captured data. Lean checks their theorems, and the identity corpus exercises
+the compiler and validator. Run `./proofs/mutate-collective.sh` and
+`./proofs/mutate-partition.sh` separately to test proof sensitivity.

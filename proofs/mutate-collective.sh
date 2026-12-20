@@ -145,6 +145,9 @@ mutate rank-at "$entries" Ranks.rank_at_spec \
 mutate skip-listed "$entries" Follow.follow_one_spec \
   '    if groups.lists(skip, name) {' \
   '    if groups.lists(names, name) {' "\`simp\` made no progress"
+mutate entry-initial-bytes "$entries" Entry.entry_spec \
+  '        (PredecessorKeys::None, PredecessorKeys::None, 0),' \
+  '        (PredecessorKeys::None, PredecessorKeys::None, 1),' 'Application type mismatch'
 mutate compute-interval "$entries" Entry.compute_loop_spec \
   '                interval_ns: compute.duration_ns,' \
   '                interval_ns: 0,' 'Application type mismatch'
