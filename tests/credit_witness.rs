@@ -139,9 +139,7 @@ fn cut(image: &SimulationImage, time: u64) -> Value {
 #[ignore = "run by proofs/check.sh with the Lean proof package"]
 fn credit_witness() {
     let image = compile_config("tests/credit_witness.toml").unwrap();
-    let times: Vec<u64> = std::env::var("CREDIT_WITNESS_TIMES")
-        .map(|s| s.split(',').map(|t| t.parse().unwrap()).collect())
-        .unwrap_or_else(|_| vec![400, 1000, 1500]);
+    let times = [400, 1000, 1500];
     let cuts: Vec<Value> = times.iter().map(|&t| cut(&image, t)).collect();
     let capture = json!({ "cuts": cuts });
     println!("capture={capture}");

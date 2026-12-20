@@ -12,7 +12,7 @@ def main (args : List String) : IO Unit := do
   let input ← IO.FS.readFile path
   let actual ← IO.ofExcept (Json.parse input >>= fromJson? (α := Capture))
   if h : actual = captured then
-    have _proof : Realized actual := witnessed h
+    have _proof := witnessed h
     IO.println s!"PASS credit conservation at {actual.cuts.length} cuts"
   else
     throw (IO.userError s!"credit witness mismatch: {repr actual}")

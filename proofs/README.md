@@ -430,14 +430,15 @@ The shipped [credit steps](../executor/src/scalar/credit.rs) refine it at
 [publication](Proof/Credit/Publish.lean) and [return](Proof/Credit/Refund.lean),
 and at the host's [ready and partial wake](Proof/Credit/HostReady.lean)
 ([wake](Proof/Credit/Wake.lean)). [Service](Proof/Credit/Service.lean)
-joins the grant with the head order of FIFO, strict priority and WFQ and
-with the DRR and WRR trial. Lowering, admission and import checks are in
+joins the grant with Q3's DRR and WRR trial, removal and drain, and
+serves the physical head for FIFO, strict priority and WFQ. Lowering, admission and import checks are in
 [Lowering](Proof/Credit/Lowering.lean), [Capacity](Proof/Credit/Capacity.lean),
 [Admission](Proof/Credit/Admission.lean), [Lane](Proof/Credit/Lane.lean),
 [Import](Proof/Credit/Import.lean), [Conservation](Proof/Credit/Conservation.lean)
 and [Work](Proof/Credit/Work.lean).
 
-CI checks conservation on [three unedited Scalar cuts](../tests/credit_witness.rs).
+CI checks conservation on [three unedited Scalar cuts](../tests/credit_witness.rs)
+and runs the shipped return and release steps on their values.
 The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
 word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
 

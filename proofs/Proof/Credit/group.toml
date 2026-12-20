@@ -118,5 +118,9 @@ results = [
   "CreditWitness.LinkRow.check_sound",
   "CreditWitness.sound",
   "CreditWitness.applies",
+  "CreditWitness.word_val",
+  "CreditWitness.return_applies",
+  "CreditWitness.release_applies",
+  "CreditWitness.ranged_applies",
   "CreditWitness.witnessed",
 ]
