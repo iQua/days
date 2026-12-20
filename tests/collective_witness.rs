@@ -154,6 +154,87 @@ fn collective_stages() {
         }
         collectives.entry(id.collective_id).or_default().push(row);
     }
+    // Every declaration as the fixture writes it: algorithm, rank count, size, and the lists and
+    // chunk policy it declares (`null` when omitted). Set members are declared one by one.
+    let source: toml::Value = toml::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let list = |value: Option<&toml::Value>| {
+        value.map(|rows| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_integer().unwrap() as u64)
+                .collect::<Vec<_>>()
+        })
+    };
+    let code = |name: &str| match name {
+        "AllGather" => 0,
+        "ReduceScatter" => 1,
+        "RingAllReduce" => 2,
+        "AllToAll" => 3,
+        "SendRecv" => 4,
+        other => panic!("unknown collective type {other}"),
+    };
+    let mut declarations = Vec::new();
+    for table in source["collective"].as_array().unwrap() {
+        declarations.push(json!({
+            "algorithm": code(table["collective_type"].as_str().unwrap()),
+            "n": table["flow_count"].as_integer().unwrap(),
+            "total": table["traffic"]["size"].as_integer().unwrap(),
+            "sources": list(table.get("sources")),
+            "sinks": list(table.get("sinks")),
+            "channels": table.get("channels").map(|rings| rings.as_array().unwrap().iter()
+                .map(|ring| list(Some(ring)).unwrap()).collect::<Vec<_>>()),
+            "chunk": table.get("chunk").map(|chunk| match chunk.as_str().unwrap() {
+                "EqualRemainderLast" => 0,
+                "UniformFloor" => 1,
+                _ => 2,
+            }),
+        }));
+    }
+    for set in source["collective_set"].as_array().unwrap() {
+        for member in 0..set["collective_count"].as_integer().unwrap() as usize {
+            declarations.push(json!({
+                "algorithm": code(set["collective_type"].as_str().unwrap()),
+                "n": set["flow_count"].as_integer().unwrap(),
+                "total": set["traffic"]["size"].as_integer().unwrap(),
+                "sources": set.get("sources").map(|rows| list(Some(&rows[member])).unwrap()),
+                "sinks": set.get("sinks").map(|rows| list(Some(&rows[member])).unwrap()),
+                "channels": null,
+                "chunk": null,
+            }));
+        }
+    }
+    let hosts = list(Some(&source["hosts"])).unwrap();
+
+    // Every lowered flow's descriptor beside the flow it describes: source and target hosts,
+    // priority and whether it crosses the fabric, then the identity, the two nodes, the priority
+    // and the feedback priority.
+    let node_of = host_of
+        .iter()
+        .map(|(&node, &host)| (host, node))
+        .collect::<BTreeMap<_, _>>();
+    let descriptors = image
+        .flows
+        .iter()
+        .map(|flow| {
+            vec![
+                host_of[&flow.source],
+                host_of[&flow.target],
+                u64::from(flow.priority),
+                u64::from(!flow.route.is_empty()),
+                flow.id.0,
+                flow.source.0,
+                flow.target.0,
+                u64::from(flow.priority),
+                u64::from(flow.feedback_priority),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let nodes = node_of
+        .iter()
+        .map(|(&host, node)| vec![host, node.0])
+        .collect::<Vec<_>>();
+
     let captured = groups
         .iter()
         .map(|(id, (hosts, total, channels, algorithm, uniform))| {
@@ -171,7 +252,17 @@ fn collective_stages() {
         .collect::<Vec<_>>();
 
     let input = tempfile::NamedTempFile::new().unwrap();
-    serde_json::to_writer(input.as_file(), &json!({ "groups": captured })).unwrap();
+    serde_json::to_writer(
+        input.as_file(),
+        &json!({
+            "groups": captured,
+            "hosts": hosts,
+            "declarations": declarations,
+            "descriptors": descriptors,
+            "nodes": nodes,
+        }),
+    )
+    .unwrap();
     if let Ok(path) = std::env::var("COLLECTIVE_WITNESS_JSON") {
         std::fs::copy(input.path(), path).unwrap();
     }
@@ -187,6 +278,9 @@ fn collective_stages() {
         "{stdout}\n{}",
         String::from_utf8_lossy(&check.stderr)
     );
-    assert!(stdout.contains("PASS 85 collective stages"), "{stdout}");
+    assert!(
+        stdout.contains("PASS 85 collective stages, 7 declarations, 89 descriptors"),
+        "{stdout}"
+    );
     print!("{stdout}");
 }
