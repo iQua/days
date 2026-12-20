@@ -153,6 +153,20 @@ Endpoints roots.
   copies the stage's identity fields into the image record and resolves its
   local, then its inbound predecessors.
 
+- [The partition check](Partition.lean), against [its specification](PartitionSpec.lean):
+  `observe_spec` shows that `validate::partitions::observe` accepts a validated stage exactly
+  when its metadata is its collective's and, on one ring under `EqualRemainderLast`, its
+  owner's chunk has no other bounds yet, and then records it as the aggregate gathers it
+  (`record`); `kept_record` shows that recording keeps every owner below `n`, each owner's
+  bounds the same and owners only on one ring. `owner_spec` gives the owner's closed form, and
+  `ownerOf_eq_owner` equates it with the specification's forwarding recursion
+  (`CollectiveSpec.owner`, through C5a's `owner_closed`). `judge_spec` shows that
+  `validate::partitions::judge` accepts a collective's aggregate exactly when it is
+  `PartitionSpec.Partition`: an all-to-all's one channel and pair count (all `n (n − 1)` pairs
+  at `⌊S/n⌋` when uniform), a send/recv's one message of `S`, a `UniformFloor` ring's channels
+  `0 … c − 1` with `phases · n (n − 1)` messages of `⌊⌊S/n⌋/c⌋` each, and one ring's owners
+  `0 … n − 1`, each forwarded `phases (n − 1)` times with its `EqualRemainderLast` bounds.
+
 ## Boundary contracts, premises and limits
 
 - `Entries` is the lowering theorems' boundary to the entry waits (`hE`);
@@ -231,6 +245,13 @@ Endpoints roots.
   stage names to be lowered flows' keys (`binary_search_by` expects them)
   and a `Many` list to be nonempty, as `entries::insert` builds it.
 
+- `Tally` (`TallyOk`) and `Summary` (`SumOk`) are the partition check's boundaries over the
+  validator's `BTreeMap`s and `BTreeSet`: the record stands for the aggregate of the stages
+  recorded so far (`BTreeMap::len` is a distinct count, key order is `0 … c − 1`). `Validated`
+  lists what `validate_collective_stage` checks first (`2 ≤ n`, rank below `n`,
+  `1 ≤ step < n`); `judge_spec` also takes `n ≤ 2^31`, the documented limit, and
+  `observe_spec` a propagation count below `u64`.
+
 ## Outside the theorem
 
 - The glue in `compile.rs`: `identities::collective` (the former
@@ -246,7 +267,12 @@ Endpoints roots.
   between `endpoints` and `key`; each refusal's wording; refusal order is
   tested, not proved.
 - The pre-fold capture (`folded`, witness builds only).
-- The executor's `validate_collective_partitions` and stage validators.
+- Around the partition check: `validate_collective_partitions`' loop over the image's staged
+  generators (one map entry per collective, its metadata from the first stage), the seeded-table
+  check and each message. That the specification's own stages (`CollectiveSpec.stages`) meet
+  `Partition`, so that the check never refuses a lowered image, is tested by the identity corpus,
+  not proved. The executor's per-stage collective validators belong to the role proofs
+  (decision 1013).
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
   every channel independently, so the theorems hold for any producer
   (decision 1044); it stays with workload generation.

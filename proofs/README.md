@@ -386,6 +386,8 @@ each stage's predecessors as ascending distinct runs, and [the declarations](Pro
 name a typed workload's operations `@i` with their hosts, `after` names, ring-next sinks and
 chunk choice and give a set's members their rows, against [the flow](Proof/Collective/FlowSpec.lean)
 and [workload](Proof/Collective/WorkloadSpec.lean) specifications.
+[The executor's partition check](Proof/Collective/Partition.lean) records each stage and accepts
+a collective exactly when its stages form [the specified partition](Proof/Collective/PartitionSpec.lean).
 The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, group-table, matrix,
 admission-tool, node, name-table, ordinal and join boundaries, the `2^31` rank and channel
 limits and the remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)

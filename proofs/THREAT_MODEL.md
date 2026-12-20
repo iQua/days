@@ -136,7 +136,8 @@ CPU-1 and CPU-16 exercise the same backend.
   The resolved group table, the seeded matrix, sorting, binary search, the
   name table, the seeded table's own admission and the configured hosts are
   boundary traits. Up to `2^31` ranks and channels is a documented limit.
-  The executor's partition validator is outside it.
+  The executor's partition check accepts exactly the aggregates that form
+  the specified partition; its map glue and the seeded-table check are tested.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of
