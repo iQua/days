@@ -1,3 +1,4 @@
+import Proof.Sp.Mask
 import Proof.Sp.WitnessTie
 import Proof.Sp.WitnessFeedback
 import Proof.Pfc.SwitchWitness
@@ -203,12 +204,16 @@ theorem scheduled : Scheduled := by
   have data : TrafficAt flow1 monitors [] (inputB 1#u64).2 outbound.id := by
     change 14#u64 ∈ [1#u64, 7#u64, 14#u64, 15#u64, 8#u64]
     simp
-  have clear : ∀ c, Pfc.eligible (mask held) c = !prior.paused.contains c := by
-    intro c
-    by_cases h : c = 3
-    · subst c
-      simp [prior, Pfc.eligible, mask, held]
-    · simp [prior, Pfc.eligible, mask, Std.HashMap.getD_insert, h, Ne.symm h]
+  have clear : Mask (mask held) prior.paused := by
+    have bounds (c : Nat) (outside : 8 ≤ c) : (mask held).getD c [] = [] := by
+      have ne : 3 ≠ c := by omega
+      simp [mask, Std.HashMap.getD_insert, ne]
+    have init := initial_mask (mask held) bounds
+    have paused : ((List.range 8).filter fun c => !Pfc.eligible (mask held) c).reverse = [3] := by
+      simp [show List.range 8 = [0, 1, 2, 3, 4, 5, 6, 7] by decide,
+        Pfc.eligible, mask, held, Std.HashMap.getD_insert]
+    rw [paused] at init
+    exact init
   have clock : outbound.arrival_time_ns ready.key.time_ns s.packet.size_bytes =
       ok (.Ok 8000#u64) := by
     rw [win.descriptor]
@@ -216,7 +221,7 @@ theorem scheduled : Scheduled := by
   obtain ⟨deadline, r, id, c, next, sub, record, identify, lookup, cls, check, _, step⟩ :=
     schedule_record (by simp [priorities]) inserted.2.2.2 win outbound ready.key 0#usize line
       safe source ⟨none, by simp [monitors]⟩ rfl data (by decide) (by decide) clock
-      (configured_pair (st := prior) 2 1 rfl rfl) clear rfl (by decide) rfl
+      (configured_pair (st := prior) 2 1 rfl rfl) clear.eligible rfl (by decide) rfl
   have due : deadline = 8000#u64 := Option.some.inj (sub.symm.trans (by rfl))
   have which : c = 0#u8 := UScalar.eq_of_val_eq (cls.trans win.priority)
   subst deadline c

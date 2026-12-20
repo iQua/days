@@ -1,4 +1,5 @@
 import Proof.Sp.WitnessService
+import Proof.Sp.Waiting
 
 /-! Two distinct classes share a priority. At 4000 ns the incoming
 packet joins behind both classes, the current service completes, and
@@ -20,6 +21,21 @@ def priorQ := Slice.from (ids tiedQueue) (by change 3 ≤ Usize.max; scalar_tac)
 def allQ := Slice.from (ids backlog) (by change 4 ≤ Usize.max; scalar_tac)
 def buffer : pfc.egress.Buffer (Slice U64) := ⟨Slice.from [] (by simp), none, 2000#u64⟩
 
+def before (start : Nat) : SchedulerState :=
+  { classCount := 2, queue := tiedQueue.map (plainRow levels)
+    pending := some (SpSpec.pending (plainRow levels (short 37#u64)) 4000 start)
+    priorities := ((∅ : Std.HashMap Nat Nat).insert 0 7).insert 1 7 }
+
+def Recorded : Prop :=
+  ∀ start line, ∃ r id next,
+    sp_record .Enqueue tieIn.key tieLink.source 0#usize levels (long 24#u64).2 none =
+      ok (.Ok (.Sp r)) ∧ sp_scheduler_id r.node r.queue_id = ok id ∧
+    LeanGuard.Days.Sp.Semantics.step line
+      (setScheduler {} (SpSpec.schedulerId 11 0) (before start)) (observe r id 0 none) =
+      .ok (setScheduler (setScheduler {} (SpSpec.schedulerId 11 0) (before start)) id.val next) ∧
+    next.queue = backlog.map (plainRow levels) ∧ next.pending = (before start).pending ∧
+    next.observed = some 4000
+
 def Arrived : Prop :=
   (∀ Fair : Type, let kind : RustTime.model.SchedulerKind Fair := .StaticPriority tiedTable
                   kind.sp_priorities = ok (some levels) ∧ scheduler_serves_head kind = ok true) ∧
@@ -29,7 +45,7 @@ def Arrived : Prop :=
   (∃ raw b, scalar.queue.arrive Storage.bounded OrderedSet.ops listOps tieIn 0#u64
     (long 24#u64).2 tieFlowA none .TailDrop 100#u64 16#u64 buffer
     ⟨none, some 11#u64, some 37#u64⟩ false 0#u64 (ids tiedQueue) (.At 3#usize) =
-      ok (.Ok raw, b, false, 0#u64, ids backlog) ∧ Kept raw ∧ b.bytes.val = 3000) ∧
+      ok (.Ok raw, b, false, 0#u64, ids backlog) ∧ Kept raw ∧ b.bytes.val = 3000 ∧ Recorded) ∧
   SpSpec.Represents (level levels) backlog backlog
 
 theorem arrived : Arrived := by
@@ -56,8 +72,22 @@ theorem arrived : Arrived := by
   obtain ⟨bytes, value, same⟩ := step
   simp only [Prod.mk.injEq] at same
   obtain ⟨rfl, eq, rfl, rfl, rfl⟩ := same
-  exact ⟨fun F => ⟨(scheduler_state F tiedTable).1, (scheduler_state F tiedTable).2.1⟩,
-    yes ▸ valid, scan, ⟨_, b, run, ⟨rfl, rfl, rfl, rfl⟩, eq ▸ value⟩, write.2⟩
+  refine ⟨fun F => ⟨(scheduler_state F tiedTable).1, (scheduler_state F tiedTable).2.1⟩,
+    yes ▸ valid, scan, ⟨_, b, run, ⟨rfl, rfl, rfl, rfl⟩, eq ▸ value, ?_⟩, write.2⟩
+  intro start line
+  let g := setScheduler {} (SpSpec.schedulerId 11 0) (before start)
+  have lookup : g.schedulers.getD (SpSpec.schedulerId 11 0) {rate := none} = before start := by
+    simp [g, setScheduler]
+  have free : ∀ b ∈ (before start).pending, b.key ≠ ((0#u64).val, (24#u64).val) := by
+    intro packet mem
+    cases mem
+    change (1, 37) ≠ (0, 24)
+    decide
+  obtain ⟨_, _, _, r, id, next, record, identify, check, _, queue, busy, _, _, time⟩ :=
+    write.record (port := none) rfl nonempty line tieIn.key tieLink.source 0#usize rfl
+      (by simp) lookup rfl (configured_pair 7 7 rfl rfl) (by simp [before]) rfl
+      (by decide) rfl free
+  exact ⟨r, id, next, record, identify, check, queue, busy, time⟩
 
 def Reserved : Prop :=
   pfc.egress.complete finish tieDone (ids backlog).head? (some 37#u64) false 4#u64 () =

@@ -105,9 +105,20 @@ checkpoints.
   deadline and the live departure to two complete checker steps for
   a standalone service pair. It uses the phase-one completion event.
   The separate local step theorems allow intervening observations.
-  `control_refines` derives the
-  emitted pause or resume from the M10 controller edit with ordered
-  holders. Initial pause membership comes from the controller sets.
+- [Waiting](Waiting.lean) checks both an initial waiter and a live
+  enqueue. `Enqueued.record` links the successful queue write, the
+  extracted enqueue record and a complete checker step. It appends
+  the packet to checker order and preserves the pending service,
+  paused classes and rate. The location facts above are needed only
+  on a monitored port.
+- [Mask](Mask.lean) starts from the eight controller sets in class
+  order. The mask has no holders outside those classes. The checker
+  prepends each initial pause. With ordered holders and an aligned
+  prior checker state, `control_step` proves that the M10 controller
+  edit either needs no SP row or produces a checked pause or resume.
+  In both cases the new pause list agrees with actual eligibility.
+  Like the enqueue result it requires the same rate and no missed
+  service across timestamps, which depends on dispatch.
 - The checker starts with no observations and learns the fixed table
   through `class_config`. The step results in [Certificate](Certificate.lean)
   need positive sizes, fresh keys on insertion, agreement on pending
@@ -125,8 +136,10 @@ checkpoints.
 
 The caller owns the outer image walk, validated links, slot resolution,
 flow index, initial table and slice bindings, handler dispatch, event
-ordering and child delivery. Packet-store residency and marking are PS
-obligations. Credit grants, withholding and conservation belong to Q5.
+ordering and child delivery. [Q1b](../Queue/ASSUMPTIONS.md) proves the
+CE write under the record sink's finite-map contract. PS owns the
+concrete lookup, write-back and packet residency. Credit grants,
+withholding and conservation belong to Q5.
 D1 owns dispatch and the join of complete event and observation streams.
 There is no fairness or progress claim. The result does not authenticate
 a CSV or prove parsing, formatting, canonical sorting, collection
@@ -136,7 +149,8 @@ internals, CPU scheduling or device code.
 Scalar checkpoints against [the witness](Witness.lean). At 4000 ns
 [the unmonitored port](WitnessTie.lean) has two classes at priority 7.
 Packet 24 follows all three waiters. After 37 departs, packet 12 starts,
-leaving 2000 bytes waiting. Its deadline is 5000 ns. At 7000 ns
+leaving 2000 bytes waiting. Its deadline is 5000 ns. The checker
+accepts the enqueue with 37 still in service. At 7000 ns
 both live arrivals use the buffer resulting from the preceding step.
 Packet 90 precedes five waiters and packet 91 follows all ties. The
 completion of 72 issues a wake. Service bypasses the higher paused
