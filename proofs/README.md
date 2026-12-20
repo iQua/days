@@ -367,7 +367,8 @@ tables, and [the count](Proof/Collective/Count.lean) the exact reservation.
 specification](Proof/Collective/AdmissionSpec.lean), that every declaration the
 [admission module](../src/scenario/compile/admission.rs) accepts meets the
 documented rules and that its key denotes it and is admitted for the lowering
-theorems. [The descriptors](Proof/Collective/Descriptor.lean) cover every flow's
+theorems; [the converse](Proof/Collective/AdmissionComplete.lean) shows that it
+accepts every declaration that meets them. [The descriptors](Proof/Collective/Descriptor.lean) cover every flow's
 identity, nodes, priority and feedback class ([specification](Proof/Collective/DescriptorSpec.lean)),
 and that the routing policies write only routes.
 The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, matrix,

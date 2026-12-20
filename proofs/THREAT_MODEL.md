@@ -89,8 +89,9 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
-  for admission of every declaration, which the documented rules admit and
-  whose key is `Admitted` and denotes it; and for every flow descriptor's
+  for admission, which accepts exactly the declarations that meet the
+  documented rules, each with a key that is `Admitted` and denotes it; and
+  for every flow descriptor's
   identity, nodes, priority and feedback class. The entry predecessors,
   the seeded matrix, sorting, the seeded table's own admission and the
   configured hosts are boundary traits. Up to `2^31` ranks and channels is

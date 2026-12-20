@@ -65,6 +65,12 @@ Endpoints roots.
   discharges the lowering theorems' admission premise. The per-step
   lemmas (`endpoints_inv`, `key_inv`, `shape_inv`, `participants_inv` and
   the loops below them) state what each step establishes.
+- [The converse](AdmissionComplete.lean): `admission_complete` shows that
+  `endpoints`, `key`, `shape` and `participants` accept every declaration
+  that meets the documented rules, so together with `admission_refines`
+  admission accepts exactly the admissible declarations. Which refusal a
+  refused declaration gets, and in which order the checks run, is tested,
+  not proved.
 - [Descriptors](Descriptor.lean): `descriptors_refines` shows that
   `descriptors` gives flow `i` of the canonical table identity `i`, its two
   hosts' nodes, its priority and the spec's feedback class (a DCQCN flow's
@@ -109,7 +115,10 @@ Endpoints roots.
   proves equal to the spec, and renames its three refusals); `host_count`,
   `hosts`, `is_host` and `distinct` answer for the configured hosts `H`,
   ascending and distinct (a `BTreeSet`). Shaping uses an instance without
-  hosts; it reads only `sorted` and `seeded`.
+  hosts; it reads only `sorted` and `seeded`. The converse uses the
+  answering form (`ToolsAnswer`): every call returns, `sorted` returns the
+  ascending permutation, and `seeded` accepts every table the Seeded row's
+  admission accepts.
 - `Nodes` is the descriptors' boundary: `host` returns the host's image
   node (`StableIds::node`). Every RoCE ordinal a flow names indexes the
   interned keys (`Indexed`), as `roce_keys::intern` establishes.

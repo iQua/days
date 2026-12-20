@@ -1,4 +1,4 @@
-imports = ["Proof.Collective.Witness", "Proof.Collective.Admission"]
+imports = ["Proof.Collective.Witness", "Proof.Collective.Admission", "Proof.Collective.AdmissionComplete"]
 checks = [
   { test = "collective_witness", expect = ["PASS 85 collective stages, 7 declarations, 89 descriptors"] },
 ]
@@ -97,4 +97,22 @@ results = [
   "CollectiveProof.message_eq",
   "CollectiveProof.shape_inv",
   "CollectiveProof.admission_refines",
+  "CollectiveProof.count_ok",
+  "CollectiveProof.listed_ok",
+  "CollectiveProof.lists_ok",
+  "CollectiveProof.ring_order_loop_ok",
+  "CollectiveProof.endpoints_ok",
+  "CollectiveProof.key_ok",
+  "CollectiveProof.policy_ok",
+  "CollectiveProof.same_ok",
+  "CollectiveProof.sorted_eq",
+  "CollectiveProof.rank_orders_loop_ok",
+  "CollectiveProof.attach_channels_ok",
+  "CollectiveProof.attach_seeded_ok",
+  "CollectiveProof.msg_ok",
+  "CollectiveProof.shape_ok",
+  "CollectiveProof.foreign_loop_ok",
+  "CollectiveProof.ascending_loop_total",
+  "CollectiveProof.participants_ok",
+  "CollectiveProof.admission_complete",
 ]
