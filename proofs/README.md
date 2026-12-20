@@ -129,6 +129,26 @@ fields. The queue-policy callback may run WFQ. The arithmetic model for
 workload generation and serialization are outside the claim. Metal and
 CUDA implementations receive identity tests.
 
+## Packet store and residency
+
+[The specification](Proof/PacketStore/Spec.lean) states the store as the finite map the
+`BTreeMap` it replaces answers as, and entering, starting, finishing and dropping a resident
+packet over [`QueueSpec.Resident`](Proof/Queue/Spec.lean). The Time extraction includes
+`executor/src/packet_store.rs` and `executor/src/scalar/residency.rs`.
+
+- [The association list](Proof/PacketStore/Assoc.lean), a small store, is the reference map.
+  [The index](Proof/PacketStore/Index.lean) proves lookup, placement, backward-shift deletion
+  and growth under the probe-run invariant; [the slab](Proof/PacketStore/Slab.lean) adds the
+  slots and the free list; [the store](Proof/PacketStore/Store.lean) adds promotion and
+  release and shows the shipped `Store` impl is a finite map by payload.
+- [Every operation sequence](Proof/PacketStore/Sequence.lean) from `new` answers as the
+  association list. [The residency steps](Proof/PacketStore/Residency.lean) refine the
+  specification for every such store, and [transport](Proof/PacketStore/Shipped2.lean) to the
+  shipped store in one line each.
+
+The [ledger](Proof/PacketStore/ASSUMPTIONS.md) lists the payload-keeping writes and the
+`2^30`-packet bound. Run `./proofs/mutate-store.sh` for the mutation tests.
+
 ## Weighted fair queueing
 
 The [WFQ specification](Proof/Wfq/Spec.lean) uses LeanGuard’s sorted fluid
