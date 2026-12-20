@@ -790,3 +790,225 @@ termination_by dist B.length next.val e
 decreasing_by all_goals (rw [nv]; omega)
 
 end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- The occupied buckets of an index, as a set. -/
+def HasB (B : List packet_store.Bucket) (x : packet_store.Bucket) : Prop :=
+  ∃ j, j < B.length ∧ occ (bat B j) ∧ bat B j = x
+
+/-- `place` stores an absent payload with its slot in the first empty bucket of its run. -/
+theorem place_spec {V : Type} (s : packet_store.Slab V) (p : U64) (slot : U32)
+    (I : Index s.buckets.val s.shift.val) (oslot : slot.val ≠ 4294967295)
+    (absent : ∀ j, j < s.buckets.val.length → occ (bat s.buckets.val j) →
+      (bat s.buckets.val j).payload ≠ p)
+    (fits : 2 * (s.buckets.val.countP occb + 1) ≤ s.buckets.val.length) :
+    ∃ v : alloc.vec.Vec packet_store.Bucket, packet_store.Slab.place s p slot =
+        ok { s with buckets := v } ∧
+      Index v.val s.shift.val ∧ v.val.length = s.buckets.val.length ∧
+      v.val.countP occb = s.buckets.val.countP occb + 1 ∧
+      ∀ x, HasB v.val x ↔ HasB s.buckets.val x ∨ x = ⟨p, slot⟩ := by
+  have n := I.pos
+  obtain ⟨k, k31⟩ := I.k
+  obtain ⟨m, ms, mv⟩ := mask_spec s n
+  obtain ⟨h, bo, hv⟩ := bucket_of_spec p s.shift I.shift_ge (by have := I.shift_le; omega)
+  have hl : h.val < s.buckets.val.length := by rw [hv]; exact I.home _
+  obtain ⟨e, pl, d, hd, ev, ee, run⟩ := place_loop_spec s.buckets s.shift.val I h.val hl m mv 0
+    h (by omega) (by rw [Nat.add_zero, Nat.mod_eq_of_lt hl]) (fun t' h' => by omega)
+  have el : e.val < s.buckets.val.length := by rw [ev]; exact Nat.mod_lt _ n
+  set x : packet_store.Bucket := ⟨p, slot⟩
+  have hx : homeB s.shift.val x = h.val := by simp [homeB, x, hv]
+  have I' := place_index I x oslot (fun j hj oj => absent j hj oj) d hd
+    (by rw [hx, ← ev]; exact ee) (by rw [hx]; exact run) fits
+  rw [hx, ← ev] at I'
+  refine ⟨s.buckets.set e x, ?_, by simpa using I', by simp, ?_, ?_⟩
+  · simp only [packet_store.Slab.place, ms, bo, pl, vindex_mut s.buckets e el, bind_ok]
+    rfl
+  · rw [alloc.vec.Vec.set_val_eq, List.countP_set el, ← bat_lt el]
+    have o1 : occb (bat s.buckets.val e.val) = false := by
+      unfold occb; simp only [occ, not_not] at ee; simp [ee]
+    have o2 : occb x = true := (occb_iff x).mpr oslot
+    rw [o1, o2]; simp
+  · intro y
+    have at_ : ∀ j, bat (s.buckets.set e x).val j = if e.val = j then x else bat s.buckets.val j := by
+      intro j; rw [alloc.vec.Vec.set_val_eq]; exact bat_set el
+    unfold HasB
+    simp only [alloc.vec.Vec.set_val_eq, List.length_set]
+    constructor
+    · rintro ⟨j, hj, oj, rfl⟩
+      rw [← alloc.vec.Vec.set_val_eq, at_] at oj ⊢
+      by_cases ej : e.val = j
+      · right; rw [ite_eq_left ej]
+      · left; rw [ite_eq_right ej] at oj ⊢; exact ⟨j, hj, oj, rfl⟩
+    · rintro (⟨j, hj, oj, rfl⟩ | rfl)
+      · have ej : e.val ≠ j := fun h => ee (by rw [h]; exact oj)
+        refine ⟨j, hj, ?_, ?_⟩ <;> rw [← alloc.vec.Vec.set_val_eq, at_, ite_eq_right ej]
+        exact oj
+      · refine ⟨e.val, el, ?_, ?_⟩ <;> rw [← alloc.vec.Vec.set_val_eq, at_, ite_eq_left rfl]
+        exact oslot
+
+end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+theorem countP_take_succ (l : List packet_store.Bucket) (k : Nat) (hk : k < l.length) :
+    (l.take (k + 1)).countP occb = (l.take k).countP occb + (if occb l[k] then 1 else 0) := by
+  rw [List.take_add_one, List.countP_append, List.getElem?_eq_getElem hk]
+  simp [List.countP_cons]
+
+/-- Growth re-places the old buckets in index order: the new index holds the same buckets. -/
+theorem grow_loop_spec {V : Type} (old : alloc.vec.Vec packet_store.Bucket) (sh0 : Nat)
+    (Iold : Index old.val sh0) (self : packet_store.Slab V)
+    (Inew : Index self.buckets.val self.shift.val) (hsh : self.shift.val + 1 = sh0)
+    (k : Usize) (hk : k.val ≤ old.val.length)
+    (cnt : self.buckets.val.countP occb = (old.val.take k.val).countP occb)
+    (has : ∀ x, HasB self.buckets.val x ↔
+      ∃ j, j < k.val ∧ j < old.val.length ∧ occ (bat old.val j) ∧ bat old.val j = x)
+    (size : self.buckets.val.length = 2 * old.val.length) :
+    ∃ N : alloc.vec.Vec packet_store.Bucket,
+      packet_store.Slab.grow_loop self old k = ok { self with buckets := N } ∧
+      Index N.val self.shift.val ∧ N.val.length = 2 * old.val.length ∧
+      N.val.countP occb = old.val.countP occb ∧ ∀ x, HasB N.val x ↔ HasB old.val x := by
+  rw [packet_store.Slab.grow_loop.eq_def]
+  simp only [UScalar.lt_equiv, alloc.vec.Vec.len_val, alloc.vec.Vec.length]
+  split
+  case isFalse h =>
+    have kl : k.val = old.val.length := by omega
+    refine ⟨self.buckets, rfl, Inew, size, by rw [cnt, kl, List.take_length], fun x => ?_⟩
+    rw [has x]; unfold HasB
+    constructor
+    · rintro ⟨j, h1, h2, h3, h4⟩; exact ⟨j, h2, h3, h4⟩
+    · rintro ⟨j, h2, h3, h4⟩; exact ⟨j, by omega, h2, h3, h4⟩
+  case isTrue h =>
+    simp only [vindex old k h, bind_ok]
+    obtain ⟨k1, add, kv⟩ := succ_usize k (by scalar_tac)
+    have half := Iold.half
+    have sub : (old.val.take k.val).countP occb ≤ old.val.countP occb :=
+      (List.take_sublist _ _).countP_le
+    by_cases ob : old.val[k.val].slot = packet_store.EMPTY
+    · have nob : occb old.val[k.val] = false := by
+        unfold occb; rw [ob, empty_val]; simp
+      obtain ⟨N, run, rest⟩ := grow_loop_spec old sh0 Iold self Inew hsh k1 (by omega)
+        (by rw [cnt, kv, countP_take_succ _ _ h, nob]; simp)
+        (fun x => by
+          rw [has x, kv]
+          constructor
+          · rintro ⟨j, h1, h2, h3, h4⟩; exact ⟨j, by omega, h2, h3, h4⟩
+          · rintro ⟨j, h1, h2, h3, h4⟩
+            refine ⟨j, ?_, h2, h3, h4⟩
+            rcases Nat.lt_or_ge j k.val with lt | ge
+            · exact lt
+            · have : j = k.val := by omega
+              subst this; rw [bat_lt h] at h3; exact absurd (by rw [ob, empty_val]) h3)
+        size
+      exact ⟨N, by simp [ob, add, run], rest⟩
+    · have oo : occ (bat old.val k.val) := by
+        rw [bat_lt h]; intro h'; exact ob (UScalar.eq_of_val_eq (by rw [h', empty_val]))
+      have nob : occb old.val[k.val] = true := by rw [← bat_lt h]; exact (occb_iff _).mpr oo
+      obtain ⟨v, pl, Iv, lv, cv, hv⟩ := place_spec self old.val[k.val].payload old.val[k.val].slot
+        Inew (by rw [← bat_lt h]; exact oo)
+        (fun j hj oj pj => by
+          obtain ⟨i, hik, hi, oi, ei⟩ := (has (bat self.buckets.val j)).mp ⟨j, hj, oj, rfl⟩
+          have := Iold.distinct i k.val hi h oi oo (by rw [ei, pj, bat_lt h])
+          omega)
+        (by
+          rw [cnt, size]
+          have : (old.val.take k.val).countP occb + 1 ≤ old.val.countP occb := by
+            have := (List.take_sublist (k.val + 1) old.val).countP_le (p := occb)
+            rw [countP_take_succ _ _ h, nob] at this; simpa using this
+          omega)
+      have bucket : (⟨old.val[k.val].payload, old.val[k.val].slot⟩ : packet_store.Bucket) =
+          old.val[k.val] := rfl
+      obtain ⟨N, run, rest⟩ := grow_loop_spec old sh0 Iold { self with buckets := v } Iv hsh k1
+        (by omega)
+        (by rw [cv, cnt, kv, countP_take_succ _ _ h, nob]; simp)
+        (fun x => by
+          rw [hv x, has x, kv, bucket]
+          constructor
+          · rintro (⟨j, h1, h2, h3, h4⟩ | rfl)
+            · exact ⟨j, by omega, h2, h3, h4⟩
+            · exact ⟨k.val, by omega, h, oo, bat_lt h⟩
+          · rintro ⟨j, h1, h2, h3, h4⟩
+            rcases Nat.lt_or_ge j k.val with lt | ge
+            · exact Or.inl ⟨j, lt, h2, h3, h4⟩
+            · have : j = k.val := by omega
+              subst this; right; rw [← h4, bat_lt h])
+        (by rw [lv, size])
+      refine ⟨N, ?_, rest⟩
+      have hob : (old.val[k.val].slot != packet_store.EMPTY) = true := by simpa using ob
+      simp only [hob, ite_true, pl, add, bind_ok]
+      exact run
+termination_by old.val.length - k.val
+
+end StoreProof
+
+namespace StoreProof
+
+open Aeneas Aeneas.Std Result RustTime
+
+theorem bat_replicate (m j : Nat) : bat (List.replicate m packet_store.EMPTY_BUCKET) j =
+    packet_store.EMPTY_BUCKET := by
+  unfold bat; rw [List.getD_eq_getElem?_getD]
+  by_cases h : j < m
+  · rw [List.getElem?_replicate, ite_eq_left h]; rfl
+  · rw [List.getElem?_eq_none (by simpa using h)]; rfl
+
+/-- Growth doubles an index of at most `2^30` buckets and keeps its buckets. -/
+theorem grow_spec {V : Type} (s : packet_store.Slab V) (I : Index s.buckets.val s.shift.val)
+    (small : 34 ≤ s.shift.val) :
+    ∃ N : alloc.vec.Vec packet_store.Bucket, ∃ sh : U32,
+      packet_store.Slab.grow s = ok { s with buckets := N, shift := sh } ∧
+      sh.val + 1 = s.shift.val ∧ Index N.val sh.val ∧
+      N.val.length = 2 * s.buckets.val.length ∧
+      N.val.countP occb = s.buckets.val.countP occb ∧
+      ∀ x, HasB N.val x ↔ HasB s.buckets.val x := by
+  have big := I.big
+  obtain ⟨k, k31⟩ := I.k
+  have n30 : s.buckets.val.length ≤ 2 ^ 30 := by
+    rw [k]; exact Nat.pow_le_pow_right (by norm_num) (by omega)
+  obtain ⟨b2, mul, bv⟩ := Protocols.success
+    (Usize.mul_spec (x := alloc.vec.Vec.len s.buckets) (y := 2#usize) (by simp; scalar_tac))
+  have bv' : b2.val = 2 * s.buckets.val.length := by simp at bv; omega
+  obtain ⟨v, fe, vv⟩ := Protocols.success (alloc.vec.from_elem_global_spec
+    packet_store.Bucket.Insts.CoreCloneClone packet_store.EMPTY_BUCKET b2 rfl)
+  obtain ⟨sh, sub, shv⟩ := Protocols.success (U32.sub_spec (x := s.shift) (y := 1#u32)
+    (by simp; omega))
+  have shv' : sh.val + 1 = s.shift.val := by simp at shv; omega
+  have vl : v.val.length = 2 * s.buckets.val.length := by rw [← bv']; exact vv.2
+  have sle := I.shift_le
+  have Inew : Index v.val sh.val := by
+    have emp : ∀ j, ¬ occ (bat v.val j) := fun j => by
+      rw [vv.1, bat_replicate]; exact empty_bucket
+    refine ⟨?_, by omega, by omega, fun i j _ _ oi => absurd oi (emp i),
+      fun j _ oj => absurd oj (emp j), ?_⟩
+    · rw [vl, k, show 64 - sh.val = (64 - s.shift.val) + 1 by omega, Nat.pow_succ]; ring
+    · have : v.val.countP occb = 0 := by
+        rw [List.countP_eq_zero]
+        intro a ha
+        rw [vv.1] at ha
+        rw [List.eq_of_mem_replicate ha]
+        have := empty_bucket; unfold occb; simp only [occ, not_not] at this; simp [this]
+      omega
+  obtain ⟨N, run, IN, lN, cN, hN⟩ := grow_loop_spec s.buckets s.shift.val I
+    { s with buckets := v, shift := sh } Inew shv' 0#usize (by simp)
+    (by
+      have : v.val.countP occb = 0 := by
+        rw [List.countP_eq_zero]
+        intro a ha; rw [vv.1] at ha; rw [List.eq_of_mem_replicate ha]
+        have := empty_bucket; unfold occb; simp only [occ, not_not] at this; simp [this]
+      simp [this])
+    (fun x => by
+      unfold HasB
+      constructor
+      · rintro ⟨j, -, oj, -⟩; rw [vv.1, bat_replicate] at oj; exact absurd oj empty_bucket
+      · rintro ⟨j, hj, -⟩; simp at hj)
+    vl
+  refine ⟨N, sh, ?_, shv', IN, lN, cN, hN⟩
+  simp only [packet_store.Slab.grow, mul, fe, sub, bind_ok, core.mem.replace]
+  exact run
+
+end StoreProof
