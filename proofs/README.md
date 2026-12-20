@@ -441,11 +441,26 @@ constructors compute the specification's state exactly. `update_rto_ns`
 computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
 the exact radicand.
 
+Every controller event keeps validation's controller domain
+([Domain](Proof/Tcp/Domain.lean)). The [byte-stream specification](Proof/Tcp/Stream.lean),
+written from RFC 9293 and RFC 1122, covers the receiver and the sender's
+retransmission queue: the shipped receive merge
+(`scalar::tcp_receive_range`) holds exactly the old bytes and the segment's in
+canonical form ([Receive](Proof/Tcp/Receive.lean)); the ledger steps
+(`tcp_ledger::{record, acknowledge}`, generic over the ordered-map trait
+`Segments`) record a sent segment and remove entirely acknowledged segments,
+trimming a partly acknowledged one ([Ledger](Proof/Tcp/Ledger.lean)); and
+validation's checks in `validate/tcp.rs` accept exactly those domains and the
+finite-run bounds that fit 64 bits ([Admit](Proof/Tcp/Admit.lean)).
+
 CI checks [21 transition classes from three real runs](../tests/tcp_witness.rs):
 every recorded state is admitted, and the extracted controller replays each
-transition. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain, the
-handler obligations and what the TCP row still needs. Run
-`./proofs/mutate-tcp.sh` for the semantic mutations.
+transition. It also checks [6 receivers and 54 ledgers from cuts of two real
+runs](../tests/tcp_stream_witness.rs) against the receiver and ledger
+domains and replays them through the extracted merge, ledger steps and
+validation checks. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain,
+the map contract, the handler obligations and what the TCP row still needs.
+Run `./proofs/mutate-tcp.sh` for the semantic mutations.
 
 ## Constant and rational rate sources
 

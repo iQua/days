@@ -7,6 +7,7 @@ mod partitions;
 mod pfc;
 mod source;
 mod sp;
+mod tcp;
 mod wfq;
 
 use pfc::reserve;
@@ -3908,22 +3909,21 @@ fn validate_tcp_sequences(
     tcp: &crate::TcpGenerator,
     receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
-    let mut previous_end = receiver.next_expected_sequence;
-    if previous_end > tcp.total_bytes {
-        return Err(ValidationError::new(format!(
+    tcp::receive_ranges(
+        receiver.next_expected_sequence,
+        &receiver.out_of_order,
+        tcp.total_bytes,
+    )
+    .map_err(|refusal| match refusal {
+        tcp::ReceiveRefusal::Frontier => ValidationError::new(format!(
             "flow {:?} TCP receive frontier exceeds total bytes",
             generator.flow
-        )));
-    }
-    for range in &receiver.out_of_order {
-        if range.start <= previous_end || range.start >= range.end || range.end > tcp.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} has a noncanonical TCP receive range {}..{} after byte {}",
-                generator.flow, range.start, range.end, previous_end
-            )));
-        }
-        previous_end = range.end;
-    }
+        )),
+        tcp::ReceiveRefusal::Range { start, end, after } => ValidationError::new(format!(
+            "flow {:?} has a noncanonical TCP receive range {start}..{end} after byte {after}",
+            generator.flow
+        )),
+    })?;
     for packet in flow_index.packets_for_flow(image, generator.flow) {
         let PacketKind::TcpData(header) = packet.kind else {
             continue;
@@ -3967,41 +3967,23 @@ fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), Validation
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
-        let mut expected_sequence = tcp.highest_ack;
-        if let Some(segments) = ledger.get(&generator.flow) {
-            for (&sequence, packet) in segments.range(tcp.highest_ack..tcp.next_sequence) {
-                if sequence != expected_sequence {
-                    return Err(incomplete_tcp_segment_ledger(
-                        generator.flow,
-                        tcp.highest_ack,
-                        tcp.next_sequence,
-                        expected_sequence,
-                    ));
-                }
-                expected_sequence = sequence.checked_add(packet.size_bytes).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} TCP segment at sequence {sequence} overflows the byte sequence domain",
-                        generator.flow
-                    ))
-                })?;
-                if expected_sequence > tcp.next_sequence {
-                    return Err(incomplete_tcp_segment_ledger(
-                        generator.flow,
-                        tcp.highest_ack,
-                        tcp.next_sequence,
-                        sequence,
-                    ));
-                }
-            }
-        }
-        if expected_sequence != tcp.next_sequence {
-            return Err(incomplete_tcp_segment_ledger(
+        tcp::ledger_cover(
+            ledger.get(&generator.flow),
+            tcp.highest_ack,
+            tcp.next_sequence,
+        )
+        .map_err(|gap| match gap {
+            tcp::LedgerGap::Missing(sequence) => incomplete_tcp_segment_ledger(
                 generator.flow,
                 tcp.highest_ack,
                 tcp.next_sequence,
-                expected_sequence,
-            ));
-        }
+                sequence,
+            ),
+            tcp::LedgerGap::Overflow(sequence) => ValidationError::new(format!(
+                "flow {:?} TCP segment at sequence {sequence} overflows the byte sequence domain",
+                generator.flow
+            )),
+        })?;
     }
     Ok(())
 }
@@ -8369,15 +8351,14 @@ fn tcp_trigger_upper_bound(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Option<u64> {
-    let Some(first) = flow_index.first_admissible_event_time_ns else {
-        return Some(0);
-    };
     let extra = flow_index
         .preloaded_tcp_acks(generator.flow)
         .extra_triggers(generator.next_emission.status);
-    (image.stop_time_ns - first)
-        .checked_add(1)?
-        .checked_add(extra)
+    tcp::trigger_bound(
+        image.stop_time_ns,
+        flow_index.first_admissible_event_time_ns,
+        extra,
+    )
 }
 
 /// A Scheduled emission beyond the stop time cannot install a timer in this run.
@@ -8386,22 +8367,18 @@ fn tcp_timer_install_upper_bound(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
-    if matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Finished | GeneratorStatus::Stopped
-    ) {
-        return Ok(0);
-    }
     let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
         return Ok(0);
     };
-    if tcp.highest_ack >= tcp.total_bytes
-        || generator.next_emission.status == GeneratorStatus::Scheduled
-            && generator.next_emission.departure_time_ns > image.stop_time_ns
-    {
-        return Ok(0);
-    }
-    tcp_trigger_upper_bound(image, flow_index, generator).ok_or_else(|| {
+    tcp::install_bound(
+        generator.next_emission.status,
+        generator.next_emission.departure_time_ns,
+        image.stop_time_ns,
+        tcp.highest_ack,
+        tcp.total_bytes,
+        tcp_trigger_upper_bound(image, flow_index, generator),
+    )
+    .ok_or_else(|| {
         ValidationError::new(format!(
             "flow {:?} TCP finite-run timer installation bound exceeds u64",
             generator.flow
@@ -8447,15 +8424,16 @@ fn tcp_attempt_upper_bound(
         return Ok(0);
     }
     let remaining = remaining_generator_packets(generator)?;
-    tcp_trigger_upper_bound(image, flow_index, generator)
-        .and_then(|count| count.checked_mul(2))
-        .and_then(|extra| remaining.checked_add(extra))
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} TCP finite-run attempt bound exceeds u64",
-                generator.flow
-            ))
-        })
+    tcp::attempt_bound(
+        remaining,
+        tcp_trigger_upper_bound(image, flow_index, generator),
+    )
+    .ok_or_else(|| {
+        ValidationError::new(format!(
+            "flow {:?} TCP finite-run attempt bound exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 enum CountError {

@@ -3058,35 +3058,46 @@ fn taildrop_action(
     )
 }
 
+/// RFC 9293 §3.10.7.4: a segment beyond RCV.NXT is held, and RCV.NXT advances over every byte
+/// received in sequence. Validation admits only canonical ranges (sorted, nonempty, beyond the
+/// frontier and separated by a missing byte), so one ordered pass merges the segment into them.
+/// An in-order segment with nothing held allocates nothing.
 fn tcp_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u64) {
-    if end <= start || end <= receiver.next_expected_sequence {
+    let frontier = receiver.next_expected_sequence;
+    if end <= start || end <= frontier {
         return;
     }
-    receiver.out_of_order.push(TcpReceiveRange { start, end });
-    receiver
-        .out_of_order
-        .sort_unstable_by_key(|range| (range.start, range.end));
-    let mut merged = Vec::<TcpReceiveRange>::with_capacity(receiver.out_of_order.len());
-    for range in receiver.out_of_order.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            if range.start <= last.end {
-                last.end = last.end.max(range.end);
-                continue;
-            }
-        }
-        merged.push(range);
+    let ranges = &receiver.out_of_order;
+    let mut kept = Vec::new();
+    let mut index = 0;
+    // Held ranges before the segment, with a missing byte between, stay.
+    while index < ranges.len() && ranges[index].end < start {
+        kept.push(ranges[index]);
+        index += 1;
     }
-    let mut next = receiver.next_expected_sequence;
-    let mut keep = Vec::with_capacity(merged.len());
-    for range in merged {
-        if range.start <= next {
-            next = next.max(range.end);
-        } else {
-            keep.push(range);
-        }
+    // Held ranges that overlap or touch the segment join it.
+    let mut low = start;
+    let mut high = end;
+    while index < ranges.len() && ranges[index].start <= high {
+        low = low.min(ranges[index].start);
+        high = high.max(ranges[index].end);
+        index += 1;
+    }
+    let next = if low <= frontier {
+        high
+    } else {
+        kept.push(TcpReceiveRange {
+            start: low,
+            end: high,
+        });
+        frontier
+    };
+    while index < ranges.len() {
+        kept.push(ranges[index]);
+        index += 1;
     }
     receiver.next_expected_sequence = next;
-    receiver.out_of_order = keep;
+    receiver.out_of_order = kept;
 }
 
 fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> Option<&T> {
@@ -3440,6 +3451,75 @@ fn apply_generator_feedback(
 mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
+
+    /// The merge before the ordered pass: sort, join touching ranges, absorb at the frontier.
+    fn sorting_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u64) {
+        use crate::TcpReceiveRange;
+        if end <= start || end <= receiver.next_expected_sequence {
+            return;
+        }
+        receiver.out_of_order.push(TcpReceiveRange { start, end });
+        receiver
+            .out_of_order
+            .sort_unstable_by_key(|range| (range.start, range.end));
+        let mut merged = Vec::<TcpReceiveRange>::with_capacity(receiver.out_of_order.len());
+        for range in receiver.out_of_order.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if range.start <= last.end {
+                    last.end = last.end.max(range.end);
+                    continue;
+                }
+            }
+            merged.push(range);
+        }
+        let mut next = receiver.next_expected_sequence;
+        let mut keep = Vec::with_capacity(merged.len());
+        for range in merged {
+            if range.start <= next {
+                next = next.max(range.end);
+            } else {
+                keep.push(range);
+            }
+        }
+        receiver.next_expected_sequence = next;
+        receiver.out_of_order = keep;
+    }
+
+    /// Every canonical receiver over bytes 0..8 (frontier, then the held bytes beyond the first
+    /// missing one) and every segment within 0..9 give the same state as the sorting merge.
+    #[test]
+    fn ordered_receive_merge_matches_the_sorting_merge_on_canonical_states() {
+        const BYTES: u64 = 8;
+        let mut cases = 0;
+        for frontier in 0..BYTES {
+            for held in 0_u64..1 << (BYTES - frontier - 1) {
+                let mut receiver = crate::TcpReceiverState::new(crate::FlowId(0), 1);
+                receiver.next_expected_sequence = frontier;
+                for byte in frontier + 1..BYTES {
+                    if held >> (byte - frontier - 1) & 1 == 1 {
+                        match receiver.out_of_order.last_mut() {
+                            Some(last) if last.end == byte => last.end += 1,
+                            _ => receiver.out_of_order.push(crate::TcpReceiveRange {
+                                start: byte,
+                                end: byte + 1,
+                            }),
+                        }
+                    }
+                }
+                for start in 0..=BYTES {
+                    for end in 0..=BYTES + 1 {
+                        let mut ordered = receiver.clone();
+                        let mut sorting = receiver.clone();
+                        super::tcp_receive_range(&mut ordered, start, end);
+                        sorting_receive_range(&mut sorting, start, end);
+                        assert_eq!(ordered, sorting, "{receiver:?} receives {start}..{end}");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 255 * 90);
+    }
 
     #[test]
     fn scalar_run_and_dispatch_count_use_the_inlined_pop() {
