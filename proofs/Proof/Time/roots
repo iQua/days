@@ -146,3 +146,10 @@ scalar::source::position
 scalar::source::spend
 scalar::source::count
 scalar::source::successor
+validate::source::constant_shape
+validate::source::constant_total
+validate::source::constant_remaining
+validate::source::constant_emission
+validate::source::gcd
+validate::source::rate
+validate::source::rate_remaining

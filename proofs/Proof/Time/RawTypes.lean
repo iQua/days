@@ -1945,7 +1945,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 8417:0-8421:1 -/
+    Source: 'executor/src/validate.rs', lines 8153:0-8157:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -1973,7 +1973,7 @@ inductive validate.control.ImportError where
 | Disabled : Std.U32 → validate.control.ImportError
 
 /-- [days_executor::validate::PendingControls]
-    Source: 'executor/src/validate.rs', lines 1463:0-1466:1 -/
+    Source: 'executor/src/validate.rs', lines 1464:0-1467:1 -/
 structure validate.PendingControls where
   assignments : alloc.vec.Vec Bool
   last_ns : Std.U64
@@ -2008,13 +2008,13 @@ structure validate.pfc.forecast.Limits (Self : Type _) where
     × (Option (Array Std.U64 8#usize) → Self))
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 6259:0-6262:1 -/
+    Source: 'executor/src/validate.rs', lines 5995:0-5998:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 9041:0-9044:1 -/
+    Source: 'executor/src/validate.rs', lines 8714:0-8717:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
@@ -2097,7 +2097,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2353:18-2353:76 -/
+    Source: 'executor/src/validate.rs', lines 2354:18-2354:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 
@@ -2126,7 +2126,7 @@ inductive validate.pfc.LaneError where
 | Minimum : Std.U64 → Std.U64 → validate.pfc.LaneError
 
 /-- [days_executor::validate::PhysicalLocation]
-    Source: 'executor/src/validate.rs', lines 1357:0-1360:1 -/
+    Source: 'executor/src/validate.rs', lines 1358:0-1361:1 -/
 @[discriminant isize]
 inductive validate.PhysicalLocation where
 | Host : event.NodeId → validate.PhysicalLocation
@@ -2136,6 +2136,76 @@ inductive validate.PhysicalLocation where
     Source: 'executor/src/validate/pfc.rs', lines 334:69-340:5 -/
 def validate.pfc.monitor.closure (T1 : Type _) (T2 : Type _) :=
   T1 × image.PfcIngressState
+
+/-- [days_executor::validate::source::Refusal]
+    Source: 'executor/src/validate/source.rs', lines 13:0-56:1 -/
+@[discriminant isize]
+inductive validate.source.Refusal where
+| ZeroInterval : validate.source.Refusal
+| ZeroPacketSize : validate.source.Refusal
+| DurationEnd : validate.source.Refusal
+| ScheduledAfterEnd : validate.source.Refusal
+| FinishedEarly : Std.U64 → validate.source.Refusal
+| BlockedAfterEnd : validate.source.Refusal
+| StoppedAfterEnd : validate.source.Refusal
+| UnknownPacket : event.PayloadId → validate.source.Refusal
+| ForeignPacket : event.PayloadId → event.FlowId → validate.source.Refusal
+| NotData : event.PayloadId → image.PacketKind → validate.source.Refusal
+| WrongSize :
+  event.PayloadId →
+  Std.U64 →
+  Std.U64 →
+  validate.source.Refusal
+| DepartureOverflow : validate.source.Refusal
+| OffRecurrence : Std.U64 → Std.U64 → validate.source.Refusal
+| Arrivals : Std.Usize → validate.source.Refusal
+| StoppedOffRecurrence : Std.U64 → Std.U64 → validate.source.Refusal
+| StoppedEarly : Std.U64 → Std.U64 → validate.source.Refusal
+| ByteTotal : validate.source.Refusal
+| ByteBookkeeping : validate.source.Refusal
+| Bookkeeping : Std.U64 → Std.U64 → validate.source.Refusal
+| EmittedTooMany : Std.U64 → Std.U64 → validate.source.Refusal
+| RateShape : validate.source.Refusal
+| RateNotCanonical : Std.U64 → Std.U64 → validate.source.Refusal
+| RateBytesExceed : Std.U64 → Std.U64 → validate.source.Refusal
+| RateScale : validate.source.Refusal
+| RateTick : validate.source.Refusal
+| RateCost : validate.source.Refusal
+| RateTickExceedsCost : Std.U128 → Std.U128 → validate.source.Refusal
+| RateCreditRoom : validate.source.Refusal
+| RateStatus : image.GeneratorStatus → Std.U64 → validate.source.Refusal
+| RateFinishedEarly : Std.U64 → validate.source.Refusal
+| RateUnknownToken : event.PayloadId → validate.source.Refusal
+| RateMarkedToken : validate.source.Refusal
+| RateToken : event.PayloadId → validate.source.Refusal
+| RateNextCost : validate.source.Refusal
+| RateNextCredit : validate.source.Refusal
+| RateTickStatus :
+  image.GeneratorStatus →
+  image.GeneratorStatus →
+  validate.source.Refusal
+| RateOffGrid : Std.U64 → validate.source.Refusal
+| RateTicks : Std.Usize → validate.source.Refusal
+| RateStoppedEarly : Std.U64 → Std.U64 → validate.source.Refusal
+| RateBytesState : Std.U64 → validate.source.Refusal
+| RateBookkeepingWidth : validate.source.Refusal
+| RateBookkeeping : Std.U64 → Std.U128 → validate.source.Refusal
+
+/-- [days_executor::validate::source::recurrence::{closure}]
+    Source: 'executor/src/validate/source.rs', lines 322:18-322:74 -/
+@[reducible]
+def validate.source.recurrence.closure := Std.U64
+
+/-- [days_executor::validate::source::Credit]
+    Source: 'executor/src/validate/source.rs', lines 338:0-341:1 -/
+structure validate.source.Credit where
+  scale : Std.U128
+  tick : Std.U128
+
+/-- [days_executor::validate::source::rate_remaining::{closure}]
+    Source: 'executor/src/validate/source.rs', lines 491:13-491:60 -/
+@[reducible]
+def validate.source.rate_remaining.closure := Std.U64
 
 /-- [days_executor::validate::sp::OrderError]
     Source: 'executor/src/validate/sp.rs', lines 5:0-8:1 -/

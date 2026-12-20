@@ -224,3 +224,37 @@ theorem constant_refines (node : NodeId) (nc stop : U64) (parent : Event) (packe
       refine ⟨by ring, by simp⟩
 
 end SourceProof
+
+namespace SourceProof
+
+open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
+
+/-- A sourced packet is counted at its host, and claims the transmitter for a `TxReady` at the
+same instant exactly when nothing is in service and none is pending
+(`SourceSpec.claims`). -/
+theorem inject_spec (node : NodeId) (sourced : U64) (busy : Option PayloadId) (pending : Bool) :
+    ∃ r sourced' pending', source.inject node sourced busy pending = ok (r, sourced', pending') ∧
+      if sourced.val + 1 ≤ U64.max then
+        sourced'.val = sourced.val + 1 ∧
+          r = .Ok (SourceSpec.claims busy.isSome pending) ∧
+          pending' = (pending || SourceSpec.claims busy.isSome pending)
+      else r = .Err (.CounterOverflow node) ∧ sourced' = sourced ∧ pending' = pending := by
+  have h := U64.checked_add_bv_spec sourced 1#u64
+  rw [show (1#u64).val = 1 from rfl] at h
+  simp only [source.inject, lift, bind_ok]
+  cases e : U64.checked_add sourced 1#u64 with
+  | none =>
+    rw [e] at h
+    refine ⟨.Err (.CounterOverflow node), sourced, pending, by simp [core.option.Option.ok_or,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame], ?_⟩
+    simp [show ¬ sourced.val + 1 ≤ U64.max by omega]
+  | some v =>
+    rw [e] at h
+    simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+      source.claim]
+    cases busy <;> cases pending <;>
+      simp [core.option.Option.is_none, h.1, h.2.1, SourceSpec.claims]
+
+end SourceProof
