@@ -295,6 +295,27 @@ link-ID contracts and the `emit` and public-table glue. CI checks a [live
 k = 4 workload](Proof/FatTree/Witness.lean). Run `./proofs/mutate-fattree.sh` and
 `./proofs/mutate-fattree-hash.sh` separately for the mutation tests.
 
+## Collective stages
+
+The [specification](Proof/Collective/Spec.lean) defines the point-to-point
+stages of one collective from MPI's operations, the ring algorithms of
+Thakur et al. and Patarasuk and Yuan, and SimAI's `MockNcclGroup` channels
+and message sizes: ring blocks forwarded step by step on every channel,
+an all-to-all's nonempty pairs and a send/recv's one message, each with its
+offset, size and in-collective predecessors. It lists Days' differences.
+
+[The expansion](Proof/Collective/Expand.lean) covers the shipped
+[stage module](../src/scenario/compile/stages.rs) for every key whose layout
+agrees with the spec: every appended flow encodes its spec stage, and the
+first refused root entry stops it. [The layout](Proof/Collective/Layout.lean)
+covers channel rings, their inverse positions and both all-to-all pair
+tables, and [the count](Proof/Collective/Count.lean) the exact reservation.
+The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry and matrix
+boundaries, the `2^31` rank and channel limits and the glue left to the
+dependency rules. CI checks [85 live stages](Proof/Collective/Witness.lean)
+of every algorithm and chunk policy. Run `./proofs/mutate-collective.sh`
+separately for the mutation tests.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger
@@ -397,7 +418,8 @@ discriminant instances the same Lean names. [The extraction check](share-types.p
 compares each pair of fresh declarations by Rust path, source start,
 representation (`u8` or `isize`) and ordered fieldless variants. It
 rejects any disagreement or unsupported syntax, then replaces only those
-five Endpoints definitions with aliases of the executor types. The linked file records the SHA-256 of the raw compiler output.
+five Endpoints definitions with aliases of the executor types and exports
+their constructors under the alias, so the compiler's matches resolve. The linked file records the SHA-256 of the raw compiler output.
 
 CI compares the resulting type files and the unmodified function files
 byte for byte, including source locations. When Rust changes, run

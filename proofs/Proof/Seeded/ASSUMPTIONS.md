@@ -56,13 +56,14 @@ nonempty all-to-all stages.
 
 ## Outside the theorem
 
-`CollectiveLayout::of` passes `seeded.bytes(n)` to the walker as
-`pair_bytes` and refuses `None`. `shape_collective` maps admission
-refusals to diagnostics. Both are single calls and are tested only. The
-Collectives row owns the construction of each stage from its
-`(rank, step, target, bytes)`: keys, traffic, predecessors and flow IDs.
-It also owns zero-send rank releases (`follow_groups`), collective IDs for
-all-local groups and `validate_collective_partitions`.
+`CollectiveLayout::of` passes the matrix to the walker as `pair_bytes` and
+refuses `None`; the [Collectives row](../Collective/ASSUMPTIONS.md) proves
+it behind its `Matrices` boundary, and the construction of each stage from
+its `(rank, step, target, bytes)`. `shape_collective` maps admission
+refusals to diagnostics and is tested only. Zero-send rank releases
+(`follow_groups`), collective IDs for all-local groups, flow IDs and
+`validate_collective_partitions` remain with the Collectives row. The walker
+is extracted with the Endpoints roots.
 
 Workload generation is outside the claim. That includes
 `ExpertDelays::charge` (which reads `received_copies`), serving `ep_step`

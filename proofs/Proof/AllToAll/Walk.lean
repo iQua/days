@@ -1,4 +1,4 @@
-import Proof.AllToAll.Funs
+import Proof.Endpoints.Funs
 import Proof.Seeded.Spec
 import Proof.Words
 
@@ -7,7 +7,7 @@ completion sets share. Each theorem holds for every consumer of the stages. -/
 
 namespace AllToAllProof
 
-open Aeneas Aeneas.Std Result Protocols RustAllToAll
+open Aeneas Aeneas.Std Result Protocols RustEndpoints
 
 variable {S E : Type}
 

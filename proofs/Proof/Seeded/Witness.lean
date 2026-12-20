@@ -95,12 +95,12 @@ def Realized (c : Capture) : Prop :=
     vals w.val = c.received) ∧
   ∃ v, seeded_matrix.SeededAllToAll.bytes_in heap shipped 4#u64 () = ok (.Ok v) ∧
     vals v.val = c.bytes ∧
-    (∃ k, RustAllToAll.scenario.compile.all_to_all.count v.slice 4#u32 = ok k ∧
+    (∃ k, RustEndpoints.scenario.compile.all_to_all.count v.slice 4#u32 = ok k ∧
       k.val = c.stages.length) ∧
-    ∀ {S E : Type} (St : RustAllToAll.scenario.compile.all_to_all.Stages S E) (rank : U32),
+    ∀ {S E : Type} (St : RustEndpoints.scenario.compile.all_to_all.Stages S E) (rank : U32),
       rank.val < 4 →
       ∃ xs, AllToAllProof.proj xs = sends c.bytes 4 rank.val ∧
-        ∀ s, RustAllToAll.scenario.compile.all_to_all.sends St v.slice 4#u32 rank s =
+        ∀ s, RustEndpoints.scenario.compile.all_to_all.sends St v.slice 4#u32 rank s =
           (do let p ← AllToAllProof.run St s xs; ok (AllToAllProof.flag (!xs.isEmpty) p))
 
 set_option maxRecDepth 100000 in

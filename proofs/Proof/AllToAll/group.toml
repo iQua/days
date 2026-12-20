@@ -1,4 +1,3 @@
-crate = "days"
 imports = ["Proof.AllToAll.Walk"]
 checks = []
 

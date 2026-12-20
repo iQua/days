@@ -32,12 +32,12 @@ theorem lowered_stages {T S E : Type} (R : seeded_matrix.Reserve T) (r : T) (hR 
     (run : seeded_matrix.SeededAllToAll.bytes_in R self ranks r = ok (.Ok v))
     (n : U32) (hn : n.val = ranks.val) (small : n.val ≤ 2 ^ 31) :
     ∃ P, bytes Usize.max (params self) ranks.val = some P ∧ AllToAllProof.vals v.slice = P ∧
-      (∃ c, RustAllToAll.scenario.compile.all_to_all.count v.slice n = ok c ∧
+      (∃ c, RustEndpoints.scenario.compile.all_to_all.count v.slice n = ok c ∧
         c.val = stageCount P n.val) ∧
-      ∀ (St : RustAllToAll.scenario.compile.all_to_all.Stages S E) (rank : U32),
+      ∀ (St : RustEndpoints.scenario.compile.all_to_all.Stages S E) (rank : U32),
         rank.val < n.val →
         ∃ xs, AllToAllProof.proj xs = SeededSpec.sends P n.val rank.val ∧
-          ∀ s, RustAllToAll.scenario.compile.all_to_all.sends St v.slice n rank s =
+          ∀ s, RustEndpoints.scenario.compile.all_to_all.sends St v.slice n rank s =
             (do let p ← AllToAllProof.run St s xs; ok (AllToAllProof.flag (!xs.isEmpty) p)) := by
   obtain ⟨res, run', agree, _⟩ := bytes_refines R r hR self ranks
   rw [run] at run'
