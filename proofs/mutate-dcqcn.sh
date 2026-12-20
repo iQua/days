@@ -15,20 +15,21 @@ point=executor/src/roce.rs
 if [[ $selected == all || $selected == bound ]]; then
   mutate dcqcn-tick-at-now "$step" Tick.tick_composes \
     'let bound = parent.key.time_ns.saturating_add(1);' \
-    'let bound = parent.key.time_ns.saturating_add(0);' ''
+    'let bound = parent.key.time_ns.saturating_add(0);' '`simp` made no progress'
 fi
 if [[ $selected == all || $selected == frozen ]]; then
   mutate dcqcn-freeze-on-successor "$step" Tick.tick_composes \
-    'let frozen = next.is_none();' 'let frozen = next.is_some();' ''
+    'let frozen = next.is_none();' 'let frozen = next.is_some();' \
+    'Application type mismatch'
 fi
 if [[ $selected == all || $selected == feedback ]]; then
   mutate dcqcn-feedback-after-now "$step" Feedback.feedback_scheduled \
     'let advance = sender.controller.on_feedback(now);' \
-    'let advance = sender.controller.on_feedback(now.saturating_add(1));' ''
+    'let advance = sender.controller.on_feedback(now.saturating_add(1));' 'unsolved goals'
 fi
 if [[ $selected == all || $selected == interval ]]; then
   mutate dcqcn-cnp-interval-exclusive "$point" Np.opened \
     'last.checked_add(np.cnp_interval_ns)
             .is_some_and(|earliest| now_ns >= earliest)' 'last.checked_add(np.cnp_interval_ns)
-            .is_some_and(|earliest| now_ns > earliest)' ''
+            .is_some_and(|earliest| now_ns > earliest)' 'unsolved goals'
 fi

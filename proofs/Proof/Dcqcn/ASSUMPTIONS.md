@@ -84,7 +84,8 @@ step theorem's; its replay over all rows is LeanGuard's
   (`validate::dcqcn::sender`, `controller_state`) implies `Admitted` and the
   tick's room; preservation of `Admitted` by the tick and the feedback
   (its parts: `successors_valid` for the controller, `Rate.tick_consistent`
-  for the pacer).
+  for the pacer); the validator's reservation for CNPs that resident data
+  can still trigger (`live_dcqcn_cnp_flows`) and the run-level data count.
 - **Open (R2):** the num-bigint tick bounds `remaining_rate_pacing_ticks`,
   `rate_packets_within_ticks` and `rate_payload_allocations` against
   `SourceSpec.Rate.RemainingTicks`.
