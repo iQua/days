@@ -537,11 +537,28 @@ standard are listed in the file.
   specification and the shipped steps write passes LeanGuard's DCQCN row
   check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
   `feedback_record_guarded`).
+- [Admission](Proof/Dcqcn/Admission.lean) and
+  [Preserve](Proof/Dcqcn/Preserve.lean) derive and preserve the
+  [remaining grid budget](Proof/Dcqcn/CoverageSpec.lean). Pending
+  deadlines must lie within the stop. A frozen sender needs no deposit.
+- [Replay](Proof/Dcqcn/Replay.lean) and [Join](Proof/Dcqcn/Join.lean)
+  characterize controller continuity, tick spacing and the CNP join.
+  [Transport](Proof/Dcqcn/Transport.lean) and
+  [Dispatch](Proof/Dcqcn/Dispatch.lean) relate the witness checks to the
+  host specification, including the converse on a matching dispatch.
+- [Reservation](Proof/Dcqcn/Reservation.lean) bounds CNP payload use for
+  a supplied packet inventory. [Bounds](Proof/Dcqcn/Bounds.lean) proves
+  the remaining work formulas in natural numbers.
+  [Capacity](Proof/Dcqcn/Capacity.lean) bounds sends at changing rates
+  by the maximum-rate forecast. Connecting the image scans and the
+  three `BigUint` callers to these results remains open.
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
-  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`. Run
-  `./proofs/mutate-dcqcn.sh` for the semantic mutations. The
-  [ledger](Proof/Dcqcn/ASSUMPTIONS.md) lists the premises, the reviewed
-  wiring and the open admission and remaining-tick items.
+  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
+  [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the initial
+  premises, joint log, forecast and a frozen sender at extreme credit.
+  Run `./proofs/mutate-dcqcn.sh` for the
+  semantic mutations. The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
+  the precise domains, live gaps and reviewed wiring.
 
 ## Credit flow control
 
