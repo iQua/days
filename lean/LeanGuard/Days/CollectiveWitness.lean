@@ -279,7 +279,10 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
       else
         require line (cp == .equalRemainderLast || cp == .uniformFloor) "invalid ring chunk policy"
         if !chRaw.isEmpty then
-          require line (sinks.isEmpty && (kind == .folded || cp == .uniformFloor))
+          -- A one-rank AllGather or ReduceScatter on one channel emits no stage, so its chunk
+          -- policy divides nothing.
+          let silent := n == 1 && chRaw.length == 1 && a != .ringAllReduce
+          require line (sinks.isEmpty && (kind == .folded || cp == .uniformFloor || silent))
             "invalid ring channels or chunk policy"
           for ring in chRaw do
             require line (ring.length == n) "channel ring length disagrees with group size"

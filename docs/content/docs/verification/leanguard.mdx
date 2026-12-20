@@ -589,10 +589,6 @@ Limits of witness replay:
   Rust tests, not by replay.
 - **History.** A suffix without its prefix cannot establish earlier sends or credits; keep the
   prefix from time zero.
-- **One-rank channel ring.** `days_collective_check witnesses` rejects a one-rank TCP all-gather
-  declared with `channels = [[0]]` under the default chunk policy (`invalid ring channels or chunk
-  policy`), although such a collective sends nothing; the same group declared with `sinks = [0]`
-  is accepted.
 
 ## Continuous integration
 

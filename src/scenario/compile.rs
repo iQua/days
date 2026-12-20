@@ -5,9 +5,11 @@ mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
+mod stages;
 mod witnesses;
 
 use roce_keys::canonical_roce_keys;
+use stages::{CollectiveLayout, collective_stage_count, ring_chunk};
 pub use witnesses::LoweringWitnesses;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -873,12 +875,21 @@ struct CollectiveShapeKey {
 impl CollectiveKey {
     /// The ring channels; empty for one ring in `sinks` order, an all-to-all and a send/recv.
     fn channels(&self) -> &[Vec<u32>] {
-        self.shape.as_ref().map_or(&[], |shape| &shape.channels)
+        match &self.shape {
+            Some(shape) => &shape.channels,
+            None => &[],
+        }
     }
 
     /// An all-to-all's seeded per-pair sizes.
     fn seeded(&self) -> Option<&SeededAllToAll> {
-        self.shape.as_ref().and_then(|shape| shape.seeded.as_ref())
+        match &self.shape {
+            Some(shape) => match &shape.seeded {
+                Some(seeded) => Some(seeded),
+                None => None,
+            },
+            None => None,
+        }
     }
 }
 
@@ -6438,7 +6449,17 @@ fn canonical_flows<const CAPTURE: bool>(
     let layouts = if collective_table.iter().any(CollectiveLayout::needed) {
         collective_table
             .iter()
-            .map(CollectiveLayout::of)
+            .map(|semantic| {
+                CollectiveLayout::of(semantic, &SeededMatrices).map_err(|error| {
+                    CompileError::Invalid(match error {
+                        stages::LayoutError::Group => "collective group exceeds usize".to_owned(),
+                        stages::LayoutError::Seeded => {
+                            "seeded all-to-all has too few positive-weight experts or its matrix is too large"
+                                .to_owned()
+                        }
+                    })
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?
     } else {
         Vec::new()
@@ -6482,8 +6503,8 @@ fn canonical_flows<const CAPTURE: bool>(
             .checked_add(1)
             .ok_or_else(|| CompileError::Invalid("collective identity exceeds u64".to_owned()))?;
         let first_stage = flows.len();
-        expand_collective(
-            &mut flows,
+        flows = expand_collective(
+            flows,
             &plan,
             semantic,
             collective,
@@ -6535,173 +6556,6 @@ fn canonical_flows<const CAPTURE: bool>(
     })
 }
 
-fn collective_chunk_bounds(total: u64, group_size: u64, owner: u64) -> (u64, u64) {
-    let base = total / group_size;
-    let offset = owner * base;
-    let bytes = if owner + 1 == group_size {
-        total - offset
-    } else {
-        base
-    };
-    (offset, bytes)
-}
-
-/// The owner offset of the ring recurrence: in step `s` a rank forwards the chunk its ring
-/// position `s - offset` back owns.
-const fn owner_offset(algorithm: CollectiveAlgorithm, phase: CollectivePhase) -> u64 {
-    match (algorithm, phase) {
-        (CollectiveAlgorithm::RingAllReduce, CollectivePhase::AllGather) => 2,
-        _ => 1,
-    }
-}
-
-/// The rank whose chunk the stage at ring `position` sends in `step` of a ring of `n`, given the
-/// ring's `order` (`order[position]` is the rank there).
-fn collective_stage_owner(
-    algorithm: CollectiveAlgorithm,
-    phase: CollectivePhase,
-    layout: &CollectiveLayout,
-    channel: usize,
-    (n, rank): (u64, u32),
-    step: u64,
-) -> u64 {
-    let position = u64::from(layout.position(channel, rank));
-    let owner = (position + n - step + owner_offset(algorithm, phase)) % n;
-    u64::from(layout.rank_at(channel, owner as u32))
-}
-
-/// The phases of a ring algorithm, in order.
-fn ring_phases(algorithm: CollectiveAlgorithm) -> &'static [CollectivePhase] {
-    match algorithm {
-        CollectiveAlgorithm::RingAllReduce => {
-            &[CollectivePhase::ReduceScatter, CollectivePhase::AllGather]
-        }
-        CollectiveAlgorithm::ReduceScatter => &[CollectivePhase::ReduceScatter],
-        _ => &[CollectivePhase::AllGather],
-    }
-}
-
-/// How many stages [`expand_collective`] pushes for `semantic`, computed without expanding it, so
-/// the flow table can be reserved at its exact length: a ring's phases × channels × n × (n - 1),
-/// an all-to-all's ordered pairs with bytes, a send/recv's one message.
-fn collective_stage_count(semantic: &CollectiveKey, layout: &CollectiveLayout) -> u64 {
-    let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
-        unreachable!("collective validation requires byte termination")
-    };
-    if semantic.flow_count <= 1 || total_bytes == 0 {
-        return 0;
-    }
-    let n = semantic.flow_count;
-    match semantic.algorithm {
-        CollectiveAlgorithm::AllToAll => all_to_all::count(
-            &layout.pair_bytes,
-            u32::try_from(n).expect("the group size fits u32"),
-        ),
-        CollectiveAlgorithm::SendRecv => 1,
-        _ => (ring_phases(semantic.algorithm).len() as u64)
-            .saturating_mul(layout.channels() as u64)
-            .saturating_mul(n)
-            .saturating_mul(n - 1),
-    }
-}
-
-/// The message structure of one collective key, computed once for its expansion and for the
-/// completion sets its successors wait for. One ring in rank order (every TOML ring without
-/// `channels`) is the empty layout, which allocates nothing.
-struct CollectiveLayout {
-    /// A ring algorithm's channels: each a rank order; empty for one ring in `sources` order.
-    rings: Vec<Vec<u32>>,
-    /// `positions[k][rank]`: the rank's position in channel `k`.
-    positions: Vec<Vec<u32>>,
-    /// An all-to-all's bytes per ordered pair, row-major; zero for a pair without a message.
-    pair_bytes: Vec<u64>,
-}
-
-impl CollectiveLayout {
-    fn of(semantic: &CollectiveKey) -> Result<Self, CompileError> {
-        let n = usize::try_from(semantic.flow_count)
-            .map_err(|_| CompileError::Invalid("collective group exceeds usize".to_owned()))?;
-        let mut layout = Self {
-            rings: Vec::new(),
-            positions: Vec::new(),
-            pair_bytes: Vec::new(),
-        };
-        let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
-            unreachable!("collective validation requires byte termination")
-        };
-        match semantic.algorithm {
-            CollectiveAlgorithm::AllToAll => {
-                layout.pair_bytes = match semantic.seeded() {
-                    Some(seeded) => seeded.bytes(semantic.flow_count).ok_or_else(|| {
-                        CompileError::Invalid(
-                            "seeded all-to-all has too few positive-weight experts or its matrix is too large"
-                                .to_owned(),
-                        )
-                    })?,
-                    None => {
-                        let mut bytes = vec![total_bytes / semantic.flow_count; n * n];
-                        for rank in 0..n {
-                            bytes[rank * n + rank] = 0;
-                        }
-                        bytes
-                    }
-                };
-            }
-            CollectiveAlgorithm::SendRecv => {}
-            _ if semantic.channels().is_empty() => {}
-            _ => {
-                layout.rings = semantic.channels().to_vec();
-                layout.positions = layout
-                    .rings
-                    .iter()
-                    .map(|order| {
-                        let mut positions = vec![0_u32; n];
-                        for (position, &rank) in order.iter().enumerate() {
-                            positions[rank as usize] = position as u32;
-                        }
-                        positions
-                    })
-                    .collect();
-            }
-        }
-        Ok(layout)
-    }
-
-    /// Whether `semantic` needs a layout of its own: channel rings, or an all-to-all's pairs.
-    fn needed(semantic: &CollectiveKey) -> bool {
-        !semantic.channels().is_empty() || semantic.algorithm == CollectiveAlgorithm::AllToAll
-    }
-
-    /// A ring algorithm's channel count.
-    fn channels(&self) -> usize {
-        self.rings.len().max(1)
-    }
-
-    /// `rank`'s position on channel `channel`.
-    fn position(&self, channel: usize, rank: u32) -> u32 {
-        self.positions
-            .get(channel)
-            .map_or(rank, |positions| positions[rank as usize])
-    }
-
-    /// The rank at `position` on channel `channel`.
-    fn rank_at(&self, channel: usize, position: u32) -> u32 {
-        self.rings
-            .get(channel)
-            .map_or(position, |order| order[position as usize])
-    }
-
-    /// The rank before `rank` on channel `channel` of an `n`-rank ring.
-    fn previous(&self, channel: usize, rank: u32, n: u32) -> u32 {
-        self.rank_at(channel, (self.position(channel, rank) + n - 1) % n)
-    }
-
-    /// The rank after `rank` on channel `channel` of an `n`-rank ring.
-    fn next(&self, channel: usize, rank: u32, n: u32) -> u32 {
-        self.rank_at(channel, (self.position(channel, rank) + 1) % n)
-    }
-}
-
 /// The tables the expansions read: the stage groups and the collectives' layouts.
 struct StagePlan<'a> {
     groups: &'a BTreeMap<&'a str, StageGroup<'a>>,
@@ -6711,42 +6565,23 @@ struct StagePlan<'a> {
     computes: &'a [ComputeKey],
 }
 
+/// The seeded all-to-all matrices, from the executor's shared implementation.
+struct SeededMatrices;
+
+impl stages::Matrices for SeededMatrices {
+    fn bytes(&self, seeded: &SeededAllToAll, n: u64) -> Option<Vec<u64>> {
+        seeded.bytes(n)
+    }
+}
+
 /// The layout of a ring in rank order and of a send/recv.
-static IDENTITY_LAYOUT: CollectiveLayout = CollectiveLayout {
-    rings: Vec::new(),
-    positions: Vec::new(),
-    pair_bytes: Vec::new(),
-};
+static IDENTITY_LAYOUT: CollectiveLayout = CollectiveLayout::IDENTITY;
 
 impl StagePlan<'_> {
     fn layout(&self, ordinal: u64) -> &CollectiveLayout {
         self.layouts
             .get(ordinal as usize)
             .unwrap_or(&IDENTITY_LAYOUT)
-    }
-}
-
-/// A ring stage's chunk: `(offset, bytes)`.
-fn ring_chunk(
-    semantic: &CollectiveKey,
-    layout: &CollectiveLayout,
-    phase: CollectivePhase,
-    channel: usize,
-    rank: u32,
-    step: u64,
-) -> (u64, u64) {
-    let n = semantic.flow_count;
-    let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
-        unreachable!("collective validation requires byte termination")
-    };
-    let owner = collective_stage_owner(semantic.algorithm, phase, layout, channel, (n, rank), step);
-    match semantic.chunk {
-        CollectiveChunkPolicy::UniformFloor => {
-            let channels = layout.channels() as u64;
-            let bytes = total_bytes / n / channels;
-            ((owner * channels + channel as u64) * bytes, bytes)
-        }
-        _ => collective_chunk_bounds(total_bytes, n, owner),
     }
 }
 
@@ -6827,9 +6662,10 @@ fn collective_completion(
             }
         }
         _ => {
-            let phase = *ring_phases(semantic.algorithm)
-                .last()
-                .expect("a ring algorithm has a phase");
+            let phase = stages::ring_phase(
+                semantic.algorithm,
+                stages::phase_count(semantic.algorithm) - 1,
+            );
             let step = n - 1;
             for channel in 0..layout.channels() {
                 let previous = layout.previous(channel, rank, n);
@@ -6967,186 +6803,57 @@ fn follow_groups(
     Ok(bytes)
 }
 
-/// Expands one collective into its stages: rings per channel and phase, an all-to-all's ordered
-/// pairs, or a send/recv's one message. Each stage waits for its rank's previous step (local) and
-/// for the previous rank's (inbound); a root (step one of the first phase, every all-to-all pair,
-/// the send) waits for the groups the collective follows.
+/// The predecessors a collective's root stages take from the groups it follows, at each rank's
+/// host.
+struct StageEntries<'a> {
+    plan: &'a StagePlan<'a>,
+    after: Option<&'a AfterGroups>,
+    ranks: AfterRanks,
+    hosts: &'a [u64],
+}
+
+impl stages::Entries<CompileError> for StageEntries<'_> {
+    fn entry(&self, rank: u32) -> Result<stages::Waits, CompileError> {
+        entry_predecessors(
+            self.plan,
+            self.after,
+            &self.ranks,
+            (rank, self.hosts[rank as usize]),
+        )
+    }
+}
+
+/// Expands one collective into its stages ([`stages::expand`]): rings per channel and phase, an
+/// all-to-all's ordered pairs, or a send/recv's one message. A root (step one of the first
+/// phase, every all-to-all pair, the send) waits for the groups the collective follows. A
+/// collective without stages builds no rank table for them.
 fn expand_collective(
-    flows: &mut Vec<FlowInput>,
+    flows: Vec<FlowInput>,
     plan: &StagePlan<'_>,
     semantic: &CollectiveKey,
     collective: u64,
     duplicate_ordinal: u64,
     collective_id: u64,
-) -> Result<(), CompileError> {
-    let n = semantic.flow_count;
-    let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
-        unreachable!("collective validation requires byte termination")
-    };
-    if semantic.flow_count <= 1 || total_bytes == 0 {
-        return Ok(());
+) -> Result<Vec<FlowInput>, CompileError> {
+    if semantic.flow_count <= 1 || stages::total_bytes(semantic) == 0 {
+        return Ok(flows);
     }
-    let layout = plan.layout(collective);
-    let after_ranks = AfterRanks::new(plan, semantic.after.as_ref(), &semantic.sources);
-    let group_size = u32::try_from(n)
+    let after = semantic.after.as_ref();
+    let entries = StageEntries {
+        plan,
+        after,
+        ranks: AfterRanks::new(plan, after, &semantic.sources),
+        hosts: &semantic.sources,
+    };
+    let group_size = u32::try_from(semantic.flow_count)
         .map_err(|_| CompileError::Invalid("collective group size exceeds u32".to_owned()))?;
-    let stage_key = |stage: CollectiveStagePosition| StageKey::Collective {
+    let stamp = stages::Stamp {
         collective,
         duplicate_ordinal,
-        stage,
+        collective_id,
+        group_size,
     };
-    let channel_policy = match semantic.algorithm {
-        CollectiveAlgorithm::AllToAll => CollectiveChannelPolicy::AllPairs,
-        CollectiveAlgorithm::SendRecv => CollectiveChannelPolicy::Pair,
-        _ if semantic.channels().is_empty() => CollectiveChannelPolicy::RingNext,
-        _ => CollectiveChannelPolicy::Channels,
-    };
-    let push = |flows: &mut Vec<FlowInput>,
-                position: CollectiveStagePosition,
-                target: u64,
-                (chunk_offset_bytes, chunk_bytes): (u64, u64),
-                (local, inbound, inbound_predecessor_bytes): (
-        PredecessorKeys,
-        PredecessorKeys,
-        u64,
-    )| {
-        let mut traffic = semantic.traffic;
-        traffic.termination = Termination::Bytes(chunk_bytes);
-        flows.push(FlowInput {
-            key: stage_key(position).flow_key(),
-            source: semantic.sources[position.rank as usize],
-            target,
-            priority: semantic.priority,
-            traffic,
-            collective: Some(Box::new(CollectiveStageInput {
-                collective_id,
-                algorithm: semantic.algorithm,
-                group_size,
-                declared_total_bytes: total_bytes,
-                position,
-                chunk_policy: semantic.chunk,
-                channel_policy,
-                chunk_offset_bytes,
-                chunk_bytes,
-                local,
-                inbound,
-                inbound_predecessor_bytes,
-                notify_delay_ns: None,
-            })),
-            compute: None,
-        });
-    };
-    match semantic.algorithm {
-        CollectiveAlgorithm::AllToAll => {
-            for rank in 0..group_size {
-                let entry = entry_predecessors(
-                    plan,
-                    semantic.after.as_ref(),
-                    &after_ranks,
-                    (rank, semantic.sources[rank as usize]),
-                )?;
-                let pairs = &layout.pair_bytes;
-                all_to_all::sends(pairs, group_size, rank, &mut |rank, step, target, bytes| {
-                    let position = CollectiveStagePosition {
-                        phase: CollectivePhase::AllToAll,
-                        channel: 0,
-                        rank,
-                        step,
-                    };
-                    let target = semantic.sources[target as usize];
-                    push(flows, position, target, (0, bytes), entry.clone());
-                    Ok::<_, CompileError>(())
-                })?;
-            }
-        }
-        CollectiveAlgorithm::SendRecv => {
-            let position = CollectiveStagePosition {
-                phase: CollectivePhase::SendRecv,
-                channel: 0,
-                rank: 0,
-                step: 1,
-            };
-            let entry = entry_predecessors(
-                plan,
-                semantic.after.as_ref(),
-                &after_ranks,
-                (0, semantic.sources[0]),
-            )?;
-            push(
-                flows,
-                position,
-                semantic.sources[1],
-                (0, total_bytes),
-                entry,
-            );
-        }
-        _ => {
-            let phases = ring_phases(semantic.algorithm);
-            let channels = layout.channels();
-            let stage_count = (phases.len() as u64)
-                .checked_mul(channels as u64)
-                .and_then(|count| count.checked_mul(n))
-                .and_then(|count| count.checked_mul(n - 1))
-                .ok_or_else(|| {
-                    CompileError::Invalid("collective stage count exceeds u64".to_owned())
-                })?;
-            flows
-                .try_reserve_exact(usize::try_from(stage_count).map_err(|_| {
-                    CompileError::Invalid(
-                        "collective stage count exceeds the platform index domain".to_owned(),
-                    )
-                })?)
-                .map_err(|error| {
-                    CompileError::Invalid(format!("collective stage table is too large: {error}"))
-                })?;
-            let final_step = group_size - 1;
-            for (phase_index, &phase) in phases.iter().enumerate() {
-                for channel in 0..channels {
-                    let channel_u32 = channel as u32;
-                    for rank in 0..group_size {
-                        let previous = layout.previous(channel, rank, group_size);
-                        let target =
-                            semantic.sources[layout.next(channel, rank, group_size) as usize];
-                        for step in 1..group_size {
-                            let chunk =
-                                ring_chunk(semantic, layout, phase, channel, rank, u64::from(step));
-                            let at = |phase, rank, step| CollectiveStagePosition {
-                                phase,
-                                channel: channel_u32,
-                                rank,
-                                step,
-                            };
-                            let predecessors = if step > 1 {
-                                (
-                                    PredecessorKeys::One(stage_key(at(phase, rank, step - 1))),
-                                    PredecessorKeys::One(stage_key(at(phase, previous, step - 1))),
-                                    chunk.1,
-                                )
-                            } else if phase_index > 0 {
-                                let first = phases[phase_index - 1];
-                                (
-                                    PredecessorKeys::One(stage_key(at(first, rank, final_step))),
-                                    PredecessorKeys::One(stage_key(at(
-                                        first, previous, final_step,
-                                    ))),
-                                    chunk.1,
-                                )
-                            } else {
-                                entry_predecessors(
-                                    plan,
-                                    semantic.after.as_ref(),
-                                    &after_ranks,
-                                    (rank, semantic.sources[rank as usize]),
-                                )?
-                            };
-                            push(flows, at(phase, rank, step), target, chunk, predecessors);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
+    stages::expand(flows, (semantic, plan.layout(collective), stamp), &entries)
 }
 
 /// A named stage group that `after` fields may reference.

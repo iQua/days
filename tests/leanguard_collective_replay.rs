@@ -467,6 +467,128 @@ cc_algorithm = "TCPReno"
     check_standalone(&forged_ungated, 1);
 }
 
+/// Edits `stem.csv`, requires the checker to refuse it for `reason`, then restores it.
+fn mutate_and_refuse(dir: &Path, stem: &str, edit: impl FnOnce(&str) -> String, reason: &str) {
+    let path = dir.join(format!("{stem}.csv"));
+    let original = fs::read_to_string(&path).unwrap();
+    let changed = edit(&original);
+    assert_ne!(original, changed, "mutation on {stem}.csv must change text");
+    fs::write(&path, &changed).unwrap();
+    let output = Command::new(COLLECTIVE)
+        .args(["witnesses"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains(reason), "expected `{reason}`: {text}");
+    fs::write(&path, original).unwrap();
+}
+
+/// A one-rank ring sends nothing, so a single channel needs no `UniformFloor` chunk (the false
+/// refusal N6 recorded). Its neighbours stay refused: two channels, a channel that is not a
+/// permutation, a channel with sinks, a one-rank all-reduce, and one `EqualRemainderLast` channel
+/// over two ranks, which emits stages.
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn one_rank_channel_rings_need_no_chunk_policy() {
+    let singleton = |algorithm: &str| {
+        format!(
+            r#"{STAR_HEADER}
+[[collective]]
+collective_type = "{algorithm}"
+flow_type = "TCP"
+flow_count = 1
+sources = [0]
+channels = [[0]]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 10
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 3, high = 3 }}
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#
+        )
+    };
+    let policy = "invalid ring channels or chunk policy";
+    for (algorithm, label) in [
+        ("AllGather", "allgather"),
+        ("ReduceScatter", "reduce_scatter"),
+    ] {
+        let dir = capture_toml(&singleton(algorithm), None);
+        let row = format!(",0,,,0,,0,{label},equal_remainder_last,");
+        let groups = fs::read_to_string(dir.path().join("groups.csv")).unwrap();
+        assert!(groups.contains(&row), "{groups}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("messages.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "a one-rank ring emits no stage"
+        );
+        accept(dir.path());
+        let edit = |to: String| {
+            let row = row.clone();
+            move |csv: &str| csv.replacen(&row, &to, 1)
+        };
+        let two = format!(",0,,,0,,0|0,{label},equal_remainder_last,");
+        mutate_and_refuse(dir.path(), "groups", edit(two), policy);
+        let foreign = format!(",0,,,0,,1,{label},equal_remainder_last,");
+        mutate_and_refuse(
+            dir.path(),
+            "groups",
+            edit(foreign),
+            "channel ring is not a permutation of ranks",
+        );
+        let sinks = format!(",0,,,0,0,0,{label},equal_remainder_last,");
+        mutate_and_refuse(dir.path(), "groups", edit(sinks), policy);
+        let all_reduce = ",0,,,0,,0,ring_allreduce,equal_remainder_last,".to_owned();
+        mutate_and_refuse(dir.path(), "groups", edit(all_reduce), policy);
+    }
+    let pair = format!(
+        r#"{STAR_HEADER}
+[[collective]]
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 2
+sources = [0, 1]
+channels = [[1, 0]]
+chunk = "UniformFloor"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 10
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 3, high = 3 }}
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#
+    );
+    let dir = capture_toml(&pair, None);
+    accept(dir.path());
+    mutate_and_refuse(
+        dir.path(),
+        "groups",
+        |csv| {
+            csv.replacen(
+                ",1;0,allgather,uniform_floor,",
+                ",1;0,allgather,equal_remainder_last,",
+                1,
+            )
+        },
+        policy,
+    );
+}
+
 #[test]
 #[ignore = "requires lake build days_collective_check"]
 fn local_identity_folded_rings_and_compute_only_check_independently() {

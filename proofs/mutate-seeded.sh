@@ -27,7 +27,7 @@ if [[ $1 == matrix ]]; then
     'if self.topk > self.experts {' 'if self.topk >= self.experts {' 'unsolved goals'
 else
   # shellcheck source=compiler-mutation.sh
-  source "$(dirname "$0")/compiler-mutation.sh" AllToAll
+  source "$(dirname "$0")/compiler-mutation.sh" Endpoints AllToAll
   walker=src/scenario/compile/all_to_all.rs
   mutate sends-flag "$walker" Walk.sends_loop_refines 'any = true;' 'any = false;' 'Application type mismatch'
   mutate receipt-source "$walker" Walk.receipts_loop_refines \

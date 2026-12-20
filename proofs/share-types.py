@@ -54,6 +54,10 @@ for owner, module, name, repr in (
     imported, body = read_enum(compiler, module, name, repr, external=True)
     if original != imported or compiler.count(body) != 1:
         sys.exit(f"Conflicting declarations of days_executor::{module}::{name}")
-    alias = f"abbrev days_executor.{module}.{name} := Rust{owner}.{module}.{name}"
+    # Export the constructors under the alias too, so the compiler's matches resolve.
+    space = f"days_executor.{module}.{name}"
+    alias = (f"abbrev {space} := Rust{owner}.{module}.{name}\n"
+             f"namespace {space}\nexport Rust{owner}.{module}.{name} ({' '.join(original[1])})\n"
+             f"end {space}")
     compiler = compiler.replace(body, alias)
 endpoints.write_bytes(compiler.encode())

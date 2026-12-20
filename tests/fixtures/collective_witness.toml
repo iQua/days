@@ -1,0 +1,121 @@
+# The Collectives witness: every algorithm and chunk policy on one star (proofs/CheckCollective.lean).
+seed = 26
+edges = [[0, 6], [1, 6], [2, 6], [3, 6], [4, 6], [5, 6]]
+hosts = [0, 1, 2, 3, 4, 5]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "fwd"
+hosts = [0, 1, 2, 3]
+duration_ns = 2000
+
+# Two explicit channels under UniformFloor, gated by a compute group.
+[[collective]]
+name = "reduce"
+collective_type = "RingAllReduce"
+flow_type = "TCP"
+flow_count = 4
+sources = [0, 1, 2, 3]
+channels = [[0, 1, 2, 3], [0, 3, 2, 1]]
+chunk = "UniformFloor"
+after = "fwd"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8003
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+# One ring in sinks order: EqualRemainderLast leaves the remainder on the last block.
+[[collective]]
+name = "scatter"
+collective_type = "ReduceScatter"
+flow_type = "TCP"
+flow_count = 5
+sources = [5, 3, 1, 0, 2]
+sinks = [3, 1, 0, 2, 5]
+
+[collective.traffic]
+initial_delay = 0.000001
+size = 5003
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 400, high = 400 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPCubic"
+
+# A uniform all-to-all after the compute group.
+[[collective]]
+name = "exchange"
+collective_type = "AllToAll"
+flow_type = "TCP"
+flow_count = 4
+sources = [3, 2, 1, 0]
+after = "fwd"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4001
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 300, high = 300 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[collective]]
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [4, 1]
+
+[collective.traffic]
+initial_delay = 0.000002
+size = 3000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+# A one-rank ring on one channel (no stage) and a set of two-rank all-gathers.
+[[collective]]
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 1
+sources = [2]
+channels = [[2]]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 10
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 3, high = 3 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[collective_set]]
+collective_type = "AllGather"
+collective_count = 2
+flow_type = "TCP"
+flow_count = 2
+sources = [[0, 5], [4, 3]]
+sinks = [[5, 0], [3, 4]]
+
+[collective_set.traffic]
+initial_delay = 0.0
+size = 2001
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective_set.traffic.tcp]
+cc_algorithm = "TCPReno"

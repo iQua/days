@@ -71,6 +71,12 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof models reservations as an empty vector or a refusal. Stage
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
+- [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
+  counterexamples for one collective's layout, stage count and expansion:
+  every stage's position, endpoints, chunk and in-collective predecessors.
+  The entry predecessors and the seeded matrix are boundary traits. Up to
+  `2^31` ranks and channels is a documented limit. Collective IDs, the
+  dependency rules, the flow sort and admission are outside it.
 - [SimAI ECMP](Proof/Rail/ASSUMPTIONS.md) has zero known counterexamples
   for rail admission, the fabric's cables and attachments, port ordinals,
   both PSW choices and each flow's links. Link IDs must be a function of
@@ -119,9 +125,6 @@ not all possible inputs.
   k = 2 fat tree's cables and a host on an aggregation switch that routes
   no flow lowers and runs; LeanGuard's ECMP checker rejects its manifest
   because every host must attach to an edge switch.
-- **One collective witness falsely refused.** A fresh one-rank TCP
-  AllGather with `channels = [[0]]` and implicit `EqualRemainderLast`
-  produces no stages. The collective checker rejects its group row.
 
 ## Verdicts
 

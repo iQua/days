@@ -15,3 +15,9 @@ scenario::compile::roce_keys::intern
 scenario::compile::roce_keys::canonical
 scenario::compile::flow_sets::assemble
 scenario::compile::generator_seed
+scenario::compile::stages::expand
+scenario::compile::stages::collective_stage_count
+scenario::compile::stages::CollectiveLayout::of
+scenario::collective_shapes::CollectiveShape::steps
+scenario::collective_shapes::uniform_floor_message_bytes
+scenario::compile::all_to_all::receipts
