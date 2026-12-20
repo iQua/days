@@ -122,6 +122,37 @@ Endpoints roots.
   one timer stage per rank in rank order, each after its entry, or the
   first overflowing entry's refusal.
 
+- [Group resolution](Plan.lean): `index_spec` shows that `plan::index`
+  accepts exactly when the named groups' names are distinct, `check_all_spec`
+  that `plan::check_all` accepts exactly when every group's `after` list meets
+  the rules and reports whether a named group lists another, and
+  `resolution_admissible` that the shipped resolution (`index`, `check_all`,
+  then `acyclic` when a named group lists another) accepts exactly the plans
+  that are the specification's `Admissible`. Both calls of
+  `resolve_stage_groups`, before and after the single-server fold, are this
+  resolution.
+- [The fold](Fold.lean): `fold_spec` shows that `plan::fold` keeps the
+  collectives without a fold delay in order and turns each folded ring, in
+  order, into a compute group with its name (or the internal one), its hosts
+  in rank order, its delay and its `after` list (`FlowSpec.fold`).
+- [Identities and tables](Identities.lean): `expand_spec` shows that
+  `identities::expand` expands collective `j` of the key-ordered
+  declarations with identity `j` (stage-free ones included) and the next
+  duplicate ordinal of its key, then compute group `j` with identity `j`, and
+  that the image's seeded and stream tables are `FlowSpec.seededTable` and
+  `FlowSpec.streamTable` over the groups whose expansion appended stages.
+  The expansions themselves are `expand_refines`, `roots_entries` and
+  `compute_spec` above.
+- [The flow order and joins](Joins.lean): `unordered_spec` shows that
+  `identities::unordered` finds no flow out of order exactly when the keys
+  strictly increase (`FlowSpec.Canonical`, so flow `i` has identity `i`);
+  `resolve_spec` that `identities::resolve` stores a stage's predecessors of
+  one kind as `FlowSpec.Stored` (nothing, the one distinct flow, or the
+  distinct flows ascending as one run of the join table), refusing only a
+  table or join past `u32::MAX`; and `record_spec` that `identities::record`
+  copies the stage's identity fields into the image record and resolves its
+  local, then its inbound predecessors.
+
 ## Boundary contracts, premises and limits
 
 - `Entries` is the lowering theorems' boundary to the entry waits (`hE`);
@@ -182,25 +213,40 @@ Endpoints roots.
   (also to read `flow_count as usize`), at most `2^31` channels and `n²`
   within `usize`. They are not checked.
 
+- `Plan` (`PlanAnswers`), `Names` (`NamesOk`, `BTreeMap::insert` answers
+  whether a name is new) and the `Lookup` and `Graph` contracts above are
+  group resolution's boundaries; `Describes` relates the table to a
+  specification plan in which every group is named. An unnamed collective
+  cannot be listed, so it is not a node of the cycle check; its own `after`
+  list is still checked (`check_all_spec`).
+- `Keys` (`KeysOk`, `vec::IntoIter::next`) and `Fresh` (the internal name,
+  `format!`) are the fold's boundaries; its delays are C4's `notify::fold`.
+- `Collectives` (`CollectivesOk`: the key-ordered declarations, each key's
+  position in the distinct table by binary search, and the stream map) is the
+  identities' boundary; `expand_spec` also takes `collectives + computes`
+  within `usize`.
+- `Order` (`Ord` on `FlowKey`) and `Ids` (`IdsOk`: `binary_search_by` on the
+  sorted flow table, `sort_unstable` with `dedup`, `Vec::extend`) are the
+  canonical order's and joins' boundaries. `resolve_spec` takes the keys a
+  stage names to be lowered flows' keys (`binary_search_by` expects them)
+  and a `Many` list to be nonempty, as `entries::insert` builds it.
+
 ## Outside the theorem
 
-- The glue in `compile.rs`: `expand_collective` builds `Stamp` from the
-  collective's ordinal, duplicate ordinal and ID, checks the group size fits
-  `u32` and skips the rank table for a collective without stages;
-  `canonical_flows` assigns collective IDs, sorts the flows and resolves
-  predecessors to `FlowId`s; `emit` copies the stage records into the image.
+- The glue in `compile.rs`: `identities::collective` (the former
+  `expand_collective`: the `Stamp` and the skipped rank table), the
+  exact reservation and the sort of the stage flows, which
+  `identities::unordered` then checks; `emit` copies the records into the
+  image. The trait impls (`GroupPlan`, `GroupNames`, `GroupLookup`,
+  `GroupGraph`, `Declared`, `CanonicalFlowIds`, `FoldNames`) are one-line
+  library calls, checked by reading.
 - Around admission: `collective_key`'s first checks (no `first_flow_id`,
   routing, nonempty `graph` or `paths`, a priority in `0..=7`), which only
   refuse; `validate_traffic`, the traffic rows' validation, which runs
-  between `endpoints` and `key`; each refusal's wording; the AICB adapter's
-  operation names `@i`, `after` lists and streams (`workload_keys`) and the
-  collective set's row counts and member iteration (`expand_collective_set`),
-  which then call the proved steps; refusal order is tested, not proved.
-- Around the dependency rules: `stage_group_index`'s name table and its
-  duplicate-name refusal, the `Lookup`, `Graph` and `Groups` impls over it,
-  `resolve_stage_groups`' wiring and each refusal's wording. The
-  single-server ring fold's names and DAG, and the executor's
-  `validate_collective_partitions` and stage validators.
+  between `endpoints` and `key`; each refusal's wording; refusal order is
+  tested, not proved.
+- The pre-fold capture (`folded`, witness builds only).
+- The executor's `validate_collective_partitions` and stage validators.
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
   every channel independently, so the theorems hold for any producer
   (decision 1044); it stays with workload generation.
