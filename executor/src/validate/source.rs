@@ -10,7 +10,7 @@ use crate::{
 
 /// Why an admitted image cannot hold a source generator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Refusal {
+pub(super) enum SourceRefusal {
     ZeroInterval,
     ZeroPacketSize,
     DurationEnd,
@@ -55,7 +55,7 @@ pub(super) enum Refusal {
     RateBookkeeping(u64, u128),
 }
 
-impl Refusal {
+impl SourceRefusal {
     pub(super) fn message(self, flow: FlowId) -> String {
         match self {
             Self::ZeroInterval => {
@@ -180,18 +180,18 @@ impl Refusal {
 
 /// A constant source's shape: a positive interval and packet size, and a duration whose end
 /// fits in `u64`.
-pub(super) fn constant_shape(constant: ConstantGenerator) -> Result<(), Refusal> {
+pub(super) fn constant_shape(constant: ConstantGenerator) -> Result<(), SourceRefusal> {
     if constant.interval_ns == 0 {
-        return Err(Refusal::ZeroInterval);
+        return Err(SourceRefusal::ZeroInterval);
     }
     if constant.packet_size_bytes == 0 {
-        return Err(Refusal::ZeroPacketSize);
+        return Err(SourceRefusal::ZeroPacketSize);
     }
     if let GeneratorTermination::DurationNs(duration_ns) = constant.termination {
         constant
             .first_departure_ns
             .checked_add(duration_ns)
-            .ok_or(Refusal::DurationEnd)?;
+            .ok_or(SourceRefusal::DurationEnd)?;
     }
     Ok(())
 }
@@ -222,24 +222,27 @@ pub(super) fn constant_total(constant: ConstantGenerator) -> u64 {
 pub(super) fn constant_remaining(
     generator: &FlowGeneratorState,
     constant: ConstantGenerator,
-) -> Result<u64, Refusal> {
+) -> Result<u64, SourceRefusal> {
     let total = constant_total(constant);
     total
         .checked_mul(constant.packet_size_bytes)
-        .ok_or(Refusal::ByteTotal)?;
+        .ok_or(SourceRefusal::ByteTotal)?;
     let expected_bytes = generator
         .packets_emitted
         .checked_mul(constant.packet_size_bytes)
-        .ok_or(Refusal::ByteBookkeeping)?;
+        .ok_or(SourceRefusal::ByteBookkeeping)?;
     if generator.bytes_emitted != expected_bytes {
-        return Err(Refusal::Bookkeeping(
+        return Err(SourceRefusal::Bookkeeping(
             generator.bytes_emitted,
             expected_bytes,
         ));
     }
     total
         .checked_sub(generator.packets_emitted)
-        .ok_or(Refusal::EmittedTooMany(generator.packets_emitted, total))
+        .ok_or(SourceRefusal::EmittedTooMany(
+            generator.packets_emitted,
+            total,
+        ))
 }
 
 /// A constant source's next emission: due at its recurrence time with its own data packet and
@@ -252,34 +255,34 @@ pub(super) fn constant_emission(
     stop_time_ns: u64,
     packet: impl Fn(PayloadId) -> Option<PacketDescriptor>,
     arrivals: impl Fn(PayloadId, u64) -> usize,
-) -> Result<bool, Refusal> {
+) -> Result<bool, SourceRefusal> {
     let status = generator.next_emission.status;
     if remaining == 0 {
         if status == GeneratorStatus::Scheduled {
-            return Err(Refusal::ScheduledAfterEnd);
+            return Err(SourceRefusal::ScheduledAfterEnd);
         }
         if status == GeneratorStatus::Blocked {
-            return Err(Refusal::BlockedAfterEnd);
+            return Err(SourceRefusal::BlockedAfterEnd);
         }
         if status == GeneratorStatus::Stopped {
-            return Err(Refusal::StoppedAfterEnd);
+            return Err(SourceRefusal::StoppedAfterEnd);
         }
     } else if status == GeneratorStatus::Finished {
-        return Err(Refusal::FinishedEarly(remaining));
+        return Err(SourceRefusal::FinishedEarly(remaining));
     }
     if status == GeneratorStatus::Scheduled {
         let payload = generator.next_emission.payload;
         let Some(packet) = packet(payload) else {
-            return Err(Refusal::UnknownPacket(payload));
+            return Err(SourceRefusal::UnknownPacket(payload));
         };
         if packet.flow != generator.flow {
-            return Err(Refusal::ForeignPacket(packet.id, packet.flow));
+            return Err(SourceRefusal::ForeignPacket(packet.id, packet.flow));
         }
         if !plain_data(packet.kind) {
-            return Err(Refusal::NotData(packet.id, packet.kind));
+            return Err(SourceRefusal::NotData(packet.id, packet.kind));
         }
         if packet.size_bytes != constant.packet_size_bytes {
-            return Err(Refusal::WrongSize(
+            return Err(SourceRefusal::WrongSize(
                 packet.id,
                 packet.size_bytes,
                 constant.packet_size_bytes,
@@ -288,11 +291,11 @@ pub(super) fn constant_emission(
         let departure = generator.next_emission.departure_time_ns;
         let expected = recurrence(generator, constant)?;
         if departure != expected {
-            return Err(Refusal::OffRecurrence(departure, expected));
+            return Err(SourceRefusal::OffRecurrence(departure, expected));
         }
         let matching = arrivals(packet.id, departure);
         if matching != 1 {
-            return Err(Refusal::Arrivals(matching));
+            return Err(SourceRefusal::Arrivals(matching));
         }
         return Ok(true);
     }
@@ -300,10 +303,10 @@ pub(super) fn constant_emission(
         let departure = generator.next_emission.departure_time_ns;
         let expected = recurrence(generator, constant)?;
         if departure != expected {
-            return Err(Refusal::StoppedOffRecurrence(departure, expected));
+            return Err(SourceRefusal::StoppedOffRecurrence(departure, expected));
         }
         if expected <= stop_time_ns {
-            return Err(Refusal::StoppedEarly(expected, stop_time_ns));
+            return Err(SourceRefusal::StoppedEarly(expected, stop_time_ns));
         }
     }
     Ok(false)
@@ -315,12 +318,15 @@ fn plain_data(kind: PacketKind) -> bool {
 }
 
 /// The departure of the generator's next packet: `first + packets_emitted · interval`.
-fn recurrence(generator: &FlowGeneratorState, constant: ConstantGenerator) -> Result<u64, Refusal> {
+fn recurrence(
+    generator: &FlowGeneratorState,
+    constant: ConstantGenerator,
+) -> Result<u64, SourceRefusal> {
     constant
         .interval_ns
         .checked_mul(generator.packets_emitted)
         .and_then(|offset| constant.first_departure_ns.checked_add(offset))
-        .ok_or(Refusal::DepartureOverflow)
+        .ok_or(SourceRefusal::DepartureOverflow)
 }
 
 /// The greatest common divisor by Euclid's algorithm.
@@ -342,57 +348,63 @@ pub(super) struct Credit {
 
 /// A rate source's shape: a positive canonical rate, interval, packet size and total, at most the
 /// total emitted, and its credit arithmetic.
-pub(super) fn rate_shape(rate: RateGenerator, bytes_emitted: u64) -> Result<Credit, Refusal> {
+pub(super) fn rate_shape(rate: RateGenerator, bytes_emitted: u64) -> Result<Credit, SourceRefusal> {
     if rate.pacing_interval_ns == 0
         || rate.packet_size_bytes == 0
         || rate.total_bytes == 0
         || rate.rate_numerator_bits_per_second == 0
         || rate.rate_denominator == 0
     {
-        return Err(Refusal::RateShape);
+        return Err(SourceRefusal::RateShape);
     }
     if gcd(rate.rate_numerator_bits_per_second, rate.rate_denominator) != 1 {
-        return Err(Refusal::RateNotCanonical(
+        return Err(SourceRefusal::RateNotCanonical(
             rate.rate_numerator_bits_per_second,
             rate.rate_denominator,
         ));
     }
     if bytes_emitted > rate.total_bytes {
-        return Err(Refusal::RateBytesExceed(bytes_emitted, rate.total_bytes));
+        return Err(SourceRefusal::RateBytesExceed(
+            bytes_emitted,
+            rate.total_bytes,
+        ));
     }
     rate_credit(rate)
 }
 
 /// A rate source's credit arithmetic: at most one full packet's credit per tick, with room for
 /// one more tick below a full packet.
-fn rate_credit(rate: RateGenerator) -> Result<Credit, Refusal> {
-    let scale = pacing_credit_scale(rate.rate_denominator).ok_or(Refusal::RateScale)?;
+fn rate_credit(rate: RateGenerator) -> Result<Credit, SourceRefusal> {
+    let scale = pacing_credit_scale(rate.rate_denominator).ok_or(SourceRefusal::RateScale)?;
     let tick = pacing_tick_credit(rate.rate_numerator_bits_per_second, rate.pacing_interval_ns)
-        .ok_or(Refusal::RateTick)?;
+        .ok_or(SourceRefusal::RateTick)?;
     let full_packet_cost =
-        paced_packet_cost(rate.packet_size_bytes, scale).ok_or(Refusal::RateCost)?;
+        paced_packet_cost(rate.packet_size_bytes, scale).ok_or(SourceRefusal::RateCost)?;
     if tick > full_packet_cost {
-        return Err(Refusal::RateTickExceedsCost(tick, full_packet_cost));
+        return Err(SourceRefusal::RateTickExceedsCost(tick, full_packet_cost));
     }
     if full_packet_cost
         .saturating_sub(1)
         .checked_add(tick)
         .is_none()
     {
-        return Err(Refusal::RateCreditRoom);
+        return Err(SourceRefusal::RateCreditRoom);
     }
     Ok(Credit { scale, tick })
 }
 
 /// A rate source is pending (`Scheduled` or `Blocked`) exactly while bytes remain, unless it
 /// stopped, and finished only once none remain. Returns whether it is pending.
-pub(super) fn rate_status(status: GeneratorStatus, remaining_bytes: u64) -> Result<bool, Refusal> {
+pub(super) fn rate_status(
+    status: GeneratorStatus,
+    remaining_bytes: u64,
+) -> Result<bool, SourceRefusal> {
     let active = status == GeneratorStatus::Scheduled || status == GeneratorStatus::Blocked;
     if active != (remaining_bytes != 0) && status != GeneratorStatus::Stopped {
-        return Err(Refusal::RateStatus(status, remaining_bytes));
+        return Err(SourceRefusal::RateStatus(status, remaining_bytes));
     }
     if status == GeneratorStatus::Finished && remaining_bytes != 0 {
-        return Err(Refusal::RateFinishedEarly(remaining_bytes));
+        return Err(SourceRefusal::RateFinishedEarly(remaining_bytes));
     }
     Ok(active)
 }
@@ -409,27 +421,27 @@ pub(super) fn rate_token(
     remaining_bytes: u64,
     packet: impl Fn(PayloadId) -> Option<PacketDescriptor>,
     ticks: impl Fn(PayloadId, u64) -> usize,
-) -> Result<(), Refusal> {
+) -> Result<(), SourceRefusal> {
     let payload = generator.next_emission.payload;
     let Some(packet) = packet(payload) else {
-        return Err(Refusal::RateUnknownToken(payload));
+        return Err(SourceRefusal::RateUnknownToken(payload));
     };
     if packet.ecn_marked {
-        return Err(Refusal::RateMarkedToken);
+        return Err(SourceRefusal::RateMarkedToken);
     }
     let expected_size = rate.packet_size_bytes.min(remaining_bytes);
     if packet.flow != generator.flow
         || !plain_data(packet.kind)
         || packet.size_bytes != expected_size
     {
-        return Err(Refusal::RateToken(packet.id));
+        return Err(SourceRefusal::RateToken(packet.id));
     }
     let packet_cost =
-        paced_packet_cost(expected_size, credit.scale).ok_or(Refusal::RateNextCost)?;
+        paced_packet_cost(expected_size, credit.scale).ok_or(SourceRefusal::RateNextCost)?;
     let next_credit = rate
         .credit_quanta
         .checked_add(credit.tick)
-        .ok_or(Refusal::RateNextCredit)?;
+        .ok_or(SourceRefusal::RateNextCredit)?;
     let expected_status = if next_credit >= packet_cost {
         GeneratorStatus::Scheduled
     } else {
@@ -437,17 +449,17 @@ pub(super) fn rate_token(
     };
     let status = generator.next_emission.status;
     if status != expected_status {
-        return Err(Refusal::RateTickStatus(status, expected_status));
+        return Err(SourceRefusal::RateTickStatus(status, expected_status));
     }
     let deadline = generator.next_emission.departure_time_ns;
     if deadline < rate.first_pacing_time_ns
         || (deadline - rate.first_pacing_time_ns) % rate.pacing_interval_ns != 0
     {
-        return Err(Refusal::RateOffGrid(deadline));
+        return Err(SourceRefusal::RateOffGrid(deadline));
     }
     let matches = ticks(packet.id, deadline);
     if matches != 1 {
-        return Err(Refusal::RateTicks(matches));
+        return Err(SourceRefusal::RateTicks(matches));
     }
     Ok(())
 }
@@ -460,7 +472,7 @@ pub(super) fn rate(
     stop_time_ns: u64,
     packet: impl Fn(PayloadId) -> Option<PacketDescriptor>,
     ticks: impl Fn(PayloadId, u64) -> usize,
-) -> Result<bool, Refusal> {
+) -> Result<bool, SourceRefusal> {
     let credit = rate_shape(rate, generator.bytes_emitted)?;
     let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
     let active = rate_status(generator.next_emission.status, remaining_bytes)?;
@@ -469,7 +481,7 @@ pub(super) fn rate(
     } else if generator.next_emission.status == GeneratorStatus::Stopped
         && generator.next_emission.departure_time_ns <= stop_time_ns
     {
-        return Err(Refusal::RateStoppedEarly(
+        return Err(SourceRefusal::RateStoppedEarly(
             generator.next_emission.departure_time_ns,
             stop_time_ns,
         ));
@@ -482,16 +494,16 @@ pub(super) fn rate(
 pub(super) fn rate_remaining(
     generator: &FlowGeneratorState,
     rate: RateGenerator,
-) -> Result<u64, Refusal> {
+) -> Result<u64, SourceRefusal> {
     if generator.bytes_emitted > rate.total_bytes {
-        return Err(Refusal::RateBytesState(rate.total_bytes));
+        return Err(SourceRefusal::RateBytesState(rate.total_bytes));
     }
     let expected_bytes = u128::from(generator.packets_emitted)
         .checked_mul(u128::from(rate.packet_size_bytes))
         .map(|bytes| bytes.min(u128::from(rate.total_bytes)))
-        .ok_or(Refusal::RateBookkeepingWidth)?;
+        .ok_or(SourceRefusal::RateBookkeepingWidth)?;
     if u128::from(generator.bytes_emitted) != expected_bytes {
-        return Err(Refusal::RateBookkeeping(
+        return Err(SourceRefusal::RateBookkeeping(
             generator.bytes_emitted,
             expected_bytes,
         ));

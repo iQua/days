@@ -3674,7 +3674,8 @@ fn validate_generators(
             let FlowGeneratorKind::Constant(constant) = generator.kind else {
                 unreachable!("non-constant generators continue above")
             };
-            let refuse = |refusal: source::Refusal| ValidationError::new(refusal.message(flow.id));
+            let refuse =
+                |refusal: source::SourceRefusal| ValidationError::new(refusal.message(flow.id));
             source::constant_shape(constant).map_err(refuse)?;
             let remaining = remaining_generator_packets(generator)?;
             let scheduled = source::constant_emission(

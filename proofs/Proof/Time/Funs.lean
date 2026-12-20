@@ -12049,7 +12049,7 @@ def validate.parked.inventory
     priority paused visit 0#usize
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 6010:4-6013:5 -/
+    Source: 'executor/src/validate.rs', lines 6011:4-6014:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -12102,7 +12102,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 7563:0-7567:1 -/
+    Source: 'executor/src/validate.rs', lines 7564:0-7568:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -12207,7 +12207,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 9269:0-9281:1 -/
+    Source: 'executor/src/validate.rs', lines 9270:0-9282:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -12230,7 +12230,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 6001:4-6006:5
+    Source: 'executor/src/validate.rs', lines 6002:4-6007:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -12526,7 +12526,7 @@ def validate.pfc.forecast.reachable
   else ok (0#u64, active)
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8728:0-8731:1 -/
+    Source: 'executor/src/validate.rs', lines 8729:0-8732:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -14595,13 +14595,14 @@ def validate.pfc.undeclared
     Source: 'executor/src/validate/source.rs', lines 183:0-197:1 -/
 def validate.source.constant_shape
   (constant : image.ConstantGenerator) :
-  Result (core.result.Result Unit validate.source.Refusal)
+  Result (core.result.Result Unit validate.source.SourceRefusal)
   := do
   if constant.interval_ns = 0#u64
-  then ok (core.result.Result.Err validate.source.Refusal.ZeroInterval)
+  then ok (core.result.Result.Err validate.source.SourceRefusal.ZeroInterval)
   else
     if constant.packet_size_bytes = 0#u64
-    then ok (core.result.Result.Err validate.source.Refusal.ZeroPacketSize)
+    then
+      ok (core.result.Result.Err validate.source.SourceRefusal.ZeroPacketSize)
     else
       match constant.termination with
       | image.GeneratorTermination.Bytes _ => ok (core.result.Result.Ok ())
@@ -14609,14 +14610,14 @@ def validate.source.constant_shape
         let o ←
           lift (U64.checked_add constant.first_departure_ns duration_ns)
         let r ←
-          core.option.Option.ok_or o validate.source.Refusal.DurationEnd
+          core.option.Option.ok_or o validate.source.SourceRefusal.DurationEnd
         let cf ← core.result.Result.Insts.CoreOpsTry.branch r
         match cf with
         | core.ops.control_flow.ControlFlow.Continue _ =>
           ok (core.result.Result.Ok ())
         | core.ops.control_flow.ControlFlow.Break residual =>
           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            Unit (core.convert.FromSame validate.source.Refusal) residual
+            Unit (core.convert.FromSame validate.source.SourceRefusal) residual
 
 /-- [days_executor::validate::source::constant_total]:
     Source: 'executor/src/validate/source.rs', lines 201:0-218:1 -/
@@ -14639,14 +14640,14 @@ def validate.source.constant_total
       1#u64 + i1
 
 /-- [days_executor::validate::source::constant_remaining]:
-    Source: 'executor/src/validate/source.rs', lines 222:0-243:1 -/
+    Source: 'executor/src/validate/source.rs', lines 222:0-246:1 -/
 def validate.source.constant_remaining
   (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator) :
-  Result (core.result.Result Std.U64 validate.source.Refusal)
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
   := do
   let total ← validate.source.constant_total constant
   let o ← lift (U64.checked_mul total constant.packet_size_bytes)
-  let r ← core.option.Option.ok_or o validate.source.Refusal.ByteTotal
+  let r ← core.option.Option.ok_or o validate.source.SourceRefusal.ByteTotal
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue _ =>
@@ -14654,27 +14655,28 @@ def validate.source.constant_remaining
       lift (U64.checked_mul generator.packets_emitted
         constant.packet_size_bytes)
     let r1 ←
-      core.option.Option.ok_or o1 validate.source.Refusal.ByteBookkeeping
+      core.option.Option.ok_or o1 validate.source.SourceRefusal.ByteBookkeeping
     let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
     match cf1 with
     | core.ops.control_flow.ControlFlow.Continue val =>
       if generator.bytes_emitted != val
       then
-        ok (core.result.Result.Err (validate.source.Refusal.Bookkeeping
+        ok (core.result.Result.Err (validate.source.SourceRefusal.Bookkeeping
           generator.bytes_emitted val))
       else
         let o2 ← lift (U64.checked_sub total generator.packets_emitted)
-        core.option.Option.ok_or o2 (validate.source.Refusal.EmittedTooMany
+        core.option.Option.ok_or o2
+          (validate.source.SourceRefusal.EmittedTooMany
           generator.packets_emitted total)
     | core.ops.control_flow.ControlFlow.Break residual =>
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Std.U64 (core.convert.FromSame validate.source.Refusal) residual
+        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
   | core.ops.control_flow.ControlFlow.Break residual =>
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      Std.U64 (core.convert.FromSame validate.source.Refusal) residual
+      Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
 
 /-- [days_executor::validate::source::recurrence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::source::recurrence::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/validate/source.rs', lines 322:18-322:74 -/
+    Source: 'executor/src/validate/source.rs', lines 328:18-328:74 -/
 def
   validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64.call_once
   (c : validate.source.recurrence.closure) (tupled_args : Std.U64) :
@@ -14683,7 +14685,7 @@ def
   ok (U64.checked_add c tupled_args)
 
 /-- Trait implementation: [days_executor::validate::source::recurrence::{impl core::ops::function::FnOnce<(u64,), core::option::Option<u64>> for days_executor::validate::source::recurrence::{closure}<'_0, '_1>}]
-    Source: 'executor/src/validate/source.rs', lines 322:18-322:74 -/
+    Source: 'executor/src/validate/source.rs', lines 328:18-328:74 -/
 @[reducible]
 def
   validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
@@ -14694,10 +14696,10 @@ def
 }
 
 /-- [days_executor::validate::source::recurrence]:
-    Source: 'executor/src/validate/source.rs', lines 318:0-324:1 -/
+    Source: 'executor/src/validate/source.rs', lines 321:0-330:1 -/
 def validate.source.recurrence
   (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator) :
-  Result (core.result.Result Std.U64 validate.source.Refusal)
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
   := do
   let o ←
     lift (U64.checked_mul constant.interval_ns generator.packets_emitted)
@@ -14705,10 +14707,10 @@ def validate.source.recurrence
     core.option.Option.and_then
       validate.source.recurrence.closure.Insts.CoreOpsFunctionFnOnceTupleU64OptionU64
       o constant.first_departure_ns
-  core.option.Option.ok_or o1 validate.source.Refusal.DepartureOverflow
+  core.option.Option.ok_or o1 validate.source.SourceRefusal.DepartureOverflow
 
 /-- [days_executor::validate::source::plain_data]:
-    Source: 'executor/src/validate/source.rs', lines 313:0-315:1 -/
+    Source: 'executor/src/validate/source.rs', lines 316:0-318:1 -/
 def validate.source.plain_data (kind : image.PacketKind) : Result Bool := do
   match kind with
   | image.PacketKind.Data => ok true
@@ -14725,7 +14727,7 @@ def validate.source.plain_data (kind : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::validate::source::constant_emission]:
-    Source: 'executor/src/validate/source.rs', lines 248:0-310:1 -/
+    Source: 'executor/src/validate/source.rs', lines 251:0-313:1 -/
 def validate.source.constant_emission
   {T0 : Type _} {T1 : Type _}
   (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
@@ -14735,7 +14737,7 @@ def validate.source.constant_emission
   (generator : image.FlowGeneratorState) (constant : image.ConstantGenerator)
   (remaining : Std.U64) (stop_time_ns : Std.U64) (packet : T0) (arrivals : T1)
   :
-  Result (core.result.Result Bool validate.source.Refusal)
+  Result (core.result.Result Bool validate.source.SourceRefusal)
   := do
   if remaining = 0#u64
   then
@@ -14743,20 +14745,25 @@ def validate.source.constant_emission
       image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
         generator.next_emission.status image.GeneratorStatus.Scheduled
     if b
-    then ok (core.result.Result.Err validate.source.Refusal.ScheduledAfterEnd)
+    then
+      ok (core.result.Result.Err
+        validate.source.SourceRefusal.ScheduledAfterEnd)
     else
       let b1 ←
         image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
           generator.next_emission.status image.GeneratorStatus.Blocked
       if b1
-      then ok (core.result.Result.Err validate.source.Refusal.BlockedAfterEnd)
+      then
+        ok (core.result.Result.Err
+          validate.source.SourceRefusal.BlockedAfterEnd)
       else
         let b2 ←
           image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
             generator.next_emission.status image.GeneratorStatus.Stopped
         if b2
         then
-          ok (core.result.Result.Err validate.source.Refusal.StoppedAfterEnd)
+          ok (core.result.Result.Err
+            validate.source.SourceRefusal.StoppedAfterEnd)
         else
           if b
           then
@@ -14765,7 +14772,8 @@ def validate.source.constant_emission
                 packet generator.next_emission.payload
             match o with
             | none =>
-              ok (core.result.Result.Err (validate.source.Refusal.UnknownPacket
+              ok (core.result.Result.Err
+                (validate.source.SourceRefusal.UnknownPacket
                 generator.next_emission.payload))
             | some packet1 =>
               let b3 ←
@@ -14775,7 +14783,7 @@ def validate.source.constant_emission
               if b3
               then
                 ok (core.result.Result.Err
-                  (validate.source.Refusal.ForeignPacket packet1.id
+                  (validate.source.SourceRefusal.ForeignPacket packet1.id
                   packet1.flow))
               else
                 let b4 ← validate.source.plain_data packet1.kind
@@ -14784,7 +14792,7 @@ def validate.source.constant_emission
                   if packet1.size_bytes != constant.packet_size_bytes
                   then
                     ok (core.result.Result.Err
-                      (validate.source.Refusal.WrongSize packet1.id
+                      (validate.source.SourceRefusal.WrongSize packet1.id
                       packet1.size_bytes constant.packet_size_bytes))
                   else
                     let r ← validate.source.recurrence generator constant
@@ -14794,7 +14802,7 @@ def validate.source.constant_emission
                       if generator.next_emission.departure_time_ns != val
                       then
                         ok (core.result.Result.Err
-                          (validate.source.Refusal.OffRecurrence
+                          (validate.source.SourceRefusal.OffRecurrence
                           generator.next_emission.departure_time_ns val))
                       else
                         let matching ←
@@ -14804,15 +14812,16 @@ def validate.source.constant_emission
                         if matching != 1#usize
                         then
                           ok (core.result.Result.Err
-                            (validate.source.Refusal.Arrivals matching))
+                            (validate.source.SourceRefusal.Arrivals matching))
                         else ok (core.result.Result.Ok true)
                     | core.ops.control_flow.ControlFlow.Break residual =>
                       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                        Bool (core.convert.FromSame validate.source.Refusal)
-                        residual
+                        Bool (core.convert.FromSame
+                        validate.source.SourceRefusal) residual
                 else
-                  ok (core.result.Result.Err (validate.source.Refusal.NotData
-                    packet1.id packet1.kind))
+                  ok (core.result.Result.Err
+                    (validate.source.SourceRefusal.NotData packet1.id
+                    packet1.kind))
           else
             if b2
             then
@@ -14823,17 +14832,19 @@ def validate.source.constant_emission
                 if generator.next_emission.departure_time_ns != val
                 then
                   ok (core.result.Result.Err
-                    (validate.source.Refusal.StoppedOffRecurrence
+                    (validate.source.SourceRefusal.StoppedOffRecurrence
                     generator.next_emission.departure_time_ns val))
                 else
                   if val <= stop_time_ns
                   then
                     ok (core.result.Result.Err
-                      (validate.source.Refusal.StoppedEarly val stop_time_ns))
+                      (validate.source.SourceRefusal.StoppedEarly val
+                      stop_time_ns))
                   else ok (core.result.Result.Ok false)
               | core.ops.control_flow.ControlFlow.Break residual =>
                 core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                  Bool (core.convert.FromSame validate.source.Refusal) residual
+                  Bool (core.convert.FromSame validate.source.SourceRefusal)
+                  residual
             else ok (core.result.Result.Ok false)
   else
     let b ←
@@ -14841,7 +14852,7 @@ def validate.source.constant_emission
         generator.next_emission.status image.GeneratorStatus.Finished
     if b
     then
-      ok (core.result.Result.Err (validate.source.Refusal.FinishedEarly
+      ok (core.result.Result.Err (validate.source.SourceRefusal.FinishedEarly
         remaining))
     else
       let b1 ←
@@ -14854,7 +14865,8 @@ def validate.source.constant_emission
             packet generator.next_emission.payload
         match o with
         | none =>
-          ok (core.result.Result.Err (validate.source.Refusal.UnknownPacket
+          ok (core.result.Result.Err
+            (validate.source.SourceRefusal.UnknownPacket
             generator.next_emission.payload))
         | some packet1 =>
           let b2 ←
@@ -14863,16 +14875,18 @@ def validate.source.constant_emission
               generator.flow
           if b2
           then
-            ok (core.result.Result.Err (validate.source.Refusal.ForeignPacket
-              packet1.id packet1.flow))
+            ok (core.result.Result.Err
+              (validate.source.SourceRefusal.ForeignPacket packet1.id
+              packet1.flow))
           else
             let b3 ← validate.source.plain_data packet1.kind
             if b3
             then
               if packet1.size_bytes != constant.packet_size_bytes
               then
-                ok (core.result.Result.Err (validate.source.Refusal.WrongSize
-                  packet1.id packet1.size_bytes constant.packet_size_bytes))
+                ok (core.result.Result.Err
+                  (validate.source.SourceRefusal.WrongSize packet1.id
+                  packet1.size_bytes constant.packet_size_bytes))
               else
                 let r ← validate.source.recurrence generator constant
                 let cf ← core.result.Result.Insts.CoreOpsTry.branch r
@@ -14881,7 +14895,7 @@ def validate.source.constant_emission
                   if generator.next_emission.departure_time_ns != val
                   then
                     ok (core.result.Result.Err
-                      (validate.source.Refusal.OffRecurrence
+                      (validate.source.SourceRefusal.OffRecurrence
                       generator.next_emission.departure_time_ns val))
                   else
                     let matching ←
@@ -14891,14 +14905,14 @@ def validate.source.constant_emission
                     if matching != 1#usize
                     then
                       ok (core.result.Result.Err
-                        (validate.source.Refusal.Arrivals matching))
+                        (validate.source.SourceRefusal.Arrivals matching))
                     else ok (core.result.Result.Ok true)
                 | core.ops.control_flow.ControlFlow.Break residual =>
                   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                    Bool (core.convert.FromSame validate.source.Refusal)
+                    Bool (core.convert.FromSame validate.source.SourceRefusal)
                     residual
             else
-              ok (core.result.Result.Err (validate.source.Refusal.NotData
+              ok (core.result.Result.Err (validate.source.SourceRefusal.NotData
                 packet1.id packet1.kind))
       else
         let b2 ←
@@ -14913,21 +14927,23 @@ def validate.source.constant_emission
             if generator.next_emission.departure_time_ns != val
             then
               ok (core.result.Result.Err
-                (validate.source.Refusal.StoppedOffRecurrence
+                (validate.source.SourceRefusal.StoppedOffRecurrence
                 generator.next_emission.departure_time_ns val))
             else
               if val <= stop_time_ns
               then
                 ok (core.result.Result.Err
-                  (validate.source.Refusal.StoppedEarly val stop_time_ns))
+                  (validate.source.SourceRefusal.StoppedEarly val
+                  stop_time_ns))
               else ok (core.result.Result.Ok false)
           | core.ops.control_flow.ControlFlow.Break residual =>
             core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              Bool (core.convert.FromSame validate.source.Refusal) residual
+              Bool (core.convert.FromSame validate.source.SourceRefusal)
+              residual
         else ok (core.result.Result.Ok false)
 
 /-- [days_executor::validate::source::gcd]: loop 0:
-    Source: 'executor/src/validate/source.rs', lines 328:4-332:5 -/
+    Source: 'executor/src/validate/source.rs', lines 334:4-338:5 -/
 @[rust_loop]
 def validate.source.gcd_loop
   (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
@@ -14938,80 +14954,87 @@ def validate.source.gcd_loop
 partial_fixpoint
 
 /-- [days_executor::validate::source::gcd]:
-    Source: 'executor/src/validate/source.rs', lines 327:0-334:1 -/
+    Source: 'executor/src/validate/source.rs', lines 333:0-340:1 -/
 @[reducible]
 def validate.source.gcd
   (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
   validate.source.gcd_loop left right
 
 /-- [days_executor::validate::source::rate_credit]:
-    Source: 'executor/src/validate/source.rs', lines 368:0-385:1 -/
+    Source: 'executor/src/validate/source.rs', lines 377:0-394:1 -/
 def validate.source.rate_credit
   (rate : image.RateGenerator) :
-  Result (core.result.Result validate.source.Credit validate.source.Refusal)
+  Result (core.result.Result validate.source.Credit
+    validate.source.SourceRefusal)
   := do
   let o ← scalar.pacing_credit_scale rate.rate_denominator
-  let r ← core.option.Option.ok_or o validate.source.Refusal.RateScale
+  let r ← core.option.Option.ok_or o validate.source.SourceRefusal.RateScale
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue val =>
     let o1 ←
       scalar.pacing_tick_credit rate.rate_numerator_bits_per_second
         rate.pacing_interval_ns
-    let r1 ← core.option.Option.ok_or o1 validate.source.Refusal.RateTick
+    let r1 ←
+      core.option.Option.ok_or o1 validate.source.SourceRefusal.RateTick
     let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
     match cf1 with
     | core.ops.control_flow.ControlFlow.Continue val1 =>
       let o2 ← scalar.paced_packet_cost rate.packet_size_bytes val
-      let r2 ← core.option.Option.ok_or o2 validate.source.Refusal.RateCost
+      let r2 ←
+        core.option.Option.ok_or o2 validate.source.SourceRefusal.RateCost
       let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
       match cf2 with
       | core.ops.control_flow.ControlFlow.Continue val2 =>
         if val1 > val2
         then
           ok (core.result.Result.Err
-            (validate.source.Refusal.RateTickExceedsCost val1 val2))
+            (validate.source.SourceRefusal.RateTickExceedsCost val1 val2))
         else
           let i ← lift (core.num.U128.saturating_sub val2 1#u128)
           let o3 ← lift (U128.checked_add i val1)
           let b := core.option.Option.is_none o3
           if b
           then
-            ok (core.result.Result.Err validate.source.Refusal.RateCreditRoom)
+            ok (core.result.Result.Err
+              validate.source.SourceRefusal.RateCreditRoom)
           else ok (core.result.Result.Ok { scale := val, tick := val1 })
       | core.ops.control_flow.ControlFlow.Break residual =>
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           validate.source.Credit (core.convert.FromSame
-          validate.source.Refusal) residual
+          validate.source.SourceRefusal) residual
     | core.ops.control_flow.ControlFlow.Break residual =>
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        validate.source.Credit (core.convert.FromSame validate.source.Refusal)
-        residual
+        validate.source.Credit (core.convert.FromSame
+        validate.source.SourceRefusal) residual
   | core.ops.control_flow.ControlFlow.Break residual =>
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      validate.source.Credit (core.convert.FromSame validate.source.Refusal)
-      residual
+      validate.source.Credit (core.convert.FromSame
+      validate.source.SourceRefusal) residual
 
 /-- [days_executor::validate::source::rate_shape]:
-    Source: 'executor/src/validate/source.rs', lines 345:0-364:1 -/
+    Source: 'executor/src/validate/source.rs', lines 351:0-373:1 -/
 def validate.source.rate_shape
   (rate : image.RateGenerator) (bytes_emitted : Std.U64) :
-  Result (core.result.Result validate.source.Credit validate.source.Refusal)
+  Result (core.result.Result validate.source.Credit
+    validate.source.SourceRefusal)
   := do
   if rate.pacing_interval_ns = 0#u64
-  then ok (core.result.Result.Err validate.source.Refusal.RateShape)
+  then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
   else
     if rate.packet_size_bytes = 0#u64
-    then ok (core.result.Result.Err validate.source.Refusal.RateShape)
+    then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
     else
       if rate.total_bytes = 0#u64
-      then ok (core.result.Result.Err validate.source.Refusal.RateShape)
+      then ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
       else
         if rate.rate_numerator_bits_per_second = 0#u64
-        then ok (core.result.Result.Err validate.source.Refusal.RateShape)
+        then
+          ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
         else
           if rate.rate_denominator = 0#u64
-          then ok (core.result.Result.Err validate.source.Refusal.RateShape)
+          then
+            ok (core.result.Result.Err validate.source.SourceRefusal.RateShape)
           else
             let i ←
               validate.source.gcd rate.rate_numerator_bits_per_second
@@ -15019,21 +15042,21 @@ def validate.source.rate_shape
             if i != 1#u64
             then
               ok (core.result.Result.Err
-                (validate.source.Refusal.RateNotCanonical
+                (validate.source.SourceRefusal.RateNotCanonical
                 rate.rate_numerator_bits_per_second rate.rate_denominator))
             else
               if bytes_emitted > rate.total_bytes
               then
                 ok (core.result.Result.Err
-                  (validate.source.Refusal.RateBytesExceed bytes_emitted
+                  (validate.source.SourceRefusal.RateBytesExceed bytes_emitted
                   rate.total_bytes))
               else validate.source.rate_credit rate
 
 /-- [days_executor::validate::source::rate_status]:
-    Source: 'executor/src/validate/source.rs', lines 389:0-398:1 -/
+    Source: 'executor/src/validate/source.rs', lines 398:0-410:1 -/
 def validate.source.rate_status
   (status : image.GeneratorStatus) (remaining_bytes : Std.U64) :
-  Result (core.result.Result Bool validate.source.Refusal)
+  Result (core.result.Result Bool validate.source.SourceRefusal)
   := do
   let b ←
     image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
@@ -15052,8 +15075,8 @@ def validate.source.rate_status
         image.GeneratorStatus.Stopped
     if b1
     then
-      ok (core.result.Result.Err (validate.source.Refusal.RateStatus status
-        remaining_bytes))
+      ok (core.result.Result.Err (validate.source.SourceRefusal.RateStatus
+        status remaining_bytes))
     else
       let b2 ←
         image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq status
@@ -15062,8 +15085,8 @@ def validate.source.rate_status
       then
         if remaining_bytes != 0#u64
         then
-          ok (core.result.Result.Err (validate.source.Refusal.RateFinishedEarly
-            remaining_bytes))
+          ok (core.result.Result.Err
+            (validate.source.SourceRefusal.RateFinishedEarly remaining_bytes))
         else ok (core.result.Result.Ok active)
       else ok (core.result.Result.Ok active)
   else
@@ -15074,13 +15097,13 @@ def validate.source.rate_status
     then
       if remaining_bytes != 0#u64
       then
-        ok (core.result.Result.Err (validate.source.Refusal.RateFinishedEarly
-          remaining_bytes))
+        ok (core.result.Result.Err
+          (validate.source.SourceRefusal.RateFinishedEarly remaining_bytes))
       else ok (core.result.Result.Ok active)
     else ok (core.result.Result.Ok active)
 
 /-- [days_executor::validate::source::rate_token]:
-    Source: 'executor/src/validate/source.rs', lines 405:0-453:1 -/
+    Source: 'executor/src/validate/source.rs', lines 417:0-465:1 -/
 def validate.source.rate_token
   {T0 : Type _} {T1 : Type _}
   (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
@@ -15090,18 +15113,19 @@ def validate.source.rate_token
   (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
   (credit : validate.source.Credit) (remaining_bytes : Std.U64) (packet : T0)
   (ticks : T1) :
-  Result (core.result.Result Unit validate.source.Refusal)
+  Result (core.result.Result Unit validate.source.SourceRefusal)
   := do
   let o ←
     coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst.call packet
       generator.next_emission.payload
   match o with
   | none =>
-    ok (core.result.Result.Err (validate.source.Refusal.RateUnknownToken
+    ok (core.result.Result.Err (validate.source.SourceRefusal.RateUnknownToken
       generator.next_emission.payload))
   | some packet1 =>
     if packet1.ecn_marked
-    then ok (core.result.Result.Err validate.source.Refusal.RateMarkedToken)
+    then
+      ok (core.result.Result.Err validate.source.SourceRefusal.RateMarkedToken)
     else
       let expected_size ←
         lift (core.cmp.impls.OrdU64.min rate.packet_size_bytes remaining_bytes)
@@ -15110,7 +15134,7 @@ def validate.source.rate_token
           event.FlowId.Insts.CoreCmpPartialEqFlowId packet1.flow generator.flow
       if b
       then
-        ok (core.result.Result.Err (validate.source.Refusal.RateToken
+        ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
           packet1.id))
       else
         let b1 ← validate.source.plain_data packet1.kind
@@ -15118,19 +15142,20 @@ def validate.source.rate_token
         then
           if packet1.size_bytes != expected_size
           then
-            ok (core.result.Result.Err (validate.source.Refusal.RateToken
+            ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
               packet1.id))
           else
             let o1 ← scalar.paced_packet_cost expected_size credit.scale
             let r ←
-              core.option.Option.ok_or o1 validate.source.Refusal.RateNextCost
+              core.option.Option.ok_or o1
+                validate.source.SourceRefusal.RateNextCost
             let cf ← core.result.Result.Insts.CoreOpsTry.branch r
             match cf with
             | core.ops.control_flow.ControlFlow.Continue val =>
               let o2 ← lift (U128.checked_add rate.credit_quanta credit.tick)
               let r1 ←
                 core.option.Option.ok_or o2
-                  validate.source.Refusal.RateNextCredit
+                  validate.source.SourceRefusal.RateNextCredit
               let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
               match cf1 with
               | core.ops.control_flow.ControlFlow.Continue val1 =>
@@ -15145,14 +15170,14 @@ def validate.source.rate_token
                 if b2
                 then
                   ok (core.result.Result.Err
-                    (validate.source.Refusal.RateTickStatus
+                    (validate.source.SourceRefusal.RateTickStatus
                     generator.next_emission.status expected_status))
                 else
                   if generator.next_emission.departure_time_ns <
                     rate.first_pacing_time_ns
                   then
                     ok (core.result.Result.Err
-                      (validate.source.Refusal.RateOffGrid
+                      (validate.source.SourceRefusal.RateOffGrid
                       generator.next_emission.departure_time_ns))
                   else
                     let i ←
@@ -15162,7 +15187,7 @@ def validate.source.rate_token
                     if i1 != 0#u64
                     then
                       ok (core.result.Result.Err
-                        (validate.source.Refusal.RateOffGrid
+                        (validate.source.SourceRefusal.RateOffGrid
                         generator.next_emission.departure_time_ns))
                     else
                       let «matches» ←
@@ -15172,20 +15197,23 @@ def validate.source.rate_token
                       if «matches» != 1#usize
                       then
                         ok (core.result.Result.Err
-                          (validate.source.Refusal.RateTicks «matches»))
+                          (validate.source.SourceRefusal.RateTicks
+                          «matches»))
                       else ok (core.result.Result.Ok ())
               | core.ops.control_flow.ControlFlow.Break residual =>
                 core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                  Unit (core.convert.FromSame validate.source.Refusal) residual
+                  Unit (core.convert.FromSame validate.source.SourceRefusal)
+                  residual
             | core.ops.control_flow.ControlFlow.Break residual =>
               core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                Unit (core.convert.FromSame validate.source.Refusal) residual
+                Unit (core.convert.FromSame validate.source.SourceRefusal)
+                residual
         else
-          ok (core.result.Result.Err (validate.source.Refusal.RateToken
+          ok (core.result.Result.Err (validate.source.SourceRefusal.RateToken
             packet1.id))
 
 /-- [days_executor::validate::source::rate]:
-    Source: 'executor/src/validate/source.rs', lines 457:0-478:1 -/
+    Source: 'executor/src/validate/source.rs', lines 469:0-490:1 -/
 def validate.source.rate
   {T0 : Type _} {T1 : Type _}
   (coreopsfunctionFnT0TuplePayloadIdOptionPacketDescriptorInst :
@@ -15194,7 +15222,7 @@ def validate.source.rate
   (event.PayloadId × Std.U64) Std.Usize)
   (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
   (stop_time_ns : Std.U64) (packet : T0) (ticks : T1) :
-  Result (core.result.Result Bool validate.source.Refusal)
+  Result (core.result.Result Bool validate.source.SourceRefusal)
   := do
   let r ← validate.source.rate_shape rate generator.bytes_emitted
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
@@ -15220,7 +15248,7 @@ def validate.source.rate
           ok (core.result.Result.Ok val1)
         | core.ops.control_flow.ControlFlow.Break residual =>
           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            Bool (core.convert.FromSame validate.source.Refusal) residual
+            Bool (core.convert.FromSame validate.source.SourceRefusal) residual
       else
         let b ←
           image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
@@ -15230,19 +15258,19 @@ def validate.source.rate
           if generator.next_emission.departure_time_ns <= stop_time_ns
           then
             ok (core.result.Result.Err
-              (validate.source.Refusal.RateStoppedEarly
+              (validate.source.SourceRefusal.RateStoppedEarly
               generator.next_emission.departure_time_ns stop_time_ns))
           else ok (core.result.Result.Ok val1)
         else ok (core.result.Result.Ok val1)
     | core.ops.control_flow.ControlFlow.Break residual =>
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Bool (core.convert.FromSame validate.source.Refusal) residual
+        Bool (core.convert.FromSame validate.source.SourceRefusal) residual
   | core.ops.control_flow.ControlFlow.Break residual =>
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      Bool (core.convert.FromSame validate.source.Refusal) residual
+      Bool (core.convert.FromSame validate.source.SourceRefusal) residual
 
 /-- [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/validate/source.rs', lines 491:13-491:60 -/
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
 def
   validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
   (c : validate.source.rate_remaining.closure) (tupled_args : Std.U128) :
@@ -15252,7 +15280,7 @@ def
   ok (core.cmp.impls.OrdU128.min tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}]
-    Source: 'executor/src/validate/source.rs', lines 491:13-491:60 -/
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
 @[reducible]
 def
   validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
@@ -15263,14 +15291,14 @@ def
 }
 
 /-- [days_executor::validate::source::rate_remaining]:
-    Source: 'executor/src/validate/source.rs', lines 482:0-500:1 -/
+    Source: 'executor/src/validate/source.rs', lines 494:0-512:1 -/
 def validate.source.rate_remaining
   (generator : image.FlowGeneratorState) (rate : image.RateGenerator) :
-  Result (core.result.Result Std.U64 validate.source.Refusal)
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
   := do
   if generator.bytes_emitted > rate.total_bytes
   then
-    ok (core.result.Result.Err (validate.source.Refusal.RateBytesState
+    ok (core.result.Result.Err (validate.source.SourceRefusal.RateBytesState
       rate.total_bytes))
   else
     let i ←
@@ -15282,7 +15310,8 @@ def validate.source.rate_remaining
         validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
         o rate.total_bytes
     let r ←
-      core.option.Option.ok_or o1 validate.source.Refusal.RateBookkeepingWidth
+      core.option.Option.ok_or o1
+        validate.source.SourceRefusal.RateBookkeepingWidth
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
     | core.ops.control_flow.ControlFlow.Continue val =>
@@ -15290,7 +15319,8 @@ def validate.source.rate_remaining
         lift (core.convert.num.FromU128U64.from generator.bytes_emitted)
       if i2 != val
       then
-        ok (core.result.Result.Err (validate.source.Refusal.RateBookkeeping
+        ok (core.result.Result.Err
+          (validate.source.SourceRefusal.RateBookkeeping
           generator.bytes_emitted val))
       else
         let i3 ← rate.total_bytes - generator.bytes_emitted
@@ -15298,7 +15328,7 @@ def validate.source.rate_remaining
         ok (core.result.Result.Ok i4)
     | core.ops.control_flow.ControlFlow.Break residual =>
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Std.U64 (core.convert.FromSame validate.source.Refusal) residual
+        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
 
 /-- [days_executor::validate::sp::ordered]: loop 0:
     Source: 'executor/src/validate/sp.rs', lines 20:4-31:5 -/
@@ -15721,7 +15751,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 6126:4-6135:5 -/
+    Source: 'executor/src/validate.rs', lines 6127:4-6136:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -15809,7 +15839,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 6117:0-6137:1 -/
+    Source: 'executor/src/validate.rs', lines 6118:0-6138:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
