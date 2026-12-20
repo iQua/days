@@ -121,12 +121,23 @@ impl WfqSchedulerState {
 ///
 /// Admission/marking is an orthogonal closed selector in `SwitchQueueState::drop_mark`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SchedulerKind {
+pub enum SchedulerKind<Fair = WfqSchedulerState> {
     Fifo,
     StaticPriority { priorities: Vec<u64> },
-    WeightedFairQueue(WfqSchedulerState),
+    WeightedFairQueue(Fair),
     DeficitRoundRobin(DrrSchedulerState),
     WeightedRoundRobin(WrrSchedulerState),
+}
+
+impl<Fair> SchedulerKind<Fair> {
+    /// The same service table drives live placement and the checkpoint certificate.
+    #[inline]
+    pub(crate) fn sp_priorities(&self) -> Option<&[u64]> {
+        match self {
+            Self::StaticPriority { priorities } => Some(priorities),
+            _ => None,
+        }
+    }
 }
 
 impl SchedulerKind {

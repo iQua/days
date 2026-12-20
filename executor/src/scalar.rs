@@ -4,6 +4,7 @@ mod host;
 mod pfc;
 mod queue;
 mod record;
+mod sp;
 mod switch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1493,12 +1494,23 @@ fn scheduler_packets(packets: &[PacketDescriptor]) -> Vec<crate::SchedulerPacket
         .collect()
 }
 
-const fn scheduler_packet(packet: PacketDescriptor) -> crate::SchedulerPacket {
+pub(crate) const fn scheduler_packet(packet: PacketDescriptor) -> crate::SchedulerPacket {
     crate::SchedulerPacket {
         payload: packet.id,
         flow: packet.flow,
         size_bytes: packet.size_bytes,
     }
+}
+
+/// Shared by the initial certificate rows and live SP records.
+pub(crate) fn sp_packet(
+    node: NodeId,
+    priorities: &[u64],
+    packet: PacketDescriptor,
+) -> Result<(crate::SchedulerPacket, u64, u64), ExecutionError> {
+    let class = scheduler_class(packet.flow, priorities.len())
+        .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+    Ok((scheduler_packet(packet), class as u64, priorities[class]))
 }
 
 /// The SP record of one transition of `packet` at an SP queue with class `priorities`.
@@ -1511,8 +1523,7 @@ fn sp_record(
     packet: PacketDescriptor,
     departure_time_ns: Option<u64>,
 ) -> Result<crate::MechanismTransitionRecord, ExecutionError> {
-    let class = scheduler_class(packet.flow, priorities.len())
-        .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+    let (packet, class_id, priority) = sp_packet(node, priorities, packet)?;
     Ok(crate::MechanismTransitionRecord::Sp(
         crate::SpTransitionRecord {
             key,
@@ -1520,9 +1531,9 @@ fn sp_record(
             queue_id: u64::try_from(queue_slot).unwrap_or(u64::MAX),
             kind,
             class_count: u64::try_from(priorities.len()).unwrap_or(u64::MAX),
-            packet: scheduler_packet(packet),
-            class_id: u64::try_from(class).unwrap_or(u64::MAX),
-            priority: priorities[class],
+            packet,
+            class_id,
+            priority,
             departure_time_ns,
         },
     ))
@@ -1575,7 +1586,7 @@ fn queue_serves_head(queue: &crate::SwitchQueueState) -> bool {
 /// deficit and weighted round robin choose by class and need the eligible-packet list. The match
 /// is deliberately exhaustive: a new discipline must be classified here before it can compile,
 /// rather than silently inheriting the head-only and first-eligible plans.
-fn scheduler_serves_head(scheduler: &SchedulerKind) -> bool {
+fn scheduler_serves_head<Fair>(scheduler: &SchedulerKind<Fair>) -> bool {
     match scheduler {
         SchedulerKind::Fifo
         | SchedulerKind::StaticPriority { .. }
@@ -2456,32 +2467,27 @@ impl<'image> TransitionState<'image> {
         queue: &crate::SwitchQueueState,
         incoming_flow: FlowId,
     ) -> Result<Option<usize>, ExecutionError> {
-        let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
+        let Some(priorities) = queue.scheduler.sp_priorities() else {
             return Ok(None);
         };
-        let incoming_class = scheduler_class(incoming_flow, priorities.len())
-            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-        let incoming_priority = priorities[incoming_class];
-        // Equal priorities stay ahead. Read both halves in order, stopping
-        // at the first lower priority or the first missing packet.
         let read = self.packets.indexed_reader();
-        let mut position = 0;
         let (left, right) = queue.queue.as_slices();
-        for run in [left, right] {
-            for &payload in run {
+        // A call per waiter makes the linear scan expensive on long queues.
+        let position = sp::rank(
+            node.id,
+            priorities,
+            incoming_flow,
+            left,
+            right,
+            #[inline(always)]
+            |id| {
                 let queued = match &read {
-                    Some(indexed) => indexed(payload),
-                    None => self.packets.get(&payload),
-                }
-                .ok_or(ExecutionError::UnknownPacket(payload))?;
-                let queued_class = scheduler_class(queued.descriptor.flow, priorities.len())
-                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                if priorities[queued_class] < incoming_priority {
-                    return Ok(Some(position));
-                }
-                position += 1;
-            }
-        }
+                    Some(indexed) => indexed(id),
+                    None => self.packets.get(&id),
+                };
+                queued.map(|packet| packet.descriptor.flow)
+            },
+        )?;
         Ok(Some(position))
     }
 
@@ -3037,12 +3043,12 @@ fn paced_packet_cost(size_bytes: u64, scale: u128) -> Option<u128> {
         .and_then(|bits| bits.checked_mul(scale))
 }
 
-fn scheduler_class(flow: FlowId, class_count: usize) -> Option<usize> {
-    let class_count = u64::try_from(class_count).ok()?;
+pub(crate) fn scheduler_class(flow: FlowId, class_count: usize) -> Option<usize> {
     if class_count == 0 {
         return None;
     }
-    usize::try_from(flow.0 % class_count).ok()
+    // The remainder is strictly smaller than the usize divisor.
+    Some((flow.0 % class_count as u64) as usize)
 }
 
 fn zero_rational() -> Ratio<BigUint> {
