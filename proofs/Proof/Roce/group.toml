@@ -7,8 +7,11 @@ imports = [
   "Proof.Roce.Refusal",
   "Proof.Roce.Stability",
   "Proof.Roce.Wake",
+  "Proof.Roce.Witness",
 ]
-checks = []
+checks = [
+  { test = "roce_witness", expect = ["PASS 7 RoCE steps"] },
+]
 results = [
   "RoceProof.Setup.fixed_rate_refines",
   "RoceProof.Setup.dcqcn_pacer_refines",
@@ -237,4 +240,16 @@ results = [
   "RoceProof.Ready.follows",
   "RoceProof.Ready.advance",
   "RoceProof.Acted.ready",
+  "RoceProof.Witness.admitted",
+  "RoceProof.Witness.validated",
+  "RoceProof.Witness.checkpoints",
+  "RoceProof.Witness.opening",
+  "RoceProof.Witness.first_tick",
+  "RoceProof.Witness.last_tick",
+  "RoceProof.Witness.expired",
+  "RoceProof.Witness.first_data",
+  "RoceProof.Witness.last_data",
+  "RoceProof.Witness.first_reply",
+  "RoceProof.Witness.last_reply",
+  "RoceProof.Witness.applies",
 ]
