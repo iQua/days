@@ -28,16 +28,16 @@ pub type ExactRational = Ratio<BigUint>;
 /// common `rate_bps` denominator from packet finish increments while retaining the exact
 /// mathematical ordering of the legacy recurrence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WfqSchedulerState {
+pub struct WfqSchedulerState<Tags = BTreeMap<PayloadId, ExactRational>, Fraction = ExactRational> {
     pub weights: Vec<u64>,
-    pub virtual_time: ExactRational,
+    pub virtual_time: Fraction,
     pub last_updated_ns: u64,
-    pub finish_times: Vec<ExactRational>,
+    pub finish_times: Vec<Fraction>,
     /// Queued plus in-service packets by class, matching legacy active-set accounting.
     pub active_packets: Vec<u64>,
     /// Finish tags for waiting plus in-service packets. Selection retains the chosen packet's tag
     /// until completion so checkpoint validation can close its class finish history exactly.
-    pub packet_finish_times: BTreeMap<PayloadId, ExactRational>,
+    pub packet_finish_times: Tags,
 }
 
 /// Mutable exact state of one Deficit Round Robin scheduler.
@@ -105,15 +105,7 @@ pub enum DropMarkPolicy {
 
 impl WfqSchedulerState {
     pub fn new(weights: Vec<u64>) -> Self {
-        let zero = Ratio::from_integer(BigUint::from(0_u8));
-        Self {
-            finish_times: vec![zero.clone(); weights.len()],
-            active_packets: vec![0; weights.len()],
-            weights,
-            virtual_time: zero,
-            last_updated_ns: 0,
-            packet_finish_times: BTreeMap::new(),
-        }
+        crate::scalar::wfq::initial::<crate::scalar::wfq::Exact, _>(weights)
     }
 }
 

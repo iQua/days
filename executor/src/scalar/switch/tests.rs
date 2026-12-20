@@ -1,4 +1,7 @@
 use super::*;
+use crate::WfqSchedulerState;
+use num_bigint::BigUint;
+use num_rational::Ratio;
 
 #[test]
 fn pfc_handlers_resolve_each_egress_queue_once() {
@@ -153,7 +156,7 @@ fn wfq_insertion_respects_wrapped_ties_and_the_first_missing_tag() {
         ecn_marked: false,
     };
     let insert = |state: &mut WfqSchedulerState, queue: &mut std::collections::VecDeque<_>| {
-        wfq_enqueue(state, queue, packet, 0, 1_000_000, NodeId(2))
+        wfq::enqueue::<wfq::Exact>(state, queue, packet, 0, 1_000_000, NodeId(2))
     };
     state
         .packet_finish_times
