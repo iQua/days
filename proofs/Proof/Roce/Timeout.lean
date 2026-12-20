@@ -6,8 +6,8 @@ open PfcControl.Grid (senderConfig status senderState checked_word)
 
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.roce LeanGuard.Days.Roce
 
-/-- Input to the two extracted helpers after scalar.rs:5865–5869 rewinds
-    the PSN and installs a fresh deadline. The assignments are inline. -/
+/-- The input to restart after qp::timeout rewinds the cursor and
+    installs a fresh deadline. -/
 def rewind (r : RoceGenerator) (deadline : U64) : RoceGenerator :=
   {r with next_psn := r.snd_una, rto_deadline_ns := deadline}
 
@@ -29,8 +29,8 @@ private theorem rewind_domain (r : RoceGenerator) (deadline : U64) :
   intro _ _ _ _
   simp [rewind, maxU64]
 
-/-- Conditional on that inline rewind, the actual restart and settlement calls
-    at scalar.rs:5870–5871 agree with the timeout transition. -/
+/-- Following the rewind, the restart and settlement calls agree with
+    the timeout transition. -/
 theorem timeout_tail_refines (g : FlowGeneratorState) (r : RoceGenerator) (now stop deadline : U64)
     (hd : U64.checked_add now r.rto_ns = some deadline) (h : gridFits (rewind r deadline) now)
     (ho : r.snd_una.val ≤ g.bytes_emitted.val) :

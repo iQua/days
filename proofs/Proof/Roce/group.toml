@@ -2,9 +2,9 @@ imports = [
   "Proof.Roce.Admission",
   "Proof.Roce.Delivery",
   "Proof.Roce.HostTick",
+  "Proof.Roce.HostTimeout",
   "Proof.Roce.Opening",
   "Proof.Roce.Stale",
-  "Proof.Roce.Timeout",
 ]
 checks = []
 results = [
@@ -114,4 +114,16 @@ results = [
   "RoceProof.pacing_timer_refines",
   "RoceProof.open_inventory",
   "RoceProof.paused_tick",
+  "RoceProof.transport_of_view",
+  "RoceProof.Response.finish",
+  "RoceProof.Response.indexed",
+  "RoceProof.Response.unindexed",
+  "RoceProof.live_timeout_refines",
+  "RoceProof.expires_iff",
+  "RoceProof.timeout_error",
+  "RoceProof.timeout_refines",
+  "RoceProof.alarm_stop",
+  "RoceProof.timeout_response",
+  "RoceProof.timeout_children",
+  "RoceProof.host_timeout_refines",
 ]

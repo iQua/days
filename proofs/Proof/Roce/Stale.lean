@@ -6,7 +6,7 @@ open PfcControl.Grid (senderConfig status pacer pacerFor senderState)
 
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.roce LeanGuard.Days.Roce
 
-/-- The call-site gate at scalar.rs:5678–5691. -/
+/-- The recheck gate in qp::feedback. -/
 def echoRecheck (r : RoceGenerator) (ce : Option Bool) : Prop :=
   r.window_parked = true ∧ ce = some true ∧
     (senderConfig r).congestionControl = .dcqcn ∧
@@ -34,15 +34,15 @@ theorem recheck_refines (g : FlowGeneratorState) (r : RoceGenerator) (now stop :
   · simp only [check, ite_true] at run ⊢
     by_cases inside : g.next_emission.departure_time_ns.val ≤ stop.val
     · simp only [floorTick, inside, ite_true] at run ⊢
-      refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+      refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
       simp [Option.filter, inside]
     · simp only [floorTick, inside, ite_false] at run ⊢
-      refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+      refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
       · simp [senderState, pacerFor, h, updateStatus, status]
         rfl
       · simp [Option.filter, inside]
   · simp only [check] at run ⊢
-    exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl⟩
+    exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem stale_condition (s : SenderState) (ack : Nat) (nack : Bool)
     (h : ¬freshAck s ack nack) :

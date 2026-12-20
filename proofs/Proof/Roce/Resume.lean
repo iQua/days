@@ -6,6 +6,11 @@ open PfcControl.Grid (senderConfig status pacer pacerFor senderState restart_tim
 
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.roce LeanGuard.Days.Roce
 
+/-- Pacing may edit only the status and time of the resident token. -/
+def retimed (g j : FlowGeneratorState) : Prop :=
+  j = {g with next_emission := {g.next_emission with
+    status := j.next_emission.status, departure_time_ns := j.next_emission.departure_time_ns}}
+
 /-- The reference keeps the queried time even beyond the stop time. The host
     returns a tick only if it should actually enqueue one. -/
 structure RestartMatches (g : FlowGeneratorState) (r : RoceGenerator) (stop : U64)
@@ -18,6 +23,10 @@ structure RestartMatches (g : FlowGeneratorState) (r : RoceGenerator) (stop : U6
   acknowledged : r'.snd_una = r.snd_una
   emitted : g'.bytes_emitted = g.bytes_emitted
   domain : armedDomain r' ↔ armedDomain r
+  writes : retimed g g'
+  control : r'.controller = r.controller
+  token : r'.pacing_timer_payload = r.pacing_timer_payload
+  deadline : r'.rto_deadline_ns = r.rto_deadline_ns
 
 theorem RestartMatches.settle_sender {g g' : FlowGeneratorState} {r r' : RoceGenerator}
     {stop : U64} {out : SenderState × Option Nat} {tick : Option U64}
@@ -62,23 +71,23 @@ theorem restart_grid_refines (g : FlowGeneratorState) (r : RoceGenerator) (now s
       ite_false, decide_eq_true_eq]
     by_cases withinStop : gridTick r now ≤ stop.val
     · simp only [atTick, vt, withinStop, ite_true] at run ⊢
-      refine ⟨_, _, _, run, rfl, ⟨?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩⟩
+      refine ⟨_, _, _, run, rfl, ⟨?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩⟩
       · simp [senderState, timed, pacerFor, vt, gridTick]
         rfl
       · simp [gridTick] at vt withinStop
         simp [senderState, vt, withinStop, Option.filter]
     · simp only [atTick, vt, withinStop, ite_false] at run ⊢
-      refine ⟨_, _, _, run, rfl, ⟨?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩⟩
+      refine ⟨_, _, _, run, rfl, ⟨?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩⟩
       · simp [senderState, timed, updateStatus, pacerFor, start.1, status, vt, gridTick]
         rfl
       · unfold gridTick at withinStop
         simp [senderState, withinStop, Option.filter]
   · refine ⟨_, _, _, pacer_idle g r now stop feedback start, rfl, ?_⟩
     simp only [restart, restart_blocked_iff, start]
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
 
-/-- The two actual host calls after controller advancement at scalar.rs:3925–3926
-    and 4090–4091, measured at the current rate supplied to those calls. -/
+/-- The ordinary restart and settlement after a host link release,
+    at the rate supplied by the current controller. -/
 theorem resume_refines (g : FlowGeneratorState) (r : RoceGenerator) (now stop : U64)
     (h : gridFits r now) (ha : armedDomain r) (ho : r.snd_una.val ≤ g.bytes_emitted.val) :
     let expected := onResume (senderConfig r) r.controller.current_rate_bps.val now.val

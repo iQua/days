@@ -79,14 +79,14 @@ theorem restart_feedback_refines (g : FlowGeneratorState) (r : RoceGenerator) (n
           decide_eq_true_eq, ← held]
         by_cases bound : heldAt r g.next_emission.departure_time_ns = true
         · simp only [bound, ite_true] at run ⊢
-          exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl⟩
+          exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
         · simp only [bound] at run ⊢
           by_cases inside : g.next_emission.departure_time_ns.val ≤ stop.val
           · simp only [floorTick, inside, ite_true, returned] at run ⊢
-            refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+            refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
             simp [Option.filter, inside]
           · simp only [floorTick, inside, ite_false, returned] at run ⊢
-            refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+            refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
             · simp [senderState, pacerFor, active.1, updateStatus, status]
               rfl
             · simp [Option.filter, inside]
@@ -96,15 +96,15 @@ theorem restart_feedback_refines (g : FlowGeneratorState) (r : RoceGenerator) (n
           decide_eq_true_eq]
         by_cases inside : now.val ≤ stop.val
         · simp only [atTick, inside, ite_true] at run ⊢
-          refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+          refine ⟨_, _, _, run, rfl, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
           simp [Option.filter, inside]
         · simp only [atTick, inside, ite_false] at run ⊢
-          refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl⟩
+          refine ⟨_, _, _, run, ?_, ?_, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
           · simp [senderState, pacerFor, active.1, updateStatus, status, timed, reanchor]
           · simp [Option.filter, inside]
     · have run := pacer_idle g r now stop true active
       simp only [freshRestart, restart_blocked_iff, active]
-      exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl⟩
+      exact ⟨_, _, _, run, rfl, rfl, rfl, rfl, rfl, rfl, Iff.rfl, rfl, rfl, rfl, rfl⟩
   · obtain ⟨tick, g', r', run, _, spec⟩ :=
       restart_grid_refines g r now stop true (.inr (Bool.eq_false_iff.mpr hw))
         (h.1 (Bool.eq_false_iff.mpr hw))
@@ -130,7 +130,7 @@ theorem recheck_when_bound (g : FlowGeneratorState) (r : RoceGenerator) (now sto
 
 /-- The restart and settlement calls for a fresh ACK or NACK, given the
     post-ACK state at the helper boundary and one controller snapshot.
-    Scalar performs the ACK/PSN/deadline writes inline at 5625–5658.
+    The first half of qp::acknowledge writes the frontier, cursor and deadline.
     An echo can change the controller between the calls. The separate
     recheck_when_bound theorem handles a later recheck of a closed window. -/
 theorem feedback_tail_refines (g : FlowGeneratorState) (r : RoceGenerator) (now stop : U64)
