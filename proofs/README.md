@@ -417,6 +417,40 @@ The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
 conditions, PFC and storage contracts, and the boundary with credit and
 dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
+## Constant and rational rate sources
+
+[The source specification](Proof/Source/Spec.lean) follows ns-3's
+`UdpClient` for the constant source (packets of one size, one interval
+apart, while the bound allows) and RFC 2697 §3 token-bucket metering for
+the rational rate source, with Days' byte or exclusive-duration bound,
+inclusive stop, bits as tokens, no bucket depth and at most one packet per
+tick. It also states the host queue's injection order.
+
+- [Constant](Proof/Source/Constant.lean) proves the extracted arrival step
+  (`scalar::source::constant`) emits packet `k` and moves to packet `k + 1`
+  (`constant_refines`), and the injection count and transmitter claim
+  (`inject_spec`).
+- [Tick](Proof/Source/Tick.lean) composes the rate tick from its credit,
+  counter and successor steps ([Rate](Proof/Source/Rate.lean)), and
+  [Bucket](Proof/Source/Bucket.lean) proves it is the specification's
+  token-bucket tick on the bucket the credit quanta represent
+  (`rate_refines`). [Transport](Proof/Source/Transport.lean) proves it
+  agrees with the quanta tick LeanGuard replays over rate records and
+  captured transport senders (`rate_guarded`).
+- [Inject](Proof/Source/Inject.lean) characterizes the injection position on
+  every queue (`position_eq`), and [Order](Proof/Source/Order.lean) proves
+  it is `SourceSpec.inject` on a queue in injection order (`place_sorted`).
+- [Admit](Proof/Source/Admit.lean) and
+  [RateAdmitted](Proof/Source/RateAdmitted.lean) prove the validator admits
+  only consistent generators with the steps' premises and the remaining
+  packet counts; [Preserve](Proof/Source/Preserve.lean) proves each step
+  keeps them. The [ledger](Proof/Source/ASSUMPTIONS.md) lists the wiring,
+  the one documented limit and the two open items (lowering and the
+  remaining-tick bounds).
+- `tests/source_witness.rs` feeds nine captured steps of two real runs to
+  [the witness](Proof/Source/Witness.lean) through `CheckSource.lean`. Run
+  `./proofs/mutate-source.sh` for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

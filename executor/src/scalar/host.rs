@@ -26,112 +26,36 @@ impl TransitionState<'_> {
                 children,
             );
         }
-        let (next_packet, next_departure_ns, schedule_ready) = {
+        let (next_packet, schedule_ready) = {
             let stop_time_ns = self.image.stop_time_ns;
             let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-            let (mut state, _) = self.host_parts_mut(node)?;
-            let (constant, candidate_departure_ns, next_departure_ns, next_status) = {
-                let generator = &mut state.generators[generator_index];
-                if generator.next_emission.status != GeneratorStatus::Scheduled
-                    || generator.next_emission.departure_time_ns != event.key.time_ns
-                    || generator.next_emission.payload != event.payload
-                {
-                    return Err(ExecutionError::UnexpectedGeneratorEmission {
-                        node: node.id,
-                        flow: packet.flow,
-                        payload: event.payload,
-                    });
-                }
-
-                generator.packets_emitted = generator
-                    .packets_emitted
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                generator.bytes_emitted = generator
-                    .bytes_emitted
-                    .checked_add(packet.size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-
-                let FlowGeneratorKind::Constant(constant) = generator.kind else {
-                    unreachable!("TCP emissions use the closed-loop transition")
-                };
-                let next_departure_ns = match constant.termination {
-                    GeneratorTermination::Bytes(bytes) if generator.bytes_emitted < bytes => Some(
-                        event
-                            .key
-                            .time_ns
-                            .checked_add(constant.interval_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?,
-                    ),
-                    GeneratorTermination::Bytes(_) => None,
-                    GeneratorTermination::DurationNs(duration_ns) => {
-                        let end_time_ns = constant
-                            .first_departure_ns
-                            .checked_add(duration_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        let now = event.key.time_ns;
-                        (constant.interval_ns < end_time_ns.saturating_sub(now))
-                            .then(|| now + constant.interval_ns)
-                    }
-                };
-                let next_status = match next_departure_ns {
-                    Some(next) if next <= stop_time_ns => GeneratorStatus::Scheduled,
-                    Some(_) => GeneratorStatus::Stopped,
-                    None => GeneratorStatus::Finished,
-                };
-                (
-                    constant,
-                    next_departure_ns,
-                    next_departure_ns.filter(|next| *next <= stop_time_ns),
-                    next_status,
-                )
-            };
-            let next_packet = if let Some(next_departure_ns) = next_departure_ns {
-                let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                *state.next_payload_seq = state
-                    .next_payload_seq
-                    .checked_add(1)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                state.generators[generator_index].next_emission = crate::ScheduledEmission {
-                    status: GeneratorStatus::Scheduled,
-                    departure_time_ns: next_departure_ns,
-                    payload,
-                };
-                Some(PacketDescriptor {
-                    id: payload,
-                    flow: packet.flow,
-                    size_bytes: constant.packet_size_bytes,
-                    ecn_marked: false,
-                    kind: PacketKind::Data,
-                })
-            } else {
-                state.generators[generator_index].next_emission.status = next_status;
-                if let Some(candidate) = candidate_departure_ns {
-                    state.generators[generator_index]
-                        .next_emission
-                        .departure_time_ns = candidate;
-                }
-                None
-            };
-
-            *state.sourced_packets = state
-                .sourced_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let schedule_ready = if state.in_service.is_none() && !*state.tx_ready_pending {
-                *state.tx_ready_pending = true;
-                true
-            } else {
-                false
-            };
-            (next_packet, next_departure_ns, schedule_ready)
+            let (state, _) = self.host_parts_mut(node)?;
+            let HostView {
+                mut generators,
+                next_payload_seq,
+                sourced_packets,
+                in_service,
+                tx_ready_pending,
+                ..
+            } = state;
+            let next_packet = source::constant(
+                node.id,
+                node_count,
+                stop_time_ns,
+                event,
+                packet,
+                &mut generators[generator_index],
+                next_payload_seq,
+            )?;
+            let schedule_ready =
+                source::inject(node.id, sourced_packets, *in_service, tx_ready_pending)?;
+            (next_packet, schedule_ready)
         };
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
 
         record::sourced(self, node.id, packet)?;
-        if let Some(next_packet) = next_packet {
-            self.insert_packet(next_packet, Some(next_departure_ns.expect("produced time")))?;
+        if let Some((next_packet, next_departure_ns)) = next_packet {
+            self.insert_packet(next_packet, Some(next_departure_ns))?;
             self.emit_from_host(
                 node,
                 event,
@@ -139,7 +63,7 @@ impl TransitionState<'_> {
                     target: node.id,
                     kind: EventKind::PacketArrival,
                     payload: next_packet.id,
-                    time_ns: next_departure_ns.expect("a produced packet has a departure"),
+                    time_ns: next_departure_ns,
                 },
                 children,
             )?;
@@ -715,16 +639,12 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let schedule_ready = {
             let state = self.host_state_mut(node)?;
-            state.sourced_packets = state
-                .sourced_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            if state.in_service.is_none() && !state.tx_ready_pending {
-                state.tx_ready_pending = true;
-                true
-            } else {
-                false
-            }
+            source::inject(
+                node.id,
+                &mut state.sourced_packets,
+                state.in_service,
+                &mut state.tx_ready_pending,
+            )?
         };
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
@@ -1700,13 +1620,7 @@ impl TransitionState<'_> {
         }
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let mut emitted = false;
-        let mut next_packet = None;
-        let mut next_timer = None;
-        let mut terminal_unused_token = false;
-        let transition;
-
-        {
+        let tick = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let owners = index.generators_of(packet.flow);
             let Some(&(_, generator_index)) = owners.first() else {
@@ -1733,156 +1647,37 @@ impl TransitionState<'_> {
                     children,
                 );
             }
-            let generator = &mut state.generators[generator_index];
-            let FlowGeneratorKind::Rate(mut rate) = generator.kind else {
-                return Ok(());
-            };
-            if !matches!(
-                generator.next_emission.status,
-                GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-            ) || generator.next_emission.payload != event.payload
-                || generator.next_emission.departure_time_ns != event.key.time_ns
-            {
-                return Ok(());
-            }
-
-            let config = crate::RateReplayConfig {
-                pacing_interval_ns: rate.pacing_interval_ns,
-                packet_size_bytes: rate.packet_size_bytes,
-                total_bytes: rate.total_bytes,
-                rate_numerator_bits_per_second: rate.rate_numerator_bits_per_second,
-                rate_denominator: rate.rate_denominator,
-            };
-            let before = crate::RateReplayState {
-                packets_emitted: generator.packets_emitted,
-                bytes_emitted: generator.bytes_emitted,
-                credit_quanta: rate.credit_quanta,
-                status: generator.next_emission.status,
-                next_time_ns: generator.next_emission.departure_time_ns,
-            };
-
-            let scale = pacing_credit_scale(rate.rate_denominator)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let tick_credit =
-                pacing_tick_credit(rate.rate_numerator_bits_per_second, rate.pacing_interval_ns)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let packet_cost = paced_packet_cost(packet.size_bytes, scale)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            rate.credit_quanta = rate
-                .credit_quanta
-                .checked_add(tick_credit)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            if rate.credit_quanta >= packet_cost {
-                rate.credit_quanta -= packet_cost;
-                generator.packets_emitted = generator
-                    .packets_emitted
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                generator.bytes_emitted = generator
-                    .bytes_emitted
-                    .checked_add(packet.size_bytes)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                *state.sourced_packets = state
-                    .sourced_packets
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                emitted = true;
-            }
-
-            let finished = generator.bytes_emitted >= rate.total_bytes;
-            let candidate_time = (!finished)
-                .then(|| {
-                    event
-                        .key
-                        .time_ns
-                        .checked_add(rate.pacing_interval_ns)
-                        .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))
-                })
-                .transpose()?;
-            if let Some(next_time) = candidate_time.filter(|time| *time <= stop_time_ns) {
-                let (payload, size_bytes) = if emitted {
-                    let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    *state.next_payload_seq = state
-                        .next_payload_seq
-                        .checked_add(1)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    let remaining = rate.total_bytes - generator.bytes_emitted;
-                    (payload, rate.packet_size_bytes.min(remaining))
-                } else {
-                    (packet.id, packet.size_bytes)
-                };
-                let next_cost = paced_packet_cost(size_bytes, scale)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                generator.next_emission = crate::ScheduledEmission {
-                    status: if rate
-                        .credit_quanta
-                        .checked_add(tick_credit)
-                        .is_some_and(|credit| credit >= next_cost)
-                    {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    },
-                    departure_time_ns: next_time,
-                    payload,
-                };
-                if emitted {
-                    next_packet = Some(PacketDescriptor {
-                        id: payload,
-                        flow: packet.flow,
-                        size_bytes,
-                        ecn_marked: false,
-                        kind: PacketKind::Data,
-                    });
-                }
-                next_timer = Some((payload, next_time));
-            } else {
-                generator.next_emission.status = if finished {
-                    GeneratorStatus::Finished
-                } else {
-                    GeneratorStatus::Stopped
-                };
-                if let Some(candidate_time) = candidate_time {
-                    generator.next_emission.departure_time_ns = candidate_time;
-                }
-                terminal_unused_token = !emitted;
-            }
-            generator.kind = FlowGeneratorKind::Rate(rate);
-            transition = crate::MechanismTransitionRecord::Rate(crate::RateTransitionRecord {
-                key: event.key,
-                node: node.id,
-                flow: packet.flow,
-                payload: packet.id,
+            source::rate(
+                node.id,
+                node_count,
                 stop_time_ns,
-                current_packet_size_bytes: packet.size_bytes,
-                config,
-                before,
-                after: crate::RateReplayState {
-                    packets_emitted: generator.packets_emitted,
-                    bytes_emitted: generator.bytes_emitted,
-                    credit_quanta: rate.credit_quanta,
-                    status: generator.next_emission.status,
-                    next_time_ns: generator.next_emission.departure_time_ns,
-                },
-            });
-        }
+                event,
+                packet,
+                &mut state.generators[generator_index],
+                state.next_payload_seq,
+                state.sourced_packets,
+            )?
+        };
+        let Some(tick) = tick else {
+            return Ok(());
+        };
 
         if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions.push(transition);
+            self.mechanism_transitions
+                .push(crate::MechanismTransitionRecord::Rate(tick.record));
         }
 
-        if emitted {
+        if tick.emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
             record::sourced(self, node.id, packet)?;
-        } else if terminal_unused_token {
+        } else if tick.terminal {
             self.mark_terminal(packet.id)?;
         }
-        if let Some(next_packet) = next_packet {
-            self.insert_packet(next_packet, None)?;
+        if let Some(fresh) = tick.fresh {
+            self.insert_packet(fresh, None)?;
         }
-        if let Some((payload, time_ns)) = next_timer {
+        if let Some((payload, time_ns)) = tick.next {
             self.emit_from_host(
                 node,
                 event,
@@ -1895,15 +1690,10 @@ impl TransitionState<'_> {
                 children,
             )?;
         }
-        if emitted {
+        if tick.emitted {
             let ready_payload = {
                 let (state, _) = self.host_parts_mut(node)?;
-                if state.in_service.is_none() && !*state.tx_ready_pending {
-                    *state.tx_ready_pending = true;
-                    Some(packet.id)
-                } else {
-                    None
-                }
+                source::claim(*state.in_service, state.tx_ready_pending).then_some(packet.id)
             };
             if let Some(payload) = ready_payload {
                 self.emit_from_host(
@@ -2947,59 +2737,7 @@ impl TransitionState<'_> {
                 state_slot: node.state_slot,
             })?
             .queue;
-        // The queue key is `(rank, has_source_time, source_time_ns, flow, id)`. RoCE ACKs, RoCE
-        // NACKs and DCQCN CNPs have rank 0. All other packets have rank 1. Control packets thus go
-        // first without preempting the packet already in service. Rank comes from packet kind.
-        // Restoring a checkpoint clears the source time and leaves the key at `(rank, 0, 0, ..)`.
-        let key = (1, source_time_ns, packet.flow, packet.id);
-        let queued_key = |resident: &ResidentPacket| {
-            (
-                u8::from(resident.source_time_ns.is_some()),
-                resident.source_time_ns.unwrap_or(0),
-                resident.descriptor.flow,
-                resident.descriptor.id,
-            )
-        };
-        let position = if packet.kind.is_roce_control() {
-            // After the leading run of control packets whose key is not greater, counted from the
-            // head: the control packets lead the queue, so this costs the queued control packets
-            // (usually none or one), never the data behind them.
-            // Every backend counts the same run (the device kernels' `source_queue_insert`).
-            #[cfg(feature = "planner-test-hooks")]
-            let mut inspected = 0_u64;
-            let position = queue
-                .iter()
-                .position(|queued| {
-                    #[cfg(feature = "planner-test-hooks")]
-                    {
-                        inspected += 1;
-                    }
-                    !self.packets.get(queued).is_some_and(|resident| {
-                        resident.descriptor.kind.is_roce_control() && queued_key(resident) <= key
-                    })
-                })
-                .unwrap_or(queue.len());
-            #[cfg(feature = "planner-test-hooks")]
-            note_control_insert(inspected, queue.len());
-            position
-        } else {
-            // After the last packet from the tail whose key is not greater; a queued control
-            // packet ranks first, so the scan stops at it. The tail itself is that packet unless
-            // packets were sourced at this instant with greater keys, so it is tested first.
-            let precedes = |queued: &PayloadId| {
-                self.packets.get(queued).is_some_and(|resident| {
-                    resident.descriptor.kind.is_roce_control() || queued_key(resident) <= key
-                })
-            };
-            if queue.back().is_none_or(precedes) {
-                queue.len()
-            } else {
-                queue
-                    .iter()
-                    .rposition(precedes)
-                    .map_or(0, |position| position + 1)
-            }
-        };
+        let position = source::position(queue.as_slices(), &self.packets, packet, source_time_ns);
         if position < queue.len() {
             queue.insert(position, packet.id);
         } else {

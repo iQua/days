@@ -332,7 +332,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Verify the Scalar stage index and expose counters for stage scans, PFC service and control packet insertion",
     },
     AllowedFeatureGate {
-        path: "scalar/host.rs",
+        path: "scalar/source.rs",
         predicate: r#"feature = "planner-test-hooks""#,
         count: 3,
         purpose: "Count queue entries inspected when inserting a host control packet",
