@@ -564,6 +564,45 @@ and runs the shipped return and release steps on their values.
 The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
 word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
 
+## RoCE queue pairs
+
+[The specification](Proof/Roce/Spec.lean) describes Days' reliable
+byte stream, with one cumulative frontier, optional retransmission
+timeout and a pacing grid per pair. It lists the differences from the
+InfiniBand and RoCEv2 specifications. A replay spends credit and gets
+a fresh payload ID. Only a first transmission extends the emitted
+prefix. An equal NACK rewinds to the first outstanding byte.
+
+- [Opening](Proof/Roce/Opening.lean) checks the compiler's initial
+  sender, token, event and receiver. [Validation](Proof/Roce/Validated.lean)
+  and [Peer](Proof/Roce/Peer.lean) give the controller, inventory and
+  packet conditions on an admitted image.
+- [Pacing](Proof/Roce/HostTick.lean), [DATA](Proof/Roce/Delivery.lean),
+  [replies](Proof/Roce/HostFeedback.lean) and
+  [timeouts](Proof/Roce/HostTimeout.lean) relate the
+  [shipped host steps](../executor/src/scalar/qp.rs) to LeanGuard.
+  They cover controller phases, typed observations, cancellation and
+  [ordered timer requests](Proof/Roce/Timers.lean).
+  [Continuity](Proof/Roce/Continuity.lean) carries the local premises
+  across these steps. The general sender feedback result requires
+  the two DCQCN refinements specified in [Signal](Proof/Roce/Signal.lean).
+- [Sender replay](Proof/Roce/ReplayRecord.lean) and
+  [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
+  the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
+  binds packets, deadlines and stored state to a dispatch.
+- [Reservation](Proof/Roce/Reservation.lean) bounds future sends, grid
+  restarts and timer installations using the validator's checked sums.
+  [CreditRoom](Proof/Roce/CreditRoom.lean) bounds each credit addition.
+  [Wake](Proof/Roce/Wake.lean) derives the ordinary queue bound used
+  by PFC.
+
+CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
+[the kernel witness](Proof/Roce/Witness.lean). The trace includes a
+window park, a live timeout, a cumulative reply that cancels its
+replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
+lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
+for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

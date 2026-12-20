@@ -128,6 +128,16 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
+- [RoCE queue pairs](Proof/Roce/ASSUMPTIONS.md) cover opening, local
+  admission, pacing, DATA, ACK/NACK, timeout, settlement and the
+  transport inputs to PFC. There are zero known counterexamples in
+  this domain. The caller binds the owner, flow, descriptor, class,
+  controller and live inventory. Successful effects require space for
+  the checked words and children. Timer and wake bounds use ordered,
+  nonduplicating delivery, queue effects and route counts. Physical
+  cancellation, stage release, complete histories and progress are
+  separate obligations. One controller interface remains conditional
+  on H2's feedback and settlement refinements.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport
