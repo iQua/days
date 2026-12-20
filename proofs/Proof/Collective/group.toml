@@ -146,6 +146,8 @@ results = [
   "CollectiveProof.ring_completion_spec",
   "CollectiveProof.completion_spec",
   "CollectiveProof.follow_one_spec",
+  "CollectiveProof.entryDepth_le",
+  "CollectiveProof.PlanOk.entryDepth_lt",
   "CollectiveProof.follow_spec",
   "CollectiveProof.follow_all",
   "CollectiveProof.mem_mFollow_local",

@@ -675,15 +675,16 @@ theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G
         · have fnO : Fn P (foldI false st.2 (receivedAt q.name C (q.hosts.idxOf h))) :=
             fn_foldI false _ _ hfn fr
           obtain ⟨n1, n2⟩ := mFollow_nodup_true hG hP fuel X.after X.after q h (_, _) o1 o2
+          have below := hP.entryDepth_lt hqP hdq
           refine ⟨n1, n2, ?_, ?_⟩
           · intro k hk'
-            rcases (mem_mFollow_local P depth hP fuel q (hP.entryDepth_lt hqP hdq) X.after X.after true h _ k).mp hk' with
+            rcases (mem_mFollow_local P depth hP fuel q below X.after X.after true h _ k).mp hk' with
               h' | ⟨q', hq', hn', hc⟩
             · exact gO1 k h'
             · exact Or.inr (contribL_group hc hn')
           · intro k hk'
             obtain ⟨m, hm', rfl⟩ := List.mem_map.mp hk'
-            rcases (mem_mFollow_inbound hG hP fuel q (hP.entryDepth_lt hqP hdq) X.after X.after true h _ fnO m).mp hm' with
+            rcases (mem_mFollow_inbound hG hP fuel q below X.after X.after true h _ fnO m).mp hm' with
               h' | ⟨q', hq', hn', hc⟩
             · exact gO2 _ (List.mem_map_of_mem h')
             · exact Or.inr (contribI_group hc hn')

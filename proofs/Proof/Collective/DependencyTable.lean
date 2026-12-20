@@ -70,7 +70,8 @@ def search (sl : Slice (U64 × U32)) (h : U64) : Option Usize :=
 
 theorem search_ok (sl : Slice (U64 × U32)) (h : U64) :
     (search sl h = none ↔ ∀ p ∈ sl.val, p.1 ≠ h) ∧
-    ∀ pos : Usize, search sl h = some pos → ∃ hp : pos.val < sl.val.length, (sl.val[pos.val]'hp).1 = h := by
+    ∀ pos : Usize, search sl h = some pos →
+      ∃ hp : pos.val < sl.val.length, (sl.val[pos.val]'hp).1 = h := by
   unfold search
   dsimp only
   split
@@ -153,7 +154,8 @@ below check the conversion of the fixture's host lists to machine words. -/
 theorem tables_ok (rows : List GroupRow) (hu : ((rows.map groupOf).map (·.name)).Nodup)
     (hv : ∀ q ∈ rows.map groupOf, ulist (vec (q.hosts.map w64)).val = q.hosts ∧
       (vec (q.hosts.map w64)).val.length < 2 ^ 32) :
-    TablesOk table rows (fun nm => ∃ q ∈ rows.map groupOf, q.name = nm) (hostsOf (rows.map groupOf)) := by
+    TablesOk table rows (fun nm => ∃ q ∈ rows.map groupOf, q.name = nm)
+      (hostsOf (rows.map groupOf)) := by
   constructor
   · rintro _ ⟨q, hq, rfl⟩
     refine ⟨alloc.vec.Vec.deref (vec (q.hosts.map w64)), ?_⟩

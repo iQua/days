@@ -363,14 +363,13 @@ theorem locals_of (e : Entry) (he : e ∈ captured.entries) :
 
 def CompilerEntries (c : Capture) : Prop :=
   ∃ d, PlanOk (planOf c) d ∧
-    ∀ g ∈ planOf c, EntriesFor table c.groups (planOf c) (ordinal c.groups) d g
+    ∀ g, Follows (planOf c) g → g.hosts.Nodup →
+      EntriesFor table c.groups (planOf c) (ordinal c.groups) d g
 
 /-- **The extracted entry theorem instantiated with this table.** -/
 theorem entry_applies : CompilerEntries captured := by
   have hp := planOk_of capture_ok
-  have ha := admissible_of capture_ok
-  obtain ⟨d, hd, ent⟩ := entry_admissible groups_ok ha hp.nodup hp.small
-  exact ⟨d, hd, fun g hg => ent g (ha.follows g hg) (hp.nodup g hg)⟩
+  exact entry_admissible groups_ok (admissible_of capture_ok) hp.nodup hp.small
 
 open CollectiveWitness (w64 vec usize_ge)
 
@@ -430,8 +429,8 @@ theorem compiled_entry (e : Entry) (he : e ∈ captured.entries) : CompiledEntry
   have il := hi.length_eq
   simp only [List.length_map] at ll il
   have hu := usize_ge
-  obtain ⟨res, hres, hout, -⟩ := entries g hg _ ha R ranks (u32 i) (w64 e.host) hr hv
-    (by rw [h64, ll]; omega) (by rw [h64, il]; omega)
+  obtain ⟨res, hres, hout, -⟩ := entries g follows (hd.nodup g hg) _ ha R ranks (u32 i)
+    (w64 e.host) hr hv (by rw [h64, ll]; omega) (by rw [h64, il]; omega)
   rw [h64] at hout
   obtain ⟨w, hwres, wl, wi, wb⟩ := hout.1 (by rw [hb, U64.max_eq]; omega)
   refine ⟨g, u32 i, w64 e.host, R, w, hf, hr, hv, h64, hR, by rw [hres, hwres], ?_, ?_,
