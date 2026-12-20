@@ -52,7 +52,13 @@ CPU-1 and CPU-16 exercise the same backend.
   results need a validated policy, and the queue trait must behave as a
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
-  rows. Packet residency and the handler wiring are not yet proved.
+  rows. The handler wiring is reviewed.
+- [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
+  known counterexamples for the shipped packet store (association list,
+  open-addressing slab with backward-shift deletion, promotion and release)
+  as a finite map from `new`, and for entering, starting, finishing and
+  dropping a resident packet. Writes through `get_mut` must keep the
+  payload, and a store holds at most `2^30` packets.
 - [Strict priority](Proof/Sp/ASSUMPTIONS.md) has zero known
   counterexamples to the local order, admission, service and typed
   observation statements. The caller binds immutable descriptors,

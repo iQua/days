@@ -893,7 +893,7 @@ impl TransitionState<'_> {
             &self.image.channels,
             u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX),
             &mut self.switch_states[state_slot].next_origin_seq,
-            &mut |packet, now| Self::insert_resident(packets, packet, Some(now)),
+            &mut |packet, now| residency::enter(packets, packet, Some(now)),
             children,
         )
     }

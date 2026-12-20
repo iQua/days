@@ -25,6 +25,11 @@
 //! order of the `BTreeMap` it replaces. No output can depend on the layout.
 //!
 //! **Size.** 24 B, the size of the `BTreeMap` it replaces, so `TransitionState` keeps its size.
+//!
+//! **Proof.** The Time extraction (`proofs/Proof/Time/roots`) includes this file; it uses index
+//! loops and `Vec` operations Aeneas models (`push`, indexing, `resize` to shrink).
+//! `proofs/Proof/PacketStore` proves that every operation sequence from `new` answers as the
+//! association list `Assoc` alone would: the slab is a faster representation of that list.
 
 use crate::event::PayloadId;
 
@@ -37,6 +42,9 @@ pub(crate) trait Resident {
 const SMALL_LIMIT: usize = 16;
 /// The index's first size in buckets (a power of two).
 const FIRST_BUCKETS: usize = 64;
+/// `bucket_of`'s shift for `FIRST_BUCKETS` buckets: 64 minus their log2. Each growth step doubles
+/// the buckets and lowers the shift by one.
+const FIRST_SHIFT: u32 = 58;
 /// A bucket's slot when the bucket holds no packet; never a slot number.
 const EMPTY: u32 = u32::MAX;
 /// The end of the slab's free list.
@@ -48,9 +56,13 @@ const FIBONACCI: u64 = 0x9e37_79b9_7f4a_7c15;
 pub(crate) struct PacketStore<V>(Repr<V>);
 
 enum Repr<V> {
-    Small(Vec<V>),
+    Small(Assoc<V>),
     Large(Box<Slab<V>>),
 }
+
+/// An association list: the packets in a `Vec`, at most one per payload, found by a linear
+/// search. A small store is one.
+struct Assoc<V>(Vec<V>);
 
 #[derive(Clone, Copy)]
 struct Bucket {
@@ -88,12 +100,71 @@ fn bucket_of(payload: u64, shift: u32) -> usize {
     (payload.wrapping_mul(FIBONACCI) >> shift) as usize
 }
 
+impl<V: Resident + Copy> Assoc<V> {
+    /// The position of `payload`'s packet, searching in list order.
+    #[inline]
+    fn position(&self, payload: u64) -> Option<usize> {
+        let mut index = 0;
+        while index < self.0.len() {
+            if self.0[index].payload().0 == payload {
+                return Some(index);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    #[inline]
+    fn get(&self, payload: u64) -> Option<&V> {
+        match self.position(payload) {
+            Some(index) => Some(&self.0[index]),
+            None => None,
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, payload: u64) -> Option<&mut V> {
+        match self.position(payload) {
+            Some(index) => Some(&mut self.0[index]),
+            None => None,
+        }
+    }
+
+    /// Stores `packet` under its own payload, returning the packet it replaces.
+    #[inline]
+    fn insert(&mut self, packet: V) -> Option<V> {
+        match self.position(packet.payload().0) {
+            Some(index) => Some(std::mem::replace(&mut self.0[index], packet)),
+            None => {
+                self.0.push(packet);
+                None
+            }
+        }
+    }
+
+    /// Removes `payload`'s packet. The last packet takes its place, and `resize` to a shorter
+    /// length drops the last entry.
+    #[inline]
+    fn remove(&mut self, payload: u64) -> Option<V> {
+        match self.position(payload) {
+            Some(index) => {
+                let last = self.0.len() - 1;
+                let removed = self.0[index];
+                self.0[index] = self.0[last];
+                self.0.resize(last, removed);
+                Some(removed)
+            }
+            None => None,
+        }
+    }
+}
+
 impl<V> Slab<V> {
-    fn with_buckets(buckets: usize) -> Self {
-        debug_assert!(buckets.is_power_of_two() && buckets >= 2);
+    /// An empty slab behind `FIRST_BUCKETS` empty buckets.
+    fn new() -> Self {
         Self {
-            buckets: vec![EMPTY_BUCKET; buckets],
-            shift: 64 - buckets.trailing_zeros(),
+            buckets: vec![EMPTY_BUCKET; FIRST_BUCKETS],
+            shift: FIRST_SHIFT,
             len: 0,
             slots: Vec::new(),
             free: NO_SLOT,
@@ -133,38 +204,40 @@ impl<V> Slab<V> {
         self.buckets[index] = Bucket { payload, slot };
     }
 
-    /// Doubles the index and re-places every bucket; the slab does not move.
+    /// Doubles the index and re-places every bucket in index order; the slab does not move.
     fn grow(&mut self) {
         let buckets = self.buckets.len() * 2;
         let old = std::mem::replace(&mut self.buckets, vec![EMPTY_BUCKET; buckets]);
-        self.shift = 64 - buckets.trailing_zeros();
-        for bucket in old {
+        self.shift -= 1;
+        let mut index = 0;
+        while index < old.len() {
+            let bucket = old[index];
             if bucket.slot != EMPTY {
                 self.place(bucket.payload, bucket.slot);
             }
-        }
-    }
-
-    #[inline]
-    fn full(slot: &Slot<V>) -> &V {
-        match slot {
-            Slot::Full(value) => value,
-            Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
+            index += 1;
         }
     }
 
     #[inline]
     fn get(&self, payload: u64) -> Option<&V> {
-        let bucket = self.buckets[self.find(payload)?];
-        Some(Self::full(&self.slots[bucket.slot as usize]))
+        match self.find(payload) {
+            Some(index) => match &self.slots[self.buckets[index].slot as usize] {
+                Slot::Full(value) => Some(value),
+                Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
+            },
+            None => None,
+        }
     }
 
     #[inline]
     fn get_mut(&mut self, payload: u64) -> Option<&mut V> {
-        let bucket = self.buckets[self.find(payload)?];
-        match &mut self.slots[bucket.slot as usize] {
-            Slot::Full(value) => Some(value),
-            Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
+        match self.find(payload) {
+            Some(index) => match &mut self.slots[self.buckets[index].slot as usize] {
+                Slot::Full(value) => Some(value),
+                Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
+            },
+            None => None,
         }
     }
 
@@ -181,12 +254,13 @@ impl<V> Slab<V> {
             self.grow();
         }
         let slot = if self.free == NO_SLOT {
-            let slot = u32::try_from(self.slots.len())
-                .ok()
-                .filter(|slot| *slot != EMPTY)
-                .expect("fewer than 2^32 - 1 resident packets");
+            let slot = self.slots.len();
+            assert!(
+                slot < EMPTY as usize,
+                "fewer than 2^32 - 1 resident packets"
+            );
             self.slots.push(Slot::Full(value));
-            slot
+            slot as u32
         } else {
             let slot = self.free;
             self.free = match std::mem::replace(&mut self.slots[slot as usize], Slot::Full(value)) {
@@ -202,44 +276,49 @@ impl<V> Slab<V> {
 
     #[inline]
     fn remove(&mut self, payload: u64) -> Option<V> {
-        let mut hole = self.find(payload)?;
-        let slot = self.buckets[hole].slot;
-        let value = match std::mem::replace(&mut self.slots[slot as usize], Slot::Vacant(self.free))
-        {
-            Slot::Full(value) => value,
-            Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
-        };
-        self.free = slot;
-        self.len -= 1;
-        // Backward-shift deletion: move later members of the probe run into the hole, unless a
-        // member's home bucket lies cyclically in (hole, next], where it must stay.
-        let mask = self.mask();
-        let mut next = (hole + 1) & mask;
-        while self.buckets[next].slot != EMPTY {
-            let home = bucket_of(self.buckets[next].payload, self.shift);
-            let stays = if hole <= next {
-                hole < home && home <= next
-            } else {
-                hole < home || home <= next
-            };
-            if !stays {
-                self.buckets[hole] = self.buckets[next];
-                hole = next;
+        match self.find(payload) {
+            Some(mut hole) => {
+                let slot = self.buckets[hole].slot;
+                let value = match std::mem::replace(
+                    &mut self.slots[slot as usize],
+                    Slot::Vacant(self.free),
+                ) {
+                    Slot::Full(value) => value,
+                    Slot::Vacant(_) => unreachable!("an indexed slot holds a packet"),
+                };
+                self.free = slot;
+                self.len -= 1;
+                // Backward-shift deletion: move later members of the probe run into the hole, unless a
+                // member's home bucket lies cyclically in (hole, next], where it must stay.
+                let mask = self.mask();
+                let mut next = (hole + 1) & mask;
+                while self.buckets[next].slot != EMPTY {
+                    let home = bucket_of(self.buckets[next].payload, self.shift);
+                    // Distances from the hole, cyclically: the home stays in (hole, next] when
+                    // its distance is positive and at most the next bucket's.
+                    let to_home = home.wrapping_sub(hole) & mask;
+                    let to_next = next.wrapping_sub(hole) & mask;
+                    if to_home == 0 || to_home > to_next {
+                        self.buckets[hole] = self.buckets[next];
+                        hole = next;
+                    }
+                    next = (next + 1) & mask;
+                }
+                self.buckets[hole] = EMPTY_BUCKET;
+                Some(value)
             }
-            next = (next + 1) & mask;
+            None => None,
         }
-        self.buckets[hole] = EMPTY_BUCKET;
-        Some(value)
     }
 }
 
 impl<V> Default for PacketStore<V> {
     fn default() -> Self {
-        Self(Repr::Small(Vec::new()))
+        Self(Repr::Small(Assoc(Vec::new())))
     }
 }
 
-impl<V: Resident> PacketStore<V> {
+impl<V: Resident + Copy> PacketStore<V> {
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -247,7 +326,7 @@ impl<V: Resident> PacketStore<V> {
     #[inline]
     pub(crate) fn get(&self, payload: &PayloadId) -> Option<&V> {
         match &self.0 {
-            Repr::Small(packets) => packets.iter().find(|packet| packet.payload() == *payload),
+            Repr::Small(list) => list.get(payload.0),
             Repr::Large(slab) => slab.get(payload.0),
         }
     }
@@ -263,9 +342,7 @@ impl<V: Resident> PacketStore<V> {
     #[inline]
     pub(crate) fn get_mut(&mut self, payload: &PayloadId) -> Option<&mut V> {
         match &mut self.0 {
-            Repr::Small(packets) => packets
-                .iter_mut()
-                .find(|packet| packet.payload() == *payload),
+            Repr::Small(list) => list.get_mut(payload.0),
             Repr::Large(slab) => slab.get_mut(payload.0),
         }
     }
@@ -275,22 +352,26 @@ impl<V: Resident> PacketStore<V> {
         self.get(payload).is_some()
     }
 
-    /// Stores `packet` under its own payload identity, returning the packet it replaces.
+    /// Stores `packet` under its own payload identity, returning the packet it replaces. The
+    /// packet that would make a small store exceed `SMALL_LIMIT` moves the store into a slab, in
+    /// list order.
     #[inline]
     pub(crate) fn insert(&mut self, packet: V) -> Option<V> {
         let payload = packet.payload();
         match &mut self.0 {
-            Repr::Small(packets) => {
-                if let Some(old) = packets.iter_mut().find(|old| old.payload() == payload) {
+            Repr::Small(list) => {
+                if list.0.len() < SMALL_LIMIT {
+                    return list.insert(packet);
+                }
+                if let Some(old) = list.get_mut(payload.0) {
                     return Some(std::mem::replace(old, packet));
                 }
-                if packets.len() < SMALL_LIMIT {
-                    packets.push(packet);
-                    return None;
-                }
-                let mut slab = Box::new(Slab::with_buckets(FIRST_BUCKETS));
-                for old in std::mem::take(packets) {
+                let mut slab = Box::new(Slab::new());
+                let mut index = 0;
+                while index < list.0.len() {
+                    let old = list.0[index];
                     slab.insert(old.payload().0, old);
+                    index += 1;
                 }
                 slab.insert(payload.0, packet);
                 self.0 = Repr::Large(slab);
@@ -303,17 +384,12 @@ impl<V: Resident> PacketStore<V> {
     #[inline]
     pub(crate) fn remove(&mut self, payload: &PayloadId) -> Option<V> {
         match &mut self.0 {
-            Repr::Small(packets) => {
-                let position = packets
-                    .iter()
-                    .position(|packet| packet.payload() == *payload)?;
-                Some(packets.swap_remove(position))
-            }
+            Repr::Small(list) => list.remove(payload.0),
             Repr::Large(slab) => {
                 let removed = slab.remove(payload.0);
                 if slab.len == 0 {
                     // Release the slab and its index: a queue owner that drained keeps nothing.
-                    self.0 = Repr::Small(Vec::new());
+                    self.0 = Repr::Small(Assoc(Vec::new()));
                 }
                 removed
             }
@@ -323,7 +399,7 @@ impl<V: Resident> PacketStore<V> {
     /// Every resident packet in ascending payload order: the one way out of the store.
     pub(crate) fn into_sorted(self) -> Vec<V> {
         let mut packets = match self.0 {
-            Repr::Small(packets) => packets,
+            Repr::Small(list) => list.0,
             Repr::Large(slab) => slab
                 .slots
                 .into_iter()
@@ -518,7 +594,7 @@ mod tests {
         }
         assert!(store.indexed_reader().is_none());
         assert!(
-            matches!(&store.0, Repr::Small(packets) if packets.capacity() == 0),
+            matches!(&store.0, Repr::Small(list) if list.0.capacity() == 0),
             "an empty store holds no slab and no buffer"
         );
         store.insert(Packet {

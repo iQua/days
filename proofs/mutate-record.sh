@@ -20,10 +20,10 @@ if [[ $selected == all || $selected == totals ]]; then
     'ArrivalDisposition::Admitted
     } else {' 'ArrivalDisposition::Dropped
     } else {' 'unsolved goals'
-  mutate store-mark "$record" Record.decided_marked \
+  mutate store-mark "$record" Record.decided_marked_at \
     'resident.descriptor.ecn_marked = true;' 'resident.descriptor.ecn_marked = false;' \
     'unsolved goals'
-  mutate record-unmarked "$record" Record.decided_marked \
+  mutate record-unmarked "$record" Record.decided_marked_at \
     'Ok(PacketDescriptor {
                 ecn_marked: true,
                 ..packet

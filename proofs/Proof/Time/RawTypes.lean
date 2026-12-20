@@ -143,7 +143,7 @@ inductive image.PacketKind where
 | CreditReturn : image.CreditReturnHeader → image.PacketKind
 
 /-- [days_executor::scalar::AqmTransitionAction]
-    Source: 'executor/src/scalar.rs', lines 87:0-91:1
+    Source: 'executor/src/scalar.rs', lines 88:0-92:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.AqmTransitionAction where
@@ -1202,6 +1202,50 @@ inductive model.TransitionHandler where
 | HostRetransmissionTimeout : model.TransitionHandler
 | HostPacingTimer : model.TransitionHandler
 
+/-- Trait declaration: [days_executor::packet_store::Resident]
+    Source: 'executor/src/packet_store.rs', lines 37:0-39:1 -/
+structure packet_store.Resident (Self : Type _) where
+  payload : Self → Result event.PayloadId
+
+/-- [days_executor::packet_store::Slot]
+    Source: 'executor/src/packet_store.rs', lines 78:0-82:1 -/
+@[discriminant isize]
+inductive packet_store.Slot (V : Type _) where
+| Full : V → packet_store.Slot V
+| Vacant : Std.U32 → packet_store.Slot V
+
+/-- [days_executor::packet_store::Bucket]
+    Source: 'executor/src/packet_store.rs', lines 68:0-71:1 -/
+structure packet_store.Bucket where
+  payload : Std.U64
+  slot : Std.U32
+
+/-- [days_executor::packet_store::Slab]
+    Source: 'executor/src/packet_store.rs', lines 84:0-93:1 -/
+structure packet_store.Slab (V : Type _) where
+  buckets : alloc.vec.Vec packet_store.Bucket
+  shift : Std.U32
+  len : Std.Usize
+  slots : alloc.vec.Vec (packet_store.Slot V)
+  free : Std.U32
+
+/-- [days_executor::packet_store::Assoc]
+    Source: 'executor/src/packet_store.rs', lines 65:0-65:24 -/
+@[reducible]
+def packet_store.Assoc (V : Type _) := alloc.vec.Vec V
+
+/-- [days_executor::packet_store::Repr]
+    Source: 'executor/src/packet_store.rs', lines 58:0-61:1 -/
+@[discriminant isize]
+inductive packet_store.Repr (V : Type _) where
+| Small : packet_store.Assoc V → packet_store.Repr V
+| Large : packet_store.Slab V → packet_store.Repr V
+
+/-- [days_executor::packet_store::PacketStore]
+    Source: 'executor/src/packet_store.rs', lines 56:0-56:42 -/
+@[reducible]
+def packet_store.PacketStore (V : Type _) := packet_store.Repr V
+
 /-- [days_executor::roce::window_bound::{closure}]
     Source: 'executor/src/roce.rs', lines 108:21-108:86 -/
 @[reducible]
@@ -1250,7 +1294,7 @@ structure scalar.pfc.egress.PortState (C : Type _) where
   busy : Option event.PayloadId
 
 /-- [days_executor::scalar::QueueAdmissionAction]
-    Source: 'executor/src/scalar.rs', lines 3004:0-3008:1 -/
+    Source: 'executor/src/scalar.rs', lines 2951:0-2955:1 -/
 @[discriminant isize]
 inductive scalar.QueueAdmissionAction where
 | Enqueue : scalar.QueueAdmissionAction
@@ -1258,7 +1302,7 @@ inductive scalar.QueueAdmissionAction where
 | Drop : scalar.QueueAdmissionAction
 
 /-- [days_executor::scalar::PfcFramePlan]
-    Source: 'executor/src/scalar.rs', lines 1356:0-1360:1 -/
+    Source: 'executor/src/scalar.rs', lines 1357:0-1361:1 -/
 structure scalar.PfcFramePlan where
   channel_index : Std.U32
   flow : event.FlowId
@@ -1285,7 +1329,7 @@ structure scalar.pfc.threshold.Trigger where
   bytes : Std.U64
 
 /-- [days_executor::scalar::ExecutionError]
-    Source: 'executor/src/scalar.rs', lines 183:0-315:1
+    Source: 'executor/src/scalar.rs', lines 184:0-316:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ExecutionError where
@@ -1407,7 +1451,7 @@ structure scalar.pfc.order.Lane (Self : Type _) where
   slices : Self → Result ((Slice Std.U64) × (Slice Std.U64))
 
 /-- [days_executor::scalar::PfcSelection]
-    Source: 'executor/src/scalar.rs', lines 1396:0-1401:1 -/
+    Source: 'executor/src/scalar.rs', lines 1397:0-1402:1 -/
 structure scalar.PfcSelection where
   position : Std.Usize
   packet : image.PacketDescriptor
@@ -1423,7 +1467,7 @@ structure scalar.pfc.host.Queue (Self : Type _) where
   remove : Self → Std.Usize → Result ((Option event.PayloadId) × Self)
 
 /-- [days_executor::scalar::ObservationMode]
-    Source: 'executor/src/scalar.rs', lines 113:0-117:1
+    Source: 'executor/src/scalar.rs', lines 114:0-118:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ObservationMode where
@@ -1453,7 +1497,7 @@ inductive scalar.pfc.egress.Suffix where
   scalar.pfc.egress.Suffix
 
 /-- [days_executor::scalar::ChildEmission]
-    Source: 'executor/src/scalar.rs', lines 1348:0-1353:1 -/
+    Source: 'executor/src/scalar.rs', lines 1349:0-1354:1 -/
 structure scalar.ChildEmission where
   target : event.NodeId
   kind : event.EventKind
@@ -1525,12 +1569,12 @@ def scalar.pfc.Response.finish.closure :=
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
 /-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3461:37-3461:60 -/
+    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
 @[reducible]
 def scalar.roce_sender_record.closure_1 := Unit
 
 /-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3460:44-3460:74 -/
+    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
 @[reducible]
 def scalar.roce_sender_record.closure := Unit
 
@@ -1699,7 +1743,7 @@ structure scalar.queue.Waiting (Self : Type _) where
   put : Self → Std.Usize → event.PayloadId → Result Self
 
 /-- [days_executor::scalar::ecn_ramp_action::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3081:8-3081:69 -/
+    Source: 'executor/src/scalar.rs', lines 3028:8-3028:69 -/
 def scalar.ecn_ramp_action.closure := Std.U64 × Std.U64 × Std.U64 × Std.U64
 
 /-- [days_executor::scalar::queue::arrive::{closure}]
@@ -1709,7 +1753,7 @@ def scalar.queue.arrive.closure (K : Type _) (C : Type _) (T2 : Type _) :=
   image.PacketDescriptor × Std.U64 × event.Event × Std.U64
 
 /-- [days_executor::scalar::AqmTransitionRecord]
-    Source: 'executor/src/scalar.rs', lines 97:0-109:1
+    Source: 'executor/src/scalar.rs', lines 98:0-110:1
     Visibility: public -/
 structure scalar.AqmTransitionRecord where
   key : event.EventKey
@@ -1724,7 +1768,7 @@ structure scalar.AqmTransitionRecord where
   action : scalar.AqmTransitionAction
 
 /-- [days_executor::scalar::ResidentPacket]
-    Source: 'executor/src/scalar.rs', lines 1314:0-1319:1 -/
+    Source: 'executor/src/scalar.rs', lines 1315:0-1320:1 -/
 structure scalar.ResidentPacket where
   descriptor : image.PacketDescriptor
   source_time_ns : Option Std.U64
@@ -1732,7 +1776,7 @@ structure scalar.ResidentPacket where
   terminal : Bool
 
 /-- [days_executor::scalar::RunSummary]
-    Source: 'executor/src/scalar.rs', lines 121:0-134:1
+    Source: 'executor/src/scalar.rs', lines 122:0-135:1
     Visibility: public -/
 structure scalar.RunSummary where
   sourced_packets : Std.U128
@@ -1749,7 +1793,7 @@ structure scalar.RunSummary where
   feedback_bytes : Std.U128
 
 /-- [days_executor::scalar::ArrivalDisposition]
-    Source: 'executor/src/scalar.rs', lines 31:0-36:1
+    Source: 'executor/src/scalar.rs', lines 32:0-37:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ArrivalDisposition where
@@ -1759,7 +1803,7 @@ inductive scalar.ArrivalDisposition where
 | Feedback : scalar.ArrivalDisposition
 
 /-- [days_executor::scalar::PacketArrivalObservation]
-    Source: 'executor/src/scalar.rs', lines 48:0-52:1
+    Source: 'executor/src/scalar.rs', lines 49:0-53:1
     Visibility: public -/
 structure scalar.PacketArrivalObservation where
   payload : event.PayloadId
@@ -1767,7 +1811,7 @@ structure scalar.PacketArrivalObservation where
   disposition : scalar.ArrivalDisposition
 
 /-- [days_executor::scalar::PacketDeparture]
-    Source: 'executor/src/scalar.rs', lines 40:0-44:1
+    Source: 'executor/src/scalar.rs', lines 41:0-45:1
     Visibility: public -/
 structure scalar.PacketDeparture where
   payload : event.PayloadId
@@ -1792,6 +1836,17 @@ structure scalar.record.Sink (Self : Type _) where
   completed : Self → event.NodeId → event.EventKey →
     image.PacketDescriptor → Result ((core.result.Result Unit
     scalar.ExecutionError) × Self)
+
+/-- Trait declaration: [days_executor::scalar::residency::Store]
+    Source: 'executor/src/scalar/residency.rs', lines 12:0-17:1 -/
+structure scalar.residency.Store (Self : Type _) where
+  contains : Self → event.PayloadId → Result Bool
+  get_mut : Self → event.PayloadId → Result ((Option scalar.ResidentPacket)
+    × (Option scalar.ResidentPacket → Self))
+  insert : Self → scalar.ResidentPacket → Result ((Option
+    scalar.ResidentPacket) × Self)
+  remove : Self → event.PayloadId → Result ((Option scalar.ResidentPacket)
+    × Self)
 
 /-- [days_executor::scalar::round_robin::Before]
     Source: 'executor/src/scalar/round_robin.rs', lines 148:0-151:1 -/

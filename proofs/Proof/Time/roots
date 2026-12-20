@@ -125,6 +125,17 @@ scalar::wfq::lookup
 scalar::wfq::listing
 validate::wfq::bypassed_priorities
 validate::wfq::route
+packet_store::PacketStore::new
+packet_store::PacketStore::get
+packet_store::PacketStore::get_mut
+packet_store::PacketStore::contains_key
+packet_store::PacketStore::insert
+packet_store::PacketStore::remove
+scalar::residency::enter
+scalar::residency::start
+scalar::residency::finish
+scalar::residency::terminal
+--start-from={impl crate::scalar::residency::Store for _}
 model::DrrSchedulerState::from_weights
 model::WrrSchedulerState::new
 scalar::round_robin::serve
