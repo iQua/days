@@ -98,7 +98,11 @@ def FeedbackRefines (parent : Event) (node : NodeId) (flow : FlowId) (g : FlowGe
       source g' d'.controller d'.rate = spec.1 ∧ out.map record = spec.2 ∧
       (∀ x, out = some x → x.key = parent.key ∧ x.node = node ∧ x.flow = flow) ∧
       d'.controller.config = d.controller.config ∧ d'.cnp_size_bytes = d.cnp_size_bytes ∧
-      d'.rate = { d.rate with rate_numerator_bits_per_second := d'.controller.current_rate_bps }
+      d'.rate = { d.rate with rate_numerator_bits_per_second := d'.controller.current_rate_bps } ∧
+      g'.flow = g.flow ∧ g'.packets_emitted = g.packets_emitted ∧
+      g'.bytes_emitted = g.bytes_emitted ∧ g'.rng_state = g.rng_state ∧
+      g'.next_emission.payload = g.next_emission.payload ∧
+      g'.next_emission.departure_time_ns = g.next_emission.departure_time_ns
   | .Err e => e = .CounterOverflow node
 
 theorem feedback_scheduled (parent : Event) (node : NodeId) (flow : FlowId)
@@ -162,7 +166,7 @@ theorem feedback_scheduled (parent : Event) (node : NodeId) (flow : FlowId)
           not_false_eq_true, Bool.false_eq_true, ↓reduceIte, hof, uncurry, hrate, bne_self_eq_false,
           hrec]
         rw [← hstatus]
-      refine ⟨{ d with controller := t }, rfl, ?_, ?_, ?_, htc, rfl, ?_⟩
+      refine ⟨{ d with controller := t }, rfl, ?_, ?_, ?_, htc, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · rw [hsp]
         simp only [source, hsender g' d.rate rfl rfl rfl rfl, SourceProof.next, hv1, g']
         have : (state t).currentRateBps = d.controller.current_rate_bps.val := by
@@ -191,7 +195,8 @@ theorem feedback_scheduled (parent : Event) (node : NodeId) (flow : FlowId)
       have hfr := fbGen_frame g d t v (if P = .scheduled then .Scheduled else .Blocked)
         { d.rate with rate_numerator_bits_per_second := t.current_rate_bps }
       refine ⟨{ d with controller := t, rate := { d.rate with rate_numerator_bits_per_second := t.current_rate_bps } },
-        hfr.2.2.2.2.2.2, ?_, ?_, ?_, htc, rfl, rfl⟩
+        hfr.2.2.2.2.2.2, ?_, ?_, ?_, htc, rfl, rfl, hfr.1, hfr.2.1, hfr.2.2.1, hfr.2.2.2.1,
+        hfr.2.2.2.2.1, hfr.2.2.2.2.2.1⟩
       · rw [src_changed g d t v P { d.rate with rate_numerator_bits_per_second := t.current_rate_bps } hPv hv1 rfl rfl, spec_src_eq, hrt, hP]
       · simp only [source]; rfl
       · intro x hx; cases hx; exact ⟨rfl, rfl, rfl⟩
@@ -258,7 +263,7 @@ theorem feedback_blocked (parent : Event) (node : NodeId) (flow : FlowId)
           not_false_eq_true, Bool.false_eq_true, ↓reduceIte, hof, uncurry, hrate, bne_self_eq_false,
           hrec]
         rw [← hstatus]
-      refine ⟨{ d with controller := t }, rfl, ?_, ?_, ?_, htc, rfl, ?_⟩
+      refine ⟨{ d with controller := t }, rfl, ?_, ?_, ?_, htc, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · rw [hsp]
         simp only [source, hsender g' d.rate rfl rfl rfl rfl, SourceProof.next, hv1, g']
         have : (state t).currentRateBps = d.controller.current_rate_bps.val := by
@@ -287,7 +292,8 @@ theorem feedback_blocked (parent : Event) (node : NodeId) (flow : FlowId)
       have hfr := fbGen_frame g d t v (if P = .scheduled then .Scheduled else .Blocked)
         { d.rate with rate_numerator_bits_per_second := t.current_rate_bps }
       refine ⟨{ d with controller := t, rate := { d.rate with rate_numerator_bits_per_second := t.current_rate_bps } },
-        hfr.2.2.2.2.2.2, ?_, ?_, ?_, htc, rfl, rfl⟩
+        hfr.2.2.2.2.2.2, ?_, ?_, ?_, htc, rfl, rfl, hfr.1, hfr.2.1, hfr.2.2.1, hfr.2.2.2.1,
+        hfr.2.2.2.2.1, hfr.2.2.2.2.2.1⟩
       · rw [src_changed g d t v P { d.rate with rate_numerator_bits_per_second := t.current_rate_bps } hPv hv1 rfl rfl, spec_src_eq, hrt, hP]
       · simp only [source]; rfl
       · intro x hx; cases hx; exact ⟨rfl, rfl, rfl⟩
@@ -334,7 +340,7 @@ theorem feedback_frozen (parent : Event) (node : NodeId) (flow : FlowId)
         simp only [lift, e1, bind_ok, core.option.Option.ok_or,
           core.result.Result.Insts.CoreOpsTry.branch, kind, hstatus, SourceProof.ne_status,
           SourceProof.status, ne_eq, reduceCtorEq, not_false_eq_true, decide_true, ↓reduceIte]
-      refine ⟨d, kind, ?_, ?_, by simp, rfl, rfl, ?_⟩
+      refine ⟨d, kind, ?_, ?_, by simp, rfl, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · simp [source, DcqcnHostSpec.feedback, DcqcnHostSpec.pending, SourceProof.next, hstatus,
           SourceProof.status, SourceProof.sender, hv1]
       · simp [DcqcnHostSpec.feedback, DcqcnHostSpec.pending, source, SourceProof.next, hstatus,

@@ -26,8 +26,9 @@ imported checkpoints.
   mirror becomes the new current rate, and the pending tick's status is the
   specification's prediction at the new rate (`DcqcnHostSpec.feedback`,
   through `dcqcn_tick_status`: `tick_status_eq`, `predict_eq`); the record
-  is the feedback row. A finished or stopped flow is frozen. `Err` is a
-  counter overflow.
+  is the feedback row. The flow, counts, random state, payload and departure
+  are unchanged. A finished or stopped flow is frozen. `Err` is a counter
+  overflow.
 - `tick_refines` runs the extracted pacing tick (`scalar::dcqcn::tick`) on an
   `Admitted` generator due at the event (`TickDue`) whose token is the next
   packet. It is `DcqcnHostSpec.tick`: the controller advance at `now + 1`
@@ -83,8 +84,7 @@ step theorem's; its replay over all rows is LeanGuard's
   (`validate::dcqcn::sender`, `controller_state`) implies `Admitted` and the
   tick's room; preservation of `Admitted` by the tick and the feedback
   (its parts: `successors_valid` for the controller, `Rate.tick_consistent`
-  for the pacer); the frame facts of the feedback step (flow, payload,
-  departure) stated as a theorem.
+  for the pacer).
 - **Open (R2):** the num-bigint tick bounds `remaining_rate_pacing_ticks`,
   `rate_packets_within_ticks` and `rate_payload_allocations` against
   `SourceSpec.Rate.RemainingTicks`.
