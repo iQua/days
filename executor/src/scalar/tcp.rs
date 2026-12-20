@@ -20,14 +20,14 @@ pub(super) fn initial(
         flow: packet.flow,
         payload: packet.id,
     };
-    let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
+    let FlowGeneratorKind::Tcp(mut sender) = generator.kind else {
         return Err(unexpected);
     };
     let emission = generator.next_emission;
     if emission.status != GeneratorStatus::Scheduled
         || emission.payload != packet.id
         || emission.departure_time_ns != now
-        || header.sequence != tcp.next_sequence
+        || header.sequence != sender.next_sequence
         || header.sent_time_ns != now
         || header.retransmission
     {
@@ -35,11 +35,11 @@ pub(super) fn initial(
     }
     generator.packets_emitted = add(node, generator.packets_emitted, 1)?;
     generator.bytes_emitted = add(node, generator.bytes_emitted, packet.size_bytes)?;
-    tcp.next_sequence = add(node, tcp.next_sequence, packet.size_bytes)?;
-    tcp.bytes_in_flight = add(node, tcp.bytes_in_flight, packet.size_bytes)?;
-    tcp.last_attempt = packet.id;
+    sender.next_sequence = add(node, sender.next_sequence, packet.size_bytes)?;
+    sender.bytes_in_flight = add(node, sender.bytes_in_flight, packet.size_bytes)?;
+    sender.last_attempt = packet.id;
     generator.next_emission.status = GeneratorStatus::Blocked;
-    store(generator, tcp);
+    store(generator, sender);
     *sourced = add(node, *sourced, 1)?;
     Ok(())
 }
@@ -51,10 +51,10 @@ fn add(node: NodeId, n: u64, delta: u64) -> Result<u64, ExecutionError> {
 }
 
 #[inline(always)]
-fn store(generator: &mut FlowGeneratorState, tcp: TcpGenerator) {
-    generator.feedback.outstanding_bytes = tcp.bytes_in_flight;
-    generator.feedback.unacknowledged_bytes = tcp.bytes_in_flight;
-    generator.kind = FlowGeneratorKind::Tcp(tcp);
+fn store(generator: &mut FlowGeneratorState, sender: TcpGenerator) {
+    generator.feedback.outstanding_bytes = sender.bytes_in_flight;
+    generator.feedback.unacknowledged_bytes = sender.bytes_in_flight;
+    generator.kind = FlowGeneratorKind::Tcp(sender);
 }
 
 /// The collective stage observes only bytes newly covered by the contiguous prefix.
@@ -133,17 +133,18 @@ struct Action {
 }
 
 #[inline(always)]
-fn progress(tcp: &mut TcpGenerator, ack: u64, now: u64, echo: u64) -> Action {
-    let bytes = ack - tcp.highest_ack;
-    let flight = tcp.bytes_in_flight;
+fn progress(sender: &mut TcpGenerator, ack: u64, now: u64, echo: u64) -> Action {
+    let bytes = ack - sender.highest_ack;
+    let flight = sender.bytes_in_flight;
     let sample = now.saturating_sub(echo).max(1);
-    tcp.rto_ns = crate::tcp::update_rto_ns(&mut tcp.srtt_ns, &mut tcp.rtt_var_ns, sample);
-    tcp.control.on_new_ack(bytes, now, sample, flight, ack);
-    tcp.bytes_in_flight = flight.saturating_sub(bytes);
-    tcp.highest_ack = ack;
-    tcp.duplicate_acks = 0;
-    tcp.recovery_high_sequence = tcp.control.recovery_high_sequence();
-    let partial = tcp.control.phase() == TcpPhase::FastRecovery && ack < tcp.recovery_high_sequence;
+    sender.rto_ns = crate::tcp::update_rto_ns(&mut sender.srtt_ns, &mut sender.rtt_var_ns, sample);
+    sender.control.on_new_ack(bytes, now, sample, flight, ack);
+    sender.bytes_in_flight = flight.saturating_sub(bytes);
+    sender.highest_ack = ack;
+    sender.duplicate_acks = 0;
+    sender.recovery_high_sequence = sender.control.recovery_high_sequence();
+    let partial =
+        sender.control.phase() == TcpPhase::FastRecovery && ack < sender.recovery_high_sequence;
     Action {
         input: Some(TcpTransitionInput::NewAck {
             acknowledged_bytes: bytes,
@@ -152,41 +153,47 @@ fn progress(tcp: &mut TcpGenerator, ack: u64, now: u64, echo: u64) -> Action {
             acknowledgment: ack,
         }),
         retry: partial.then_some(ack),
-        fill: ack < tcp.total_bytes,
-        superseded: tcp.active_timer.take(),
+        fill: ack < sender.total_bytes,
+        superseded: sender.active_timer.take(),
     }
 }
 
 #[inline(always)]
-fn duplicate(tcp: &mut TcpGenerator, now: u64) -> Action {
-    let flight = tcp.bytes_in_flight;
-    let enter = tcp.control.on_duplicate_ack(flight, now);
-    tcp.duplicate_acks = tcp.control.duplicate_acks();
+fn duplicate(sender: &mut TcpGenerator, now: u64) -> Action {
+    let flight = sender.bytes_in_flight;
+    let enter = sender.control.on_duplicate_ack(flight, now);
+    sender.duplicate_acks = sender.control.duplicate_acks();
     if enter {
-        tcp.recovery_high_sequence = tcp.next_sequence;
-        tcp.control.set_recovery_high_sequence(tcp.next_sequence);
+        sender.recovery_high_sequence = sender.next_sequence;
+        sender
+            .control
+            .set_recovery_high_sequence(sender.next_sequence);
     }
     Action {
         input: Some(TcpTransitionInput::DuplicateAck {
             flight_size_bytes: flight,
-            recovery_high_sequence: tcp.next_sequence,
+            recovery_high_sequence: sender.next_sequence,
         }),
-        retry: enter.then_some(tcp.highest_ack),
-        fill: !enter && tcp.control.phase() == TcpPhase::FastRecovery,
-        superseded: if enter { tcp.active_timer.take() } else { None },
+        retry: enter.then_some(sender.highest_ack),
+        fill: !enter && sender.control.phase() == TcpPhase::FastRecovery,
+        superseded: if enter {
+            sender.active_timer.take()
+        } else {
+            None
+        },
     }
 }
 
 #[inline(always)]
-fn acknowledge(tcp: &mut TcpGenerator, header: TcpAckHeader, now: u64) -> Action {
-    let ack = header.acknowledgment.min(tcp.next_sequence);
-    if ack > tcp.highest_ack {
-        progress(tcp, ack, now, header.echoed_sent_time_ns)
-    } else if ack == tcp.highest_ack
-        && tcp.highest_ack < tcp.total_bytes
-        && tcp.bytes_in_flight != 0
+fn acknowledge(sender: &mut TcpGenerator, header: TcpAckHeader, now: u64) -> Action {
+    let ack = header.acknowledgment.min(sender.next_sequence);
+    if ack > sender.highest_ack {
+        progress(sender, ack, now, header.echoed_sent_time_ns)
+    } else if ack == sender.highest_ack
+        && sender.highest_ack < sender.total_bytes
+        && sender.bytes_in_flight != 0
     {
-        duplicate(tcp, now)
+        duplicate(sender, now)
     } else {
         Action {
             input: None,
@@ -214,13 +221,13 @@ pub(super) fn feedback(
     is_stage: bool,
     generator: &mut FlowGeneratorState,
 ) -> Result<Feedback, ExecutionError> {
-    let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
+    let FlowGeneratorKind::Tcp(mut sender) = generator.kind else {
         return Err(ExecutionError::UnknownGenerator { node, flow });
     };
     apply_generator_feedback(generator, node)?;
-    let before = tcp.control;
-    let action = acknowledge(&mut tcp, header, key.time_ns);
-    store(generator, tcp);
+    let before = sender.control;
+    let action = acknowledge(&mut sender, header, key.time_ns);
+    store(generator, sender);
     let through = match action.input {
         Some(TcpTransitionInput::NewAck { acknowledgment, .. }) => Some(acknowledgment),
         _ => None,
@@ -229,10 +236,10 @@ pub(super) fn feedback(
         key,
         node,
         flow,
-        mss_bytes: tcp.mss_bytes,
+        mss_bytes: sender.mss_bytes,
         input,
         before,
-        after: tcp.control,
+        after: sender.control,
     });
     // A scheduled packet owns next_sequence until its event. An earlier hole
     // can still be retried, without refilling or replacing that reservation.
@@ -251,7 +258,7 @@ pub(super) fn feedback(
         superseded: action.superseded,
         transition,
         request,
-        stage_completed: is_stage && through.is_some_and(|ack| ack >= tcp.total_bytes),
+        stage_completed: is_stage && through.is_some_and(|ack| ack >= sender.total_bytes),
     })
 }
 
@@ -291,43 +298,46 @@ pub(super) fn commit(
 fn timeout(
     generator: &mut FlowGeneratorState,
     node: NodeId,
-    event: Event,
+    expiry: Event,
 ) -> Option<(FlowId, u64, TcpTransitionRecord)> {
-    let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
+    let FlowGeneratorKind::Tcp(mut sender) = generator.kind else {
         return None;
     };
-    let Some(timer) = tcp.active_timer else {
+    let Some(timer) = sender.active_timer else {
         return None;
     };
-    if timer.attempt != event.payload || timer.deadline_ns != event.key.time_ns {
+    if timer.attempt != expiry.payload || timer.deadline_ns != expiry.key.time_ns {
         return None;
     }
-    tcp.active_timer = None;
-    let before = tcp.control;
-    tcp.control
-        .on_timeout(tcp.bytes_in_flight, event.key.time_ns);
-    tcp.duplicate_acks = 0;
-    tcp.recovery_high_sequence = tcp.next_sequence;
-    tcp.control.set_recovery_high_sequence(tcp.next_sequence);
-    tcp.rto_ns = timer
+    sender.active_timer = None;
+    let before = sender.control;
+    sender
+        .control
+        .on_timeout(sender.bytes_in_flight, expiry.key.time_ns);
+    sender.duplicate_acks = 0;
+    sender.recovery_high_sequence = sender.next_sequence;
+    sender
+        .control
+        .set_recovery_high_sequence(sender.next_sequence);
+    sender.rto_ns = timer
         .rto_ns
         .saturating_add(timer.rto_ns)
         .min(crate::tcp::MAX_RTO_NS);
-    generator.kind = FlowGeneratorKind::Tcp(tcp);
+    generator.kind = FlowGeneratorKind::Tcp(sender);
     Some((
         generator.flow,
-        tcp.highest_ack,
+        sender.highest_ack,
         TcpTransitionRecord {
-            key: event.key,
+            key: expiry.key,
             node,
             flow: generator.flow,
-            mss_bytes: tcp.mss_bytes,
+            mss_bytes: sender.mss_bytes,
             input: TcpTransitionInput::Timeout {
-                flight_size_bytes: tcp.bytes_in_flight,
-                recovery_high_sequence: tcp.next_sequence,
+                flight_size_bytes: sender.bytes_in_flight,
+                recovery_high_sequence: sender.next_sequence,
             },
             before,
-            after: tcp.control,
+            after: sender.control,
         },
     ))
 }
@@ -338,11 +348,11 @@ fn timeout(
 pub(super) fn expire(
     generators: &mut [FlowGeneratorState],
     node: NodeId,
-    event: Event,
+    expiry: Event,
 ) -> Option<(FlowId, u64, TcpTransitionRecord)> {
     let mut i = 0;
     while i < generators.len() {
-        let hit = timeout(&mut generators[i], node, event);
+        let hit = timeout(&mut generators[i], node, expiry);
         if hit.is_some() {
             return hit;
         }
@@ -403,16 +413,18 @@ impl Source {
 /// CUBIC saves fractional window credit for the next complete segment or tail.
 /// Reno can spend the credit on a shorter segment now.
 #[inline(always)]
-fn allowance(tcp: &TcpGenerator) -> u64 {
-    let room = tcp
+fn allowance(sender: &TcpGenerator) -> u64 {
+    let room = sender
         .control
-        .cwnd_bytes(tcp.mss_bytes)
-        .saturating_sub(tcp.bytes_in_flight);
-    if room == 0 || tcp.next_sequence >= tcp.total_bytes {
+        .cwnd_bytes(sender.mss_bytes)
+        .saturating_sub(sender.bytes_in_flight);
+    if room == 0 || sender.next_sequence >= sender.total_bytes {
         return 0;
     }
-    let segment = tcp.mss_bytes.min(tcp.total_bytes - tcp.next_sequence);
-    if segment > room && matches!(tcp.control, TcpCongestionControl::Cubic(_)) {
+    let segment = sender
+        .mss_bytes
+        .min(sender.total_bytes - sender.next_sequence);
+    if segment > room && matches!(sender.control, TcpCongestionControl::Cubic(_)) {
         return 0;
     }
     segment.min(room)
@@ -421,27 +433,27 @@ fn allowance(tcp: &TcpGenerator) -> u64 {
 #[inline(always)]
 fn fill(
     source: Source,
-    tcp: &mut TcpGenerator,
+    sender: &mut TcpGenerator,
     cursor: &mut u64,
     count: &mut u64,
     bytes: &mut u64,
     packets: &mut Vec<PacketDescriptor>,
 ) -> Result<(), ExecutionError> {
     loop {
-        let size = allowance(tcp);
+        let size = allowance(sender);
         if size == 0 {
             return Ok(());
         }
         let id = allocate(source.node, source.nodes, cursor)?;
-        let sequence = tcp.next_sequence;
-        tcp.next_sequence = add(source.node, sequence, size)?;
-        tcp.bytes_in_flight = add(source.node, tcp.bytes_in_flight, size)?;
-        tcp.last_attempt = id;
+        let sequence = sender.next_sequence;
+        sender.next_sequence = add(source.node, sequence, size)?;
+        sender.bytes_in_flight = add(source.node, sender.bytes_in_flight, size)?;
+        sender.last_attempt = id;
         *count = add(source.node, *count, 1)?;
         *bytes = add(source.node, *bytes, size)?;
         packets.push(source.data(id, sequence, size, false));
         // A recovery duplicate or partial ACK permits one fresh segment.
-        if tcp.control.phase() == TcpPhase::FastRecovery {
+        if sender.control.phase() == TcpPhase::FastRecovery {
             return Ok(());
         }
     }
@@ -450,25 +462,25 @@ fn fill(
 #[inline(always)]
 fn arm(
     source: Source,
-    tcp: &mut TcpGenerator,
+    sender: &mut TcpGenerator,
     reserved: bool,
 ) -> Result<Option<TcpTimerState>, ExecutionError> {
-    if reserved || tcp.active_timer.is_some() || tcp.bytes_in_flight == 0 {
+    if reserved || sender.active_timer.is_some() || sender.bytes_in_flight == 0 {
         return Ok(None);
     }
-    tcp.timer_generation = add(source.node, tcp.timer_generation, 1)?;
+    sender.timer_generation = add(source.node, sender.timer_generation, 1)?;
     let deadline_ns = source
         .now
-        .checked_add(tcp.rto_ns)
+        .checked_add(sender.rto_ns)
         .ok_or(ExecutionError::GeneratorTimeOverflow(source.flow))?;
     let timer = TcpTimerState {
-        attempt: tcp.last_attempt,
-        sequence: tcp.highest_ack,
+        attempt: sender.last_attempt,
+        sequence: sender.highest_ack,
         deadline_ns,
-        generation: tcp.timer_generation,
-        rto_ns: tcp.rto_ns,
+        generation: sender.timer_generation,
+        rto_ns: sender.rto_ns,
     };
-    tcp.active_timer = Some(timer);
+    sender.active_timer = Some(timer);
     Ok(Some(timer))
 }
 
@@ -482,7 +494,7 @@ pub(super) fn prepare(
     fill_window: bool,
     reserved: bool,
 ) -> Result<TcpSendPlan, ExecutionError> {
-    let FlowGeneratorKind::Tcp(mut tcp) = generator.kind else {
+    let FlowGeneratorKind::Tcp(mut sender) = generator.kind else {
         return Err(ExecutionError::UnknownGenerator {
             node: source.node,
             flow: source.flow,
@@ -490,31 +502,31 @@ pub(super) fn prepare(
     };
     let mut packets = Vec::new();
     if let Some((sequence, size)) = retry {
-        if sequence < tcp.total_bytes {
+        if sequence < sender.total_bytes {
             let id = allocate(source.node, source.nodes, cursor)?;
-            tcp.last_attempt = id;
+            sender.last_attempt = id;
             packets.push(source.data(id, sequence, size, true));
         }
     }
     if fill_window {
         fill(
             source,
-            &mut tcp,
+            &mut sender,
             cursor,
             &mut generator.packets_emitted,
             &mut generator.bytes_emitted,
             &mut packets,
         )?;
     }
-    let timer = arm(source, &mut tcp, reserved)?;
+    let timer = arm(source, &mut sender, reserved)?;
     if !reserved {
-        generator.next_emission.status = if tcp.highest_ack >= tcp.total_bytes {
+        generator.next_emission.status = if sender.highest_ack >= sender.total_bytes {
             GeneratorStatus::Finished
         } else {
             GeneratorStatus::Blocked
         };
     }
-    store(generator, tcp);
+    store(generator, sender);
     *sourced = add(
         source.node,
         *sourced,

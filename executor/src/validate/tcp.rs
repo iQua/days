@@ -153,27 +153,27 @@ pub(super) fn include_instant(first: &mut Option<u64>, time: u64, stop: u64) -> 
 /// An ACK occupies a serialized slot if the transmission predates the first
 /// pending instant or the image contains its exact completion sibling.
 pub(super) fn serialized(
-    event: crate::Event,
+    arrival: crate::Event,
     propagation: u64,
     first: u64,
     lookup: impl FnOnce(crate::EventKey) -> Option<crate::Event>,
 ) -> bool {
-    let completion = event.key.time_ns.saturating_sub(propagation);
+    let completion = arrival.key.time_ns.saturating_sub(propagation);
     if completion <= first {
         return true;
     }
-    let Some(origin_seq) = event.key.origin_seq.checked_sub(1) else {
+    let Some(origin_seq) = arrival.key.origin_seq.checked_sub(1) else {
         return false;
     };
     let key = crate::EventKey {
         time_ns: completion,
         phase: crate::event_phase(crate::EventKind::TxComplete),
-        origin_node: event.key.origin_node,
+        origin_node: arrival.key.origin_node,
         origin_seq,
     };
     match lookup(key) {
         Some(sibling) => {
-            sibling.kind == crate::EventKind::TxComplete && sibling.payload == event.payload
+            sibling.kind == crate::EventKind::TxComplete && sibling.payload == arrival.payload
         }
         None => false,
     }
