@@ -22,7 +22,7 @@ structure Acted (g : FlowGeneratorState) (r : RoceGenerator) (h : RoceAckHeader)
   update : frontier r h < r.pacer.total_bytes.val → EchoUpdate (controlled r c) d (feed r h)
   view : (state d, counts k) = controlAt g r h now
 
-theorem action_refines (steps : ControllerSteps) (g : FlowGeneratorState)
+theorem action_refines (g : FlowGeneratorState)
     (r : RoceGenerator) (h : RoceAckHeader) (now : U64) (ready : Ready r) :
     ∃ a c d k, Acted g r h now a c d k := by
   obtain ⟨a, c, prior⟩ := prior_refines r now ready
@@ -30,7 +30,7 @@ theorem action_refines (steps : ControllerSteps) (g : FlowGeneratorState)
   unfold controlAt at spec
   by_cases done : freeze r h = true
   · obtain ⟨live, bound, _⟩ := (freeze_iff r h).mp done
-    obtain ⟨b, d, k, run, fix, alpha, plus, _, view⟩ := call_edge steps ready prior live true
+    obtain ⟨b, d, k, run, fix, alpha, plus, _, view⟩ := call_edge ready prior live true
     refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_, ?_⟩
     · rw [Action, ite_eq_left done]
       exact ⟨b, run, plus⟩
@@ -41,7 +41,7 @@ theorem action_refines (steps : ControllerSteps) (g : FlowGeneratorState)
   rw [ite_eq_right done] at spec
   by_cases fed : feed r h = true
   · have live := ((feed_iff r h).mp fed).2.1
-    obtain ⟨b, d, k, run, fix, alpha, plus, one, view⟩ := call_edge steps ready prior live false
+    obtain ⟨b, d, k, run, fix, alpha, plus, one, view⟩ := call_edge ready prior live false
     refine ⟨a, c, d, k, prior, ?_, fix, alpha, ?_, ?_⟩
     · rw [Action, ite_eq_right done, ite_eq_left fed]
       exact ⟨b, run, plus⟩

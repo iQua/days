@@ -96,13 +96,12 @@ imports. [Registration](group.toml) lists the checked results.
   the timeout child. The handler hands the DATA descriptor to the
   egress after those calls. The history sink, stage effects, actual
   future-event list and serialization of records remain outside
-  these equations. The response proof uses the two controller edges
-  in [Signal](Signal.lean). One interface remains open.
-  `ControllerSteps` requires two DCQCN refinements, for `on_feedback`
-  and `settle` at a valid configuration with `alpha ≤ alphaOne`.
-  The feedback composition is conditional on this interface. H2
-  owns these controller steps. The transport proofs and concrete
-  feedback witness do not assume a new axiom.
+  these equations.
+  [Reaction](Reaction.lean) checks the two DCQCN controller operations
+  used in [Signal](Signal.lean) against LeanGuard. [Action](Action.lean)
+  composes these with the exclusive prefix. The proofs use a valid
+  configuration and the alpha bound from the admitted controller.
+  H2 owns the separate DCQCN host and CNP handling.
 
 ## LeanGuard replay
 

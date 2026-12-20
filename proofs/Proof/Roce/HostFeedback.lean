@@ -13,7 +13,7 @@ open PfcControl.HostRole (frozen)
 
 open PfcControl.Grid (senderView)
 
-theorem host_feedback_refines (steps : ControllerSteps) (g : FlowGeneratorState)
+theorem host_feedback_refines (g : FlowGeneratorState)
     (r : RoceGenerator) (p : PacketDescriptor) (h : RoceAckHeader) (nack : Bool)
     (parent : Event) (stop : U64) (full : Bool)
     (ready : Ready r) (floor : floorOk g r) (maximum : variableOk r)
@@ -38,7 +38,7 @@ theorem host_feedback_refines (steps : ControllerSteps) (g : FlowGeneratorState)
   obtain ⟨n, count, vn⟩ := hc
   obtain ⟨before, snapshot, view⟩ := PfcControl.HostRole.snapshot_refines full (note g n) r
   obtain ⟨x, c, d, y, act⟩ :=
-    action_refines steps (note g n) r h parent.key.time_ns ready
+    action_refines (note g n) r h parent.key.time_ns ready
   have vm : variableOk (controlled r c) :=
     variable_transfer (same_config r c act.prior.config) maximum
   obtain ⟨mid, s, tick, j, a, t, first, second, react⟩ := feedback_stages (note g n)

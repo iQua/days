@@ -1,3 +1,4 @@
+import Proof.Roce.Reaction
 import Proof.Roce.Echo
 
 /-! The reaction point freezes exactly once, on the transition to
@@ -61,19 +62,10 @@ theorem control_split {r : RoceGenerator} {now : U64} {a : DcqcnAdvance} {c : Dc
     · rfl
     · simp [Nat.lt_of_not_ge bound]
 
-/-- The two controller operations used by the transport. -/
-structure ControllerSteps : Prop where
-  settle : ∀ (c : DcqcnController) (now : U64),
-    validConfig (cfg c.config) = true → c.alpha_q63.val ≤ alphaOne →
-    Refines c (c.settle now) (LeanGuard.Days.Dcqcn.settle (cfg c.config) (state c) now.val)
-  feedback : ∀ (c : DcqcnController) (now : U64),
-    validConfig (cfg c.config) = true → c.alpha_q63.val ≤ alphaOne →
-    Refines c (c.on_feedback now) (onFeedback (cfg c.config) (state c) now.val)
-
 def edgeCall (finish : Bool) (c : DcqcnController) (now : U64) :=
   if finish then c.settle now else c.on_feedback now
 
-theorem call_edge (steps : ControllerSteps) {r : RoceGenerator} {now : U64}
+theorem call_edge {r : RoceGenerator} {now : U64}
     {a : DcqcnAdvance} {c : DcqcnController} (ready : Ready r) (prior : Prior r now a c)
     (live : frozen r = false) (finish : Bool) :
     ∃ b d k, edgeCall finish c now = ok (b, d) ∧ d.config = c.config ∧
@@ -84,8 +76,8 @@ theorem call_edge (steps : ControllerSteps) {r : RoceGenerator} {now : U64}
   have hv : validConfig (cfg c.config) = true := by rw [prior.config]; exact ready.valid
   have run : Refines c (edgeCall finish c now) (applyEdge finish (cfg c.config) (state c) now.val) := by
     cases finish
-    · exact steps.feedback c now hv prior.alpha
-    · exact steps.settle c now hv prior.alpha
+    · exact Reaction.on_feedback_refines c now hv prior.alpha
+    · exact Reaction.settle_refines c now hv prior.alpha
   obtain ⟨b, d, run, fixed, alpha, view⟩ := run
   have h := prefix_edge prior live finish
   rw [← view] at h

@@ -136,8 +136,8 @@ CPU-1 and CPU-16 exercise the same backend.
   the checked words and children. Timer and wake bounds use ordered,
   nonduplicating delivery, queue effects and route counts. Physical
   cancellation, stage release, complete histories and progress are
-  separate obligations. One controller interface remains conditional
-  on H2's feedback and settlement refinements.
+  separate obligations. The DCQCN feedback and settlement proofs
+  require a valid configuration and alpha in the unit interval.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport
