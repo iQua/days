@@ -1,7 +1,8 @@
 # FIFO, TailDrop, ECN, AQM and accounting
 
-The row is **Open**. This ledger covers the admission decisions, which are
-proved on the live extraction against the independent
+The row is **Open** until row PS proves packet residency. This ledger
+covers the admission decisions, the queue step and the run's records and
+totals, which are proved on the live extraction against the independent
 [specification](Spec.lean). The [threat model](../../THREAT_MODEL.md)
 applies. The remaining obligations are listed last.
 
@@ -70,6 +71,67 @@ applies. The remaining obligations are listed last.
   control: the head is served, and a completion reserves a request when a
   packet waits and none is pending.
 
+## Records and totals (row Q1b)
+
+`scalar::record` holds the run's records of one packet event, generic
+over a `Sink` with raw operations only. [The specification](Spec.lean)
+gained the totals, the retained descriptor, the arrival and departure rows
+and the FIFO row kinds in its own commit. [Record.lean](Record.lean) proves:
+
+- **Totals.** `add_spec` and `count_spec`: one more packet is the
+  specification's `count` in 128-bit counters, packets before bytes, and
+  either overflow is the node's `CounterOverflow`. `sourced_refines`,
+  `departure_refines` and `arrival_refines` give every result of
+  `record::{sourced,departure,arrival}` on every sink state:
+  `Totals.source`, `Totals.depart` and `Totals.receive` under the
+  disposition, in both observation modes.
+- **Full rows.** Under full observation the descriptor is retained first
+  (`observe_spec`; `merge_spec` is `QueueSpec.retain`: the first copy, with
+  later CE bits added), then the arrival or departure row, then the queue's
+  scheduler row of an admitted arrival or a completion, whose status is the
+  step's. Summary observation writes no descriptor and no row. A dropped,
+  delivered or feedback arrival writes no scheduler row (`fifo_moment`:
+  the specification's `Disposition.fifo`).
+- **The CE write.** `decided_marked`: a marked switch arrival first sets
+  the CE bit of the resident packet, then records the arrival with the
+  marked descriptor. `decided_missing` is the unknown-packet error with
+  nothing recorded, and `decided_unmarked` records the descriptor as it
+  is. `decided_spec` ties the egress step's `kept` and `mark`
+  (`QueueRole.arrived_agrees`) to the specification: the recorded
+  descriptor is `Packet.after`, the disposition is `Disposition.ofAction`
+  and the totals are `Totals.arrive`.
+- **FIFO rows.** `fifo_spec`: `record::fifo`, which `fifo_record` calls
+  for the enqueue, schedule and depart rows, is the specification's
+  `fifoRow` for every kind, slot, monitor and packet: the queue slot, the
+  packet's payload, flow and size, and under a monitor its priority and the
+  paused priorities in ascending order (from M10's `reception::mask`);
+  without one, priority zero and none paused. Which kind each call site
+  passes, and the priority and mask it reads, are in the unextracted
+  `observe_scheduler_{enqueue,completion}` and `observe_service_start`.
+
+The `Sink` contract (`SinkOps`) and the callers:
+
+- `full` is the observation mode; `totals` returns the run summary and
+  writes it back. `resident` is the packet store's lookup with write-back,
+  a finite map; row PS proves the store against it. `retained` and
+  `retain` are `BTreeMap::{get_mut,insert}` on the retained descriptors;
+  `arrived` and `departed` are `Vec::push` (memory exhaustion aborts the
+  process, outside the claim).
+- `enqueued` and `completed` locate the switch queue and, at a FIFO queue,
+  push `record::fifo` with the enqueue or depart kind and the M10 mask
+  (`observe_scheduler_{enqueue,completion}`, reviewed). Their status is the
+  queue's. The SP and WFQ rows they write belong to Q2 and Q4. The
+  schedule row is written at service start (`observe_service_start`) with
+  the same constructor.
+- Every switch arrival calls `decided` once with the egress step's `kept`
+  and `mark`, after the AQM row. The mark cannot fail there: the handler
+  read the packet at the start of the event. Switch and host completions
+  call `departure`, every host injection calls `sourced`, and host
+  arrivals call `arrival` with `Delivered` or `Feedback`; which one each
+  host handler passes belongs to H1–H4, and the credit path's arguments to
+  Q5. That each event makes exactly one such call is handler wiring
+  (D1).
+
 ## Inputs and models
 
 - Words have 64 bits. The specification counts in ℕ and ℚ. The marking
@@ -123,15 +185,36 @@ applies. The remaining obligations are listed last.
   shipped decision. `fifo_decision` shows that its answer is the enqueue
   the run produced. The unmonitored and host statements have only
   structural premises (the trait contracts and an admitted policy).
+- `tests/record_witness.rs`, run by `check.sh`, cuts the same ramp run
+  just before and just after five steps and lists every arrival,
+  departure and newly sourced packet at each step's time: the first
+  enqueue, mark and drop at a switch, the marked packet's next departure,
+  and the mark again with summary observation. `QueueRecord.Witness.applies`
+  proves that the totals after each step are the specification's totals of
+  all those records, that the step's row has the specification's
+  disposition, and that the retained CE bit is `QueueSpec.retain` of the
+  recorded descriptor (`Packet.after`): the mark sets it, the departure
+  keeps it. These cuts run the shipped record functions through
+  `TransitionState`'s sink with no overflow and a resident marked packet,
+  the premises of `decided_marked` and `arrival_refines`.
+  `QueueRecord.Witness.model_ops` gives a sink that meets `SinkOps`, and
+  `QueueRecord.Witness.marked_step` applies both theorems on it to the
+  captured mark (`mark_captured`: the run's totals before the step and the
+  unmarked 1,000-byte packet 169): `decided` succeeds, sets the resident CE
+  bit, counts `Totals.arrive`, retains `Packet.after`, and writes the
+  admitted row and the enqueue moment. The [manifest](group.toml) pins
+  `PASS 5 record steps`.
 - `proofs/mutate-queue.sh` changes the shipped decisions and the queue
-  step and requires the fresh check to fail in the named theorem.
+  step, and `proofs/mutate-record.sh` the totals, the CE write, the rows
+  and the FIFO row; each requires the fresh check to fail in the named
+  theorem.
 
 ## Open in this row
 
 The specification's `arrival` with a PFC veto is not bridged: the
 monitored step's veto is M10's `Threshold.arrive` result inside
-`AdmissionView`. `Resident` and `Totals` are the specification of items 1
-and 2 below. The campaign's two link-replay agreements, which named
+`AdmissionView`. `Resident` is the specification of item 1 below;
+`Totals` is proved in [Record.lean](Record.lean). The campaign's two link-replay agreements, which named
 LeanGuard's private `LinkReplay.admit`, were dropped because the source
 scan rejects the word; restoring them needs a public LeanGuard alias or a
 scan exemption.
@@ -139,15 +222,12 @@ scan exemption.
 These parts of the row are not proved. Each needs extraction of the
 shipped step, not a new assumption.
 
-1. **Marking in the store and the run's records.** The CE write
-   (`set_packet_marked`), `record_arrival`, `record_departure`,
-   `record_sourced`, the FIFO rows and the summary counters live on
-   `TransitionState`.
-2. **Residency.** `mark_terminal`, `start_transmission` and
-   `finish_transmission` use `packet_store.rs`, whose open-addressing slab
-   does not extract (`Iter::find`, `mem::take`, `swap_remove`).
-3. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
+1. **Residency** (row PS). `mark_terminal`, `start_transmission`,
+   `finish_transmission` and the `resident` lookup of the record sink use
+   `packet_store.rs`, whose open-addressing slab does not extract
+   (`Iter::find`, `mem::take`, `swap_remove`).
+2. **The glue in the handlers.** Resolving the hop, queue slot, state slot,
    rank and incoming link, and passing the results to the extracted steps
    in `scalar/switch.rs` and `scalar/host.rs`, is reviewed wiring.
-4. **Host injection order.** `enqueue_source_packet` (shared with row H1).
-5. **Trace completeness** across events depends on dispatch (D1).
+3. **Host injection order.** `enqueue_source_packet` (shared with row H1).
+4. **Trace completeness** across events depends on dispatch (D1).

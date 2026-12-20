@@ -129,7 +129,7 @@ impl TransitionState<'_> {
         };
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
 
-        self.record_sourced(node.id, packet)?;
+        record::sourced(self, node.id, packet)?;
         if let Some(next_packet) = next_packet {
             self.insert_packet(next_packet, Some(next_departure_ns.expect("produced time")))?;
             self.emit_from_host(
@@ -700,7 +700,7 @@ impl TransitionState<'_> {
         }
         seed_tcp_segment(&mut self.tcp_sent_segments, packet)?;
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-        self.record_sourced(node.id, packet)?;
+        record::sourced(self, node.id, packet)?;
         let plan =
             self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, None, true, false)?;
         self.install_tcp_attempts(node, event, plan, children)
@@ -727,7 +727,7 @@ impl TransitionState<'_> {
             }
         };
         self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-        self.record_sourced(node.id, packet)?;
+        record::sourced(self, node.id, packet)?;
         if schedule_ready {
             self.emit_from_host(
                 node,
@@ -830,7 +830,7 @@ impl TransitionState<'_> {
     #[inline(always)]
     fn host_departure(&mut self, node: NodeId, event: Event) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        self.record_departure(node, packet, event.key)?;
+        record::departure(self, node, packet, event.key)?;
         self.finish_transmission(node, event.payload)
     }
 
@@ -1085,7 +1085,7 @@ impl TransitionState<'_> {
                 (ArrivalDisposition::Delivered, GeneratorFeedbackAction::None)
             }
         };
-        self.record_arrival(node.id, packet, event.key, disposition)?;
+        record::arrival(self, node.id, packet, event.key, disposition)?;
         self.mark_terminal(event.payload)?;
         if let GeneratorFeedbackAction::Emit { flow, size_bytes } = feedback_action {
             self.emit_feedback_driven_packet(node, event, flow, size_bytes, children)?;
@@ -1146,7 +1146,13 @@ impl TransitionState<'_> {
                 Some((payload, receiver.cnp_size_bytes, schedule_ready))
             }
         };
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Delivered)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Delivered,
+        )?;
         self.mark_terminal(packet.id)?;
         if let Some((payload, size_bytes, schedule_ready)) = cnp_plan {
             let cnp = PacketDescriptor {
@@ -1160,7 +1166,7 @@ impl TransitionState<'_> {
             };
             self.insert_packet(cnp, Some(event.key.time_ns))?;
             self.enqueue_source_packet(node, &cnp, event.key.time_ns)?;
-            self.record_sourced(node.id, cnp)?;
+            record::sourced(self, node.id, cnp)?;
             if schedule_ready {
                 self.emit_from_host(
                     node,
@@ -1260,7 +1266,13 @@ impl TransitionState<'_> {
             self.mechanism_transitions
                 .extend(transition.map(crate::MechanismTransitionRecord::Dcqcn));
         }
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Feedback)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Feedback,
+        )?;
         self.mark_terminal(packet.id)
     }
 
@@ -1333,7 +1345,13 @@ impl TransitionState<'_> {
                 stage_causes,
             )
         };
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Delivered)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Delivered,
+        )?;
         self.mark_terminal(packet.id)?;
         let ack = PacketDescriptor {
             id: ack_payload,
@@ -1348,7 +1366,7 @@ impl TransitionState<'_> {
         };
         self.insert_packet(ack, Some(event.key.time_ns))?;
         self.enqueue_source_packet(node, &ack, event.key.time_ns)?;
-        self.record_sourced(node.id, ack)?;
+        record::sourced(self, node.id, ack)?;
         let ready = {
             let (state, _) = self.host_parts_mut(node)?;
             if state.in_service.is_none() && !*state.tx_ready_pending {
@@ -1392,7 +1410,13 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Feedback)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Feedback,
+        )?;
         self.mark_terminal(packet.id)?;
 
         let (
@@ -1851,7 +1875,7 @@ impl TransitionState<'_> {
         if emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-            self.record_sourced(node.id, packet)?;
+            record::sourced(self, node.id, packet)?;
         } else if terminal_unused_token {
             self.mark_terminal(packet.id)?;
         }
@@ -2052,7 +2076,7 @@ impl TransitionState<'_> {
         if emitted {
             self.set_source_time(packet.id, event.key.time_ns)?;
             self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-            self.record_sourced(node.id, packet)?;
+            record::sourced(self, node.id, packet)?;
         } else if terminal_unused_token {
             self.mark_terminal(packet.id)?;
         }
@@ -2326,7 +2350,7 @@ impl TransitionState<'_> {
             };
             self.insert_packet(data, Some(now))?;
             self.enqueue_source_packet(node, &data, now)?;
-            self.record_sourced(node.id, data)?;
+            record::sourced(self, node.id, data)?;
             self.schedule_host_ready(node, event, data.id, children)?;
         }
         Ok(())
@@ -2360,7 +2384,13 @@ impl TransitionState<'_> {
             });
         }
         let full = self.observation_mode == ObservationMode::Full;
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Feedback)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Feedback,
+        )?;
         self.mark_terminal(packet.id)?;
         let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
@@ -2806,7 +2836,13 @@ impl TransitionState<'_> {
                 stage_causes,
             )
         };
-        self.record_arrival(node.id, packet, event.key, ArrivalDisposition::Delivered)?;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Delivered,
+        )?;
         self.mark_terminal(packet.id)?;
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.push(record);
@@ -2838,7 +2874,7 @@ impl TransitionState<'_> {
             };
             self.insert_packet(reply, Some(now))?;
             self.enqueue_source_packet(node, &reply, now)?;
-            self.record_sourced(node.id, reply)?;
+            record::sourced(self, node.id, reply)?;
             first.get_or_insert(payload);
         }
         if let (true, Some(payload)) = (schedule_ready, first) {
@@ -3008,7 +3044,7 @@ impl TransitionState<'_> {
         };
         self.insert_packet(packet, Some(parent.key.time_ns))?;
         self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
-        self.record_sourced(node.id, packet)?;
+        record::sourced(self, node.id, packet)?;
         if schedule_ready {
             self.emit_from_host(
                 node,
@@ -3195,7 +3231,7 @@ impl TransitionState<'_> {
         for packet in plan.packets {
             self.insert_packet(packet, Some(parent.key.time_ns))?;
             self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
-            self.record_sourced(node.id, packet)?;
+            record::sourced(self, node.id, packet)?;
         }
         let ready_payload = {
             let (state, _) = self.host_parts_mut(node)?;

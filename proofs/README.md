@@ -261,10 +261,19 @@ the specification's `Port.accept`. CI checks
 [six live ramp decisions](Proof/Queue/Witness.lean), one per branch, and
 the [captured PFC arrival](Proof/Queue/WitnessRole.lean). The
 [ledger](Proof/Queue/ASSUMPTIONS.md) lists the premises and the parts of
-the row that remain open: marking in the store, the run's records and
-totals, packet residency, the handler wiring, host injection order and
-trace completeness. Run `./proofs/mutate-queue.sh` separately for the
-mutation tests.
+the row that remain open: packet residency, the handler wiring, host
+injection order and trace completeness. Run `./proofs/mutate-queue.sh`
+separately for the mutation tests.
+
+[The records](../executor/src/scalar/record.rs) of each packet event go
+through a sink with raw operations. [Record.lean](Proof/Queue/Record.lean)
+proves the run's 128-bit totals for sourced, departed and each arrival
+disposition, the retained descriptor with its CE bit, the arrival and
+departure rows, the scheduler row's place, the CE write of a marked switch
+arrival and the FIFO row constructor, all against the specification's
+`Totals`, `retain`, `Packet.after` and `fifoRow`. CI checks
+[five cut steps of a real ramp run](Proof/Queue/RecordWitness.lean). Run
+`./proofs/mutate-record.sh` for its mutation tests.
 
 ## Fat-tree ECMP
 

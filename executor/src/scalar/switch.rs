@@ -14,8 +14,7 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
-        let mut packet = self.packet(event.payload)?;
-        let arrived = packet;
+        let packet = self.packet(event.payload)?;
         match packet.kind {
             PacketKind::Pfc(header) => {
                 #[cfg(feature = "viz")]
@@ -155,35 +154,30 @@ impl TransitionState<'_> {
             };
             (admission, aqm_transition)
         };
-        let disposition = if admission.kept {
-            #[cfg(debug_assertions)]
+        #[cfg(debug_assertions)]
+        if admission.kept {
             self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
-            ArrivalDisposition::Admitted
-        } else {
-            ArrivalDisposition::Dropped
-        };
-        let (pfc_plan, pfc_transition) = admission.update;
-        if admission.mark {
-            #[cfg(feature = "viz")]
-            tap.mark();
-            self.set_packet_marked(event.payload)?;
-            packet.ecn_marked = true;
         }
+        #[cfg(feature = "viz")]
+        if admission.mark {
+            tap.mark();
+        }
+        let (pfc_plan, pfc_transition) = admission.update;
         if egress::record(self, pfc_transition) {
             if let Some((policy, action)) = aqm_transition {
                 self.aqm_transitions.push(queue::aqm_record(
                     event,
                     queue_id,
                     queue_bytes,
-                    arrived,
+                    packet,
                     policy,
                     action,
                 ));
             }
         }
 
-        self.record_arrival(node.id, packet, event.key, disposition)?;
-        if disposition == ArrivalDisposition::Dropped {
+        record::decided(self, node.id, event, packet, admission.kept, admission.mark)?;
+        if !admission.kept {
             self.mark_terminal(event.payload)?;
         }
 
@@ -222,8 +216,7 @@ impl TransitionState<'_> {
         rate_bps: Option<u64>,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        let mut packet = self.packet(event.payload)?;
-        let arrived = packet;
+        let packet = self.packet(event.payload)?;
         let state_slot = self.local_state_slot(node)?;
         let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
@@ -339,24 +332,21 @@ impl TransitionState<'_> {
             #[cfg(debug_assertions)]
             self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
         }
-        if mark_packet {
-            self.set_packet_marked(event.payload)?;
-            packet.ecn_marked = true;
-        }
         if self.observation_mode == ObservationMode::Full {
             if let Some((policy, action)) = aqm_transition {
                 self.aqm_transitions.push(queue::aqm_record(
                     event,
                     queue_id,
                     queue_bytes,
-                    arrived,
+                    packet,
                     policy,
                     action,
                 ));
             }
         }
-        self.record_arrival(node.id, packet, event.key, disposition)?;
-        if disposition == ArrivalDisposition::Dropped {
+        let kept = disposition == ArrivalDisposition::Admitted;
+        record::decided(self, node.id, event, packet, kept, mark_packet)?;
+        if !kept {
             self.mark_terminal(event.payload)?;
         }
         if ready_direct {
@@ -930,7 +920,7 @@ impl TransitionState<'_> {
             )?
         };
 
-        self.record_departure(node.id, packet, event.key)?;
+        record::departure(self, node.id, packet, event.key)?;
         self.finish_transmission(node.id, event.payload)?;
 
         egress::Suffix::Wake(next_payload).emit(

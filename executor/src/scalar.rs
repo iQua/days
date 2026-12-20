@@ -3,6 +3,7 @@
 mod host;
 mod pfc;
 mod queue;
+mod record;
 mod switch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2221,22 +2222,14 @@ impl<'image> TransitionState<'image> {
         queue: &crate::SwitchQueueState,
         packet: PacketDescriptor,
     ) -> Result<crate::MechanismTransitionRecord, ExecutionError> {
-        let pfc_priority = if queue.pfc_state().is_some() {
-            self.flow(packet.flow)?.packet_priority(packet.kind)
-        } else {
-            0
+        let monitor = match queue.pfc_state() {
+            Some(pfc) => Some((
+                self.flow(packet.flow)?.packet_priority(packet.kind),
+                pfc::reception::mask(&pfc.paused_by_controller),
+            )),
+            None => None,
         };
-        Ok(crate::MechanismTransitionRecord::Fifo(
-            crate::FifoTransitionRecord {
-                key,
-                node,
-                queue_id: queue_slot as u64,
-                kind,
-                packet: scheduler_packet(packet),
-                pfc_priority,
-                paused_priorities: crate::mechanism_trace::paused_priorities(queue),
-            },
-        ))
+        Ok(record::fifo(kind, key, node, queue_slot, monitor, packet))
     }
 
     /// Full observation only: records an admitted packet's enqueue at a
@@ -2753,136 +2746,6 @@ impl<'image> TransitionState<'image> {
             .ok_or(ExecutionError::UnknownPacket(payload))?;
         packet.source_time_ns = Some(time_ns);
         Ok(())
-    }
-
-    fn set_packet_marked(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
-        let packet = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
-        packet.descriptor.ecn_marked = true;
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn record_sourced(
-        &mut self,
-        node: NodeId,
-        packet: PacketDescriptor,
-    ) -> Result<(), ExecutionError> {
-        if self.observation_mode == ObservationMode::Full {
-            self.observe_packet(packet);
-        }
-        add_summary(&mut self.summary.sourced_packets, 1, node)?;
-        add_summary(&mut self.summary.sourced_bytes, packet.size_bytes, node)
-    }
-
-    #[inline(always)]
-    fn record_departure(
-        &mut self,
-        node: NodeId,
-        packet: PacketDescriptor,
-        event_key: EventKey,
-    ) -> Result<(), ExecutionError> {
-        if self.observation_mode == ObservationMode::Full {
-            self.observe_packet(packet);
-        }
-        add_summary(&mut self.summary.departed_packets, 1, node)?;
-        add_summary(&mut self.summary.departed_bytes, packet.size_bytes, node)?;
-        if self.observation_mode == ObservationMode::Full {
-            self.observe_departure(node, packet, event_key)?;
-        }
-        Ok(())
-    }
-
-    /// Full observation only: retains a departure and records the FIFO, WFQ or SP completion it ends.
-    #[cold]
-    #[inline(never)]
-    fn observe_departure(
-        &mut self,
-        node: NodeId,
-        packet: PacketDescriptor,
-        event_key: EventKey,
-    ) -> Result<(), ExecutionError> {
-        self.departures.push((
-            event_key,
-            PacketDeparture {
-                payload: packet.id,
-                time_ns: event_key.time_ns,
-            },
-        ));
-        self.observe_scheduler_completion(node, event_key, packet)
-    }
-
-    #[inline(always)]
-    fn record_arrival(
-        &mut self,
-        node: NodeId,
-        packet: PacketDescriptor,
-        event_key: EventKey,
-        disposition: ArrivalDisposition,
-    ) -> Result<(), ExecutionError> {
-        if self.observation_mode == ObservationMode::Full {
-            self.observe_packet(packet);
-        }
-        let (packets, bytes) = match disposition {
-            ArrivalDisposition::Admitted => (
-                &mut self.summary.admitted_packets,
-                &mut self.summary.admitted_bytes,
-            ),
-            ArrivalDisposition::Dropped => (
-                &mut self.summary.dropped_packets,
-                &mut self.summary.dropped_bytes,
-            ),
-            ArrivalDisposition::Delivered => (
-                &mut self.summary.received_packets,
-                &mut self.summary.received_bytes,
-            ),
-            ArrivalDisposition::Feedback => (
-                &mut self.summary.feedback_packets,
-                &mut self.summary.feedback_bytes,
-            ),
-        };
-        add_summary(packets, 1, node)?;
-        add_summary(bytes, packet.size_bytes, node)?;
-        if self.observation_mode == ObservationMode::Full {
-            self.observe_arrival(node, packet, event_key, disposition)?;
-        }
-        Ok(())
-    }
-
-    /// Full observation only: retains an arrival and records the FIFO, WFQ or SP enqueue it performs.
-    #[cold]
-    #[inline(never)]
-    fn observe_arrival(
-        &mut self,
-        node: NodeId,
-        packet: PacketDescriptor,
-        event_key: EventKey,
-        disposition: ArrivalDisposition,
-    ) -> Result<(), ExecutionError> {
-        self.arrivals.push((
-            event_key,
-            PacketArrivalObservation {
-                payload: packet.id,
-                time_ns: event_key.time_ns,
-                disposition,
-            },
-        ));
-        if disposition == ArrivalDisposition::Admitted {
-            self.observe_scheduler_enqueue(node, event_key, packet)?;
-        }
-        Ok(())
-    }
-
-    /// Full mode retains the packet before the fallible summary updates.
-    #[cold]
-    #[inline(never)]
-    fn observe_packet(&mut self, packet: PacketDescriptor) {
-        self.observed_packets
-            .entry(packet.id)
-            .and_modify(|observed| observed.ecn_marked |= packet.ecn_marked)
-            .or_insert(packet);
     }
 
     fn start_transmission(
@@ -3601,13 +3464,6 @@ fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option
     PayloadId::from_node_sequence(source, node_count, sequence)
 }
 
-fn add_summary(total: &mut u128, value: u64, node: NodeId) -> Result<(), ExecutionError> {
-    *total = total
-        .checked_add(u128::from(value))
-        .ok_or(ExecutionError::CounterOverflow(node))?;
-    Ok(())
-}
-
 /// A transition of a DCQCN flow or queue pair at exclusive bound `bound` first
 /// applies its controller's due rate-increase and rate-decrease instants. Returns the controller
 /// before and what was applied, or `None` when nothing was due (the common case: one comparison)
@@ -3995,18 +3851,6 @@ mod tests {
             source.contains("    #[inline(always)]\n    fn packet_hop_at("),
             "`packet_hop_at` must stay #[inline(always)]"
         );
-        assert!(
-            source.contains("    #[inline(always)]\n    fn record_sourced("),
-            "`record_sourced` must stay #[inline(always)]"
-        );
-        assert!(
-            source.contains("    #[inline(always)]\n    fn record_arrival("),
-            "`record_arrival` must stay #[inline(always)]"
-        );
-        assert!(
-            source.contains("    #[inline(always)]\n    fn record_departure("),
-            "`record_departure` must stay #[inline(always)]"
-        );
         let queue = include_str!("scalar/queue.rs");
         for sig in [
             "#[inline(always)]\npub(in crate::scalar) fn decide(",
@@ -4015,6 +3859,22 @@ mod tests {
             "        #[inline(always)]\n        move || {",
         ] {
             assert!(queue.contains(sig), "`{sig}` must stay #[inline(always)]");
+        }
+        let record = include_str!("scalar/record.rs");
+        for sig in [
+            "#[inline(always)]\npub(in crate::scalar) fn sourced(",
+            "#[inline(always)]\npub(in crate::scalar) fn arrival(",
+            "#[inline(always)]\npub(in crate::scalar) fn departure(",
+            "#[inline(always)]\npub(in crate::scalar) fn decided(",
+            "#[inline(always)]\nfn count(",
+            "#[cold]\n#[inline(never)]\nfn arrived(",
+            "#[cold]\n#[inline(never)]\nfn departed(",
+            "#[cold]\n#[inline(never)]\nfn observe(",
+        ] {
+            assert!(
+                record.contains(sig),
+                "`{sig}` must keep its inline attribute"
+            );
         }
     }
 
@@ -4332,7 +4192,7 @@ mod tests {
 
 #[cfg(feature = "viz")]
 impl TransitionState<'_> {
-    // Every source insertion, including feedback, calls record_sourced.
+    // Every source insertion, including feedback, calls record::sourced.
     pub(crate) fn viz_sourced(&self) -> u128 {
         self.summary.sourced_bytes
     }
