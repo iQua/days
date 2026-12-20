@@ -2,7 +2,7 @@
 -- [days]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 49499431c3eec73c028928a29ba5c21121b8069dea6adff94fee596077bd6d90
+-- SHA-256 before sharing types cdf7b964e8c3a953e68771b43ad84c989250918771a8fa9c63c8b1ed8a318bf7
 public import Proof.Time.RawTypes
 public import Proof.Seeded.Types
 @[expose] public section
@@ -189,25 +189,25 @@ structure scenario.compile.admission.Tools (Self : Type _) where
   distinct : Self → Slice Std.U64 → Result Bool
 
 /-- [days::scenario::compile::CollectiveShapeKey]
-    Source: 'src/scenario/compile.rs', lines 871:0-876:1 -/
+    Source: 'src/scenario/compile.rs', lines 873:0-878:1 -/
 structure scenario.compile.CollectiveShapeKey where
   channels : alloc.vec.Vec (alloc.vec.Vec Std.U32)
   seeded : Option days_executor.seeded_matrix.SeededAllToAll
 
 /-- [days::scenario::compile::TcpAlgorithm]
-    Source: 'src/scenario/compile.rs', lines 642:0-645:1 -/
+    Source: 'src/scenario/compile.rs', lines 644:0-647:1 -/
 @[discriminant isize]
 inductive scenario.compile.TcpAlgorithm where
 | Reno : scenario.compile.TcpAlgorithm
 | Cubic : scenario.compile.TcpAlgorithm
 
 /-- [days::scenario::compile::KeyFlag]
-    Source: 'src/scenario/compile.rs', lines 572:0-572:21 -/
+    Source: 'src/scenario/compile.rs', lines 574:0-574:21 -/
 @[reducible]
 def scenario.compile.KeyFlag := Bool
 
 /-- [days::scenario::compile::DcqcnTrafficKey]
-    Source: 'src/scenario/compile.rs', lines 623:0-639:1 -/
+    Source: 'src/scenario/compile.rs', lines 625:0-641:1 -/
 structure scenario.compile.DcqcnTrafficKey where
   initial_rate_bps : Std.U64
   minimum_rate_bps : Std.U64
@@ -225,7 +225,7 @@ structure scenario.compile.DcqcnTrafficKey where
   cnp_priority : Std.U8
 
 /-- [days::scenario::compile::TrafficKind]
-    Source: 'src/scenario/compile.rs', lines 557:0-566:1 -/
+    Source: 'src/scenario/compile.rs', lines 559:0-568:1 -/
 @[discriminant isize]
 inductive scenario.compile.TrafficKind where
 | Constant : scenario.compile.TrafficKind
@@ -234,14 +234,14 @@ inductive scenario.compile.TrafficKind where
 | Roce : Std.U64 → scenario.compile.TrafficKind
 
 /-- [days::scenario::compile::Termination]
-    Source: 'src/scenario/compile.rs', lines 551:0-554:1 -/
+    Source: 'src/scenario/compile.rs', lines 553:0-556:1 -/
 @[discriminant isize]
 inductive scenario.compile.Termination where
 | Bytes : Std.U64 → scenario.compile.Termination
 | DurationNs : Std.U64 → scenario.compile.Termination
 
 /-- [days::scenario::compile::TrafficKey]
-    Source: 'src/scenario/compile.rs', lines 712:0-718:1 -/
+    Source: 'src/scenario/compile.rs', lines 714:0-720:1 -/
 structure scenario.compile.TrafficKey where
   initial_delay_ns : Std.U64
   interval_ns : Std.U64
@@ -250,14 +250,14 @@ structure scenario.compile.TrafficKey where
   kind : scenario.compile.TrafficKind
 
 /-- [days::scenario::compile::AfterGroups]
-    Source: 'src/scenario/compile.rs', lines 405:0-408:1 -/
+    Source: 'src/scenario/compile.rs', lines 407:0-410:1 -/
 @[discriminant isize]
 inductive scenario.compile.AfterGroups where
 | One : String → scenario.compile.AfterGroups
 | Many : Slice String → scenario.compile.AfterGroups
 
 /-- [days::scenario::compile::CollectiveKey]
-    Source: 'src/scenario/compile.rs', lines 847:0-865:1 -/
+    Source: 'src/scenario/compile.rs', lines 849:0-867:1 -/
 structure scenario.compile.CollectiveKey where
   issue_order : Std.U32
   algorithm : days_executor.image.CollectiveAlgorithm
@@ -283,7 +283,7 @@ structure scenario.compile.descriptors.Nodes (Self : Type _) where
   host : Self → Std.U64 → Result days_executor.event.NodeId
 
 /-- [days::scenario::compile::CollectiveStagePosition]
-    Source: 'src/scenario/compile.rs', lines 910:0-916:1 -/
+    Source: 'src/scenario/compile.rs', lines 912:0-918:1 -/
 structure scenario.compile.CollectiveStagePosition where
   phase : days_executor.image.CollectivePhase
   channel : Std.U32
@@ -291,7 +291,7 @@ structure scenario.compile.CollectiveStagePosition where
   step : Std.U32
 
 /-- [days::scenario::compile::StageKey]
-    Source: 'src/scenario/compile.rs', lines 1074:0-1084:1 -/
+    Source: 'src/scenario/compile.rs', lines 1076:0-1086:1 -/
 @[discriminant isize]
 inductive scenario.compile.StageKey where
 | Collective :
@@ -302,7 +302,7 @@ inductive scenario.compile.StageKey where
 | Compute : Std.U64 → Std.U32 → scenario.compile.StageKey
 
 /-- [days::scenario::compile::PredecessorKeys]
-    Source: 'src/scenario/compile.rs', lines 1106:0-1111:1 -/
+    Source: 'src/scenario/compile.rs', lines 1108:0-1113:1 -/
 @[discriminant isize]
 inductive scenario.compile.PredecessorKeys where
 | None : scenario.compile.PredecessorKeys
@@ -312,7 +312,7 @@ inductive scenario.compile.PredecessorKeys where
   scenario.compile.PredecessorKeys
 
 /-- [days::scenario::compile::ComputeStageInput]
-    Source: 'src/scenario/compile.rs', lines 1175:0-1183:1 -/
+    Source: 'src/scenario/compile.rs', lines 1150:0-1158:1 -/
 structure scenario.compile.ComputeStageInput where
   compute_id : Std.U64
   group_size : Std.U32
@@ -323,7 +323,7 @@ structure scenario.compile.ComputeStageInput where
   inbound_predecessor_bytes : Std.U64
 
 /-- [days::scenario::compile::CollectiveStageInput]
-    Source: 'src/scenario/compile.rs', lines 947:0-963:1 -/
+    Source: 'src/scenario/compile.rs', lines 949:0-965:1 -/
 structure scenario.compile.CollectiveStageInput where
   collective_id : Std.U64
   algorithm : days_executor.image.CollectiveAlgorithm
@@ -349,7 +349,7 @@ inductive topos.build.PairingPolicy where
 | SameSwitchNext : topos.build.PairingPolicy
 
 /-- [days::scenario::compile::FlowSetKey]
-    Source: 'src/scenario/compile.rs', lines 839:0-844:1 -/
+    Source: 'src/scenario/compile.rs', lines 841:0-846:1 -/
 structure scenario.compile.FlowSetKey where
   flow_count : Std.U64
   priority : Std.U8
@@ -357,7 +357,7 @@ structure scenario.compile.FlowSetKey where
   pairing : topos.build.PairingPolicy
 
 /-- [days::scenario::compile::ExplicitFlowKey]
-    Source: 'src/scenario/compile.rs', lines 829:0-834:1 -/
+    Source: 'src/scenario/compile.rs', lines 831:0-836:1 -/
 structure scenario.compile.ExplicitFlowKey where
   source : Std.U64
   target : Std.U64
@@ -365,7 +365,7 @@ structure scenario.compile.ExplicitFlowKey where
   traffic : scenario.compile.TrafficKey
 
 /-- [days::scenario::compile::FlowKey]
-    Source: 'src/scenario/compile.rs', lines 919:0-944:1 -/
+    Source: 'src/scenario/compile.rs', lines 921:0-946:1 -/
 @[discriminant isize]
 inductive scenario.compile.FlowKey where
 | Explicit :
@@ -387,7 +387,7 @@ inductive scenario.compile.FlowKey where
 | ComputeStage : Std.U64 → Std.U32 → scenario.compile.FlowKey
 
 /-- [days::scenario::compile::FlowInput]
-    Source: 'src/scenario/compile.rs', lines 1189:0-1197:1 -/
+    Source: 'src/scenario/compile.rs', lines 1164:0-1172:1 -/
 structure scenario.compile.FlowInput where
   key : scenario.compile.FlowKey
   source : Std.U64
@@ -398,14 +398,14 @@ structure scenario.compile.FlowInput where
   compute : Option scenario.compile.ComputeStageInput
 
 /-- [days::scenario::compile::RoceControlKey]
-    Source: 'src/scenario/compile.rs', lines 603:0-610:1 -/
+    Source: 'src/scenario/compile.rs', lines 605:0-612:1 -/
 @[discriminant isize]
 inductive scenario.compile.RoceControlKey where
 | Dcqcn : scenario.compile.DcqcnTrafficKey → scenario.compile.RoceControlKey
 | LineRate : Std.U8 → scenario.compile.RoceControlKey
 
 /-- [days::scenario::compile::RoceTrafficKey]
-    Source: 'src/scenario/compile.rs', lines 589:0-598:1 -/
+    Source: 'src/scenario/compile.rs', lines 591:0-600:1 -/
 structure scenario.compile.RoceTrafficKey where
   control : scenario.compile.RoceControlKey
   retransmit_timeout_ns : Std.U64
@@ -415,6 +415,83 @@ structure scenario.compile.RoceTrafficKey where
   ack_size_bytes : Std.U64
   window_bytes : Std.U64
   variable_window : scenario.compile.KeyFlag
+
+/-- [days::scenario::compile::entries::Group]
+    Source: 'src/scenario/compile/entries.rs', lines 21:0-24:1 -/
+@[discriminant isize]
+inductive scenario.compile.entries.Group where
+| Compute : Std.U64 → scenario.compile.entries.Group
+| Collective : Std.U64 → scenario.compile.entries.Group
+
+/-- [days::scenario::compile::entries::Overflow]
+    Source: 'src/scenario/compile/entries.rs', lines 28:0-28:27 -/
+@[reducible]
+def scenario.compile.entries.Overflow := Unit
+
+/-- [days::scenario::compile::stages::CollectiveLayout]
+    Source: 'src/scenario/compile/stages.rs', lines 144:0-151:1 -/
+structure scenario.compile.stages.CollectiveLayout where
+  rings : alloc.vec.Vec (alloc.vec.Vec Std.U32)
+  positions : alloc.vec.Vec (alloc.vec.Vec Std.U32)
+  pair_bytes : alloc.vec.Vec Std.U64
+
+/-- Trait declaration: [days::scenario::compile::entries::Groups]
+    Source: 'src/scenario/compile/entries.rs', lines 33:0-48:1 -/
+structure scenario.compile.entries.Groups (Self : Type _) where
+  names : Self → Option scenario.compile.AfterGroups → Result (Slice
+    String)
+  group : Self → String → Result scenario.compile.entries.Group
+  lists : Self → Slice String → String → Result Bool
+  hosts : Self → String → Result (Slice Std.U64)
+  sorted : Self → alloc.vec.Vec (Std.U64 × Std.U32) → Result
+    (alloc.vec.Vec (Std.U64 × Std.U32))
+  search : Self → Slice (Std.U64 × Std.U32) → Std.U64 → Result (Option
+    Std.Usize)
+  collective : Self → Std.U64 → Result (scenario.compile.CollectiveKey ×
+    scenario.compile.stages.CollectiveLayout)
+
+/-- [days::scenario::compile::entries::AfterRanks]
+    Source: 'src/scenario/compile/entries.rs', lines 56:0-60:1 -/
+structure scenario.compile.entries.AfterRanks where
+  tables : Option (alloc.vec.Vec (Option (alloc.vec.Vec (Std.U64 × Std.U32))))
+
+/-- [days::scenario::compile::entries::Sends]
+    Source: 'src/scenario/compile/entries.rs', lines 236:0-240:1 -/
+structure scenario.compile.entries.Sends where
+  ordinal : Std.U64
+  dedup : Bool
+  keys : scenario.compile.PredecessorKeys
+
+/-- [days::scenario::compile::entries::Receipts]
+    Source: 'src/scenario/compile/entries.rs', lines 251:0-256:1 -/
+structure scenario.compile.entries.Receipts where
+  ordinal : Std.U64
+  dedup : Bool
+  keys : scenario.compile.PredecessorKeys
+  bytes : Std.U64
+
+/-- [days::scenario::compile::entries::Entries]
+    Source: 'src/scenario/compile/entries.rs', lines 437:0-442:1 -/
+structure scenario.compile.entries.Entries (G : Type _) where
+  groups : G
+  after : Option scenario.compile.AfterGroups
+  ranks : scenario.compile.entries.AfterRanks
+  hosts : Slice Std.U64
+
+/-- Trait declaration: [days::scenario::compile::stages::Entries]
+    Source: 'src/scenario/compile/stages.rs', lines 22:0-25:1 -/
+structure scenario.compile.stages.Entries (Self : Type _) (E : Type _) where
+  entry : Self → Std.U32 → Result (core.result.Result
+    (scenario.compile.PredecessorKeys × scenario.compile.PredecessorKeys ×
+    Std.U64) E)
+
+/-- [days::scenario::compile::ComputeKey]
+    Source: 'src/scenario/compile.rs', lines 903:0-909:1 -/
+structure scenario.compile.ComputeKey where
+  «name» : String
+  hosts : alloc.vec.Vec Std.U64
+  duration_ns : Std.U64
+  after : Option scenario.compile.AfterGroups
 
 /-- Trait declaration: [days::scenario::compile::flow_sets::Tables]
     Source: 'src/scenario/compile/flow_sets.rs', lines 11:0-17:1 -/
@@ -494,6 +571,39 @@ structure topos.build.endpoints.Draws (Self : Type _) where
   sample_pair : Self → Std.Usize → Result ((Std.Usize × Std.Usize) ×
     Self)
 
+/-- [days::scenario::compile::groups::Found]
+    Source: 'src/scenario/compile/groups.rs', lines 13:0-16:1 -/
+@[discriminant isize]
+inductive scenario.compile.groups.Found where
+| Compute : Slice Std.U64 → scenario.compile.groups.Found
+| Collective : Slice Std.U64 → Std.U64 → scenario.compile.groups.Found
+
+/-- Trait declaration: [days::scenario::compile::groups::Lookup]
+    Source: 'src/scenario/compile/groups.rs', lines 21:0-30:1 -/
+structure scenario.compile.groups.Lookup (Self : Type _) where
+  find : Self → String → Result (Option scenario.compile.groups.Found)
+  same : Self → String → String → Result Bool
+  sorted : Self → Slice Std.U64 → Result (alloc.vec.Vec Std.U64)
+  contains : Self → Slice Std.U64 → Std.U64 → Result Bool
+
+/-- [days::scenario::compile::groups::Unmet]
+    Source: 'src/scenario/compile/groups.rs', lines 34:0-47:1 -/
+@[discriminant isize]
+inductive scenario.compile.groups.Unmet where
+| Repeated : Std.Usize → scenario.compile.groups.Unmet
+| Unknown : Std.Usize → scenario.compile.groups.Unmet
+| Stageless : Std.Usize → scenario.compile.groups.Unmet
+| Disjoint : Std.Usize → scenario.compile.groups.Unmet
+| Uncovered : Std.Usize → scenario.compile.groups.Unmet
+| Collective : scenario.compile.groups.Unmet
+
+/-- Trait declaration: [days::scenario::compile::groups::Graph]
+    Source: 'src/scenario/compile/groups.rs', lines 181:0-188:1 -/
+structure scenario.compile.groups.Graph (Self : Type _) where
+  count : Self → Result Std.Usize
+  degree : Self → Std.Usize → Result Std.Usize
+  edge : Self → Std.Usize → Std.Usize → Result Std.Usize
+
 /-- Trait declaration: [days::scenario::compile::roce_keys::TableOps]
     Source: 'src/scenario/compile/roce_keys.rs', lines 19:0-23:1 -/
 structure scenario.compile.roce_keys.TableOps (Self : Type _) where
@@ -503,13 +613,6 @@ structure scenario.compile.roce_keys.TableOps (Self : Type _) where
     (alloc.vec.Vec scenario.compile.RoceTrafficKey)
   search : Self → Slice scenario.compile.RoceTrafficKey →
     scenario.compile.RoceTrafficKey → Result (Option Std.Usize)
-
-/-- Trait declaration: [days::scenario::compile::stages::Entries]
-    Source: 'src/scenario/compile/stages.rs', lines 22:0-25:1 -/
-structure scenario.compile.stages.Entries (Self : Type _) (E : Type _) where
-  entry : Self → Std.U32 → Result (core.result.Result
-    (scenario.compile.PredecessorKeys × scenario.compile.PredecessorKeys ×
-    Std.U64) E)
 
 /-- Trait declaration: [days::scenario::compile::stages::Matrices]
     Source: 'src/scenario/compile/stages.rs', lines 28:0-30:1 -/
@@ -523,13 +626,6 @@ structure scenario.compile.stages.Matrices (Self : Type _) where
 inductive scenario.compile.stages.LayoutError where
 | Group : scenario.compile.stages.LayoutError
 | Seeded : scenario.compile.stages.LayoutError
-
-/-- [days::scenario::compile::stages::CollectiveLayout]
-    Source: 'src/scenario/compile/stages.rs', lines 144:0-151:1 -/
-structure scenario.compile.stages.CollectiveLayout where
-  rings : alloc.vec.Vec (alloc.vec.Vec Std.U32)
-  positions : alloc.vec.Vec (alloc.vec.Vec Std.U32)
-  pair_bytes : alloc.vec.Vec Std.U64
 
 /-- [days::scenario::compile::stages::Stamp]
     Source: 'src/scenario/compile/stages.rs', lines 289:0-295:1 -/
@@ -549,7 +645,7 @@ structure scenario.compile.stages.Pairs where
     × Std.U64)
 
 /-- Trait declaration: [days::scenario::compile::ComputeNames]
-    Source: 'src/scenario/compile.rs', lines 695:0-699:1 -/
+    Source: 'src/scenario/compile.rs', lines 697:0-701:1 -/
 structure scenario.compile.ComputeNames (Self : Type _) where
   «name» : Self → Std.U64 → Result (Slice Std.U8)
   duration_ns : Self → Std.U64 → Result Std.U64
