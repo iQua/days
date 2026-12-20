@@ -1,9 +1,11 @@
 imports = [
   "Proof.Roce.Admission",
   "Proof.Roce.Delivery",
+  "Proof.Roce.Failure",
   "Proof.Roce.HostTimeout",
   "Proof.Roce.Opening",
   "Proof.Roce.Refusal",
+  "Proof.Roce.Stability",
   "Proof.Roce.Wake",
 ]
 checks = []
@@ -229,4 +231,10 @@ results = [
   "RoceProof.Service.occupied",
   "RoceProof.AtHost.ordinary",
   "RoceProof.AtHost.credits",
+  "RoceProof.pace_refused",
+  "RoceProof.Ready.rates",
+  "RoceProof.Ready.maximum",
+  "RoceProof.Ready.follows",
+  "RoceProof.Ready.advance",
+  "RoceProof.Acted.ready",
 ]
