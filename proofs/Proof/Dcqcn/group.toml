@@ -10,6 +10,8 @@ imports = [
   "Proof.Dcqcn.Guard",
   "Proof.Dcqcn.Preserve",
   "Proof.Dcqcn.Reservation",
+  "Proof.Dcqcn.Quanta",
+  "Proof.Dcqcn.Bounds",
 ]
 checks = [
   { test = "dcqcn_witness", expect = ["PASS 22 DCQCN steps"] },
@@ -79,4 +81,9 @@ results = [
   "DcqcnProof.future_replies",
   "DcqcnProof.Prefix.bounds",
   "DcqcnProof.reserved_payload",
+  "DcqcnProof.Quanta.enough",
+  "DcqcnProof.Quanta.sent",
+  "DcqcnProof.Quanta.blocked",
+  "DcqcnProof.Bounds.formulas",
+  "DcqcnProof.Bounds.generator",
 ]
