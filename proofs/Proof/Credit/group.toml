@@ -10,6 +10,7 @@ imports = [
   "Proof.Credit.Publish",
   "Proof.Credit.Admission",
   "Proof.Credit.Lowering",
+  "Proof.Credit.Work",
   "Proof.Credit.Witness",
 ]
 checks = [
@@ -113,6 +114,7 @@ results = [
   "CreditProof.Adds.append",
   "CreditProof.pairs_spec",
   "CreditProof.monitors_refines",
+  "CreditProof.work_exact",
   "CreditWitness.LinkRow.check_sound",
   "CreditWitness.sound",
   "CreditWitness.applies",

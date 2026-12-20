@@ -9,7 +9,7 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 abbrev Insertion (T : Type) := core.ops.function.FnMut T Unit
   (core.result.Result Bool ExecutionError)
 
-def admit (mark : Bool) : QueueAdmissionAction := if mark then .Mark else .Enqueue
+def action (mark : Bool) : QueueAdmissionAction := if mark then .Mark else .Enqueue
 
 /-- Physical effect of the fast path. A switch already holding waiters
 on a controlled output must ask the discipline for the winner. A singleton
@@ -46,14 +46,14 @@ theorem accepted (e : Event) (mark attached : Bool) (busy : Option PayloadId)
     (valid : ∀ c ∈ out, 0 < c.unit_bytes.val)
     (fits : depth.val + pkt.size_bytes.val ≤ U64.max) :
     let wake := signal attached busy pending single out pkt.size_bytes.val
-    ∃ next total, credit.arrive ins e pkt (admit mark) input ms out attached busy pending drops
+    ∃ next total, credit.arrive ins e pkt (action mark) input ms out attached busy pending drops
         depth x = ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total, x') ∧
       next.val = replaced ms input after ∧ total.val = depth.val + pkt.size_bytes.val := by
   obtain ⟨back, get, _, set⟩ := monitor_refines ms input
   obtain ⟨total, add, sum⟩ := plus fits
   refine ⟨back after, total, ?_, set _, sum⟩
   generalize eq : lookup ms input = found at get bill
-  cases mark <;> simp only [admit, Bool.false_eq_true, ↓reduceIte, credit.arrive, write,
+  cases mark <;> simp only [action, Bool.false_eq_true, ↓reduceIte, credit.arrive, write,
     bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch, get]
   all_goals cases bill
   all_goals
@@ -101,8 +101,8 @@ theorem arrival_conserves {i : CreditIngressState} {rest : Ledger} {g : Grant}
     (write : ins.call_mut x () = ok (.Ok single, x'))
     (valid : ∀ c ∈ out, 0 < c.unit_bytes.val) :
     let wake := signal attached busy pending single out pkt.size_bytes.val
-    ∃ mark next total j, queue.decide pol cap count depth pkt seed e slot = ok (.Ok (admit mark)) ∧
-      credit.arrive ins e pkt (admit mark) input ms out attached busy pending drops depth x =
+    ∃ mark next total j, queue.decide pol cap count depth pkt seed e slot = ok (.Ok (action mark)) ∧
+      credit.arrive ins e pkt (action mark) input ms out attached busy pending drops depth x =
         ok (.Ok ⟨true, mark, wake.1⟩, next, wake.2, drops, total, x') ∧
       next.val = replaced ms input (some j) ∧ total.val = depth.val + pkt.size_bytes.val ∧
       pool j = (pool i).accept (cost g.quantum pkt.size_bytes.val) ∧
@@ -112,7 +112,7 @@ theorem arrival_conserves {i : CreditIngressState} {rest : Ledger} {g : Grant}
   rw [← length, ← used] at line
   have kept := lossless policy capOk line seed e slot
   obtain ⟨mark, decision⟩ : ∃ mark, queue.decide pol cap count depth pkt seed e slot =
-      ok (.Ok (admit mark)) := by
+      ok (.Ok (action mark)) := by
     rcases kept with enqueue | mark
     · exact ⟨false, enqueue⟩
     · exact ⟨true, mark⟩
