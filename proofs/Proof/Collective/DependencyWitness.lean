@@ -167,8 +167,8 @@ def EntryMatches (P : Plan) (depth : String → Nat) (e : Entry) : Prop :=
   match find P e.group with
   | some g =>
     e.host ∈ g.hosts ∧
-    (e.locals.map keyOf).Perm (mFollow P (depth g.name + 1) [] g.after false g e.host ([], [])).1 ∧
-    (e.inbound.map inOf).Perm (mFollow P (depth g.name + 1) [] g.after false g e.host ([], [])).2 ∧
+    (e.locals.map keyOf).Perm (entryModel P depth g e.host).1 ∧
+    (e.inbound.map inOf).Perm (entryModel P depth g e.host).2 ∧
     (e.locals.map keyOf).Nodup ∧ ((e.inbound.map inOf).map Prod.fst).Nodup ∧
     e.bytes = isum (e.inbound.map inOf)
   | none => False
@@ -189,13 +189,8 @@ def Realized (c : Capture) : Prop :=
 /-- The plan facts the walk uses, from a realized capture. -/
 theorem planOk_of {c : Capture} (h : Realized c) : PlanOk (planOf c) (depth c) := by
   obtain ⟨hf, hu, hd, hs, -⟩ := h
-  refine ⟨hu, fun g hg nm hm => ?_, fun g hg nm hm q hq n hn => ?_, fun q hq => (hs q hq).1,
+  exact ⟨hu, fun g hg => (follows_of (hf g hg)).known, fun q hq => (hs q hq).1,
     fun q hq => (hs q hq).2, hd⟩
-  · obtain ⟨q, hq, -⟩ := (follows_of (hf g hg)).known nm hm
-    exact ⟨q, hq⟩
-  · obtain ⟨q', hq', h2⟩ := (follows_of (hf g hg)).known nm hm
-    rw [hq] at hq'; cases hq'
-    exact h2 n hn
 
 /-- **The captured plan is admissible.** -/
 theorem admissible_of {c : Capture} (h : Realized c) : Admissible (planOf c) :=
@@ -211,10 +206,9 @@ theorem locals_of {c : Capture} (h : Realized c) (e : Entry) (he : e ∈ c.entri
   split at hm
   · next g hf =>
     obtain ⟨-, hl, -, hnd, -, -⟩ := hm
-    obtain ⟨hgP, -⟩ := find_mem hf
     refine ⟨g, hf, hnd, fun k => ?_⟩
-    rw [hl.mem_iff, mem_mFollow_local (planOf c) (depth c) (planOk_of h) _ g hgP (by omega),
-      local_iff]
+    rw [hl.mem_iff, entryModel, mem_mFollow_local (planOf c) (depth c) (planOk_of h) _ g
+      (Nat.lt_succ_self _), local_iff]
     simp
   · exact hm.elim
 
@@ -232,8 +226,7 @@ theorem waits_of {c : Capture} (h : Realized c) {G : Type}
   · next g hf =>
     obtain ⟨-, hl, hi, hnd, hind, hb⟩ := hm
     obtain ⟨hgP, -⟩ := find_mem hf
-    have W := model_waits hG (planOk_of h) g hgP ((admissible_of h).follows g hgP).once
-      (depth c g.name + 1) (by omega) e.host
+    have W := (model_waits hG (planOk_of h) g ((admissible_of h).follows g hgP).once e.host).waits g rfl
     refine ⟨g, hf, ⟨hnd, fun k => ?_, hind, fun m => ?_, hb⟩⟩
     · rw [hl.mem_iff]; exact W.local_mem k
     · rw [hi.mem_iff]; exact W.inbound_mem m
@@ -245,22 +238,10 @@ shipped entry walk computes the specification's waits for every group and host o
 theorem entry_applies {c : Capture} (h : Realized c) {G : Type}
     {GI : scenario.compile.entries.Groups G} {groups : G} {ordOf : String → U64}
     (hG : GroupsOk GI groups (planOf c) ordOf) :
-    ∃ depth : String → Nat, ∀ g ∈ planOf c, ∀ (a : Option scenario.compile.AfterGroups),
-      afterNamesOf a = g.after →
-      ∀ (R : scenario.compile.entries.AfterRanks), RanksIs GI groups (hostsOf (planOf c)) g.after g.hosts R →
-      ∀ (rank : U32) (host : U64), rank.val < g.hosts.length → g.hosts[rank.val]! = host.val →
-      (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])).1.length + 2 ^ 33
-        < Usize.max →
-      (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])).2.length + 2 ^ 33
-        < Usize.max →
-      ∃ res, scenario.compile.entries.entry GI groups a R (rank, host) = ok res ∧
-        Out ordOf (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])) res ∧
-        DependencySpec.Waits (planOf c) g host.val
-          (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])).1
-          (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])).2
-          (isum (mFollow (planOf c) (depth g.name + 1) [] g.after false g host.val ([], [])).2) :=
-  entry_admissible hG (admissible_of h) (fun q hq => (h.2.2.2.1 q hq).1)
-    (fun q hq => (h.2.2.2.1 q hq).2)
+    ∃ d, ∀ g ∈ planOf c, EntriesFor GI groups (planOf c) ordOf d g := by
+  have hp := planOk_of h
+  obtain ⟨d, ent⟩ := entry_admissible hG (admissible_of h) hp.nodup hp.small
+  exact ⟨d, fun g hg => ent g ((admissible_of h).follows g hg) (hp.nodup g hg)⟩
 
 /-! ## The captured fixture -/
 

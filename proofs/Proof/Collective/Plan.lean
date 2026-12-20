@@ -443,9 +443,8 @@ theorem find_append_of_some {P : Plan} {q : Group} {nm : String} {r : Group}
   rw [List.find?_append, h]; rfl
 
 /-- **An unnamed dependent joins an admissible plan.** Naming a group whose `after` list meets
-the rules with a name no group uses or lists keeps the plan admissible. (The entry theorems also
-ask the group table to answer for every group of the plan by name, which the shipped table does
-for named groups only; see the ledger.) -/
+the rules with a name no group uses or lists keeps the plan admissible. The entry theorems
+work directly with `Follows P q`, so they do not require this extension. -/
 theorem admissible_extend {P : Plan} {q : Group} (hA : Admissible P) (hq : Follows P q)
     (hfresh : q.name ∉ P.map (·.name)) (hunlisted : ∀ g ∈ P, q.name ∉ g.after) :
     Admissible (P ++ [q]) := by

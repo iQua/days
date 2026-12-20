@@ -60,14 +60,19 @@ theorem mem_stepC_local (P : Plan) (fuel : Nat) (direct : List String) (d : Bool
       · exact Or.inr h1
       · exact absurd h2 hs
 
+theorem PlanOk.entryDepth_lt {P : Plan} {depth : String → Nat} (hP : PlanOk P depth)
+    {q : Group} (hq : q ∈ P) {fuel : Nat} (hd : depth q.name < fuel) :
+    entryDepth depth q.after < fuel :=
+  Nat.lt_of_le_of_lt (entryDepth_le.mpr (hP.down q hq)) hd
+
 /-- **Local keys of the model.** -/
 theorem mem_mFollow_local (P : Plan) (depth : String → Nat) (hP : PlanOk P depth) :
-    ∀ (fuel : Nat) (X : Group), X ∈ P → depth X.name < fuel →
+    ∀ (fuel : Nat) (X : Group), entryDepth depth X.after < fuel →
     ∀ (skip direct : List String) (d : Bool) (h : Nat) (st : St) (k : DKey),
       k ∈ (mFollow P fuel skip direct d X h st).1 ↔
         k ∈ st.1 ∨ ∃ q, ListedAt P X q h ∧ q.name ∉ skip ∧ ContribL P direct q h k
-  | 0, _, _, hd, _, _, _, _, _, _ => absurd hd (Nat.not_lt_zero _)
-  | fuel + 1, X, hX, hd, skip, direct, d, h, st, k => by
+  | 0, _, hd, _, _, _, _, _, _ => absurd hd (Nat.not_lt_zero _)
+  | fuel + 1, X, hd, skip, direct, d, h, st, k => by
     rw [mFollow_succ]
     have step : ∀ (nm : String), nm ∈ X.after → ∀ st : St,
         k ∈ (mStep P fuel skip direct d h st nm).1 ↔ k ∈ st.1 ∨ NameL P skip direct h nm k := by
@@ -81,7 +86,7 @@ theorem mem_mFollow_local (P : Plan) (depth : String → Nat) (hP : PlanOk P dep
         | some q =>
           obtain ⟨hqP, hqn⟩ := find_mem hf
           have hdq : depth q.name < fuel := by
-            have := hP.down X hX nm hnm; rw [hqn]; omega
+            rw [hqn]; exact entryDepth_le.mp (Nat.le_of_lt_succ hd) nm hnm
           simp only
           cases hr : rankIn q.hosts h with
           | none =>
@@ -115,7 +120,7 @@ theorem mem_mFollow_local (P : Plan) (depth : String → Nat) (hP : PlanOk P dep
                 · cases hC
             | collective C =>
               rw [mem_stepC_local P fuel direct d q C _ h st k (fun st' =>
-                mem_mFollow_local P depth hP fuel q hqP hdq direct direct true h st' k)]
+                mem_mFollow_local P depth hP fuel q (hP.entryDepth_lt hqP hdq) direct direct true h st' k)]
               simp only [hs, not_false_eq_true, true_and]
               have lsiff := localS_iff P direct q h k
               constructor
@@ -292,12 +297,12 @@ def NameI (P : Plan) (skip direct : List String) (h : Nat) (nm : String) (m : DK
 theorem mem_mFollow_inbound {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
     (hP : PlanOk P depth) :
-    ∀ (fuel : Nat) (X : Group), X ∈ P → depth X.name < fuel →
+    ∀ (fuel : Nat) (X : Group), entryDepth depth X.after < fuel →
     ∀ (skip direct : List String) (d : Bool) (h : Nat) (st : St), Fn P st.2 → ∀ (m : DKey × Nat),
       m ∈ (mFollow P fuel skip direct d X h st).2 ↔
         m ∈ st.2 ∨ ∃ q, ListedAt P X q h ∧ q.name ∉ skip ∧ ContribI P direct q h m
-  | 0, _, _, hd, _, _, _, _, _, _, _ => absurd hd (Nat.not_lt_zero _)
-  | fuel + 1, X, hX, hd, skip, direct, d, h, st, hfn, m => by
+  | 0, _, hd, _, _, _, _, _, _, _ => absurd hd (Nat.not_lt_zero _)
+  | fuel + 1, X, hd, skip, direct, d, h, st, hfn, m => by
     rw [mFollow_succ]
     have step : ∀ (nm : String), nm ∈ X.after → ∀ st : St, Fn P st.2 →
         (m ∈ (mStep P fuel skip direct d h st nm).2 ↔ m ∈ st.2 ∨ NameI P skip direct h nm m) := by
@@ -311,7 +316,7 @@ theorem mem_mFollow_inbound {G : Type} {GI : scenario.compile.entries.Groups G} 
         | some q =>
           obtain ⟨hqP, hqn⟩ := find_mem hf
           have hdq : depth q.name < fuel := by
-            have := hP.down X hX nm hnm; rw [hqn]; omega
+            rw [hqn]; exact entryDepth_le.mp (Nat.le_of_lt_succ hd) nm hnm
           simp only
           cases hr : rankIn q.hosts h with
           | none =>
@@ -351,7 +356,7 @@ theorem mem_mFollow_inbound {G : Type} {GI : scenario.compile.entries.Groups G} 
               unfold stepC
               split
               · next hsil =>
-                rw [mem_mFollow_inbound hG hP fuel q hqP hdq direct direct true h _
+                rw [mem_mFollow_inbound hG hP fuel q (hP.entryDepth_lt hqP hdq) direct direct true h _
                   (fn_foldI d _ _ hfn fr) m]
                 simp only [mem_foldI_fn d _ _ hfn fr m, hs, not_false_eq_true, true_and]
                 constructor
@@ -590,7 +595,8 @@ theorem mStep_fn {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G
 
 theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
-    (hP : PlanOk P depth) (fuel : Nat) (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (hP : PlanOk P depth) (fuel : Nat) (X : Group)
+    (hd : entryDepth depth X.after ≤ fuel)
     (h : Nat) (done : List String) (nm : String) (hnm : nm ∈ X.after) (st : St)
     (h1 : st.1.Nodup) (h2 : (st.2.map Prod.fst).Nodup)
     (keyNew : ∀ L : List DKey, GroupsIn done X.after L → ∀ k, keyGroup k = nm → k ∉ L)
@@ -609,7 +615,7 @@ theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G
   | none => exact base
   | some q =>
     obtain ⟨hqP, hqn⟩ := find_mem hf
-    have hdq : depth q.name < fuel := by have := hP.down X hX nm hnm; rw [hqn]; omega
+    have hdq : depth q.name < fuel := by rw [hqn]; exact entryDepth_le.mp hd nm hnm
     simp only
     cases hr : rankIn q.hosts h with
     | none => exact base
@@ -671,13 +677,13 @@ theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G
           obtain ⟨n1, n2⟩ := mFollow_nodup_true hG hP fuel X.after X.after q h (_, _) o1 o2
           refine ⟨n1, n2, ?_, ?_⟩
           · intro k hk'
-            rcases (mem_mFollow_local P depth hP fuel q hqP hdq X.after X.after true h _ k).mp hk' with
+            rcases (mem_mFollow_local P depth hP fuel q (hP.entryDepth_lt hqP hdq) X.after X.after true h _ k).mp hk' with
               h' | ⟨q', hq', hn', hc⟩
             · exact gO1 k h'
             · exact Or.inr (contribL_group hc hn')
           · intro k hk'
             obtain ⟨m, hm', rfl⟩ := List.mem_map.mp hk'
-            rcases (mem_mFollow_inbound hG hP fuel q hqP hdq X.after X.after true h _ fnO m).mp hm' with
+            rcases (mem_mFollow_inbound hG hP fuel q (hP.entryDepth_lt hqP hdq) X.after X.after true h _ fnO m).mp hm' with
               h' | ⟨q', hq', hn', hc⟩
             · exact gO2 _ (List.mem_map_of_mem h')
             · exact Or.inr (contribI_group hc hn')
@@ -687,7 +693,8 @@ theorem top_step {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G
 new: no earlier key names it, and a release adds only groups the dependent does not list. -/
 theorem top_nodup {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
-    (hP : PlanOk P depth) (fuel : Nat) (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (hP : PlanOk P depth) (fuel : Nat) (X : Group)
+    (hd : entryDepth depth X.after ≤ fuel)
     (hnd : X.after.Nodup) (h : Nat) :
     ∀ (rest done : List String) (st : St), done ++ rest = X.after → st.1.Nodup →
       (st.2.map Prod.fst).Nodup → GroupsIn done X.after st.1 →
@@ -711,32 +718,38 @@ theorem top_nodup {G : Type} {GI : scenario.compile.entries.Groups G} {groups : 
       intro L gL k hk; rcases gL k hk with h' | h'
       · exact Or.inl (List.mem_append_left _ h')
       · exact Or.inr h'
-    obtain ⟨n1, n2, gg1, gg2⟩ := top_step hG hP fuel X hX hd h done nm hnm st h1 h2 keyNew widen
+    obtain ⟨n1, n2, gg1, gg2⟩ := top_step hG hP fuel X hd h done nm hnm st h1 h2 keyNew widen
       g1 g2 hfn
-    exact top_nodup hG hP fuel X hX hd hnd h rest (done ++ [nm]) _ he' n1 n2 gg1 gg2
+    exact top_nodup hG hP fuel X hd hnd h rest (done ++ [nm]) _ he' n1 n2 gg1 gg2
       (mStep_fn hG hP fuel _ _ false h st nm hfn)
 
 /-! ## The entry against the specification -/
 
-/-- **The walk's model is the specification.** For a plan that meets the walk's premises, a dependent
-`g` and any host `h`, the top walk collects exactly `Local P g h` and `Inbound P g h`, each once,
-and the inbound bytes are their sum. -/
+/-- The top walk needs one step for this list, then only the parents' depths. -/
+noncomputable def entryModel (P : Plan) (depth : String → Nat) (g : Group) (h : Nat) : St :=
+  mFollow P (entryDepth depth g.after + 1) [] g.after false g h ([], [])
+
+/-- **The walk's model is the specification.** A host waits on exactly the local and inbound
+keys induced by the parent list, each once. The dependent need not be in the named plan. -/
 theorem model_waits {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
     {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
-    (hP : PlanOk P depth) (g : Group) (hg : g ∈ P) (hnd : g.after.Nodup) (fuel : Nat)
-    (hd : depth g.name < fuel) (h : Nat) :
-    DependencySpec.Waits P g h (mFollow P fuel [] g.after false g h ([], [])).1
-      (mFollow P fuel [] g.after false g h ([], [])).2
-      (isum (mFollow P fuel [] g.after false g h ([], [])).2) := by
-  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
-  have nd := top_nodup hG hP f g hg (by omega) hnd h g.after [] ([], []) (by simp) List.nodup_nil
-    List.nodup_nil (fun _ h => by simp at h) (fun _ h => by simp at h) (fun _ h => by simp at h)
+    (hP : PlanOk P depth) (g : Group) (hnd : g.after.Nodup) (h : Nat) :
+    EntryWaits P g.after h (entryModel P depth g h).1 (entryModel P depth g h).2
+      (isum (entryModel P depth g h).2) := by
+  let f := entryDepth depth g.after
+  have nd := top_nodup hG hP f g (Nat.le_refl _) hnd h g.after [] ([], []) (by simp)
+    List.nodup_nil List.nodup_nil (fun _ h => by simp at h) (fun _ h => by simp at h)
+    (fun _ h => by simp at h)
   rw [← mFollow_succ] at nd
-  refine ⟨nd.1, fun k => ?_, nd.2, fun m => ?_, rfl⟩
-  · rw [mem_mFollow_local P depth hP (f + 1) g hg hd [] g.after false h ([], []) k, local_iff]
-    simp
-  · rw [mem_mFollow_inbound hG hP (f + 1) g hg hd [] g.after false h ([], [])
+  unfold entryModel
+  refine ⟨fun q hq => ⟨nd.1, fun k => ?_, nd.2, fun m => ?_, rfl⟩, ?_⟩
+  · rw [mem_mFollow_local P depth hP (f + 1) g (Nat.lt_succ_self _) [] g.after false h ([], []) k,
+      local_iff]
+    simp [ListedAt, hq]
+  · rw [mem_mFollow_inbound hG hP (f + 1) g (Nat.lt_succ_self _) [] g.after false h ([], [])
       (fun _ h => by simp at h) m, inbound_iff]
-    simp
+    simp [ListedAt, hq]
+  · intro he
+    simp [mFollow_succ, he, isum]
 
 end CollectiveProof

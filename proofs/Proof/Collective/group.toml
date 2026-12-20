@@ -154,6 +154,7 @@ results = [
   "CollectiveProof.model_waits",
   "CollectiveProof.entry_spec",
   "CollectiveProof.roots_entries",
+  "CollectiveProof.set_member_entries",
   "CollectiveProof.ring_lowers_rooted",
   "CollectiveProof.compute_loop_spec",
   "CollectiveProof.compute_spec",
