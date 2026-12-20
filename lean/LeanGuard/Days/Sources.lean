@@ -18,7 +18,7 @@ def sourceHeader :=
 def senderHeader :=
   "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
 
-private structure Source where
+structure Source where
   node : Nat
   first : Nat
   interval : Nat
@@ -121,7 +121,7 @@ private def declarations (net : Network) (csv : String) :
   unless kinds.size == net.flows.size do throw "missing source declaration"
   return (kinds, inputs, tcpStarts)
 
-private structure Sender where
+structure Sender where
   count : Nat
   bytes : Nat
   status : Rate.Status
