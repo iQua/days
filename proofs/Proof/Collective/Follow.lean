@@ -320,8 +320,8 @@ def FollowRef {G : Type} (GI : scenario.compile.entries.Groups G) (groups : G) (
   ∀ (rank : U32) (host : U64), rank.val < X.hosts.length → X.hosts[rank.val]! = host.val →
   ∀ (skip direct : Slice String) (d : Bool) (st : St) (w : Waits),
     Rel ordOf st w → StOk P st →
-    (mFollow P fuel skip.val direct.val d X host.val st).1.length + 1 < Usize.max →
-    (mFollow P fuel skip.val direct.val d X host.val st).2.length + 1 < Usize.max →
+    (mFollow P fuel skip.val direct.val d X host.val st).1.length + 2 ^ 33 < Usize.max →
+    (mFollow P fuel skip.val direct.val d X host.val st).2.length + 2 ^ 33 < Usize.max →
     ∃ res, scenario.compile.entries.follow GI groups (a, R, skip) (rank, host) (direct, d) w = ok res ∧
       Out ordOf (mFollow P fuel skip.val direct.val d X host.val st) res
 
@@ -438,6 +438,17 @@ theorem a2a_own_spec {ordOf : String → U64} {P : Plan} (hinj : Inj ordOf (KeyO
     rw [recvEq] at hok herr
     exact ⟨res, by rw [hrec]; exact hres, hok, herr⟩
 
+theorem collOk_n {q : Group} {C : CollectiveSpec.Collective} {key : Key} {layout : Layout} {S : U64}
+    (hco : CollOk q C key layout S) : C.n ≤ 2 ^ 31 := by
+  rw [hco.spec]; exact hco.admitted.small
+
+theorem collOk_c {q : Group} {C : CollectiveSpec.Collective} {key : Key} {layout : Layout} {S : U64}
+    (hco : CollOk q C key layout S) : C.c ≤ 2 ^ 31 := by
+  rw [hco.spec]
+  simp only [CollectiveSpec.Collective.c, CollectiveSpec.Collective.rings, specOf]
+  have hn := hco.admitted.narrow
+  by_cases hc : channelsOf key = [] <;> simp [hc] <;> omega
+
 /-- The keys one collective inserts at a rank are keys of the plan. -/
 def OwnOk (P : Plan) (q : Group) (C : CollectiveSpec.Collective) (r : Nat) : Prop :=
   (∀ k ∈ sentAt q.name C r, KeyOk P k) ∧ (∀ k ∈ (receivedAt q.name C r).map Prod.fst, KeyOk P k)
@@ -469,12 +480,14 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
     (rank : U32) (hr : rank.val < C.n) (host : U64) (hh : q.hosts[rank.val]! = host.val)
     (hown : OwnOk P q C rank.val) (direct : Slice String) (d : Bool) (st : St) (w : Waits)
     (hrel : Rel ordOf st w) (hst : StOk P st)
-    (roomL : (stepC P fuel direct.val d q C rank.val host.val st).1.length + C.n + C.c + 1 < Usize.max)
-    (roomI : (stepC P fuel direct.val d q C rank.val host.val st).2.length + C.n + C.c + 1 < Usize.max) :
+    (roomL : (stepC P fuel direct.val d q C rank.val host.val st).1.length + 2 ^ 33 < Usize.max)
+    (roomI : (stepC P fuel direct.val d q C rank.val host.val st).2.length + 2 ^ 33 < Usize.max) :
     ∃ res, scenario.compile.entries.completion GI groups (ordOf q.name) rank (direct, d) w = ok res ∧
       Out ordOf (stepC P fuel direct.val d q C rank.val host.val st) res := by
   have hCn : C.n = key.flow_count.val := by rw [hco.spec]; rfl
   have hCa : C.algorithm = algOf key.algorithm := by rw [hco.spec]; rfl
+  have hn31 := collOk_n hco
+  have hc31 := collOk_c hco
   have ext := stepC_ext P fuel direct.val d q C rank.val host.val st
   have own_len1 := foldL_len d (sentAt q.name C rank.val) st.1
   have st1le : st.1.length ≤ (stepC P fuel direct.val d q C rank.val host.val st).1.length :=
@@ -623,5 +636,342 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
         exact IH key.after hco.after R hRv rank host (by
             rw [← hqh]; simpa [ulist] using hrs) hh direct direct true _ (pkL, pkI, b) relOwn ownOk
           (by omega) (by omega)
+
+/-- One name's step of the model. -/
+noncomputable def mStep (P : Plan) (fuel : Nat) (skip direct : List String) (d : Bool) (h : Nat)
+    (st : St) (nm : String) : St :=
+  open Classical in
+  if nm ∈ skip then st else
+  match find P nm with
+  | none => st
+  | some q =>
+    match rankIn q.hosts h with
+    | none => st
+    | some r =>
+      match q.kind with
+      | .compute => (insL d st.1 (.compute q.name r), st.2)
+      | .collective C => stepC P fuel direct d q C r h st
+
+theorem mFollow_succ (P : Plan) (fuel : Nat) (skip direct : List String) (d : Bool) (X : Group)
+    (h : Nat) (st : St) :
+    mFollow P (fuel + 1) skip direct d X h st = X.after.foldl (mStep P fuel skip direct d h) st :=
+  rfl
+
+theorem mStep_ext (P : Plan) (fuel : Nat) (skip direct : List String) (d : Bool) (h : Nat)
+    (st : St) (nm : String) : Ext st (mStep P fuel skip direct d h st nm) := by
+  unfold mStep; split
+  · exact Ext.refl _
+  · split
+    · exact Ext.refl _
+    · split
+      · exact Ext.refl _
+      · split
+        · exact ⟨insL_prefix _ _ _, List.prefix_refl _⟩
+        · exact Ext.trans (b := (foldL d st.1 _, foldI d st.2 _))
+            ⟨foldL_prefix _ _ _, foldI_prefix _ _ _⟩ (stepC_ext _ _ _ _ _ _ _ _ _)
+
+theorem stageOk {P : Plan} {q : Group} (hq : q ∈ P) (C : CollectiveSpec.Collective)
+    (hk : q.kind = .collective C) (pos : CollectiveSpec.Position) (h1 : pos.channel < 2 ^ 32)
+    (h2 : pos.rank < 2 ^ 32) (h3 : pos.step < 2 ^ 32) : KeyOk P (.stage q.name pos) :=
+  ⟨q, hq, rfl, ⟨h1, h2, h3⟩, by simp [Group.isCompute, hk]⟩
+
+/-- A collective's own completion keys at a rank are keys of the plan. -/
+theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Collective}
+    (hk : q.kind = .collective C) {key : Key} {layout : Layout} {S : U64}
+    (hco : CollOk q C key layout S) (r : Nat) (hr : r < C.n) : OwnOk P q C r := by
+  have hn := collOk_n hco
+  have hc := collOk_c hco
+  constructor
+  · intro k hm
+    unfold sentAt at hm
+    split at hm
+    · obtain ⟨⟨a, st, t, b⟩, hx, rfl⟩ := List.mem_map.mp hm
+      have := (AllToAllProof.mem_sends _ _ _ _ _ _ _).mp hx
+      exact stageOk hq C hk _ (by simp) (by simp; omega) (by simp; omega)
+    · split at hm
+      · simp at hm; subst hm; exact stageOk hq C hk _ (by simp) (by simp) (by simp)
+      · simp at hm
+    · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hm
+      simp at hkk
+      exact stageOk hq C hk _ (by simp; omega) (by simp; omega) (by simp; omega)
+  · intro k hm
+    obtain ⟨m, hmm, rfl⟩ := List.mem_map.mp hm
+    unfold receivedAt at hmm
+    split at hmm
+    · obtain ⟨⟨a, st, t, b⟩, hx, rfl⟩ := List.mem_map.mp hmm
+      have := (AllToAllProof.mem_receipts _ _ _ _ _ _ _).mp hx
+      have : a < C.n := by rw [this.2.2.2.1]; exact Nat.mod_lt _ (by omega)
+      exact stageOk hq C hk _ (by simp) (by simp; omega) (by simp; omega)
+    · split at hmm
+      · simp at hmm; subst hmm; exact stageOk hq C hk _ (by simp) (by simp) (by simp)
+      · simp at hmm
+    · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hmm
+      simp at hkk
+      have hp : CollectiveSpec.prev (C.rings.getD kk []) C.n r < C.n :=
+        CollectiveProof.prev_lt (hco.agrees.orders kk hkk) hr
+      exact stageOk hq C hk _ (by simp only; omega) (by simp only; omega) (by simp only; omega)
+
+theorem rankIn_some {hosts : List Nat} {h r : Nat} (e : rankIn hosts h = some r) :
+    r < hosts.length ∧ hosts[r]! = h := by
+  unfold rankIn at e
+  split at e
+  · next hm =>
+    cases e
+    refine ⟨List.idxOf_lt_length_of_mem hm, ?_⟩
+    simp [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (List.idxOf_lt_length_of_mem hm)]
+  · cases e
+
+theorem collOk_len {q : Group} {C : CollectiveSpec.Collective} {key : Key} {layout : Layout}
+    {S : U64} (hco : CollOk q C key layout S) : q.hosts.length = C.n := by
+  have e : C.n = key.flow_count.val := by rw [hco.spec]; rfl
+  rw [e, ← hco.hosts]; simpa [ulist] using hco.admitted.sources
+
+/-- **One name of the walk.** -/
+theorem follow_one_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) (fuel : Nat)
+    (IH : ∀ q ∈ P, depth q.name < fuel → FollowRef GI groups P ordOf fuel q)
+    (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (names : Slice String) (hn : names.val = X.after)
+    (R : scenario.compile.entries.AfterRanks) (hR : RanksIs GI groups (hostsOf P) X.after X.hosts R)
+    (rank : U32) (host : U64) (hr : rank.val < X.hosts.length) (hh : X.hosts[rank.val]! = host.val)
+    (skip direct : Slice String) (d : Bool) (index : Usize) (hi : index.val < names.val.length)
+    (st : St) (w : Waits) (hrel : Rel ordOf st w) (hst : StOk P st)
+    (roomL : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).1.length + 2 ^ 33
+      < Usize.max)
+    (roomI : (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])).2.length + 2 ^ 33
+      < Usize.max) :
+    ∃ res, scenario.compile.entries.follow_one GI groups (names, R, skip) index (rank, host)
+        (direct, d) w = ok res ∧
+      Out ordOf (mStep P fuel skip.val direct.val d host.val st (names.val[index.val])) res := by
+  unfold scenario.compile.entries.follow_one
+  simp only [uncurry_apply_pair]
+  obtain ⟨x, hx, xv⟩ := success (Slice.index_usize_spec names index (by simpa [Slice.length]))
+  rw [← xv] at roomL roomI ⊢
+  simp only [hx, bind_ok]
+  have xmem : x ∈ X.after := by rw [← hn, xv]; exact List.getElem_mem _
+  obtain ⟨b, hb, bv⟩ := hG.lists skip x
+  simp only [hb, bind_ok]
+  by_cases hs : x ∈ skip.val
+  · have : b = true := bv.mpr hs
+    simp only [this, ite_true]
+    have e : mStep P fuel skip.val direct.val d host.val st x = st := by
+      unfold mStep; rw [if_pos hs]
+    rw [e]; exact ⟨_, rfl, out_ok hrel⟩
+  · have : b = false := by cases b <;> simp_all
+    simp only [this, Bool.false_eq_true, ite_false]
+    obtain ⟨q, hfq⟩ := hP.known X hX x xmem
+    obtain ⟨hqP, hqn⟩ := find_mem hfq
+    have hHx : hostsOf P x = q.hosts := by unfold hostsOf; rw [hfq]
+    have hni : names.val[index.val] = x := by rw [xv]
+    obtain ⟨o, ho, ov⟩ := rank_at_spec GI groups (hostsOf P) X.after X.hosts R hR index
+      (by rw [← hn]; exact hi) rank host hr (by
+        rw [← hh]; simp [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hr])
+      (hP.nodup X hX) (by
+        have : X.after[index.val]'(by rw [← hn]; exact hi) = x := by simp [← hni, hn]
+        rw [this, hHx]; exact hP.nodup q hqP)
+    have hax : X.after[index.val]'(by rw [← hn]; exact hi) = x := by simp [← hni, hn]
+    rw [hax, hHx] at ov
+    simp only [ho, bind_ok]
+    have mst : mStep P fuel skip.val direct.val d host.val st x =
+        (match rankIn q.hosts host.val with
+         | none => st
+         | some r =>
+           match q.kind with
+           | .compute => (insL d st.1 (.compute q.name r), st.2)
+           | .collective C => stepC P fuel direct.val d q C r host.val st) := by
+      unfold mStep; rw [if_neg hs, hfq]
+    rw [mst] at roomL roomI ⊢
+    cases o with
+    | none =>
+      have : rankIn q.hosts host.val = none := by simpa using ov.symm
+      rw [this]; exact ⟨_, rfl, out_ok hrel⟩
+    | some r1 =>
+      have hri : rankIn q.hosts host.val = some r1.val := by simpa using ov.symm
+      rw [hri] at roomL roomI ⊢
+      obtain ⟨r1lt, r1h⟩ := rankIn_some hri
+      simp only
+      rw [← hqn, hG.group q hqP]
+      cases hk : q.kind with
+      | compute =>
+        have hc : q.isCompute = true := by simp [Group.isCompute, hk]
+        simp only [hc, ite_true, bind_ok, uncurry_apply_pair]
+        rw [hk] at roomL roomI
+        have keyOk : KeyOk P (.compute q.name r1.val) :=
+          ⟨q, hqP, rfl, by have := hP.small q hqP; simp [Fits]; omega, hc⟩
+        obtain ⟨wl, wi, wb⟩ := w
+        have kr : scenario.compile.StageKey.Compute (ordOf q.name) r1 = toR ordOf (.compute q.name r1.val) := by
+          simp [toR, u32_of_val]
+        rw [kr]
+        obtain ⟨f, pk, hins, -, hv⟩ := insert_toR hinj wl st.1 hrel.1 hst.1 _ keyOk d (by
+          have := (insL_prefix d st.1 (.compute q.name r1.val)).length_le
+          simp only at roomL; omega)
+        simp only [hins, bind_ok, uncurry_apply_pair]
+        exact ⟨_, rfl, out_ok ⟨hv, hrel.2.1, hrel.2.2⟩⟩
+      | collective C =>
+        have hc : q.isCompute = false := by simp [Group.isCompute, hk]
+        simp only [hc, Bool.false_eq_true, ite_false, bind_ok]
+        rw [hk] at roomL roomI
+        obtain ⟨key, layout, S, hcoll, hco⟩ := hG.coll q hqP C hk
+        have hn2 : 2 ≤ C.n := hP.two X hX x xmem q hfq C.n (by simp [Group.ranks, hk])
+        have hdq : depth q.name < fuel := by
+          have := hP.down X hX x xmem; rw [← hqn] at this; omega
+        have hlen := collOk_len hco
+        exact completion_spec hG hinj fuel q hqP C hk key layout S hcoll hco hn2
+          (fun nm hm => by obtain ⟨q', hq'⟩ := hP.known q hqP nm hm; exact ⟨q', (find_mem hq').1,
+            (find_mem hq').2⟩)
+          (IH q hqP hdq) r1 (by omega) host r1h (ownOk_of hqP hk hco r1.val (by omega))
+          direct d st w hrel hst roomL roomI
+
+theorem mem_insL {d : Bool} {L : List DKey} {x k : DKey} (h : k ∈ insL d L x) : k ∈ L ∨ k = x := by
+  unfold insL at h; split at h
+  · exact Or.inl h
+  · rcases List.mem_append.mp h with h | h
+    · exact Or.inl h
+    · simp at h; exact Or.inr h
+
+/-- The model only adds keys of the plan. -/
+theorem mFollow_ok {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) : ∀ (fuel : Nat) (skip direct : List String) (d : Bool) (X : Group)
+    (h : Nat) (st : St), StOk P st → StOk P (mFollow P fuel skip direct d X h st)
+  | 0, _, _, _, _, _, st, hst => by simpa [mFollow] using hst
+  | fuel + 1, skip, direct, d, X, h, st, hst => by
+    rw [mFollow_succ]
+    induction X.after generalizing st with
+    | nil => simpa using hst
+    | cons nm rest ih =>
+      simp only [List.foldl_cons]
+      apply ih
+      unfold mStep
+      split
+      · exact hst
+      · split
+        · exact hst
+        · next q hfq =>
+          obtain ⟨hqP, hqn⟩ := find_mem hfq
+          split
+          · exact hst
+          · next r hr =>
+            obtain ⟨rlt, -⟩ := rankIn_some hr
+            split
+            · next hk =>
+              refine ⟨fun k hk' => ?_, hst.2⟩
+              rcases mem_insL hk' with h1 | h1
+              · exact hst.1 k h1
+              · subst h1
+                exact ⟨q, hqP, rfl, by have := hP.small q hqP; simp [Fits]; omega,
+                  by simp [Group.isCompute, hk]⟩
+            · next C hk =>
+              obtain ⟨key, layout, S, -, hco⟩ := hG.coll q hqP C hk
+              have own := ownOk_of hqP hk hco r (by rw [← collOk_len hco]; exact rlt)
+              have st1 : StOk P (foldL d st.1 (sentAt q.name C r), foldI d st.2 (receivedAt q.name C r)) :=
+                ⟨foldL_ok d _ _ hst.1 own.1, foldI_ok d _ _ hst.2 own.2⟩
+              unfold stepC
+              split
+              · exact mFollow_ok hG hP fuel _ _ _ _ _ _ st1
+              · exact st1
+
+theorem mStep_ok {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (fuel : Nat) (skip direct : List String) (d : Bool) (h : Nat) (st : St)
+    (nm : String) (hst : StOk P st) : StOk P (mStep P fuel skip direct d h st nm) := by
+  have := mFollow_ok hG hP (fuel + 1) skip direct d ⟨"", [], [nm], .compute⟩ h st hst
+  rw [mFollow_succ] at this
+  simpa using this
+
+/-- **The walk over a list**, from index `index`. -/
+theorem follow_loop_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) (fuel : Nat)
+    (IH : ∀ q ∈ P, depth q.name < fuel → FollowRef GI groups P ordOf fuel q)
+    (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel)
+    (names : Slice String) (hn : names.val = X.after)
+    (R : scenario.compile.entries.AfterRanks) (hR : RanksIs GI groups (hostsOf P) X.after X.hosts R)
+    (rank : U32) (host : U64) (hr : rank.val < X.hosts.length) (hh : X.hosts[rank.val]! = host.val)
+    (skip direct : Slice String) (d : Bool) (index : Usize) (st : St) (w : Waits)
+    (hi : index.val ≤ names.val.length) (hrel : Rel ordOf st w) (hst : StOk P st)
+    (roomL : ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st).1.length
+      + 2 ^ 33 < Usize.max)
+    (roomI : ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st).2.length
+      + 2 ^ 33 < Usize.max) :
+    ∃ res, scenario.compile.entries.follow_loop GI groups R skip rank host direct d names w index =
+        ok res ∧
+      Out ordOf ((names.val.drop index.val).foldl (mStep P fuel skip.val direct.val d host.val) st) res := by
+  rw [scenario.compile.entries.follow_loop.eq_def]
+  by_cases hl : index < Slice.len names
+  · simp only [hl, ite_true]
+    have hl' : index.val < names.val.length := by simpa [Slice.len] using hl
+    have drop : names.val.drop index.val = names.val[index.val] :: names.val.drop (index.val + 1) := by
+      rw [List.drop_eq_getElem_cons hl']
+    rw [drop] at roomL roomI ⊢
+    simp only [List.foldl_cons] at roomL roomI ⊢
+    obtain ⟨st1, hst1⟩ : ∃ st1, st1 = mStep P fuel skip.val direct.val d host.val st
+        names.val[index.val] := ⟨_, rfl⟩
+    rw [← hst1] at roomL roomI ⊢
+    have ext := foldl_ext (mStep P fuel skip.val direct.val d host.val)
+      (mStep_ext P fuel skip.val direct.val d host.val) (names.val.drop (index.val + 1)) st1
+    obtain ⟨r1, hr1, hout⟩ := follow_one_spec hG hP hinj fuel IH X hX hd names hn R hR rank host hr hh
+      skip direct d index hl' st w hrel hst (by rw [← hst1]; have := ext.1.length_le; omega)
+      (by rw [← hst1]; have := ext.2.length_le; omega)
+    rw [← hst1] at hout
+    simp only [hr1, bind_ok]
+    obtain ⟨i2, hi2, i2v⟩ := success (Usize.add_spec (x := index) (y := 1#usize) (by
+      have := names.property; scalar_tac))
+    have i2v' : i2.val = index.val + 1 := by simp at i2v; omega
+    by_cases fits : isum st1.2 ≤ U64.max
+    · obtain ⟨w1, hw1, rel1⟩ := hout.1 fits
+      subst hw1
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, hi2]
+      have := follow_loop_spec hG hP hinj fuel IH X hX hd names hn R hR rank host hr hh skip direct d
+        i2 st1 w1 (by omega) rel1 (by rw [hst1]; exact mStep_ok hG hP fuel _ _ d _ st _ hst)
+        (by rw [i2v']; exact roomL) (by rw [i2v']; exact roomI)
+      rw [i2v'] at this
+      exact this
+    · have he := hout.2 (by omega)
+      subst he
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.FromSame, core.convert.FromSame.from]
+      refine ⟨.Err (), by simp, fun h => ?_, fun _ => rfl⟩
+      exact absurd h (Nat.not_le.mpr (Nat.lt_of_lt_of_le (Nat.lt_of_not_le fits)
+        (isum_prefix ext.2)))
+  · simp only [hl, ite_false]
+    have e : names.val.drop index.val = [] := List.drop_eq_nil_of_le (by
+      have : ¬ index.val < names.val.length := by simpa [Slice.len] using hl
+      omega)
+    rw [e] at roomL roomI ⊢
+    exact ⟨_, rfl, out_ok hrel⟩
+termination_by names.val.length - index.val
+decreasing_by all_goals (simp at i2v; omega)
+
+/-- **The walk**, one fuel up from the theorem for the groups it lists. -/
+theorem follow_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) (fuel : Nat)
+    (IH : ∀ q ∈ P, depth q.name < fuel → FollowRef GI groups P ordOf fuel q)
+    (X : Group) (hX : X ∈ P) (hd : depth X.name ≤ fuel) :
+    FollowRef GI groups P ordOf (fuel + 1) X := by
+  intro a ha R hR rank host hr hh skip direct d st w hrel hst roomL roomI
+  unfold scenario.compile.entries.follow
+  simp only [uncurry_apply_pair]
+  obtain ⟨sl, hsl, slv⟩ := hG.names a
+  simp only [hsl, bind_ok]
+  rw [ha] at slv
+  rw [mFollow_succ] at roomL roomI ⊢
+  have e0 : sl.val.drop (0#usize : Usize).val = X.after := by rw [slv]; rfl
+  have := follow_loop_spec hG hP hinj fuel IH X hX hd sl slv R hR rank host hr hh skip direct d 0#usize
+    st w (by simp) hrel hst (by rw [e0]; exact roomL) (by rw [e0]; exact roomI)
+  rw [e0] at this
+  exact this
+
+/-- **The walk theorem for every group**, at every fuel above its depth. -/
+theorem follow_all {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} {depth : String → Nat} (hG : GroupsOk GI groups P ordOf)
+    (hP : PlanOk P depth) (hinj : Inj ordOf (KeyOk P)) :
+    ∀ fuel, ∀ X ∈ P, depth X.name < fuel → FollowRef GI groups P ordOf fuel X
+  | 0, _, _, h => absurd h (Nat.not_lt_zero _)
+  | fuel + 1, X, hX, h =>
+    follow_spec hG hP hinj fuel (follow_all hG hP hinj fuel) X hX (by omega)
 
 end CollectiveProof
