@@ -4,6 +4,7 @@ imports = [
   "Proof.Tcp.BankModel", "Proof.Tcp.Index", "Proof.Tcp.Window", "Proof.Tcp.Initial", "Proof.Tcp.Arrival", "Proof.Tcp.Retry",
   "Proof.Tcp.Issue", "Proof.Tcp.ImportValid", "Proof.Tcp.Replay",
   "Proof.Tcp.Enqueue",
+  "Proof.Tcp.Trace",
 ]
 checks = [
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions"] },
@@ -212,4 +213,11 @@ results = [
   "TcpProof.Host.ack_arrival",
   "TcpProof.Host.prepare_and_record",
   "TcpProof.Host.install_attempts",
+  "TcpProof.Host.feedback_recorded",
+  "TcpProof.Host.expiry_recorded",
+  "TcpProof.Host.Recorded.replay",
+  "TcpProof.Log.prefix_of_continuity",
+  "TcpProof.Log.save_aligned",
+  "TcpProof.Log.replay",
+  "TcpProof.Log.fresh_replay",
 ]
