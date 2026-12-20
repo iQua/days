@@ -154,4 +154,6 @@ results = [
   "CollectiveProof.ring_lowers_rooted",
   "CollectiveProof.compute_loop_spec",
   "CollectiveProof.compute_spec",
+  "CollectiveProof.planOk_of_admissible",
+  "CollectiveProof.entry_admissible",
 ]

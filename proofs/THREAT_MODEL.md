@@ -101,7 +101,8 @@ CPU-1 and CPU-16 exercise the same backend.
   documented rules, each with a key that is `Admitted` and denotes it; and
   for every flow descriptor's
   identity, nodes, priority and feedback class; and for the dependency
-  rules, the cycle check and every root's and compute stage's entry waits.
+  rules, the cycle check and, in an admissible plan, every root's and
+  compute stage's entry waits.
   The resolved group table, the seeded matrix, sorting, the seeded table's
   own admission and the configured hosts are boundary traits. Up to `2^31`
   ranks and channels is a documented limit. Collective IDs, the flow sort,

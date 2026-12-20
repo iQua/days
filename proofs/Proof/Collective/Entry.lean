@@ -345,4 +345,45 @@ theorem compute_spec {G : Type} {GI : scenario.compile.entries.Groups G} {groups
     rw [gsv] at hrun
     exact ⟨res, hres, hrun⟩
 
+/-! ## From the specification's admissible plans -/
+
+/-- **An admissible plan meets the walk's premises.** The specification's `Admissible` (unique
+names, every `after` list by the rules, no cycle), which `check_spec` with `rules_iff_follows`
+and `acyclic_spec` with `acyclic_names` establish for the shipped checks, gives `PlanOk` with
+the admission facts on hosts. -/
+theorem planOk_of_admissible {P : Plan} (hA : Admissible P) (hnd : ∀ q ∈ P, q.hosts.Nodup)
+    (hs : ∀ q ∈ P, q.hosts.length ≤ 2 ^ 31) : ∃ depth, PlanOk P depth := by
+  obtain ⟨depth, hd⟩ := hA.acyclic
+  refine ⟨depth, ⟨hA.unique, fun g hg nm hm => ?_, fun g hg nm hm q hq n hn => ?_, hnd, hs, hd⟩⟩
+  · obtain ⟨q, hq, -⟩ := (hA.follows g hg).known nm hm
+    exact ⟨q, hq⟩
+  · obtain ⟨q', hq', h2⟩ := (hA.follows g hg).known nm hm
+    rw [hq] at hq'; cases hq'
+    exact h2 n hn
+
+/-- **The entry of a stage in an admissible plan.** `entry_spec` with its plan premises
+discharged: for an admissible plan whose groups have distinct hosts within the limits, and a
+group table that answers for it, every stage's entry is the walk model's waits (or the `u64`
+refusal), which are the specification's. -/
+theorem entry_admissible {G : Type} {GI : scenario.compile.entries.Groups G} {groups : G}
+    {P : Plan} {ordOf : String → U64} (hG : GroupsOk GI groups P ordOf) (hA : Admissible P)
+    (hnd : ∀ q ∈ P, q.hosts.Nodup) (hs : ∀ q ∈ P, q.hosts.length ≤ 2 ^ 31) :
+    ∃ depth : String → Nat, ∀ g ∈ P, ∀ (a : Option scenario.compile.AfterGroups), afterNamesOf a = g.after →
+      ∀ (R : scenario.compile.entries.AfterRanks), RanksIs GI groups (hostsOf P) g.after g.hosts R →
+      ∀ (rank : U32) (host : U64), rank.val < g.hosts.length → g.hosts[rank.val]! = host.val →
+      (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])).1.length + 2 ^ 33
+        < Usize.max →
+      (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])).2.length + 2 ^ 33
+        < Usize.max →
+      ∃ res, scenario.compile.entries.entry GI groups a R (rank, host) = ok res ∧
+        Out ordOf (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])) res ∧
+        DependencySpec.Waits P g host.val
+          (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])).1
+          (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])).2
+          (isum (mFollow P (depth g.name + 1) [] g.after false g host.val ([], [])).2) := by
+  obtain ⟨depth, hP⟩ := planOk_of_admissible hA hnd hs
+  exact ⟨depth, fun g hg a ha R hR rank host hr hh r1 r2 =>
+    entry_spec hG hP (keyOk_inj hG.ordInj hP.unique) g hg (hA.follows g hg).once a ha R hR rank
+      host hr hh r1 r2⟩
+
 end CollectiveProof

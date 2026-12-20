@@ -375,8 +375,8 @@ and that the routing policies write only routes.
 and [the entry waits](Proof/Collective/Entry.lean) cover the [rules](../src/scenario/compile/groups.rs)
 and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
 specification](Proof/Collective/DependencySpec.lean): an `after` list is accepted exactly when it
-meets the documented rules, the walk refuses exactly the cyclic plans, and each root and compute
-stage waits for exactly the spec's keys, once each, with their bytes.
+meets the documented rules, the walk refuses exactly the cyclic plans, and in an admissible plan
+each root and compute stage waits for exactly the spec's keys, once each, with their bytes.
 The [ledger](Proof/Collective/ASSUMPTIONS.md) lists the entry, group-table, matrix,
 admission-tool and node boundaries, the `2^31` rank and channel limits and the
 remaining glue. CI checks [85 live stages](Proof/Collective/Witness.lean)

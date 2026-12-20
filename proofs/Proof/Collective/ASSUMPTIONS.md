@@ -133,13 +133,18 @@ Endpoints roots.
   `binary_search_by_key`), and `collective` an ordinal's admitted key and
   agreeing layout. `Lookup` and `Graph` are the after rules' and cycle
   check's boundaries (`LookupOk`, `GraphOk`), answered from the same table.
-- `PlanOk` lists what resolution establishes before the waits are
-  computed: unique group names (the `BTreeMap` in `stage_group_index`),
-  every listed name known and every listed collective with two ranks
-  (`dependent_spec`), distinct hosts per group (admission), at most `2^31`
-  hosts per group, and a depth that decreases along `after`
-  (`acyclic_spec`). `entry_spec` also takes the `after` list without
-  repeats (`dependent_spec`).
+- `PlanOk` lists the plan facts the walk uses: unique group names, every
+  listed name known, every listed collective with two ranks, distinct hosts
+  per group, at most `2^31` hosts per group, and a depth that decreases
+  along `after`. `planOk_of_admissible` derives it from the specification's
+  `Admissible` plans and the two host facts (admission refuses repeated
+  hosts in a collective, and `validate_compute` in a compute group), and
+  `entry_admissible` states `entry_spec` for them. Per group,
+  `check_spec` with `rules_iff_follows` shows that the shipped check
+  accepts exactly the lists that meet the rules, and `acyclic_spec` with
+  `acyclic_names` that the walk accepts exactly the plans with a
+  decreasing depth. That `resolve_stage_groups` runs them on every group of
+  a table with unique names is the glue below.
 - The waits a walk collects stay `2^33` below `usize::MAX`, a documented
   limit far above any table the compiler can hold.
 - `Matrices` is the boundary to the seeded matrix. The compiler's glue calls
