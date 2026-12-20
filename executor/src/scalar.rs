@@ -6,6 +6,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod source;
 mod sp;
 mod switch;
 pub(crate) mod wfq;

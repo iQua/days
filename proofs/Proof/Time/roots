@@ -139,3 +139,10 @@ scalar::residency::terminal
 model::DrrSchedulerState::from_weights
 model::WrrSchedulerState::new
 scalar::round_robin::serve
+scalar::source::constant
+scalar::source::inject
+scalar::source::rate
+scalar::source::position
+scalar::source::spend
+scalar::source::count
+scalar::source::successor
