@@ -86,6 +86,7 @@ fn image(stop_time_ns: u64) -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![LINK],
             reverse_route: vec![],
         }],

@@ -1,4 +1,4 @@
-# TCP (H4a, H4b, H4c)
+# TCP (H4a, H4b, H4c, R41)
 
 The claim covers Days TCP v1 at the sender and receiver, including
 checkpoint admission, seeding, congestion control, recovery, ordered send
@@ -15,20 +15,60 @@ differences from the standards. The shipped functions are part of the
 [Time extraction](../Time/roots). The [threat model](../../THREAT_MODEL.md)
 applies.
 
+## Data Center TCP (R41)
+
+[Dctcp](Dctcp.lean) states RFC 8257 §§3–4 with [RFC 3168](https://www.rfc-editor.org/rfc/rfc3168)
+ECN semantics. It specifies the startup boundary, strict comparison, fixed
+gain, every rounding point, loss precedence and the immediate ACK profile.
+[DctcpStep](DctcpStep.lean) connects the existing Q1 ramp to the single
+threshold and proves the shipped estimate, byte accounting, reduction and
+the representation check. `data_arrival` proves the reply on an arbitrary
+arrival, including a duplicate or gap. `dctcp_immediate` shows why neither
+the previous CE value nor a pending delayed ACK needs storage. The
+descriptor bit is CE for data and ECE for a DCTCP ACK. `dctcp_ack_unmarked`
+uses Q1 to show that a pure ACK cannot acquire a queue mark. The AQM record
+retains the echo. A receiver learns the profile from its immutable flow.
+
+[DctcpHost](DctcpHost.lean) composes the same ACK, ledger, send and timer
+steps used for Reno. `observes_iff` relates the extracted validation decision
+to an actual DCTCP sender with a bounded observation. At a cut,
+`alpha ≤ 65536` and `marked ≤ acked ≤ SND.UNA ≤ WindowEnd ≤ SND.NXT`.
+This permits edited observations without requiring a reachable history.
+On an advance the byte additions fit and the denominator is positive.
+The clipped ACK and old flight recover SND.NXT before the next fill. Loss
+leaves the observation untouched. A send extends only its upper bound.
+[Arrival](Arrival.lean) proves `arrival_profile` checks the full destination
+identifier and returns the immutable flow bit or the original route error.
+Data checks the target and feedback checks the source. Both arms use direct
+calls to the selected specialization. [Control](Control.lean) proves that an admitted sender agrees with that bit
+and that the selected advancing-ACK step gives the same result as the
+public controller entry. [Feedback](Feedback.lean) proves
+`feedback_selected` for both values of the wire bit. The controller keeps
+its mode and the recorded input projects to the specified ACK. Only a
+DCTCP advance uses `DctcpAck`, including when ECE is clear. The four
+fields of `NewAck` suffice for Reno and CUBIC.
+
+The host supplies the packet arm, the validated flow and its endpoint,
+the header and the ordered event key. The proof covers the route check
+and the selected TCP functions. Their wiring, text formatting and device
+code are tested.
+There is no SYN, delayed ACK queue or CWR flag. The existing host, map,
+scheduler, capacity and device boundaries below still apply.
+
 ## The results
 
 - Controller (H4a): `new_ack_refines`, `dup_ack_refines`, `timeout_refines`
-  (the shipped `TcpCongestionControl::{on_new_ack, on_duplicate_ack,
+  (the shipped `TcpCongestionControl::{on_ack, on_duplicate_ack,
   on_timeout}`, with `set_recovery_high_sequence` as the handler applies it,
   are the specification's `Control.newAck`, `dupAck` and `timeout`);
-  `reno_refines`, `cubic_refines`; `rto_refines`; `k_eq`, `window_eq`,
+  `reno_refines`, `cubic_refines`, `dctcp_refines`, `rto_refines`, `k_eq`, `window_eq`,
   `count_loop`, `count_closed` and the step lemmas.
 - Domain preservation (H4b, [Domain](Domain.lean)): `Control.Valid mss nxt`
   is validation's whole controller domain (the admitted windows, the
   generator's MSS, and in fast recovery a recovery point within the sent
   bytes). `Control.newAck_valid`, `dupAck_valid` (recovery point at most
-  `nxt`) and `timeout_valid` keep it, `initial_valid` gives it for both
-  constructors, and `new_ack_valid`, `dup_ack_valid`, `timeout_valid` state
+  `nxt`) and `timeout_valid` keep it. `initial_valid` and `dctcp_initial_valid`
+  establish it. `new_ack_valid`, `dup_ack_valid` and `timeout_valid` state
   it for the shipped controller, so the refinement theorems apply to every
   event of a run.
 - Receiver (H4b, [Merge](Merge.lean), [Receive](Receive.lean)):
@@ -104,9 +144,9 @@ applies.
 
 ## The domain
 
-- Controller: `Control.Admitted` (a positive MSS; for CUBIC
+- `Control.Admitted` requires a positive MSS and, for DCTCP, bounded alpha. For CUBIC it requires
   `seg ≤ cwnd ≤ maxWindow` and `ssthresh`, `W_est`, `W_max`, `cwnd_prior`
-  at most `maxWindow`), and `Control.Valid` as above. Validation refuses
+  at most `maxWindow`. The `Control.Valid` conditions above also apply. Validation refuses
   every other controller. FastRecovery with recovery point 0 is covered.
 - Receiver: `ReceiverAdmitted total frontier held` (frontier within the flow,
   canonical held ranges ending within it), which validation's
@@ -191,11 +231,21 @@ No per-instant installation count or bound on duplicate ACKs is assumed.
 
 ## LeanGuard agreement
 
+The LeanGuard TCP v1 wire format has no ECE, alpha, window boundary or
+observation counters. Its parser accepts only Reno and CUBIC.
+`Log.dctcp_excluded` proves this rejection and excludes DCTCP controllers
+from fresh typed replay histories. A mixed trace has the extended header
+and lies outside the entire v1 replay claim. In particular a loss-only
+projection cannot check a marked response. The independent
+[DCTCP witness](DctcpWitness.lean) binds all 18 advancing ACKs of two
+real transfers to the checked controller inputs and outputs. The check
+corrupts ECE and requires a different result.
+
 `TcpEventLog.consumeRenoCredit` terminates by decreasing credit.
 [Log](Log.lean) proves `Guard.guard_refines` for the actual `stepRow`
 including row domain, byte intervals, snapshots and the next replay
 state. [Replay](Replay.lean) applies it to the typed feedback and expiry
-records of both controllers. An ignored ACK or a stale expiry supplies
+records of Reno and CUBIC. An ignored ACK or a stale expiry supplies
 no controller row. [Trace](Trace.lean) proves `Log.fresh_replay` for
 `replayCanonicalRowsWithCoverage` with arbitrary interleaving of flows.
 The final map agrees at every flow. The starting snapshot and recovery
@@ -253,4 +303,7 @@ formulas are unchanged. See `validator_rejects_an_ack_at_tcp_stage_release`.
   the difference.
 
 There are zero known counterexamples within the stated TCP domains.
-The two-timer input above is the only new admission refusal.
+The two-timer input above is the H4c refusal. R41 additionally rejects
+DCTCP descriptors without a matching TCP sender, a separate ACK class,
+inconsistent receiver echo profiles and invalid observations. An imported
+ECE bit requires a DCTCP flow. Existing Reno and CUBIC cuts do not carry it.

@@ -10,6 +10,24 @@ open Aeneas Aeneas.Std Result RustTime TcpHost TcpStream
 
 set_option maxHeartbeats 700000
 
+/-- Both TCP directions check their receiving endpoint before dispatch.
+The combined test and its second comparison return the flow's profile
+on a match and the original route error for every other ID. -/
+theorem arrival_profile (node endpoint : Node) (flow : event.FlowId) (dctcp : Bool) :
+    scalar.tcp.arrival_profile node endpoint flow dctcp =
+      if node = endpoint then ok (.Ok dctcp) else ok (.Err (.FlowRouteMiss flow node)) := by
+  have same : node.val ^^^ endpoint.val = 0 ↔ node.val = endpoint.val := by
+    constructor
+    · intro h
+      have cancel := congrArg (fun x : ℕ => x ^^^ endpoint.val) h
+      simpa only [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero, Nat.zero_xor] using cancel
+    · intro h
+      rw [h, Nat.xor_self]
+  simp only [scalar.tcp.arrival_profile, lift, bind_ok, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq,
+    decide_eq_true_eq, UScalar.eq_equiv, UScalar.val_or, UScalar.val_xor, UScalar.cast_fromBool_val_eq,
+    zero_val, Nat.or_eq_zero_iff, same]
+  cases dctcp <;> by_cases h : node.val = endpoint.val <;> simp [h]
+
 def Reception (r r' : Rx) (start size total advance : ℕ) : Prop :=
   r'.flow = r.flow ∧ r'.ack_size_bytes = r.ack_size_bytes ∧
   Receive r.next_expected_sequence.val (heldOf r.out_of_order) start (start + size)
@@ -39,7 +57,7 @@ theorem receive (node : Node) (r : Rx) (start size total : U64)
   refine ⟨d, r', ?_, flow, ack, val ▸ sem, valid, by omega⟩
   simp only [scalar.tcp.receive, sum, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, run, sub]
 
-theorem data_arrival (node : Node) (nodes total : U64) (r : Rx) (p : Packet) (h : Header)
+theorem data_arrival (node : Node) (nodes total : U64) (r : Rx) (p : Packet) (h : Header) (dctcp : Bool)
     (cursor received sourced : U64)
     (domain : ReceiverAdmitted total.val r.next_expected_sequence.val (heldOf r.out_of_order))
     (endPos : h.sequence.val + p.size_bytes.val ≤ total.val)
@@ -47,12 +65,13 @@ theorem data_arrival (node : Node) (nodes total : U64) (r : Rx) (p : Packet) (h 
     (space : Space node nodes cursor 1) (rc : received.val < word) (sc : sourced.val < word) :
     ∃ advance r' ack cursor' received' sourced',
       scalar.tcp.receive node r h.sequence p.size_bytes = ok (.Ok advance, r') ∧
-      scalar.tcp.reply node nodes p h.sent_time_ns r' cursor received sourced =
+      scalar.tcp.reply node nodes p h.sent_time_ns dctcp r' cursor received sourced =
         ok (.Ok ack, cursor', received', sourced') ∧
       Reception r r' h.sequence.val p.size_bytes.val total.val advance.val ∧
-      replyOf ack = some (TcpHost.reply (payload node.val nodes.val cursor.val)
-        r.ack_size_bytes.val r'.next_expected_sequence.val (data p h)) ∧
-      ack.ecn_marked = false ∧ cursor'.val = cursor.val + 1 ∧
+      (let response := TcpSpec.Dctcp.reply (payload node.val nodes.val cursor.val)
+          r.ack_size_bytes.val r'.next_expected_sequence.val (data p h) p.ecn_marked
+       replyOf ack = some response.1 ∧ ack.ecn_marked = (dctcp && response.2)) ∧
+      cursor'.val = cursor.val + 1 ∧
       received'.val = received.val + 1 ∧ sourced'.val = sourced.val + 1 := by
   obtain ⟨n, r', run, effect⟩ := receive node r h.sequence p.size_bytes total domain endPos small
   obtain ⟨id, c, alloc, label, cv, _⟩ := allocate node nodes cursor (n := 0) space
@@ -60,8 +79,8 @@ theorem data_arrival (node : Node) (nodes total : U64) (r : Rx) (p : Packet) (h 
   obtain ⟨y, src, yv⟩ := inc node sourced sc
   simp only [scalar.tcp.reply, alloc, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch,
     rcv, src]
-  refine ⟨n, r', _, c, x, y, run, rfl, effect, ?_, rfl, cv, xv, yv⟩
-  simp only [replyOf, data, TcpHost.reply, label, effect.2.1]
+  refine ⟨n, r', _, c, x, y, run, rfl, effect, ⟨?_, rfl⟩, cv, xv, yv⟩
+  simp only [replyOf, data, TcpSpec.Dctcp.reply, TcpHost.reply, label, effect.2.1]
 
 theorem end_of_import {p : Packet} {h : Header} {s : Sender} {e : Emit}
     (kind : p.kind = .TcpData h) (ok : Admit.Allowed s e p) :

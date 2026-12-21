@@ -251,6 +251,9 @@ scalar::qp::feedback
 scalar::qp::live_timeout
 scalar::qp::timeout
 scalar::qp::Tick::record
+tcp::TcpCongestionControl::dctcp
+validate::tcp::dctcp
+scalar::tcp::arrival_profile
 scalar::stage::Timer::start
 scalar::stage::compute
 scalar::stage::notify

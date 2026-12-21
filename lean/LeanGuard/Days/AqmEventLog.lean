@@ -211,7 +211,8 @@ def recordCover (coverage : CoverageState) (state : ReplayState) (row : Row) : C
         covHit coverage "multihop_payload"
       else
         coverage
-    let coverage := if row.ecnBefore then covHit coverage "ce_already_set" else coverage
+    -- The same storage bit carries ECE on a DCTCP ACK. Only data can arrive with CE.
+    let coverage := if row.ecnBefore && row.isData then covHit coverage "ce_already_set" else coverage
     let depth := row.queuedBytesBefore + row.packetSizeBytes
     if !Aqm.queueByteSumRepresentable row.queuedBytesBefore row.packetSizeBytes then
       covHit coverage "byte_overflow_drop"

@@ -63,7 +63,7 @@ theorem resident_count {pending : List PacketDescriptor}
     (position : ∀ id, get.call ctx id = ok (pos id))
     (enum : Enumerates next it pending)
     (run : reachable_loop next get x a f.id f.source f.target f.priority f.feedback_priority
-      f.route f.reverse_route data it ctx hop total count = ok (b, generated, final)) :
+      f.dctcp f.route f.reverse_route data it ctx hop total count = ok (b, generated, final)) :
     generated.val + (directed data pending).length = total.val ∧
     Marked x a b (passing pos f data hop.val pending) ∧
     final.val = count.val + charge x (passing pos f data hop.val pending) := by
@@ -100,7 +100,7 @@ theorem resident_count {pending : List PacketDescriptor}
       suffices step : ∃ mid n,
           Marked x a mid here ∧ n.val = count.val + charge x here ∧
           reachable_loop next get x mid f.id f.source f.target f.priority f.feedback_priority
-            f.route f.reverse_route data rest ctx hop left n = ok (b, generated, final) by
+            f.dctcp f.route f.reverse_route data rest ctx hop left n = ok (b, generated, final) by
         obtain ⟨mid, n, marks, number, advance⟩ := step
         obtain ⟨restSize, marked, value⟩ := ih more advance
         have direct : directed data (d :: tail) = d :: directed data tail := by
