@@ -391,6 +391,37 @@ structure Realized (c : Capture) : Prop where
       stateOf st [] = HpccSpec.initialState (specConfig c.config)
   stepsRealized :
     ∀ step ∈ c.steps, StepRealized c.config c.switch_links step
+  equalMaximaFirstHop :
+    let links : List (List Nat) := [[6, 10000000000], [15, 10000000000]]
+    let hist : List (List Nat) := [[6, 0, 1000, 0], [15, 0, 1000, 0]]
+    -- Hop 0 has (dtx=1000, dt=1000) and hop 1 has (dtx=2000, dt=2000): identical u_i,
+    -- distinct dt_i (1000 vs 2000). First hop wins, so EWMA uses tau = 1000 rather than 2000.
+    let hops : List (List Nat) := [[0, 2000, 1000], [0, 3000, 2000]]
+    let before : StateRow := {
+      window_bytes := 12500, reference_window_bytes := 12500, current_rate_bps := 10000000000,
+      last_update_seq := 1000, smoothed_u_q32 := 0, inc_stage := 0,
+      next_psn := 2000, snd_una := 1000, history := hist
+    }
+    ∃ samples st' hist',
+      hpcc.reconstruct_samples (rustLinksSlice links) (rustHopsSlice hops) = ok (some samples) ∧
+      hpcc.on_ack (rustConfig c.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 2000) (safeU64 3000) (alloc.vec.Vec.deref samples) = ok (some st', hist') ∧
+      st'.smoothed_u_q32.val = 343597383
+  staleSampleNoOp :
+    let links : List (List Nat) := [[6, 10000000000], [15, 10000000000]]
+    let hist : List (List Nat) := [[6, 0, 5000, 10000], [15, 0, 6000, 10000]]
+    -- Hop 0 regresses in timestamp (ts_ns 4000 < 5000): stale vector leaves state and history unchanged.
+    let hops : List (List Nat) := [[0, 4000, 10000], [0, 7000, 12000]]
+    let before : StateRow := {
+      window_bytes := 10000, reference_window_bytes := 10000, current_rate_bps := 8000000000,
+      last_update_seq := 5000, smoothed_u_q32 := 123456789, inc_stage := 1,
+      next_psn := 8000, snd_una := 5000, history := hist
+    }
+    ∃ samples st' hist',
+      hpcc.reconstruct_samples (rustLinksSlice links) (rustHopsSlice hops) = ok (some samples) ∧
+      hpcc.on_ack (rustConfig c.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 6000) (safeU64 8000) (alloc.vec.Vec.deref samples) = ok (some st', hist') ∧
+      stateOf st' hist'.val = specState before
 
 /-! ### Helper lemma: discharging each concrete step via refinement theorems -/
 
@@ -738,10 +769,157 @@ private theorem step5_realized :
     rcases hq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
       exact check_queue_sorted_dec _ (by decide) (by decide) (by decide)
 
+private theorem equal_maxima_witness :
+    let links : List (List Nat) := [[6, 10000000000], [15, 10000000000]]
+    let hist : List (List Nat) := [[6, 0, 1000, 0], [15, 0, 1000, 0]]
+    let hops : List (List Nat) := [[0, 2000, 1000], [0, 3000, 2000]]
+    let before : StateRow := {
+      window_bytes := 12500, reference_window_bytes := 12500, current_rate_bps := 10000000000,
+      last_update_seq := 1000, smoothed_u_q32 := 0, inc_stage := 0,
+      next_psn := 2000, snd_una := 1000, history := hist
+    }
+    ∃ samples st' hist',
+      hpcc.reconstruct_samples (rustLinksSlice links) (rustHopsSlice hops) = ok (some samples) ∧
+      hpcc.on_ack (rustConfig captured.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 2000) (safeU64 3000) (alloc.vec.Vec.deref samples) = ok (some st', hist') ∧
+      st'.smoothed_u_q32.val = 343597383 := by
+  intro links hist hops before
+  have hcfg_v : HpccSpec.validConfig (cfgOf (rustConfig captured.config)) = true := by
+    rw [cfg_eq]; exact cfg_valid_spec
+  have h2 : 2 ≤ Usize.max := by have := usize_max_ge_100; omega
+  have hlinks_eq :
+      ((rustLinksSlice links).val.map fun p => (p.1.val, p.2.val)) = links.map specLink := by
+    rw [rustLinksSlice, safeSlice_val (by simp [links]; exact h2)]
+    simp [links, rustLink, specLink,
+      safeU64_val (n := 6) (by decide),
+      safeU64_val (n := 15) (by decide),
+      safeU64_val (n := 10000000000) (by decide)]
+  have hhops_eq : (rustHopsSlice hops).val.map hopOf = hops.map specHop := by
+    rw [rustHopsSlice, safeSlice_val (by simp [hops]; exact h2)]
+    simp only [hops, List.map_cons, List.map_nil]
+    rw [hop_entry_eq _ _ _ (by decide) (by decide) (by decide),
+        hop_entry_eq _ _ _ (by decide) (by decide) (by decide)]
+  have hhist_eq : (rustHistoryVec hist).val.map histEntryOf = hist.map specHistEntry := by
+    rw [rustHistoryVec, safeVec_val (by simp [hist]; exact h2)]
+    simp only [hist, List.map_cons, List.map_nil]
+    rw [hist_entry_eq _ _ _ _ (by decide) (by decide) (by decide) (by decide),
+        hist_entry_eq _ _ _ _ (by decide) (by decide) (by decide) (by decide)]
+  have hstate_eq : stateOf (rustState before) (rustHistoryVec hist).val = specState before := by
+    simp only [stateOf, rustState, specState, before, hhist_eq,
+      safeU64_val (n := 12500) (by decide),
+      safeU64_val (n := 10000000000) (by decide),
+      safeU64_val (n := 1000) (by decide),
+      safeU64_val (n := 0) (by decide),
+      safeU32_val (n := 0) (by decide)]
+  obtain ⟨osamp, hrec, hrec_map⟩ :=
+    reconstruct_samples_refines (rustLinksSlice links) (rustHopsSlice hops)
+  rw [hlinks_eq, hhops_eq] at hrec_map
+  have hspec_rec :
+      HpccSpec.reconstructSamples (links.map specLink) (hops.map specHop) =
+        some [⟨6, 10000000000, ⟨0, 2000, 1000⟩⟩, ⟨15, 10000000000, ⟨0, 3000, 2000⟩⟩] := by
+    decide
+  rw [hspec_rec] at hrec_map
+  cases osamp with
+  | none => cases hrec_map
+  | some samples =>
+    simp only [Option.map_some, Option.some.injEq] at hrec_map
+    obtain ⟨ost, hist', honack, honack_map⟩ :=
+      on_ack_refines (rustConfig captured.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 2000) (safeU64 3000) (alloc.vec.Vec.deref samples) hcfg_v
+    have hderef : (alloc.vec.Vec.deref samples).val = samples.val := by simp [alloc.vec.Vec.deref]
+    rw [cfg_eq, hstate_eq, hderef, hrec_map,
+        safeU64_val (n := 2000) (by decide), safeU64_val (n := 3000) (by decide)] at honack_map
+    have hspec_ack :
+        HpccSpec.onAck (specConfig captured.config) (specState before) 2000 3000
+          [⟨6, 10000000000, ⟨0, 2000, 1000⟩⟩, ⟨15, 10000000000, ⟨0, 3000, 2000⟩⟩] =
+        some {
+          windowBytes := 12500, referenceWindowBytes := 12500, currentRateBps := 10000000000,
+          lastUpdateSeq := 3000, smoothedUQ32 := 343597383, incStage := 1,
+          history := [⟨6, ⟨0, 2000, 1000⟩⟩, ⟨15, ⟨0, 3000, 2000⟩⟩]
+        } := by decide +kernel
+    rw [hspec_ack] at honack_map
+    cases ost with
+    | none => cases honack_map
+    | some st' =>
+      simp only [Option.map_some, Option.some.injEq] at honack_map
+      refine ⟨samples, st', hist', hrec, honack, ?_⟩
+      exact congrArg HpccSpec.State.smoothedUQ32 honack_map
+
+private theorem stale_sample_witness :
+    let links : List (List Nat) := [[6, 10000000000], [15, 10000000000]]
+    let hist : List (List Nat) := [[6, 0, 5000, 10000], [15, 0, 6000, 10000]]
+    let hops : List (List Nat) := [[0, 4000, 10000], [0, 7000, 12000]]
+    let before : StateRow := {
+      window_bytes := 10000, reference_window_bytes := 10000, current_rate_bps := 8000000000,
+      last_update_seq := 5000, smoothed_u_q32 := 123456789, inc_stage := 1,
+      next_psn := 8000, snd_una := 5000, history := hist
+    }
+    ∃ samples st' hist',
+      hpcc.reconstruct_samples (rustLinksSlice links) (rustHopsSlice hops) = ok (some samples) ∧
+      hpcc.on_ack (rustConfig captured.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 6000) (safeU64 8000) (alloc.vec.Vec.deref samples) = ok (some st', hist') ∧
+      stateOf st' hist'.val = specState before := by
+  intro links hist hops before
+  have hcfg_v : HpccSpec.validConfig (cfgOf (rustConfig captured.config)) = true := by
+    rw [cfg_eq]; exact cfg_valid_spec
+  have h2 : 2 ≤ Usize.max := by have := usize_max_ge_100; omega
+  have hlinks_eq :
+      ((rustLinksSlice links).val.map fun p => (p.1.val, p.2.val)) = links.map specLink := by
+    rw [rustLinksSlice, safeSlice_val (by simp [links]; exact h2)]
+    simp [links, rustLink, specLink,
+      safeU64_val (n := 6) (by decide),
+      safeU64_val (n := 15) (by decide),
+      safeU64_val (n := 10000000000) (by decide)]
+  have hhops_eq : (rustHopsSlice hops).val.map hopOf = hops.map specHop := by
+    rw [rustHopsSlice, safeSlice_val (by simp [hops]; exact h2)]
+    simp only [hops, List.map_cons, List.map_nil]
+    rw [hop_entry_eq _ _ _ (by decide) (by decide) (by decide),
+        hop_entry_eq _ _ _ (by decide) (by decide) (by decide)]
+  have hhist_eq : (rustHistoryVec hist).val.map histEntryOf = hist.map specHistEntry := by
+    rw [rustHistoryVec, safeVec_val (by simp [hist]; exact h2)]
+    simp only [hist, List.map_cons, List.map_nil]
+    rw [hist_entry_eq _ _ _ _ (by decide) (by decide) (by decide) (by decide),
+        hist_entry_eq _ _ _ _ (by decide) (by decide) (by decide) (by decide)]
+  have hstate_eq : stateOf (rustState before) (rustHistoryVec hist).val = specState before := by
+    simp only [stateOf, rustState, specState, before, hhist_eq,
+      safeU64_val (n := 10000) (by decide),
+      safeU64_val (n := 8000000000) (by decide),
+      safeU64_val (n := 5000) (by decide),
+      safeU64_val (n := 123456789) (by decide),
+      safeU32_val (n := 1) (by decide)]
+  obtain ⟨osamp, hrec, hrec_map⟩ :=
+    reconstruct_samples_refines (rustLinksSlice links) (rustHopsSlice hops)
+  rw [hlinks_eq, hhops_eq] at hrec_map
+  have hspec_rec :
+      HpccSpec.reconstructSamples (links.map specLink) (hops.map specHop) =
+        some [⟨6, 10000000000, ⟨0, 4000, 10000⟩⟩, ⟨15, 10000000000, ⟨0, 7000, 12000⟩⟩] := by
+    decide
+  rw [hspec_rec] at hrec_map
+  cases osamp with
+  | none => cases hrec_map
+  | some samples =>
+    simp only [Option.map_some, Option.some.injEq] at hrec_map
+    obtain ⟨ost, hist', honack, honack_map⟩ :=
+      on_ack_refines (rustConfig captured.config) (rustState before) (rustHistoryVec hist)
+        (safeU64 6000) (safeU64 8000) (alloc.vec.Vec.deref samples) hcfg_v
+    have hderef : (alloc.vec.Vec.deref samples).val = samples.val := by simp [alloc.vec.Vec.deref]
+    rw [cfg_eq, hstate_eq, hderef, hrec_map,
+        safeU64_val (n := 6000) (by decide), safeU64_val (n := 8000) (by decide)] at honack_map
+    have hspec_ack :
+        HpccSpec.onAck (specConfig captured.config) (specState before) 6000 8000
+          [⟨6, 10000000000, ⟨0, 4000, 10000⟩⟩, ⟨15, 10000000000, ⟨0, 7000, 12000⟩⟩] =
+        some (specState before) := by decide
+    rw [hspec_ack] at honack_map
+    cases ost with
+    | none => cases honack_map
+    | some st' =>
+      simp only [Option.map_some, Option.some.injEq] at honack_map
+      exact ⟨samples, st', hist', hrec, honack, honack_map⟩
+
 theorem applies : Realized captured := by
   have hcfg_v : HpccSpec.validConfig (cfgOf (rustConfig captured.config)) = true := by
     rw [cfg_eq]; exact cfg_valid_spec
-  refine ⟨rfl, ?_, ?_, ?_⟩
+  refine ⟨rfl, ?_, ?_, ?_, equal_maxima_witness, stale_sample_witness⟩
   · rw [valid_config_refines, hcfg_v]
   · obtain ⟨st, hst, hst_eq⟩ := initial_control_state_refines (rustConfig captured.config) hcfg_v
     rw [cfg_eq] at hst_eq
