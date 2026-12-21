@@ -795,7 +795,7 @@ theorem attach_channels_inv {T : Type} (TI : scenario.compile.admission.Tools T)
               rw [← h, ← hc]
             · next hle =>
               have hle' : ¬ 1 < rings.val.length := by simpa [alloc.vec.Vec.len] using hle
-              simp [hshape] at h
+              simp at h
               refine ⟨fun hc => absurd (by omega) hle', rings, h.symm, rv⟩
     · simp at h
   · simp at h
@@ -823,7 +823,7 @@ theorem attach_seeded_inv {T : Type} (TI : scenario.compile.admission.Tools T) (
     | Err e => simp at h
     | Ok u =>
       refine ⟨by simp [algOf], hT.seeded sd key.flow_count S hr, fun hn => ?_⟩
-      simp only [hn, Result.ok.injEq, Prod.mk.injEq] at h
+      simp only [Result.ok.injEq, Prod.mk.injEq] at h
       rw [← h.2, ← ha]
 
 theorem message_eq (key : scenario.compile.CollectiveKey) (S : U64)
@@ -992,7 +992,7 @@ theorem channelsOf_shaped (key : scenario.compile.CollectiveKey) (hshape : key.s
     channelsOf (shaped key p rings seeded) = match rings with
       | some rs => rs.val.map ranksOf
       | none => [] := by
-  cases rings <;> cases seeded <;> simp [shaped, channelsOf, hshape, ranksOf, alloc.vec.Vec.new]
+  cases rings <;> cases seeded <;> simp [shaped, channelsOf, hshape, ranksOf]
 
 /-- **Admission.** For every declaration that `endpoints`, `key`, `shape` and `participants`
 accept, over configured hosts `H` that the library boundary answers for (shaping may use another

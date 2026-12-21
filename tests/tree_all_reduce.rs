@@ -201,6 +201,19 @@ fn admission_checks_stripes_before_reserving_the_table() {
     ] {
         assert!(lower(&invalid).is_err(), "{invalid}");
     }
+    let empty = RAIL
+        .replace(ORDER, "")
+        .replace("flow_count = 6", "flow_count = 0");
+    let error = lower(&empty).unwrap_err();
+    assert!(
+        error.contains("TreeAllReduce flow_count must be at least 2"),
+        "{error}"
+    );
+    let repeated = lower(&RAIL.replace(ORDER, "sources = [0,0,4,5,3,2]")).unwrap_err();
+    assert!(
+        repeated.contains("collective participants must be unique"),
+        "{repeated}"
+    );
     // Two nonempty stripes are enough even if there are more than two ranks.
     let tiny = lower(&RAIL.replace("size = 5003", "size = 2")).unwrap();
     assert_eq!(tiny.flows.len(), 20);

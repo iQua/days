@@ -302,7 +302,7 @@ theorem attach_channels_ok {T : Type} (TI : scenario.compile.admission.Tools T) 
   · have hgt' : ¬ alloc.vec.Vec.len out > 1#usize := by
       have : (alloc.vec.Vec.len out).val = cs.val.length := by simp [alloc.vec.Vec.len, outlen]
       scalar_tac
-    simp [hgt', hshape]
+    simp [hgt']
 
 theorem attach_seeded_ok {T : Type} (TI : scenario.compile.admission.Tools T) (tools : T)
     (H : List Nat) (hT : ToolsAnswer TI tools H) (key : scenario.compile.CollectiveKey)
@@ -482,7 +482,7 @@ theorem shape_ok {T : Type} (TI : scenario.compile.admission.Tools T) (tools : T
           declPolicy key.algorithm chunk seeded.isSome,
           (channels.map fun cs => cs.val.map fun c => rankOrder (ulist key.sources.val)
             (ulist c.val)).getD [], []⟩ := by
-        simp [k1, specOf, channelsOf, declPolicy, hsd, hc, chunkOf, alloc.vec.Vec.new]
+        simp [k1, specOf, channelsOf, declPolicy, hsd, hc, chunkOf]
       have done := msg_ok k1 S hn (fun hgt => by rw [spec]; exact msg hgt)
       exact ⟨k1, by simpa [k1, hk] using done, rfl, rfl, rfl⟩
   | some cs =>

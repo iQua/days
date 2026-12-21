@@ -20,6 +20,9 @@ def algOf : days_executor.image.CollectiveAlgorithm → Algorithm
   | .AllToAll => .allToAll
   | .SendRecv => .sendRecv
   | .TreeAllReduce => .treeAllReduce
+  | .RecursiveAllReduce => .recursive .allReduce
+  | .RecursiveReduceScatter => .recursive .reduceScatter
+  | .RecursiveAllGather => .recursive .allGather
 
 /-- The Rust name of a spec phase. -/
 def phaseOf : Phase → days_executor.image.CollectivePhase
@@ -57,7 +60,7 @@ theorem channels_view (semantic : Key) :
     | Rings rings => exact ⟨alloc.vec.Vec.deref rings,
         by simp [scenario.compile.CollectiveKey.channels, h], by
           simp [channelsOf, h, alloc.vec.Vec.deref]⟩
-    | Seeded _ | Trees _ _ =>
+    | Seeded _ | Trees _ _ | Recursive _ _ =>
       exact ⟨Array.to_slice (Std.Array.empty (alloc.vec.Vec U32)),
         by simp [scenario.compile.CollectiveKey.channels, h], by
           simp [channelsOf, h, Array.to_slice, Std.Array.empty]⟩
