@@ -849,7 +849,7 @@ private def shortestNextSwitches
     if let .switch nextSw := next then
       if distMap.get? next == some (dCur - 1) then
         cands := cands.push nextSw
-  let sorted := cands.qsort (fun a b => if descending then a > b else a < b)
+  let sorted := (cands.toList.mergeSort (fun a b => if descending then a ≥ b else a ≤ b)).toArray
   if sorted.isEmpty then
     throw s!"switch {curSw} has no shortest-path switch candidates"
   pure sorted
@@ -1047,6 +1047,73 @@ private def sampleCanonicalFlowPairs (hostIds : Array Nat) (distinctSource : Boo
   | .ok (pairs, _) => pairs == #[(7, 3)]
   | .error _ => false
 
+private def structuralFlowPairs (allHosts : Array Nat) (grid : Array (Array Nat))
+    (pairing : Pairing) (fc : Nat) : Except String (Array (Nat × Nat)) := do
+  let ordinals := grid[0]!.size
+  unless grid.all (·.size == ordinals) do
+    throw "structural pairing requires the same host count on every attachment switch"
+  let switches := grid.size
+  unless fc ≤ switches * ordinals do
+    throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
+  if pairing == .switchOffsetHalf && switches % 2 != 0 then
+    throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
+  if pairing == .sameSwitchNext && ordinals < 2 then
+    throw "SameSwitchNext requires at least two hosts per attachment switch"
+  let mut pos : Std.HashMap Nat (Nat × Nat) := {}
+  for sw in [:switches] do
+    let rack := grid[sw]!
+    for ord in [:ordinals] do
+      pos := pos.insert rack[ord]! (sw, ord)
+  let mut ps : Array (Nat × Nat) := #[]
+  for mIdx in [:fc] do
+    let src := allHosts[mIdx]!
+    let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
+    let dst := match pairing with
+      | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
+      | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
+      | .random => src
+    ps := ps.push (src, dst)
+  pure ps
+
+private def checkFlowSetRuns (allHosts : Array Nat) (grid : Array (Array Nat))
+    (distinctSource : Bool) (setFlows : Array FlowDecl)
+    (rng : Xoshiro256) (prevKey : Option (List Nat)) (prevDup idx : Nat) :
+    Except String Unit := do
+  if h : idx < setFlows.size then
+    let f0 := setFlows[idx]
+    let .setMember fc prio pairing dupOrd memOrd := f0.key
+      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
+    require f0.line (fc > 0 && memOrd == 0)
+      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
+    let some t0 := f0.traffic
+      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
+    let key := flowSetOrdKey fc prio t0 pairing
+    if prevKey == some key then
+      require f0.line (dupOrd == prevDup + 1)
+        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
+    else
+      require f0.line (prevKey.all (· < key) && dupOrd == 0)
+        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
+    require f0.line (idx + fc ≤ setFlows.size)
+      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
+    let (pairs, rng') ← match pairing with
+      | .random => sampleCanonicalFlowPairs allHosts distinctSource rng fc
+      | .switchOffsetHalf | .sameSwitchNext =>
+        pure (← structuralFlowPairs allHosts grid pairing fc, rng)
+    for mIdx in [:fc] do
+      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
+      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
+        | throw s!"manifest line {fm.line}: expected set_member"
+      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
+        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
+        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
+      let (expSrc, expDst) := pairs[mIdx]!
+      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
+        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
+    if hpos : 0 < fc then
+      checkFlowSetRuns allHosts grid distinctSource setFlows rng' (some key) dupOrd (idx + fc)
+termination_by setFlows.size - idx
+
 private def checkFlowSets (m : Manifest) : Except String Unit := do
   -- Verify canonical flow-key section ordering: Explicit (0) <= SetMember (1) <= Stage (2).
   let mut sec : Nat := 0
@@ -1063,82 +1130,19 @@ private def checkFlowSets (m : Manifest) : Except String Unit := do
   if m.hosts.length < 2 then
     throw "flow sets require at least two configured host attachments"
   -- Build sorted host list and attachment grid `[switch rank][rack ordinal]`.
-  let allHosts := (m.hosts.map (·.hostId)).toArray.qsort (· < ·)
+  let allHosts := ((m.hosts.map (·.hostId)).mergeSort (· ≤ ·)).toArray
   let mut bySwitch : Std.HashMap Nat (Array Nat) := {}
   for h in m.hosts do
     bySwitch := bySwitch.insert h.switchId ((bySwitch.getD h.switchId #[]).push h.hostId)
-  let switchIds := (bySwitch.toList.map (·.1)).toArray.qsort (· < ·)
-  let grid := switchIds.map fun sw => (bySwitch.getD sw #[]).qsort (· < ·)
+  let switchIds := ((bySwitch.toList.map (·.1)).mergeSort (· ≤ ·)).toArray
+  let grid := switchIds.map fun sw => ((bySwitch.getD sw #[]).toList.mergeSort (· ≤ ·)).toArray
   let distinctSource := grid.any (·.size > 1)
   let mut rng := Xoshiro256.seedFromU64 m.seed
   -- Empty declarations have no member rows. All of them sort before the first member.
   for _ in [:m.emptyRandomSets] do
     let (_, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng 0
     rng := rng'
-  let mut prevKey : Option (List Nat) := none
-  let mut prevDup : Nat := 0
-  let mut idx : Nat := 0
-  while idx < setFlows.size do
-    let some f0 := setFlows[idx]? | break
-    let .setMember fc prio pairing dupOrd memOrd := f0.key
-      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
-    require f0.line (fc > 0 && memOrd == 0)
-      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
-    let some t0 := f0.traffic
-      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
-    let key := flowSetOrdKey fc prio t0 pairing
-    if prevKey == some key then
-      require f0.line (dupOrd == prevDup + 1)
-        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
-    else
-      require f0.line (prevKey.all (· < key) && dupOrd == 0)
-        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
-    prevKey := some key
-    prevDup := dupOrd
-    require f0.line (idx + fc ≤ setFlows.size)
-      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
-    let pairs : Array (Nat × Nat) ← match pairing with
-      | .random =>
-        let (ps, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng fc
-        rng := rng'
-        pure ps
-      | .switchOffsetHalf | .sameSwitchNext =>
-        let ordinals := grid[0]!.size
-        unless grid.all (·.size == ordinals) do
-          throw "structural pairing requires the same host count on every attachment switch"
-        let switches := grid.size
-        unless fc ≤ switches * ordinals do
-          throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
-        if pairing == .switchOffsetHalf && switches % 2 != 0 then
-          throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
-        if pairing == .sameSwitchNext && ordinals < 2 then
-          throw "SameSwitchNext requires at least two hosts per attachment switch"
-        let mut pos : Std.HashMap Nat (Nat × Nat) := {}
-        for sw in [:switches] do
-          let rack := grid[sw]!
-          for ord in [:ordinals] do
-            pos := pos.insert rack[ord]! (sw, ord)
-        let mut ps : Array (Nat × Nat) := #[]
-        for mIdx in [:fc] do
-          let src := allHosts[mIdx]!
-          let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
-          let dst := match pairing with
-            | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
-            | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
-            | .random => src
-          ps := ps.push (src, dst)
-        pure ps
-    for mIdx in [:fc] do
-      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
-      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
-        | throw s!"manifest line {fm.line}: expected set_member"
-      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
-        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
-        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
-      let (expSrc, expDst) := pairs[mIdx]!
-      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
-        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
-    idx := idx + fc
+  checkFlowSetRuns allHosts grid distinctSource setFlows rng none 0 0
 
 private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
     Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat)) := do
