@@ -568,6 +568,46 @@ and runs the shipped return and release steps on their values.
 The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
 word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
 
+## RoCE queue pairs
+
+[The specification](Proof/Roce/Spec.lean) describes Days' reliable
+byte stream, with one cumulative frontier, optional retransmission
+timeout and a pacing grid per pair. It lists the differences from the
+InfiniBand and RoCEv2 specifications. A replay spends credit and gets
+a fresh payload ID. Only a first transmission extends the emitted
+prefix. An equal NACK rewinds to the first outstanding byte.
+
+- [Opening](Proof/Roce/Opening.lean) checks the compiler's initial
+  sender, token, event and receiver. [Validation](Proof/Roce/Validated.lean)
+  and [Peer](Proof/Roce/Peer.lean) give the controller, inventory and
+  packet conditions on an admitted image.
+- [Pacing](Proof/Roce/HostTick.lean), [DATA](Proof/Roce/Delivery.lean),
+  [replies](Proof/Roce/HostFeedback.lean) and
+  [timeouts](Proof/Roce/HostTimeout.lean) relate the
+  [shipped host steps](../executor/src/scalar/qp.rs) to LeanGuard.
+  They cover controller phases, typed observations, cancellation and
+  [ordered timer requests](Proof/Roce/Timers.lean).
+  [Continuity](Proof/Roce/Continuity.lean) carries the local premises
+  across these steps. [Signal](Proof/Roce/Signal.lean) applies the
+  [controller refinements](Proof/Dcqcn/Transitions.lean) to a CE echo
+  and to settlement after a final ACK.
+- [Sender replay](Proof/Roce/ReplayRecord.lean) and
+  [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
+  the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
+  binds packets, deadlines and stored state to a dispatch.
+- [Reservation](Proof/Roce/Reservation.lean) bounds future sends, grid
+  restarts and timer installations using the validator's checked sums.
+  [CreditRoom](Proof/Roce/CreditRoom.lean) bounds each credit addition.
+  [Wake](Proof/Roce/Wake.lean) derives the ordinary queue bound used
+  by PFC.
+
+CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
+[the kernel witness](Proof/Roce/Witness.lean). The trace includes a
+window park, a live timeout, a cumulative reply that cancels its
+replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
+lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
+for the semantic mutations.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger
@@ -663,14 +703,15 @@ translates each registered set of roots. The [Rail roots](Proof/Rail/roots)
 include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink).
 The check rejects translation errors and external templates.
 
-Time and Endpoints both extract the four collective enums from
-`executor/src/image.rs`, and Seeded and Endpoints both extract
+Time and Endpoints both extract the four collective enums,
+`RoceCongestionControl` and `GeneratorStatus` from `executor/src/image.rs`
+and `EventKind` from `executor/src/event.rs`. Seeded and Endpoints both extract
 `RoutingSkew` from `executor/src/seeded_matrix.rs`. Aeneas gives their
 discriminant instances the same Lean names. [The extraction check](share-types.py)
 compares each pair of fresh declarations by Rust path, source start,
-representation (`u8` or `isize`) and ordered fieldless variants. It
+representation (`u8`, `u16` or `isize`) and ordered fieldless variants. It
 rejects any disagreement or unsupported syntax, then replaces only those
-five Endpoints definitions with aliases of the executor types and exports
+eight Endpoints definitions with aliases of the executor types and exports
 their constructors under the alias, so the compiler's matches resolve. The linked file records the SHA-256 of the raw compiler output.
 
 CI compares the resulting type files and the unmodified function files

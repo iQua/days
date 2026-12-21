@@ -1725,140 +1725,37 @@ impl TransitionState<'_> {
                 let record = step.record(event, generator, &roce, before);
                 break 'tick (None, None, None, dcqcn_transition, record);
             }
-            let total = roce.pacer.total_bytes;
-            // At the current rate, a closed window blocks the tick before it sends or earns
-            // pacing credit. Feedback or a retransmission timeout can restart the pacer.
-            // A windowless pair pays one zero test.
-            if roce.window_bytes != 0 && roce.next_psn < total && crate::roce::window_bound(&roce) {
-                roce.window_parked = true;
-                let class = image_flow_priority(image, packet.flow)?;
-                let generator = &mut state.generators[position];
-                settle_roce_sender(generator, &roce, GeneratorStatus::Blocked);
-                generator.kind = FlowGeneratorKind::Roce(roce);
-                let record = before.map(|before| {
-                    roce_sender_record(
-                        event.key,
-                        node.id,
-                        packet.flow,
-                        crate::RoceSenderKind::Tick,
-                        Some(crate::roce::TickPark::WindowBlocked),
-                        class,
-                        &roce,
-                        None,
-                        None,
-                        None,
-                        before,
-                        crate::roce::RoceSenderView::of(generator, &roce),
-                    )
-                });
-                break 'tick (None, None, None, dcqcn_transition, record);
-            }
-            let mut rate_bps = None;
-            let mut emission = None;
-            let mut timer_ns = None;
-            let overflow = ExecutionError::CounterOverflow(node.id);
-            if roce.next_psn < total {
-                rate_bps = Some(roce.controller.current_rate_bps);
-                let scale = pacing_credit_scale(1).ok_or(overflow)?;
-                let tick = pacing_tick_credit(
-                    roce.controller.current_rate_bps,
-                    roce.pacer.pacing_interval_ns,
-                )
-                .ok_or(overflow)?;
-                roce.pacer.credit_quanta =
-                    roce.pacer.credit_quanta.checked_add(tick).ok_or(overflow)?;
-                let psn = roce.next_psn;
-                let size = crate::roce::packet_size(&roce, psn);
-                let cost = paced_packet_cost(size, scale).ok_or(overflow)?;
-                if roce.pacer.credit_quanta >= cost {
-                    roce.pacer.credit_quanta -= cost;
-                    let retransmission = psn < generator.bytes_emitted;
-                    let outstanding_before = roce.snd_una < generator.bytes_emitted;
-                    let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    *state.next_payload_seq = state
-                        .next_payload_seq
-                        .checked_add(1)
-                        .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                    *state.sourced_packets =
-                        state.sourced_packets.checked_add(1).ok_or(overflow)?;
-                    let generator = &mut state.generators[position];
-                    roce.next_psn = psn + size;
-                    if !retransmission {
-                        // First transmissions only: the high-water mark, as TCP counts them.
-                        generator.bytes_emitted = roce.next_psn;
-                        generator.packets_emitted =
-                            generator.packets_emitted.checked_add(1).ok_or(overflow)?;
-                    }
-                    if roce.rto_ns != 0 && !outstanding_before {
-                        let deadline = now
-                            .checked_add(roce.rto_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        roce.rto_deadline_ns = deadline;
-                        timer_ns = Some(deadline);
-                    }
-                    emission = Some(crate::RoceEmission {
-                        psn,
-                        bytes: size,
-                        retransmission,
-                        payload,
-                    });
-                }
-            }
-            let generator = &mut state.generators[position];
-            let (parked_status, next_tick_ns) = if roce.next_psn < total {
-                let next = now
-                    .checked_add(roce.pacer.pacing_interval_ns)
-                    .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                generator.next_emission.departure_time_ns = next;
-                if next <= stop_time_ns {
-                    // A send that closes the window parks the pacer with `next` as its earliest
-                    // restart time. Keep the tick if a variable window can change by then or the
-                    // retransmission deadline coincides with it, including a deadline armed by this
-                    // send. Windowless pairs skip the check and fixed windows that remain open skip
-                    // the helper.
-                    if roce.window_bytes != 0
-                        && emission.is_some()
-                        && (roce.variable_window
-                            || roce.next_psn.saturating_sub(roce.snd_una) >= roce.window_bytes)
-                        && closing_send_should_park(&roce, next)
-                    {
-                        roce.window_parked = true;
-                        (GeneratorStatus::Blocked, None)
-                    } else {
-                        roce.pacer_armed = true;
-                        (GeneratorStatus::Blocked, Some(next))
-                    }
-                } else {
-                    (GeneratorStatus::Stopped, None)
-                }
-            } else {
-                (GeneratorStatus::Blocked, None)
-            };
-            settle_roce_sender(generator, &roce, parked_status);
-            // Commit the sender directly into its slot after pacing arithmetic succeeds.
-            let FlowGeneratorKind::Roce(live) = &mut generator.kind else {
-                return Err(unexpected);
-            };
-            *live = roce;
+            let step = qp::pace(
+                generator,
+                &mut roce,
+                state.next_payload_seq,
+                state.sourced_packets,
+                node.id,
+                node_count,
+                event,
+                packet.flow,
+                stop_time_ns,
+                || image_flow_priority(image, packet.flow),
+            )?;
             let record = match before {
-                Some(before) => Some(roce_sender_record(
-                    event.key,
+                Some(before) => Some(step.record(
+                    event,
                     node.id,
                     packet.flow,
-                    crate::RoceSenderKind::Tick,
-                    None,
-                    image_flow_priority(image, packet.flow)?,
+                    generator,
                     &roce,
-                    rate_bps,
-                    None,
-                    emission,
                     before,
-                    crate::roce::RoceSenderView::of(generator, &roce),
-                )),
+                    || image_flow_priority(image, packet.flow),
+                )?),
                 None => None,
             };
-            (emission, next_tick_ns, timer_ns, dcqcn_transition, record)
+            (
+                step.emission,
+                step.tick_ns,
+                step.timer_ns,
+                dcqcn_transition,
+                record,
+            )
         };
         pfc::host::publish(
             full,
@@ -1866,44 +1763,9 @@ impl TransitionState<'_> {
             record,
             &mut self.mechanism_transitions,
         );
-        if let Some(time_ns) = next_tick_ns {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::PacingTimer,
-                    payload: event.payload,
-                    time_ns,
-                },
-                children,
-            )?;
-        }
-        if let Some(time_ns) = timer_ns {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::RetransmissionTimeout,
-                    payload: event.payload,
-                    time_ns,
-                },
-                children,
-            )?;
-        }
+        self.emit_roce_timers(node, event, event.payload, next_tick_ns, timer_ns, children)?;
         if let Some(emission) = emission {
-            let data = PacketDescriptor {
-                id: emission.payload,
-                flow: packet.flow,
-                size_bytes: emission.bytes,
-                ecn_marked: false,
-                kind: PacketKind::RoceData(crate::RoceDataHeader {
-                    psn: emission.psn,
-                    sent_time_ns: now,
-                    retransmission: emission.retransmission,
-                }),
-            };
+            let data = qp::data(packet.flow, now, emission);
             self.insert_packet(data, Some(now))?;
             self.enqueue_source_packet(node, &data, now)?;
             record::sourced(self, node.id, data)?;
@@ -1948,7 +1810,6 @@ impl TransitionState<'_> {
             ArrivalDisposition::Feedback,
         )?;
         self.mark_terminal(packet.id)?;
-        let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let (mut state, index) = self.host_parts_mut(node)?;
         let position =
@@ -1965,139 +1826,30 @@ impl TransitionState<'_> {
                 flow: packet.flow,
             });
         };
-        generator.feedback.arrivals = generator
-            .feedback
-            .arrivals
-            .checked_add(1)
-            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        qp::note_feedback(generator, node.id)?;
         let before = pfc::host::snapshot(full, generator, &roce);
-        let update = (|| {
-            // The ACK runs before same-time timers. Apply controller updates strictly before `now`,
-            // then freeze the controller if this ACK completes the pair.
-            let total = roce.pacer.total_bytes;
-            let controller_before = roce.controller;
-            let mut advance = dcqcn_materialize(&mut roce.controller, roce.snd_una >= total, now)
-                .map_or(crate::DcqcnAdvance::default(), |(_, advance)| advance);
-            let acknowledgment = header.acknowledgment;
-            if acknowledgment > generator.bytes_emitted {
-                return Err(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                });
-            }
-            let stale = if nack {
-                acknowledgment < roce.snd_una
-            } else {
-                acknowledgment <= roce.snd_una
-            };
-            let mut superseded_ns = None;
-            let mut timer_ns = None;
-            let mut tick_ns = None;
-            let snd_una_before = roce.snd_una;
-            if !stale {
-                let outstanding_before = roce.snd_una < generator.bytes_emitted;
-                roce.snd_una = roce.snd_una.max(acknowledgment);
-                // After a spurious timeout an older copy can advance the acknowledgment past
-                // the rewound next PSN.
-                roce.next_psn = roce.next_psn.max(roce.snd_una);
-                if nack {
-                    roce.next_psn = roce.snd_una;
-                }
-                if roce.rto_ns != 0 {
-                    if outstanding_before {
-                        superseded_ns = Some(roce.rto_deadline_ns);
-                    }
-                    if roce.snd_una < generator.bytes_emitted {
-                        let deadline = now
-                            .checked_add(roce.rto_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        roce.rto_deadline_ns = deadline;
-                        timer_ns = Some(deadline);
-                    } else {
-                        roce.rto_deadline_ns = 0;
-                    }
-                }
-                // Skip `restart_roce_pacer` when the pacer is already armed (`pacer_armed`
-                // implies `!window_parked`, pinned in `validate.rs`) or has no packets left to
-                // send (clearing `window_parked` inline on rewind-then-complete ACKs), so armed
-                // windowless ACKs pay no call or register-save overhead.
-                if !roce.pacer_armed {
-                    if roce.next_psn < total && roce.snd_una < total {
-                        tick_ns =
-                            restart_roce_pacer(generator, &mut roce, now, stop_time_ns, true)?;
-                    } else {
-                        roce.window_parked = false;
-                    }
-                }
-            }
-            // A pair without congestion control has no controller to freeze or feed: its
-            // inert controller is never armed, and its sender ignores the ECN echo, so neither
-            // transition runs and no DCQCN record is written. The mode is tested last, so a DCQCN
-            // pair pays for it only at its completion and on an echoing ACK or NACK.
-            let froze = snd_una_before < total
-                && roce.snd_una >= total
-                && roce.congestion_control == crate::RoceCongestionControl::Dcqcn;
-            if froze {
-                let settled = roce.controller.settle(now);
-                advance.alpha_ticks += settled.alpha_ticks;
-                advance.increase_fires += settled.increase_fires;
-                advance.decrease_cuts += settled.decrease_cuts;
-            }
-            // The ECN echo is the pair's congestion feedback, ignored once the pair is
-            // complete, as HPCC's `QpComplete` precedes `cnp_received_mlx`.
-            let feedback = header.ce_echo
-                && roce.snd_una < total
-                && roce.congestion_control == crate::RoceCongestionControl::Dcqcn;
-            if feedback {
-                let fed = roce.controller.on_feedback(now);
-                advance.alpha_ticks += fed.alpha_ticks;
-                advance.increase_fires += fed.increase_fires;
-                advance.decrease_cuts += fed.decrease_cuts;
-                // Feedback can schedule a rate decrease by the parked pacer's floor. Re-arm the
-                // tick there to apply that change and recheck the variable window.
-                if roce.variable_window && roce.window_parked {
-                    debug_assert!(tick_ns.is_none());
-                    tick_ns = recheck_window_park_due(generator, &mut roce, now, stop_time_ns);
-                }
-            }
-            let dcqcn_transition = (full && (feedback || froze || advance.applied_rate_change()))
-                .then(|| {
-                    dcqcn_record(
-                        event.key,
-                        node.id,
-                        packet.flow,
-                        if feedback {
-                            crate::DcqcnTransitionKind::Feedback
-                        } else {
-                            crate::DcqcnTransitionKind::Advance
-                        },
-                        now,
-                        advance,
-                        froze,
-                        controller_before,
-                        roce.controller,
-                    )
-                });
-            Ok((
-                superseded_ns,
-                timer_ns,
-                tick_ns,
-                dcqcn_transition,
-                snd_una_before,
-            ))
-        })();
-        let ((superseded_ns, timer_ns, tick_ns, dcqcn_transition, snd_una_before), record) =
-            pfc::host::respond(
-                event,
-                flow,
-                Some((nack, header)),
-                position,
-                &mut state.generators,
-                state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
-                &roce,
-                before,
-                update,
-            )?;
+        let update = qp::feedback(
+            generator,
+            &mut roce,
+            node.id,
+            event,
+            packet,
+            header,
+            nack,
+            stop_time_ns,
+            full,
+        );
+        let ((timers, dcqcn_transition, snd_una_before), record) = pfc::host::respond(
+            event,
+            flow,
+            Some((nack, header)),
+            position,
+            &mut state.generators,
+            state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
+            &roce,
+            before,
+            update,
+        )?;
         // A collective stage completes on the ACK that brings the cumulative acknowledgment
         // to its total; a NACK carries the receiver's frontier, which stays
         // below the total, and later ACKs at the total are stale, so exactly one ACK does.
@@ -2108,7 +1860,7 @@ impl TransitionState<'_> {
             && state.stages.stage(position).is_some())
         .then_some(header.acknowledgment);
         let token = roce.pacing_timer_payload;
-        if let Some(deadline_ns) = superseded_ns {
+        if let Some(deadline_ns) = timers.superseded_ns {
             self.superseded_timers.push(SupersededTimer {
                 target: node.id,
                 payload: token,
@@ -2121,7 +1873,14 @@ impl TransitionState<'_> {
             record,
             &mut self.mechanism_transitions,
         );
-        self.emit_roce_timers(node, event, token, tick_ns, timer_ns, children)?;
+        self.emit_roce_timers(
+            node,
+            event,
+            token,
+            timers.tick_ns,
+            timers.timer_ns,
+            children,
+        )?;
         if let Some(acknowledgment) = completed_stage {
             // The ACK echoes the send time and size of the data packet it answers, so the stage
             // certifies the unloaded round trip they needed, as a TCP stage does.
@@ -2185,11 +1944,7 @@ impl TransitionState<'_> {
                     flow,
                 });
             };
-            let armed = roce.rto_ns != 0
-                && roce.snd_una < generator.bytes_emitted
-                && roce.rto_deadline_ns == now
-                && roce.pacing_timer_payload == event.payload;
-            if !armed {
+            if !qp::live_timeout(generator, &roce, event) {
                 // Only an imported timeout can arrive unarmed. Disarming a live timer removes its
                 // event in the same transition.
                 #[cfg(debug_assertions)]
@@ -2206,15 +1961,7 @@ impl TransitionState<'_> {
             // incomplete pair.
             let dcqcn_transition =
                 pfc::host::phase_one(event, flow, full, false, &mut roce.controller);
-            roce.next_psn = roce.snd_una;
-            let update = now
-                .checked_add(roce.rto_ns)
-                .ok_or(ExecutionError::GeneratorTimeOverflow(flow))
-                .and_then(|deadline| {
-                    roce.rto_deadline_ns = deadline;
-                    restart_roce_pacer(generator, &mut roce, now, stop_time_ns, false)
-                        .map(|tick| (deadline, tick))
-                });
+            let update = qp::timeout(generator, &mut roce, flow, now, stop_time_ns);
             let ((deadline, tick_ns), record) = pfc::host::respond(
                 event,
                 descriptor,
@@ -2238,6 +1985,7 @@ impl TransitionState<'_> {
     }
 
     /// Emits a queue pair's restarted pacing tick, then its re-armed timeout.
+    #[inline(always)]
     fn emit_roce_timers(
         &mut self,
         node: NodeDescriptor,
@@ -2247,25 +1995,9 @@ impl TransitionState<'_> {
         timer_ns: Option<u64>,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        for (kind, time_ns) in [
-            (EventKind::PacingTimer, tick_ns),
-            (EventKind::RetransmissionTimeout, timer_ns),
-        ] {
-            if let Some(time_ns) = time_ns {
-                self.emit_from_host(
-                    node,
-                    parent,
-                    ChildEmission {
-                        target: node.id,
-                        kind,
-                        payload: token,
-                        time_ns,
-                    },
-                    children,
-                )?;
-            }
-        }
-        Ok(())
+        qp::timers(node.id, token, tick_ns, timer_ns, |child| {
+            self.emit_from_host(node, parent, child, children)
+        })
     }
 
     /// A RoCE data packet at its queue pair's receiver.
@@ -2292,7 +2024,6 @@ impl TransitionState<'_> {
         }
         let now = event.key.time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let congestion_experienced = packet.ecn_codepoint() == crate::EcnCodepoint::Ce;
         let (feedback, schedule_ready, record, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let unknown = ExecutionError::UnknownGenerator {
@@ -2304,18 +2035,7 @@ impl TransitionState<'_> {
                 .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
                 .map_err(|_| unknown)?;
             let receiver = &mut receivers[position];
-            if header
-                .psn
-                .checked_add(packet.size_bytes)
-                .is_none_or(|end| end > receiver.total_bytes)
-            {
-                return Err(ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                });
-            }
-            let before = crate::roce::RoceReceiverView::of(receiver);
-            let action = crate::roce::receive(receiver, header.psn, packet.size_bytes, now);
+            let arrival = qp::arrive(receiver, packet, header, now)?;
             let receiver = *receiver;
             // A collective stage waiting on this queue pair counts the receiver's Go-back-N
             // frontier: the packet size for the PSN at the frontier, else 0.
@@ -2330,67 +2050,26 @@ impl TransitionState<'_> {
                 InboundProgress::Segment {
                     sequence: header.psn,
                     bytes: packet.size_bytes,
-                    advance: receiver.expected_psn - before.expected_psn,
+                    advance: arrival.advance,
                 },
                 node.id,
                 &mut stage_causes,
             )?;
-            *state.received_packets = state
-                .received_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let mut allocate = || -> Result<PayloadId, ExecutionError> {
-                let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                *state.next_payload_seq = state
-                    .next_payload_seq
-                    .checked_add(1)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                *state.sourced_packets = state
-                    .sourced_packets
-                    .checked_add(1)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                Ok(payload)
-            };
-            let feedback = action
-                .sends_feedback()
-                .then(&mut allocate)
-                .transpose()?
-                .map(|payload| (payload, receiver.ack_size_bytes, action));
-            let schedule_ready =
-                feedback.is_some() && state.in_service.is_none() && !*state.tx_ready_pending;
-            if schedule_ready {
-                *state.tx_ready_pending = true;
-            }
-            let record = crate::MechanismTransitionRecord::Roce(
-                crate::RoceTransitionRecord::Receiver(crate::RoceReceiverRecord {
-                    key: event.key,
-                    node: node.id,
-                    flow: packet.flow,
-                    total_bytes: receiver.total_bytes,
-                    ack_every_packets: receiver.ack_every_packets,
-                    nack_interval_ns: receiver.nack_interval_ns,
-                    duplicate_ack: receiver.duplicate_ack,
-                    ack_size_bytes: receiver.ack_size_bytes,
-                    packet_psn: header.psn,
-                    packet_bytes: packet.size_bytes,
-                    packet_sent_time_ns: header.sent_time_ns,
-                    packet_retransmission: header.retransmission,
-                    packet_ce: congestion_experienced,
-                    action,
-                    feedback_acknowledgment: feedback.map(|_| receiver.expected_psn),
-                    feedback_payload: feedback.map(|(payload, ..)| payload),
-                    feedback_ce_echo: feedback.map(|_| congestion_experienced),
-                    before,
-                    after: crate::roce::RoceReceiverView::of(&receiver),
-                }),
-            );
-            (
-                feedback.map(|feedback| (feedback, receiver.expected_psn)),
-                schedule_ready,
-                record,
-                stage_causes,
-            )
+            let (feedback, ready, record) = qp::answer(
+                node.id,
+                node_count,
+                event.key,
+                packet,
+                header,
+                &receiver,
+                arrival,
+                state.received_packets,
+                state.next_payload_seq,
+                state.sourced_packets,
+                state.in_service.is_none(),
+                state.tx_ready_pending,
+            )?;
+            (feedback, ready, record, stage_causes)
         };
         record::arrival(
             self,
@@ -2403,48 +2082,24 @@ impl TransitionState<'_> {
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.push(record);
         }
-        let mut first = None;
-        if let Some(((payload, size_bytes, action), frontier)) = feedback {
-            // The ECN echo of the packet that triggered the ACK or NACK.
-            let header = crate::RoceAckHeader {
-                acknowledgment: frontier,
-                echoed_sent_time_ns: header.sent_time_ns,
-                acknowledged_bytes: u32::try_from(packet.size_bytes).map_err(|_| {
-                    ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    }
-                })?,
-                ce_echo: congestion_experienced,
-            };
-            let reply = PacketDescriptor {
-                id: payload,
-                flow: packet.flow,
-                size_bytes,
-                ecn_marked: false,
-                kind: if action == crate::RoceReceiverAction::Nack {
-                    PacketKind::RoceNack(header)
-                } else {
-                    PacketKind::RoceAck(header)
-                },
-            };
+        if let Some(feedback) = feedback {
+            let reply = qp::reply(packet, header, feedback)?;
             self.insert_packet(reply, Some(now))?;
             self.enqueue_source_packet(node, &reply, now)?;
             record::sourced(self, node.id, reply)?;
-            first.get_or_insert(payload);
-        }
-        if let (true, Some(payload)) = (schedule_ready, first) {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload,
-                    time_ns: now,
-                },
-                children,
-            )?;
+            if schedule_ready {
+                self.emit_from_host(
+                    node,
+                    event,
+                    ChildEmission {
+                        target: node.id,
+                        kind: EventKind::TxReady,
+                        payload: reply.id,
+                        time_ns: now,
+                    },
+                    children,
+                )?;
+            }
         }
         if !stage_causes.is_empty() {
             self.activate_ready_collectives(node, event, stage_causes, children)?;
