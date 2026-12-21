@@ -12,7 +12,7 @@ theorem minimum_at (r : Radix H M) (b : Usize) (h : b.val < r.bucket_min.val.len
     (cache r).minimum b.val = (r.bucket_min.val[b.val]'h).val := by
   simp only [cache, List.getElem?_eq_getElem h, Option.map_some, Option.getD_some]
 
-private theorem update_cache (r : Radix H M) (a : Raw) (m : Mark) (b : Usize)
+theorem update_cache (r : Radix H M) (a : Raw) (m : Mark) (b : Usize)
     (h : b.val < r.bucket_min.val.length) (v : alloc.vec.Vec Raw)
     (bit : U64) (shift : bit.bv = 1#64 <<< b.val) :
     cache { r with

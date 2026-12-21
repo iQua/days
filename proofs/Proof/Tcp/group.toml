@@ -1,4 +1,5 @@
 imports = [
+  "Proof.Tcp.DctcpStep", "Proof.Tcp.DctcpHost", "Proof.Tcp.DctcpWitness",
   "Proof.Tcp.Witness", "Proof.Tcp.Count", "Proof.Tcp.Domain", "Proof.Tcp.StreamWitness",
   "Proof.Tcp.MapModel",
   "Proof.Tcp.BankModel", "Proof.Tcp.Index", "Proof.Tcp.Window", "Proof.Tcp.Initial", "Proof.Tcp.Arrival", "Proof.Tcp.Retry",
@@ -9,11 +10,20 @@ imports = [
   "Proof.Tcp.Holding",
 ]
 checks = [
+  { test = "dctcp_witness", expect = ["PASS 18 DCTCP transitions"] },
   { test = "tcp_witness", expect = ["PASS 21 TCP transitions", "PASS 2 TCP host launches and ACKs"] },
   { test = "tcp_stream_witness", expect = ["PASS 6 TCP receivers, 54 TCP ledgers"] },
 ]
 
 results = [
+  "TcpProof.dctcp_threshold", "TcpProof.dctcp_immediate", "TcpProof.dctcp_initial_window",
+  "TcpProof.dctcp_nxt", "TcpProof.dctcp_counted", "TcpProof.dctcp_fraction", "TcpProof.dctcp_progress_valid",
+  "TcpProof.dctcp_estimate", "TcpProof.dctcp_observe", "TcpProof.dctcp_on_ack",
+  "TcpProof.dctcp_refines", "TcpProof.dctcp_initial_valid", "TcpProof.dctcp_admission",
+  "TcpProof.Host.arrival_profile",
+  "TcpProof.Host.dctcp_data_action", "TcpProof.Host.observes_iff", "TcpProof.Host.dctcp_ack_unmarked", "TcpProof.Host.ActionResult.dctcp", "TcpProof.Host.dctcp_feedback", "TcpProof.Host.feedback_selected",
+  "TcpProof.Host.dctcp_timeout", "TcpProof.Host.Observes.advance", "TcpProof.Host.BatchResult.dctcp",
+  "TcpProof.Log.dctcp_excluded", "DctcpWitness.applies", "DctcpWitness.row_refines",
   "TcpProof.product_eq",
   "TcpProof.distance_eq",
   "TcpProof.mul_ratio_eq",
@@ -40,7 +50,8 @@ results = [
   "TcpProof.fast_retransmit_eq",
   "TcpProof.timeout_eq",
   "TcpProof.rto_refines",
-  "TcpProof.new_ack_refines",
+  "TcpProof.new_ack_refines", "TcpProof.unechoed_ack_refines",
+  "TcpProof.mode_of_admission", "TcpProof.on_ack_mode_eq", "TcpProof.new_ack_mode_refines",
   "TcpProof.dup_ack_refines",
   "TcpProof.timeout_refines",
   "TcpProof.reno_refines",
@@ -222,6 +233,7 @@ results = [
   "TcpProof.Log.save_aligned",
   "TcpProof.Log.replay",
   "TcpProof.Log.fresh_replay",
+  "TcpHostWitness.ordinary_mode",
   "TcpHostWitness.initial_valid",
   "TcpHostWitness.running_valid",
   "TcpHostWitness.running_timed",

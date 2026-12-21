@@ -39,8 +39,9 @@ to satisfy its endpoint contract on every permitted draw stream.
 
 Complete-state comparisons test Scalar dispatch, CPU channels
 (`crossbeam`), device interfaces and the Metal and CUDA kernels. The
-F1–F5 scheduling theorems assume a transition relation. Refining it
-with the actual dispatcher, timers and child streams remains open.
+F1–F5 scheduling theorems assume a transition relation. The Scalar
+composition below uses a handler graph with explicit role and storage
+obligations. Full production dispatcher refinement remains open.
 CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
@@ -107,9 +108,17 @@ CPU-1 and CPU-16 exercise the same backend.
   counterexamples to the extracted loader, insertion, promotion, bucket
   updates, peek, minimum pop and cancellation refinements. The proofs
   require the heap, map, iterator, allocation and bit-scan contracts.
-  The radix pull still needs a buffer partition and cache contract.
-  Concrete adapters, the pull loop, final drain and caller wiring remain
+  The extracted radix scatter loop establishes the partition and cache
+  equations under the detach, reservation, truncate and heapify contracts.
+  The concrete storage adapters, final drain and caller wiring remain
   outside the live proof. D1 remains open.
+- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
+  finite hot-loop replay and the F1–F5 connections under the stated
+  role, inventory, timer, wire, channel and scheduling hypotheses.
+  It connects the extracted queue, M3, selected queue and transport
+  paths, and Full record writes. The loop skeleton, binding of all
+  nine handler bodies, route lookup and checkpoint and diagnostic
+  projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
@@ -134,7 +143,7 @@ CPU-1 and CPU-16 exercise the same backend.
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
 - [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for
-  Reno, NewReno and CUBIC, RTO estimation, canonical receive merge,
+  Reno, NewReno, CUBIC and DCTCP, RTO estimation, canonical receive merge,
   ledger import and updates, admission, sender and receiver actions,
   retries, ordered bursts, timer replacement and retirement, or the
   per-flow attempt and installation bounds. The proofs require the
@@ -147,7 +156,15 @@ CPU-1 and CPU-16 exercise the same backend.
   An unreleased TCP stage cannot have a pending imported ACK at its
   sender. Release and a credited ACK could otherwise install two
   timers against one instant. No producer has sent data for that stage.
-  LeanGuard's `TcpEventLog` agrees on typed controller records with
+  DCTCP additionally requires the validated observation interval and
+  matching sender and receiver profile. The host binds the immutable
+  profile to the corresponding data and ACK handlers. The proof covers
+  the endpoint check and its route error. It checks that admission
+  selects the sender's mode, the ACK step preserves
+  it, and the recorded input carries ECE only on a DCTCP advance. It covers
+  the fixed-point response including imported cuts. The 40-column log
+  lacks the DCTCP fields.
+  LeanGuard's `TcpEventLog` agrees on typed Reno and CUBIC records with
   positive times and canonical keys in a continuous fresh history.
   The outer bindings, CSV and the separate packet checker lie outside
   this replay claim.

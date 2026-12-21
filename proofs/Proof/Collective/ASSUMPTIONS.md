@@ -98,6 +98,8 @@ Endpoints roots.
   hosts' nodes, its priority and the spec's feedback class (a DCQCN flow's
   CNP class, a queue pair's ACK and NACK class, otherwise its priority; the
   priority for a flow that does not cross the fabric), and no route.
+  It also proves that `descriptors` sets the receiver's CE echo flag
+  exactly for routed flows whose traffic selects [DCTCP](../Tcp/Dctcp.lean).
   `set_route_spec` shows that `set_route`, through which ShortestPath and
   both ECMP policies write every route (`routes::Routed::set`), changes only
   one flow's route and feedback route.

@@ -16,7 +16,7 @@ Four backends run the same image:
 | Metal | Apple GPUs (not the M1 family) |
 | CUDA | NVIDIA GPUs (built for sm_86, sm_89 and sm_121) |
 
-Modeled mechanisms: closed-loop TCP Reno and CUBIC, Mellanox-form DCQCN, RoCE
+Modeled mechanisms: closed-loop TCP Reno, CUBIC and DCTCP, Mellanox-form DCQCN, RoCE
 queue pairs with Go-back-N, PFC, ECN marking on a Kmin/Kmax/Pmax ramp,
 and strict-priority, DRR, WRR and exact-rational WFQ scheduling.
 Collectives include ring, double-tree, hierarchical and recursive all-reduce,

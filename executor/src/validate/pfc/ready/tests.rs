@@ -13,6 +13,7 @@ fn split_queue_checks_the_packet_class_and_stops_at_the_first_eligible_waiter() 
         target: NodeId(1),
         priority: 7,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![],
         reverse_route: vec![],
     };

@@ -83,7 +83,7 @@ theorem initial_applies (cc : Bool) :
 
 theorem ack_applies (cc : Bool) :
     ∃ a t n l cs rs, let note := report owner (arrival cc).key 0#u64 (running cc) t a false false
-      scalar.tcp.feedback owner (arrival cc).key 0#u64 acknowledgement false (active cc) =
+      scalar.tcp.feedback false owner (arrival cc).key 0#u64 acknowledgement false (active cc) =
         ok (.Ok note, stored (arrived (active cc) n) t) ∧
       scalar.tcp.commit Model.ops (sent cc) (Vec.new _) (Vec.new _) owner 0#u64 true note =
         ok (.Ok (), l, cs, rs) ∧
@@ -92,6 +92,7 @@ theorem ack_applies (cc : Bool) :
     ack_arrival Model.contract (sent cc) (Vec.new _) (Vec.new _) owner (arrival cc).key
       acknowledgement false true (active cc) (running cc) rfl (running_valid cc) (running_timed cc)
       (sent_tiles cc) (by exact (by decide : 0 < word)) (by simp; scalar_tac) (by simp; scalar_tac)
+  rw [ordinary_mode] at call
   exact ⟨_,_,_,_,_,_,call,commit,timed,q⟩
 
 end TcpHostWitness

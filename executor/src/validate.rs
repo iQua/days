@@ -961,7 +961,9 @@ fn validate_backend_capabilities(
 
 const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u64 {
     match control {
-        crate::TcpCongestionControl::Reno(state) => state.mss_bytes,
+        crate::TcpCongestionControl::Reno(state) | crate::TcpCongestionControl::Dctcp(state, _) => {
+            state.mss_bytes
+        }
         crate::TcpCongestionControl::Cubic(state) => state.mss_bytes,
     }
 }
@@ -1189,8 +1191,9 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
             )));
         }
         // Only a DCQCN or RoCE receiver sends feedback that may ride its own class (a CNP, a RoCE
-        // ACK or NACK); a TCP ACK rides the data class. The source walk runs only for such flows.
-        if flow.feedback_priority != flow.priority
+        // ACK or NACK). A TCP ACK rides the data class. DCTCP also needs a TCP source,
+        // including for imported images that contain a descriptor without a generator.
+        if (flow.feedback_priority != flow.priority || flow.dctcp)
             && !node(image, flow.source)
                 .filter(|source| source.kind == NodeKind::Host)
                 .and_then(|source| {
@@ -1201,6 +1204,10 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 })
                 .is_some_and(|(slot, state)| {
                     let feedback_transport = |generator: &crate::FlowGeneratorState| {
+                        if flow.dctcp {
+                            return flow.feedback_priority == flow.priority
+                                && matches!(generator.kind, FlowGeneratorKind::Tcp(_));
+                        }
                         matches!(
                             generator.kind,
                             FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_)
@@ -1218,6 +1225,12 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                     }
                 })
         {
+            if flow.dctcp {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} DCTCP echo requires a TCP generator and matching priorities",
+                    flow.id
+                )));
+            }
             return Err(ValidationError::new(format!(
                 "flow {:?} feedback priority {} differs from its priority {}, which only a DCQCN or RoCE flow may do",
                 flow.id, flow.feedback_priority, flow.priority
@@ -2769,6 +2782,12 @@ fn validate_generators(
                 if tcp.rto_ns == 0 || tcp.active_timer.is_some_and(|timer| timer.rto_ns == 0) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP retransmission timeout must be positive",
+                        flow.id
+                    )));
+                }
+                if !tcp::dctcp(&tcp, flow.dctcp) {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} has mismatched DCTCP endpoints or an invalid DCTCP observation window",
                         flow.id
                     )));
                 }
@@ -4712,7 +4731,10 @@ fn validate_packets_and_derive_delays(
                 packet.id, packet.flow
             ))
         })?;
-        if packet.ecn_marked && !packet.kind.is_data() {
+        if packet.ecn_marked
+            && !packet.kind.is_data()
+            && !(flow.dctcp && matches!(packet.kind, PacketKind::TcpAck(_)))
+        {
             return Err(ValidationError::new(format!(
                 "packet {:?} has an ECN mark on non-data kind {:?}; control and feedback are NotECT",
                 packet.id, packet.kind
@@ -9096,6 +9118,7 @@ mod tests {
                 target: crate::NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![crate::LinkId(0)],
                 reverse_route: vec![crate::LinkId(1)],
             }],

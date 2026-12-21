@@ -46,6 +46,7 @@ fn service_rechecks_the_gate_and_keeps_original_round_robin_positions() {
         target: NodeId(1),
         priority: 1,
         feedback_priority: 4,
+        dctcp: false,
         route: vec![LinkId(3)],
         reverse_route: vec![LinkId(7)],
     };

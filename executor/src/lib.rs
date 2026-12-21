@@ -227,7 +227,7 @@ pub use seeded_matrix::{Inadmissible, RoutingSkew, SeededAllToAll};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
-pub use tcp::{CUBIC_WINDOW_SCALE, TcpCongestionControl, TcpPhase};
+pub use tcp::{CUBIC_WINDOW_SCALE, DCTCP_SCALE, DctcpWindow, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
 pub use validate::{

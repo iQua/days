@@ -84,8 +84,8 @@ produced.
 - `emit` creates every FatTreeEcmp descriptor with empty routes, then
   calls `routes::fat_tree` once and maps its two refusals to the same
   messages as before. The policy-independent descriptor fields (`FlowId`,
-  node IDs, priorities and the feedback priority) are the Collectives
-  row's, with `emit`'s other image IDs.
+  node IDs, data and feedback priorities and the DCTCP echo flag) are
+  covered by the [descriptor proof](../Collective/Descriptor.lean).
 - `FatTreeConfig::build` maps each refusal to its message, reserves the
   host list and wraps it in `HostAttachments`. `create_uniform_host_list`
   checks the host count with `uniform_host_count` (the Flow sets row)
