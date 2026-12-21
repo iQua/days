@@ -1,5 +1,5 @@
 import Lean
-import Proof.Stage.Witness
+import Proof.Stage.HostWitness
 
 open Lean StageWitness StageProof LeanGuard.Days.CollectiveEventLog
 
@@ -40,6 +40,25 @@ def checkTrace (rows : List Row) : Except String Unit := do
           throw s!"progress mismatch at line {r.srcLine}"
       else throw "nonzero bytes without inbound predecessors"
 
+/-- Check the half-complete join and its release against the same
+ordered rows used for validation, trigger selection and publication. -/
+def checkJoin (rows : List Row) : Except String Unit := do
+  let joins := rows.filter (·.flowId == 2)
+  let cuts := joins.map fun r => [r.key.timeNs, r.flowId] ++ r.localPredecessors ++
+    [r.afterLocalCompleted, r.activated.toNat]
+  unless cuts == StageWitness.Join.cuts do throw "join checkpoints changed"
+  let [first, last] := joins | throw "expected both join rows"
+  unless first.causeFlowId == 3 && last.causeFlowId == 5 &&
+      first.beforeLocalCompleted == 0 && last.beforeLocalCompleted == 1 &&
+      first.ordinal == 0 && last.ordinal == 0 && last.nodeId == 0 &&
+      last.key.phase == 1 && last.key.originNode == 0 && last.key.originSeq == 4 &&
+      last.causeOriginNs == 11 && last.causeDelayNs == 81 && last.afterNextTimeNs == 112 do
+    throw "join cause, event key or deadline changed"
+  have _admission := StageWitness.Join.half_join
+  have _plan := StageWitness.Join.actual_plan
+  have _batch := StageWitness.Join.live_batch
+  pure ()
+
 def main (args : List String) : IO Unit := do
   let [input, trace] := args | throw (IO.userError "expected stage capture and progress CSV")
   let json ← IO.FS.readFile input
@@ -49,6 +68,8 @@ def main (args : List String) : IO Unit := do
     for s in samples do IO.ofExcept (checkStart s)
     let rows ← IO.ofExcept (parseCsv (← IO.FS.readFile trace))
     IO.ofExcept (checkTrace rows)
+    IO.ofExcept (checkJoin rows)
+    IO.println "PASS 2 join cuts and 1 activation batch"
     IO.println s!"PASS {actual.length} stage releases and {rows.length} progress rows"
   else
     throw (IO.userError s!"stage capture mismatch {repr actual}")
