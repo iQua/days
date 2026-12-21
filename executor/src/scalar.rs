@@ -2118,6 +2118,15 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    /// Whether this LP owns any Swift generator or receiver (O(1) enum-tag check).
+    #[inline(always)]
+    pub(crate) fn has_swift(&self) -> bool {
+        matches!(
+            self.hosts,
+            HostStore::LocalSwift(_) | HostStore::TableSwift(_)
+        )
+    }
+
     pub(crate) fn dispatch_inner<const HAS_SWIFT: bool>(
         &mut self,
         event: Event,

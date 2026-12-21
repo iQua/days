@@ -520,12 +520,13 @@ pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
         })
 }
 
-/// Whether a single host state owns any Swift generator.
+/// Whether a single host state owns any Swift generator or Swift receiver.
 pub(super) fn host_has_swift(state: &HostState) -> bool {
-    state
-        .generators
-        .iter()
-        .any(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)))
+    state.swift_receivers.is_some()
+        || state
+            .generators
+            .iter()
+            .any(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)))
 }
 
 /// Config-time Swift scaling tables for one host's generators, computed once at construction.

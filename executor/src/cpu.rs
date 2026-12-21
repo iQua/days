@@ -1097,7 +1097,6 @@ struct CpuLp<'image> {
     transitions: TransitionState<'image>,
     futures: FutureEvents,
     pinned_packets: BTreeSet<PayloadId>,
-    has_swift: bool,
 }
 
 impl CpuLp<'_> {
@@ -1140,7 +1139,7 @@ impl CpuLp<'_> {
         round: u64,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<LpRoundWork, ExecutionError> {
-        if self.has_swift {
+        if self.transitions.has_swift() {
             self.drain_loop::<true>(
                 scratch,
                 exclusive_horizon_ns,
@@ -4051,7 +4050,6 @@ fn build_owned_lps<'image>(
         }
     }
 
-    let has_swift = crate::scalar::image_has_swift(image);
     let lps = image
         .nodes
         .iter()
@@ -4071,7 +4069,6 @@ fn build_owned_lps<'image>(
                 )?,
                 futures: std::mem::take(&mut futures[lp_slot]),
                 pinned_packets: std::mem::take(&mut pinned_packets[lp_slot]),
-                has_swift,
             })
         })
         .collect::<Result<Vec<_>, ExecutionError>>()?;
@@ -5474,6 +5471,21 @@ fn a_round_reply_fits_its_budget() {
         std::mem::size_of::<OwnedWorkerReply<'static>>() <= 192,
         "OwnedWorkerReply is {} B",
         std::mem::size_of::<OwnedWorkerReply<'static>>()
+    );
+}
+
+/// Every LP carries one `CpuLp`; keep per-feature flags out of it so non-Swift runs stay at
+/// `main`'s 608 B per-LP footprint.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn cpu_lp_keeps_main_size() {
+    const MAIN_CPU_LP_BYTES: usize = 608;
+    let extra = std::mem::size_of::<TransitionState<'static>>().saturating_sub(512);
+    let bound = MAIN_CPU_LP_BYTES + extra.next_multiple_of(std::mem::align_of::<CpuLp<'static>>());
+    let size = std::mem::size_of::<CpuLp<'static>>();
+    assert!(
+        size <= bound,
+        "CpuLp grew to {size} B, above {bound} B: derive per-feature dispatch from HostStore"
     );
 }
 
