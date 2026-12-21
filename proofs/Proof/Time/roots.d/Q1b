@@ -1,0 +1,6 @@
+scalar::record::add
+scalar::record::sourced
+scalar::record::departure
+scalar::record::arrival
+scalar::record::decided
+scalar::record::fifo

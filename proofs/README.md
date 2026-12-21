@@ -801,8 +801,10 @@ results = [
 - For a new extraction, add `roots` with the same crate on line one and
   one entry per subsequent line. Plain paths start at `crate::`. See
   [Endpoints](Proof/Endpoints/roots) for explicit Charon selectors.
-  Run `./proofs/extract.sh --write` and review and commit `Types.lean`
-  and `Funs.lean`. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
+  Add row-specific entries in `roots.d/<row>`; fragments are read in
+  sorted filename order after `roots`, with duplicate entries removed.
+  Run `./proofs/extract.sh` to generate the Lean files. Generated files
+  are never committed. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
   because its handwritten `Types.lean` wraps the generated file.
   If an existing extraction supplies the types and functions, omit both
   `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
@@ -820,7 +822,8 @@ results = [
 in manifest order. It regenerates the ignored `Proof/Result.lean` imports
 and `Audit.lean` from the manifests and [audit template](Audit.lean.in)
 before scanning and building. For interactive Lean work, run
-`(cd proofs && python3 -I groups.py generate)` to refresh those two files.
+`./proofs/extract.sh` and `(cd proofs && python3 -I groups.py generate)`
+before building to generate the extraction and registration files.
 Run `python3 -I proofs/test_groups.py` to test registration in isolation.
 
 ## Reproduce
@@ -891,10 +894,9 @@ collective enums with Time. For the release predicate it also shares
 and its `FlowId` payload definition, including source spans. Each linked
 file records the SHA-256 of its own raw Aeneas output.
 
-CI compares the resulting type files and the unmodified function files
-byte for byte, including source locations. When Rust changes, run
-`./proofs/extract.sh --write`, inspect the diffs and rerun the check.
-Never edit generated Lean by hand.
+The check extracts fresh Lean before building. When Rust changes, run
+`./proofs/extract.sh` to refresh the generated files and rerun the check.
+Generated files are never committed or edited by hand.
 
 The translation assumes the pinned tools and Aeneas’s Lean library.
 [Types.lean](Proof/Time/Types.lean) gives the name `TryFromIntError` to the
