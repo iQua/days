@@ -52,4 +52,31 @@ theorem TimerBuffer.initial (buf : TimerBuffer d v) {x : X} {s : MachineState S}
     (empty : buf.held x = []) (rest : buf.rest x s) : v.valid x s :=
   (buf.valid x s).mpr ⟨empty, rest⟩
 
+/-- A driver whose `take_timers_into` never hands over a timer and keeps
+    its state, such as the projected FIFO port of `Port.lean`. -/
+def TimerBuffer.idle (d : Driver A X Y) (v : View S X)
+    (take : ∀ y prev, d.ops.take_timers_into y prev = ok (y, alloc.vec.Vec.new _)) :
+    TimerBuffer d v where
+  held _ := []
+  rest := v.valid
+  valid _ _ := by simp
+  take {y prev next z} call := by
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (ok_injective (call.symm.trans (take y prev)))
+    exact ⟨rfl, rfl, rfl, rfl, fun _ => Iff.rfl⟩
+
+/-- On such a driver `Handles` is no stronger than `Implements`: the
+    factorization loses nothing. -/
+theorem handles_of_implements
+    (take : ∀ y prev, d.ops.take_timers_into y prev = ok (y, alloc.vec.Vec.new _))
+    (impl : Implements image body marks v d) :
+    Handles (TimerBuffer.idle d v take) image body marks := by
+  intro x shown before n h a old children slot sync wf live mem id role call read ran
+  obtain ⟨seq, rows, req, r, pub⟩ :=
+    impl sync wf live mem id role call read ran (take shown (alloc.vec.Vec.new _))
+  have none : req.toList = [] := pub.requests.symm
+  exact ⟨seq, rows, req, r,
+    { op := pub.op, start := pub.start, batch := pub.batch, marked := pub.marked,
+      pushed := by simp only [TimerBuffer.idle]; rw [none]; rfl,
+      write := pub.write, cursor := pub.cursor, rest := pub.valid }⟩
+
 end DispatchProof

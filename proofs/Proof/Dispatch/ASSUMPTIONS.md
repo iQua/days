@@ -149,7 +149,9 @@ handler bodies remains open.
   own buffer. That buffer is empty at construction and after every
   hand-over. A handler that pushes exactly `req.toList` (zero or one
   `SupersededTimer`) therefore hands the loop exactly the one optional
-  retirement it performs before inserting children.
+  retirement it performs before inserting children. On a driver whose
+  hand-over is idle, `handles_of_implements` gives the converse, and
+  `Tcp.port_round_trip` runs both directions on the projected FIFO port.
   [Local.lean](Local.lean) proves that the extracted `state_slot` maps only
   the local node of `new_local` to slot zero and rejects every other
   descriptor with `UnknownNode`, even one with the same kind and slot.

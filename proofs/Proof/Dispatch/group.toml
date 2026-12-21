@@ -8,6 +8,7 @@ imports = [
   "Proof.Dispatch.Local",
   "Proof.Dispatch.Space",
   "Proof.Dispatch.SortedWitness",
+  "Proof.Dispatch.AdapterWitness",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -163,4 +164,7 @@ results = [
   "DispatchProof.implements_of_handles",
   "DispatchProof.TimerBuffer.initial",
   "DispatchProof.Tcp.port_sorted",
+  "DispatchProof.handles_of_implements",
+  "DispatchProof.Tcp.port_handles",
+  "DispatchProof.Tcp.port_round_trip",
 ]
