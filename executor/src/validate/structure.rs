@@ -141,20 +141,20 @@ fn header<'a>(
     events: &[Event],
     index: usize,
 ) -> Result<(&'a NodeDescriptor, &'a NodeDescriptor), HeaderRefusal> {
-    let event = &events[index];
-    if index > 0 && event.key <= events[index - 1].key {
+    let current = &events[index];
+    if index > 0 && current.key <= events[index - 1].key {
         return Err(HeaderRefusal::Order(index));
     }
-    let Some(origin) = node_at(nodes, event.key.origin_node) else {
+    let Some(origin) = node_at(nodes, current.key.origin_node) else {
         return Err(HeaderRefusal::UnknownOrigin(index));
     };
-    let Some(target) = node_at(nodes, event.target) else {
+    let Some(target) = node_at(nodes, current.target) else {
         return Err(HeaderRefusal::UnknownTarget(index));
     };
-    if event.key.phase != event_phase(event.kind) {
+    if current.key.phase != event_phase(current.kind) {
         return Err(HeaderRefusal::Phase(index));
     }
-    if resolve_transition(target.kind, event.kind).is_none() {
+    if resolve_transition(target.kind, current.kind).is_none() {
         return Err(HeaderRefusal::Unsupported(index));
     }
     Ok((origin, target))
