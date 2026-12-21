@@ -1,11 +1,12 @@
 # Collective stage assumptions
 
 The five original schedules satisfy `Algorithm.standard`.
-[Double-tree](../Trees/ASSUMPTIONS.md) and [recursive
-exchanges](../Recursive/ASSUMPTIONS.md) have separate schedule proofs.
+[Double-tree](../Trees/ASSUMPTIONS.md), [recursive
+exchanges](../Recursive/ASSUMPTIONS.md) and [hierarchical
+AllReduce](../Hierarchy/ASSUMPTIONS.md) have separate schedule proofs.
 They share the [source-only checks](Sources.lean), `GroupsOk`, the entry
-walk, key ordering and join storage. `CollOk.tree` and `CollOk.recursive`
-supply the respective completion theorems to the mixed entry walk.
+walk, key ordering and join storage. `CollOk.tree`, `CollOk.recursive`
+and `CollOk.hierarchy` supply the respective completion theorems to the mixed entry walk.
 The common square bound remains a platform constraint.
 
 [The specification](Spec.lean) defines, from MPI's collective operations, the

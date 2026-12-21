@@ -684,6 +684,8 @@ pub enum CollectiveAlgorithm {
     RecursiveReduceScatter = 7,
     /// Reverse exchanges from one rank-ordered block per participant.
     RecursiveAllGather = 8,
+    /// Local scatter, one AllReduce per rail and local gather.
+    HierarchicalAllReduce = 9,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -729,6 +731,8 @@ pub enum CollectiveChannelPolicy {
     Tree = 4,
     /// One logical channel. The exchange distance selects the peer.
     Recursive = 5,
+    /// One channel with physical and participating widths in its high and low halves.
+    Hierarchy = 6,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.
@@ -841,7 +845,8 @@ impl StageDependencies {
 pub struct CollectiveStageIdentity {
     pub collective_id: u64,
     pub algorithm: CollectiveAlgorithm,
-    /// The channel (ring) this stage runs on; 0 for a single-ring collective.
+    /// The channel this stage runs on. A single ring uses zero. A hierarchy
+    /// carries the physical server width and selected lane count here.
     pub channel: u32,
     pub group_size: u32,
     pub declared_total_bytes: u64,

@@ -85,6 +85,9 @@ pub(super) fn groups_csv(
         };
         let channels = match group.shape.as_deref() {
             Some(super::CollectiveShapeKey::Trees { channels, .. }) => channels.to_string(),
+            Some(super::CollectiveShapeKey::Hierarchy(grid)) => {
+                format!("{};{}", grid.local, grid.servers)
+            }
             _ => group
                 .channels()
                 .iter()

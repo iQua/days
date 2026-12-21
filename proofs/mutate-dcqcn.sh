@@ -2,8 +2,8 @@
 # Each case edits the shipped Rust. A changed extraction and the named proof failure are required.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:bound|1:frozen|1:feedback|1:interval|1:room) ;;
-  *) echo "usage: $0 [bound|frozen|feedback|interval|room]" >&2; exit 2 ;;
+  0:|1:bound|1:frozen|1:feedback|1:interval|1:room|1:cursor|1:rounding) ;;
+  *) echo "usage: $0 [bound|frozen|feedback|interval|room|cursor|rounding]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -37,4 +37,14 @@ if [[ $selected == all || $selected == room ]]; then
   mutate dcqcn-invert-room executor/src/validate/dcqcn.rs AdmissionChecks.credit_room_eq \
     'future.checked_add(credit).is_some()' 'future.checked_add(credit).is_none()' \
     'unsolved goals'
+fi
+if [[ $selected == all || $selected == cursor ]]; then
+  mutate dcqcn-skip-first-egress executor/src/validate/inventory.rs Marking.route_scan \
+    'view.first_selection(packet.id) <= i' 'view.first_selection(packet.id) < i' \
+    'unsolved goals'
+fi
+if [[ $selected == all || $selected == rounding ]]; then
+  mutate dcqcn-extra-deposit executor/src/validate/pacing.rs RateBounds.wait_eq \
+    'price.minus(credit).plus(tick).minus(&N::word(1)).over(tick)' \
+    'price.minus(credit).plus(tick).minus(&N::word(0)).over(tick)' 'unsolved goals'
 fi

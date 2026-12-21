@@ -18,10 +18,11 @@ Four backends run the same image:
 
 Modeled mechanisms: closed-loop TCP Reno, CUBIC and DCTCP, Mellanox-form DCQCN, RoCE
 queue pairs with Go-back-N, PFC, ECN marking on a Kmin/Kmax/Pmax ramp,
-strict-priority, DRR, WRR, and exact-rational WFQ scheduling; ring all-reduce,
-all-gather, reduce-scatter, all-to-all, and send/receive collectives over TCP
-or RoCE queue pairs with delay-only compute stages; fat-tree, torus, dragonfly,
-and Spectrum-X rail topologies; and AICB/SimAI training traces as workloads.
+and strict-priority, DRR, WRR and exact-rational WFQ scheduling.
+Collectives include ring, double-tree, hierarchical and recursive all-reduce,
+all-gather, reduce-scatter, all-to-all and send/receive over TCP or RoCE
+queue pairs, with delay-only compute stages. Days supports fat-tree, torus,
+dragonfly and Spectrum-X rail topologies and AICB/SimAI training traces.
 WFQ runs only on Scalar and CPU. Metal and CUDA reject WFQ at validation.
 Days rejects scenarios outside its model at lowering with a message
 naming the field. It never falls back silently.
