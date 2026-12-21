@@ -6,8 +6,7 @@ controller uses the Mellanox-form reaction point in `LeanGuard.Days.Dcqcn`
 (`materialize`, `onFeedback`, `settle`). The pacer uses `SourceSpec.Rate`.
 The [threat model](../../THREAT_MODEL.md) applies. The proofs quantify over
 all inputs in the domains below, regardless of producer. There are zero
-known counterexamples within those domains. Two links to the validator
-remain open, in the resident inventory and the big-integer forecasts.
+known counterexamples within those domains.
 
 ## Steps
 
@@ -134,30 +133,43 @@ remain open, in the resident inventory and the big-integer forecasts.
   `guardRow` models the record fields written by `mechanism_trace.rs`.
   CSV serialization and parsing are tested by the LeanGuard shard.
 
-## Reservation and remaining work
+## Resident inventory and payload reservation
 
-- [Reservation](Reservation.lean) proves `live_of_marked` for resident
-  data already marked or subject to an extracted queue mark at a
-  remaining switch egress. With this per-flow lookup,
-  `resident_reply` gives the extracted frame size and reverse route
-  even with zero new sends. `future_replies` covers the checked additions
-  of resident and generated data to the possible feedback count.
-- `Prefix.bounds` counts successful extracted notification calls,
-  interleaved with arbitrary other allocations. Given a successful
-  `reserve::payload`, the checked sum of data and other slots, and a
-  valid node index, `reserved_payload` proves availability, ownership,
-  freshness and safe increment of the next sequence. Each data
-  arrival must have a distinct payload from the resident or generated
-  inventory, each bounded by its forecast. Other allocations must
-  fit their own slots. These are event-delivery and inventory premises.
-- **Open resident link.** The concrete image scan, cursor and queue
-  lookups feeding `dcqcn_data_can_still_emit_cnp` and
-  `live_dcqcn_cnp_flows` must supply the modeled inventory. The route
-  suffix uses the first eligible selection on a validated route
-  without repeated links. The dense per-flow counts and host sum in
-  `future_work` and the payload reservation must supply the checked
-  additions above. The pinned translator fails on the iterator path
-  at the associated-type constraint on `Iterator::copied`.
+- [InventorySpec](InventorySpec.lean) separates fresh replies from
+  reverse traffic. A CNP already on the wire has a payload ID. It
+  counts toward delivery capacity without using another ID.
+- [ImageScan](ImageScan.lean) proves that the extracted
+  `executable_resident_packets` visits each eligible occurrence once
+  in descriptor order. A plain data packet counts exactly when
+  its ID is absent from the pending set. `pending_payload` includes
+  both scheduled and blocked DCQCN tokens and excludes frozen ones.
+- [Marking](Marking.lean) proves the policy, egress and route scans.
+  [LiveFlows](LiveFlows.lean) proves membership in the extracted
+  `live_dcqcn_cnp_flows` at each matching DCQCN flow is exactly
+  `Inventory.live`. Both frame sizing and delay validation use the
+  same set. A resident can have CE already or acquire it from a
+  queue decision on the remaining route. `reverse_frame` gives a
+  full CNP and the reverse route even when no further sends are
+  possible. The suffix starts at the first queue selection still
+  available. Route validation excludes revisits before these scans.
+- [Dense](Dense.lean) proves the effect of the mutable slice updates,
+  including all unchanged cells. [HostBudget](HostBudget.lean) derives
+  `Cut.replies` and `Cut.reverse` from the two checked additions in
+  `inventory::replies`. Every outstanding data occurrence counts here,
+  regardless of CE. `host_sum` reads the successful checked additions
+  in execution order. `host_slot` isolates one receiver's charge in
+  the final allocation total, allowing later RoCE charges.
+- [ReserveCut](ReserveCut.lean) composes these counts and the actual
+  maximum-rate packet forecast with [Reservation](Reservation.lean).
+  At any prefix of extracted notification calls, each distinct data
+  arrival from the cut or later sends has a fresh, correctly owned ID
+  and a safe sequence increment. The prefix can include arbitrary
+  unrelated sequence uses within their own budget. Drops are allowed.
+  The execution must supply distinct delivery, payload provenance and
+  one issued ID per send. These are premises on dispatch and ownership.
+
+## Pacing forecasts
+
 - [Bounds](Bounds.lean) and [Quanta](Quanta.lean) prove the natural-number
   formulas for the first finishing tick, packet count at every prefix
   and allocations through the penultimate executable tick. They allow
@@ -172,13 +184,22 @@ remain open, in the resident inventory and the big-integer forecasts.
   `Paced.generated` bounds the number of sends by the maximum-rate
   packet count. At equal packet counts both runs have sent the same
   bytes, so the faster run can afford any packet the slower one sends.
-- **Open R2 link.** Relate successful
-  `remaining_rate_pacing_ticks`, `rate_packets_within_ticks` and
-  `rate_payload_allocations` to these formulas, including their early
-  exits and checked conversions. Even with Time's library includes,
-  extracting `divide_rounding_up` produces an external template for
-  conversion from `u8`, addition, subtraction, division and equality
-  on `BigUint`. No such templates or new arithmetic axioms enter the proof.
+- [RateBounds](RateBounds.lean) and [PacketBounds](PacketBounds.lean)
+  run the extracted functions on the arithmetic interface. They prove
+  safety of the word division and remainder, the prerequisites of
+  unbounded subtraction and division, fit on narrowing, the inclusive
+  grid and the last-tick subtraction. Successful extracted
+  `source::rate_remaining` supplies byte and packet bookkeeping.
+- [R2](R2.lean) derives `RemainingTicks`, `Packets` and `Allocations`
+  from successful Rust returns, including the zero-window allocation
+  path that skips bookkeeping. These results apply to rate and DCQCN
+  generators, which are never compute generators. The DCQCN caller
+  uses `fastest` for packets and allocations. `sends` combines the
+  extracted result and the caller's pending guard with `Paced.generated`.
+  A frozen sender contributes zero new sends. A send that issues
+  another descriptor leaves both time and data. `Paced.successors`
+  and `descriptors` bound such prefixes by the successful allocation
+  result, even if the maximum-rate sender would already have finished.
 
 ## Live witness
 
@@ -200,14 +221,35 @@ accepts the finished one-packet example as inactive for any packet
 and timer queries. `frozen_cut` derives admission and checks the
 overflow that a further deposit would cause.
 
+[InventoryWitness](InventoryWitness.lean) checks the extracted forecasts
+on the same initial generator. The Rust test also requires two admitted
+checkpoints (`PASS 2 DCQCN inventory cuts`). At 1 ns the sender has issued
+payload 0 and reserved 6. At 19200 ns the sender has finished, but
+marked payload 114 is still in flight. The receiver can still allocate
+sequence 2. Its notification interval can suppress this reply.
+
 ## Reviewed wiring and documented limits
 
 - The handlers in `scalar/host.rs` keep the lookups (the flow, the
   receiver by flow, the generator by `first_generator`), the packet store,
   enqueue (`source::position`, Source group), the arrival and sourced
   records (Queue group) and the child emission order.
-- **LOW origin sequence.** `executable_dcqcn_pacing_ticks` bounds a DCQCN
-  flow's remaining ticks at `minimum_rate_bps`, but the controller's rate
+- The `pacing::Natural` adapter uses ordinary `num-bigint` construction,
+  comparison, minimum, maximum, arithmetic and conversion to `u64`.
+  These primitives have the semantics of `RateBounds.arithmetic`.
+  The adapter and library implementation are reviewed and trusted.
+  The guards, formulas and checked word operations are extracted.
+- The validator builds the pending and live sets, supplies faithful
+  flow, generator, first-selection and queue lookups through
+  `ResidentImage`, and stores the visited descriptor references and
+  set insertions. The callback models use pointwise membership,
+  indexed reads and append. This collection plumbing is reviewed.
+  Dense keys fit `usize`. Vectors start at zero. Other generators
+  leave this flow's cell unchanged, the host includes its receiver,
+  and later successful checked additions cannot lower its sum.
+  The outer loops, status dispatch and diagnostic mapping are reviewed.
+- **LOW origin sequence.** `validate_origin_sequences` uses
+  `executable_rate_pacing_ticks` at `minimum_rate_bps`, but the controller's rate
   can fall to `dcqcn_rate_floor_bps(minimum) < minimum` (the average
   `floor(R_C/2) + floor(R_T/2)`), so the bound can undercount ticks. It
   feeds only the origin-sequence reservation; exceeding it needs a sequence

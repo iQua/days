@@ -20,12 +20,12 @@ private def fresh (c : DcqcnControllerConfig) : DcqcnController :=
   ⟨c, 9223372036854775808#u64, c.initial_rate_bps, c.initial_rate_bps,
     0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩
 
-private def initial : DcqcnGenerator :=
+def initial : DcqcnGenerator :=
   ⟨⟨0#u64, 1000#u64, 1000#u64, 20000#u64, 10000000000#u64, 1#u64, 0#u128⟩,
     fresh ⟨10000000000#u64, 1000000000#u64, 20000000000#u64, 500000000#u64, 1000000000#u64,
       4611686018427387904#u64, 1000#u64, 4000#u64, 100000#u64, 1#u32, false⟩, 64#u64⟩
 
-private def generator : FlowGeneratorState :=
+def generator : FlowGeneratorState :=
   ⟨0#u64, 0#u64, 0#u64, ⟨.Scheduled, 0#u64, 0#u64⟩, 3396033057391328846#u64,
     ⟨0#u64, 0#u64, 0#u64⟩, .Dcqcn initial⟩
 

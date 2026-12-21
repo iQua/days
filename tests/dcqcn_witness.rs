@@ -12,8 +12,10 @@ use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
-    DcqcnController, DcqcnTransitionKind, FlowGeneratorKind, MechanismTransitionRecord,
-    run_scalar_with_witnesses,
+    Backend, DcqcnController, DcqcnReceiverState, DcqcnTransitionKind, FlowGeneratorKind, FlowId,
+    GeneratorStatus, MechanismTransitionRecord, NodeId, ObservationMode, PacketDescriptor,
+    PacketKind, PayloadId, SimulationImage, run_scalar_with_observations,
+    run_scalar_with_witnesses, validate,
 };
 use serde_json::json;
 
@@ -54,10 +56,68 @@ fn controller(c: &DcqcnController) -> Vec<u128> {
     ]
 }
 
+// Revalidate both cuts from Proof/Dcqcn/InventoryWitness.lean including
+// the frozen sender with a marked packet still on the wire.
+fn inventory_cuts(image: &SimulationImage) {
+    assert_eq!(image.nodes.len(), 6);
+    assert_eq!(image.flows[0].target, NodeId(1));
+    let data = |id, ecn_marked| PacketDescriptor {
+        id: PayloadId(id),
+        flow: FlowId(0),
+        size_bytes: 1_000,
+        ecn_marked,
+        kind: PacketKind::Data,
+    };
+    for (cut, status, token, packets, seq, last) in [
+        (
+            1,
+            GeneratorStatus::Scheduled,
+            6,
+            vec![data(0, false), data(6, false)],
+            0,
+            None,
+        ),
+        (
+            19_200,
+            GeneratorStatus::Finished,
+            114,
+            vec![data(114, true)],
+            2,
+            Some(10_540),
+        ),
+    ] {
+        let prefix = run_scalar_with_observations(image, Some(cut), ObservationMode::Full).unwrap();
+        let checkpoint = SimulationImage {
+            initial_packets: prefix.resident_packets,
+            initial_events: prefix.pending_events,
+            host_states: prefix.host_states,
+            switch_states: prefix.switch_states,
+            ..image.clone()
+        };
+        validate(&checkpoint, Backend::Scalar).unwrap();
+        let next = checkpoint.host_states[0].generators[0].next_emission;
+        assert_eq!((next.status, next.payload), (status, PayloadId(token)));
+        assert_eq!(checkpoint.initial_packets, packets);
+        let host = &checkpoint.host_states[1];
+        assert_eq!(host.next_payload_seq, seq);
+        assert_eq!(
+            host.dcqcn_receivers,
+            [DcqcnReceiverState {
+                flow: FlowId(0),
+                cnp_interval_ns: 10_000,
+                cnp_size_bytes: 64,
+                last_cnp_time_ns: last,
+            }]
+        );
+    }
+    println!("PASS 2 DCQCN inventory cuts");
+}
+
 #[test]
 #[ignore = "run by proofs/check.sh with the Lean proof package"]
 fn dcqcn_steps() {
     let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
+    inventory_cuts(&image);
     let generator = &image.host_states[0].generators[0];
     let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
         unreachable!("the fixture's one flow is DCQCN")

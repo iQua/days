@@ -1,13 +1,12 @@
 import Proof.Dcqcn.Quanta
 import Proof.Dcqcn.CoverageSpec
 
-/-! Arithmetic of the three rate bounds in executor/src/validate.rs.
+/-! Arithmetic of the three rate bounds in executor/src/validate/pacing.rs.
 BigUint expressions are interpreted here as naturals. The recurrence
 argument for full packets adapts FlowLimit/Cost (protocol campaign
 97493f6f). The result includes every prefix, a partial final packet,
 arbitrarily much initial credit and the last-tick descriptor rule.
-The correspondence of the *callers* of BigUint to these expressions
-requires a separate extraction. -/
+RateBounds and PacketBounds relate the extracted calls to these expressions. -/
 
 namespace DcqcnProof.Bounds
 
@@ -32,7 +31,7 @@ def within (n tail price last balance gain k : ℕ) : ℕ :=
   let count := full n price balance gain k
   count + if tail ≠ 0 ∧ count = n ∧ rounds n tail price last balance gain ≤ k then 1 else 0
 
-private theorem full_iff {n price b g : ℕ} (hg : 0 < g) (t : ℕ) :
+theorem full_iff {n price b g : ℕ} (hg : 0 < g) (t : ℕ) :
     fullTicks n price b g ≤ t ↔ n ≤ t ∧ n * price ≤ b + t * g := by
   rw [fullTicks, Nat.max_le]
   apply and_congr_right
