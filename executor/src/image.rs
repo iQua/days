@@ -545,7 +545,7 @@ pub struct SwitchState {
     pub departed_packets: u64,
 }
 
-/// Stable endpoints and canonical directed route for one open-loop flow.
+/// Stable endpoints and canonical directed routes for one flow.
 #[derive(Clone, Eq, PartialEq)]
 pub struct FlowDescriptor {
     pub id: FlowId,
@@ -558,6 +558,8 @@ pub struct FlowDescriptor {
     /// Equal to `priority` unless a DCQCN or RoCE flow names another class; every other packet of
     /// the flow, TCP ACKs included, uses `priority` (see [`Self::packet_priority`]).
     pub feedback_priority: u8,
+    /// Echo each data segment's CE bit in its ACK (RFC 8257 §3.2).
+    pub dctcp: bool,
     /// Canonical data-packet route from source to target.
     pub route: Vec<LinkId>,
     /// Canonical feedback-packet route from target back to source.
@@ -577,6 +579,9 @@ impl fmt::Debug for FlowDescriptor {
         // Omit the default feedback priority to preserve the frozen image bytes.
         if self.feedback_priority != self.priority {
             debug.field("feedback_priority", &self.feedback_priority);
+        }
+        if self.dctcp {
+            debug.field("dctcp", &self.dctcp);
         }
         debug
             .field("route", &self.route)
@@ -1200,7 +1205,8 @@ pub struct PacketDescriptor {
     pub id: PayloadId,
     pub flow: FlowId,
     pub size_bytes: u64,
-    /// Congestion-experienced bit carried unchanged across every hop.
+    /// CE on data, or the end-to-end ECE echo on a DCTCP ACK. The kind distinguishes
+    /// the two. A pure ACK is always Not-ECT and a queue cannot mark it.
     pub ecn_marked: bool,
     pub kind: PacketKind,
 }

@@ -491,6 +491,7 @@ mod tests {
                     target: crate::NodeId(1),
                     priority: 0,
                     feedback_priority: 0,
+                    dctcp: false,
                     route: Vec::new(),
                     reverse_route: Vec::new(),
                 })

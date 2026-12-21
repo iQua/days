@@ -31,7 +31,7 @@ def replay (r : List Nat) : Except String Unit := do
   unless controlOf c == before r do throw s!"state words do not round-trip: {r}"
   let step : Result tcp.TcpCongestionControl :=
     match r[1]! with
-    | 0 => c.on_new_ack (word r[3]!) (word r[2]!) (word r[4]!) (word r[5]!) (word r[6]!)
+    | 0 => c.on_ack (word r[3]!) (word r[2]!) (word r[4]!) (word r[5]!) (word r[6]!) false
     | 1 => do
         let (fast, x) ← c.on_duplicate_ack (word r[5]!) (word r[2]!)
         if fast then x.set_recovery_high_sequence (word r[7]!) else Result.ok x

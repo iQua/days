@@ -143,6 +143,7 @@ fn aqm_image(policy: DropMarkPolicy, packet_sizes: &[u64]) -> SimulationImage {
                 target: SINK,
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![SOURCE_LINK, SWITCH_LINK],
                 reverse_route: vec![],
             })

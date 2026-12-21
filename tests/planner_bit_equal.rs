@@ -177,6 +177,7 @@ fn rate_image() -> SimulationImage {
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![forward_id],
             reverse_route: vec![reverse_id],
         }],

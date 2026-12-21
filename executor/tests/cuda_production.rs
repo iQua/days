@@ -117,6 +117,7 @@ fn generator_image(termination: GeneratorTermination) -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![FORWARD],
             reverse_route: vec![REVERSE],
         }],
@@ -261,6 +262,7 @@ fn fifo_taildrop_image() -> SimulationImage {
                 target: FIFO_SINK,
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![FIFO_SOURCE_LINK, FIFO_SWITCH_LINK],
                 reverse_route: vec![],
             })
@@ -434,6 +436,7 @@ fn long_continuation_image() -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![FORWARD],
             reverse_route: vec![],
         }],

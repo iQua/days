@@ -89,6 +89,7 @@ pub(super) fn reply(
     nodes: u64,
     packet: PacketDescriptor,
     sent: u64,
+    dctcp: bool,
     receiver: &TcpReceiverState,
     cursor: &mut u64,
     received: &mut u64,
@@ -101,7 +102,7 @@ pub(super) fn reply(
         id,
         flow: packet.flow,
         size_bytes: receiver.ack_size_bytes,
-        ecn_marked: false,
+        ecn_marked: dctcp & packet.ecn_marked,
         kind: PacketKind::TcpAck(TcpAckHeader {
             acknowledgment: receiver.next_expected_sequence,
             acknowledged_bytes: packet.size_bytes,
@@ -132,13 +133,20 @@ struct Action {
     superseded: Option<TcpTimerState>,
 }
 
+/// The input of the sender. The echoed wire size is used only by stage accounting.
+pub(super) struct Ack {
+    pub(super) acknowledgment: u64,
+    pub(super) echoed_sent_time_ns: u64,
+    pub(super) ece: bool,
+}
+
 #[inline(always)]
-fn progress(sender: &mut TcpGenerator, ack: u64, now: u64, echo: u64) -> Action {
+fn progress(sender: &mut TcpGenerator, ack: u64, now: u64, echo: u64, ece: bool) -> Action {
     let bytes = ack - sender.highest_ack;
     let flight = sender.bytes_in_flight;
     let sample = now.saturating_sub(echo).max(1);
     sender.rto_ns = crate::tcp::update_rto_ns(&mut sender.srtt_ns, &mut sender.rtt_var_ns, sample);
-    sender.control.on_new_ack(bytes, now, sample, flight, ack);
+    sender.control.on_ack(bytes, now, sample, flight, ack, ece);
     sender.bytes_in_flight = flight.saturating_sub(bytes);
     sender.highest_ack = ack;
     sender.duplicate_acks = 0;
@@ -151,6 +159,7 @@ fn progress(sender: &mut TcpGenerator, ack: u64, now: u64, echo: u64) -> Action 
             rtt_sample_ns: sample,
             flight_size_bytes: flight,
             acknowledgment: ack,
+            ece,
         }),
         retry: partial.then_some(ack),
         fill: ack < sender.total_bytes,
@@ -185,10 +194,10 @@ fn duplicate(sender: &mut TcpGenerator, now: u64) -> Action {
 }
 
 #[inline(always)]
-fn acknowledge(sender: &mut TcpGenerator, header: TcpAckHeader, now: u64) -> Action {
+fn acknowledge(sender: &mut TcpGenerator, header: Ack, now: u64) -> Action {
     let ack = header.acknowledgment.min(sender.next_sequence);
     if ack > sender.highest_ack {
-        progress(sender, ack, now, header.echoed_sent_time_ns)
+        progress(sender, ack, now, header.echoed_sent_time_ns, header.ece)
     } else if ack == sender.highest_ack
         && sender.highest_ack < sender.total_bytes
         && sender.bytes_in_flight != 0
@@ -217,7 +226,7 @@ pub(super) fn feedback(
     node: NodeId,
     key: EventKey,
     flow: FlowId,
-    header: TcpAckHeader,
+    header: Ack,
     is_stage: bool,
     generator: &mut FlowGeneratorState,
 ) -> Result<Feedback, ExecutionError> {

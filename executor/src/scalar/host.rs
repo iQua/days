@@ -1063,6 +1063,7 @@ impl TransitionState<'_> {
             });
         }
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let dctcp = flow.dctcp;
         let (ack, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let receiver = &mut state.tcp_receivers[index.first_receiver(packet.flow).ok_or(
@@ -1094,6 +1095,7 @@ impl TransitionState<'_> {
                 node_count,
                 packet,
                 header.sent_time_ns,
+                dctcp,
                 receiver,
                 state.next_payload_seq,
                 state.received_packets,
@@ -1159,7 +1161,11 @@ impl TransitionState<'_> {
                 node.id,
                 event.key,
                 packet.flow,
-                header,
+                tcp::Ack {
+                    acknowledgment: header.acknowledgment,
+                    echoed_sent_time_ns: header.echoed_sent_time_ns,
+                    ece: packet.ecn_marked,
+                },
                 is_stage,
                 &mut state.generators[position],
             )?

@@ -109,7 +109,8 @@ def source : Source := ⟨owner,96#u64,0#u64,0#u64⟩
 def packet := segment source 0#u64 0#u64 1460#u64 false
 def header : Header := ⟨0#u64,0#u64,false⟩
 def parent : event.Event := ⟨⟨0#u64,0#u16,owner,0#u64⟩,owner,.PacketArrival,packet.id⟩
-def acknowledgement : AckHeader := ⟨1460#u64,1460#u64,0#u64⟩
+def wireAck : image.TcpAckHeader := ⟨1460#u64,1460#u64,0#u64⟩
+def acknowledgement : AckHeader := ⟨wireAck.acknowledgment,wireAck.echoed_sent_time_ns,false⟩
 def arrival (cc : Bool) : event.Event :=
   ⟨⟨12726#u64,0#u16,16#u64,if cc then 5#u64 else 8#u64⟩,owner,.RemoteArrival,
     if cc then 100#u64 else 196#u64⟩

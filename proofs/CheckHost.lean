@@ -25,10 +25,13 @@ def controller : Controller → List ℕ
   | .Cubic c => [c.mss_bytes.val,c.cwnd_scaled.val,c.ssthresh_scaled.val,phase c.phase,
       c.duplicate_acks.val,c.recovery_high_sequence.val,c.w_max_scaled.val,c.w_last_max_scaled.val,
       c.w_est_scaled.val,c.epoch_start_ns.val,c.srtt_ns.val,c.k_ns.val]
+  -- DCTCP has a separate witness and cannot match either twelve-word capture.
+  | .Dctcp .. => []
 
 def tag : Controller → ℕ
   | .Reno _ => 0
   | .Cubic _ => 1
+  | .Dctcp .. => 2
 
 def status : Status → ℕ
   | .Scheduled => 0
@@ -98,8 +101,8 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   unless c.nodes == source.nodes.val && c.stop == stop.val &&
       c.generator == words g && c.counters == [1,0,1] && c.start == eventWords parent &&
       c.reserved == dataWords packet && c.arrival == eventWords (arrival cc) &&
-      c.header == [acknowledgement.acknowledgment.val,acknowledgement.acknowledged_bytes.val,
-        acknowledgement.echoed_sent_time_ns.val] do throw "host input differs"
+      c.header == [wireAck.acknowledgment.val,wireAck.acknowledged_bytes.val,
+        wireAck.echoed_sent_time_ns.val] do throw "host input differs"
   let .Ok l ← get "seed" (tcp_ledger.seed Model.ops (Model.iterator Packet)
     (Model.iterator Gen) [packet] [g]) | throw "seed refused"
   let .Ok () ← get "sequences" (validate.tcp.sequences (Model.iterator Packet)
@@ -129,7 +132,7 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   unless old.target == owner && old.payload.val == c.launch.timer[5]! &&
       old.deadline_ns.val == c.launch.timer[0]! do throw "wrong timer retired"
   let [r] := rs.val | throw "missing record"
-  let .NewAck b t f k := r.input | throw "wrong reaction"
+  let .NewAck b t f k false := r.input | throw "wrong reaction"
   let row := [tag r.before,0,r.key.time_ns.val,b.val,t.val,f.val,k.val,0] ++
     controller r.before ++ controller r.after
   unless row == c.record && r.node == owner && r.flow == g.flow && r.mss_bytes == s.mss_bytes &&

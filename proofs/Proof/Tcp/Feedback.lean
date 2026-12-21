@@ -18,7 +18,7 @@ abbrev Wire := scalar.TcpTransitionInput
 abbrev Request := scalar.tcp.Request
 
 def through : Option Wire → Option U64
-  | some (.NewAck _ _ _ k) => some k
+  | some (.NewAck _ _ _ k _) => some k
   | _ => none
 
 def entry (node : Node) (key : Key) (flow : Bank.Flow) (s t : Sender) (i : Wire) : Record :=

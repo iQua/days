@@ -10,6 +10,7 @@ fn path(route: &[u64], reverse: &[u64]) -> FlowDescriptor {
         reverse_route: reverse.iter().copied().map(LinkId).collect(),
         priority: 3,
         feedback_priority: 6,
+        dctcp: false,
     }
 }
 

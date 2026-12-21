@@ -59,7 +59,7 @@ def doneEvent := owner 7000#u64 1#u16 14#u64 13#u64 .TxComplete 72#u64
 def ready := owner 7000#u64 2#u16 14#u64 15#u64 .TxReady 1#u64
 
 def split : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 1#u64, 0#u8, 1#u8,
+  ⟨0#u64, 0#u64, 1#u64, 0#u8, 1#u8, false,
     alloc.vec.Vec.from [0#u64, 3#u64, 4#u64] (by simp; scalar_tac),
     alloc.vec.Vec.from [1#u64, 5#u64, 2#u64] (by simp; scalar_tac)⟩
 def trigger := 0#u64
@@ -133,11 +133,11 @@ def feedbackCut : Feedback :=
 def tiedTable := alloc.vec.Vec.from [7#u64, 7#u64] (by simp; scalar_tac)
 def tieLink := PfcControl.Validated.Witness.link 11#u64 8#u64
 def tieFlowA : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 2#u64, 0#u8, 0#u8,
+  ⟨0#u64, 0#u64, 2#u64, 0#u8, 0#u8, false,
     alloc.vec.Vec.from [0#u64, 4#u64, 11#u64, 7#u64] (by simp; scalar_tac),
     alloc.vec.Vec.from [2#u64, 8#u64, 9#u64, 3#u64] (by simp; scalar_tac)⟩
 def tieFlowB : FlowDescriptor :=
-  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8,
+  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8, false,
     alloc.vec.Vec.from [1#u64, 6#u64, 11#u64, 7#u64] (by simp; scalar_tac),
     alloc.vec.Vec.from [2#u64, 8#u64, 10#u64, 5#u64] (by simp; scalar_tac)⟩
 def long (id : U64) : Entry := (tieFlowA, ⟨id, 0#u64, 1000#u64, false, .Data⟩)

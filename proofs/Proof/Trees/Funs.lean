@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace RustTrees
 
 /-- [days_executor::image::{days_executor::image::StagePredecessors}::count]:
-    Source: 'executor/src/image.rs', lines 750:4-756:5
+    Source: 'executor/src/image.rs', lines 755:4-761:5
     Visibility: public -/
 def image.StagePredecessors.count
   (self : image.StagePredecessors) : Result Std.U32 := do
@@ -32,7 +32,7 @@ def image.StagePredecessors.count
   | image.StagePredecessors.Join _ count => ok count
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::local_complete]:
-    Source: 'executor/src/image.rs', lines 815:4-817:5
+    Source: 'executor/src/image.rs', lines 820:4-822:5
     Visibility: public -/
 def image.StageDependencies.local_complete
   (self : image.StageDependencies) : Result Bool := do
@@ -40,14 +40,14 @@ def image.StageDependencies.local_complete
   ok (self.local_completed = i)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::inbound_complete]:
-    Source: 'executor/src/image.rs', lines 820:4-822:5
+    Source: 'executor/src/image.rs', lines 825:4-827:5
     Visibility: public -/
 def image.StageDependencies.inbound_complete
   (self : image.StageDependencies) : Result Bool := do
   ok (self.inbound_bytes_received = self.inbound_predecessor_bytes)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::prerequisites_complete]:
-    Source: 'executor/src/image.rs', lines 824:4-826:5
+    Source: 'executor/src/image.rs', lines 829:4-831:5
     Visibility: public -/
 def image.StageDependencies.prerequisites_complete
   (self : image.StageDependencies) : Result Bool := do
@@ -697,7 +697,7 @@ def validate.trees.row
         else ok none
 
 /-- [days_executor::validate::is_completion_stage]:
-    Source: 'executor/src/validate.rs', lines 4440:0-4457:1 -/
+    Source: 'executor/src/validate.rs', lines 4459:0-4476:1 -/
 def validate.is_completion_stage
   (stage : image.CollectiveStageIdentity) : Result Bool := do
   match stage.algorithm with
@@ -828,7 +828,7 @@ def validate.trees.receipt
       else ok validate.trees.Receipt.Invalid
 
 /-- [days_executor::validate::is_ring_algorithm]:
-    Source: 'executor/src/validate.rs', lines 4007:0-4014:1 -/
+    Source: 'executor/src/validate.rs', lines 4026:0-4033:1 -/
 def validate.is_ring_algorithm
   (algorithm : image.CollectiveAlgorithm) : Result Bool := do
   match algorithm with

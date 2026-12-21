@@ -1,4 +1,5 @@
-//! Days TCP v1 — RFC 5681 startup, RFC 6582 NewReno and loss-based RFC 9438 CUBIC.
+//! Days TCP v1 — RFC 5681 startup, RFC 6582 NewReno and RFC 9438 CUBIC.
+//! RFC 8257 DCTCP counts marked bytes over the same Reno stream.
 //!
 //! Windows use bytes (Reno) or decimal nanosegments (CUBIC). Convert bytes before
 //! applying ratios, truncate each division and cubic magnitude toward zero, and
@@ -23,7 +24,73 @@ pub(crate) const MIN_RTO_NS: u64 = 1_000_000_000;
 pub(crate) const MAX_RTO_NS: u64 = 60_000_000_000;
 const RTO_CLOCK_GRANULARITY_NS: u64 = 1_000_000;
 
-/// Observable sender phase shared by Reno and CUBIC.
+/// RFC 8257 §4.2, one in the DCTCP fixed-point representation.
+pub const DCTCP_SCALE: u64 = 65_536;
+
+/// One observation window, stored beside Reno inside the existing controller union.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DctcpWindow {
+    pub alpha: u64,
+    pub window_end: u64,
+    pub bytes_acked: u64,
+    pub bytes_marked: u64,
+}
+
+impl DctcpWindow {
+    pub(crate) fn valid(self, una: u64, nxt: u64) -> bool {
+        self.alpha <= DCTCP_SCALE
+            && self.bytes_marked <= self.bytes_acked
+            && self.bytes_acked <= una
+            && una <= self.window_end
+            && self.window_end <= nxt
+    }
+
+    // RFC 8257 §4.2. Gain 1/16, floor each term, flush the last quantum.
+    fn estimate(alpha: u64, marked: u64, total: u64) -> u64 {
+        let base = if alpha < 16 { 0 } else { alpha };
+        let fraction = mul_ratio(DCTCP_SCALE, marked, total.max(1));
+        (base - base / 16 + fraction / 16).min(DCTCP_SCALE)
+    }
+
+    // The crossing ACK belongs to this window. Capture SND.NXT before filling.
+    fn observe(&mut self, bytes: u64, ack: u64, nxt: u64, ece: bool) -> bool {
+        let total = self.bytes_acked.saturating_add(bytes);
+        let marked = self
+            .bytes_marked
+            .saturating_add(if ece { bytes } else { 0 });
+        if ack <= self.window_end {
+            self.bytes_acked = total;
+            self.bytes_marked = marked;
+            return false;
+        }
+        self.alpha = Self::estimate(self.alpha, marked, total);
+        self.window_end = nxt;
+        self.bytes_acked = 0;
+        self.bytes_marked = 0;
+        marked != 0
+    }
+
+    fn on_ack(&mut self, reno: &mut TcpReno, bytes: u64, ack: u64, flight: u64, ece: bool) {
+        let nxt = ack.saturating_add(flight.saturating_sub(bytes));
+        if self.observe(bytes, ack, nxt, ece)
+            && reno.recovery_high_sequence == 0
+            && reno.phase != TcpPhase::FastRecovery
+        {
+            let factor = 2 * DCTCP_SCALE - self.alpha;
+            let cwnd = mul_ratio(reno.cwnd_bytes, factor, 2 * DCTCP_SCALE).max(reno.mss_bytes);
+            reno.cwnd_bytes = cwnd;
+            reno.ssthresh_bytes = cwnd;
+            reno.phase = TcpPhase::CongestionAvoidance;
+            reno.duplicate_acks = 0;
+            reno.ca_credit = 0;
+        } else {
+            reno.on_new_ack(bytes, ack);
+        }
+    }
+}
+
+/// Observable sender phase shared by TCP controllers.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TcpPhase {
@@ -88,6 +155,7 @@ pub struct TcpCubic {
 pub enum TcpCongestionControl {
     Reno(TcpReno) = 0,
     Cubic(TcpCubic) = 1,
+    Dctcp(TcpReno, DctcpWindow) = 2,
 }
 
 impl TcpCongestionControl {
@@ -96,13 +164,31 @@ impl TcpCongestionControl {
         match self {
             Self::Reno(_) => "Reno",
             Self::Cubic(_) => "CUBIC",
+            Self::Dctcp(..) => "DCTCP",
         }
     }
 
     /// Constructs Reno with the legacy initial window of two MSS and the legacy initial threshold.
     pub const fn reno(mss_bytes: u64) -> Self {
+        Self::Reno(Self::initial_reno(mss_bytes))
+    }
+
+    /// RFC 8257 §3.3 starts at alpha = 1 and WindowEnd = SND.UNA.
+    pub const fn dctcp(mss_bytes: u64) -> Self {
+        Self::Dctcp(
+            Self::initial_reno(mss_bytes),
+            DctcpWindow {
+                alpha: DCTCP_SCALE,
+                window_end: 0,
+                bytes_acked: 0,
+                bytes_marked: 0,
+            },
+        )
+    }
+
+    const fn initial_reno(mss_bytes: u64) -> TcpReno {
         let mss_bytes = nonzero_mss(mss_bytes);
-        Self::Reno(TcpReno {
+        TcpReno {
             mss_bytes,
             cwnd_bytes: saturating_product(mss_bytes, 2),
             ssthresh_bytes: INITIAL_SSTHRESH_BYTES,
@@ -110,7 +196,7 @@ impl TcpCongestionControl {
             duplicate_acks: 0,
             recovery_high_sequence: 0,
             ca_credit: 0,
-        })
+        }
     }
 
     /// Constructs CUBIC with the legacy initial window of one MSS.
@@ -135,7 +221,7 @@ impl TcpCongestionControl {
 
     pub const fn phase(self) -> TcpPhase {
         match self {
-            Self::Reno(state) => state.phase,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.phase,
             Self::Cubic(state) => state.phase,
         }
     }
@@ -147,7 +233,7 @@ impl TcpCongestionControl {
     /// input cannot make otherwise identical controller states behave differently.
     pub const fn cwnd_bytes(self, mss_bytes: u64) -> u64 {
         match self {
-            Self::Reno(state) => state.cwnd_bytes,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.cwnd_bytes,
             Self::Cubic(state) => {
                 let _ = mss_bytes;
                 scaled_to_bytes_const(state.cwnd_scaled, state.mss_bytes)
@@ -157,21 +243,21 @@ impl TcpCongestionControl {
 
     pub const fn ssthresh_bytes(self) -> u64 {
         match self {
-            Self::Reno(state) => state.ssthresh_bytes,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.ssthresh_bytes,
             Self::Cubic(state) => scaled_to_bytes_const(state.ssthresh_scaled, state.mss_bytes),
         }
     }
 
     pub const fn duplicate_acks(self) -> u64 {
         match self {
-            Self::Reno(state) => state.duplicate_acks,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.duplicate_acks,
             Self::Cubic(state) => state.duplicate_acks,
         }
     }
 
     pub const fn recovery_high_sequence(self) -> u64 {
         match self {
-            Self::Reno(state) => state.recovery_high_sequence,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.recovery_high_sequence,
             Self::Cubic(state) => state.recovery_high_sequence,
         }
     }
@@ -179,35 +265,39 @@ impl TcpCongestionControl {
     /// Trace credit is in bytes for Reno and W_est nanosegments for CUBIC.
     pub const fn ca_credit(self) -> u64 {
         match self {
-            Self::Reno(state) => state.ca_credit,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.ca_credit,
             Self::Cubic(state) => state.w_est_scaled,
         }
     }
 
     pub const fn cwnd_scaled(self) -> u64 {
         match self {
-            Self::Reno(state) => bytes_to_scaled_const(state.cwnd_bytes, state.mss_bytes),
+            Self::Reno(state) | Self::Dctcp(state, _) => {
+                bytes_to_scaled_const(state.cwnd_bytes, state.mss_bytes)
+            }
             Self::Cubic(state) => state.cwnd_scaled,
         }
     }
 
     pub const fn ssthresh_scaled(self) -> u64 {
         match self {
-            Self::Reno(state) => bytes_to_scaled_const(state.ssthresh_bytes, state.mss_bytes),
+            Self::Reno(state) | Self::Dctcp(state, _) => {
+                bytes_to_scaled_const(state.ssthresh_bytes, state.mss_bytes)
+            }
             Self::Cubic(state) => state.ssthresh_scaled,
         }
     }
 
     pub const fn w_max_scaled(self) -> u64 {
         match self {
-            Self::Reno(_) => 0,
+            Self::Reno(_) | Self::Dctcp(..) => 0,
             Self::Cubic(state) => state.w_max_scaled,
         }
     }
 
     pub const fn w_last_max_scaled(self) -> u64 {
         match self {
-            Self::Reno(_) => 0,
+            Self::Reno(_) | Self::Dctcp(..) => 0,
             Self::Cubic(state) => state.w_last_max_scaled,
         }
     }
@@ -221,21 +311,21 @@ impl TcpCongestionControl {
 
     pub const fn srtt_ns(self) -> u64 {
         match self {
-            Self::Reno(_) => 0,
+            Self::Reno(_) | Self::Dctcp(..) => 0,
             Self::Cubic(state) => state.srtt_ns,
         }
     }
 
     pub const fn cubic_k_ns(self) -> u64 {
         match self {
-            Self::Reno(_) => 0,
+            Self::Reno(_) | Self::Dctcp(..) => 0,
             Self::Cubic(state) => state.k_ns,
         }
     }
 
     pub const fn set_recovery_high_sequence(&mut self, sequence: u64) {
         match self {
-            Self::Reno(state) => state.recovery_high_sequence = sequence,
+            Self::Reno(state) | Self::Dctcp(state, _) => state.recovery_high_sequence = sequence,
             Self::Cubic(state) => state.recovery_high_sequence = sequence,
         }
     }
@@ -250,11 +340,38 @@ impl TcpCongestionControl {
         acknowledged_bytes: u64,
         now_ns: u64,
         rtt_sample_ns: u64,
-        _flight_size_bytes: u64,
+        flight_size_bytes: u64,
         acknowledgment: u64,
+    ) {
+        self.on_ack(
+            acknowledged_bytes,
+            now_ns,
+            rtt_sample_ns,
+            flight_size_bytes,
+            acknowledgment,
+            false,
+        );
+    }
+
+    /// Apply one advancing cumulative ACK, including the receiver's ECN echo.
+    pub fn on_ack(
+        &mut self,
+        acknowledged_bytes: u64,
+        now_ns: u64,
+        rtt_sample_ns: u64,
+        flight_size_bytes: u64,
+        acknowledgment: u64,
+        ece: bool,
     ) {
         match self {
             Self::Reno(state) => state.on_new_ack(acknowledged_bytes, acknowledgment),
+            Self::Dctcp(reno, window) => window.on_ack(
+                reno,
+                acknowledged_bytes,
+                acknowledgment,
+                flight_size_bytes,
+                ece,
+            ),
             Self::Cubic(state) => {
                 state.on_new_ack(acknowledged_bytes, now_ns, rtt_sample_ns, acknowledgment)
             }
@@ -269,7 +386,7 @@ impl TcpCongestionControl {
     /// flight. The sender installs next_sequence as the new high on entry.
     pub fn on_duplicate_ack(&mut self, flight_size_bytes: u64, now_ns: u64) -> bool {
         let duplicate_acks = match self {
-            Self::Reno(state) => {
+            Self::Reno(state) | Self::Dctcp(state, _) => {
                 state.duplicate_acks = state.duplicate_acks.saturating_add(1);
                 state.duplicate_acks
             }
@@ -290,7 +407,9 @@ impl TcpCongestionControl {
     /// Enters fast recovery after a fast-retransmit loss signal.
     pub fn on_fast_retransmit(&mut self, flight_size_bytes: u64, _now_ns: u64) {
         match self {
-            Self::Reno(state) => state.on_fast_retransmit(flight_size_bytes),
+            Self::Reno(state) | Self::Dctcp(state, _) => {
+                state.on_fast_retransmit(flight_size_bytes)
+            }
             Self::Cubic(state) => state.on_fast_retransmit(flight_size_bytes),
         }
     }
@@ -298,7 +417,7 @@ impl TcpCongestionControl {
     /// Inflate on every duplicate in recovery, including after a partial ACK.
     pub fn on_more_duplicate_ack(&mut self) {
         match self {
-            Self::Reno(state) => state.on_more_duplicate_ack(),
+            Self::Reno(state) | Self::Dctcp(state, _) => state.on_more_duplicate_ack(),
             Self::Cubic(state) => state.on_more_duplicate_ack(),
         }
     }
@@ -312,7 +431,7 @@ impl TcpCongestionControl {
     /// epoch. A full cumulative ACK normally goes through `on_new_ack`.
     pub fn on_recovery_exit(&mut self) {
         match self {
-            Self::Reno(state) => state.on_recovery_exit(),
+            Self::Reno(state) | Self::Dctcp(state, _) => state.on_recovery_exit(),
             Self::Cubic(state) => state.on_recovery_exit(),
         }
     }
@@ -321,7 +440,7 @@ impl TcpCongestionControl {
     /// its exclusive next_sequence via set_recovery_high_sequence.
     pub fn on_timeout(&mut self, flight_size_bytes: u64, _now_ns: u64) {
         match self {
-            Self::Reno(state) => state.on_timeout(flight_size_bytes),
+            Self::Reno(state) | Self::Dctcp(state, _) => state.on_timeout(flight_size_bytes),
             Self::Cubic(state) => state.on_timeout(flight_size_bytes),
         }
     }

@@ -137,7 +137,7 @@ def aqm_trace.action (action : scalar.AqmTransitionAction) : Result Str := do
   | scalar.AqmTransitionAction.Drop => ok (toStr "drop")
 
 /-- [days_executor::certificate_capture::witnesses::event_kind]:
-    Source: 'executor/src/certificate_capture/witnesses.rs', lines 213:0-222:1 -/
+    Source: 'executor/src/certificate_capture/witnesses.rs', lines 216:0-225:1 -/
 def certificate_capture.witnesses.event_kind
   (kind : event.EventKind) : Result Str := do
   match kind with
@@ -1399,7 +1399,7 @@ def image.CreditIngressState.packet_units
   else core.num.U64.div_ceil size_bytes self.unit_bytes
 
 /-- [days_executor::image::{days_executor::image::FlowDescriptor}::packet_priority]:
-    Source: 'executor/src/image.rs', lines 596:4-603:5
+    Source: 'executor/src/image.rs', lines 601:4-608:5
     Visibility: public -/
 def image.FlowDescriptor.packet_priority
   (self : image.FlowDescriptor) (kind : image.PacketKind) : Result Std.U8 := do
@@ -1418,7 +1418,7 @@ def image.FlowDescriptor.packet_priority
   | image.PacketKind.CreditReturn _ => ok self.priority
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}::eq]:
-    Source: 'executor/src/image.rs', lines 608:33-608:42
+    Source: 'executor/src/image.rs', lines 613:33-613:42
     Visibility: public -/
 def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   (self : image.GeneratorStatus) (other : image.GeneratorStatus) :
@@ -1429,7 +1429,7 @@ def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}]
-    Source: 'executor/src/image.rs', lines 608:33-608:42 -/
+    Source: 'executor/src/image.rs', lines 613:33-613:42 -/
 @[reducible]
 impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
   core.cmp.PartialEq image.GeneratorStatus image.GeneratorStatus := {
@@ -1439,7 +1439,7 @@ impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
 }
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::RoceCongestionControl> for days_executor::image::RoceCongestionControl}::eq]:
-    Source: 'executor/src/image.rs', lines 949:42-949:51
+    Source: 'executor/src/image.rs', lines 954:42-954:51
     Visibility: public -/
 def image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
   (self : image.RoceCongestionControl) (other : image.RoceCongestionControl) :
@@ -1450,7 +1450,7 @@ def image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
   ok (self1 = other1)
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::EcnCodepoint> for days_executor::image::EcnCodepoint}::eq]:
-    Source: 'executor/src/image.rs', lines 1248:33-1248:42
+    Source: 'executor/src/image.rs', lines 1254:33-1254:42
     Visibility: public -/
 def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   (self : image.EcnCodepoint) (other : image.EcnCodepoint) : Result Bool := do
@@ -1459,7 +1459,7 @@ def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   ok (self1 = other1)
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_data]:
-    Source: 'executor/src/image.rs', lines 1345:4-1347:5
+    Source: 'executor/src/image.rs', lines 1351:4-1353:5
     Visibility: public -/
 def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1477,7 +1477,7 @@ def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_control_frame]:
-    Source: 'executor/src/image.rs', lines 1352:4-1354:5
+    Source: 'executor/src/image.rs', lines 1358:4-1360:5
     Visibility: public -/
 def image.PacketKind.is_control_frame
   (self : image.PacketKind) : Result Bool := do
@@ -1496,7 +1496,7 @@ def image.PacketKind.is_control_frame
   | image.PacketKind.CreditReturn _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_feedback]:
-    Source: 'executor/src/image.rs', lines 1357:4-1368:5
+    Source: 'executor/src/image.rs', lines 1363:4-1374:5
     Visibility: public -/
 def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1514,7 +1514,7 @@ def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.CreditReturn _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_roce_control]:
-    Source: 'executor/src/image.rs', lines 1375:4-1380:5
+    Source: 'executor/src/image.rs', lines 1381:4-1386:5
     Visibility: public -/
 def image.PacketKind.is_roce_control
   (self : image.PacketKind) : Result Bool := do
@@ -1533,7 +1533,7 @@ def image.PacketKind.is_roce_control
   | image.PacketKind.CreditReturn _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketDescriptor}::ecn_codepoint]:
-    Source: 'executor/src/image.rs', lines 1407:4-1415:5
+    Source: 'executor/src/image.rs', lines 1413:4-1421:5
     Visibility: public -/
 def image.PacketDescriptor.ecn_codepoint
   (self : image.PacketDescriptor) : Result image.EcnCodepoint := do
@@ -1641,7 +1641,7 @@ def time.link_arrival_time_ns
       Std.U64 (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::delay_ns]:
-    Source: 'executor/src/image.rs', lines 1444:4-1446:5
+    Source: 'executor/src/image.rs', lines 1450:4-1452:5
     Visibility: public -/
 def image.LinkDescriptor.delay_ns
   (self : image.LinkDescriptor) (bytes : Std.U64) :
@@ -1650,7 +1650,7 @@ def image.LinkDescriptor.delay_ns
   time.link_arrival_time_ns 0#u64 bytes self.rate_bps self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::arrival_time_ns]:
-    Source: 'executor/src/image.rs', lines 1449:4-1451:5
+    Source: 'executor/src/image.rs', lines 1455:4-1457:5
     Visibility: public -/
 def image.LinkDescriptor.arrival_time_ns
   (self : image.LinkDescriptor) (start_time_ns : Std.U64) (bytes : Std.U64) :
@@ -1660,7 +1660,7 @@ def image.LinkDescriptor.arrival_time_ns
     self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link_to]:
-    Source: 'executor/src/image.rs', lines 1477:4-1489:5
+    Source: 'executor/src/image.rs', lines 1483:4-1495:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link_to
   (link : image.LinkDescriptor) (target : event.NodeId)
@@ -1684,7 +1684,7 @@ def image.RemoteChannel.for_packet_link_to
       image.RemoteChannel (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link]:
-    Source: 'executor/src/image.rs', lines 1469:4-1474:5
+    Source: 'executor/src/image.rs', lines 1475:4-1480:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link
   (link : image.LinkDescriptor) (min_packet_size_bytes : Std.U64) :
@@ -3285,7 +3285,7 @@ def scalar.credit.take
   ok (position, sets1)
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1551:0-1558:1 -/
+    Source: 'executor/src/scalar.rs', lines 1552:0-1559:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
@@ -3982,7 +3982,7 @@ def scalar.credit.start
           waiting1, busy, depth, discipline)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2014:4-2027:5 -/
+    Source: 'executor/src/scalar.rs', lines 2015:4-2028:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -4181,7 +4181,7 @@ def scalar.credit.publish
         ok (r1, cursor, insert, children)
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3126:0-3148:1 -/
+    Source: 'executor/src/scalar.rs', lines 3127:0-3149:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -4192,7 +4192,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3112:0-3122:1 -/
+    Source: 'executor/src/scalar.rs', lines 3113:0-3123:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -4210,7 +4210,7 @@ def scalar.dcqcn_materialize
       ok (some (controller, da), controller1)
 
 /-- [days_executor::scalar::pacing_tick_credit]:
-    Source: 'executor/src/scalar.rs', lines 2888:0-2890:1 -/
+    Source: 'executor/src/scalar.rs', lines 2889:0-2891:1 -/
 def scalar.pacing_tick_credit
   (rate_bps : Std.U64) (pacing_interval_ns : Std.U64) :
   Result (Option Std.U128)
@@ -4220,14 +4220,14 @@ def scalar.pacing_tick_credit
   ok (U128.checked_mul i i1)
 
 /-- [days_executor::scalar::pacing_credit_scale]:
-    Source: 'executor/src/scalar.rs', lines 2882:0-2884:1 -/
+    Source: 'executor/src/scalar.rs', lines 2883:0-2885:1 -/
 def scalar.pacing_credit_scale
   (rate_denominator : Std.U64) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from rate_denominator)
   ok (U128.checked_mul i 1000000000#u128)
 
 /-- [days_executor::scalar::allocate_payload_id]:
-    Source: 'executor/src/scalar.rs', lines 3103:0-3105:1 -/
+    Source: 'executor/src/scalar.rs', lines 3104:0-3106:1 -/
 def scalar.allocate_payload_id
   (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
   Result (Option event.PayloadId)
@@ -4235,7 +4235,7 @@ def scalar.allocate_payload_id
   event.PayloadId.from_node_sequence source node_count sequence
 
 /-- [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2897:18-2897:48 -/
+    Source: 'executor/src/scalar.rs', lines 2898:18-2898:48 -/
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : scalar.paced_packet_cost.closure) (tupled_args : Std.U128) :
@@ -4244,7 +4244,7 @@ def
   ok (U128.checked_mul tupled_args c)
 
 /-- Trait implementation: [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 2897:18-2897:48 -/
+    Source: 'executor/src/scalar.rs', lines 2898:18-2898:48 -/
 @[reducible]
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -4255,7 +4255,7 @@ def
 }
 
 /-- [days_executor::scalar::paced_packet_cost]:
-    Source: 'executor/src/scalar.rs', lines 2894:0-2898:1 -/
+    Source: 'executor/src/scalar.rs', lines 2895:0-2899:1 -/
 def scalar.paced_packet_cost
   (size_bytes : Std.U64) (scale : Std.U128) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from size_bytes)
@@ -5155,7 +5155,7 @@ def scalar.dcqcn.tick
       record)
 
 /-- [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2868:21-2868:44 -/
+    Source: 'executor/src/scalar.rs', lines 2869:21-2869:44 -/
 def
   scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
   (c : scalar.dcqcn_tick_status.closure) (tupled_args : Std.U128) :
@@ -5164,7 +5164,7 @@ def
   ok (tupled_args >= c)
 
 /-- Trait implementation: [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}]
-    Source: 'executor/src/scalar.rs', lines 2868:21-2868:44 -/
+    Source: 'executor/src/scalar.rs', lines 2869:21-2869:44 -/
 @[reducible]
 def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
   core.ops.function.FnOnce scalar.dcqcn_tick_status.closure Std.U128 Bool := {
@@ -5173,7 +5173,7 @@ def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
 }
 
 /-- [days_executor::scalar::dcqcn_tick_status]:
-    Source: 'executor/src/scalar.rs', lines 2861:0-2874:1 -/
+    Source: 'executor/src/scalar.rs', lines 2862:0-2875:1 -/
 def scalar.dcqcn_tick_status
   (rate : image.RateGenerator) (size_bytes : Std.U64) :
   Result image.GeneratorStatus
@@ -6997,7 +6997,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3151:0-3160:1 -/
+    Source: 'executor/src/scalar.rs', lines 3152:0-3161:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -7133,7 +7133,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3396:37-3396:60 -/
+    Source: 'executor/src/scalar.rs', lines 3397:37-3397:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -7143,7 +7143,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3396:37-3396:60 -/
+    Source: 'executor/src/scalar.rs', lines 3397:37-3397:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -7154,7 +7154,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3395:44-3395:74 -/
+    Source: 'executor/src/scalar.rs', lines 3396:44-3396:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -7163,7 +7163,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3395:44-3395:74 -/
+    Source: 'executor/src/scalar.rs', lines 3396:44-3396:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -7174,7 +7174,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3362:0-3403:1 -/
+    Source: 'executor/src/scalar.rs', lines 3363:0-3404:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -8500,7 +8500,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3251:0-3305:1 -/
+    Source: 'executor/src/scalar.rs', lines 3252:0-3306:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -10950,7 +10950,7 @@ def scalar.qp.send
     ok (r1, generator, sender, next, sourced)
 
 /-- [days_executor::scalar::closing_send_should_park]:
-    Source: 'executor/src/scalar.rs', lines 3212:0-3218:1 -/
+    Source: 'executor/src/scalar.rs', lines 3213:0-3219:1 -/
 def scalar.closing_send_should_park
   (sender : image.RoceGenerator) (floor : Std.U64) : Result Bool := do
   let b ← roce.window_bound sender
@@ -12033,7 +12033,7 @@ def scalar.qp.acknowledge
           generator, roce)
 
 /-- [days_executor::scalar::recheck_window_park_due]:
-    Source: 'executor/src/scalar.rs', lines 3224:0-3240:1 -/
+    Source: 'executor/src/scalar.rs', lines 3225:0-3241:1 -/
 def scalar.recheck_window_park_due
   (generator : image.FlowGeneratorState) (roce : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) :
@@ -12267,7 +12267,7 @@ def scalar.qp.timeout
     ok (r1, generator, { sender with next_psn := sender.snd_una })
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3015:0-3034:1 -/
+    Source: 'executor/src/scalar.rs', lines 3016:0-3035:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -12297,7 +12297,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3005:8-3005:69 -/
+    Source: 'executor/src/scalar.rs', lines 3006:8-3006:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -12306,7 +12306,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3005:8-3005:69 -/
+    Source: 'executor/src/scalar.rs', lines 3006:8-3006:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -12315,7 +12315,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 2990:0-3011:1 -/
+    Source: 'executor/src/scalar.rs', lines 2991:0-3012:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -12895,7 +12895,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1491:0-1497:1 -/
+    Source: 'executor/src/scalar.rs', lines 1492:0-1498:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -13097,13 +13097,13 @@ def scalar.residency.terminal
       ok (core.result.Result.Ok (), packets1)
 
 /-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
-    Source: 'executor/src/scalar.rs', lines 1329:4-1331:5 -/
+    Source: 'executor/src/scalar.rs', lines 1330:4-1332:5 -/
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
   (self : scalar.ResidentPacket) : Result event.PayloadId := do
   ok self.descriptor.id
 
 /-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1327:0-1332:1 -/
+    Source: 'executor/src/scalar.rs', lines 1328:0-1333:1 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
   packet_store.Resident scalar.ResidentPacket := {
@@ -13112,14 +13112,14 @@ def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
 }
 
 /-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
-    Source: 'executor/src/scalar.rs', lines 1319:9-1319:14
+    Source: 'executor/src/scalar.rs', lines 1320:9-1320:14
     Visibility: public -/
 def scalar.ResidentPacket.Insts.CoreCloneClone.clone
   (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
   ok self
 
 /-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1319:9-1319:14 -/
+    Source: 'executor/src/scalar.rs', lines 1320:9-1320:14 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
   scalar.ResidentPacket := {
@@ -13127,7 +13127,7 @@ def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1319:16-1319:20 -/
+    Source: 'executor/src/scalar.rs', lines 1320:16-1320:20 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
   scalar.ResidentPacket := {
@@ -13235,7 +13235,7 @@ def scalar.round_robin.valid
     else scalar.round_robin.valid_loop shares 0#usize
 
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2900:0-2906:1 -/
+    Source: 'executor/src/scalar.rs', lines 2901:0-2907:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -13693,7 +13693,7 @@ def scalar.round_robin.record
         }))
 
 /-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 2908:0-2925:1 -/
+    Source: 'executor/src/scalar.rs', lines 2909:0-2926:1 -/
 def scalar.scheduler_select_position
   {Fair : Type _} (scheduler : model.SchedulerKind Fair)
   (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
@@ -15008,7 +15008,7 @@ def scalar.tcp.initial
       packet.id), generator, sourced)
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 0:
-    Source: 'executor/src/scalar.rs', lines 3049:4-3052:5 -/
+    Source: 'executor/src/scalar.rs', lines 3050:4-3053:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop0
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (start : Std.U64)
@@ -15031,7 +15031,7 @@ def scalar.tcp_receive_range_loop0
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 1:
-    Source: 'executor/src/scalar.rs', lines 3056:4-3060:5 -/
+    Source: 'executor/src/scalar.rs', lines 3057:4-3061:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop1
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize)
@@ -15055,7 +15055,7 @@ def scalar.tcp_receive_range_loop1
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 2:
-    Source: 'executor/src/scalar.rs', lines 3070:4-3073:5 -/
+    Source: 'executor/src/scalar.rs', lines 3071:4-3074:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop2
   (ranges : alloc.vec.Vec image.TcpReceiveRange)
@@ -15075,7 +15075,7 @@ def scalar.tcp_receive_range_loop2
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]:
-    Source: 'executor/src/scalar.rs', lines 3040:0-3076:1 -/
+    Source: 'executor/src/scalar.rs', lines 3041:0-3077:1 -/
 def scalar.tcp_receive_range
   (receiver : image.TcpReceiverState) (start : Std.U64) («end» : Std.U64) :
   Result image.TcpReceiverState
@@ -15163,11 +15163,11 @@ def scalar.tcp.allocate
     ok (r1, cursor)
 
 /-- [days_executor::scalar::tcp::reply]:
-    Source: 'executor/src/scalar/tcp.rs', lines 87:0-111:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 87:0-112:1 -/
 def scalar.tcp.reply
   (node : event.NodeId) (nodes : Std.U64) (packet : image.PacketDescriptor)
-  (sent : Std.U64) (receiver : image.TcpReceiverState) (cursor : Std.U64)
-  (received : Std.U64) (sourced : Std.U64) :
+  (sent : Std.U64) (dctcp : Bool) (receiver : image.TcpReceiverState)
+  (cursor : Std.U64) (received : Std.U64) (sourced : Std.U64) :
   Result ((core.result.Result image.PacketDescriptor scalar.ExecutionError) ×
     Std.U64 × Std.U64 × Std.U64)
   := do
@@ -15189,7 +15189,7 @@ def scalar.tcp.reply
               with
               id := val,
               size_bytes := receiver.ack_size_bytes,
-              ecn_marked := false,
+              ecn_marked := (dctcp && packet.ecn_marked),
               kind :=
                 (image.PacketKind.TcpAck
                   {
@@ -15218,14 +15218,14 @@ def scalar.tcp.reply
     ok (r1, cursor1, received, sourced)
 
 /-- [days_executor::tcp::distance]:
-    Source: 'executor/src/tcp.rs', lines 588:0-594:1 -/
+    Source: 'executor/src/tcp.rs', lines 707:0-713:1 -/
 def tcp.distance (left : Std.U64) (right : Std.U64) : Result Std.U64 := do
   if left < right
   then right - left
   else left - right
 
 /-- [days_executor::tcp::saturating_product]:
-    Source: 'executor/src/tcp.rs', lines 580:0-585:1 -/
+    Source: 'executor/src/tcp.rs', lines 699:0-704:1 -/
 def tcp.saturating_product
   (value : Std.U64) (factor : Std.U64) : Result Std.U64 := do
   let o ← lift (U64.checked_mul value factor)
@@ -15234,20 +15234,20 @@ def tcp.saturating_product
   | some product => ok product
 
 /-- [days_executor::tcp::RTO_CLOCK_GRANULARITY_NS]
-    Source: 'executor/src/tcp.rs', lines 24:0-24:48 -/
+    Source: 'executor/src/tcp.rs', lines 25:0-25:48 -/
 @[global_simps, irreducible]
 def tcp.RTO_CLOCK_GRANULARITY_NS : Std.U64 := 1000000#u64
 
 /-- [days_executor::tcp::MAX_RTO_NS]
-    Source: 'executor/src/tcp.rs', lines 23:0-23:50 -/
+    Source: 'executor/src/tcp.rs', lines 24:0-24:50 -/
 @[global_simps, irreducible] def tcp.MAX_RTO_NS : Std.U64 := 60000000000#u64
 
 /-- [days_executor::tcp::MIN_RTO_NS]
-    Source: 'executor/src/tcp.rs', lines 22:0-22:49 -/
+    Source: 'executor/src/tcp.rs', lines 23:0-23:49 -/
 @[global_simps, irreducible] def tcp.MIN_RTO_NS : Std.U64 := 1000000000#u64
 
 /-- [days_executor::tcp::update_rto_ns]:
-    Source: 'executor/src/tcp.rs', lines 561:0-576:1
+    Source: 'executor/src/tcp.rs', lines 680:0-695:1
     Visibility: public -/
 def tcp.update_rto_ns
   (srtt_ns : Std.U64) (rtt_var_ns : Std.U64) (sample_ns : Std.U64) :
@@ -15286,20 +15286,20 @@ def tcp.update_rto_ns
   ok (i3, srtt_ns1, rtt_var_ns1)
 
 /-- [days_executor::tcp::nonzero_mss]:
-    Source: 'executor/src/tcp.rs', lines 596:0-598:1 -/
+    Source: 'executor/src/tcp.rs', lines 715:0-717:1 -/
 def tcp.nonzero_mss (mss_bytes : Std.U64) : Result Std.U64 := do
   if mss_bytes = 0#u64
   then ok 1#u64
   else ok mss_bytes
 
 /-- [days_executor::tcp::CUBIC_WINDOW_SCALE]
-    Source: 'executor/src/tcp.rs', lines 15:0-15:50
+    Source: 'executor/src/tcp.rs', lines 16:0-16:50
     Visibility: public -/
 @[global_simps, irreducible]
 def tcp.CUBIC_WINDOW_SCALE : Std.U64 := 1000000000#u64
 
 /-- [days_executor::tcp::bytes_to_scaled_const]:
-    Source: 'executor/src/tcp.rs', lines 600:0-608:1 -/
+    Source: 'executor/src/tcp.rs', lines 719:0-727:1 -/
 def tcp.bytes_to_scaled_const
   (bytes : Std.U64) (mss_bytes : Std.U64) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U128 bytes)
@@ -15314,18 +15314,18 @@ def tcp.bytes_to_scaled_const
   else ok (UScalar.cast .U64 result)
 
 /-- [days_executor::tcp::CUBIC_MAX_SEGMENTS]
-    Source: 'executor/src/tcp.rs', lines 19:0-19:42 -/
+    Source: 'executor/src/tcp.rs', lines 20:0-20:42 -/
 @[global_simps, irreducible]
 def tcp.CUBIC_MAX_SEGMENTS : Std.U64 := 2000000#u64
 
 /-- [days_executor::tcp::CUBIC_MAX_WINDOW_SCALED]
-    Source: 'executor/src/tcp.rs', lines 20:0-20:88 -/
+    Source: 'executor/src/tcp.rs', lines 21:0-21:88 -/
 @[global_simps, irreducible]
 def tcp.CUBIC_MAX_WINDOW_SCALED : Result Std.U64 :=
   tcp.CUBIC_MAX_SEGMENTS * tcp.CUBIC_WINDOW_SCALE
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_recovery_exit]:
-    Source: 'executor/src/tcp.rs', lines 540:4-546:5 -/
+    Source: 'executor/src/tcp.rs', lines 659:4-665:5 -/
 def tcp.TcpCubic.on_recovery_exit
   (self : tcp.TcpCubic) : Result tcp.TcpCubic := do
   let i ← tcp.CUBIC_MAX_WINDOW_SCALED
@@ -15341,12 +15341,12 @@ def tcp.TcpCubic.on_recovery_exit
     }
 
 /-- [days_executor::tcp::CUBIC_DIVISOR]
-    Source: 'executor/src/tcp.rs', lines 631:0-631:54 -/
+    Source: 'executor/src/tcp.rs', lines 750:0-750:54 -/
 @[global_simps, irreducible]
 def tcp.CUBIC_DIVISOR : Std.U128 := 2500000000000000000#u128
 
 /-- [days_executor::tcp::cubic_window_scaled]:
-    Source: 'executor/src/tcp.rs', lines 654:0-672:1 -/
+    Source: 'executor/src/tcp.rs', lines 773:0-791:1 -/
 def tcp.cubic_window_scaled
   (w_max_scaled : Std.U64) (k_ns : Std.U64) (elapsed_ns : Std.U64) :
   Result Std.U64
@@ -15373,7 +15373,7 @@ def tcp.cubic_window_scaled
     core.cmp.impls.OrdU64.clamp i4 tcp.CUBIC_WINDOW_SCALE i5
 
 /-- [days_executor::tcp::mul_ratio]:
-    Source: 'executor/src/tcp.rs', lines 624:0-627:1 -/
+    Source: 'executor/src/tcp.rs', lines 743:0-746:1 -/
 def tcp.mul_ratio
   (value : Std.U64) (numerator : Std.U64) (denominator : Std.U64) :
   Result Std.U64
@@ -15388,7 +15388,7 @@ def tcp.mul_ratio
   ok (UScalar.cast .U64 i6)
 
 /-- [days_executor::tcp::cubic_k_ns]: loop 0:
-    Source: 'executor/src/tcp.rs', lines 641:4-649:5 -/
+    Source: 'executor/src/tcp.rs', lines 760:4-768:5 -/
 @[rust_loop]
 def tcp.cubic_k_ns_loop
   (radicand : Std.U128) (low : Std.U64) (high : Std.U64) : Result Std.U64 := do
@@ -15408,7 +15408,7 @@ def tcp.cubic_k_ns_loop
 partial_fixpoint
 
 /-- [days_executor::tcp::cubic_k_ns]:
-    Source: 'executor/src/tcp.rs', lines 633:0-651:1 -/
+    Source: 'executor/src/tcp.rs', lines 752:0-770:1 -/
 def tcp.cubic_k_ns (gap_scaled : Std.U64) : Result Std.U64 := do
   if gap_scaled = 0#u64
   then ok 0#u64
@@ -15419,7 +15419,7 @@ def tcp.cubic_k_ns (gap_scaled : Std.U64) : Result Std.U64 := do
     tcp.cubic_k_ns_loop radicand 0#u64 high
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::start_epoch]:
-    Source: 'executor/src/tcp.rs', lines 467:4-478:5 -/
+    Source: 'executor/src/tcp.rs', lines 586:4-597:5 -/
 def tcp.TcpCubic.start_epoch
   (self : tcp.TcpCubic) (now_ns : Std.U64) : Result tcp.TcpCubic := do
   let i ←
@@ -15444,7 +15444,7 @@ def tcp.TcpCubic.start_epoch
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::update_cubic_window]:
-    Source: 'executor/src/tcp.rs', lines 480:4-509:5 -/
+    Source: 'executor/src/tcp.rs', lines 599:4-628:5 -/
 def tcp.TcpCubic.update_cubic_window
   (self : tcp.TcpCubic) (now_ns : Std.U64) (acked : Std.U64) :
   Result tcp.TcpCubic
@@ -15483,7 +15483,7 @@ def tcp.TcpCubic.update_cubic_window
     ok { self1 with cwnd_scaled := i13, w_est_scaled := i4 }
 
 /-- [days_executor::tcp::partial_window]:
-    Source: 'executor/src/tcp.rs', lines 420:0-427:1 -/
+    Source: 'executor/src/tcp.rs', lines 539:0-546:1 -/
 def tcp.partial_window
   (window : Std.U64) (acked : Std.U64) (segment : Std.U64) :
   Result Std.U64
@@ -15495,7 +15495,7 @@ def tcp.partial_window
   ok (core.cmp.impls.OrdU64.max i segment)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_new_ack]:
-    Source: 'executor/src/tcp.rs', lines 430:4-465:5 -/
+    Source: 'executor/src/tcp.rs', lines 549:4-584:5 -/
 def tcp.TcpCubic.on_new_ack
   (self : tcp.TcpCubic) (acknowledged_bytes : Std.U64) (now_ns : Std.U64)
   (rtt_sample_ns : Std.U64) (acknowledgment : Std.U64) :
@@ -15570,7 +15570,7 @@ def tcp.TcpCubic.on_new_ack
         }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_recovery_exit]:
-    Source: 'executor/src/tcp.rs', lines 401:4-406:5 -/
+    Source: 'executor/src/tcp.rs', lines 520:4-525:5 -/
 def tcp.TcpReno.on_recovery_exit
   (self : tcp.TcpReno) : Result tcp.TcpReno := do
   let i ← lift (core.cmp.impls.OrdU64.max self.ssthresh_bytes self.mss_bytes)
@@ -15585,7 +15585,7 @@ def tcp.TcpReno.on_recovery_exit
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_new_ack]: loop 0:
-    Source: 'executor/src/tcp.rs', lines 368:16-371:17 -/
+    Source: 'executor/src/tcp.rs', lines 487:16-490:17 -/
 @[rust_loop]
 def tcp.TcpReno.on_new_ack_loop
   (i : Std.U64) (i1 : Std.U64) (i2 : Std.U64) :
@@ -15602,7 +15602,7 @@ def tcp.TcpReno.on_new_ack_loop
 partial_fixpoint
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_new_ack]:
-    Source: 'executor/src/tcp.rs', lines 353:4-383:5 -/
+    Source: 'executor/src/tcp.rs', lines 472:4-502:5 -/
 def tcp.TcpReno.on_new_ack
   (self : tcp.TcpReno) (acknowledged_bytes : Std.U64)
   (acknowledgment : Std.U64) :
@@ -15646,7 +15646,7 @@ def tcp.TcpReno.on_new_ack
       ok { self with cwnd_bytes := i, duplicate_acks := 0#u64 }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::set_recovery_high_sequence]:
-    Source: 'executor/src/tcp.rs', lines 236:4-241:5
+    Source: 'executor/src/tcp.rs', lines 326:4-331:5
     Visibility: public -/
 def tcp.TcpCongestionControl.set_recovery_high_sequence
   (self : tcp.TcpCongestionControl) (sequence : Std.U64) :
@@ -15659,23 +15659,132 @@ def tcp.TcpCongestionControl.set_recovery_high_sequence
   | tcp.TcpCongestionControl.Cubic state =>
     ok (tcp.TcpCongestionControl.Cubic
       { state with recovery_high_sequence := sequence })
+  | tcp.TcpCongestionControl.Dctcp state dw =>
+    ok (tcp.TcpCongestionControl.Dctcp
+      { state with recovery_high_sequence := sequence } dw)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::recovery_high_sequence]:
-    Source: 'executor/src/tcp.rs', lines 172:4-177:5
+    Source: 'executor/src/tcp.rs', lines 258:4-263:5
     Visibility: public -/
 def tcp.TcpCongestionControl.recovery_high_sequence
   (self : tcp.TcpCongestionControl) : Result Std.U64 := do
   match self with
   | tcp.TcpCongestionControl.Reno state => ok state.recovery_high_sequence
   | tcp.TcpCongestionControl.Cubic state => ok state.recovery_high_sequence
+  | tcp.TcpCongestionControl.Dctcp state _ => ok state.recovery_high_sequence
 
-/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_new_ack]:
-    Source: 'executor/src/tcp.rs', lines 248:4-266:5
+/-- [days_executor::tcp::{impl core::cmp::PartialEq<days_executor::tcp::TcpPhase> for days_executor::tcp::TcpPhase}::eq]:
+    Source: 'executor/src/tcp.rs', lines 95:33-95:42
     Visibility: public -/
-def tcp.TcpCongestionControl.on_new_ack
+def tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq
+  (self : tcp.TcpPhase) (other : tcp.TcpPhase) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [days_executor::tcp::{impl core::cmp::PartialEq<days_executor::tcp::TcpPhase> for days_executor::tcp::TcpPhase}]
+    Source: 'executor/src/tcp.rs', lines 95:33-95:42 -/
+@[reducible]
+impl_def tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase : core.cmp.PartialEq
+  tcp.TcpPhase tcp.TcpPhase := {
+  eq := tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase
+}
+
+/-- [days_executor::tcp::DCTCP_SCALE]
+    Source: 'executor/src/tcp.rs', lines 28:0-28:36
+    Visibility: public -/
+@[global_simps, irreducible] def tcp.DCTCP_SCALE : Std.U64 := 65536#u64
+
+/-- [days_executor::tcp::{days_executor::tcp::DctcpWindow}::estimate]:
+    Source: 'executor/src/tcp.rs', lines 50:4-54:5 -/
+def tcp.DctcpWindow.estimate
+  (alpha : Std.U64) (marked : Std.U64) (total : Std.U64) : Result Std.U64 := do
+  let base ← if alpha < 16#u64
+               then ok 0#u64
+               else ok alpha
+  let i ← lift (core.cmp.impls.OrdU64.max total 1#u64)
+  let fraction ← tcp.mul_ratio tcp.DCTCP_SCALE marked i
+  let i1 ← base / 16#u64
+  let i2 ← base - i1
+  let i3 ← fraction / 16#u64
+  let i4 ← i2 + i3
+  ok (core.cmp.impls.OrdU64.min i4 tcp.DCTCP_SCALE)
+
+/-- [days_executor::tcp::{days_executor::tcp::DctcpWindow}::observe]:
+    Source: 'executor/src/tcp.rs', lines 57:4-72:5 -/
+def tcp.DctcpWindow.observe
+  (self : tcp.DctcpWindow) (bytes : Std.U64) (ack : Std.U64) (nxt : Std.U64)
+  (ece : Bool) :
+  Result (Bool × tcp.DctcpWindow)
+  := do
+  let total ← lift (core.num.U64.saturating_add self.bytes_acked bytes)
+  let bytes1 ← if ece
+                 then ok bytes
+                 else ok 0#u64
+  let marked ← lift (core.num.U64.saturating_add self.bytes_marked bytes1)
+  if ack <= self.window_end
+  then ok (false, { self with bytes_acked := total, bytes_marked := marked })
+  else
+    let i ← tcp.DctcpWindow.estimate self.alpha marked total
+    ok (marked != 0#u64,
+      {
+        alpha := i,
+        window_end := nxt,
+        bytes_acked := 0#u64,
+        bytes_marked := 0#u64
+      })
+
+/-- [days_executor::tcp::{days_executor::tcp::DctcpWindow}::on_ack]:
+    Source: 'executor/src/tcp.rs', lines 74:4-90:5 -/
+def tcp.DctcpWindow.on_ack
+  (self : tcp.DctcpWindow) (reno : tcp.TcpReno) (bytes : Std.U64)
+  (ack : Std.U64) (flight : Std.U64) (ece : Bool) :
+  Result (tcp.DctcpWindow × tcp.TcpReno)
+  := do
+  let i ← lift (core.num.U64.saturating_sub flight bytes)
+  let nxt ← lift (core.num.U64.saturating_add ack i)
+  let (b, self1) ← tcp.DctcpWindow.observe self bytes ack nxt ece
+  if b
+  then
+    if reno.recovery_high_sequence = 0#u64
+    then
+      let b1 ←
+        core.cmp.PartialEq.ne.trait_default
+          tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase reno.phase
+          tcp.TcpPhase.FastRecovery
+      if b1
+      then
+        let i1 ← 2#u64 * tcp.DCTCP_SCALE
+        let factor ← i1 - self1.alpha
+        let i2 ← tcp.mul_ratio reno.cwnd_bytes factor i1
+        let cwnd ← lift (core.cmp.impls.OrdU64.max i2 reno.mss_bytes)
+        ok (self1,
+          {
+            reno
+              with
+              cwnd_bytes := cwnd,
+              ssthresh_bytes := cwnd,
+              phase := tcp.TcpPhase.CongestionAvoidance,
+              duplicate_acks := 0#u64,
+              ca_credit := 0#u64
+          })
+      else
+        let reno1 ← tcp.TcpReno.on_new_ack reno bytes ack
+        ok (self1, reno1)
+    else let reno1 ← tcp.TcpReno.on_new_ack reno bytes ack
+         ok (self1, reno1)
+  else let reno1 ← tcp.TcpReno.on_new_ack reno bytes ack
+       ok (self1, reno1)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_ack]:
+    Source: 'executor/src/tcp.rs', lines 357:4-383:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_ack
   (self : tcp.TcpCongestionControl) (acknowledged_bytes : Std.U64)
-  (now_ns : Std.U64) (rtt_sample_ns : Std.U64) (_flight_size_bytes : Std.U64)
-  (acknowledgment : Std.U64) :
+  (now_ns : Std.U64) (rtt_sample_ns : Std.U64) (flight_size_bytes : Std.U64)
+  (acknowledgment : Std.U64) (ece : Bool) :
   Result tcp.TcpCongestionControl
   := do
   let self1 ←
@@ -15691,6 +15800,12 @@ def tcp.TcpCongestionControl.on_new_ack
         tcp.TcpCubic.on_new_ack state acknowledged_bytes now_ns rtt_sample_ns
           acknowledgment
       ok (tcp.TcpCongestionControl.Cubic state1)
+    | tcp.TcpCongestionControl.Dctcp reno window =>
+      do
+      let (window1, reno1) ←
+        tcp.DctcpWindow.on_ack window reno acknowledged_bytes acknowledgment
+          flight_size_bytes ece
+      ok (tcp.TcpCongestionControl.Dctcp reno1 window1)
   let high ← tcp.TcpCongestionControl.recovery_high_sequence self1
   if high != 0#u64
   then
@@ -15700,28 +15815,20 @@ def tcp.TcpCongestionControl.on_new_ack
   else ok self1
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::phase]:
-    Source: 'executor/src/tcp.rs', lines 136:4-141:5
+    Source: 'executor/src/tcp.rs', lines 222:4-227:5
     Visibility: public -/
 def tcp.TcpCongestionControl.phase
   (self : tcp.TcpCongestionControl) : Result tcp.TcpPhase := do
   match self with
   | tcp.TcpCongestionControl.Reno state => ok state.phase
   | tcp.TcpCongestionControl.Cubic state => ok state.phase
-
-/-- [days_executor::tcp::{impl core::cmp::PartialEq<days_executor::tcp::TcpPhase> for days_executor::tcp::TcpPhase}::eq]:
-    Source: 'executor/src/tcp.rs', lines 28:33-28:42
-    Visibility: public -/
-def tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq
-  (self : tcp.TcpPhase) (other : tcp.TcpPhase) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
+  | tcp.TcpCongestionControl.Dctcp state _ => ok state.phase
 
 /-- [days_executor::scalar::tcp::progress]:
-    Source: 'executor/src/scalar/tcp.rs', lines 136:0-159:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 144:0-168:1 -/
 def scalar.tcp.progress
   (sender : image.TcpGenerator) (ack : Std.U64) (now : Std.U64)
-  (echo : Std.U64) :
+  (echo : Std.U64) (ece : Bool) :
   Result (scalar.tcp.Action × image.TcpGenerator)
   := do
   let bytes ← ack - sender.highest_ack
@@ -15730,8 +15837,8 @@ def scalar.tcp.progress
   let (i1, i2, i3) ←
     tcp.update_rto_ns sender.srtt_ns sender.rtt_var_ns sample
   let tcc ←
-    tcp.TcpCongestionControl.on_new_ack sender.control bytes now sample
-      sender.bytes_in_flight ack
+    tcp.TcpCongestionControl.on_ack sender.control bytes now sample
+      sender.bytes_in_flight ack ece
   let i4 ← lift (core.num.U64.saturating_sub sender.bytes_in_flight bytes)
   let i5 ← tcp.TcpCongestionControl.recovery_high_sequence tcc
   let tp ← tcp.TcpCongestionControl.phase tcc
@@ -15750,7 +15857,8 @@ def scalar.tcp.progress
            bytes
            sample
            sender.bytes_in_flight
-           ack)),
+           ack
+           ece)),
        retry := o,
        fill := (ack < sender.total_bytes),
        superseded := o1
@@ -15770,7 +15878,7 @@ def scalar.tcp.progress
     })
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_more_duplicate_ack]:
-    Source: 'executor/src/tcp.rs', lines 534:4-538:5 -/
+    Source: 'executor/src/tcp.rs', lines 653:4-657:5 -/
 def tcp.TcpCubic.on_more_duplicate_ack
   (self : tcp.TcpCubic) : Result tcp.TcpCubic := do
   let b ←
@@ -15785,7 +15893,7 @@ def tcp.TcpCubic.on_more_duplicate_ack
   else ok self
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_more_duplicate_ack]:
-    Source: 'executor/src/tcp.rs', lines 395:4-399:5 -/
+    Source: 'executor/src/tcp.rs', lines 514:4-518:5 -/
 def tcp.TcpReno.on_more_duplicate_ack
   (self : tcp.TcpReno) : Result tcp.TcpReno := do
   let b ←
@@ -15798,7 +15906,7 @@ def tcp.TcpReno.on_more_duplicate_ack
   else ok self
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_more_duplicate_ack]:
-    Source: 'executor/src/tcp.rs', lines 299:4-304:5
+    Source: 'executor/src/tcp.rs', lines 418:4-423:5
     Visibility: public -/
 def tcp.TcpCongestionControl.on_more_duplicate_ack
   (self : tcp.TcpCongestionControl) : Result tcp.TcpCongestionControl := do
@@ -15809,9 +15917,12 @@ def tcp.TcpCongestionControl.on_more_duplicate_ack
   | tcp.TcpCongestionControl.Cubic state =>
     let state1 ← tcp.TcpCubic.on_more_duplicate_ack state
     ok (tcp.TcpCongestionControl.Cubic state1)
+  | tcp.TcpCongestionControl.Dctcp state dw =>
+    let state1 ← tcp.TcpReno.on_more_duplicate_ack state
+    ok (tcp.TcpCongestionControl.Dctcp state1 dw)
 
 /-- [days_executor::tcp::bytes_to_scaled]:
-    Source: 'executor/src/tcp.rs', lines 620:0-622:1 -/
+    Source: 'executor/src/tcp.rs', lines 739:0-741:1 -/
 def tcp.bytes_to_scaled
   (bytes : Std.U64) (mss_bytes : Std.U64) : Result Std.U64 := do
   let i ← tcp.bytes_to_scaled_const bytes mss_bytes
@@ -15819,7 +15930,7 @@ def tcp.bytes_to_scaled
   ok (core.cmp.impls.OrdU64.min i i1)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::reduce]:
-    Source: 'executor/src/tcp.rs', lines 511:4-518:5 -/
+    Source: 'executor/src/tcp.rs', lines 630:4-637:5 -/
 def tcp.TcpCubic.reduce
   (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
   Result tcp.TcpCubic
@@ -15840,7 +15951,7 @@ def tcp.TcpCubic.reduce
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_fast_retransmit]:
-    Source: 'executor/src/tcp.rs', lines 520:4-532:5 -/
+    Source: 'executor/src/tcp.rs', lines 639:4-651:5 -/
 def tcp.TcpCubic.on_fast_retransmit
   (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
   Result tcp.TcpCubic
@@ -15864,7 +15975,7 @@ def tcp.TcpCubic.on_fast_retransmit
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_fast_retransmit]:
-    Source: 'executor/src/tcp.rs', lines 385:4-393:5 -/
+    Source: 'executor/src/tcp.rs', lines 504:4-512:5 -/
 def tcp.TcpReno.on_fast_retransmit
   (self : tcp.TcpReno) (flight_size_bytes : Std.U64) : Result tcp.TcpReno := do
   let minimum ← tcp.saturating_product self.mss_bytes 2#u64
@@ -15883,7 +15994,7 @@ def tcp.TcpReno.on_fast_retransmit
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_fast_retransmit]:
-    Source: 'executor/src/tcp.rs', lines 291:4-296:5
+    Source: 'executor/src/tcp.rs', lines 408:4-415:5
     Visibility: public -/
 def tcp.TcpCongestionControl.on_fast_retransmit
   (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
@@ -15897,9 +16008,12 @@ def tcp.TcpCongestionControl.on_fast_retransmit
   | tcp.TcpCongestionControl.Cubic state =>
     let state1 ← tcp.TcpCubic.on_fast_retransmit state flight_size_bytes
     ok (tcp.TcpCongestionControl.Cubic state1)
+  | tcp.TcpCongestionControl.Dctcp state dw =>
+    let state1 ← tcp.TcpReno.on_fast_retransmit state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Dctcp state1 dw)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_duplicate_ack]:
-    Source: 'executor/src/tcp.rs', lines 270:4-288:5
+    Source: 'executor/src/tcp.rs', lines 387:4-405:5
     Visibility: public -/
 def tcp.TcpCongestionControl.on_duplicate_ack
   (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
@@ -15920,6 +16034,12 @@ def tcp.TcpCongestionControl.on_duplicate_ack
         lift (core.num.U64.saturating_add state.duplicate_acks 1#u64)
       ok (tcp.TcpCongestionControl.Cubic
         { state with duplicate_acks := duplicate_acks1 }, duplicate_acks1)
+    | tcp.TcpCongestionControl.Dctcp state dw =>
+      do
+      let duplicate_acks1 ←
+        lift (core.num.U64.saturating_add state.duplicate_acks 1#u64)
+      ok (tcp.TcpCongestionControl.Dctcp
+        { state with duplicate_acks := duplicate_acks1 } dw, duplicate_acks1)
   let tp ← tcp.TcpCongestionControl.phase self1
   let b ←
     tcp.TcpPhase.Insts.CoreCmpPartialEqTcpPhase.eq tp tcp.TcpPhase.FastRecovery
@@ -15941,16 +16061,17 @@ def tcp.TcpCongestionControl.on_duplicate_ack
     else ok (false, self1)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::duplicate_acks]:
-    Source: 'executor/src/tcp.rs', lines 165:4-170:5
+    Source: 'executor/src/tcp.rs', lines 251:4-256:5
     Visibility: public -/
 def tcp.TcpCongestionControl.duplicate_acks
   (self : tcp.TcpCongestionControl) : Result Std.U64 := do
   match self with
   | tcp.TcpCongestionControl.Reno state => ok state.duplicate_acks
   | tcp.TcpCongestionControl.Cubic state => ok state.duplicate_acks
+  | tcp.TcpCongestionControl.Dctcp state _ => ok state.duplicate_acks
 
 /-- [days_executor::scalar::tcp::duplicate]:
-    Source: 'executor/src/scalar/tcp.rs', lines 162:0-185:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 171:0-194:1 -/
 def scalar.tcp.duplicate
   (sender : image.TcpGenerator) (now : Std.U64) :
   Result (scalar.tcp.Action × image.TcpGenerator)
@@ -16018,15 +16139,15 @@ def scalar.tcp.duplicate
       })
 
 /-- [days_executor::scalar::tcp::acknowledge]:
-    Source: 'executor/src/scalar/tcp.rs', lines 188:0-205:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 197:0-214:1 -/
 def scalar.tcp.acknowledge
-  (sender : image.TcpGenerator) (header : image.TcpAckHeader) (now : Std.U64) :
+  (sender : image.TcpGenerator) (header : scalar.tcp.Ack) (now : Std.U64) :
   Result (scalar.tcp.Action × image.TcpGenerator)
   := do
   let ack ←
     lift (core.cmp.impls.OrdU64.min header.acknowledgment sender.next_sequence)
   if ack > sender.highest_ack
-  then scalar.tcp.progress sender ack now header.echoed_sent_time_ns
+  then scalar.tcp.progress sender ack now header.echoed_sent_time_ns header.ece
   else
     if ack = sender.highest_ack
     then
@@ -16047,7 +16168,7 @@ def scalar.tcp.acknowledge
         sender)
 
 /-- [days_executor::scalar::apply_generator_feedback]:
-    Source: 'executor/src/scalar.rs', lines 3407:0-3423:1 -/
+    Source: 'executor/src/scalar.rs', lines 3408:0-3424:1 -/
 def scalar.apply_generator_feedback
   (generator : image.FlowGeneratorState) (node : event.NodeId) :
   Result ((core.result.Result image.GeneratorFeedbackAction
@@ -16103,7 +16224,7 @@ def scalar.apply_generator_feedback
     ok (r1, generator)
 
 /-- [days_executor::scalar::tcp::feedback::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::tcp::feedback::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/scalar/tcp.rs', lines 261:57-261:88 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 270:57-270:88 -/
 def
   scalar.tcp.feedback.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once
   (c : scalar.tcp.feedback.closure_1) (tupled_args : Std.U64) :
@@ -16112,7 +16233,7 @@ def
   ok (tupled_args >= c)
 
 /-- Trait implementation: [days_executor::scalar::tcp::feedback::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::tcp::feedback::{closure#1}<'_0, '_1>}]
-    Source: 'executor/src/scalar/tcp.rs', lines 261:57-261:88 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 270:57-270:88 -/
 @[reducible]
 def scalar.tcp.feedback.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64Bool :
   core.ops.function.FnOnce scalar.tcp.feedback.closure_1 Std.U64 Bool := {
@@ -16121,7 +16242,7 @@ def scalar.tcp.feedback.closure_1.Insts.CoreOpsFunctionFnOnceTupleU64Bool :
 }
 
 /-- [days_executor::scalar::tcp::feedback::{impl core::ops::function::FnOnce<(days_executor::scalar::TcpTransitionInput,), days_executor::scalar::TcpTransitionRecord> for days_executor::scalar::tcp::feedback::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}::call_once]:
-    Source: 'executor/src/scalar/tcp.rs', lines 235:38-243:5 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 244:38-252:5 -/
 def
   scalar.tcp.feedback.closure.Insts.CoreOpsFunctionFnOnceTupleTcpTransitionInputTcpTransitionRecord.call_once
   (c : scalar.tcp.feedback.closure) (tupled_args : scalar.TcpTransitionInput) :
@@ -16140,7 +16261,7 @@ def
     }
 
 /-- Trait implementation: [days_executor::scalar::tcp::feedback::{impl core::ops::function::FnOnce<(days_executor::scalar::TcpTransitionInput,), days_executor::scalar::TcpTransitionRecord> for days_executor::scalar::tcp::feedback::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}]
-    Source: 'executor/src/scalar/tcp.rs', lines 235:38-243:5 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 244:38-252:5 -/
 @[reducible]
 def
   scalar.tcp.feedback.closure.Insts.CoreOpsFunctionFnOnceTupleTcpTransitionInputTcpTransitionRecord
@@ -16151,10 +16272,10 @@ def
 }
 
 /-- [days_executor::scalar::tcp::feedback]:
-    Source: 'executor/src/scalar/tcp.rs', lines 216:0-263:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 225:0-272:1 -/
 def scalar.tcp.feedback
   (node : event.NodeId) (key : event.EventKey) (flow : event.FlowId)
-  (header : image.TcpAckHeader) (is_stage : Bool)
+  (header : scalar.tcp.Ack) (is_stage : Bool)
   (generator : image.FlowGeneratorState) :
   Result ((core.result.Result scalar.tcp.Feedback scalar.ExecutionError) ×
     image.FlowGeneratorState)
@@ -16178,7 +16299,7 @@ def scalar.tcp.feedback
           do
           let o1 ←
             match tti with
-            | scalar.TcpTransitionInput.NewAck _ _ _ acknowledgment =>
+            | scalar.TcpTransitionInput.NewAck _ _ _ acknowledgment _ =>
               ok (some acknowledgment)
             | scalar.TcpTransitionInput.DuplicateAck _ _ => ok none
             | scalar.TcpTransitionInput.Timeout _ _ => ok none
@@ -16349,7 +16470,7 @@ def tcp_ledger.acknowledge_segments
       ok (r1, segments1)
 
 /-- [days_executor::scalar::tcp::commit]:
-    Source: 'executor/src/scalar/tcp.rs', lines 268:0-293:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 277:0-302:1 -/
 def scalar.tcp.commit
   {T0 : Type _} {Clause0_Queue : Type _} (tcp_ledgerFlowsInst :
   tcp_ledger.Flows T0 Clause0_Queue) (ledger : T0)
@@ -16404,7 +16525,7 @@ def scalar.tcp.commit
       ok (r1, ledger1, cancellations1, transitions)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCubic}::on_timeout]:
-    Source: 'executor/src/tcp.rs', lines 548:4-554:5 -/
+    Source: 'executor/src/tcp.rs', lines 667:4-673:5 -/
 def tcp.TcpCubic.on_timeout
   (self : tcp.TcpCubic) (flight_size_bytes : Std.U64) :
   Result tcp.TcpCubic
@@ -16421,7 +16542,7 @@ def tcp.TcpCubic.on_timeout
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpReno}::on_timeout]:
-    Source: 'executor/src/tcp.rs', lines 408:4-415:5 -/
+    Source: 'executor/src/tcp.rs', lines 527:4-534:5 -/
 def tcp.TcpReno.on_timeout
   (self : tcp.TcpReno) (flight_size_bytes : Std.U64) : Result tcp.TcpReno := do
   let minimum ← tcp.saturating_product self.mss_bytes 2#u64
@@ -16439,7 +16560,7 @@ def tcp.TcpReno.on_timeout
     }
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_timeout]:
-    Source: 'executor/src/tcp.rs', lines 322:4-327:5
+    Source: 'executor/src/tcp.rs', lines 441:4-446:5
     Visibility: public -/
 def tcp.TcpCongestionControl.on_timeout
   (self : tcp.TcpCongestionControl) (flight_size_bytes : Std.U64)
@@ -16453,9 +16574,12 @@ def tcp.TcpCongestionControl.on_timeout
   | tcp.TcpCongestionControl.Cubic state =>
     let state1 ← tcp.TcpCubic.on_timeout state flight_size_bytes
     ok (tcp.TcpCongestionControl.Cubic state1)
+  | tcp.TcpCongestionControl.Dctcp state dw =>
+    let state1 ← tcp.TcpReno.on_timeout state flight_size_bytes
+    ok (tcp.TcpCongestionControl.Dctcp state1 dw)
 
 /-- [days_executor::scalar::tcp::timeout]:
-    Source: 'executor/src/scalar/tcp.rs', lines 298:0-343:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 307:0-352:1 -/
 def scalar.tcp.timeout
   (generator : image.FlowGeneratorState) (node : event.NodeId)
   (expiry : event.Event) :
@@ -16520,7 +16644,7 @@ def scalar.tcp.timeout
   | image.FlowGeneratorKind.Roce _ => ok (none, generator)
 
 /-- [days_executor::scalar::tcp::expire]: loop 0:
-    Source: 'executor/src/scalar/tcp.rs', lines 354:4-362:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 363:4-371:1 -/
 @[rust_loop]
 def scalar.tcp.expire_loop
   (generators : Slice image.FlowGeneratorState) (node : event.NodeId)
@@ -16545,7 +16669,7 @@ def scalar.tcp.expire_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp::expire]:
-    Source: 'executor/src/scalar/tcp.rs', lines 348:0-362:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 357:0-371:1 -/
 @[reducible]
 def scalar.tcp.expire
   (generators : Slice image.FlowGeneratorState) (node : event.NodeId)
@@ -16556,7 +16680,7 @@ def scalar.tcp.expire
   scalar.tcp.expire_loop generators node expiry 0#usize
 
 /-- [days_executor::scalar::tcp::select]:
-    Source: 'executor/src/scalar/tcp.rs', lines 366:0-380:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 375:0-389:1 -/
 def scalar.tcp.select
   {T0 : Type _} {Clause0_Queue : Type _} (tcp_ledgerFlowsInst :
   tcp_ledger.Flows T0 Clause0_Queue) (ledger : T0) (flow : event.FlowId)
@@ -16582,7 +16706,7 @@ def scalar.tcp.select
         ok (core.result.Result.Ok (some (sequence, packet.size_bytes)))
 
 /-- [days_executor::scalar::tcp::{days_executor::scalar::tcp::Source}::data]:
-    Source: 'executor/src/scalar/tcp.rs', lines 392:4-410:5 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 401:4-419:5 -/
 def scalar.tcp.Source.data
   (self : scalar.tcp.Source) (id : event.PayloadId) (sequence : Std.U64)
   (size_bytes : Std.U64) (retransmission : Bool) :
@@ -16600,7 +16724,7 @@ def scalar.tcp.Source.data
     }
 
 /-- [days_executor::tcp::scaled_to_bytes_const]:
-    Source: 'executor/src/tcp.rs', lines 610:0-618:1 -/
+    Source: 'executor/src/tcp.rs', lines 729:0-737:1 -/
 def tcp.scaled_to_bytes_const
   (scaled : Std.U64) (mss_bytes : Std.U64) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U128 scaled)
@@ -16615,7 +16739,7 @@ def tcp.scaled_to_bytes_const
   else ok (UScalar.cast .U64 result)
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::cwnd_bytes]:
-    Source: 'executor/src/tcp.rs', lines 148:4-156:5
+    Source: 'executor/src/tcp.rs', lines 234:4-242:5
     Visibility: public -/
 def tcp.TcpCongestionControl.cwnd_bytes
   (self : tcp.TcpCongestionControl) (mss_bytes : Std.U64) :
@@ -16625,9 +16749,10 @@ def tcp.TcpCongestionControl.cwnd_bytes
   | tcp.TcpCongestionControl.Reno state => ok state.cwnd_bytes
   | tcp.TcpCongestionControl.Cubic state =>
     tcp.scaled_to_bytes_const state.cwnd_scaled state.mss_bytes
+  | tcp.TcpCongestionControl.Dctcp state _ => ok state.cwnd_bytes
 
 /-- [days_executor::scalar::tcp::allowance]:
-    Source: 'executor/src/scalar/tcp.rs', lines 416:0-431:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 425:0-440:1 -/
 def scalar.tcp.allowance (sender : image.TcpGenerator) : Result Std.U64 := do
   let i ← tcp.TcpCongestionControl.cwnd_bytes sender.control sender.mss_bytes
   let room ← lift (core.num.U64.saturating_sub i sender.bytes_in_flight)
@@ -16645,13 +16770,14 @@ def scalar.tcp.allowance (sender : image.TcpGenerator) : Result Std.U64 := do
           match sender.control with
           | tcp.TcpCongestionControl.Reno _ => ok false
           | tcp.TcpCongestionControl.Cubic _ => ok true
+          | tcp.TcpCongestionControl.Dctcp _ _ => ok false
         if b
         then ok 0#u64
         else ok (core.cmp.impls.OrdU64.min segment room)
       else ok (core.cmp.impls.OrdU64.min segment room)
 
 /-- [days_executor::scalar::tcp::fill]: loop 0:
-    Source: 'executor/src/scalar/tcp.rs', lines 442:4-460:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 451:4-469:1 -/
 @[rust_loop]
 def scalar.tcp.fill_loop
   (source : scalar.tcp.Source) (sender : image.TcpGenerator) (cursor : Std.U64)
@@ -16754,7 +16880,7 @@ def scalar.tcp.fill_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp::fill]:
-    Source: 'executor/src/scalar/tcp.rs', lines 434:0-460:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 443:0-469:1 -/
 @[reducible]
 def scalar.tcp.fill
   (source : scalar.tcp.Source) (sender : image.TcpGenerator) (cursor : Std.U64)
@@ -16766,7 +16892,7 @@ def scalar.tcp.fill
   scalar.tcp.fill_loop source sender cursor count bytes packets
 
 /-- [days_executor::scalar::tcp::arm]:
-    Source: 'executor/src/scalar/tcp.rs', lines 463:0-485:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 472:0-494:1 -/
 def scalar.tcp.arm
   (source : scalar.tcp.Source) (sender : image.TcpGenerator) (reserved : Bool)
   :
@@ -16830,7 +16956,7 @@ def scalar.tcp.arm
           ok (r1, sender)
 
 /-- [days_executor::scalar::tcp::prepare]:
-    Source: 'executor/src/scalar/tcp.rs', lines 488:0-536:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 497:0-545:1 -/
 def scalar.tcp.prepare
   (source : scalar.tcp.Source) (generator : image.FlowGeneratorState)
   (cursor : Std.U64) (sourced : Std.U64) (retry : Option (Std.U64 × Std.U64))
@@ -17256,7 +17382,7 @@ def tcp_ledger.seed_segment
   | image.PacketKind.CreditReturn _ => ok (core.result.Result.Ok (), segments)
 
 /-- [days_executor::scalar::tcp::record_attempts]: loop 0:
-    Source: 'executor/src/scalar/tcp.rs', lines 545:4-550:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 554:4-559:1 -/
 @[rust_loop]
 def scalar.tcp.record_attempts_loop
   {T0 : Type _} {Clause0_Queue : Type _} (tcp_ledgerFlowsInst :
@@ -17283,7 +17409,7 @@ def scalar.tcp.record_attempts_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp::record_attempts]:
-    Source: 'executor/src/scalar/tcp.rs', lines 540:0-550:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 549:0-559:1 -/
 @[reducible]
 def scalar.tcp.record_attempts
   {T0 : Type _} {Clause0_Queue : Type _} (tcp_ledgerFlowsInst :
@@ -17294,7 +17420,7 @@ def scalar.tcp.record_attempts
   scalar.tcp.record_attempts_loop tcp_ledgerFlowsInst ledger packets 0#usize
 
 /-- [days_executor::scalar::tcp::publish]: loop 0:
-    Source: 'executor/src/scalar/tcp.rs', lines 560:4-565:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 569:4-574:1 -/
 @[rust_loop]
 def scalar.tcp.publish_loop
   {T0 : Type _}
@@ -17327,7 +17453,7 @@ def scalar.tcp.publish_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp::publish]:
-    Source: 'executor/src/scalar/tcp.rs', lines 555:0-565:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 564:0-574:1 -/
 @[reducible]
 def scalar.tcp.publish
   {T0 : Type _}
@@ -17342,7 +17468,7 @@ def scalar.tcp.publish
     packets send 0#usize
 
 /-- [days_executor::scalar::tcp::wake]:
-    Source: 'executor/src/scalar/tcp.rs', lines 568:0-581:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 577:0-590:1 -/
 def scalar.tcp.wake
   {T0 : Type _} (pfchostQueueInst : scalar.pfc.host.Queue T0) (queue : T0)
   (busy : Option event.PayloadId) (pending : Bool) :
@@ -17362,7 +17488,7 @@ def scalar.tcp.wake
       else ok (head, pending)
 
 /-- [days_executor::scalar::tcp::issue]:
-    Source: 'executor/src/scalar/tcp.rs', lines 586:0-613:1 -/
+    Source: 'executor/src/scalar/tcp.rs', lines 595:0-622:1 -/
 def scalar.tcp.issue
   (node : event.NodeId) (parent : event.Event)
   (timer : Option image.TcpTimerState) (ready : Option event.PayloadId)
@@ -18469,7 +18595,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1500:0-1508:1 -/
+    Source: 'executor/src/scalar.rs', lines 1501:0-1509:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -18494,7 +18620,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1511:0-1534:1 -/
+    Source: 'executor/src/scalar.rs', lines 1512:0-1535:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -18531,27 +18657,43 @@ def scalar.sp_record
       scalar.ExecutionError) residual
 
 /-- [days_executor::tcp::INITIAL_SSTHRESH_BYTES]
-    Source: 'executor/src/tcp.rs', lines 21:0-21:43 -/
+    Source: 'executor/src/tcp.rs', lines 22:0-22:43 -/
 @[global_simps, irreducible]
 def tcp.INITIAL_SSTHRESH_BYTES : Std.U64 := 65535#u64
 
+/-- [days_executor::tcp::{days_executor::tcp::DctcpWindow}::valid]:
+    Source: 'executor/src/tcp.rs', lines 41:4-47:5 -/
+def tcp.DctcpWindow.valid
+  (self : tcp.DctcpWindow) (una : Std.U64) (nxt : Std.U64) : Result Bool := do
+  if self.alpha <= tcp.DCTCP_SCALE
+  then
+    if self.bytes_marked <= self.bytes_acked
+    then
+      if self.bytes_acked <= una
+      then
+        if una <= self.window_end
+        then ok (self.window_end <= nxt)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
 /-- [days_executor::tcp::initial_phase]:
-    Source: 'executor/src/tcp.rs', lines 35:0-41:1 -/
+    Source: 'executor/src/tcp.rs', lines 102:0-108:1 -/
 def tcp.initial_phase
   (window : Std.U64) (threshold : Std.U64) : Result tcp.TcpPhase := do
   if window < threshold
   then ok tcp.TcpPhase.SlowStart
   else ok tcp.TcpPhase.CongestionAvoidance
 
-/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::reno]:
-    Source: 'executor/src/tcp.rs', lines 103:4-114:5
-    Visibility: public -/
-def tcp.TcpCongestionControl.reno
-  (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::initial_reno]:
+    Source: 'executor/src/tcp.rs', lines 189:4-200:5 -/
+def tcp.TcpCongestionControl.initial_reno
+  (mss_bytes : Std.U64) : Result tcp.TcpReno := do
   let mss_bytes1 ← tcp.nonzero_mss mss_bytes
   let i ← tcp.saturating_product mss_bytes1 2#u64
   let tp ← tcp.initial_phase i tcp.INITIAL_SSTHRESH_BYTES
-  ok (tcp.TcpCongestionControl.Reno
+  ok
     {
       mss_bytes := mss_bytes1,
       cwnd_bytes := i,
@@ -18560,10 +18702,32 @@ def tcp.TcpCongestionControl.reno
       duplicate_acks := 0#u64,
       recovery_high_sequence := 0#u64,
       ca_credit := 0#u64
+    }
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::reno]:
+    Source: 'executor/src/tcp.rs', lines 172:4-174:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.reno
+  (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
+  let tr ← tcp.TcpCongestionControl.initial_reno mss_bytes
+  ok (tcp.TcpCongestionControl.Reno tr)
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::dctcp]:
+    Source: 'executor/src/tcp.rs', lines 177:4-187:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.dctcp
+  (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
+  let tr ← tcp.TcpCongestionControl.initial_reno mss_bytes
+  ok (tcp.TcpCongestionControl.Dctcp tr
+    {
+      alpha := tcp.DCTCP_SCALE,
+      window_end := 0#u64,
+      bytes_acked := 0#u64,
+      bytes_marked := 0#u64
     })
 
 /-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::cubic]:
-    Source: 'executor/src/tcp.rs', lines 117:4-134:5
+    Source: 'executor/src/tcp.rs', lines 203:4-220:5
     Visibility: public -/
 def tcp.TcpCongestionControl.cubic
   (mss_bytes : Std.U64) : Result tcp.TcpCongestionControl := do
@@ -18586,6 +18750,18 @@ def tcp.TcpCongestionControl.cubic
       srtt_ns := 0#u64,
       k_ns := 0#u64
     })
+
+/-- [days_executor::tcp::{days_executor::tcp::TcpCongestionControl}::on_new_ack]:
+    Source: 'executor/src/tcp.rs', lines 338:4-354:5
+    Visibility: public -/
+def tcp.TcpCongestionControl.on_new_ack
+  (self : tcp.TcpCongestionControl) (acknowledged_bytes : Std.U64)
+  (now_ns : Std.U64) (rtt_sample_ns : Std.U64) (flight_size_bytes : Std.U64)
+  (acknowledgment : Std.U64) :
+  Result tcp.TcpCongestionControl
+  := do
+  tcp.TcpCongestionControl.on_ack self acknowledged_bytes now_ns rtt_sample_ns
+    flight_size_bytes acknowledgment false
 
 /-- [days_executor::tcp_ledger::normalize_image]: loop 0:
     Source: 'executor/src/tcp_ledger.rs', lines 163:4-169:1 -/
@@ -19216,7 +19392,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47
+    Source: 'executor/src/validate.rs', lines 1370:38-1370:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -19240,7 +19416,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47 -/
+    Source: 'executor/src/validate.rs', lines 1370:38-1370:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -19764,7 +19940,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8011:0-8014:1 -/
+    Source: 'executor/src/validate.rs', lines 8033:0-8036:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -19782,7 +19958,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5377:4-5380:5 -/
+    Source: 'executor/src/validate.rs', lines 5399:4-5402:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -21610,7 +21786,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 6929:0-6933:1 -/
+    Source: 'executor/src/validate.rs', lines 6951:0-6955:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -21715,7 +21891,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 8551:0-8563:1 -/
+    Source: 'executor/src/validate.rs', lines 8573:0-8585:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -21738,7 +21914,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5368:4-5373:5
+    Source: 'executor/src/validate.rs', lines 5390:4-5395:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -21904,7 +22080,7 @@ def validate.pfc.forecast.reachable_loop
   (coreopsfunctionFnT2TuplePayloadIdPacketPositionInst : core.ops.function.Fn
   T2 event.PayloadId validate.PacketPosition) (a : Array Std.U64 8#usize)
   (active : Array Bool 8#usize) (fi : event.FlowId) (ni : event.NodeId)
-  (ni1 : event.NodeId) (i : Std.U8) (i1 : Std.U8)
+  (ni1 : event.NodeId) (i : Std.U8) (i1 : Std.U8) (b : Bool)
   (v : alloc.vec.Vec event.LinkId) (v1 : alloc.vec.Vec event.LinkId)
   (data : Bool) (group : T1) (position : T2) (hop : Std.Usize)
   (generated : Std.U64) (count : Std.U64) :
@@ -21916,13 +22092,13 @@ def validate.pfc.forecast.reachable_loop
   match o with
   | none => ok (active, generated, count)
   | some packet =>
-    let b ← image.PacketKind.is_data packet.kind
-    if b != data
+    let b1 ← image.PacketKind.is_data packet.kind
+    if b1 != data
     then
       validate.pfc.forecast.reachable_loop
         coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
         coreopsfunctionFnT2TuplePayloadIdPacketPositionInst a active fi ni ni1
-        i i1 v v1 data group1 position hop generated count
+        i i1 b v v1 data group1 position hop generated count
     else
       let generated1 ← generated - 1#u64
       let i2 ←
@@ -21933,6 +22109,7 @@ def validate.pfc.forecast.reachable_loop
             target := ni1,
             priority := i,
             feedback_priority := i1,
+            dctcp := b,
             route := v,
             reverse_route := v1
           } packet.kind
@@ -21943,25 +22120,25 @@ def validate.pfc.forecast.reachable_loop
         let pp ←
           coreopsfunctionFnT2TuplePayloadIdPacketPositionInst.call position
             packet.id
-        let b1 ← validate.PacketPosition.can_cross pp hop
-        if b1
+        let b2 ← validate.PacketPosition.can_cross pp hop
+        if b2
         then
           let a1 ← Array.update active «class» true
           let count1 ← count + 1#u64
           validate.pfc.forecast.reachable_loop
             coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
             coreopsfunctionFnT2TuplePayloadIdPacketPositionInst a a1 fi ni ni1
-            i i1 v v1 data group1 position hop generated1 count1
+            i i1 b v v1 data group1 position hop generated1 count1
         else
           validate.pfc.forecast.reachable_loop
             coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
             coreopsfunctionFnT2TuplePayloadIdPacketPositionInst a active fi ni
-            ni1 i i1 v v1 data group1 position hop generated1 count
+            ni1 i i1 b v v1 data group1 position hop generated1 count
       else
         validate.pfc.forecast.reachable_loop
           coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
           coreopsfunctionFnT2TuplePayloadIdPacketPositionInst a active fi ni
-          ni1 i i1 v v1 data group1 position hop generated1 count
+          ni1 i i1 b v v1 data group1 position hop generated1 count
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::forecast::reachable]:
@@ -21990,8 +22167,8 @@ def validate.pfc.forecast.reachable
         coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst
         coreopsfunctionFnT2TuplePayloadIdPacketPositionInst
         ingress.xoff_threshold_bytes active flow.id flow.source flow.target
-        flow.priority flow.feedback_priority flow.route flow.reverse_route data
-        group position hop total 0#u64
+        flow.priority flow.feedback_priority flow.dctcp flow.route
+        flow.reverse_route data group position hop total 0#u64
     let i ← lift (core.convert.num.FromUsizeU8.from priority)
     let i1 ← Array.index_usize ingress.xoff_threshold_bytes i
     if i1 != 0#u64
@@ -23220,7 +23397,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2152:0-2167:1
+    Source: 'executor/src/validate.rs', lines 2165:0-2180:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -23340,7 +23517,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2194:18-2194:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -23350,7 +23527,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2194:18-2194:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -23361,7 +23538,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2172:0-2183:1
+    Source: 'executor/src/validate.rs', lines 2185:0-2196:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -24091,7 +24268,7 @@ def validate.qp.remaining
       ok (core.result.Result.Ok i5)
 
 /-- [days_executor::validate::roce_boundary]:
-    Source: 'executor/src/validate.rs', lines 2222:0-2224:1 -/
+    Source: 'executor/src/validate.rs', lines 2235:0-2237:1 -/
 def validate.roce_boundary
   (psn : Std.U64) (mtu_bytes : Std.U64) (total_bytes : Std.U64) :
   Result Bool
@@ -24605,7 +24782,7 @@ def validate.qp.stopped
       else ok (core.result.Result.Ok ())
 
 /-- [days_executor::validate::ticks_from]:
-    Source: 'executor/src/validate.rs', lines 6808:0-6813:1 -/
+    Source: 'executor/src/validate.rs', lines 6830:0-6835:1 -/
 def validate.ticks_from
   (start : Std.U64) (stop : Std.U64) (interval : Std.U64) :
   Result Std.U128
@@ -24622,7 +24799,7 @@ def validate.ticks_from
       i2 + 1#u128
 
 /-- [days_executor::validate::roce_grid_ticks]:
-    Source: 'executor/src/validate.rs', lines 6792:0-6805:1 -/
+    Source: 'executor/src/validate.rs', lines 6814:0-6827:1 -/
 def validate.roce_grid_ticks
   (stop : Std.U64) (generator : image.FlowGeneratorState)
   (roce : image.RoceGenerator) :
@@ -26762,6 +26939,18 @@ def validate.tcp.unreleased
                               validate.tcp.StageRefusal.PendingAck)
                           else ok (core.result.Result.Ok ())
 
+/-- [days_executor::validate::tcp::dctcp]:
+    Source: 'executor/src/validate/tcp.rs', lines 312:0-319:1 -/
+def validate.tcp.dctcp
+  (sender : image.TcpGenerator) (echo : Bool) : Result Bool := do
+  match sender.control with
+  | tcp.TcpCongestionControl.Reno _ => ok (¬ echo)
+  | tcp.TcpCongestionControl.Cubic _ => ok (¬ echo)
+  | tcp.TcpCongestionControl.Dctcp _ window =>
+    if echo
+    then tcp.DctcpWindow.valid window sender.highest_ack sender.next_sequence
+    else ok false
+
 /-- [days_executor::validate::wfq::resident]:
     Source: 'executor/src/validate/wfq.rs', lines 15:0-27:1 -/
 def validate.wfq.resident
@@ -27076,7 +27265,7 @@ def validate.PreloadedTcpAcks.observe
   else ok { self with total := i }
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5493:4-5502:5 -/
+    Source: 'executor/src/validate.rs', lines 5515:4-5524:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -27164,7 +27353,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5484:0-5504:1 -/
+    Source: 'executor/src/validate.rs', lines 5506:0-5526:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
@@ -27187,7 +27376,7 @@ def validate.tcp_ledger_limit
       tcp.next_sequence tcp.highest_ack packets maximum
 
 /-- [days_executor::validate::roce_restart_ticks]:
-    Source: 'executor/src/validate.rs', lines 6843:0-6855:1 -/
+    Source: 'executor/src/validate.rs', lines 6865:0-6877:1 -/
 def validate.roce_restart_ticks
   (roce : image.RoceGenerator) (grid_ticks : Std.U64) : Result Std.U64 := do
   if roce.window_bytes = 0#u64
@@ -27205,7 +27394,7 @@ def validate.roce_restart_ticks
       ok (core.num.U64.saturating_add i2 i3)
 
 /-- [days_executor::validate::roce_timer_installations]:
-    Source: 'executor/src/validate.rs', lines 6863:0-6892:1 -/
+    Source: 'executor/src/validate.rs', lines 6885:0-6914:1 -/
 def validate.roce_timer_installations
   (stop : Std.U64) (first : Option Std.U64) (rto_ns : Std.U64)
   (armed_deadline : Option Std.U64) (pacing_ticks : Std.U64)
@@ -27264,7 +27453,7 @@ def validate.roce_timer_installations
              ok (some i4)
 
 /-- [days_executor::validate::roce_future_data_min_bytes]:
-    Source: 'executor/src/validate.rs', lines 6936:0-6943:1 -/
+    Source: 'executor/src/validate.rs', lines 6958:0-6965:1 -/
 def validate.roce_future_data_min_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ← lift (core.cmp.impls.OrdU64.max roce.pacer.mtu_bytes 1#u64)

@@ -2,8 +2,8 @@ import Proof.Tcp.HostBase
 import Proof.Tcp.Bridge
 
 /-! The host's three decisions on a cumulative ACK. The logged input
-includes the pre-update flight and the actually credited prefix, even when
-the wire ACK claims more. Only progress restarts the estimator. -/
+includes ECE, the pre-update flight and the actually credited prefix, even
+when the wire ACK claims more. Only progress restarts the estimator. -/
 
 namespace TcpProof.Host
 
@@ -12,11 +12,11 @@ open Aeneas Aeneas.Std Result RustTime TcpHost TcpSpec
 set_option maxHeartbeats 900000
 
 abbrev Action := scalar.tcp.Action
-abbrev AckHeader := image.TcpAckHeader
+abbrev AckHeader := scalar.tcp.Ack
 abbrev Controller := tcp.TcpCongestionControl
 
 def input : scalar.TcpTransitionInput → Input
-  | .NewAck b r f k => .progress b.val r.val f.val k.val
+  | .NewAck b r f k ece => .progress b.val r.val f.val k.val ece
   | .DuplicateAck f k => .duplicate f.val k.val
   | .Timeout f k => .expiry f.val k.val
 
@@ -25,6 +25,7 @@ def estimator (s : Sender) : Estimator := ⟨s.srtt_ns.val, s.rtt_var_ns.val⟩
 def duplicates : Control → ℕ
   | .reno s => s.dupacks
   | .cubic s => s.dupacks
+  | .dctcp s => s.reno.dupacks
 
 def update (s : Sender) (now : ℕ) : Option Input → Control × Bool
   | none => (controlOf s.control, false)
@@ -36,7 +37,7 @@ def response (s : Sender) (now : ℕ) (i : Option Input) : Response :=
 
 def onAck (s : Sender) (h : AckHeader) (now : U64) : Option Input :=
   TcpHost.feedback s.highest_ack.val s.next_sequence.val h.acknowledgment.val
-    now.val h.echoed_sent_time_ns.val
+    now.val h.echoed_sent_time_ns.val h.ece
 
 /-- Fields untouched by controller feedback. -/
 structure Frame (s t : Sender) : Prop where
@@ -49,7 +50,7 @@ structure Frame (s t : Sender) : Prop where
 
 def History (s t : Sender) : Option Input → Prop
   | none => t = s
-  | some (.progress _ sample _ ack) =>
+  | some (.progress _ sample _ ack _) =>
     t.highest_ack.val = ack ∧ t.duplicate_acks.val = 0 ∧
     t.recovery_high_sequence.val = (controlOf t.control).recover ∧
     estimator t = (estimator s).sample sample ∧ t.rto_ns.val = (estimator t).rto
@@ -77,18 +78,21 @@ theorem phase_get (c : Controller) :
   cases c with
   | Reno s => exact ⟨s.phase, rfl, rfl⟩
   | Cubic s => exact ⟨s.phase, rfl, rfl⟩
+  | Dctcp s _ => exact ⟨s.phase, rfl, rfl⟩
 
 theorem high_get (c : Controller) :
     ∃ k, c.recovery_high_sequence = ok k ∧ k.val = (controlOf c).recover := by
   cases c with
   | Reno s => exact ⟨s.recovery_high_sequence, rfl, rfl⟩
   | Cubic s => exact ⟨s.recovery_high_sequence, rfl, rfl⟩
+  | Dctcp s _ => exact ⟨s.recovery_high_sequence, rfl, rfl⟩
 
 theorem dup_get (c : Controller) :
     ∃ d, c.duplicate_acks = ok d ∧ d.val = duplicates (controlOf c) := by
   cases c with
   | Reno s => exact ⟨s.duplicate_acks, rfl, rfl⟩
   | Cubic s => exact ⟨s.duplicate_acks, rfl, rfl⟩
+  | Dctcp s _ => exact ⟨s.duplicate_acks, rfl, rfl⟩
 
 theorem set_preserves (c r : Controller) (hi : U64) (h : c.set_recovery_high_sequence hi = ok r) :
     duplicates (controlOf c) = duplicates (controlOf r) := by
@@ -98,24 +102,25 @@ theorem set_preserves (c r : Controller) (hi : U64) (h : c.set_recovery_high_seq
 theorem then_some (b : Bool) (n : U64) :
     core.bool.Bool.then_some b n = ok (if b then some n else none) := by cases b <;> rfl
 
-def credit (s : Sender) (ack now echo : U64) : Input :=
+def credit (s : Sender) (ack now echo : U64) (ece : Bool) : Input :=
   .progress (ack.val - s.highest_ack.val) (max (now.val - echo.val) 1)
-    (s.next_sequence.val - s.highest_ack.val) ack.val
+    (s.next_sequence.val - s.highest_ack.val) ack.val ece
 
-theorem progress (s : Sender) (ack now echo : U64) (v : Valid s)
+theorem progress (s : Sender) (ack now echo : U64) (ece : Bool) (v : Valid s)
     (lo : s.highest_ack.val < ack.val) (hi : ack.val ≤ s.next_sequence.val) :
-    ∃ a t, scalar.tcp.progress s ack now echo = ok (a,t) ∧
-      ActionResult s t a now.val (some (credit s ack now echo)) := by
+    ∃ a t, scalar.tcp.progress s ack now echo ece = ok (a,t) ∧
+      ActionResult s t a now.val (some (credit s ack now echo ece)) := by
   let sample := core.cmp.impls.OrdU64.max (core.num.U64.saturating_sub now echo) 1#u64
   have sv : sample.val = max (now.val - echo.val) 1 := by
     unfold sample; rw [core.cmp.impls.OrdU64.max_val, sat_sub_val]; rfl
   obtain ⟨bytes, sub, bv, _⟩ := Protocols.success
     (U64.sub_spec (x := ack) (y := s.highest_ack) (le_of_lt lo))
   obtain ⟨rto, srtt, variance, updateRTT, est, rv⟩ := rto_refines s.srtt_ns s.rtt_var_ns sample
-  obtain ⟨ctrl, run, ctl⟩ := new_ack_refines s.control bytes now sample s.bytes_in_flight ack v.control.1
+  obtain ⟨ctrl, run, ctl⟩ :=
+    new_ack_refines s.control bytes now sample s.bytes_in_flight ack ece v.control.1
   obtain ⟨k, high, kv⟩ := high_get ctrl
   obtain ⟨p, phase, pv⟩ := phase_get ctrl
-  have vc := Control.newAck_valid v.control bytes.val now.val sample.val ack.val
+  have vc := Control.newAck_valid v.control bytes.val now.val sample.val s.bytes_in_flight.val ack.val ece
   rw [← ctl] at vc
   have flight :
       (core.num.U64.saturating_sub s.bytes_in_flight bytes).val = s.next_sequence.val - ack.val := by
@@ -133,11 +138,11 @@ theorem progress (s : Sender) (ack now echo : U64) (v : Valid s)
   refine ⟨_, _, rfl, ?_⟩
   refine ⟨⟨hi, v.sent, flight, v.mss, vc⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
     ?_, ?_, by simp [credit], ?_, ?_, ?_, rfl, rfl⟩
-  · simp only [credit, update, reaction, ← bv, ← sv, ctl]
+  · simp only [credit, update, reaction, ← bv, ← sv, ← v.flight, ctl]
   · simp only [credit, History, estimator, ← sv, zero_val, kv, est, rv, and_self]
   · unfold sample at sv
     simp only [Option.map_some, input, credit, bv, sv, v.flight]
-  · simp only [credit, response, update, reaction, respond, ← bv, ← sv, ← ctl, pv, kv]
+  · simp only [credit, response, update, reaction, respond, ← bv, ← sv, ← v.flight, ← ctl, pv, kv]
     split_ifs <;> rfl
   · simp only [credit, response, respond, UScalar.lt_equiv]
 
@@ -200,7 +205,7 @@ theorem acknowledge (s : Sender) (h : AckHeader) (now : U64) (v : Valid s) :
   simp only [scalar.tcp.acknowledge, lift, bind_ok, onAck, TcpHost.feedback, gt_iff_lt,
     UScalar.lt_equiv, UScalar.eq_equiv, bne_iff_ne, ne_eq, zero_val, core.cmp.impls.OrdU64.min_val]
   by_cases lo : s.highest_ack.val < k.val
-  · have adv := progress s k now h.echoed_sent_time_ns v lo hi
+  · have adv := progress s k now h.echoed_sent_time_ns h.ece v lo hi
     rw [kv] at lo
     simp only [lo, ↓reduceIte]
     simpa only [credit, kv] using adv

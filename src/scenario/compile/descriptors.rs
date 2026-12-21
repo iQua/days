@@ -7,7 +7,7 @@
 
 use days_executor::{FlowDescriptor, FlowId, LinkId, NodeId};
 
-use super::{FlowInput, RoceTrafficKey};
+use super::{FlowInput, RoceTrafficKey, TcpAlgorithm, TrafficKind};
 
 /// The image node of each host.
 pub(super) trait Nodes {
@@ -24,16 +24,18 @@ pub(super) fn descriptors<N: Nodes>(
     let mut index = 0;
     while index < flows.len() {
         let flow = &flows[index];
+        let routed = flow.routed();
         descriptors.push(FlowDescriptor {
             id: FlowId(index as u64),
             source: nodes.host(flow.source),
             target: nodes.host(flow.target),
             priority: flow.priority,
-            feedback_priority: if flow.routed() {
+            feedback_priority: if routed {
                 flow.traffic.feedback_priority(flow.priority, roce_keys)
             } else {
                 flow.priority
             },
+            dctcp: routed && matches!(flow.traffic.kind, TrafficKind::Tcp(TcpAlgorithm::Dctcp)),
             route: Vec::new(),
             reverse_route: Vec::new(),
         });

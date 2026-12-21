@@ -14,11 +14,11 @@ private def path (a b c d e : LinkId) : Vec LinkId :=
   Vec.from [a, b, c, d, e] (by simp; scalar_tac)
 
 def flow0 : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 2#u64, 3#u8, 3#u8, path 0#u64 5#u64 14#u64 15#u64 8#u64,
+  ⟨0#u64, 0#u64, 2#u64, 3#u8, 3#u8, false, path 0#u64 5#u64 14#u64 15#u64 8#u64,
     path 2#u64 9#u64 17#u64 12#u64 4#u64⟩
 
 def flow1 : FlowDescriptor :=
-  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8, path 1#u64 7#u64 14#u64 15#u64 8#u64,
+  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8, false, path 1#u64 7#u64 14#u64 15#u64 8#u64,
     path 2#u64 9#u64 17#u64 13#u64 6#u64⟩
 
 def data (f : FlowDescriptor) (id : PayloadId) : FlowDescriptor × PacketDescriptor :=

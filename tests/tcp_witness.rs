@@ -42,6 +42,7 @@ const fn phase(phase: TcpPhase) -> u64 {
 /// Every controller field, Reno padded with zeros to CUBIC's twelve words.
 fn state(control: TcpCongestionControl) -> Vec<u64> {
     match control {
+        TcpCongestionControl::Dctcp(..) => panic!("DCTCP has a separate witness"),
         TcpCongestionControl::Reno(s) => vec![
             s.mss_bytes,
             s.cwnd_bytes,
@@ -83,6 +84,7 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
             rtt_sample_ns,
             flight_size_bytes,
             acknowledgment,
+            ece: false,
         } => [
             0,
             acknowledged_bytes,
@@ -91,6 +93,7 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
             acknowledgment,
             0,
         ],
+        TcpTransitionInput::NewAck { ece: true, .. } => panic!("unexpected ECE in TCP v1"),
         TcpTransitionInput::DuplicateAck {
             flight_size_bytes,
             recovery_high_sequence,

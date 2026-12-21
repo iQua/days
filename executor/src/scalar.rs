@@ -65,6 +65,7 @@ pub enum TcpTransitionInput {
         rtt_sample_ns: u64,
         flight_size_bytes: u64,
         acknowledgment: u64,
+        ece: bool,
     },
     DuplicateAck {
         flight_size_bytes: u64,
@@ -3762,6 +3763,7 @@ mod tests {
                     target: h1,
                     priority: 3,
                     feedback_priority: 0,
+                    dctcp: false,
                     route: vec![l01],
                     reverse_route: vec![l10],
                 }],

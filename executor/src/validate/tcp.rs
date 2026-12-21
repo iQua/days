@@ -307,3 +307,13 @@ pub(super) fn unreleased(
     }
     Ok(())
 }
+
+/// Both endpoints must agree on RFC 8257 echoing, including on restart.
+pub(super) fn dctcp(sender: &crate::TcpGenerator, echo: bool) -> bool {
+    match sender.control {
+        crate::TcpCongestionControl::Dctcp(_, window) => {
+            echo && window.valid(sender.highest_ack, sender.next_sequence)
+        }
+        _ => !echo,
+    }
+}

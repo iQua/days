@@ -60,7 +60,7 @@ theorem feedback_recorded {s t : Sender} {a : Action} {node : Node} {key : Key} 
   have ctrl := step.ctrl
   rw [← e] at ctrl
   exact ⟨time,
-    (.ack s.highest_ack.val s.next_sequence.val h.acknowledgment.val h.echoed_sent_time_ns.val
+    (.ack s.highest_ack.val s.next_sequence.val h.acknowledgment.val h.echoed_sent_time_ns.val h.ece
       (input i) phase (fits _) e.symm), v.control.1, step.state.control.1,
     (v.control.2.1.trans (congrArg UScalar.val step.frame.mss.symm)), ctrl⟩
 
