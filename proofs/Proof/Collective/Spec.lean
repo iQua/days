@@ -1,5 +1,6 @@
 import Proof.Seeded.Spec
 import Proof.Recursive.Spec
+import Proof.Hierarchy.Spec
 
 /-!
 # The stages of one collective, as Days lowers it
@@ -82,13 +83,14 @@ inductive Algorithm
   | sendRecv
   | treeAllReduce
   | recursive (op : RecursiveSpec.Op)
+  | hierarchy
   deriving DecidableEq, Repr
 
 /-- The algorithms whose stages are specified in this file. The other schedules
-and their admission rules are specified in `Proof.Trees.Spec` and `Proof.Recursive.Spec`. -/
+and their admission rules are specified in `Proof.Trees.Spec`, `Proof.Recursive.Spec` and `Proof.Hierarchy.Spec`. -/
 def Algorithm.standard : Algorithm → Bool
   | .allGather | .reduceScatter | .allReduce | .allToAll | .sendRecv => true
-  | .treeAllReduce | .recursive _ => false
+  | .treeAllReduce | .recursive _ | .hierarchy => false
 
 inductive Phase
   | reduceScatter
@@ -107,7 +109,7 @@ inductive Chunk
   deriving DecidableEq, Repr
 
 /-- Which messages a collective sends: one ring in rank order, explicit channel rings, every
-ordered pair, one pair, a pair of trees or a recursive exchange. -/
+ordered pair, one pair, a pair of trees, a recursive exchange or a two-dimensional ring. -/
 inductive Pattern
   | ringNext
   | channels
@@ -115,6 +117,7 @@ inductive Pattern
   | pair
   | tree
   | recursive
+  | hierarchy
   deriving DecidableEq, Repr
 
 /-- The ring phases, in order. -/
@@ -122,7 +125,7 @@ def Algorithm.phases : Algorithm → List Phase
   | .allReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
   | .allGather => [.allGather]
-  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ => []
+  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ | .hierarchy => []
 
 def Algorithm.ring (a : Algorithm) : Bool := !a.phases.isEmpty
 
@@ -140,7 +143,8 @@ def steps (a : Algorithm) (n : Nat) : Nat :=
 /-- One collective, as lowering sees it after admission. `channels` lists explicit rings as rank
 orders; `[]` is one ring in declared rank order. `pairs` holds an all-to-all's row-major bytes
 per ordered pair. For a tree it holds the channel count followed by the node heads,
-as decoded by `DependencySpec.treeProfile`. -/
+as decoded by `DependencySpec.treeProfile`. For a hierarchy it holds the two
+dimensions followed by the physical server width. -/
 structure Collective where
   algorithm : Algorithm
   n : Nat
@@ -164,6 +168,7 @@ def Collective.pattern (C : Collective) : Pattern :=
   | .sendRecv => .pair
   | .treeAllReduce => .tree
   | .recursive _ => .recursive
+  | .hierarchy => .hierarchy
   | _ => if C.channels = [] then .ringNext else .channels
 
 /-! ## Rings -/
