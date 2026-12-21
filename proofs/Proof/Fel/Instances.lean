@@ -95,11 +95,16 @@ def search : Search store.ts where
     refine ⟨before ++ rest, ?_, rfl⟩
     simp [List.find?_append, none, List.eraseP_append_right _ no, same]
 
-def zero : Radix L L :=
-  ⟨0#u64, [], Array.make 64#usize (List.replicate 64 (alloc.vec.Vec.from [] (by simp))),
-    Array.make 64#usize (List.replicate 64 core.num.U64.MAX), 0#u64, []⟩
+def zero : Radix L L where
+  last_time_ns := 0#u64
+  current := []
+  buckets := Array.make 64#usize (List.replicate 64 (alloc.vec.Vec.from [] (by simp)))
+  bucket_min := Array.make 64#usize (List.replicate 64 core.num.U64.MAX)
+  non_empty := 0#u64
+  timers := []
 
-def allocate : Allocate Unit L L := ⟨fun _ _ => ok (⟨[], []⟩, zero)⟩
+def allocate : Allocate Unit L L where
+  call_once _ _ := ok ({heap := [], timers := []}, zero)
 
 theorem empty_bins (m : Mark) : Placed m zero [] := by
   have eq : cache zero = vacant := by
@@ -117,10 +122,11 @@ theorem empty_bins (m : Mark) : Placed m zero [] := by
 theorem allocates (m : Mark) : Allocates store m allocate () :=
   ⟨_, zero, rfl, rfl, rfl, empty_bins m⟩
 
-private def callback {S X Y : Type} (f : S → X → Result (Y × S)) : core.ops.function.FnMut S X Y :=
-  ⟨⟨fun s x => do
-    let (y,_) ← f s x
-    ok y⟩, f⟩
+private def callback {S X Y : Type} (f : S → X → Result (Y × S)) : core.ops.function.FnMut S X Y where
+  FnOnceInst := { call_once := fun s x => do
+    let (y, _) ← f s x
+    ok y }
+  call_mut := f
 
 def loader (m : Mark) : Loader L (List EventKey) (Queue L L) Unit store m where
   next := callback fun xs _ => ok (xs.head?, xs.tail)
