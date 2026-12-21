@@ -3,6 +3,14 @@
 //! Mirrors `scalar/qp.rs` while keeping all selective state in `HostState::roce_selective`
 //! so Go-Back-N queue pairs pay zero per-event overhead.
 
+// Explicit `Option` matches avoid closures that Charon/Aeneas cannot extract directly.
+#![allow(
+    clippy::manual_map,
+    clippy::manual_unwrap_or,
+    clippy::manual_unwrap_or_default,
+    clippy::single_match
+)]
+
 use super::*;
 use crate::roce_selective::{
     RoceSelectiveAckHeader, RoceSelectiveReceiverAction, RoceSelectiveReceiverRecord,

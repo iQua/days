@@ -9,6 +9,15 @@
 //! extracted directly into Lean (`proofs/Proof/Selective/`) without external
 //! templates or a second reference implementation.
 
+// Explicit integer operations and unit-error results keep the Charon/Aeneas extraction direct.
+#![allow(
+    clippy::implicit_saturating_sub,
+    clippy::large_enum_variant,
+    clippy::manual_div_ceil,
+    clippy::manual_is_multiple_of,
+    clippy::result_unit_err
+)]
+
 use crate::{
     EventKey, FlowGeneratorState, FlowId, GeneratorStatus, NodeId, PayloadId,
     RoceCongestionControl, RoceEmission, RoceGenerator, RocePacerState,
