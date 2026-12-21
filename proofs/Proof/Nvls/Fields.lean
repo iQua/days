@@ -14,9 +14,11 @@ open TreeProof (JoinTable)
 open RecursiveCompiler (Identity Input Dependencies)
 
 def forImport (s : Identity) : NvlsProof.Stage :=
-  ⟨s.collective_id, s.algorithm, s.channel, s.group_size, s.declared_total_bytes,
-    s.rank, s.phase, s.step, s.chunk_policy, s.channel_policy,
-    s.chunk_offset_bytes, s.chunk_bytes⟩
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes }
 
 def Written {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     (p : Profile) (a : Rail) (stamp : Stamp) (e : Action) (f : Flow) (w : Waits)

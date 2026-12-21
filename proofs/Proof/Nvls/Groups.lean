@@ -25,12 +25,12 @@ def timers := [start,finish]
 def P : Plan := [start,finish,group]
 
 def slot (j : Nat) : Slot :=
-  ⟨w32 (a.width + j),w32 (p.head j),(w64 (p.range j).1,w64 (p.range j).2),
-    w64 (p.duration a j)⟩
+  { channel := w32 (a.width + j), head := w32 (p.head j)
+    chunk := (w64 (p.range j).1,w64 (p.range j).2), duration := w64 (p.duration a j) }
 
 def plan : NvlsCompiler.Table :=
-  ⟨vec (p.heads.map w32),w64 p.chunk,w64 p.reduceNs,w32 p.stripes,
-    vec ((List.range p.stripes).map slot)⟩
+  { heads := vec (p.heads.map w32), chunk := w64 p.chunk, reduce := w64 p.reduceNs
+    stripes := w32 p.stripes, slots := vec ((List.range p.stripes).map slot) }
 
 def key : CollectiveProof.Key where
   issue_order := w32 0
@@ -45,7 +45,7 @@ def key : CollectiveProof.Key where
   shape := some (.Nvls plan)
   chunk := .EqualRemainderLast
 
-def layout : Layout := ⟨vec [], vec [], vec []⟩
+def layout : Layout := { rings := vec [], positions := vec [], pair_bytes := vec [] }
 
 def ordOf (s : String) : U64 := if s = "out" then w64 1 else w64 0
 

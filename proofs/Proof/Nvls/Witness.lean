@@ -16,13 +16,31 @@ open NvlsGroups
 open CollectiveWitness (w64 vec usize_ge)
 open RecursiveCompiler (flowKey)
 
-def sourceRail : RustRail.topos.config.SpectrumXConfig :=
-  ⟨8#u64,4#u64,2#u64,2#u64,"H100",100000000000#u64,400000000000#u64,
-    2400000000000#u64,500#u64,25#u64,.Port⟩
+def sourceRail : RustRail.topos.config.SpectrumXConfig where
+  gpus := 8#u64
+  gpus_per_server := 4#u64
+  nics_per_asw := 2#u64
+  psws := 2#u64
+  gpu_type := "H100"
+  nic_rate_bps := 100000000000#u64
+  uplink_rate_bps := 400000000000#u64
+  nvlink_rate_bps := 2400000000000#u64
+  link_delay_ns := 500#u64
+  nvlink_delay_ns := 25#u64
+  nvlink_delay_model := .Port
 
-def rail : RustRail.topos.rail.RailProfile :=
-  ⟨8#u32,4#u32,2#u32,4#u32,2#u32,100000000000#u64,400000000000#u64,
-    2400000000000#u64,500#u64,25#u64,.Port⟩
+def rail : RustRail.topos.rail.RailProfile where
+  gpus := 8#u32
+  gpus_per_server := 4#u32
+  nics_per_asw := 2#u32
+  asws := 4#u32
+  psws := 2#u32
+  nic_rate_bps := 100000000000#u64
+  uplink_rate_bps := 400000000000#u64
+  nvlink_rate_bps := 2400000000000#u64
+  link_delay_ns := 500#u64
+  nvlink_delay_ns := 25#u64
+  nvlink_delay_model := .Port
 
 theorem rail_admission :
     RustRail.topos.rail.RailProfile.admission sourceRail true = ok (.Ok rail) := by

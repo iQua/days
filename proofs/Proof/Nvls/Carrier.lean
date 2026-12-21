@@ -28,16 +28,18 @@ def payloadBytes (f : Flow) : Nat :=
   match f.traffic.termination with | .Bytes b => b.val | .DurationNs _ => 0
 
 def message (f : Flow) : Option RMsg :=
-  f.collective.map fun s => ⟨f.source,f.target,s.algorithm matches .AllToAll,s.collective_id,
-    s.position.rank,s.chunk_bytes,f.traffic.packet_size_bytes⟩
+  f.collective.map fun s =>
+    { source := f.source, target := f.target, all_to_all := s.algorithm matches .AllToAll
+      collective := s.collective_id, rank := s.position.rank, bytes := s.chunk_bytes
+      mtu := f.traffic.packet_size_bytes }
 
 def Served (p : Profile) (a : Rail) (c : Config) (e : Action) (f : Flow) : Prop :=
   if e.isTimer then message f = none ∧ f.source = f.target ∧ payloadBytes f = 0
   else ∃ m : RMsg, message f = some m ∧ m.all_to_all = false ∧
     m.bytes.val = (p.range e.index).2 ∧ m.mtu.val = a.mtu ∧
-    RustRail.topos.rail.ServerLocality.same_server ⟨c⟩ m.source m.target = ok true ∧
+    RustRail.topos.rail.ServerLocality.same_server { profile := c } m.source m.target = ok true ∧
     (railOf c).carried (some (toSpec m)) = some (toSpec m) ∧
-    RustRail.topos.rail.ServerLocality.nvlink_message_delay_ns ⟨c⟩ m.bytes 1#u64 m.mtu =
+    RustRail.topos.rail.ServerLocality.nvlink_message_delay_ns { profile := c } m.bytes 1#u64 m.mtu =
       ok (some (NvlsProof.word64 (a.service m.bytes.val))) ∧
     ∀ fs, (railOf c).delayOf fs (toSpec m) = some (a.service m.bytes.val)
 
@@ -65,7 +67,7 @@ theorem exact_transfer (h : Setup p a key stamp S) (he : e ∈ p.actions)
 theorem wire_delay (fabric : Fabric a key c) (hp : Positive c)
     (m : RMsg) (wire : m.all_to_all = false) (mtu : m.mtu.val = a.mtu)
     (pos : 0 < a.mtu) (size : 0 < m.bytes.val) (bounded : a.service m.bytes.val < 2^64) :
-    RustRail.topos.rail.ServerLocality.nvlink_message_delay_ns ⟨c⟩ m.bytes 1#u64 m.mtu =
+    RustRail.topos.rail.ServerLocality.nvlink_message_delay_ns { profile := c } m.bytes 1#u64 m.mtu =
       ok (some (NvlsProof.word64 (a.service m.bytes.val))) ∧
     ∀ fs, (railOf c).delayOf fs (toSpec m) = some (a.service m.bytes.val) := by
   have service : (railOf c).portDelay m.bytes.val 1 m.mtu.val = some (a.service m.bytes.val) := by
@@ -108,9 +110,10 @@ theorem carrier (h : Setup p a key stamp S) (ad : p.admitted a (ulist key.source
     obtain ⟨hs,ht⟩ := action_bounds h.valid he
     have ne : e.source p ≠ e.target p := fun same => wire (by rw [(local_iff h.valid he).mp same];rfl)
     obtain ⟨sep,left,right,pair⟩ := same_server ad hs ht ne
-    let m : RMsg := ⟨key.sources.val[(stage p a e).pos.rank]!,
-      key.sources.val[e.target p]!,false,stamp.collective_id,pos.rank,b,
-      key.traffic.packet_size_bytes⟩
+    let m : RMsg :=
+      { source := key.sources.val[(stage p a e).pos.rank]!, target := key.sources.val[e.target p]!
+        all_to_all := false, collective := stamp.collective_id, rank := pos.rank, bytes := b
+        mtu := key.traffic.packet_size_bytes }
     change m.source.val = _ at src
     change m.target.val = _ at dst
     simp only [List.getD_eq_getElem?_getD] at sep left right pair

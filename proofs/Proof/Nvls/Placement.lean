@@ -14,7 +14,8 @@ variable {p : Profile} {a : Rail} {total chunk rate reduce : U64} {width k h : U
 
 abbrev Raw := RustNvls.nvls.Slot
 
-def translateSlot (s : Raw) : Slot := ⟨s.channel,s.head,s.chunk,s.duration⟩
+def translateSlot (s : Raw) : Slot :=
+  { channel := s.channel, head := s.head, chunk := s.chunk, duration := s.duration }
 
 private theorem at_unique {i : Nat} {u v : Slot} (hu : At p a i u) (hv : At p a i v) :
     u = v := by
@@ -100,7 +101,7 @@ private theorem fill (valid : p.valid = true) (vals : heads.val.map (·.val) = p
       rw [hh] at iv
       obtain ⟨r,read,rv⟩ := head_read vals idx (by rw [iv]; exact Nat.mod_lt _ (heads_pos valid))
       rw [iv] at rv
-      let row : Raw := ⟨c,r,(off,bytes),dur⟩
+      let row : Raw := { channel := c, head := r, chunk := (off,bytes), duration := dur }
       have atRow : At p a j.val (translateSlot row) :=
         ⟨by rw [hw] at cv; exact cv,rv,pair,durEq⟩
       have room : out.val.length < Usize.max := by

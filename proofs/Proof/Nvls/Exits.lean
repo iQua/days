@@ -52,7 +52,8 @@ theorem steps_in_order (n h : Nat) (hh : h < n) :
       intro i _ _
       simp [Nat.add_comm]
 
-def mark (o : U64) (n : U32) : Stamp := ⟨o,0#u64,o,n⟩
+def mark (o : U64) (n : U32) : Stamp :=
+  { collective := o, duplicate_ordinal := 0#u64, collective_id := o, group_size := n }
 
 def label (p : Profile) (a : Rail) (nm : String) (j step : Nat) : DKey :=
   .stage nm ⟨.broadcast,a.width + j,p.head j,step⟩

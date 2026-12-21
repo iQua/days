@@ -15,7 +15,7 @@ abbrev Entries := Nat → core.result.Result Waits Unit
 def stageKey (p : Profile) (a : Rail) (stamp : Stamp) (e : Action) : SKey :=
   let pos := nvlsPosition p a.width e
   .Collective stamp.collective stamp.duplicate_ordinal
-    ⟨phaseOf pos.phase, u32 pos.channel, u32 pos.rank, u32 pos.step⟩
+    { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step }
 
 def WaitsFor (p : Profile) (a : Rail) (stamp : Stamp) (ent : Entries) (e : Action)
     (w : Waits) : Prop :=

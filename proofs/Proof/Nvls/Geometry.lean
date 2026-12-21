@@ -41,7 +41,7 @@ structure Setup (p : Profile) (a : Rail) (key : Key) (stamp : Stamp) (S : U64) :
   gid : stamp.collective_id.val < 2^30
 
 def stampOf (key : Key) (o d i : U64) : Stamp :=
-  ⟨o, d, i, UScalar.cast .U32 key.flow_count⟩
+  { collective := o, duplicate_ordinal := d, collective_id := i, group_size := UScalar.cast .U32 key.flow_count }
 
 variable {p : Profile} {a : Rail} {key : Key} {stamp : Stamp} {S : U64}
 
