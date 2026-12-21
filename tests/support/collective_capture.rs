@@ -11,10 +11,11 @@ use serde_json::json;
 
 pub fn capture(fixture: &str, expected: usize, replay: bool) -> serde_json::Value {
     let (image, inputs) = compile_config_with_witnesses(fixture).unwrap();
-    let result = if replay {
-        run_scalar_with_witnesses(&image, None).unwrap().0
+    let (result, tables) = if replay {
+        let (result, witnesses) = run_scalar_with_witnesses(&image, None).unwrap();
+        (result, Some(witnesses))
     } else {
-        run_scalar(&image, None).unwrap()
+        (run_scalar(&image, None).unwrap(), None)
     };
     assert!(result.pending_events.is_empty());
     let mut finished = 0;
@@ -65,9 +66,14 @@ pub fn capture(fixture: &str, expected: usize, replay: bool) -> serde_json::Valu
                 ],
             };
             let carrier = match generator.kind {
-                FlowGeneratorKind::Tcp(t) => [0, t.total_bytes, t.mss_bytes],
-                FlowGeneratorKind::Roce(r) => [1, r.pacer.total_bytes, r.pacer.mtu_bytes],
-                FlowGeneratorKind::Constant(_) => [2, 0, 0],
+                FlowGeneratorKind::Tcp(t) => vec![0, t.total_bytes, t.mss_bytes],
+                FlowGeneratorKind::Roce(r) => vec![1, r.pacer.total_bytes, r.pacer.mtu_bytes],
+                FlowGeneratorKind::Constant(c) => match stage.role {
+                    StageRole::Compute(_) => vec![2, 0, 0],
+                    StageRole::Collective(_) => {
+                        vec![3, c.packet_size_bytes, c.interval_ns, c.first_departure_ns]
+                    }
+                },
                 other => panic!("unexpected carrier {other:?}"),
             };
             let d = stage.dependencies;
@@ -89,7 +95,7 @@ pub fn capture(fixture: &str, expected: usize, replay: bool) -> serde_json::Valu
     let mut groups = inputs.groups_csv.lines();
     let header = groups.next().unwrap();
     let mut value = json!({"groups": groups.collect::<Vec<_>>(), "rows": rows.into_values().collect::<Vec<_>>()});
-    if replay {
+    if let Some(tables) = tables {
         let transitions = result.diagnostics.unwrap().mechanism_transitions;
         value["progress_csv"] = collective_transitions_csv(&transitions, &image)
             .unwrap()
@@ -102,6 +108,14 @@ pub fn capture(fixture: &str, expected: usize, replay: bool) -> serde_json::Valu
             .into();
         value["groups_header"] = header.into();
         value["messages_csv"] = inputs.stages_csv.into();
+        value["rail_csv"] = inputs.rail_csv.into();
+        value["routing_csv"] = inputs.routing.to_csv().into();
+        value["channels_csv"] = tables.channels.into();
+        value["flows_csv"] = tables.flows.into();
+        value["links_csv"] = tables.links.into();
+        value["stages_csv"] = tables.stages.into();
+        value["seed"] = image.seed.into();
+        value["stop_time_ns"] = image.stop_time_ns.into();
     }
     value
 }

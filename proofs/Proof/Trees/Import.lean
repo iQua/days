@@ -1,5 +1,6 @@
 import Proof.Trees.Validation
 import Proof.Recursive.Layout
+import Proof.Hierarchy.Final
 
 /-!
 # Import validation of a tree schedule
@@ -529,13 +530,33 @@ def Completing (s : image.CollectiveStageIdentity) : Prop :=
     s.phase = .AllGather ∧ 2^s.step.val = s.group_size.val
   | .RecursiveReduceScatter =>
     s.phase = .ReduceScatter ∧ 2^s.step.val = s.group_size.val
+  | .HierarchicalAllReduce =>
+    let g := s.channel.val % 65536
+    s.phase = .AllGather ∧ 0 < g ∧ s.step.val + 2 = g + s.group_size.val / g
   | .AllToAll | .SendRecv | .TreeAllReduce => True
+
+open scoped Classical in
+private theorem hierarchy_final (s : image.CollectiveStageIdentity) :
+    validate.hierarchy.complete s =
+      ok (decide (s.phase = .AllGather ∧ 0 < s.channel.val % 65536 ∧
+        s.step.val + 2 = s.channel.val % 65536 + s.group_size.val / (s.channel.val % 65536))) := by
+  have fin := HierarchyProof.final_step s.step s.group_size s.channel
+  obtain ⟨g,rem,_⟩ := success (U32.rem_spec s.channel (y := 65536#u32) (by decide))
+  simp only [rem,bind_ok] at fin
+  cases hp : s.phase <;>
+    simp [validate.hierarchy.complete,rem,hp,lift]
+  simpa using fin
 
 theorem completion_stage_iff (s : image.CollectiveStageIdentity) :
     ∃ b, validate.is_completion_stage s = ok b ∧ (b = true ↔ Completing s) := by
   have h := U32.checked_add_bv_spec s.step 1#u32
   have hu : s.group_size.val ≤ U32.max := by scalar_tac
-  cases ha : s.algorithm <;> cases hp : s.phase <;>
+  cases ha : s.algorithm
+  case HierarchicalAllReduce =>
+    classical
+    simp only [validate.is_completion_stage, ha, Completing, hierarchy_final]
+    exact ⟨_,rfl,decide_eq_true_iff⟩
+  all_goals cases hp : s.phase <;>
     simp only [validate.is_completion_stage, ha, hp, Completing, lift,
       validate.recursive.complete, RecursiveProof.final_step, bind_ok, ↓reduceIte,
       Bool.false_eq_true] <;> simp
@@ -649,10 +670,10 @@ theorem ordinary_entry_refines (s : image.CollectiveStageIdentity) :
       s.algorithm = .AllToAll ∨ s.algorithm = .SendRecv ∨
       (s.step.val = 1 ∧ (s.algorithm = .AllGather ∨ s.algorithm = .ReduceScatter ∨
         s.algorithm = .RecursiveAllGather ∨
-        (s.algorithm = .RingAllReduce ∨ s.algorithm = .RecursiveReduceScatter ∨
+        (s.algorithm = .RingAllReduce ∨ s.algorithm = .HierarchicalAllReduce ∨ s.algorithm = .RecursiveReduceScatter ∨
           s.algorithm = .RecursiveAllReduce) ∧ s.phase = .ReduceScatter)))) := by
   have he : s.step = 1#u32 ↔ s.step.val = 1 := by rw [UScalar.eq_equiv]; rfl
-  cases ha : s.algorithm <;> simp [validate.trees.ordinary_entry,
+  cases ha : s.algorithm <;> cases hp : s.phase <;> simp [validate.trees.ordinary_entry, hp,
     validate.recursive.entry, ha, he]
   all_goals cases s.phase <;> by_cases hs : s.step.val = 1 <;> simp [hs]
 

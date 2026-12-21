@@ -98,7 +98,7 @@ private theorem coll_ok {q : Group} {C : CollectiveSpec.Collective} {k : Collect
     (after : afterNamesOf k.after = q.after) : CollOk q C k layout S := by
   have ch : channelsOf k = [] := by simp [channelsOf, h.shape]
   refine ⟨⟨hs, by omega, len, by simp [ch], by simp [ch], by simp [ch], ?_, ?_, ?_⟩,
-    spec, ?_, hosts, after, by simp [ha], by simp [ha], fun _ => TreeProof.completion_spec h ha hs ht, by simp [ha]⟩
+    spec, ?_, hosts, after, by simp [ha], by simp [ha], fun _ => TreeProof.completion_spec h ha hs ht, by simp [ha], by simp [ha]⟩
   · simp [h.algorithm, algOf, CollectiveSpec.Algorithm.standard]
   · simp [h.algorithm]
   · exact (Nat.mul_le_mul small small).trans (le_trans (by decide) usize_ge)

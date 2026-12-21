@@ -3,6 +3,7 @@
 mod control;
 mod credit;
 mod dcqcn;
+mod hierarchy;
 mod inventory;
 mod pacing;
 mod parked;
@@ -3426,10 +3427,23 @@ fn validate_collective_partitions(
     }
 
     let mut check_group_exits = false;
+    let mut hierarchy_width = 0;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
             check_group_exits = true;
             trees::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
+            check_group_exits = true;
+            hierarchy_width = hierarchy::check(
+                image,
+                index,
+                positions,
+                *collective_id,
+                state,
+                hierarchy_width,
+            )?;
             continue;
         }
         if crate::recursive::selected(state.shape.algorithm) {
@@ -3827,6 +3841,7 @@ fn validate_collective_stage(
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
+        Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
                 && collective.channel_policy == Channels::Tree
@@ -3857,9 +3872,18 @@ fn validate_collective_stage(
                     )
             }
             Channels::Channels => collective.chunk_policy == Chunk::UniformFloor,
-            Channels::AllPairs | Channels::Pair | Channels::Tree | Channels::Recursive => false,
+            Channels::AllPairs
+            | Channels::Pair
+            | Channels::Tree
+            | Channels::Recursive
+            | Channels::Hierarchy => false,
         })
-        && (ring || collective.channel == 0 || collective.algorithm == Algorithm::TreeAllReduce);
+        && (ring
+            || collective.channel == 0
+            || matches!(
+                collective.algorithm,
+                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce
+            ));
     if !consistent {
         return Err(ValidationError::new(format!(
             "flow {:?} collective policy or phase is inconsistent with its algorithm",
@@ -3895,6 +3919,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::HierarchicalAllReduce {
+        return if hierarchy::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // The prior ring and its source depend on the admitted dimensions.
+            Ok(())
+        };
+    }
     if crate::recursive::selected(collective.algorithm) {
         return if recursive::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4417,10 +4449,11 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// The final exchange of a ring or recursive group, any all-to-all pair, or a send/recv.
+/// The final exchange of a ring, hierarchy or recursive group, any all-to-all pair, or a send/recv.
 /// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
+        crate::CollectiveAlgorithm::HierarchicalAllReduce => hierarchy::complete(&stage),
         crate::CollectiveAlgorithm::RecursiveAllReduce
         | crate::CollectiveAlgorithm::RecursiveReduceScatter
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
