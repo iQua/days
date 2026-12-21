@@ -142,7 +142,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"feature = "metal-test-hooks""#,
-        count: 22,
+        count: 21,
         purpose: "Metal test hooks force either days_round pipeline, inject a panic after execution, exercise worklist compaction and record peak occupancy of streams, remote staging and queues",
     },
     AllowedFeatureGate {
@@ -258,6 +258,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,
         purpose: "Suppress dead-code warnings for credit packing and readback when host-only builds need just the sizing helpers",
+    },
+    AllowedFeatureGate {
+        path: "device_hpcc.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "Suppress dead-code warnings for HPCC packing and readback when host-only builds need just the sizing helpers",
     },
     AllowedFeatureGate {
         path: "device_pfc.rs",
@@ -412,6 +418,11 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
     "start_roce_stage",
+    // HPCC queue-pair transitions use the same keyed lookups through the counted view.
+    "host_hpcc_pacing_timer",
+    "host_hpcc_feedback_arrival",
+    "host_hpcc_timeout",
+    "host_hpcc_data_arrival",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
     "host_pfc_remote_arrival",

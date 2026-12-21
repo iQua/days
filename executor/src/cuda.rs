@@ -5200,15 +5200,14 @@ impl CudaBuffers {
     /// Upload `plan` and append the optional partition data as the thirtieth plane.
     fn upload(
         stream: &std::sync::Arc<CudaStream>,
-        plan: CudaPlan,
+        mut plan: CudaPlan,
         provisioning: CudaProvisioning,
         partition: Option<Vec<u64>>,
     ) -> Result<Self, CudaError> {
         // Test hooks append one zeroed RESUME counter row per LP to `scheduler_state`.
         // Parameter word 34 records the start of these rows.
         #[cfg(feature = "cuda-test-hooks")]
-        let mut plan = {
-            let mut plan = plan;
+        {
             let offset = plan.scheduler_state.len();
             plan.scheduler_state.resize(
                 offset
@@ -5231,10 +5230,7 @@ impl CudaBuffers {
             );
             plan.stream_state.extend(region);
             plan.params[PARAM_MERGE_AUDIT_OFFSET] = merge_audit_offset as u64;
-            plan
-        };
-        #[cfg(not(feature = "cuda-test-hooks"))]
-        let mut plan = plan;
+        }
         let hpcc_offset = plan.hpcc_offset;
         if let Some(offset) = hpcc_offset {
             plan.params.push(offset as u64);
