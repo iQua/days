@@ -312,7 +312,8 @@ fn smallest_width_via_load_fixture_lowers_and_truncates_pending_tail() {
                     FlowGeneratorKind::Tcp(_)
                     | FlowGeneratorKind::Rate(_)
                     | FlowGeneratorKind::Dcqcn(_)
-                    | FlowGeneratorKind::Roce(_) => {
+                    | FlowGeneratorKind::Roce(_)
+                    | FlowGeneratorKind::Swift(_) => {
                         panic!("fixture uses constant generators")
                     }
                 };

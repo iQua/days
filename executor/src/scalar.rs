@@ -12,6 +12,7 @@ mod round_robin;
 mod source;
 mod sp;
 mod stage;
+mod swift;
 mod switch;
 mod tcp;
 pub(crate) mod wfq;
@@ -502,6 +503,8 @@ struct HostView<'a> {
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// Target-owned RoCE queue-pair receivers, read by binary search on the flow (never scanned).
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
+    /// Target-owned Swift queue-pair receivers, read by binary search on the flow.
+    swift_receivers: &'a mut Option<Box<crate::SwiftHostReceivers>>,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -952,7 +955,36 @@ pub(crate) fn run_scalar_events<'image>(
 /// Select the pop at compile time. Passing the hot method as a function item to both
 /// ordinary loops leaves an out-of-line Fn shim on each dispatch. Capture keeps its
 /// original pop, shared with the round executors.
+/// Returns whether `image` contains any Swift generator, receiver, or packet.
+/// Checked once per run so non-Swift runs specialize to the zero-cost `HAS_SWIFT = false` loop.
+pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
+    swift::image_has_swift(image)
+}
+
 fn run_scalar_event_loop<'image, const HOT_POP: bool>(
+    image: &'image SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
+    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    if image_has_swift(image) {
+        run_scalar_event_loop_inner::<HOT_POP, true>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            after_dispatch,
+        )
+    } else {
+        run_scalar_event_loop_inner::<HOT_POP, false>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            after_dispatch,
+        )
+    }
+}
+
+fn run_scalar_event_loop_inner<'image, const HOT_POP: bool, const HAS_SWIFT: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
@@ -973,7 +1005,7 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
             events.pop()
         }?
         .expect("peek_min_time_ns established a pending event");
-        transitions.dispatch(event, &mut children)?;
+        transitions.dispatch_inner::<HAS_SWIFT>(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
@@ -1104,6 +1136,14 @@ struct HostEntry {
     index: HostStageSlot,
 }
 
+/// CPU host LP holding Swift generators: keeps the 130-entry config-time scaling tables out of
+/// non-Swift `HostEntry` allocations so non-Swift runs pay zero bytes and zero allocations.
+struct SwiftHostEntry {
+    entry: HostEntry,
+    tables: Vec<Option<crate::swift::SwiftScaleTable>>,
+    positions: Vec<usize>,
+}
+
 /// Every host's semantic state, and the stage index derived from each, held by the Scalar LP as
 /// two parallel tables.
 struct HostTables {
@@ -1112,6 +1152,13 @@ struct HostTables {
     /// Keyed views of each state's generator and TCP-receiver tables, by state slot; derived on
     /// construction and never serialized.
     indices: Vec<HostStageSlot>,
+}
+
+/// Scalar LP holding Swift generators: keeps config-time scaling tables out of non-Swift runs.
+struct SwiftHostTables {
+    tables: HostTables,
+    swift_tables: Vec<Vec<Option<crate::swift::SwiftScaleTable>>>,
+    swift_positions: Vec<Vec<usize>>,
 }
 
 /// The hosts a `TransitionState` owns, with their stage indices, shaped for the executor that owns
@@ -1125,10 +1172,14 @@ struct HostTables {
 enum HostStore {
     /// A switch LP of the CPU executor.
     Empty,
-    /// A host LP of the CPU executor.
+    /// A host LP of the CPU executor without Swift generators.
     Local(Box<HostEntry>),
-    /// The Scalar executor's LP.
+    /// The Scalar executor's LP without Swift generators.
     Table(Box<HostTables>),
+    /// A host LP of the CPU executor with at least one Swift generator.
+    LocalSwift(Box<SwiftHostEntry>),
+    /// The Scalar executor's LP with at least one Swift generator.
+    TableSwift(Box<SwiftHostTables>),
 }
 
 impl HostStore {
@@ -1138,13 +1189,45 @@ impl HostStore {
             .iter()
             .map(|state| HostStageSlot::build(state, joins))
             .collect();
-        Self::Table(Box::new(HostTables { states, indices }))
+        let has_swift = states.iter().any(swift::host_has_swift);
+        let tables = HostTables { states, indices };
+        if has_swift {
+            let swift_tables = tables
+                .states
+                .iter()
+                .map(swift::build_host_swift_tables)
+                .collect();
+            let swift_positions = tables
+                .states
+                .iter()
+                .map(swift::host_swift_positions)
+                .collect();
+            Self::TableSwift(Box::new(SwiftHostTables {
+                tables,
+                swift_tables,
+                swift_positions,
+            }))
+        } else {
+            Self::Table(Box::new(tables))
+        }
     }
 
     /// A CPU host LP's store: its one host and the index built from it.
     fn local(state: HostState, joins: &[FlowId]) -> Self {
         let index = HostStageSlot::build(&state, joins);
-        Self::Local(Box::new(HostEntry { state, index }))
+        let has_swift = swift::host_has_swift(&state);
+        let entry = HostEntry { state, index };
+        if has_swift {
+            let tables = swift::build_host_swift_tables(&entry.state);
+            let positions = swift::host_swift_positions(&entry.state);
+            Self::LocalSwift(Box::new(SwiftHostEntry {
+                entry,
+                tables,
+                positions,
+            }))
+        } else {
+            Self::Local(Box::new(entry))
+        }
     }
 
     /// The host states and their indices, as parallel slices indexed by state slot.
@@ -1156,6 +1239,11 @@ impl HostStore {
                 std::slice::from_ref(&entry.index),
             ),
             Self::Table(tables) => (&tables.states, &tables.indices),
+            Self::LocalSwift(swift) => (
+                std::slice::from_ref(&swift.entry.state),
+                std::slice::from_ref(&swift.entry.index),
+            ),
+            Self::TableSwift(swift) => (&swift.tables.states, &swift.tables.indices),
         }
     }
 
@@ -1171,6 +1259,46 @@ impl HostStore {
                 let HostTables { states, indices } = &mut **tables;
                 (states, indices)
             }
+            Self::LocalSwift(swift) => {
+                let HostEntry { state, index } = &mut swift.entry;
+                (std::slice::from_mut(state), std::slice::from_mut(index))
+            }
+            Self::TableSwift(swift) => {
+                let HostTables { states, indices } = &mut swift.tables;
+                (states, indices)
+            }
+        }
+    }
+
+    /// The config-time Swift scaling table for `(state_slot, generator_position)`.
+    fn swift_table(
+        &self,
+        state_slot: usize,
+        generator_position: usize,
+    ) -> Option<&crate::swift::SwiftScaleTable> {
+        match self {
+            Self::LocalSwift(swift) if state_slot == 0 => {
+                swift.tables.get(generator_position)?.as_ref()
+            }
+            Self::TableSwift(swift) => swift
+                .swift_tables
+                .get(state_slot)?
+                .get(generator_position)?
+                .as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Swift generator positions owned by `state_slot`, in canonical generator order.
+    fn swift_positions(&self, state_slot: usize) -> &[usize] {
+        match self {
+            Self::LocalSwift(swift) if state_slot == 0 => &swift.positions,
+            Self::TableSwift(swift) => swift
+                .swift_positions
+                .get(state_slot)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            _ => &[],
         }
     }
 
@@ -1178,7 +1306,8 @@ impl HostStore {
     fn into_local_state(self) -> Option<HostState> {
         match self {
             Self::Local(entry) => Some(entry.state),
-            Self::Empty | Self::Table(_) => None,
+            Self::LocalSwift(swift) => Some(swift.entry.state),
+            Self::Empty | Self::Table(_) | Self::TableSwift(_) => None,
         }
     }
 
@@ -1188,6 +1317,8 @@ impl HostStore {
             Self::Empty => Vec::new(),
             Self::Local(entry) => vec![entry.state],
             Self::Table(tables) => tables.states,
+            Self::LocalSwift(swift) => vec![swift.entry.state],
+            Self::TableSwift(swift) => swift.tables.states,
         }
     }
 }
@@ -1953,6 +2084,18 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        if image_has_swift(self.image) {
+            self.dispatch_inner::<true>(event, children)
+        } else {
+            self.dispatch_inner::<false>(event, children)
+        }
+    }
+
+    pub(crate) fn dispatch_inner<const HAS_SWIFT: bool>(
+        &mut self,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         let node = self.node(event.target)?;
         let handler = resolve_transition(node.kind, event.kind).ok_or(
             ExecutionError::UnsupportedTransition {
@@ -1964,20 +2107,24 @@ impl<'image> TransitionState<'image> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
-            TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
+            TransitionHandler::HostTxReady => {
+                self.host_tx_ready::<HAS_SWIFT>(node, event, children)
+            }
             TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival::<HAS_SWIFT>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
                 self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout(node, event, children)
+                self.host_retransmission_timeout::<HAS_SWIFT>(node, event, children)
             }
-            TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
+            TransitionHandler::HostPacingTimer => {
+                self.host_pacing_timer::<HAS_SWIFT>(node, event, children)
+            }
         }
     }
 
@@ -2049,6 +2196,7 @@ impl<'image> TransitionState<'image> {
             received_packets,
             pfc,
             roce_receivers,
+            swift_receivers,
             ..
         } = state;
         let view = HostView {
@@ -2067,6 +2215,7 @@ impl<'image> TransitionState<'image> {
             egress_link: *egress_link,
             pfc,
             roce_receivers,
+            swift_receivers,
         };
         Ok((view, index))
     }
@@ -2391,6 +2540,23 @@ impl<'image> TransitionState<'image> {
             Some(_) => Err(ExecutionError::UnknownNode(node.id)),
             None => Ok(node.state_slot as usize),
         }
+    }
+
+    fn swift_scale_table(
+        &self,
+        node: NodeDescriptor,
+        position: usize,
+    ) -> Result<Option<crate::swift::SwiftScaleTable>, ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        Ok(self.hosts.swift_table(slot, position).copied())
+    }
+
+    fn swift_generator_positions(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<Vec<usize>, ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        Ok(self.hosts.swift_positions(slot).to_vec())
     }
 
     #[cfg(debug_assertions)]
@@ -3389,6 +3555,7 @@ fn apply_generator_feedback(
         FlowGeneratorKind::Rate(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Dcqcn(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Roce(_) => Ok(GeneratorFeedbackAction::None),
+        FlowGeneratorKind::Swift(_) => Ok(GeneratorFeedbackAction::None),
     }
 }
 
@@ -3688,8 +3855,9 @@ mod tests {
                         }],
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: crate::DcqcnReceivers::new(),
                         roce_receivers: None,
+                        swift_receivers: None,
                         pfc: None,
                         next_origin_seq: 1,
                         next_payload_seq: 1,
@@ -3705,7 +3873,7 @@ mod tests {
                         generators: Vec::new(),
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: crate::DcqcnReceivers::new(),
                         roce_receivers: Some(Box::new([crate::RoceReceiverState {
                             flow,
                             total_bytes,
@@ -3717,6 +3885,7 @@ mod tests {
                             last_nack: None,
                             duplicate_ack: false,
                         }])),
+                        swift_receivers: None,
                         pfc: None,
                         next_origin_seq: 0,
                         next_payload_seq: 0,
@@ -3907,7 +4076,13 @@ impl TransitionState<'_> {
         if event.kind == EventKind::RemoteArrival {
             self.stage_probe.note_dispatch();
             match node.kind {
-                NodeKind::Host => self.host_remote_arrival(node, event, children, tap),
+                NodeKind::Host => {
+                    if image_has_swift(self.image) {
+                        self.host_remote_arrival::<true>(node, event, children, tap)
+                    } else {
+                        self.host_remote_arrival::<false>(node, event, children, tap)
+                    }
+                }
                 NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
             }
         } else {

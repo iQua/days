@@ -281,7 +281,9 @@ impl PlannerCapacityContext {
                             dcqcn.rate.packet_size_bytes,
                         )
                     }
-                    FlowGeneratorKind::Roce(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
+                    FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+                        crate::device_sizing::ROCE_MIN_PACKET_BYTES
+                    }
                 };
                 // A compute stage's generator is a timer: it sources no packet.
                 if !is_compute_timer_generator(generator.kind) {
@@ -571,6 +573,25 @@ impl PlannerCapacityContext {
         })
     }
 
+    /// Whether the flow's source generator is a Swift delay-based RoCE queue pair.
+    pub(crate) fn swift_generator(&self, image: &SimulationImage, flow: usize) -> bool {
+        #[cfg(any(test, feature = "planner-test-hooks"))]
+        if self.mode == PlannerCapacityMode::Legacy {
+            return image
+                .host_states
+                .iter()
+                .flat_map(|state| &state.generators)
+                .find(|generator| generator.flow.0 as usize == flow)
+                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)));
+        }
+        self.flow_to_generator[flow].is_some_and(|location| {
+            matches!(
+                image.host_states[location.host].generators[location.generator].kind,
+                FlowGeneratorKind::Swift(_)
+            )
+        })
+    }
+
     pub(crate) fn tcp_generator(
         &self,
         image: &SimulationImage,
@@ -586,7 +607,8 @@ impl PlannerCapacityContext {
             FlowGeneratorKind::Constant(_)
             | FlowGeneratorKind::Rate(_)
             | FlowGeneratorKind::Dcqcn(_)
-            | FlowGeneratorKind::Roce(_) => None,
+            | FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_) => None,
         }
     }
 
@@ -811,7 +833,12 @@ pub(crate) fn scheduler_words(
                     let pairs = host
                         .generators
                         .iter()
-                        .filter(|g| matches!(g.kind, FlowGeneratorKind::Roce(_)))
+                        .filter(|g| {
+                            matches!(
+                                g.kind,
+                                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_)
+                            )
+                        })
                         .count();
                     words = words
                         .saturating_add(row_words + 1 + 8 * parked_bitset_words(pairs))
@@ -990,8 +1017,12 @@ impl PlannerCapacityContext {
             .flatten()
             .filter(|receiver| owns_target(receiver.flow.0 as usize))
             .count();
+        let swift =
+            crate::device_sizing::swift_region_words_filtered(image, &owns_source, &owns_target)
+                .map_err(|e| e.to_string())?;
         let total_words = roce
             .checked_mul(crate::device_sizing::ROCE_RECEIVER_WORDS)
+            .and_then(|n| n.checked_add(swift))
             .and_then(|n| n.checked_add(stages))
             .and_then(|n| n.checked_add(packed_words))
             .ok_or("TCP state plane overflows usize")?;
@@ -1042,7 +1073,9 @@ fn precompute_minimum_packet_sizes(
                     dcqcn.rate.packet_size_bytes,
                 )
             }
-            FlowGeneratorKind::Roce(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+                crate::device_sizing::ROCE_MIN_PACKET_BYTES
+            }
         };
         if !is_compute_timer_generator(generator.kind) {
             update_minimum_packet_size(&mut minimums[flow][0], size);
@@ -1061,7 +1094,9 @@ fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     match kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.ack_size_bytes),
         FlowGeneratorKind::Dcqcn(dcqcn) => Some(dcqcn.cnp_size_bytes),
-        FlowGeneratorKind::Roce(_) => Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES),
+        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+            Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES)
+        }
         FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
     }
 }
@@ -1168,7 +1203,7 @@ fn legacy_minimum_packet_size(
                                     dcqcn.rate.packet_size_bytes,
                                 )
                             }
-                            FlowGeneratorKind::Roce(_) => {
+                            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
                                 crate::device_sizing::ROCE_MIN_PACKET_BYTES
                             }
                         })
@@ -1192,7 +1227,8 @@ fn legacy_tcp_generator(image: &SimulationImage, flow: usize) -> Option<TcpGener
             FlowGeneratorKind::Constant(_)
             | FlowGeneratorKind::Rate(_)
             | FlowGeneratorKind::Dcqcn(_)
-            | FlowGeneratorKind::Roce(_) => None,
+            | FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_) => None,
         })
 }
 
@@ -1398,14 +1434,17 @@ pub(crate) fn observation_packet_counts(
                     None
                 }
             }
-            FlowGeneratorKind::Tcp(_) => {
+            FlowGeneratorKind::Tcp(_) | FlowGeneratorKind::Swift(_) => {
                 emissions[flow] = None;
                 None
             }
         };
         if matches!(
             generator.kind,
-            FlowGeneratorKind::Tcp(_) | FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_)
+            FlowGeneratorKind::Tcp(_)
+                | FlowGeneratorKind::Dcqcn(_)
+                | FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Swift(_)
         ) {
             feedback_per_packet[flow] = feedback_per_packet[flow].saturating_add(1);
         }
@@ -1552,8 +1591,9 @@ mod tests {
             generators: vec![],
             stages: vec![],
             tcp_receivers: vec![],
-            dcqcn_receivers: vec![],
+            dcqcn_receivers: crate::DcqcnReceivers::new(),
             roce_receivers: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,

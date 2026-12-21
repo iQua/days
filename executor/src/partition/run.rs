@@ -502,6 +502,15 @@ fn run_with_exchange(
                         )
                         .into());
                     }
+                    if crate::device_mechanism::mechanism_flags(image)
+                        & crate::device_mechanism::MECHANISM_SWIFT
+                        != 0
+                    {
+                        return Err(crate::cuda::CudaError::Validation(
+                            "partitioned CUDA does not support Swift delay-based RoCE".into(),
+                        )
+                        .into());
+                    }
                     device_retry = Some(DeviceRetry::new(*cuda)?);
                 }
             },

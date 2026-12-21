@@ -1097,6 +1097,7 @@ struct CpuLp<'image> {
     transitions: TransitionState<'image>,
     futures: FutureEvents,
     pinned_packets: BTreeSet<PayloadId>,
+    has_swift: bool,
 }
 
 impl CpuLp<'_> {
@@ -1130,6 +1131,42 @@ impl CpuLp<'_> {
     /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
     fn drain_with(
+        &mut self,
+        scratch: &mut DrainScratch,
+        exclusive_horizon_ns: u128,
+        outbox_capacity: Option<usize>,
+        fault: Option<CpuFaultInjection>,
+        worker: usize,
+        round: u64,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
+    ) -> Result<LpRoundWork, ExecutionError> {
+        if self.has_swift {
+            self.drain_loop::<true>(
+                scratch,
+                exclusive_horizon_ns,
+                outbox_capacity,
+                fault,
+                worker,
+                round,
+                #[cfg(feature = "viz")]
+                tap,
+            )
+        } else {
+            self.drain_loop::<false>(
+                scratch,
+                exclusive_horizon_ns,
+                outbox_capacity,
+                fault,
+                worker,
+                round,
+                #[cfg(feature = "viz")]
+                tap,
+            )
+        }
+    }
+
+    #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
+    fn drain_loop<const HAS_SWIFT: bool>(
         &mut self,
         scratch: &mut DrainScratch,
         exclusive_horizon_ns: u128,
@@ -1186,7 +1223,8 @@ impl CpuLp<'_> {
                 None
             };
             #[cfg(not(feature = "viz"))]
-            self.transitions.dispatch(event, children)?;
+            self.transitions
+                .dispatch_inner::<HAS_SWIFT>(event, children)?;
             #[cfg(feature = "viz")]
             tap.dispatch(&mut self.transitions, self.node, event, children)?;
             if let Some(packet) = preserved_packet {
@@ -4013,6 +4051,7 @@ fn build_owned_lps<'image>(
         }
     }
 
+    let has_swift = crate::scalar::image_has_swift(image);
     let lps = image
         .nodes
         .iter()
@@ -4032,6 +4071,7 @@ fn build_owned_lps<'image>(
                 )?,
                 futures: std::mem::take(&mut futures[lp_slot]),
                 pinned_packets: std::mem::take(&mut pinned_packets[lp_slot]),
+                has_swift,
             })
         })
         .collect::<Result<Vec<_>, ExecutionError>>()?;
@@ -4187,6 +4227,10 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
             FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
             FlowGeneratorKind::Roce(roce) => roce.pacer.pacing_interval_ns,
+            FlowGeneratorKind::Swift(swift) => {
+                let packets = swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)).max(1);
+                image.stop_time_ns.max(1).div_ceil(packets)
+            }
         };
         let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
             continue;
@@ -4424,7 +4468,8 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     })
 }
 
-/// Every RoCE queue pair's pacing token, with the LP slot of the pair's source.
+/// Every RoCE/Swift queue pair's pacing token (on its source LP) and Swift drain token
+/// (on its target LP).
 fn queue_pair_tokens(image: &SimulationImage) -> BTreeMap<PayloadId, usize> {
     let mut tokens = BTreeMap::new();
     for owner in &image.nodes {
@@ -4438,8 +4483,19 @@ fn queue_pair_tokens(image: &SimulationImage) -> BTreeMap<PayloadId, usize> {
             continue;
         };
         for generator in state.generators.iter() {
-            if let crate::FlowGeneratorKind::Roce(roce) = generator.kind {
-                tokens.insert(roce.pacing_timer_payload, lp_slot);
+            match generator.kind {
+                crate::FlowGeneratorKind::Roce(roce) => {
+                    tokens.insert(roce.pacing_timer_payload, lp_slot);
+                }
+                crate::FlowGeneratorKind::Swift(swift) => {
+                    tokens.insert(swift.pacing_timer_payload, lp_slot);
+                }
+                _ => {}
+            }
+        }
+        if let Some(swift) = state.swift_receivers.as_deref() {
+            for receiver in swift.receivers.iter() {
+                tokens.insert(receiver.drain_timer_payload, lp_slot);
             }
         }
     }
@@ -4933,8 +4989,9 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: vec![],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: crate::DcqcnReceivers::new(),
                 roce_receivers: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 3,
                 next_payload_seq: 3,
@@ -4950,8 +5007,9 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: vec![],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: crate::DcqcnReceivers::new(),
                 roce_receivers: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -4967,8 +5025,9 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: vec![],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: crate::DcqcnReceivers::new(),
                 roce_receivers: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,

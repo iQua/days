@@ -31,15 +31,17 @@ use days_executor::{
     Backend, CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy,
     CollectiveChunkPolicy, CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage,
     ConstantGenerator, CreditEgressState, CreditIngressState, DcqcnController,
-    DcqcnControllerConfig, DcqcnGenerator, DcqcnReceiverState, DropMarkPolicy, EcnRampPolicy,
-    Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
-    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor,
-    LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
-    PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl,
-    RoceGenerator, RocePacer, RoceReceiverState, ScheduledEmission, SchedulerKind, SimulationImage,
-    StageDependencies, StagePredecessors, StageRole, SwitchLinkControl, SwitchQueueState,
-    SwitchState, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState,
-    ValidatedImage, event_phase,
+    DcqcnControllerConfig, DcqcnGenerator, DcqcnReceiverState, DcqcnReceivers, DropMarkPolicy,
+    EcnRampPolicy, Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind,
+    FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus, GeneratorTermination,
+    HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor,
+    PacketKind, PayloadId, PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel,
+    RoceCongestionControl, RoceGenerator, RocePacer, RoceReceiverState, SWIFT_MAX_CWND_PACKETS,
+    SWIFT_MAX_RX_LEVEL, SWIFT_MAX_RX_PACKETS, SWIFT_MAX_TIME_NS, SWIFT_NIC_INCREASE, SWIFT_Q16,
+    ScheduledEmission, SchedulerKind, SimulationImage, StageDependencies, StagePredecessors,
+    StageRole, SwiftGenerator, SwiftHostReceivers, SwiftReceiverState, SwiftRxReservation,
+    SwitchLinkControl, SwitchQueueState, SwitchState, TcpCongestionControl, TcpDataHeader,
+    TcpGenerator, TcpReceiverState, ValidatedImage, event_phase,
 };
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
@@ -451,16 +453,38 @@ struct SourceTraffic {
     tcp: Option<SourceTcp>,
     dcqcn: Option<SourceDcqcn>,
     roce: Option<SourceRoce>,
+    swift: Option<Box<SourceSwift>>,
+}
+
+/// `[flow.traffic.swift]` configures Swift delay-based congestion control on a RoCE queue pair.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSwift {
+    base_target_ns: Option<ExactDecimal>,
+    hop_ns: Option<ExactDecimal>,
+    flow_scale_ns: Option<ExactDecimal>,
+    min_cwnd_packets: Option<ExactDecimal>,
+    max_cwnd_packets: Option<u64>,
+    initial_cwnd_packets: Option<ExactDecimal>,
+    ai: Option<ExactDecimal>,
+    beta: Option<ExactDecimal>,
+    max_cut: Option<ExactDecimal>,
+    ema_alpha: Option<ExactDecimal>,
+    rx_packets: Option<u64>,
+    rx_bytes: Option<u64>,
+    rx_service_gbps: Option<ExactDecimal>,
+    rx_target: Option<u8>,
 }
 
 /// `[flow.traffic.roce]` configures Go-Back-N recovery and congestion control for a queue pair. By
 /// default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without congestion control
-/// the pair paces at the host's line rate and omits the DCQCN table.
+/// the pair paces at the host's line rate and omits the DCQCN table. With `"swift"`,
+/// `[flow.traffic.swift]` supplies Swift delay-based congestion control.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
-    /// Accept only `"dcqcn"` (default) and `"none"`. The one-byte enum fits in the table's padding
-    /// and needs no string allocation.
+    /// Accept `"dcqcn"` (default), `"none"`, or `"swift"`. The one-byte enum fits in the table's
+    /// padding and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
     /// Required: a fixed retransmission timeout, or `0` for none (NACK-only recovery: a lost last
     /// packet then stalls the queue pair for the rest of the run).
@@ -482,6 +506,7 @@ struct SourceRoce {
 enum SourceCongestionControl {
     Dcqcn,
     None,
+    Swift,
 }
 
 #[derive(Clone, Debug)]
@@ -545,7 +570,7 @@ struct SourceTcp {
     cc_algorithm: String,
     #[serde(default)]
     ecn: bool,
-    cubic: Option<SourceCubic>,
+    cubic: Option<Box<SourceCubic>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -616,6 +641,8 @@ enum RoceControlKey {
     /// No congestion control: the pacer runs at the source host's line rate, one MTU per
     /// `ceil(MTU * 8e9 / rate)` ns, resolved at lowering ([`roce_pacer`]).
     LineRate { feedback_priority: u8 },
+    /// Swift delay-based congestion control (96 B, fits inside `DcqcnTrafficKey`'s 104-B union).
+    Swift(SwiftTrafficKey),
 }
 
 impl RoceControlKey {
@@ -624,7 +651,49 @@ impl RoceControlKey {
         match self {
             Self::Dcqcn(dcqcn) => dcqcn.cnp_priority,
             Self::LineRate { feedback_priority } => feedback_priority,
+            Self::Swift(swift) => swift.feedback_priority,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct SwiftTrafficKey {
+    base_target_ns: u64,
+    hop_ns: u64,
+    flow_scale_ns: u64,
+    min_cwnd_q16: u64,
+    max_cwnd_packets: u64,
+    initial_cwnd_q16: u64,
+    rx_packets: u64,
+    rx_bytes: u64,
+    rx_service_bps: u64,
+    ai_q16: u32,
+    beta_q16: u32,
+    max_cut_q16: u32,
+    ema_q16: u32,
+    rx_target: u8,
+    feedback_priority: u8,
+}
+
+impl SwiftTrafficKey {
+    const fn seed_words(self) -> [u64; 15] {
+        [
+            self.base_target_ns,
+            self.hop_ns,
+            self.flow_scale_ns,
+            self.min_cwnd_q16,
+            self.max_cwnd_packets,
+            self.initial_cwnd_q16,
+            self.rx_packets,
+            self.rx_bytes,
+            self.rx_service_bps,
+            self.ai_q16 as u64,
+            self.beta_q16 as u64,
+            self.max_cut_q16 as u64,
+            self.ema_q16 as u64,
+            self.rx_target as u64,
+            self.feedback_priority as u64,
+        ]
     }
 }
 
@@ -1264,6 +1333,7 @@ struct HostTableCounts {
     tcp_receivers: usize,
     dcqcn_receivers: usize,
     roce_receivers: usize,
+    swift_receivers: usize,
 }
 
 /// Lowers one Days configuration file into one heterogeneous semantic image.
@@ -2436,6 +2506,17 @@ fn collective_key(
         scenario_text,
         roce_keys,
     )?;
+    if let TrafficKind::Roce(ordinal) = traffic.kind {
+        if matches!(
+            roce_key(roce_keys, ordinal).control,
+            RoceControlKey::Swift(_)
+        ) {
+            return Err(CompileError::Unsupported(
+                "Swift collective stages are not supported; use Swift on explicit flows or flow sets"
+                    .to_owned(),
+            ));
+        }
+    }
     let total_bytes = match traffic.termination {
         Termination::Bytes(total) => total,
         Termination::DurationNs(_) => 0,
@@ -3165,6 +3246,216 @@ fn long_q63(numerator: u128, denominator: u128) -> Option<u64> {
     u64::try_from(quotient).ok().filter(|&q| q <= 1 << 63)
 }
 
+/// Convert an exact decimal in `[0, max_q16 / 2^16]` to Q16.16 using integer arithmetic and
+/// ties-to-even rounding. Multiples of `2^-16` are exact.
+fn q16_decimal_literal(literal: &str, max_q16: u64, label: &str) -> Result<u64, CompileError> {
+    let literal = literal.trim();
+    let parsed = parsed_decimal(literal, label)?;
+    let out_of_range =
+        || CompileError::Invalid(format!("{label} is out of range for Q16.16, got {literal}"));
+    if parsed.negative {
+        return Err(out_of_range());
+    }
+    if parsed.digits == "0" {
+        return Ok(0);
+    }
+    if parsed.digits.len() > 19 || parsed.power < -38 {
+        return Err(CompileError::Invalid(format!(
+            "{label} `{literal}` exceeds the exact decimal precision supported for Q16.16"
+        )));
+    }
+    let digits = parsed.digits.parse::<u128>().map_err(|_| out_of_range())?;
+    let (numerator, denominator) = if parsed.power >= 0 {
+        let scale = 10_u128
+            .checked_pow(u32::try_from(parsed.power).map_err(|_| out_of_range())?)
+            .ok_or_else(out_of_range)?;
+        (digits.checked_mul(scale).ok_or_else(out_of_range)?, 1_u128)
+    } else {
+        (digits, 10_u128.pow(parsed.power.unsigned_abs() as u32))
+    };
+    let mut quotient: u128 = numerator / denominator;
+    let mut rest = numerator % denominator;
+    for _ in 0..16 {
+        rest <<= 1;
+        quotient <<= 1;
+        if rest >= denominator {
+            rest -= denominator;
+            quotient |= 1;
+        }
+    }
+    let twice = rest << 1;
+    if twice > denominator || twice == denominator && quotient & 1 == 1 {
+        quotient += 1;
+    }
+    let value = u64::try_from(quotient).map_err(|_| out_of_range())?;
+    if value > max_q16 {
+        return Err(out_of_range());
+    }
+    Ok(value)
+}
+
+fn swift_traffic_key(
+    swift: &SourceSwift,
+    mtu_bytes: u64,
+    total_bytes: u64,
+    feedback_priority: u8,
+    scenario_text: &str,
+) -> Result<SwiftTrafficKey, CompileError> {
+    let ns = |value: Option<&ExactDecimal>, default: &str, label: &str| {
+        optional_scaled_decimal(scenario_text, value, default, 1, label)
+    };
+    let q16 = |value: Option<&ExactDecimal>, default: &str, max_q16: u64, label: &str| {
+        let literal = match value {
+            Some(v) => exact_decimal_literal(scenario_text, v, label)?,
+            None => default,
+        };
+        q16_decimal_literal(literal, max_q16, label)
+    };
+
+    let base_target_ns = ns(
+        swift.base_target_ns.as_ref(),
+        "25000",
+        "Swift base_target_ns",
+    )?;
+    let hop_ns = ns(swift.hop_ns.as_ref(), "1000", "Swift hop_ns")?;
+    let flow_scale_ns = ns(swift.flow_scale_ns.as_ref(), "0", "Swift flow_scale_ns")?;
+    let max_cwnd_packets = swift.max_cwnd_packets.unwrap_or(1000);
+    if max_cwnd_packets == 0 || max_cwnd_packets > SWIFT_MAX_CWND_PACKETS {
+        return Err(CompileError::Invalid(format!(
+            "Swift `max_cwnd_packets` must be in 1..={SWIFT_MAX_CWND_PACKETS}, got {max_cwnd_packets}"
+        )));
+    }
+    if max_cwnd_packets.checked_mul(mtu_bytes).is_none() {
+        return Err(CompileError::Invalid(
+            "Swift `max_cwnd_packets * mtu_bytes` exceeds u64".to_owned(),
+        ));
+    }
+    let max_cwnd_q16 = max_cwnd_packets * SWIFT_Q16;
+    let min_cwnd_q16 = q16(
+        swift.min_cwnd_packets.as_ref(),
+        "0.001",
+        max_cwnd_q16,
+        "Swift min_cwnd_packets",
+    )?;
+    if min_cwnd_q16 == 0 || min_cwnd_q16 > max_cwnd_q16 {
+        return Err(CompileError::Invalid(
+            "Swift `min_cwnd_packets` must be strictly positive and at most `max_cwnd_packets`"
+                .to_owned(),
+        ));
+    }
+    if flow_scale_ns > 0 {
+        if min_cwnd_q16 >= max_cwnd_q16 {
+            return Err(CompileError::Invalid(
+                "Swift `flow_scale_ns > 0` requires `min_cwnd_packets < max_cwnd_packets`"
+                    .to_owned(),
+            ));
+        }
+        if days_executor::swift::sqrt_scale(min_cwnd_q16)
+            >= days_executor::swift::sqrt_scale(max_cwnd_q16)
+        {
+            return Err(CompileError::Invalid(
+                "Swift `flow_scale_ns > 0` has degenerate integer square-root scaling endpoints"
+                    .to_owned(),
+            ));
+        }
+    }
+    let initial_cwnd_q16 = q16(
+        swift.initial_cwnd_packets.as_ref(),
+        "1",
+        max_cwnd_q16,
+        "Swift initial_cwnd_packets",
+    )?;
+    if initial_cwnd_q16 < min_cwnd_q16 || initial_cwnd_q16 > max_cwnd_q16 {
+        return Err(CompileError::Invalid(
+            "Swift `initial_cwnd_packets` must be within `[min_cwnd_packets, max_cwnd_packets]`"
+                .to_owned(),
+        ));
+    }
+    let ai_max = max_cwnd_q16.min(u64::from(u32::MAX));
+    let ai_q16 = q16(swift.ai.as_ref(), "1", ai_max, "Swift ai")? as u32;
+    if ai_q16 == 0 {
+        return Err(CompileError::Invalid(
+            "Swift `ai` must be strictly positive".to_owned(),
+        ));
+    }
+    let beta_q16 = q16(swift.beta.as_ref(), "0.8", SWIFT_Q16, "Swift beta")? as u32;
+    let max_cut_q16 = q16(
+        swift.max_cut.as_ref(),
+        "0.5",
+        SWIFT_Q16 - 1,
+        "Swift max_cut",
+    )? as u32;
+    let ema_q16 = q16(
+        swift.ema_alpha.as_ref(),
+        "0.25",
+        SWIFT_Q16,
+        "Swift ema_alpha",
+    )? as u32;
+    if ema_q16 == 0 {
+        return Err(CompileError::Invalid(
+            "Swift `ema_alpha` must be in `(0, 1]`".to_owned(),
+        ));
+    }
+    let rx_packets = swift.rx_packets.unwrap_or(64);
+    if rx_packets == 0 || rx_packets > SWIFT_MAX_RX_PACKETS {
+        return Err(CompileError::Invalid(format!(
+            "Swift `rx_packets` must be in 1..={SWIFT_MAX_RX_PACKETS}, got {rx_packets}"
+        )));
+    }
+    let rx_bytes = match swift.rx_bytes {
+        Some(bytes) => bytes,
+        None => rx_packets.checked_mul(mtu_bytes).ok_or_else(|| {
+            CompileError::Invalid("Swift default `rx_packets * mtu_bytes` exceeds u64".to_owned())
+        })?,
+    };
+    if rx_bytes == 0 {
+        return Err(CompileError::Invalid(
+            "Swift `rx_bytes` must be positive".to_owned(),
+        ));
+    }
+    let rx_service_bps = optional_scaled_decimal(
+        scenario_text,
+        swift.rx_service_gbps.as_ref(),
+        "100",
+        1_000_000_000,
+        "Swift rx_service_gbps",
+    )?;
+    if rx_service_bps == 0 {
+        return Err(CompileError::Invalid(
+            "Swift `rx_service_gbps` must be positive".to_owned(),
+        ));
+    }
+    let max_pkt = mtu_bytes.min(total_bytes);
+    if days_executor::swift::rx_service_ns(max_pkt, rx_service_bps).is_none() {
+        return Err(CompileError::Invalid(
+            "Swift receiver service time exceeds u64".to_owned(),
+        ));
+    }
+    let rx_target = swift.rx_target.unwrap_or(16);
+    if rx_target == 0 || rx_target > SWIFT_MAX_RX_LEVEL {
+        return Err(CompileError::Invalid(format!(
+            "Swift `rx_target` must be in 1..={SWIFT_MAX_RX_LEVEL}, got {rx_target}"
+        )));
+    }
+    Ok(SwiftTrafficKey {
+        base_target_ns,
+        hop_ns,
+        flow_scale_ns,
+        min_cwnd_q16,
+        max_cwnd_packets,
+        initial_cwnd_q16,
+        rx_packets,
+        rx_bytes,
+        rx_service_bps,
+        ai_q16,
+        beta_q16,
+        max_cut_q16,
+        ema_q16,
+        rx_target,
+        feedback_priority,
+    })
+}
+
 /// Validates one flow's traffic options. `priority` is the flow's IEEE 802.1Q class, the default
 /// of its receiver feedback class.
 fn validate_traffic(
@@ -3188,6 +3479,12 @@ fn validate_traffic(
     {
         return Err(CompileError::Unsupported(
             "unsupported RoCE options on non-RoCE traffic; use `flow_type = \"RoCE\"`".to_owned(),
+        ));
+    }
+    if traffic.swift.is_some() && !matches!(flow_kind, SourceFlowKind::Roce) {
+        return Err(CompileError::Unsupported(
+            "unsupported Swift options on non-RoCE traffic; use `flow_type = \"RoCE\"` with `congestion_control = \"swift\"`"
+                .to_owned(),
         ));
     }
     let (kind, interval_ns, termination) = match flow_kind {
@@ -3257,7 +3554,7 @@ fn validate_traffic(
                     TcpAlgorithm::Reno
                 }
                 "TCPCubic" | "CUBIC" | "Cubic" | "cubic" => {
-                    validate_cubic_profile(tcp.cubic.as_ref(), scenario_text)?;
+                    validate_cubic_profile(tcp.cubic.as_deref(), scenario_text)?;
                     TcpAlgorithm::Cubic
                 }
                 unsupported => {
@@ -3329,44 +3626,9 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            // The default `"dcqcn"` requires a DCQCN table for the controller and pacer. With
-            // `"none"` the pair omits that table and paces at line rate.
-            let line_rate = roce.congestion_control == Some(SourceCongestionControl::None);
-            let dcqcn = if line_rate {
-                if traffic.dcqcn.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a queue pair without congestion control has no DCQCN controller and paces at its host's line rate; remove the `traffic.dcqcn` table"
-                            .to_owned(),
-                    ));
-                }
-                if roce.variable_window == Some(true) {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `variable_window = true` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a variable window scales with the DCQCN rate, which a queue pair without congestion control does not have; use a fixed `window_bytes`"
-                            .to_owned(),
-                    ));
-                }
-                None
-            } else {
-                let dcqcn = traffic.dcqcn.ok_or_else(|| {
-                    CompileError::Invalid(
-                        "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"` in `[flow.traffic.roce]`"
-                            .to_owned(),
-                    )
-                })?;
-                if dcqcn.cnp_priority.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `cnp_priority` on RoCE traffic; set the ACK and NACK class with `[flow.traffic.roce] feedback_priority`"
-                            .to_owned(),
-                    ));
-                }
-                if dcqcn.cnp_interval_ns.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP"
-                            .to_owned(),
-                    ));
-                }
-                Some(dcqcn)
-            };
+            let cc = roce
+                .congestion_control
+                .unwrap_or(SourceCongestionControl::Dcqcn);
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated RoCE traffic; the executor requires an exact byte `size`"
@@ -3390,13 +3652,91 @@ fn validate_traffic(
                     "RoCE `feedback_priority` must be in IEEE 802.1Q range 0..=7".to_owned(),
                 ));
             }
-            let control = match dcqcn {
-                Some(dcqcn) => {
+            let control = match cc {
+                SourceCongestionControl::None => {
+                    if traffic.dcqcn.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a queue pair without congestion control has no DCQCN controller and paces at its host's line rate; remove the `traffic.dcqcn` table"
+                                .to_owned(),
+                        ));
+                    }
+                    if traffic.swift.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `[flow.traffic.swift]` with `congestion_control = \"none\"` in `[flow.traffic.roce]`"
+                                .to_owned(),
+                        ));
+                    }
+                    if roce.variable_window == Some(true) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `variable_window = true` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a variable window scales with the DCQCN rate, which a queue pair without congestion control does not have; use a fixed `window_bytes`"
+                                .to_owned(),
+                        ));
+                    }
+                    RoceControlKey::LineRate { feedback_priority }
+                }
+                SourceCongestionControl::Dcqcn => {
+                    if traffic.swift.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `[flow.traffic.swift]` with `congestion_control = \"dcqcn\"` in `[flow.traffic.roce]`"
+                                .to_owned(),
+                        ));
+                    }
+                    let dcqcn = traffic.dcqcn.ok_or_else(|| {
+                        CompileError::Invalid(
+                            "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"` or `\"swift\"` in `[flow.traffic.roce]`"
+                                .to_owned(),
+                        )
+                    })?;
+                    if dcqcn.cnp_priority.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `cnp_priority` on RoCE traffic; set the ACK and NACK class with `[flow.traffic.roce] feedback_priority`"
+                                .to_owned(),
+                        ));
+                    }
+                    if dcqcn.cnp_interval_ns.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP"
+                                .to_owned(),
+                        ));
+                    }
                     let mut controller = dcqcn_traffic_key(&dcqcn, priority, scenario_text)?;
                     controller.cnp_priority = feedback_priority;
                     RoceControlKey::Dcqcn(controller)
                 }
-                None => RoceControlKey::LineRate { feedback_priority },
+                SourceCongestionControl::Swift => {
+                    if traffic.dcqcn.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `[flow.traffic.dcqcn]` with `congestion_control = \"swift\"` in `[flow.traffic.roce]`"
+                                .to_owned(),
+                        ));
+                    }
+                    if roce.window_bytes.is_some_and(|w| w != 0) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `window_bytes` with `congestion_control = \"swift\"`: Swift manages its own fabric and NIC congestion windows"
+                                .to_owned(),
+                        ));
+                    }
+                    if roce.variable_window == Some(true) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `variable_window = true` with `congestion_control = \"swift\"`: Swift manages its own fabric and NIC congestion windows"
+                                .to_owned(),
+                        ));
+                    }
+                    let swift = traffic.swift.as_deref().ok_or_else(|| {
+                        CompileError::Invalid(
+                            "Swift RoCE traffic must provide `[flow.traffic.swift]` or `[flow_set.traffic.swift]`"
+                                .to_owned(),
+                        )
+                    })?;
+                    let key = swift_traffic_key(
+                        swift,
+                        packet_size_bytes,
+                        size,
+                        feedback_priority,
+                        scenario_text,
+                    )?;
+                    RoceControlKey::Swift(key)
+                }
             };
             let retransmit_timeout_ns = roce.retransmit_timeout_ns.ok_or_else(|| {
                 CompileError::Invalid(
@@ -3442,11 +3782,10 @@ fn validate_traffic(
                 variable_window: KeyFlag(variable_window),
             };
             let ordinal = roce_keys::intern(roce_keys, key);
-            // A line-rate pacer's interval depends on the host's link, known only at lowering
-            // ([`roce_pacer`]); the key's interval is then zero, a constant in its seed.
+            // A line-rate or Swift pair has no DCQCN pacing interval; the key's interval is zero.
             let interval_ns = match control {
                 RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
-                RoceControlKey::LineRate { .. } => 0,
+                RoceControlKey::LineRate { .. } | RoceControlKey::Swift(_) => 0,
             };
             (
                 TrafficKind::Roce(u64::try_from(ordinal).expect("key count fits u64")),
@@ -4734,7 +5073,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
         let counts = table_counts.entry(LpKey::Host(flow.target)).or_default();
         match flow.traffic.kind {
-            TrafficKind::Roce(_) => counts.roce_receivers += 1,
+            TrafficKind::Roce(ordinal) => match roce_key(&roce_keys, ordinal).control {
+                RoceControlKey::Swift(_) => counts.swift_receivers += 1,
+                RoceControlKey::Dcqcn(_) | RoceControlKey::LineRate { .. } => {
+                    counts.roce_receivers += 1;
+                }
+            },
             TrafficKind::Tcp(_) => counts.tcp_receivers += 1,
             TrafficKind::Dcqcn(_) => counts.dcqcn_receivers += 1,
             TrafficKind::Constant => {}
@@ -4746,6 +5090,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         .filter(|(_, counts)| counts.generators != 0)
         .map(|(&host, counts)| (host, HostTables::with_capacity(counts.generators)))
         .collect::<BTreeMap<_, _>>();
+    let mut swift_receivers_by_target = BTreeMap::<LpKey, Vec<SwiftReceiverState>>::new();
+    for (&host, counts) in &table_counts {
+        if counts.swift_receivers != 0 {
+            swift_receivers_by_target.insert(host, Vec::with_capacity(counts.swift_receivers));
+        }
+    }
     let mut payload_sequences = BTreeMap::<LpKey, u64>::new();
     let mut initial_packets = Vec::with_capacity(flows.len());
     let mut initial_event_inputs = Vec::<(LpKey, u64, FlowId, PayloadId, EventKind)>::new();
@@ -4965,52 +5315,217 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .as_ref()
             .is_none_or(|stage| stage.local.is_none() && stage.inbound.is_none());
         let mut sender = None;
+        let mut swift_sender = None;
         let next_emission = if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
             let roce = roce_key(&roce_keys, ordinal);
-            let egress = LinkKey {
-                source: PhysicalNodeKey::Host(flow.source),
-                target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
-            };
-            let rate = link_rate.of(egress);
-            let pacer =
-                roce_pacer(roce, &flow.traffic, rate).map_err(|error| error.message(rate))?;
             let Termination::Bytes(total) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
-            // Allocate even a gated pair's token now so the executor can pin
-            // it. The controller needs no token of its own.
-            let label = if collective_ready {
-                "initial payload sequence"
+            if let RoceControlKey::Swift(swift) = roce.control {
+                if model.stop_time_ns > SWIFT_MAX_TIME_NS {
+                    return Err(CompileError::Invalid(format!(
+                        "Swift requires simulation stop time <= {SWIFT_MAX_TIME_NS} ns"
+                    )));
+                }
+                if flow.traffic.initial_delay_ns > SWIFT_MAX_TIME_NS {
+                    return Err(CompileError::Invalid(format!(
+                        "Swift flow initial delay exceeds {SWIFT_MAX_TIME_NS} ns"
+                    )));
+                }
+                let forward_hops = u32::try_from(descriptor.route.len()).map_err(|_| {
+                    CompileError::Invalid("Swift forward route length exceeds u32".to_owned())
+                })?;
+                let hop_total = swift
+                    .hop_ns
+                    .checked_mul(u64::from(forward_hops))
+                    .ok_or_else(|| {
+                        CompileError::Invalid(
+                            "Swift `hop_ns * forward_hops` exceeds u64".to_owned(),
+                        )
+                    })?;
+                swift
+                    .base_target_ns
+                    .checked_add(hop_total)
+                    .and_then(|v| v.checked_add(swift.flow_scale_ns))
+                    .ok_or_else(|| {
+                        CompileError::Invalid(
+                            "Swift `base_target_ns + hop_ns * forward_hops + flow_scale_ns` exceeds u64"
+                                .to_owned(),
+                        )
+                    })?;
+                let seq = payload_sequences.entry(source).or_default();
+                let pace_token = allocate_payload_id(
+                    ids.node(source),
+                    node_count,
+                    *seq,
+                    "Swift pacing token payload sequence",
+                )?;
+                *seq = seq.checked_add(1).ok_or_else(|| {
+                    CompileError::Invalid(format!(
+                        "Swift pacing token payload sequence overflow at {source:?}"
+                    ))
+                })?;
+                let target = LpKey::Host(flow.target);
+                let target_seq = payload_sequences.entry(target).or_default();
+                let drain_token = allocate_payload_id(
+                    ids.node(target),
+                    node_count,
+                    *target_seq,
+                    "Swift drain token payload sequence",
+                )?;
+                *target_seq = target_seq.checked_add(1).ok_or_else(|| {
+                    CompileError::Invalid(format!(
+                        "Swift drain token payload sequence overflow at {target:?}"
+                    ))
+                })?;
+                initial_packets.push(PacketDescriptor {
+                    id: pace_token,
+                    flow: descriptor.id,
+                    size_bytes: 0,
+                    ecn_marked: false,
+                    kind: PacketKind::SwiftPacingTimer,
+                });
+                initial_packets.push(PacketDescriptor {
+                    id: drain_token,
+                    flow: descriptor.id,
+                    size_bytes: 0,
+                    ecn_marked: false,
+                    kind: PacketKind::SwiftDrainTimer,
+                });
+                let start_ns = flow.traffic.initial_delay_ns;
+                let armed = start_ns <= model.stop_time_ns;
+                if armed {
+                    initial_event_inputs.push((
+                        source,
+                        start_ns,
+                        descriptor.id,
+                        pace_token,
+                        EventKind::PacingTimer,
+                    ));
+                }
+                swift_sender = Some(SwiftGenerator {
+                    mtu_bytes: flow.traffic.packet_size_bytes,
+                    total_bytes: total,
+                    pacing_timer_payload: pace_token,
+                    next_psn: 0,
+                    snd_una: 0,
+                    rto_ns: roce.retransmit_timeout_ns,
+                    min_rto_ns: roce.retransmit_timeout_ns,
+                    rto_deadline_ns: 0,
+                    base_target_ns: swift.base_target_ns,
+                    hop_ns: swift.hop_ns,
+                    flow_scale_ns: swift.flow_scale_ns,
+                    smoothed_rtt_ns: 0,
+                    smoothed_delay_ns: 0,
+                    fcwnd_q16: swift.initial_cwnd_q16,
+                    ncwnd_q16: swift.initial_cwnd_q16,
+                    fabric_marker_ns: 0,
+                    nic_marker_ns: 0,
+                    inter_packet_gap_ns: 0,
+                    last_send_ns: 0,
+                    min_cwnd_q16: swift.min_cwnd_q16,
+                    max_cwnd_packets: swift.max_cwnd_packets,
+                    ai_q16: swift.ai_q16,
+                    beta_q16: swift.beta_q16,
+                    max_cut_q16: swift.max_cut_q16,
+                    ema_q16: swift.ema_q16,
+                    retransmit_count: 0,
+                    forward_hops,
+                    rx_target: swift.rx_target,
+                    ncwnd_direction: SWIFT_NIC_INCREASE,
+                    has_sample: false,
+                    has_sent: false,
+                    in_retransmit: false,
+                    pacer_armed: armed,
+                    pause_parked: false,
+                });
+                swift_receivers_by_target
+                    .get_mut(&target)
+                    .expect("every Swift target's receivers were counted")
+                    .push(SwiftReceiverState {
+                        flow: descriptor.id,
+                        total_bytes: total,
+                        mtu_bytes: flow.traffic.packet_size_bytes,
+                        expected_psn: 0,
+                        ack_every_packets: roce.ack_every_packets,
+                        packets_since_ack: 0,
+                        ack_size_bytes: roce.ack_size_bytes,
+                        nack_interval_ns: roce.nack_interval_ns,
+                        last_nack: None,
+                        duplicate_ack: roce.duplicate_ack.0,
+                        rx_packets: swift.rx_packets,
+                        rx_bytes: swift.rx_bytes,
+                        rx_service_bps: swift.rx_service_bps,
+                        ema_q16: swift.ema_q16,
+                        used_packets: 0,
+                        used_bytes: 0,
+                        ema_packets_q16: 0,
+                        ema_bytes_q16: 0,
+                        last_finish_ns: 0,
+                        drain_timer_payload: drain_token,
+                        drain_armed: false,
+                        ring_head: 0,
+                        ring_len: 0,
+                        ring: vec![
+                            SwiftRxReservation {
+                                finish_ns: 0,
+                                bytes: 0,
+                            };
+                            swift.rx_packets as usize
+                        ],
+                    });
+                ScheduledEmission {
+                    status: if armed {
+                        GeneratorStatus::Scheduled
+                    } else {
+                        GeneratorStatus::Stopped
+                    },
+                    departure_time_ns: start_ns,
+                    payload: pace_token,
+                }
             } else {
-                "RoCE stage token payload sequence"
-            };
-            let sequence = payload_sequences.entry(source).or_default();
-            let token = allocate_payload_id(ids.node(source), node_count, *sequence, label)?;
-            *sequence = sequence
-                .checked_add(1)
-                .ok_or_else(|| CompileError::Invalid(format!("{label} overflow at {source:?}")))?;
-            let opening = initial_roce(
-                roce,
-                pacer,
-                descriptor.id,
-                token,
-                flow.traffic.packet_size_bytes,
-                total,
-                flow.traffic.initial_delay_ns,
-                !collective_ready,
-            );
-            initial_packets.push(opening.token);
-            if let Some(kind) = opening.first {
-                initial_event_inputs.push((
-                    source,
-                    opening.emission.departure_time_ns,
+                let egress = LinkKey {
+                    source: PhysicalNodeKey::Host(flow.source),
+                    target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
+                };
+                let rate = link_rate.of(egress);
+                let pacer =
+                    roce_pacer(roce, &flow.traffic, rate).map_err(|error| error.message(rate))?;
+                // Allocate even a gated pair's token now so the executor can pin
+                // it. The controller needs no token of its own.
+                let label = if collective_ready {
+                    "initial payload sequence"
+                } else {
+                    "RoCE stage token payload sequence"
+                };
+                let sequence = payload_sequences.entry(source).or_default();
+                let token = allocate_payload_id(ids.node(source), node_count, *sequence, label)?;
+                *sequence = sequence.checked_add(1).ok_or_else(|| {
+                    CompileError::Invalid(format!("{label} overflow at {source:?}"))
+                })?;
+                let opening = initial_roce(
+                    roce,
+                    pacer,
                     descriptor.id,
                     token,
-                    kind,
-                ));
+                    flow.traffic.packet_size_bytes,
+                    total,
+                    flow.traffic.initial_delay_ns,
+                    !collective_ready,
+                );
+                initial_packets.push(opening.token);
+                if let Some(kind) = opening.first {
+                    initial_event_inputs.push((
+                        source,
+                        opening.emission.departure_time_ns,
+                        descriptor.id,
+                        token,
+                        kind,
+                    ));
+                }
+                sender = Some(opening.sender);
+                opening.emission
             }
-            sender = Some(opening.sender);
-            opening.emission
         } else if emission_count == 0 {
             ScheduledEmission {
                 status: GeneratorStatus::Finished,
@@ -5167,9 +5682,11 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     cnp_size_bytes: 64,
                                 })
                             }
-                            TrafficKind::Roce(_) => FlowGeneratorKind::Roce(
-                                sender.expect("a RoCE flow carries its sender"),
-                            ),
+                            TrafficKind::Roce(_) => match (sender, swift_sender) {
+                                (Some(roce), None) => FlowGeneratorKind::Roce(roce),
+                                (None, Some(swift)) => FlowGeneratorKind::Swift(swift),
+                                _ => unreachable!("a RoCE flow carries exactly one sender"),
+                            },
                         }
                     },
                 },
@@ -5244,13 +5761,15 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
         if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
             let roce = roce_key(&roce_keys, ordinal);
-            let Termination::Bytes(total_bytes) = flow.traffic.termination else {
-                unreachable!("RoCE validation requires byte termination")
-            };
-            roce_receivers_by_target
-                .get_mut(&LpKey::Host(flow.target))
-                .expect("every RoCE target's receivers were counted")
-                .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
+            if !matches!(roce.control, RoceControlKey::Swift(_)) {
+                let Termination::Bytes(total_bytes) = flow.traffic.termination else {
+                    unreachable!("RoCE validation requires byte termination")
+                };
+                roce_receivers_by_target
+                    .get_mut(&LpKey::Host(flow.target))
+                    .expect("every RoCE target's receivers were counted")
+                    .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
+            }
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
             tcp_receivers_by_target
@@ -5292,14 +5811,21 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 tcp_receivers: tcp_receivers_by_target
                     .remove(&node_key)
                     .unwrap_or_default(),
-                dcqcn_receivers: dcqcn_receivers_by_target
-                    .remove(&node_key)
-                    .unwrap_or_default(),
+                dcqcn_receivers: DcqcnReceivers::from_vec(
+                    dcqcn_receivers_by_target
+                        .remove(&node_key)
+                        .unwrap_or_default(),
+                ),
                 // One allocation on a host that receives queue pairs, none elsewhere; at its exact
                 // length, so the boxed slice keeps the allocation.
                 roce_receivers: roce_receivers_by_target
                     .remove(&node_key)
                     .map(Vec::into_boxed_slice),
+                swift_receivers: swift_receivers_by_target.remove(&node_key).map(|rows| {
+                    Box::new(SwiftHostReceivers {
+                        receivers: rows.into_boxed_slice(),
+                    })
+                }),
                 pfc: None,
                 next_origin_seq: origin_sequences.get(&node_key).copied().unwrap_or(0),
                 next_payload_seq: payload_sequences.get(&node_key).copied().unwrap_or(0),
@@ -5898,6 +6424,30 @@ fn build_routing_inputs(
                             variable_window: roce.variable_window.0,
                         }
                     }
+                    RoceControlKey::Swift(swift) => EcmpTrafficKindInputs::RoceSwift {
+                        swift: super::EcmpSwiftInputs {
+                            base_target_ns: swift.base_target_ns,
+                            hop_ns: swift.hop_ns,
+                            flow_scale_ns: swift.flow_scale_ns,
+                            min_cwnd_q16: swift.min_cwnd_q16,
+                            max_cwnd_packets: swift.max_cwnd_packets,
+                            initial_cwnd_q16: swift.initial_cwnd_q16,
+                            ai_q16: swift.ai_q16,
+                            beta_q16: swift.beta_q16,
+                            max_cut_q16: swift.max_cut_q16,
+                            ema_q16: swift.ema_q16,
+                            rx_packets: swift.rx_packets,
+                            rx_bytes: swift.rx_bytes,
+                            rx_service_bps: swift.rx_service_bps,
+                            rx_target: swift.rx_target,
+                            feedback_priority: swift.feedback_priority,
+                        },
+                        retransmit_timeout_ns: roce.retransmit_timeout_ns,
+                        ack_every_packets: roce.ack_every_packets,
+                        nack_interval_ns: roce.nack_interval_ns,
+                        duplicate_ack: roce.duplicate_ack.0,
+                        ack_size_bytes: roce.ack_size_bytes,
+                    },
                 }
             }
         },
@@ -6829,7 +7379,7 @@ fn roce_pacer(
             interval_ns: dcqcn.pacing_interval_ns,
             congestion_control: RoceCongestionControl::Dcqcn,
         }),
-        RoceControlKey::LineRate { .. } => {
+        RoceControlKey::LineRate { .. } | RoceControlKey::Swift(_) => {
             let controller = DcqcnController::fixed_rate(line_rate_bps);
             let Ok(()) = controller.config.validate() else {
                 return Err(PacerError::Rate);
@@ -7102,6 +7652,10 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                     state,
                     &[0x4e4f_4343_4c49_4e45, u64::from(feedback_priority)],
                 ),
+                RoceControlKey::Swift(swift) => {
+                    state = mix_seed(state ^ 0x5357_4946_545f_4343);
+                    mix_words(state, &swift.seed_words())
+                }
             };
             state = mix_words(
                 state,
@@ -8464,8 +9018,8 @@ hosts = [0]
     #[test]
     fn the_congestion_control_key_costs_the_source_tables_nothing() {
         assert_eq!(std::mem::size_of::<SourceRoce>(), 88);
-        assert_eq!(std::mem::size_of::<SourceTraffic>(), 544);
-        assert_eq!(std::mem::size_of::<SourceFlow>(), 720);
+        assert!(std::mem::size_of::<SourceTraffic>() <= 544);
+        assert!(std::mem::size_of::<SourceFlow>() <= 720);
         assert!(std::mem::size_of::<RoceTrafficKey>() <= 160);
     }
 

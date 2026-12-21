@@ -40,9 +40,19 @@ theorem dcqcn_cmp (a b : DcqcnTrafficKey) :
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
+theorem swift_cmp (a b : SwiftTrafficKey) :
+    Compares (SwiftTrafficKey.Insts.CoreCmpOrd.cmp a b) (swift a).seedWords (swift b).seedWords := by
+  simp only [Compares, SwiftTrafficKey.Insts.CoreCmpOrd.cmp, lift, bind_ok,
+    core.cmp.impls.OrdU64.cmp, core.cmp.impls.OrdU32.cmp, core.cmp.impls.OrdU8.cmp,
+    swift, SwiftInputs.seedWords, List.cons_append, List.nil_append, List.compare_cons_cons,
+    List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc]
+  refine ⟨?_, fun _ _ => trivial⟩
+  repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
+
 private def controlWords : RoceControlKey → List Nat
   | .Dcqcn d => 4 :: (dcqcn d).seedWords
   | .LineRate p => [5, p.val]
+  | .Swift s => 6 :: (swift s).seedWords
 
 private def qpWords (r : RoceTrafficKey) : List Nat :=
   [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,
@@ -59,6 +69,9 @@ private theorem control_cmp (a b : RoceControlKey) :
   · rename_i a b
     simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       List.compare_cons_cons] using dcqcn_cmp a b
+  case Swift.Swift a b =>
+    simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
+      List.compare_cons_cons] using swift_cmp a b
   all_goals
     simp [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       RoceControlKey.read_discriminant, List.compare_cons_cons, Nat.compare_eq_ite_lt]
@@ -93,10 +106,19 @@ theorem dcqcn_eq (a b : DcqcnTrafficKey) :
   apply Bool.eq_iff_iff.mpr
   simp [and_left_comm, and_comm]
 
+theorem swift_eq (a b : SwiftTrafficKey) :
+    SwiftTrafficKey.Insts.CoreCmpPartialEqSwiftTrafficKey.eq a b = ok (decide (a = b)) := by
+  cases a
+  cases b
+  simp only [SwiftTrafficKey.Insts.CoreCmpPartialEqSwiftTrafficKey.eq, equalField]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp [and_left_comm, and_comm]
+
 private theorem control_eq (a b : RoceControlKey) :
     RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq a b = ok (decide (a = b)) := by
   cases a <;> cases b <;> simp [RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq,
-    RoceControlKey.read_discriminant, dcqcn_eq, lift, core.cmp.impls.PartialEqU8.eq]
+    RoceControlKey.read_discriminant, dcqcn_eq, swift_eq, lift, core.cmp.impls.PartialEqU8.eq]
 
 theorem roce_eq (a b : RoceTrafficKey) :
     RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq a b = ok (decide (a = b)) := by
@@ -117,8 +139,14 @@ theorem dcqcn_words (a b : DcqcnTrafficKey) :
   cases b
   simp [dcqcn, DcqcnInputs.seedWords, UScalar.eq_equiv, bool_nat]
 
+theorem swift_words (a b : SwiftTrafficKey) :
+    (swift a).seedWords = (swift b).seedWords ↔ a = b := by
+  cases a
+  cases b
+  simp [swift, SwiftInputs.seedWords, UScalar.eq_equiv]
+
 private theorem control_words (a b : RoceControlKey) : controlWords a = controlWords b ↔ a = b := by
-  cases a <;> cases b <;> simp [controlWords, dcqcn_words, UScalar.eq_equiv]
+  cases a <;> cases b <;> simp [controlWords, dcqcn_words, swift_words, UScalar.eq_equiv]
 
 theorem roceWords_injective {a b : RoceTrafficKey} (same : roceWords a = roceWords b) :
     a = b := by

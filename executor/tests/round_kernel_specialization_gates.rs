@@ -26,10 +26,10 @@ fn cuda_source() -> String {
     format!("{CUDA}\n{}", cuda_round_body())
 }
 
-/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, collective
-/// and compute stages, and stage notifications. Only calls from outside this set
+/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, Swift delay-based CC,
+/// collective and compute stages, and stage notifications. Only calls from outside this set
 /// need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 57] = [
+const MECHANISM_FUNCTIONS: [&str; 86] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -88,6 +88,35 @@ const MECHANISM_FUNCTIONS: [&str; 57] = [
     "stage_prerequisites",
     "stage_release",
     "stage_unreleased",
+    "swift_aligned",
+    "swift_clamp_u64",
+    "swift_compute_ipg",
+    "swift_data_arrival",
+    "swift_div_ceil_u64",
+    "swift_drain_tick",
+    "swift_effective_cwnd",
+    "swift_ema_u128",
+    "swift_ema_u64",
+    "swift_emit_timers",
+    "swift_fabric_delay_target",
+    "swift_feedback_arrival",
+    "swift_first_permitted_send",
+    "swift_has_rtt_elapsed",
+    "swift_mantissa_of",
+    "swift_maybe_schedule_pace",
+    "swift_octave_of",
+    "swift_pacing_tick",
+    "swift_pack_ack_meta",
+    "swift_packet_size",
+    "swift_quantize_pool_u128",
+    "swift_rx_buffer_level",
+    "swift_scale_bin",
+    "swift_stamp_tx_ready",
+    "swift_timeout",
+    "swift_token_packet",
+    "swift_u128_div_u64",
+    "swift_update_time_marker",
+    "swift_window_open",
 ];
 
 /// The shared PFC or link-credit offset, DCQCN receiver marker and stage offset.
@@ -97,34 +126,90 @@ const MECHANISM_READS: [&str; 3] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-/// Elide the unselected arms of the flat DAYS_CREDIT guards. A branch
-/// header and its body can be on opposite sides of an #endif. Keep line
-/// numbers intact so the guard checks below report the original source.
-fn link_control(source: &str, credit: bool) -> String {
-    let mut active = None;
+/// Elide the unselected arms of the DAYS_CREDIT and DAYS_SWIFT guards (including nested guards).
+/// Keep line numbers intact so the guard checks below report the original source.
+fn link_control(source: &str, credit: bool, swift: bool) -> String {
+    let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
     for line in source.lines() {
-        match line.trim() {
-            "#if DAYS_CREDIT" => active = Some(credit),
-            "#if !DAYS_CREDIT" => active = Some(!credit),
-            "#else" if active.is_some() => active = active.map(|arm| !arm),
-            "#endif" if active.is_some() => active = None,
-            _ if active != Some(false) => result.push_str(line),
-            _ => {}
+        let trimmed = line.trim();
+        let active_before = !stack.contains(&Some(false));
+        match trimmed {
+            "#if DAYS_CREDIT" => stack.push(Some(credit)),
+            "#if !DAYS_CREDIT" => stack.push(Some(!credit)),
+            "#if DAYS_SWIFT" => stack.push(Some(swift)),
+            "#if !DAYS_SWIFT" => stack.push(Some(!swift)),
+            _ if trimmed.starts_with("#if ")
+                || trimmed.starts_with("#ifdef ")
+                || trimmed.starts_with("#ifndef ") =>
+            {
+                stack.push(None);
+                if active_before {
+                    result.push_str(line);
+                }
+            }
+            "#else" => {
+                if let Some(top) = stack.last_mut() {
+                    if let Some(arm) = top {
+                        *arm = !*arm;
+                    } else if active_before {
+                        result.push_str(line);
+                    }
+                }
+            }
+            "#endif" => {
+                let popped = stack.pop().expect("unmatched #endif");
+                if popped.is_none() && active_before {
+                    result.push_str(line);
+                }
+            }
+            _ => {
+                if active_before {
+                    result.push_str(line);
+                }
+            }
         }
         result.push('\n');
     }
-    assert!(active.is_none(), "unterminated DAYS_CREDIT guard");
+    assert!(stack.is_empty(), "unterminated preprocessor guard");
     result
 }
 
-fn kernels() -> [(&'static str, String, &'static str); 4] {
+fn kernels() -> [(&'static str, String, &'static str); 8] {
     let cuda = cuda_source();
     [
-        ("CUDA", link_control(&cuda, false), "MECHANISMS"),
-        ("Metal", link_control(METAL, false), "DAYS_MECHANISMS"),
-        ("CUDA credit", link_control(&cuda, true), "MECHANISMS"),
-        ("Metal credit", link_control(METAL, true), "DAYS_MECHANISMS"),
+        ("CUDA", link_control(&cuda, false, false), "MECHANISMS"),
+        (
+            "Metal",
+            link_control(METAL, false, false),
+            "DAYS_MECHANISMS",
+        ),
+        (
+            "CUDA credit",
+            link_control(&cuda, true, false),
+            "MECHANISMS",
+        ),
+        (
+            "Metal credit",
+            link_control(METAL, true, false),
+            "DAYS_MECHANISMS",
+        ),
+        ("CUDA swift", link_control(&cuda, false, true), "MECHANISMS"),
+        (
+            "Metal swift",
+            link_control(METAL, false, true),
+            "DAYS_MECHANISMS",
+        ),
+        (
+            "CUDA swift+credit",
+            link_control(&cuda, true, true),
+            "MECHANISMS",
+        ),
+        (
+            "Metal swift+credit",
+            link_control(METAL, true, true),
+            "DAYS_MECHANISMS",
+        ),
     ]
 }
 
@@ -286,14 +371,16 @@ fn both_kernels_guard_the_same_entry_points() {
             .collect::<Vec<_>>()
     };
     for credit in [false, true] {
-        let mut cuda = tokens(&link_control(&cuda_source(), credit));
-        let mut metal = tokens(&link_control(METAL, credit));
-        cuda.sort_unstable();
-        metal.sort_unstable();
-        assert_eq!(
-            cuda, metal,
-            "the Metal port must guard exactly the CUDA entry points (credit={credit})"
-        );
+        for swift in [false, true] {
+            let mut cuda = tokens(&link_control(&cuda_source(), credit, swift));
+            let mut metal = tokens(&link_control(METAL, credit, swift));
+            cuda.sort_unstable();
+            metal.sort_unstable();
+            assert_eq!(
+                cuda, metal,
+                "the Metal port must guard exactly the CUDA entry points (credit={credit}, swift={swift})"
+            );
+        }
     }
 }
 
@@ -303,20 +390,48 @@ fn both_kernels_guard_the_same_entry_points() {
 #[test]
 fn non_credit_builds_exclude_link_credit_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
-        let ordinary = link_control(&source, false);
-        for (index, line) in ordinary.lines().enumerate() {
-            for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                if matches!(token, "credit_low" | "credit_high") {
+        for swift in [false, true] {
+            let ordinary = link_control(&source, false, swift);
+            for (index, line) in ordinary.lines().enumerate() {
+                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    if matches!(token, "credit_low" | "credit_high") {
+                        continue;
+                    }
+                    assert!(
+                        !["credit_", "CREDIT_", "CR_", "CI_"]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix))
+                            && token != "is_credit",
+                        "{backend}:{}: {token} visible without DAYS_CREDIT (swift={swift})",
+                        index + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Non-Swift builds must not see any Swift helper, state or packet token so modules 0..=3 stay
+/// register- and code-identical to main.
+#[test]
+fn non_swift_builds_exclude_swift_code() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for credit in [false, true] {
+            let ordinary = link_control(&source, credit, false);
+            for (index, line) in ordinary.lines().enumerate() {
+                let text = code(line);
+                if text.trim_start().starts_with('#') {
                     continue;
                 }
-                assert!(
-                    !["credit_", "CREDIT_", "CR_", "CI_"]
-                        .iter()
-                        .any(|prefix| token.starts_with(prefix))
-                        && token != "is_credit",
-                    "{backend}:{}: {token} visible without DAYS_CREDIT",
-                    index + 1
-                );
+                for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    assert!(
+                        !["swift_", "SWIFT_", "G_SWIFT_", "SW_"]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix)),
+                        "{backend}:{}: {token} visible without DAYS_SWIFT (credit={credit})",
+                        index + 1
+                    );
+                }
             }
         }
     }
@@ -364,12 +479,16 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // Both the partitioned and credit modules use the mechanisms entry point.
+    // Modules 1..=5 use the mechanisms entry point; modules 4..=5 add Swift without changing 0..=3.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 3\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5\n#error"
     ));
-    assert!(CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3)"));
+    assert!(
+        CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)")
+    );
+    assert!(CUDA.contains("#define DAYS_SWIFT (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)"));
     assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
+    assert!(METAL.contains("#ifndef DAYS_SWIFT\n#define DAYS_SWIFT 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
         .expect("the plain module's branch");
@@ -398,6 +517,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
         ("2", "days_cuda_kernels_partitioned.fatbin"),
         ("3", "days_cuda_kernels_credit.fatbin"),
+        ("4", "days_cuda_kernels_swift.fatbin"),
+        ("5", "days_cuda_kernels_swift_credit.fatbin"),
     ] {
         assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
     }
@@ -407,6 +528,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         "\"/days_cuda_kernels.fatbin\"",
         "\"/days_cuda_kernels_mechanisms.fatbin\"",
         "\"/days_cuda_kernels_credit.fatbin\"",
+        "\"/days_cuda_kernels_swift.fatbin\"",
+        "\"/days_cuda_kernels_swift_credit.fatbin\"",
     ] {
         assert_eq!(
             cuda_host.matches(fatbin).count(),

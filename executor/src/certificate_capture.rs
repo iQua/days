@@ -497,6 +497,31 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                         });
                     }
                 }
+                FlowGeneratorKind::Swift(swift) => {
+                    if swift.next_psn != 0
+                        || swift.snd_una != 0
+                        || swift.rto_deadline_ns != 0
+                        || swift.has_sample
+                        || swift.has_sent
+                        || swift.in_retransmit
+                        || swift.pause_parked
+                        || swift.retransmit_count != 0
+                        || swift.smoothed_rtt_ns != 0
+                        || swift.smoothed_delay_ns != 0
+                        || swift.inter_packet_gap_ns != 0
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "Swift generator state is not pristine",
+                        });
+                    }
+                    if swift.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "Swift generator is already finished",
+                        });
+                    }
+                }
             }
         }
         if host
@@ -523,6 +548,24 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
             }) {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
                     reason: "RoCE receiver state is non-zero",
+                });
+            }
+        }
+        if let Some(swift) = &host.swift_receivers {
+            if swift.receivers.iter().any(|rx| {
+                rx.expected_psn != 0
+                    || rx.packets_since_ack != 0
+                    || rx.last_nack.is_some()
+                    || rx.used_packets != 0
+                    || rx.used_bytes != 0
+                    || rx.ema_packets_q16 != 0
+                    || rx.ema_bytes_q16 != 0
+                    || rx.last_finish_ns != 0
+                    || rx.drain_armed
+                    || rx.ring_len != 0
+            }) {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "Swift receiver state is non-zero",
                 });
             }
         }
@@ -1210,6 +1253,12 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
         PacketKind::CreditReturn(_) => "credit_return",
+        PacketKind::SwiftData(_) => "swift_data",
+        PacketKind::SwiftAck(_) => "swift_ack",
+        PacketKind::SwiftNack(_) => "swift_nack",
+        PacketKind::SwiftResourceNack(_) => "swift_resource_nack",
+        PacketKind::SwiftPacingTimer => "swift_pacing_timer",
+        PacketKind::SwiftDrainTimer => "swift_drain_timer",
     }
 }
 

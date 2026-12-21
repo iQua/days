@@ -297,6 +297,7 @@ def captured : Capture where
 
 
 deriving instance DecidableEq for FatTreeSpec.Dcqcn
+deriving instance DecidableEq for FatTreeSpec.Swift
 deriving instance DecidableEq for FatTreeSpec.Control
 deriving instance DecidableEq for FatTreeSpec.Roce
 deriving instance DecidableEq for FatTreeSpec.Termination

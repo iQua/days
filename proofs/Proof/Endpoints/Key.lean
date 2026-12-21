@@ -12,12 +12,21 @@ def dcqcn (d : DcqcnTrafficKey) : DcqcnInputs :=
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
     d.clamp_target_rate.toNat, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
 
+def swift (s : SwiftTrafficKey) : SwiftInputs :=
+  ⟨s.base_target_ns.val, s.hop_ns.val, s.flow_scale_ns.val, s.min_cwnd_q16.val,
+    s.max_cwnd_packets.val, s.initial_cwnd_q16.val, s.rx_packets.val, s.rx_bytes.val,
+    s.rx_service_bps.val, s.ai_q16.val, s.beta_q16.val, s.max_cut_q16.val, s.ema_q16.val,
+    s.rx_target.val, s.feedback_priority.val⟩
+
 def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   match r.control with
   | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat
   | .LineRate p => .roceLineRate p.val r.retransmit_timeout_ns.val r.ack_every_packets.val
+      r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
+      r.variable_window.toNat
+  | .Swift s => .roceSwift (swift s) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat
 

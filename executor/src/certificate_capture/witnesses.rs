@@ -90,6 +90,13 @@ impl ProducerWitnesses {
                 h.sent_time_ns,
                 bit(h.retransmission)
             ),
+            SwiftData(h) => writeln!(
+                csv,
+                "{},{},{},,,,,,,,",
+                h.psn,
+                h.t1_ns,
+                bit(h.retransmission)
+            ),
             TcpAck(h) => writeln!(
                 csv,
                 ",,,{},{},{},,,,,",
@@ -103,6 +110,13 @@ impl ProducerWitnesses {
                 h.echoed_sent_time_ns,
                 bit(h.ce_echo)
             ),
+            SwiftAck(h) | SwiftNack(h) | SwiftResourceNack(h) => writeln!(
+                csv,
+                ",,,{},,{},{},,,,",
+                h.acknowledgment,
+                h.t1_ns,
+                crate::swift::ack_meta_level(h.meta)
+            ),
             DcqcnCnp(h) => writeln!(csv, ",,,,,,,{},,,", h.trigger_payload.0),
             Pfc(h) => writeln!(
                 csv,
@@ -112,7 +126,8 @@ impl ProducerWitnesses {
                 bit(h.pause)
             ),
             CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
-            Data | Feedback | RocePacingTimer | StageNotify => writeln!(csv, ",,,,,,,,,,"),
+            Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
+            | SwiftDrainTimer => writeln!(csv, ",,,,,,,,,,"),
         }
         .unwrap();
     }

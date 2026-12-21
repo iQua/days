@@ -42,6 +42,12 @@ def packetTag : PacketKind → String
   | .RocePacingTimer => "roce_pacing_timer"
   | .StageNotify => "stage_notify"
   | .CreditReturn _ => "credit_return"
+  | .SwiftData _ => "swift_data"
+  | .SwiftAck _ => "swift_ack"
+  | .SwiftNack _ => "swift_nack"
+  | .SwiftResourceNack _ => "swift_resource_nack"
+  | .SwiftPacingTimer => "swift_pacing_timer"
+  | .SwiftDrainTimer => "swift_drain_timer"
 
 /-- Traffic uses the monitored queue rule directly. Its four excluded
 tags receive the total replay classifier's data class. -/

@@ -21,13 +21,16 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
-    // plain, mechanisms, partitioned or credit variant. Credit uses the mechanisms entry point
-    // with credit flow control in place of PFC.
+    // plain, mechanisms, partitioned, credit, swift or swift+credit variant. Credit substitutes
+    // credit flow control for PFC; Swift builds compile Swift delay-based RoCE without altering
+    // modules 0..=3.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
         ("2", out_dir.join("days_cuda_kernels_partitioned.fatbin")),
         ("3", out_dir.join("days_cuda_kernels_credit.fatbin")),
+        ("4", out_dir.join("days_cuda_kernels_swift.fatbin")),
+        ("5", out_dir.join("days_cuda_kernels_swift_credit.fatbin")),
     ];
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()

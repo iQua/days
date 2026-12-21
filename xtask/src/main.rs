@@ -22,8 +22,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 64,
-        purpose: "CPU worker and merge specializations, exact drain counters, window requests and Finish samples, observation entry point and tests",
+        count: 68,
+        purpose: "CPU worker and merge specializations (including Swift specialization), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
@@ -304,8 +304,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "planner_capacity.rs",
         predicate: r#"any(test, feature = "planner-test-hooks")"#,
-        count: 21,
-        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN and RoCE. The reference TCP ledger bound needs the original planning horizon",
+        count: 22,
+        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN, RoCE and Swift. The reference TCP ledger bound needs the original planning horizon",
     },
     AllowedFeatureGate {
         path: "planner_capacity.rs",
@@ -411,6 +411,15 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
     "start_roce_stage",
+    // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
+    // Swift generator positions for PFC/credit resume.
+    "host_swift_pacing_timer",
+    "host_swift_feedback_arrival",
+    "host_swift_timeout",
+    "host_swift_data_arrival",
+    "host_swift_drain_timer",
+    "host_swift_resume_pfc",
+    "host_swift_resume_credit",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
     "host_pfc_remote_arrival",

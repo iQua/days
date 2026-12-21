@@ -231,10 +231,33 @@ def Dcqcn.words (d : Dcqcn) : List Nat :=
     d.alphaInterval, d.decreaseInterval, d.increaseInterval, d.fastRecoverySteps,
     bit d.clampTargetRate, d.cnpInterval, d.pacingInterval, d.cnpPriority]
 
+structure Swift where
+  baseTarget : Nat
+  hop : Nat
+  flowScale : Nat
+  minCwnd : Nat
+  maxCwndPackets : Nat
+  initialCwnd : Nat
+  rxPackets : Nat
+  rxBytes : Nat
+  rxServiceBps : Nat
+  ai : Nat
+  beta : Nat
+  maxCut : Nat
+  ema : Nat
+  rxTarget : Nat
+  feedbackPriority : Nat
+
+def Swift.words (s : Swift) : List Nat :=
+  [s.baseTarget, s.hop, s.flowScale, s.minCwnd, s.maxCwndPackets, s.initialCwnd,
+    s.rxPackets, s.rxBytes, s.rxServiceBps, s.ai, s.beta, s.maxCut, s.ema,
+    s.rxTarget, s.feedbackPriority]
+
 inductive Control where
   | dcqcn (d : Dcqcn)
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
   | lineRate (feedback : Nat)
+  | swift (s : Swift)
 
 /-- A RoCE queue pair: its control, then its Go-back-N reliability. -/
 structure Roce where
@@ -251,7 +274,8 @@ def Roce.words (r : Roce) : List Nat :=
   [tag "ROCE_QP"] ++
   (match r.control with
     | .dcqcn d => d.words
-    | .lineRate fb => [tag "NOCCLINE", fb]) ++
+    | .lineRate fb => [tag "NOCCLINE", fb]
+    | .swift s => tag "SWIFT_CC" :: s.words) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
   (if r.window ≠ 0 then [r.window, bit r.variableWindow] else [])
 

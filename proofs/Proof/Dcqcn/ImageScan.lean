@@ -36,7 +36,7 @@ theorem pending_payload (g : FlowGeneratorState) (d : DcqcnGenerator) (kind : g.
 
 def issued (scheduled live : Membership) (p : PacketDescriptor) : Bool :=
   match p.kind with
-  | .Pfc _ | .CreditReturn _ | .RocePacingTimer => false
+  | .Pfc _ | .CreditReturn _ | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer => false
   | .TcpData _ => !scheduled p.id && live p.id
   | _ => !scheduled p.id
 

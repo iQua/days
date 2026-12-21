@@ -17,6 +17,7 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints RustEndpoints.scenario.com
 @[simp] theorem tag_dcqcn : tag "DCQCN" = 4918864567531995136 := by decide
 @[simp] theorem tag_roce : tag "ROCE_QP" = 5931033199501201408 := by decide
 @[simp] theorem tag_line : tag "NOCCLINE" = 5642802814440263237 := by decide
+@[simp] theorem tag_swift : tag "SWIFT_CC" = 6005349194533913411 := by decide
 @[simp] theorem tag_offset : tag "PAIR_OFF" = 5782984014655604294 := by decide
 @[simp] theorem tag_next : tag "PAIR_RAC" = 5782984014655799619 := by decide
 @[simp] theorem tag_ecmp : tag "ECMP_HAS" = 4990917819647934803 := by decide
@@ -80,27 +81,27 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
     · have w' : (window != 0#u64) = false := by simp; scalar_tac
       cases control <;> cases term <;>
       · simp only [mix_traffic_seed, lift, bind_ok, mix_seed_eq, DcqcnTrafficKey.seed_words,
-          mix_words_eq, hr, w', Bool.false_eq_true, ↓reduceIte]
+          SwiftTrafficKey.seed_words, mix_words_eq, hr, w', Bool.false_eq_true, ↓reduceIte]
         refine ⟨_, rfl, ?_⟩
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, mixW_val,
           wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_line,
-          Dcqcn.words, dcqcnOf, Array.to_slice, Array.make, List.map_cons, List.map_nil, bit_eq,
-          UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val, w,
-          ne_eq, not_true_eq_false, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
-          bool64, List.append_assoc]
+          tag_swift, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Array.to_slice, Array.make,
+          List.map_cons, List.map_nil, bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8,
+          Slice.from_val, Array.from_val, w, ne_eq, not_true_eq_false, ↓reduceIte,
+          core.convert.num.FromU64U8.from_val_eq, bool64, List.append_assoc]
     · have w' : (window != 0#u64) = true := by simp; scalar_tac
       cases control <;> cases term <;>
       · simp only [mix_traffic_seed, lift, bind_ok, mix_seed_eq, DcqcnTrafficKey.seed_words,
-          mix_words_eq, hr, w', ↓reduceIte]
+          SwiftTrafficKey.seed_words, mix_words_eq, hr, w', ↓reduceIte]
         refine ⟨_, rfl, ?_⟩
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, mixW_val,
           wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_line,
-          Dcqcn.words, dcqcnOf, Array.to_slice, Array.make, List.map_cons, List.map_nil, bit_eq,
-          UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val, w,
-          ne_eq, not_false_eq_true, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
-          bool64, List.append_assoc]
+          tag_swift, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Array.to_slice, Array.make,
+          List.map_cons, List.map_nil, bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8,
+          Slice.from_val, Array.from_val, w, ne_eq, not_false_eq_true, ↓reduceIte,
+          core.convert.num.FromU64U8.from_val_eq, bool64, List.append_assoc]
 
 /-- A RoCE ordinal outside its table panics. -/
 theorem traffic_fail (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey)

@@ -426,7 +426,7 @@ def validate.recursive.bind
   | some previous => ok (previous = host, slot)
 
 /-- [days_executor::validate::notify_duration_fits]:
-    Source: 'executor/src/validate.rs', lines 4191:0-4193:1 -/
+    Source: 'executor/src/validate.rs', lines 4418:0-4420:1 -/
 def validate.notify_duration_fits
   (lead : Std.U64) (lane : Std.U64) : Result Bool := do
   if lead != 0#u64

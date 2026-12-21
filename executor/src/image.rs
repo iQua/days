@@ -23,6 +23,91 @@ pub struct NodeDescriptor {
     pub state_slot: u32,
 }
 
+/// Target-owned DCQCN notification-point table stored as a boxed slice (16 B) so `HostState`
+/// keeps its 224-byte budget while adding `swift_receivers`. Empty tables make zero allocations
+/// and render identically to `Vec<DcqcnReceiverState>`.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct DcqcnReceivers(Box<[DcqcnReceiverState]>);
+
+impl DcqcnReceivers {
+    pub fn new() -> Self {
+        Self(Box::default())
+    }
+
+    pub fn from_vec(values: Vec<DcqcnReceiverState>) -> Self {
+        Self(values.into_boxed_slice())
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = Box::default();
+    }
+
+    pub fn push(&mut self, value: DcqcnReceiverState) {
+        let mut values = std::mem::take(&mut self.0).into_vec();
+        values.push(value);
+        self.0 = values.into_boxed_slice();
+    }
+}
+
+impl std::ops::Deref for DcqcnReceivers {
+    type Target = [DcqcnReceiverState];
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for DcqcnReceivers {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<Vec<DcqcnReceiverState>> for DcqcnReceivers {
+    fn from(values: Vec<DcqcnReceiverState>) -> Self {
+        Self::from_vec(values)
+    }
+}
+
+impl<'a> IntoIterator for &'a DcqcnReceivers {
+    type Item = &'a DcqcnReceiverState;
+    type IntoIter = std::slice::Iter<'a, DcqcnReceiverState>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut DcqcnReceivers {
+    type Item = &'a mut DcqcnReceiverState;
+    type IntoIter = std::slice::IterMut<'a, DcqcnReceiverState>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl<const N: usize> PartialEq<[DcqcnReceiverState; N]> for DcqcnReceivers {
+    fn eq(&self, other: &[DcqcnReceiverState; N]) -> bool {
+        &*self.0 == other.as_slice()
+    }
+}
+
+impl fmt::Debug for DcqcnReceivers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// Target-owned Swift queue-pair receivers in canonical `FlowId` order, boxed behind a single
+/// pointer so non-Swift hosts pay 8 bytes and zero allocations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwiftHostReceivers {
+    pub receivers: Box<[SwiftReceiverState]>,
+}
+
 /// Host-owned semantic state.
 #[derive(Clone, Eq, PartialEq)]
 pub struct HostState {
@@ -43,7 +128,7 @@ pub struct HostState {
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
     pub tcp_receivers: Vec<TcpReceiverState>,
     /// Target-owned DCQCN CNP interval state in canonical `FlowId` order.
-    pub dcqcn_receivers: Vec<DcqcnReceiverState>,
+    pub dcqcn_receivers: DcqcnReceivers,
     /// Target-owned RoCE queue-pair receivers in canonical `FlowId` order, or `None` on a host
     /// that receives no queue pair.
     ///
@@ -51,6 +136,9 @@ pub struct HostState {
     /// 16-B pointer and no allocation, and a host with any pays one allocation. `validate` refuses
     /// `Some` of an empty slice, so `None` is the only empty shape.
     pub roce_receivers: Option<Box<[RoceReceiverState]>>,
+    /// Target-owned Swift queue-pair receivers in canonical `FlowId` order, or `None` on a host
+    /// that receives no Swift flow. `validate` refuses `Some` of an empty slice.
+    pub swift_receivers: Option<Box<SwiftHostReceivers>>,
     /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
     /// A host with neither pays for the 8-byte pointer and makes no allocation.
     pub pfc: Option<Box<HostPfcState>>,
@@ -207,6 +295,10 @@ impl fmt::Debug for HostState {
         // Omit absent RoCE receivers to preserve the frozen image bytes.
         if let Some(receivers) = &self.roce_receivers {
             debug.field("roce_receivers", receivers);
+        }
+        // Omit absent Swift receivers to preserve the frozen image bytes.
+        if let Some(swift) = &self.swift_receivers {
+            debug.field("swift_receivers", &swift.receivers);
         }
         // Omitting the absent host-link PFC state preserves every image byte without it.
         if let Some(pfc) = &self.pfc {
@@ -595,9 +687,12 @@ impl FlowDescriptor {
     #[inline(always)]
     pub const fn packet_priority(&self, kind: PacketKind) -> u8 {
         match kind {
-            PacketKind::DcqcnCnp(_) | PacketKind::RoceAck(_) | PacketKind::RoceNack(_) => {
-                self.feedback_priority
-            }
+            PacketKind::DcqcnCnp(_)
+            | PacketKind::RoceAck(_)
+            | PacketKind::RoceNack(_)
+            | PacketKind::SwiftAck(_)
+            | PacketKind::SwiftNack(_)
+            | PacketKind::SwiftResourceNack(_) => self.feedback_priority,
             _ => self.priority,
         }
     }
@@ -897,6 +992,58 @@ pub enum FlowGeneratorKind {
     Rate(RateGenerator),
     Dcqcn(DcqcnGenerator),
     Roce(RoceGenerator),
+    Swift(SwiftGenerator),
+}
+
+/// Source-owned Swift delay-based congestion controller and Go-Back-N sender state (200 B).
+///
+/// Fits inside the 256-byte `FlowGeneratorKind` payload without growing `FlowGeneratorState`
+/// (352 B). All windows and gains use exact Q16.16 fixed point.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftGenerator {
+    pub mtu_bytes: u64,
+    pub total_bytes: u64,
+    /// Stable zero-byte token for the sender's pacing timer and retransmission timeout
+    /// (`PacketKind::SwiftPacingTimer`).
+    pub pacing_timer_payload: PayloadId,
+    /// Byte offset of the next packet to transmit.
+    pub next_psn: u64,
+    /// Cumulative acknowledgment frontier.
+    pub snd_una: u64,
+    /// Active retransmission timeout duration (0 disables timeouts).
+    pub rto_ns: u64,
+    /// Configured minimum retransmission timeout floor (0 disables timeouts).
+    pub min_rto_ns: u64,
+    /// Deadline of the armed retransmission timeout (0 when unarmed).
+    pub rto_deadline_ns: u64,
+    pub base_target_ns: u64,
+    pub hop_ns: u64,
+    pub flow_scale_ns: u64,
+    pub smoothed_rtt_ns: u64,
+    pub smoothed_delay_ns: u64,
+    pub fcwnd_q16: u64,
+    pub ncwnd_q16: u64,
+    pub fabric_marker_ns: u64,
+    pub nic_marker_ns: u64,
+    pub inter_packet_gap_ns: u64,
+    pub last_send_ns: u64,
+    pub min_cwnd_q16: u64,
+    pub max_cwnd_packets: u64,
+    pub ai_q16: u32,
+    pub beta_q16: u32,
+    pub max_cut_q16: u32,
+    pub ema_q16: u32,
+    pub retransmit_count: u32,
+    pub forward_hops: u32,
+    pub rx_target: u8,
+    /// `0` = Increase, `1` = Decrease (Falcon §10.3.1).
+    pub ncwnd_direction: u8,
+    pub has_sample: bool,
+    pub has_sent: bool,
+    pub in_retransmit: bool,
+    pub pacer_armed: bool,
+    pub pause_parked: bool,
 }
 
 /// Exact rational rate source paced by a timer in the fallback heap.
@@ -1190,6 +1337,47 @@ pub struct RoceReceiverState {
     pub duplicate_ack: bool,
 }
 
+/// One FIFO receiver buffer reservation held by a Swift receiver pool pair.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SwiftRxReservation {
+    pub finish_ns: u64,
+    pub bytes: u64,
+}
+
+/// Target-owned Swift receiver: Go-Back-N frontier plus per-flow Rx packet and byte pools
+/// with bounded FIFO release ring and occupancy EMAs (Falcon §10.2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwiftReceiverState {
+    pub flow: FlowId,
+    pub total_bytes: u64,
+    pub mtu_bytes: u64,
+    pub expected_psn: u64,
+    pub ack_every_packets: u64,
+    pub packets_since_ack: u64,
+    pub ack_size_bytes: u64,
+    pub nack_interval_ns: u64,
+    pub last_nack: Option<RoceNackMark>,
+    pub duplicate_ack: bool,
+    /// Stable zero-byte token for the receiver's single earliest drain event
+    /// (`PacketKind::SwiftDrainTimer`).
+    pub drain_timer_payload: PayloadId,
+    pub rx_packets: u64,
+    pub rx_bytes: u64,
+    pub rx_service_bps: u64,
+    pub ema_q16: u32,
+    pub used_packets: u64,
+    pub used_bytes: u64,
+    pub ema_packets_q16: u64,
+    pub ema_bytes_q16: u128,
+    pub last_finish_ns: u64,
+    pub drain_armed: bool,
+    pub ring_head: u32,
+    pub ring_len: u32,
+    /// Fixed-length (`rx_packets`) bounded index ring; empty slots hold `(0, 0)`.
+    pub ring: Vec<SwiftRxReservation>,
+}
+
 /// Immutable per-packet data referenced by a persistent event payload.
 ///
 /// Lowered images retain only the first scheduled packet for each active flow. Later records are
@@ -1293,6 +1481,28 @@ pub struct RoceAckHeader {
     pub ce_echo: bool,
 }
 
+/// Swift data packet metadata (24 B). `t1_ns` is stamped at sender host `TxReady`
+/// (`departed = true`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftDataHeader {
+    pub psn: u64,
+    pub t1_ns: u64,
+    pub retransmission: bool,
+    pub departed: bool,
+}
+
+/// Swift feedback packet metadata (24 B) shared by `SwiftAck`, `SwiftNack` and
+/// `SwiftResourceNack`. `meta` packs `turnaround_or_t2_ns` (bits `0..56`), `rx_buffer_level`
+/// (bits `56..61`), and `departed` (bit `61`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SwiftAckHeader {
+    pub acknowledgment: u64,
+    pub t1_ns: u64,
+    pub meta: u64,
+}
+
 /// Closed packet direction used to route ordinary data and feedback packets.
 #[repr(C, u8)]
 #[derive(Clone, Copy, Debug, Eq)]
@@ -1318,6 +1528,18 @@ pub enum PacketKind {
     /// On dequeue, the downstream switch egress LP returns credits to the upstream link
     /// owner over the reverse control channel.
     CreditReturn(CreditReturnHeader) = 12,
+    /// Swift data packet carrying PSN and wire-departure timestamp `T1`.
+    SwiftData(SwiftDataHeader) = 13,
+    /// Swift cumulative ACK carrying frontier, echoed `T1`, turnaround `T3 - T2`, and RX level.
+    SwiftAck(SwiftAckHeader) = 14,
+    /// Swift ordinary Go-Back-N NACK (non-resource-exhaustion).
+    SwiftNack(SwiftAckHeader) = 15,
+    /// Swift NIC resource-exhaustion NACK (Falcon §10.3.3).
+    SwiftResourceNack(SwiftAckHeader) = 16,
+    /// Source-local zero-byte token for Swift pacing and retransmission timeout events.
+    SwiftPacingTimer = 17,
+    /// Target-local zero-byte token for Swift receiver pool FIFO drain events.
+    SwiftDrainTimer = 18,
 }
 
 impl PartialEq for PacketKind {
@@ -1327,7 +1549,9 @@ impl PartialEq for PacketKind {
             (Self::Data, Self::Data)
             | (Self::Feedback, Self::Feedback)
             | (Self::RocePacingTimer, Self::RocePacingTimer)
-            | (Self::StageNotify, Self::StageNotify) => true,
+            | (Self::StageNotify, Self::StageNotify)
+            | (Self::SwiftPacingTimer, Self::SwiftPacingTimer)
+            | (Self::SwiftDrainTimer, Self::SwiftDrainTimer) => true,
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
@@ -1335,6 +1559,10 @@ impl PartialEq for PacketKind {
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
             (Self::RoceAck(a), Self::RoceAck(b)) | (Self::RoceNack(a), Self::RoceNack(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
+            (Self::SwiftData(a), Self::SwiftData(b)) => a == b,
+            (Self::SwiftAck(a), Self::SwiftAck(b))
+            | (Self::SwiftNack(a), Self::SwiftNack(b))
+            | (Self::SwiftResourceNack(a), Self::SwiftResourceNack(b)) => a == b,
             _ => false,
         }
     }
@@ -1343,7 +1571,10 @@ impl PartialEq for PacketKind {
 impl PacketKind {
     #[inline(always)]
     pub const fn is_data(self) -> bool {
-        matches!(self, Self::Data | Self::TcpData(_) | Self::RoceData(_))
+        matches!(
+            self,
+            Self::Data | Self::TcpData(_) | Self::RoceData(_) | Self::SwiftData(_)
+        )
     }
 
     /// Out-of-band link flow-control frame (`Pfc` or `CreditReturn`) travelling on a reverse
@@ -1364,25 +1595,36 @@ impl PacketKind {
                 | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::SwiftAck(_)
+                | Self::SwiftNack(_)
+                | Self::SwiftResourceNack(_)
         )
     }
 
-    /// A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of other queued packets.
-    /// [`FlowDescriptor::packet_priority`] assigns only these kinds to `feedback_priority`.
-    /// The broader `is_feedback` also includes TCP ACKs, PFC frames, credit returns and
-    /// constant-generator feedback.
+    /// A host NIC serves RoCE ACKs, RoCE NACKs, Swift ACKs/NACKs and DCQCN CNPs ahead of other
+    /// queued packets. [`FlowDescriptor::packet_priority`] assigns only these kinds to
+    /// `feedback_priority`. The broader `is_feedback` also includes TCP ACKs, PFC frames, credit
+    /// returns and constant-generator feedback.
     #[inline(always)]
     pub const fn is_roce_control(self) -> bool {
         matches!(
             self,
-            Self::RoceAck(_) | Self::RoceNack(_) | Self::DcqcnCnp(_)
+            Self::RoceAck(_)
+                | Self::RoceNack(_)
+                | Self::DcqcnCnp(_)
+                | Self::SwiftAck(_)
+                | Self::SwiftNack(_)
+                | Self::SwiftResourceNack(_)
         )
     }
 
-    /// A zero-byte source-local timer token (a RoCE pacing tick): never enqueued, transmitted or
-    /// delivered.
+    /// A zero-byte local timer token: never enqueued, transmitted or delivered.
+    #[inline(always)]
     pub const fn is_timer_token(self) -> bool {
-        matches!(self, Self::RocePacingTimer)
+        matches!(
+            self,
+            Self::RocePacingTimer | Self::SwiftPacingTimer | Self::SwiftDrainTimer
+        )
     }
 
     pub const fn code(self) -> u8 {
@@ -1399,6 +1641,12 @@ impl PacketKind {
             Self::RocePacingTimer => 10,
             Self::StageNotify => 11,
             Self::CreditReturn(_) => 12,
+            Self::SwiftData(_) => 13,
+            Self::SwiftAck(_) => 14,
+            Self::SwiftNack(_) => 15,
+            Self::SwiftResourceNack(_) => 16,
+            Self::SwiftPacingTimer => 17,
+            Self::SwiftDrainTimer => 18,
         }
     }
 }
@@ -1747,8 +1995,9 @@ mod tests {
             generators: Vec::new(),
             stages: Vec::new(),
             tcp_receivers: Vec::new(),
-            dcqcn_receivers: Vec::new(),
+            dcqcn_receivers: super::DcqcnReceivers::new(),
             roce_receivers: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,
