@@ -349,21 +349,21 @@ pub(super) fn start_roce(
     host: NodeId,
     now: u64,
 ) -> Option<ChildEmission> {
-    let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
         return None;
     };
-    roce.pacer.first_pacing_time_ns = now;
-    roce.pacer_armed = true;
+    sender.pacer.first_pacing_time_ns = now;
+    sender.pacer_armed = true;
     generator.next_emission = ScheduledEmission {
-        status: crate::roce::armed_status(&roce),
+        status: crate::roce::armed_status(&sender),
         departure_time_ns: now,
-        payload: roce.pacing_timer_payload,
+        payload: sender.pacing_timer_payload,
     };
-    generator.kind = FlowGeneratorKind::Roce(roce);
+    generator.kind = FlowGeneratorKind::Roce(sender);
     Some(ChildEmission {
         target: host,
         kind: EventKind::PacingTimer,
-        payload: roce.pacing_timer_payload,
+        payload: sender.pacing_timer_payload,
         time_ns: now,
     })
 }

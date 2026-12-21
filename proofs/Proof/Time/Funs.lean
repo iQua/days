@@ -15521,20 +15521,20 @@ def scalar.stage.start_roce
   | image.FlowGeneratorKind.Tcp _ => ok (none, generator)
   | image.FlowGeneratorKind.Rate _ => ok (none, generator)
   | image.FlowGeneratorKind.Dcqcn _ => ok (none, generator)
-  | image.FlowGeneratorKind.Roce roce =>
+  | image.FlowGeneratorKind.Roce sender =>
     let gs ←
       roce.armed_status
         {
-          roce
+          sender
             with
-            pacer := { roce.pacer with first_pacing_time_ns := now },
+            pacer := { sender.pacer with first_pacing_time_ns := now },
             pacer_armed := true
         }
     ok (some
       {
         target := host,
         kind := event.EventKind.PacingTimer,
-        payload := roce.pacing_timer_payload,
+        payload := sender.pacing_timer_payload,
         time_ns := now
       },
       {
@@ -15544,14 +15544,14 @@ def scalar.stage.start_roce
             {
               status := gs,
               departure_time_ns := now,
-              payload := roce.pacing_timer_payload
+              payload := sender.pacing_timer_payload
             },
           kind :=
             (image.FlowGeneratorKind.Roce
               {
-                roce
+                sender
                   with
-                  pacer := { roce.pacer with first_pacing_time_ns := now },
+                  pacer := { sender.pacer with first_pacing_time_ns := now },
                   pacer_armed := true
               })
       })
