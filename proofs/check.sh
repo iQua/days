@@ -11,8 +11,8 @@ if [[ -e .lake/build || -e ../lean/.lake/build ]]; then
 fi
 export CI=true
 python3 -I groups.py generate
-bash ../lean/scripts/scan-proof-sources.sh Proof ./*.lean ../tests ../lean/KernelAudit.lean
 ./extract.sh
+bash ../lean/scripts/scan-proof-sources.sh Proof ./*.lean ../tests ../lean/KernelAudit.lean
 lake --no-cache build +Proof.Result +KernelAudit
 lake env lean Audit.lean
 python3 -I groups.py check

@@ -1,0 +1,9 @@
+scalar::wfq::initial
+scalar::wfq::enqueue
+scalar::wfq::selected
+scalar::wfq::complete
+scalar::wfq::record
+scalar::wfq::lookup
+scalar::wfq::listing
+validate::wfq::bypassed_priorities
+validate::wfq::route

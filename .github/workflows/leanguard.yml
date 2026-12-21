@@ -40,6 +40,9 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: ./proofs/build-tools.sh
 
+      - name: Generate proof extraction
+        run: ./proofs/extract.sh
+
       - name: Cache Lean dependencies
         uses: actions/cache@v4
         with:
