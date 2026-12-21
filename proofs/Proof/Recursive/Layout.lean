@@ -114,6 +114,7 @@ private def policies (s : Stage) : Result Bool := do
     | .Tree => ok false
     | .Recursive => ok true
     | .Hierarchy => ok false
+    | .Broadcast => ok false
     if b then
       match s.chunk_policy with
       | .EqualRemainderLast => ok true

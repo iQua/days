@@ -2,6 +2,7 @@ import Proof.Collective.Ranks
 import Proof.Collective.Resolution
 import Proof.Recursive.Volume
 import Proof.Hierarchy.Volume
+import Proof.Broadcast.Volume
 
 /-! The walk over an `after` list (`entries::follow`, `follow_one`, `completion`) against a
 list model, by induction on a fuel above the depths of the listed parents. Only parents
@@ -176,6 +177,19 @@ structure HierarchyCompletion (q : Group) (C : CollectiveSpec.Collective) (key :
       Out ordOf (foldL d st.1 (sentAt q.name C rank.val),
         foldI d st.2 (receivedAt q.name C rank.val)) res
 
+/-- A broadcast exits at a rank after its actual sends and receipts.
+A terminal waits for a receipt even if it has no sends. -/
+structure BroadcastCompletion (q : Group) (C : CollectiveSpec.Collective) (key : Key) : Prop where
+  valid : (broadcastProfile C).valid = true
+  run : 2 ≤ C.n → ∀ {ordOf : String → U64} {P : Plan}, Inj ordOf (KeyOk P) →
+    ∀ rank : U32, rank.val < C.n → OwnOk P q C rank.val →
+    ∀ (d : Bool) (st : St) (w : Waits), Rel ordOf st w → StOk P st →
+    (foldL d st.1 (sentAt q.name C rank.val)).length + 1 < Usize.max →
+    (foldI d st.2 (receivedAt q.name C rank.val)).length + 1 < Usize.max →
+    ∃ res, scenario.compile.broadcast.completion key (ordOf q.name) rank d w = ok res ∧
+      Out ordOf (foldL d st.1 (sentAt q.name C rank.val),
+        foldI d st.2 (receivedAt q.name C rank.val)) res
+
 /-- What the boundary returns for a collective `q`: its key and layout, as admitted. -/
 structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout : Layout)
     (S : U64) : Prop where
@@ -189,6 +203,7 @@ structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout
   tree : C.algorithm = .treeAllReduce → TreeCompletion q C key
   recursive : ∀ op, C.algorithm = .recursive op → RecursiveCompletion q C key op
   hierarchy : C.algorithm = .hierarchy → HierarchyCompletion q C key
+  broadcast : C.algorithm = .broadcast → BroadcastCompletion q C key
 
 /-- The groups boundary's contract: names and membership answer by value, the rank tables'
 hosts are the plan's, a name gives its group's ordinal in its table (distinct within a kind),
@@ -619,6 +634,11 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
     obtain ⟨op, hop⟩ := ht
     rw [notA (by rw [hop]; simp)]
     exact (hco.recursive op hop).run hn2 hinj rank hr hown d st w hrel hst (by omega) (by omega)
+  | Broadcast =>
+    have ht : C.algorithm = .broadcast := by rw [hCa, ha]; rfl
+    rw [notA (by rw [ht]; decide)] at roomL roomI ⊢
+    dsimp only at roomL roomI
+    exact (hco.broadcast ht).run hn2 hinj rank hr hown d st w hrel hst (by omega) (by omega)
   | HierarchicalAllReduce =>
     have ht : C.algorithm = .hierarchy := by rw [hCa, ha]; rfl
     rw [notA (by rw [ht]; decide)]
@@ -792,6 +812,17 @@ private theorem hierarchyStageOk {P : Plan} {q : Group} (hq : q ∈ P)
   exact stageOk hq C hk _ ht.channel (by simp only [hierarchyPosition]; omega)
     (by simp only [hierarchyPosition]; omega)
 
+private theorem broadcastStageOk {P : Plan} {q : Group} (hq : q ∈ P)
+    {C : CollectiveSpec.Collective} (hk : q.kind = .collective C) {k : Key}
+    (ht : BroadcastCompletion q C k) {e : BroadcastSpec.Edge}
+    (he : e ∈ BroadcastSpec.edges (broadcastProfile C)) :
+    KeyOk P (.stage q.name (broadcastPosition e)) := by
+  obtain ⟨hc,hr,_⟩ := BroadcastSpec.mem_edges.mp he
+  have hs := (BroadcastSpec.step_bounds ht.valid he).2
+  have hn := BroadcastSpec.rank_bound ht.valid
+  exact stageOk hq C hk _ (lt_trans hc (BroadcastSpec.channel_bound ht.valid))
+    (lt_trans hr hn) (lt_trans hs hn)
+
 /-- A collective's own completion keys at a rank are keys of the plan. -/
 theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Collective}
     (hk : q.kind = .collective C) {key : Key} {layout : Layout} {S : U64}
@@ -839,6 +870,9 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
       simp [hl] at hm
       subst k
       exact hierarchyStageOk hq hk ht ha
+    · have ht := hco.broadcast (by assumption)
+      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hm
+      exact broadcastStageOk hq hk ht ((BroadcastSpec.mem_sends (p := broadcastProfile C) hr).mp he).1
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hm
       simp at hkk
       exact stageOk hq C hk _ (by simp; omega) (by simp; omega) (by simp; omega)
@@ -880,6 +914,9 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
       simp [hl] at hmm
       subst m
       exact hierarchyStageOk hq hk ht hb
+    · have ht := hco.broadcast (by assumption)
+      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hmm
+      exact broadcastStageOk hq hk ht ((BroadcastSpec.mem_receipts ht.valid hr).mp he).1
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hmm
       simp at hkk
       have hp : CollectiveSpec.prev (C.rings.getD kk []) C.n r < C.n :=

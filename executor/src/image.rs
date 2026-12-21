@@ -686,6 +686,8 @@ pub enum CollectiveAlgorithm {
     RecursiveAllGather = 8,
     /// Local scatter, one AllReduce per rail and local gather.
     HierarchicalAllReduce = 9,
+    /// One path per stripe, starting at the designated root.
+    Broadcast = 10,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -700,7 +702,7 @@ pub enum CollectivePhase {
     SendRecv = 3,
     /// Toward the tree root. The step is the cyclic distance to the parent.
     Reduce = 4,
-    /// From the root. A different distance identifies each child.
+    /// From the root. Step identifies the child on a tree or the hop on a path.
     Broadcast = 5,
 }
 
@@ -733,6 +735,8 @@ pub enum CollectiveChannelPolicy {
     Recursive = 5,
     /// One channel with physical and participating widths in its high and low halves.
     Hierarchy = 6,
+    /// Ordered stripes. The last receiver does not send back to the root.
+    Broadcast = 7,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.

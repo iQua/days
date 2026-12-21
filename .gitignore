@@ -49,3 +49,5 @@ leanguard_corpus/**
 /proofs/Proof/Recursive/Types.lean
 /proofs/Proof/Trees/Funs.lean
 /proofs/Proof/Trees/Types.lean
+/proofs/Proof/Broadcast/Funs.lean
+/proofs/Proof/Broadcast/Types.lean

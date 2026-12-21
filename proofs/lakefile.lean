@@ -9,6 +9,7 @@ require aeneas from git
 
 target ensureExtracted pkg : Unit := do
   for path in #[
+    "Broadcast/Funs", "Broadcast/Types",
     "Endpoints/Funs", "Endpoints/Types",
     "Hierarchy/Funs", "Hierarchy/Types",
     "Rail/Funs", "Rail/Types",

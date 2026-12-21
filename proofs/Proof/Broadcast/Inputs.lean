@@ -1,0 +1,84 @@
+import Proof.Broadcast.Groups
+import Proof.Recursive.Inputs
+
+/-! Discharge the declaration and participant checks on the eight-GPU
+inventory, then execute the timer loop on either one-host compute group.
+The host permutation and the two channel orders are independent. -/
+
+namespace BroadcastGroups
+
+open Aeneas Aeneas.Std Result Protocols RustEndpoints BroadcastSpec BroadcastCompiler CollectiveProof
+open DependencySpec (Group EntryWaits)
+open CollectiveWitness (w64 usize_ge)
+open BroadcastWitness (p hosts)
+open RecursiveGroups (tools tools_ok answers timer)
+open private RecursiveGroups.complete from Proof.Recursive.Inputs
+
+def Declared : Prop :=
+  scenario.compile.admission.endpoints key.algorithm key.flow_count
+    (some key.sources.slice) none true = ok (.Ok ()) ∧
+  scenario.compile.admission.key (key.algorithm, key.flow_count) (key.sources, key.sinks)
+    key.priority key.traffic = ok (.Ok ⟨0#u32,key.algorithm,key.flow_count,key.sources,
+      key.sinks,key.priority,key.traffic,none,none,none,.EqualRemainderLast⟩) ∧
+  scenario.compile.admission.participants tools key () = ok (.Ok (),key) ∧
+  OrderedChannel hosts (lane [0,1,2,3,4]) ∧
+  OrderedChannel [5,3,1,0,2] (lane [3,1,2,4,0]) ∧ Calls key p (w64 p.total)
+
+theorem declared : Declared := by
+  have src : (algOf key.algorithm).standard = false := rfl
+  have legal : Sources.Legal RecursiveWitness.xs key.flow_count.val
+      (some (ulist key.sources.val)) none := by
+    unfold Sources.Legal
+    decide +kernel
+  have pos : 1 ≤ key.flow_count.val := by decide
+  have bound : key.flow_count.val ≤ 2^31 := small
+  obtain ⟨endpoints,x,run,_⟩ := (declaration_iff tools_ok answers
+    key (some key.sources.slice) none true pos bound rfl rfl).mpr legal
+  have ne : key.sources.val ≠ [] := by
+    intro empty
+    have len : (ulist key.sources.val).length = key.flow_count.val := legal.2.1
+    rw [empty] at len
+    change 0 = 5 at len
+    contradiction
+  have eq := ((participants_inv tools () _ tools_ok key x pos run).2 ne).1
+  exact ⟨endpoints, (Sources.key_iff src _ _ _ _ _ _).mpr ⟨w64 p.total,rfl,rfl⟩,
+    by rwa [eq] at run, lanes.1,lanes.2,calls⟩
+
+def Computed (q : Group) (ns : Nat) (before after : alloc.vec.Vec Flow) : Prop :=
+  ∃ ent : Nat → core.result.Result Waits scenario.compile.entries.Overflow,
+    (∀ r < q.hosts.length, Out ordOf (entryModel P depth q q.hosts[r]!) (ent r) ∧
+      EntryWaits P q.after q.hosts[r]! (entryModel P depth q q.hosts[r]!).1
+        (entryModel P depth q q.hosts[r]!).2 (isum (entryModel P depth q q.hosts[r]!).2)) ∧
+    scenario.compile.entries.compute table before P (timer q ns) (ordOf q.name) = ok (.Ok after) ∧
+    ComputeRuns (timer q ns) (ordOf q.name) (u32 q.hosts.length) ent 0 before.val (.Ok after.val)
+
+theorem timer_shape {q : Group} (mem : q ∈ timers) (ns : Nat) :
+    (timer q ns).hosts.val = q.hosts.map w64 ∧
+    ulist (timer q ns).hosts.val = q.hosts ∧ afterNamesOf (timer q ns).after = q.after ∧
+    q.hosts.Nodup ∧ q.hosts.length = 1 := by
+  simp only [timers,List.mem_cons,List.not_mem_nil,or_false] at mem
+  rcases mem with rfl | rfl <;> exact ⟨rfl,rfl,rfl,by decide,rfl⟩
+
+theorem compute {q : Group} (mem : q ∈ timers) (ns : Nat)
+    (before : alloc.vec.Vec Flow) (cap : before.val.length ≤ 9) :
+    ∃ after, Computed q ns before after ∧ after.val.length = before.val.length + 1 := by
+  obtain ⟨_,hostEq,afterEq,nd,len⟩ := timer_shape mem ns
+  have hq : q ∈ group :: timers := List.mem_cons_of_mem _ mem
+  have := usize_ge
+  obtain ⟨ent,out,res,run,h⟩ := compute_spec groups_ok plan_ok inj q
+    (named_follows q (timer_mem q mem)) nd (by omega) (timer q ns) hostEq afterEq (ordOf q.name)
+    before (by omega) (fun r hr => ⟨(bounds hq r hr).1,(bounds hq r hr).2.1⟩)
+  have nh : (timer q ns).hosts.val.length = q.hosts.length := by rw [← hostEq]; simp [ulist]
+  obtain ⟨ys,hy,yn⟩ := RecursiveGroups.complete h (by
+    intro r hr
+    rw [nh] at hr
+    have := (bounds hq r hr).2.2
+    obtain ⟨w,hw,_⟩ := (out _ hr).1.1 (by scalar_tac)
+    exact ⟨w,hw⟩)
+  cases res with
+  | Err => cases hy
+  | Ok after =>
+    cases core.result.Result.Ok.inj hy
+    exact ⟨after, ⟨ent,out,run,h⟩, by simpa [nh,len] using yn⟩
+
+end BroadcastGroups
