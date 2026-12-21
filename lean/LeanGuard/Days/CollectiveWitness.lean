@@ -820,6 +820,19 @@ private def expectedTimerSender (s : DerivedStage) (phase : TimerPhase) : Sender
     ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
       d, p, 0, 0, 0, 0, 0⟩
 
+/-- Initial and released timers use the same host and descriptor checks. -/
+@[inline] private def timerMatches (e : Event) (p : Witness.Packet) (label : Stamp)
+    (srcLp flow deadline : Nat) (isNotify : Bool) (chunk : Nat) : Bool :=
+  let expectedKind := if isNotify then "stage_notify" else "data"
+  let expectedBytes := if isNotify then chunk else 0
+  e.kind == "pacing_timer" && e.key.time == deadline && e.key.phase == 1 &&
+    e.key.origin == srcLp && e.target == srcLp && p.stamp == label && p.flow == flow &&
+    p.kind == expectedKind && p.bytes == expectedBytes && !p.ce
+
+@[inline] private def deliveryMatches (c : Event) (srcLp dstLp arrival payload : Nat) : Bool :=
+  c.kind == "remote_arrival" && c.key.time == arrival && c.key.phase == 0 &&
+    c.key.origin == srcLp && c.target == dstLp && c.payload == payload && c.hop.isNone
+
 private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap Nat DerivedStage)
     (hostToLp : Std.HashMap Nat Nat) : Except String Unit := do
   -- Index initial events by flow for compute/notify stages.
@@ -871,11 +884,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
         else
           let [e] := evs | throw s!"root {s.carrier} stage {f} missing initial pacing_timer"
           let some p := t.packets.get? e.payload | throw s!"missing initial packet for {f}"
-          let expectedKind := if isNotify then "stage_notify" else "data"
-          let expectedBytes := if isNotify then s.chunk else 0
-          unless e.kind == "pacing_timer" && e.key.time == deadline && e.key.phase == 1 &&
-              e.key.origin == srcLp && e.target == srcLp && p.stamp == .initial &&
-              p.flow == f && p.kind == expectedKind && p.bytes == expectedBytes && !p.ce do
+          unless timerMatches e p .initial srcLp f deadline isNotify s.chunk do
             throw s!"root {s.carrier} stage {f} initial timer disagrees with lowering"
           allocatedPackets := allocatedPackets + 1
           pure (TimerPhase.armed deadline e.payload)
@@ -918,11 +927,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
               | throw s!"line {line}: activated {s.carrier} {f} must emit one pacing_timer"
             expectedChildren := expectedChildren.erase f
             let some p := t.packets.get? c.payload | throw "missing timer packet"
-            let expectedKind := if isNotify then "stage_notify" else "data"
-            let expectedBytes := if isNotify then s.chunk else 0
-            require line (c.kind == "pacing_timer" && c.key.time == deadline && c.key.phase == 1 &&
-              c.key.origin == srcLp && c.target == srcLp && p.stamp == label && p.flow == f &&
-              p.kind == expectedKind && p.bytes == expectedBytes && !p.ce)
+            require line (timerMatches c p label srcLp f deadline isNotify s.chunk)
               s!"activated {s.carrier} {f} pacing_timer disagrees with lead"
             allocatedPackets := allocatedPackets + 1
             pure (TimerPhase.armed deadline c.payload)
@@ -949,9 +954,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
               let [c] := expectedChildren.getD f []
                 | throw s!"line {line}: notify {f} must emit one remote_arrival"
               expectedChildren := expectedChildren.erase f
-              require line (c.kind == "remote_arrival" && c.key.time == arrival &&
-                c.key.phase == 0 && c.key.origin == srcLp && c.target == dstLp &&
-                c.payload == payload && c.hop.isNone)
+              require line (deliveryMatches c srcLp dstLp arrival payload)
                 s!"notify {f} remote_arrival disagrees with lane={s.lane}"
               pure (TimerPhase.inFlight arrival payload)
             else

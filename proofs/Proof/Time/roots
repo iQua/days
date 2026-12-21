@@ -251,6 +251,17 @@ scalar::qp::feedback
 scalar::qp::live_timeout
 scalar::qp::timeout
 scalar::qp::Tick::record
+scalar::stage::Timer::start
+scalar::stage::compute
+scalar::stage::notify
+scalar::stage::delivery
+scalar::stage::arrival
+scalar::collective_progress_record
+stage_index::releasable
+scalar::stage::complete
+scalar::stage::receive
+stage_index::first_blocked
+scalar::stage::opening
 validate::pacing::fastest
 validate::pacing::remaining_rate_pacing_ticks
 validate::pacing::rate_packets_within_ticks

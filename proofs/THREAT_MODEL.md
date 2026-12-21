@@ -179,6 +179,13 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof models reservations as an empty vector or a refusal. Stage
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
+- [Stage release and timers](Proof/Stage/ASSUMPTIONS.md) have zero known
+  counterexamples for bounded single-successor updates, the minimum of a
+  current ordered index, timer release, expiry, delivery requests and
+  Full record construction under their stated premises. The caller binds
+  the stage, generator, cause and timer origin. The validator, the outer
+  activation loop and child concatenation remain tested. One edited
+  notification exceeds the Full record's duration premise.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
@@ -253,8 +260,14 @@ CPU-1 and CPU-16 exercise the same backend.
 Counts are lower bounds. They count distinct examples or classes of edits,
 not all possible inputs.
 
-- **One known accepted import.** An imported stage notification can
-  overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
+- **One known accepted import.** Full progress requires the notification
+  lead plus its lane delay to fit in `u64`. An edited blocked notification
+  with both at `2^63` ns passes validation and Summary but overflows in
+  Full. Lowering takes the lead from a representable delay minus the
+  lane, including when a serving floor lowers that lane. An unedited
+  checkpoint preserves both constants. This limitation concerns only
+  externally constructed images.
+- The [PFC regression cases](../executor/tests/pfc_semantics)
   cover six earlier gaps in imported states. Validation now accounts
   for TCP retransmissions, late ACKs and split-priority feedback, and
   refuses unsafe pending control order, service events on control frames
