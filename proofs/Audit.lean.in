@@ -4,8 +4,9 @@ import Lean.Util.Path
 
 open Lean
 
+set_option maxRecDepth 16384
+
 /-- Published protocol results. A missing or renamed theorem fails the check. -/
-set_option maxRecDepth 16384 in
 private def results : Array Name := #[
 @RESULTS@
 ]
