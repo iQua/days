@@ -673,6 +673,12 @@ pub enum CollectiveAlgorithm {
     SendRecv = 4,
     /// Paired reduction and broadcast trees, one stripe per channel.
     TreeAllReduce = 5,
+    /// Recursive halving followed by recursive doubling.
+    RecursiveAllReduce = 6,
+    /// Recursive halving in bit-reversed block order.
+    RecursiveReduceScatter = 7,
+    /// Reverse exchanges from one rank-ordered block per participant.
+    RecursiveAllGather = 8,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -716,6 +722,8 @@ pub enum CollectiveChannelPolicy {
     Pair = 3,
     /// Even and odd channels use complementary trees of the same nodes.
     Tree = 4,
+    /// One logical channel. The exchange distance selects the peer.
+    Recursive = 5,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.

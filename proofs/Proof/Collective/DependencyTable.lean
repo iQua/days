@@ -176,11 +176,12 @@ theorem coll_ok_of (r : GroupRow)
     (hhosts : ulist (collectiveKey r).sources.val = r.hosts)
     (ha : afterNamesOf (collectiveKey r).after = r.after)
     (hpairs : AllToAllProof.vals (alloc.vec.Vec.deref (layoutOf r).pair_bytes) = r.pairs)
-    (hstd : (collectiveOf r).algorithm ≠ .treeAllReduce) :
+    (hstd : (collectiveOf r).algorithm.standard = true) :
     CollOk (groupOf r) (collectiveOf r) (collectiveKey r) (layoutOf r) (w64 r.total) := by
   refine ⟨admitted_of_admits _ _ r.pairs rfl (hspec ▸ hadm) (by omega) hlen (by simp [hch])
     ((Nat.mul_le_mul hsmall hsmall).trans (le_trans (by decide) usize_ge)), hspec, ?_, hhosts, ha,
-    fun _ => hpairs, hadm.2.2.2.2.2.2.2.1, fun h => False.elim (hstd h)⟩
+    fun _ => hpairs, hadm.2.2.2.2.2.2.2.1, fun h => by rw [h] at hstd; contradiction,
+    fun _ h => by rw [h] at hstd; contradiction⟩
   rw [hspec]
   exact identity_agrees _ _ _ hch _ rfl rfl
 

@@ -237,6 +237,9 @@ def scenario.compile.admission.is_ring
   | days_executor.image.CollectiveAlgorithm.AllToAll => ok false
   | days_executor.image.CollectiveAlgorithm.SendRecv => ok false
   | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok false
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok false
 
 /-- [days::scenario::compile::admission::ring_order]: loop 0:
     Source: 'src/scenario/compile/admission.rs', lines 197:4-204:1 -/
@@ -331,6 +334,12 @@ def scenario.compile.admission.lists
         | days_executor.image.CollectiveAlgorithm.AllToAll => ok false
         | days_executor.image.CollectiveAlgorithm.SendRecv => ok true
         | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+          ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+          ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+          ok false
       if b2
       then
         let i := Slice.len sources
@@ -400,6 +409,12 @@ def scenario.compile.admission.count
       ok (1#u64, core.num.U64.MAX)
     | days_executor.image.CollectiveAlgorithm.SendRecv => ok (2#u64, 2#u64)
     | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
+      ok (1#u64, core.num.U64.MAX)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (1#u64, core.num.U64.MAX)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (1#u64, core.num.U64.MAX)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
       ok (1#u64, core.num.U64.MAX)
   if flow_count < least
   then ok (core.result.Result.Err scenario.compile.admission.Rejection.Count)
@@ -492,6 +507,10 @@ def scenario.compile.admission.key
       | days_executor.image.CollectiveAlgorithm.AllToAll => ok false
       | days_executor.image.CollectiveAlgorithm.SendRecv => ok false
       | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok false
+      | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+        ok false
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok false
     if b
     then
       if total < flow_count
@@ -676,7 +695,7 @@ def scenario.compile.stages.total_bytes
   | scenario.compile.Termination.DurationNs _ => fail panic
 
 /-- [days::scenario::compile::{days::scenario::compile::CollectiveKey}::channels]:
-    Source: 'src/scenario/compile.rs', lines 889:4-897:5 -/
+    Source: 'src/scenario/compile.rs', lines 894:4-902:5 -/
 def scenario.compile.CollectiveKey.channels
   (self : scenario.compile.CollectiveKey) :
   Result (Slice (alloc.vec.Vec Std.U32))
@@ -688,6 +707,8 @@ def scenario.compile.CollectiveKey.channels
     | scenario.compile.CollectiveShapeKey.Rings rings =>
       ok (alloc.vec.Vec.deref rings)
     | scenario.compile.CollectiveShapeKey.Seeded _ =>
+      ok (Array.to_slice (Std.Array.empty (alloc.vec.Vec Std.U32)))
+    | scenario.compile.CollectiveShapeKey.Recursive _ _ =>
       ok (Array.to_slice (Std.Array.empty (alloc.vec.Vec Std.U32)))
     | scenario.compile.CollectiveShapeKey.Trees _ _ =>
       ok (Array.to_slice (Std.Array.empty (alloc.vec.Vec Std.U32)))
@@ -753,6 +774,33 @@ def scenario.compile.admission.message
       let i1 ← scenario.compile.admission.channel_count key
       i / i1
     | days_executor.image.CollectiveChunkPolicy.Seeded => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+    match key.chunk with
+    | days_executor.image.CollectiveChunkPolicy.EqualRemainderLast =>
+      total / key.flow_count
+    | days_executor.image.CollectiveChunkPolicy.UniformFloor =>
+      let i ← total / key.flow_count
+      let i1 ← scenario.compile.admission.channel_count key
+      i / i1
+    | days_executor.image.CollectiveChunkPolicy.Seeded => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+    match key.chunk with
+    | days_executor.image.CollectiveChunkPolicy.EqualRemainderLast =>
+      total / key.flow_count
+    | days_executor.image.CollectiveChunkPolicy.UniformFloor =>
+      let i ← total / key.flow_count
+      let i1 ← scenario.compile.admission.channel_count key
+      i / i1
+    | days_executor.image.CollectiveChunkPolicy.Seeded => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+    match key.chunk with
+    | days_executor.image.CollectiveChunkPolicy.EqualRemainderLast =>
+      total / key.flow_count
+    | days_executor.image.CollectiveChunkPolicy.UniformFloor =>
+      let i ← total / key.flow_count
+      let i1 ← scenario.compile.admission.channel_count key
+      i / i1
+    | days_executor.image.CollectiveChunkPolicy.Seeded => ok 1#u64
 
 /-- [days::scenario::compile::admission::attach_seeded]:
     Source: 'src/scenario/compile/admission.rs', lines 377:0-391:1 -/
@@ -777,6 +825,13 @@ def scenario.compile.admission.attach_seeded
       ok (days_executor.image.CollectiveAlgorithm.SendRecv, false)
     | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
       ok (days_executor.image.CollectiveAlgorithm.TreeAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter,
+        false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllGather, false)
   if b
   then
     let i ← scenario.compile.stages.total_bytes { key with algorithm := ca }
@@ -912,6 +967,15 @@ def scenario.compile.admission.policy
     | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
       ok (core.result.Result.Ok
         days_executor.image.CollectiveChunkPolicy.EqualRemainderLast)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (core.result.Result.Ok
+        days_executor.image.CollectiveChunkPolicy.EqualRemainderLast)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (core.result.Result.Ok
+        days_executor.image.CollectiveChunkPolicy.EqualRemainderLast)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      ok (core.result.Result.Ok
+        days_executor.image.CollectiveChunkPolicy.EqualRemainderLast)
   | some dc =>
     match dc with
     | scenario.compile.admission.DeclaredChunk.EqualRemainderLast =>
@@ -930,6 +994,12 @@ def scenario.compile.admission.policy
         | days_executor.image.CollectiveAlgorithm.AllToAll => ok false
         | days_executor.image.CollectiveAlgorithm.SendRecv => ok true
         | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+          ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+          ok false
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+          ok false
       if b
       then
         ok (core.result.Result.Err scenario.compile.admission.Rejection.Chunk)
@@ -955,6 +1025,10 @@ def scenario.compile.admission.too_few
     | days_executor.image.CollectiveAlgorithm.AllToAll => ok true
     | days_executor.image.CollectiveAlgorithm.SendRecv => ok false
     | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok false
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok false
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok false
   let sparse ← if b
                  then ok seeded
                  else ok false
@@ -1750,7 +1824,7 @@ def scenario.compile.declare.members
     members collectives sources sinks 0#usize
 
 /-- [days::scenario::compile::{days::scenario::compile::FlowInput}::notify_delay_ns]:
-    Source: 'src/scenario/compile.rs', lines 978:4-983:5 -/
+    Source: 'src/scenario/compile.rs', lines 983:4-988:5 -/
 def scenario.compile.FlowInput.notify_delay_ns
   (self : scenario.compile.FlowInput) : Result (Option Std.U64) := do
   match self.collective with
@@ -1758,7 +1832,7 @@ def scenario.compile.FlowInput.notify_delay_ns
   | some stage => ok stage.notify_delay_ns
 
 /-- [days::scenario::compile::{days::scenario::compile::FlowInput}::routed]:
-    Source: 'src/scenario/compile.rs', lines 987:4-989:5 -/
+    Source: 'src/scenario/compile.rs', lines 992:4-994:5 -/
 def scenario.compile.FlowInput.routed
   (self : scenario.compile.FlowInput) : Result Bool := do
   let b := core.option.Option.is_none self.compute
@@ -1769,7 +1843,7 @@ def scenario.compile.FlowInput.routed
   else ok false
 
 /-- [days::scenario::compile::entry]:
-    Source: 'src/scenario/compile.rs', lines 694:0-700:1 -/
+    Source: 'src/scenario/compile.rs', lines 695:0-701:1 -/
 def scenario.compile.entry
   {T : Type _} (table : Slice T) (ordinal : Std.U64) : Result T := do
   let i := Slice.len table
@@ -1779,7 +1853,7 @@ def scenario.compile.entry
   Slice.index_usize table i2
 
 /-- [days::scenario::compile::roce_key]:
-    Source: 'src/scenario/compile.rs', lines 689:0-691:1 -/
+    Source: 'src/scenario/compile.rs', lines 690:0-692:1 -/
 def scenario.compile.roce_key
   (roce_keys : Slice scenario.compile.RoceTrafficKey) (ordinal : Std.U64) :
   Result scenario.compile.RoceTrafficKey
@@ -1787,7 +1861,7 @@ def scenario.compile.roce_key
   scenario.compile.entry roce_keys ordinal
 
 /-- [days::scenario::compile::{days::scenario::compile::RoceControlKey}::feedback_priority]:
-    Source: 'src/scenario/compile.rs', lines 622:4-627:5 -/
+    Source: 'src/scenario/compile.rs', lines 623:4-628:5 -/
 def scenario.compile.RoceControlKey.feedback_priority
   (self : scenario.compile.RoceControlKey) : Result Std.U8 := do
   match self with
@@ -1796,7 +1870,7 @@ def scenario.compile.RoceControlKey.feedback_priority
     ok feedback_priority
 
 /-- [days::scenario::compile::{days::scenario::compile::TrafficKey}::feedback_priority]:
-    Source: 'src/scenario/compile.rs', lines 666:4-672:5 -/
+    Source: 'src/scenario/compile.rs', lines 667:4-673:5 -/
 def scenario.compile.TrafficKey.feedback_priority
   (self : scenario.compile.TrafficKey) (priority : Std.U8)
   (roce_keys : Slice scenario.compile.RoceTrafficKey) :
@@ -2315,7 +2389,7 @@ def
 }
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::channels]:
-    Source: 'src/scenario/compile/stages.rs', lines 234:4-240:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 237:4-243:5 -/
 def scenario.compile.stages.CollectiveLayout.channels
   (self : scenario.compile.stages.CollectiveLayout) : Result Std.Usize := do
   let b ← alloc.vec.Vec.is_empty self.rings
@@ -2324,7 +2398,7 @@ def scenario.compile.stages.CollectiveLayout.channels
   else ok (alloc.vec.Vec.len self.rings)
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::rank_at]:
-    Source: 'src/scenario/compile/stages.rs', lines 252:4-258:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 255:4-261:5 -/
 def scenario.compile.stages.CollectiveLayout.rank_at
   (self : scenario.compile.stages.CollectiveLayout) (channel : Std.Usize)
   (position : Std.U32) :
@@ -2341,7 +2415,7 @@ def scenario.compile.stages.CollectiveLayout.rank_at
   else ok position
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::position]:
-    Source: 'src/scenario/compile/stages.rs', lines 243:4-249:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 246:4-252:5 -/
 def scenario.compile.stages.CollectiveLayout.position
   (self : scenario.compile.stages.CollectiveLayout) (channel : Std.Usize)
   (rank : Std.U32) :
@@ -2378,6 +2452,9 @@ def scenario.compile.stages.owner_offset
   | days_executor.image.CollectiveAlgorithm.AllToAll => ok 1#u64
   | days_executor.image.CollectiveAlgorithm.SendRecv => ok 1#u64
   | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter => ok 1#u64
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok 1#u64
 
 /-- [days::scenario::compile::stages::collective_stage_owner]:
     Source: 'src/scenario/compile/stages.rs', lines 74:0-85:1 -/
@@ -2416,7 +2493,7 @@ def scenario.compile.stages.collective_chunk_bounds
   else ok (offset, base)
 
 /-- [days::scenario::compile::stages::ring_chunk]:
-    Source: 'src/scenario/compile/stages.rs', lines 272:0-291:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 275:0-294:1 -/
 def scenario.compile.stages.ring_chunk
   (semantic : scenario.compile.CollectiveKey)
   (layout : scenario.compile.stages.CollectiveLayout)
@@ -2447,7 +2524,7 @@ def scenario.compile.stages.ring_chunk
       owner
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::previous]:
-    Source: 'src/scenario/compile/stages.rs', lines 261:4-263:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 264:4-266:5 -/
 def scenario.compile.stages.CollectiveLayout.previous
   (self : scenario.compile.stages.CollectiveLayout) (channel : Std.Usize)
   (rank : Std.U32) (n : Std.U32) :
@@ -2480,6 +2557,12 @@ def scenario.compile.stages.ring_phase
     ok days_executor.image.CollectivePhase.AllGather
   | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
     ok days_executor.image.CollectivePhase.AllGather
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+    ok days_executor.image.CollectivePhase.AllGather
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+    ok days_executor.image.CollectivePhase.AllGather
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+    ok days_executor.image.CollectivePhase.AllGather
 
 /-- [days::scenario::compile::stages::phase_count]:
     Source: 'src/scenario/compile/stages.rs', lines 88:0-93:1 -/
@@ -2492,6 +2575,9 @@ def scenario.compile.stages.phase_count
   | days_executor.image.CollectiveAlgorithm.AllToAll => ok 1#u32
   | days_executor.image.CollectiveAlgorithm.SendRecv => ok 1#u32
   | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok 1#u32
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok 1#u32
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter => ok 1#u32
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok 1#u32
 
 /-- [days::scenario::compile::entries::ring_completion]: loop 0:
     Source: 'src/scenario/compile/entries.rs', lines 285:4-300:1 -/
@@ -2679,6 +2765,7 @@ def scenario.compile.trees.plan
     match shape with
     | scenario.compile.CollectiveShapeKey.Rings _ => fail panic
     | scenario.compile.CollectiveShapeKey.Seeded _ => fail panic
+    | scenario.compile.CollectiveShapeKey.Recursive _ _ => fail panic
     | scenario.compile.CollectiveShapeKey.Trees channels branches =>
       let s := alloc.vec.Vec.deref branches
       ok (channels, s)
@@ -2821,10 +2908,148 @@ def scenario.compile.trees.completion
     semantic.shape semantic.chunk rank dedup «local» inbound bytes channels
     branches n ordinal ordinal n 0#u32
 
+/-- [days::scenario::compile::recursive::exchange]:
+    Source: 'src/scenario/compile/recursive.rs', lines 76:0-79:1 -/
+def scenario.compile.recursive.exchange
+  (depth : Std.U32) (total : Std.U64) (gather : Bool) (rank : Std.U32)
+  (step : Std.U32) :
+  Result (Std.U32 × Std.U64)
+  := do
+  let d ← if gather
+            then depth - step
+            else step - 1#u32
+  let i ← 1#u32 <<< d
+  let i1 ← lift (rank ^^^ i)
+  let i2 ← d + 1#u32
+  let i3 ← total >>> i2
+  ok (i1, i3)
+
+/-- [days::scenario::compile::recursive::position]:
+    Source: 'src/scenario/compile/recursive.rs', lines 53:0-65:1 -/
+def scenario.compile.recursive.position
+  (gather : Bool) (rank : Std.U32) (step : Std.U32) :
+  Result scenario.compile.CollectiveStagePosition
+  := do
+  if gather
+  then
+    ok
+      {
+        phase := days_executor.image.CollectivePhase.AllGather,
+        channel := 0#u32,
+        rank,
+        step
+      }
+  else
+    ok
+      {
+        phase := days_executor.image.CollectivePhase.ReduceScatter,
+        channel := 0#u32,
+        rank,
+        step
+      }
+
+/-- [days::scenario::compile::recursive::key]:
+    Source: 'src/scenario/compile/recursive.rs', lines 67:0-73:1 -/
+def scenario.compile.recursive.key
+  (stamp : scenario.compile.stages.Stamp) (gather : Bool) (rank : Std.U32)
+  (step : Std.U32) :
+  Result scenario.compile.StageKey
+  := do
+  let csp ← scenario.compile.recursive.position gather rank step
+  ok (scenario.compile.StageKey.Collective stamp.collective
+    stamp.duplicate_ordinal csp)
+
+/-- [days::scenario::compile::recursive::plan]:
+    Source: 'src/scenario/compile/recursive.rs', lines 33:0-41:1 -/
+def scenario.compile.recursive.plan
+  (key : scenario.compile.CollectiveKey) :
+  Result (Std.U32 × (Slice Std.U32))
+  := do
+  match key.shape with
+  | none => fail panic
+  | some shape =>
+    match shape with
+    | scenario.compile.CollectiveShapeKey.Rings _ => fail panic
+    | scenario.compile.CollectiveShapeKey.Seeded _ => fail panic
+    | scenario.compile.CollectiveShapeKey.Recursive depth slots =>
+      let s := alloc.vec.Vec.deref slots
+      ok (depth, s)
+    | scenario.compile.CollectiveShapeKey.Trees _ _ => fail panic
+
+/-- [days::scenario::compile::recursive::completion]:
+    Source: 'src/scenario/compile/recursive.rs', lines 173:0-194:1 -/
+def scenario.compile.recursive.completion
+  (semantic : scenario.compile.CollectiveKey) (ordinal : Std.U64)
+  (rank : Std.U32) (dedup : Bool)
+  (t : (scenario.compile.PredecessorKeys × scenario.compile.PredecessorKeys ×
+  Std.U64)) :
+  Result (core.result.Result (scenario.compile.PredecessorKeys ×
+    scenario.compile.PredecessorKeys × Std.U64)
+    scenario.compile.entries.Overflow)
+  := do
+  let («local», inbound, bytes) := t
+  let (depth, _) ← scenario.compile.recursive.plan semantic
+  let i ← lift (UScalar.cast .U32 semantic.flow_count)
+  let (ca, b) ←
+    match semantic.algorithm with
+    | days_executor.image.CollectiveAlgorithm.RingAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RingAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.AllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.AllGather, false)
+    | days_executor.image.CollectiveAlgorithm.ReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.ReduceScatter, false)
+    | days_executor.image.CollectiveAlgorithm.AllToAll =>
+      ok (days_executor.image.CollectiveAlgorithm.AllToAll, false)
+    | days_executor.image.CollectiveAlgorithm.SendRecv =>
+      ok (days_executor.image.CollectiveAlgorithm.SendRecv, false)
+    | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.TreeAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter, true)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllGather, false)
+  let i1 ←
+    scenario.compile.stages.total_bytes { semantic with algorithm := ca }
+  let (peer, size) ←
+    scenario.compile.recursive.exchange depth i1 (¬ b) rank depth
+  let sk ←
+    scenario.compile.recursive.key
+      {
+        collective := ordinal,
+        duplicate_ordinal := 0#u64,
+        collective_id := ordinal,
+        group_size := i
+      } (¬ b) rank depth
+  let (_, local1) ← scenario.compile.entries.insert «local» sk dedup
+  let sk1 ←
+    scenario.compile.recursive.key
+      {
+        collective := ordinal,
+        duplicate_ordinal := 0#u64,
+        collective_id := ordinal,
+        group_size := i
+      } (¬ b) peer depth
+  let (b1, inbound1) ← scenario.compile.entries.insert inbound sk1 dedup
+  if b1
+  then
+    let r ← scenario.compile.entries.add bytes size
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      ok (core.result.Result.Ok (local1, inbound1, val))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (scenario.compile.PredecessorKeys × scenario.compile.PredecessorKeys
+        × Std.U64) (core.convert.FromSame scenario.compile.entries.Overflow)
+        residual
+  else ok (core.result.Result.Ok (local1, inbound1, bytes))
+
 mutual
 
 /-- [days::scenario::compile::entries::completion]:
-    Source: 'src/scenario/compile/entries.rs', lines 308:0-363:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 308:0-368:1 -/
 def scenario.compile.entries.completion
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
   (ordinal : Std.U64) (rank : Std.U32) (p : ((Slice String) × Bool))
@@ -2919,10 +3144,16 @@ def scenario.compile.entries.completion
       else ok (core.result.Result.Ok («local», inbound1, bytes))
   | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
     scenario.compile.trees.completion semantic ordinal rank dedup waits
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+    scenario.compile.recursive.completion semantic ordinal rank dedup waits
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+    scenario.compile.recursive.completion semantic ordinal rank dedup waits
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+    scenario.compile.recursive.completion semantic ordinal rank dedup waits
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow_one]:
-    Source: 'src/scenario/compile/entries.rs', lines 367:0-390:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 372:0-395:1 -/
 def scenario.compile.entries.follow_one
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
   (t : ((Slice String) × scenario.compile.entries.AfterRanks × (Slice
@@ -2961,7 +3192,7 @@ def scenario.compile.entries.follow_one
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 406:4-418:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 411:4-423:1 -/
 @[rust_loop]
 def scenario.compile.entries.follow_loop
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
@@ -2995,7 +3226,7 @@ def scenario.compile.entries.follow_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::follow]:
-    Source: 'src/scenario/compile/entries.rs', lines 396:0-418:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 401:0-423:1 -/
 def scenario.compile.entries.follow
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
   (t : ((Option scenario.compile.AfterGroups) ×
@@ -3018,7 +3249,7 @@ partial_fixpoint
 end
 
 /-- [days::scenario::compile::entries::entry]:
-    Source: 'src/scenario/compile/entries.rs', lines 422:0-437:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 427:0-442:1 -/
 def scenario.compile.entries.entry
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G) (groups : G)
   (after : Option scenario.compile.AfterGroups)
@@ -3034,7 +3265,7 @@ def scenario.compile.entries.entry
     scenario.compile.PredecessorKeys.None, 0#u64)
 
 /-- [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G>}::entry]:
-    Source: 'src/scenario/compile/entries.rs', lines 452:4-459:5 -/
+    Source: 'src/scenario/compile/entries.rs', lines 457:4-464:5 -/
 def
   scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow.entry
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
@@ -3049,7 +3280,7 @@ def
     (rank, i1)
 
 /-- [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G>}::overflow]:
-    Source: 'src/scenario/compile/entries.rs', lines 448:4-450:5 -/
+    Source: 'src/scenario/compile/entries.rs', lines 453:4-455:5 -/
 def
   scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow.overflow
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
@@ -3059,7 +3290,7 @@ def
   ok ()
 
 /-- Trait implementation: [days::scenario::compile::entries::{impl days::scenario::compile::stages::Entries<days::scenario::compile::entries::Overflow> for days::scenario::compile::entries::Entries<'_0, G>}]
-    Source: 'src/scenario/compile/entries.rs', lines 447:0-460:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 452:0-465:1 -/
 @[reducible]
 def
   scenario.compile.entries.Entries.Insts.DaysScenarioCompileStagesEntriesOverflow
@@ -3075,7 +3306,7 @@ def
 }
 
 /-- [days::scenario::compile::entries::compute]: loop 0:
-    Source: 'src/scenario/compile/entries.rs', lines 477:4-510:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 482:4-515:1 -/
 @[rust_loop]
 def scenario.compile.entries.compute_loop
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
@@ -3138,7 +3369,7 @@ def scenario.compile.entries.compute_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::entries::compute]:
-    Source: 'src/scenario/compile/entries.rs', lines 467:0-510:1 -/
+    Source: 'src/scenario/compile/entries.rs', lines 472:0-515:1 -/
 def scenario.compile.entries.compute
   {G : Type _} (GroupsInst : scenario.compile.entries.Groups G)
   (flows : alloc.vec.Vec scenario.compile.FlowInput) (groups : G)
@@ -3245,7 +3476,7 @@ def scenario.compile.flow_sets.duplicate_ordinal
   else ok 0#u64
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TcpAlgorithm> for days::scenario::compile::TcpAlgorithm}::eq]:
-    Source: 'src/scenario/compile.rs', lines 649:38-649:47
+    Source: 'src/scenario/compile.rs', lines 650:38-650:47
     Visibility: public -/
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm.eq
   (self : scenario.compile.TcpAlgorithm)
@@ -3257,7 +3488,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TcpAlgorithm> for days::scenario::compile::TcpAlgorithm}]
-    Source: 'src/scenario/compile.rs', lines 649:38-649:47 -/
+    Source: 'src/scenario/compile.rs', lines 650:38-650:47 -/
 @[reducible]
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm :
   core.cmp.PartialEq scenario.compile.TcpAlgorithm
@@ -3266,7 +3497,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpPartialEqTcpAlgorithm :
 }
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::KeyFlag> for days::scenario::compile::KeyFlag}::eq]:
-    Source: 'src/scenario/compile.rs', lines 579:33-579:42
+    Source: 'src/scenario/compile.rs', lines 580:33-580:42
     Visibility: public -/
 def scenario.compile.KeyFlag.Insts.CoreCmpPartialEqKeyFlag.eq
   (self : scenario.compile.KeyFlag) (other : scenario.compile.KeyFlag) :
@@ -3275,7 +3506,7 @@ def scenario.compile.KeyFlag.Insts.CoreCmpPartialEqKeyFlag.eq
   ok (self = other)
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::DcqcnTrafficKey> for days::scenario::compile::DcqcnTrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 630:38-630:47
+    Source: 'src/scenario/compile.rs', lines 631:38-631:47
     Visibility: public -/
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey.eq
   (self : scenario.compile.DcqcnTrafficKey)
@@ -3325,7 +3556,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::DcqcnTrafficKey> for days::scenario::compile::DcqcnTrafficKey}]
-    Source: 'src/scenario/compile.rs', lines 630:38-630:47 -/
+    Source: 'src/scenario/compile.rs', lines 631:38-631:47 -/
 @[reducible]
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey :
   core.cmp.PartialEq scenario.compile.DcqcnTrafficKey
@@ -3335,7 +3566,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpPartialEqDcqcnTrafficKey :
 }
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TrafficKind> for days::scenario::compile::TrafficKind}::eq]:
-    Source: 'src/scenario/compile.rs', lines 564:38-564:47
+    Source: 'src/scenario/compile.rs', lines 565:38-565:47
     Visibility: public -/
 def scenario.compile.TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq
   (self : scenario.compile.TrafficKind) (other : scenario.compile.TrafficKind)
@@ -3374,7 +3605,7 @@ def scenario.compile.TrafficKind.Insts.CoreCmpPartialEqTrafficKind.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::Termination> for days::scenario::compile::Termination}::eq]:
-    Source: 'src/scenario/compile.rs', lines 558:38-558:47
+    Source: 'src/scenario/compile.rs', lines 559:38-559:47
     Visibility: public -/
 def scenario.compile.Termination.Insts.CoreCmpPartialEqTermination.eq
   (self : scenario.compile.Termination) (other : scenario.compile.Termination)
@@ -3399,7 +3630,7 @@ def scenario.compile.Termination.Insts.CoreCmpPartialEqTermination.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::TrafficKey> for days::scenario::compile::TrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 719:38-719:47
+    Source: 'src/scenario/compile.rs', lines 720:38-720:47
     Visibility: public -/
 def scenario.compile.TrafficKey.Insts.CoreCmpPartialEqTrafficKey.eq
   (self : scenario.compile.TrafficKey) (other : scenario.compile.TrafficKey) :
@@ -3424,7 +3655,7 @@ def scenario.compile.TrafficKey.Insts.CoreCmpPartialEqTrafficKey.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 836:38-836:47
+    Source: 'src/scenario/compile.rs', lines 837:38-837:47
     Visibility: public -/
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey.eq
   (self : scenario.compile.ExplicitFlowKey)
@@ -3444,7 +3675,7 @@ def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}]
-    Source: 'src/scenario/compile.rs', lines 836:38-836:47 -/
+    Source: 'src/scenario/compile.rs', lines 837:38-837:47 -/
 @[reducible]
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialEqExplicitFlowKey :
   core.cmp.PartialEq scenario.compile.ExplicitFlowKey
@@ -3925,7 +4156,7 @@ def topos.build.PairingPolicy.Insts.CoreCmpPartialEqPairingPolicy.eq
   ok (self1 = other1)
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 846:38-846:47
+    Source: 'src/scenario/compile.rs', lines 847:38-847:47
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey.eq
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -3947,7 +4178,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey.eq
   else ok false
 
 /-- Trait implementation: [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}]
-    Source: 'src/scenario/compile.rs', lines 846:38-846:47 -/
+    Source: 'src/scenario/compile.rs', lines 847:38-847:47 -/
 @[reducible]
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialEqFlowSetKey :
   core.cmp.PartialEq scenario.compile.FlowSetKey scenario.compile.FlowSetKey
@@ -4395,6 +4626,12 @@ def scenario.compile.groups.check
         | days_executor.image.CollectiveAlgorithm.SendRecv => ok 1#usize
         | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
           ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+          ok (Slice.len hosts)
+        | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+          ok (Slice.len hosts)
       ok (i, true)
   let s ←
     core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice
@@ -4608,7 +4845,7 @@ def scenario.compile.trees.waits
       channel rank bytes
 
 /-- [days::scenario::compile::stages::stage]:
-    Source: 'src/scenario/compile/stages.rs', lines 324:0-368:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 327:0-374:1 -/
 def scenario.compile.stages.stage
   (semantic : scenario.compile.CollectiveKey)
   (stamp : scenario.compile.stages.Stamp)
@@ -4658,6 +4895,15 @@ def scenario.compile.stages.stage
     | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
       ok (days_executor.image.CollectiveAlgorithm.TreeAllReduce,
         days_executor.image.CollectiveChannelPolicy.Tree)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllReduce,
+        days_executor.image.CollectiveChannelPolicy.Recursive)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter,
+        days_executor.image.CollectiveChannelPolicy.Recursive)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllGather,
+        days_executor.image.CollectiveChannelPolicy.Recursive)
   let i ← lift (UScalar.cast .Usize position.rank)
   let i1 ←
     alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
@@ -4863,7 +5109,7 @@ def scenario.compile.trees.expand
     entries channels branches total 0#u32
 
 /-- [days::scenario::compile::stages::key]:
-    Source: 'src/scenario/compile/stages.rs', lines 304:0-321:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 307:0-324:1 -/
 def scenario.compile.stages.key
   (stamp : scenario.compile.stages.Stamp)
   (phase : days_executor.image.CollectivePhase) (channel : Std.Usize)
@@ -4875,7 +5121,7 @@ def scenario.compile.stages.key
     stamp.duplicate_ordinal { phase, channel := i, rank, step })
 
 /-- [days::scenario::compile::stages::later_steps]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 443:4-458:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 449:4-464:5 -/
 @[rust_loop]
 def scenario.compile.stages.later_steps_loop
   (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -4929,7 +5175,7 @@ def scenario.compile.stages.later_steps_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::later_steps]:
-    Source: 'src/scenario/compile/stages.rs', lines 435:0-460:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 441:0-466:1 -/
 def scenario.compile.stages.later_steps
   (flows : alloc.vec.Vec scenario.compile.FlowInput)
   (t : (scenario.compile.CollectiveKey ×
@@ -4946,7 +5192,7 @@ def scenario.compile.stages.later_steps
     stamp.group_size phase channel rank previous target stamp.group_size 2#u32
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::next]:
-    Source: 'src/scenario/compile/stages.rs', lines 266:4-268:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 269:4-271:5 -/
 def scenario.compile.stages.CollectiveLayout.next
   (self : scenario.compile.stages.CollectiveLayout) (channel : Std.Usize)
   (rank : Std.U32) (n : Std.U32) :
@@ -4958,7 +5204,7 @@ def scenario.compile.stages.CollectiveLayout.next
   scenario.compile.stages.CollectiveLayout.rank_at self channel i2
 
 /-- [days::scenario::compile::stages::ring_steps]:
-    Source: 'src/scenario/compile/stages.rs', lines 464:0-501:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 470:0-507:1 -/
 def scenario.compile.stages.ring_steps
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5030,7 +5276,7 @@ def scenario.compile.stages.ring_steps
     ok (core.result.Result.Ok v)
 
 /-- [days::scenario::compile::stages::ring_ranks]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 511:4-516:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 517:4-522:1 -/
 @[rust_loop]
 def scenario.compile.stages.ring_ranks_loop
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
@@ -5060,7 +5306,7 @@ def scenario.compile.stages.ring_ranks_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::ring_ranks]:
-    Source: 'src/scenario/compile/stages.rs', lines 504:0-516:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 510:0-522:1 -/
 def scenario.compile.stages.ring_ranks
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5075,7 +5321,7 @@ def scenario.compile.stages.ring_ranks
     phase_index channel 0#u32
 
 /-- [days::scenario::compile::stages::ring_channels]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 526:4-531:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 532:4-537:1 -/
 @[rust_loop]
 def scenario.compile.stages.ring_channels_loop
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
@@ -5106,7 +5352,7 @@ def scenario.compile.stages.ring_channels_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::ring_channels]:
-    Source: 'src/scenario/compile/stages.rs', lines 519:0-531:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 525:0-537:1 -/
 def scenario.compile.stages.ring_channels
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5120,7 +5366,7 @@ def scenario.compile.stages.ring_channels
     phase_index 0#usize
 
 /-- [days::scenario::compile::stages::ring]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 540:4-545:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 546:4-551:1 -/
 @[rust_loop]
 def scenario.compile.stages.ring_loop
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
@@ -5150,7 +5396,7 @@ def scenario.compile.stages.ring_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::ring]:
-    Source: 'src/scenario/compile/stages.rs', lines 534:0-545:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 540:0-551:1 -/
 def scenario.compile.stages.ring
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5163,14 +5409,14 @@ def scenario.compile.stages.ring
   scenario.compile.stages.ring_loop EntriesInst flows ck cl s entries 0#u32
 
 /-- [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::StageKey}::clone]:
-    Source: 'src/scenario/compile.rs', lines 1084:9-1084:14
+    Source: 'src/scenario/compile.rs', lines 1089:9-1089:14
     Visibility: public -/
 def scenario.compile.StageKey.Insts.CoreCloneClone.clone
   (self : scenario.compile.StageKey) : Result scenario.compile.StageKey := do
   ok self
 
 /-- Trait implementation: [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::StageKey}]
-    Source: 'src/scenario/compile.rs', lines 1084:9-1084:14 -/
+    Source: 'src/scenario/compile.rs', lines 1089:9-1089:14 -/
 @[reducible]
 def scenario.compile.StageKey.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.StageKey := {
@@ -5178,7 +5424,7 @@ def scenario.compile.StageKey.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::PredecessorKeys}::clone]:
-    Source: 'src/scenario/compile.rs', lines 1116:9-1116:14
+    Source: 'src/scenario/compile.rs', lines 1121:9-1121:14
     Visibility: public -/
 def scenario.compile.PredecessorKeys.Insts.CoreCloneClone.clone
   (self : scenario.compile.PredecessorKeys) :
@@ -5197,7 +5443,7 @@ def scenario.compile.PredecessorKeys.Insts.CoreCloneClone.clone
     ok (scenario.compile.PredecessorKeys.Many v)
 
 /-- [days::scenario::compile::stages::{impl days::scenario::compile::all_to_all::Stages<E> for days::scenario::compile::stages::Pairs<'_0>}::send]:
-    Source: 'src/scenario/compile/stages.rs', lines 379:4-398:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 385:4-404:5 -/
 def
   scenario.compile.stages.Pairs.Insts.DaysScenarioCompileAll_to_allStages.send
   (E : Type _) (self : scenario.compile.stages.Pairs) (rank : Std.U32)
@@ -5223,7 +5469,7 @@ def
   ok (core.result.Result.Ok (), { self with flows := v })
 
 /-- Trait implementation: [days::scenario::compile::stages::{impl days::scenario::compile::all_to_all::Stages<E> for days::scenario::compile::stages::Pairs<'_0>}]
-    Source: 'src/scenario/compile/stages.rs', lines 378:0-399:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 384:0-405:1 -/
 @[reducible]
 def scenario.compile.stages.Pairs.Insts.DaysScenarioCompileAll_to_allStages (E
   : Type _) : scenario.compile.all_to_all.Stages scenario.compile.stages.Pairs
@@ -5234,7 +5480,7 @@ def scenario.compile.stages.Pairs.Insts.DaysScenarioCompileAll_to_allStages (E
 }
 
 /-- [days::scenario::compile::stages::pairs]:
-    Source: 'src/scenario/compile/stages.rs', lines 402:0-417:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 408:0-423:1 -/
 def scenario.compile.stages.pairs
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5267,7 +5513,7 @@ def scenario.compile.stages.pairs
       residual
 
 /-- [days::scenario::compile::stages::all_pairs]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 426:4-431:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 432:4-437:1 -/
 @[rust_loop]
 def scenario.compile.stages.all_pairs_loop
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
@@ -5295,7 +5541,7 @@ def scenario.compile.stages.all_pairs_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::all_pairs]:
-    Source: 'src/scenario/compile/stages.rs', lines 420:0-431:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 426:0-437:1 -/
 def scenario.compile.stages.all_pairs
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5308,8 +5554,257 @@ def scenario.compile.stages.all_pairs
   scenario.compile.stages.all_pairs_loop EntriesInst flows ck cl s entries
     0#u32
 
+/-- [days::scenario::compile::recursive::waits]:
+    Source: 'src/scenario/compile/recursive.rs', lines 89:0-108:1 -/
+def scenario.compile.recursive.waits
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E) (entries : T1)
+  (stamp : scenario.compile.stages.Stamp) (t : (Std.U32 × Std.U64 × Bool))
+  (t1 : (Bool × Std.U32 × Std.U32)) :
+  Result (core.result.Result (scenario.compile.PredecessorKeys ×
+    scenario.compile.PredecessorKeys × Std.U64) E)
+  := do
+  let (depth, total, both) := t
+  let (gather, rank, step) := t1
+  if step > 1#u32
+  then
+    let prev_step ← step - 1#u32
+    let (peer, bytes) ←
+      scenario.compile.recursive.exchange depth total gather rank prev_step
+    let sk ← scenario.compile.recursive.key stamp gather rank prev_step
+    let sk1 ← scenario.compile.recursive.key stamp gather peer prev_step
+    ok (core.result.Result.Ok (scenario.compile.PredecessorKeys.One sk,
+      scenario.compile.PredecessorKeys.One sk1, bytes))
+  else
+    if both
+    then
+      if gather
+      then
+        let (peer, bytes) ←
+          scenario.compile.recursive.exchange depth total false rank depth
+        let sk ← scenario.compile.recursive.key stamp false rank depth
+        let sk1 ← scenario.compile.recursive.key stamp false peer depth
+        ok (core.result.Result.Ok (scenario.compile.PredecessorKeys.One sk,
+          scenario.compile.PredecessorKeys.One sk1, bytes))
+      else stagesEntriesInst.entry entries rank
+    else stagesEntriesInst.entry entries rank
+
+/-- [days::scenario::compile::recursive::offset]:
+    Source: 'src/scenario/compile/recursive.rs', lines 82:0-87:1 -/
+def scenario.compile.recursive.offset
+  (depth : Std.U32) (gather : Bool) (step : Std.U32) (slot : Std.U32)
+  (bytes : Std.U64) :
+  Result Std.U64
+  := do
+  let skip ← if gather
+               then step - 1#u32
+               else depth - step
+  let half ← slot >>> skip
+  let send ← if gather
+               then ok half
+               else ok (half ^^^ 1#u32)
+  let i ← lift (UScalar.cast .U64 send)
+  i * bytes
+
+/-- [days::scenario::compile::recursive::rank_steps]: loop 0:
+    Source: 'src/scenario/compile/recursive.rs', lines 123:4-140:1 -/
+@[rust_loop]
+def scenario.compile.recursive.rank_steps_loop
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E)
+  (flows : alloc.vec.Vec scenario.compile.FlowInput) (i : Std.U32)
+  (ca : days_executor.image.CollectiveAlgorithm) (i1 : Std.U64)
+  (v : alloc.vec.Vec Std.U64) (v1 : alloc.vec.Vec Std.U64) (i2 : Std.U8)
+  (tk : scenario.compile.TrafficKey) (o : Option String)
+  (o1 : Option scenario.compile.AfterGroups)
+  (o2 : Option scenario.compile.CollectiveShapeKey)
+  (ccp : days_executor.image.CollectiveChunkPolicy)
+  (stamp : scenario.compile.stages.Stamp) (entries : T1) (gather : Bool)
+  (rank : Std.U32) (depth : Std.U32) (total : Std.U64) (both : Bool)
+  (slot : Std.U32) (step : Std.U32) :
+  Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput) E)
+  := do
+  if step <= depth
+  then
+    let (peer, bytes) ←
+      scenario.compile.recursive.exchange depth total gather rank step
+    let start ←
+      scenario.compile.recursive.offset depth gather step slot bytes
+    let r ←
+      scenario.compile.recursive.waits stagesEntriesInst entries stamp (depth,
+        total, both) (gather, rank, step)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let pos ← scenario.compile.recursive.position gather rank step
+      let i3 ← lift (UScalar.cast .Usize peer)
+      let target ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64) v
+          i3
+      let fi ←
+        scenario.compile.stages.stage
+          {
+            issue_order := i,
+            algorithm := ca,
+            flow_count := i1,
+            sources := v,
+            sinks := v1,
+            priority := i2,
+            traffic := tk,
+            «name» := o,
+            after := o1,
+            shape := o2,
+            chunk := ccp
+          } stamp pos target (start, bytes) val
+      let flows1 ← alloc.vec.Vec.push flows fi
+      let step1 ← step + 1#u32
+      scenario.compile.recursive.rank_steps_loop stagesEntriesInst flows1 i ca
+        i1 v v1 i2 tk o o1 o2 ccp stamp entries gather rank depth total both
+        slot step1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec scenario.compile.FlowInput) (core.convert.FromSame E)
+        residual
+  else ok (core.result.Result.Ok flows)
+partial_fixpoint
+
+/-- [days::scenario::compile::recursive::rank_steps]:
+    Source: 'src/scenario/compile/recursive.rs', lines 110:0-140:1 -/
+def scenario.compile.recursive.rank_steps
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E)
+  (flows : alloc.vec.Vec scenario.compile.FlowInput)
+  (semantic : scenario.compile.CollectiveKey)
+  (stamp : scenario.compile.stages.Stamp) (entries : T1) (gather : Bool)
+  (rank : Std.U32) :
+  Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput) E)
+  := do
+  let (depth, slots) ← scenario.compile.recursive.plan semantic
+  let total ← scenario.compile.stages.total_bytes semantic
+  let (ca, both) ←
+    match semantic.algorithm with
+    | days_executor.image.CollectiveAlgorithm.RingAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RingAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.AllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.AllGather, false)
+    | days_executor.image.CollectiveAlgorithm.ReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.ReduceScatter, false)
+    | days_executor.image.CollectiveAlgorithm.AllToAll =>
+      ok (days_executor.image.CollectiveAlgorithm.AllToAll, false)
+    | days_executor.image.CollectiveAlgorithm.SendRecv =>
+      ok (days_executor.image.CollectiveAlgorithm.SendRecv, false)
+    | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.TreeAllReduce, false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllReduce, true)
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter,
+        false)
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      ok (days_executor.image.CollectiveAlgorithm.RecursiveAllGather, false)
+  let i ← lift (UScalar.cast .Usize rank)
+  let slot ← Slice.index_usize slots i
+  scenario.compile.recursive.rank_steps_loop stagesEntriesInst flows
+    semantic.issue_order ca semantic.flow_count semantic.sources semantic.sinks
+    semantic.priority semantic.traffic semantic.name semantic.after
+    semantic.shape semantic.chunk stamp entries gather rank depth total both
+    slot 1#u32
+
+/-- [days::scenario::compile::recursive::phase]: loop 0:
+    Source: 'src/scenario/compile/recursive.rs', lines 150:4-155:1 -/
+@[rust_loop]
+def scenario.compile.recursive.phase_loop
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E)
+  (flows : alloc.vec.Vec scenario.compile.FlowInput)
+  (semantic : scenario.compile.CollectiveKey)
+  (stamp : scenario.compile.stages.Stamp) (entries : T1) (gather : Bool)
+  (rank : Std.U32) :
+  Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput) E)
+  := do
+  if rank < stamp.group_size
+  then
+    let r ←
+      scenario.compile.recursive.rank_steps stagesEntriesInst flows semantic
+        stamp entries gather rank
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let rank1 ← rank + 1#u32
+      scenario.compile.recursive.phase_loop stagesEntriesInst val semantic
+        stamp entries gather rank1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec scenario.compile.FlowInput) (core.convert.FromSame E)
+        residual
+  else ok (core.result.Result.Ok flows)
+partial_fixpoint
+
+/-- [days::scenario::compile::recursive::phase]:
+    Source: 'src/scenario/compile/recursive.rs', lines 142:0-155:1 -/
+@[reducible]
+def scenario.compile.recursive.phase
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E)
+  (flows : alloc.vec.Vec scenario.compile.FlowInput)
+  (semantic : scenario.compile.CollectiveKey)
+  (stamp : scenario.compile.stages.Stamp) (entries : T1) (gather : Bool) :
+  Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput) E)
+  := do
+  scenario.compile.recursive.phase_loop stagesEntriesInst flows semantic stamp
+    entries gather 0#u32
+
+/-- [days::scenario::compile::recursive::expand]:
+    Source: 'src/scenario/compile/recursive.rs', lines 157:0-171:1 -/
+def scenario.compile.recursive.expand
+  {E : Type _} {T1 : Type _} (stagesEntriesInst :
+  scenario.compile.stages.Entries T1 E)
+  (flows : alloc.vec.Vec scenario.compile.FlowInput)
+  (semantic : scenario.compile.CollectiveKey)
+  (stamp : scenario.compile.stages.Stamp) (entries : T1) :
+  Result (core.result.Result (alloc.vec.Vec scenario.compile.FlowInput) E)
+  := do
+  match semantic.algorithm with
+  | days_executor.image.CollectiveAlgorithm.RingAllReduce =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.AllGather =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.ReduceScatter =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.AllToAll =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.SendRecv =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+    let r ←
+      scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+        entries false
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      scenario.compile.recursive.phase stagesEntriesInst val semantic stamp
+        entries true
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec scenario.compile.FlowInput) (core.convert.FromSame E)
+        residual
+  | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries false
+  | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+    scenario.compile.recursive.phase stagesEntriesInst flows semantic stamp
+      entries true
+
 /-- [days::scenario::compile::stages::expand]:
-    Source: 'src/scenario/compile/stages.rs', lines 549:0-582:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 555:0-593:1 -/
 def scenario.compile.stages.expand
   {E : Type _} {T1 : Type _} (EntriesInst : scenario.compile.stages.Entries T1
   E) (flows : alloc.vec.Vec scenario.compile.FlowInput)
@@ -5360,6 +5855,15 @@ def scenario.compile.stages.expand
             E) residual
       | days_executor.image.CollectiveAlgorithm.TreeAllReduce =>
         scenario.compile.trees.expand EntriesInst flows semantic stamp entries
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+        scenario.compile.recursive.expand EntriesInst flows semantic stamp
+          entries
+      | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+        scenario.compile.recursive.expand EntriesInst flows semantic stamp
+          entries
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+        scenario.compile.recursive.expand EntriesInst flows semantic stamp
+          entries
 
 /-- [days::scenario::compile::identities::collective]:
     Source: 'src/scenario/compile/identities.rs', lines 50:0-79:1 -/
@@ -5423,7 +5927,7 @@ def scenario.compile.identities.stream
         days_executor.image.StageStream)
 
 /-- [days::scenario::compile::{days::scenario::compile::CollectiveKey}::seeded]:
-    Source: 'src/scenario/compile.rs', lines 899:4-907:5 -/
+    Source: 'src/scenario/compile.rs', lines 904:4-912:5 -/
 def scenario.compile.CollectiveKey.seeded
   (self : scenario.compile.CollectiveKey) :
   Result (Option days_executor.seeded_matrix.SeededAllToAll)
@@ -5434,6 +5938,7 @@ def scenario.compile.CollectiveKey.seeded
     match shape with
     | scenario.compile.CollectiveShapeKey.Rings _ => ok none
     | scenario.compile.CollectiveShapeKey.Seeded seeded => ok (some seeded)
+    | scenario.compile.CollectiveShapeKey.Recursive _ _ => ok none
     | scenario.compile.CollectiveShapeKey.Trees _ _ => ok none
 
 /-- [days::scenario::compile::identities::seeded_row]:
@@ -5933,8 +6438,32 @@ def scenario.compile.plan.fold
   scenario.compile.plan.fold_loop KeysInst FreshInst keys delays fresh computes
     remaining 0#usize
 
+/-- [days::scenario::compile::recursive::count]:
+    Source: 'src/scenario/compile/recursive.rs', lines 43:0-51:1 -/
+def scenario.compile.recursive.count
+  (key : scenario.compile.CollectiveKey) : Result Std.U64 := do
+  let (depth, _) ← scenario.compile.recursive.plan key
+  let b ←
+    match key.algorithm with
+    | days_executor.image.CollectiveAlgorithm.RingAllReduce => ok false
+    | days_executor.image.CollectiveAlgorithm.AllGather => ok false
+    | days_executor.image.CollectiveAlgorithm.ReduceScatter => ok false
+    | days_executor.image.CollectiveAlgorithm.AllToAll => ok false
+    | days_executor.image.CollectiveAlgorithm.SendRecv => ok false
+    | days_executor.image.CollectiveAlgorithm.TreeAllReduce => ok false
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce => ok true
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      ok false
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather => ok false
+  let phases ← if b
+                 then ok 2#u64
+                 else ok 1#u64
+  let i ← lift (UScalar.cast .U64 depth)
+  let i1 ← key.flow_count * i
+  i1 * phases
+
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::RoceControlKey> for days::scenario::compile::RoceControlKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 610:38-610:47
+    Source: 'src/scenario/compile.rs', lines 611:38-611:47
     Visibility: public -/
 def scenario.compile.RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq
   (self : scenario.compile.RoceControlKey)
@@ -5960,7 +6489,7 @@ def scenario.compile.RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq
   else ok false
 
 /-- [days::scenario::compile::{impl core::cmp::PartialEq<days::scenario::compile::RoceTrafficKey> for days::scenario::compile::RoceTrafficKey}::eq]:
-    Source: 'src/scenario/compile.rs', lines 596:38-596:47
+    Source: 'src/scenario/compile.rs', lines 597:38-597:47
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq
   (self : scenario.compile.RoceTrafficKey)
@@ -6034,7 +6563,7 @@ def scenario.compile.roce_keys.intern
   scenario.compile.roce_keys.intern_loop recorded key 0#usize
 
 /-- [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::RoceTrafficKey}::clone]:
-    Source: 'src/scenario/compile.rs', lines 596:9-596:14
+    Source: 'src/scenario/compile.rs', lines 597:9-597:14
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone.clone
   (self : scenario.compile.RoceTrafficKey) :
@@ -6043,7 +6572,7 @@ def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [days::scenario::compile::{impl core::clone::Clone for days::scenario::compile::RoceTrafficKey}]
-    Source: 'src/scenario/compile.rs', lines 596:9-596:14 -/
+    Source: 'src/scenario/compile.rs', lines 597:9-597:14 -/
 @[reducible]
 def scenario.compile.RoceTrafficKey.Insts.CoreCloneClone : core.clone.Clone
   scenario.compile.RoceTrafficKey := {
@@ -6214,7 +6743,7 @@ def scenario.compile.stages.saturating
   | some product => ok product
 
 /-- [days::scenario::compile::stages::collective_stage_count]:
-    Source: 'src/scenario/compile/stages.rs', lines 118:0-145:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 118:0-148:1 -/
 def scenario.compile.stages.collective_stage_count
   (semantic : scenario.compile.CollectiveKey)
   (layout : scenario.compile.stages.CollectiveLayout) :
@@ -6274,9 +6803,15 @@ def scenario.compile.stages.collective_stage_count
         let i1 ← 2#u64 * i
         let i2 ← lift (UScalar.cast .U64 channels)
         i1 * i2
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+        scenario.compile.recursive.count semantic
+      | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+        scenario.compile.recursive.count semantic
+      | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+        scenario.compile.recursive.count semantic
 
 /-- [days::scenario::compile::stages::ring_positions]: loop 1:
-    Source: 'src/scenario/compile/stages.rs', lines 167:8-170:9 -/
+    Source: 'src/scenario/compile/stages.rs', lines 170:8-173:9 -/
 @[rust_loop]
 def scenario.compile.stages.ring_positions_loop0_loop0
   (order : alloc.vec.Vec Std.U32) (positions : alloc.vec.Vec Std.U32)
@@ -6302,7 +6837,7 @@ def scenario.compile.stages.ring_positions_loop0_loop0
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::ring_positions]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 163:4-173:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 166:4-176:5 -/
 @[rust_loop]
 def scenario.compile.stages.ring_positions_loop0
   (rings : Slice (alloc.vec.Vec Std.U32)) (n : Std.Usize)
@@ -6324,7 +6859,7 @@ def scenario.compile.stages.ring_positions_loop0
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::ring_positions]:
-    Source: 'src/scenario/compile/stages.rs', lines 160:0-175:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 163:0-178:1 -/
 def scenario.compile.stages.ring_positions
   (rings : Slice (alloc.vec.Vec Std.U32)) (n : Std.Usize) :
   Result (alloc.vec.Vec (alloc.vec.Vec Std.U32))
@@ -6334,7 +6869,7 @@ def scenario.compile.stages.ring_positions
   scenario.compile.stages.ring_positions_loop0 rings n all 0#usize
 
 /-- [days::scenario::compile::stages::uniform_pairs]: loop 0:
-    Source: 'src/scenario/compile/stages.rs', lines 181:4-184:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 184:4-187:5 -/
 @[rust_loop]
 def scenario.compile.stages.uniform_pairs_loop
   (n : Std.Usize) (pairs : alloc.vec.Vec Std.U64) (rank : Std.Usize) :
@@ -6354,7 +6889,7 @@ def scenario.compile.stages.uniform_pairs_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::stages::uniform_pairs]:
-    Source: 'src/scenario/compile/stages.rs', lines 178:0-186:1 -/
+    Source: 'src/scenario/compile/stages.rs', lines 181:0-189:1 -/
 def scenario.compile.stages.uniform_pairs
   (bytes : Std.U64) (n : Std.Usize) : Result (alloc.vec.Vec Std.U64) := do
   let i ← n * n
@@ -6362,7 +6897,7 @@ def scenario.compile.stages.uniform_pairs
   scenario.compile.stages.uniform_pairs_loop n pairs 0#usize
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::IDENTITY]
-    Source: 'src/scenario/compile/stages.rs', lines 190:4-194:6 -/
+    Source: 'src/scenario/compile/stages.rs', lines 193:4-197:6 -/
 @[global_simps, irreducible]
 def scenario.compile.stages.CollectiveLayout.IDENTITY
   : scenario.compile.stages.CollectiveLayout :=
@@ -6373,7 +6908,7 @@ def scenario.compile.stages.CollectiveLayout.IDENTITY
   }
 
 /-- [days::scenario::compile::stages::{days::scenario::compile::stages::CollectiveLayout}::of]:
-    Source: 'src/scenario/compile/stages.rs', lines 196:4-226:5 -/
+    Source: 'src/scenario/compile/stages.rs', lines 199:4-229:5 -/
 def scenario.compile.stages.CollectiveLayout.of
   {T0 : Type _} (MatricesInst : scenario.compile.stages.Matrices T0)
   (semantic : scenario.compile.CollectiveKey) (matrices : T0) :
@@ -6487,9 +7022,63 @@ def scenario.compile.stages.CollectiveLayout.of
               with
               rings := v, positions := v1
           })
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllReduce =>
+      let channels ← scenario.compile.CollectiveKey.channels semantic
+      let b ← core.slice.Slice.is_empty channels
+      if b
+      then
+        ok (core.result.Result.Ok
+          scenario.compile.stages.CollectiveLayout.IDENTITY)
+      else
+        let v ←
+          alloc.slice.Slice.to_vec (core.clone.CloneallocvecVec
+            core.clone.CloneU32) channels
+        let v1 ← scenario.compile.stages.ring_positions channels n
+        ok (core.result.Result.Ok
+          {
+            scenario.compile.stages.CollectiveLayout.IDENTITY
+              with
+              rings := v, positions := v1
+          })
+    | days_executor.image.CollectiveAlgorithm.RecursiveReduceScatter =>
+      let channels ← scenario.compile.CollectiveKey.channels semantic
+      let b ← core.slice.Slice.is_empty channels
+      if b
+      then
+        ok (core.result.Result.Ok
+          scenario.compile.stages.CollectiveLayout.IDENTITY)
+      else
+        let v ←
+          alloc.slice.Slice.to_vec (core.clone.CloneallocvecVec
+            core.clone.CloneU32) channels
+        let v1 ← scenario.compile.stages.ring_positions channels n
+        ok (core.result.Result.Ok
+          {
+            scenario.compile.stages.CollectiveLayout.IDENTITY
+              with
+              rings := v, positions := v1
+          })
+    | days_executor.image.CollectiveAlgorithm.RecursiveAllGather =>
+      let channels ← scenario.compile.CollectiveKey.channels semantic
+      let b ← core.slice.Slice.is_empty channels
+      if b
+      then
+        ok (core.result.Result.Ok
+          scenario.compile.stages.CollectiveLayout.IDENTITY)
+      else
+        let v ←
+          alloc.slice.Slice.to_vec (core.clone.CloneallocvecVec
+            core.clone.CloneU32) channels
+        let v1 ← scenario.compile.stages.ring_positions channels n
+        ok (core.result.Result.Ok
+          {
+            scenario.compile.stages.CollectiveLayout.IDENTITY
+              with
+              rings := v, positions := v1
+          })
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::Termination}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 558:33-558:36
+    Source: 'src/scenario/compile.rs', lines 559:33-559:36
     Visibility: public -/
 def scenario.compile.Termination.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.Termination) (other : scenario.compile.Termination)
@@ -6515,7 +7104,7 @@ def scenario.compile.Termination.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU64.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TcpAlgorithm}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 649:33-649:36
+    Source: 'src/scenario/compile.rs', lines 650:33-650:36
     Visibility: public -/
 def scenario.compile.TcpAlgorithm.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TcpAlgorithm)
@@ -6527,7 +7116,7 @@ def scenario.compile.TcpAlgorithm.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdIsize.cmp self1 other1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::KeyFlag}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 583:4-585:5
+    Source: 'src/scenario/compile.rs', lines 584:4-586:5
     Visibility: public -/
 def scenario.compile.KeyFlag.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.KeyFlag) (other : scenario.compile.KeyFlag) :
@@ -6538,7 +7127,7 @@ def scenario.compile.KeyFlag.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdU8.cmp i i1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::DcqcnTrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 630:33-630:36
+    Source: 'src/scenario/compile.rs', lines 631:33-631:36
     Visibility: public -/
 def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.DcqcnTrafficKey)
@@ -6638,7 +7227,7 @@ def scenario.compile.DcqcnTrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TrafficKind}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 564:33-564:36
+    Source: 'src/scenario/compile.rs', lines 565:33-565:36
     Visibility: public -/
 def scenario.compile.TrafficKind.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TrafficKind) (other : scenario.compile.TrafficKind)
@@ -6700,7 +7289,7 @@ def scenario.compile.TrafficKind.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU64.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::RoceControlKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 610:33-610:36
+    Source: 'src/scenario/compile.rs', lines 611:33-611:36
     Visibility: public -/
 def scenario.compile.RoceControlKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.RoceControlKey)
@@ -6726,7 +7315,7 @@ def scenario.compile.RoceControlKey.Insts.CoreCmpOrd.cmp
       ok (core.cmp.impls.OrdU8.cmp __self_0 __arg1_0)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::RoceTrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 596:33-596:36
+    Source: 'src/scenario/compile.rs', lines 597:33-597:36
     Visibility: public -/
 def scenario.compile.RoceTrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.RoceTrafficKey)
@@ -6786,7 +7375,7 @@ def scenario.compile.RoceTrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::RoceTrafficKey> for days::scenario::compile::RoceTrafficKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 596:49-596:59
+    Source: 'src/scenario/compile.rs', lines 597:49-597:59
     Visibility: public -/
 def
   scenario.compile.RoceTrafficKey.Insts.CoreCmpPartialOrdRoceTrafficKey.partial_cmp
@@ -6798,7 +7387,7 @@ def
   ok (some o)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::TrafficKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 719:33-719:36
+    Source: 'src/scenario/compile.rs', lines 720:33-720:36
     Visibility: public -/
 def scenario.compile.TrafficKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.TrafficKey) (other : scenario.compile.TrafficKey) :
@@ -6835,7 +7424,7 @@ def scenario.compile.TrafficKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::ExplicitFlowKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 836:33-836:36
+    Source: 'src/scenario/compile.rs', lines 837:33-837:36
     Visibility: public -/
 def scenario.compile.ExplicitFlowKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.ExplicitFlowKey)
@@ -6861,7 +7450,7 @@ def scenario.compile.ExplicitFlowKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::ExplicitFlowKey> for days::scenario::compile::ExplicitFlowKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 836:49-836:59
+    Source: 'src/scenario/compile.rs', lines 837:49-837:59
     Visibility: public -/
 def
   scenario.compile.ExplicitFlowKey.Insts.CoreCmpPartialOrdExplicitFlowKey.partial_cmp
@@ -6884,7 +7473,7 @@ def topos.build.PairingPolicy.Insts.CoreCmpOrd.cmp
   ok (core.cmp.impls.OrdIsize.cmp self1 other1)
 
 /-- [days::scenario::compile::{impl core::cmp::Ord for days::scenario::compile::FlowSetKey}::cmp]:
-    Source: 'src/scenario/compile.rs', lines 846:33-846:36
+    Source: 'src/scenario/compile.rs', lines 847:33-847:36
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpOrd.cmp
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -6911,7 +7500,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpOrd.cmp
   | Ordering.gt => ok Ordering.gt
 
 /-- [days::scenario::compile::{impl core::cmp::PartialOrd<days::scenario::compile::FlowSetKey> for days::scenario::compile::FlowSetKey}::partial_cmp]:
-    Source: 'src/scenario/compile.rs', lines 846:49-846:59
+    Source: 'src/scenario/compile.rs', lines 847:49-847:59
     Visibility: public -/
 def scenario.compile.FlowSetKey.Insts.CoreCmpPartialOrdFlowSetKey.partial_cmp
   (self : scenario.compile.FlowSetKey) (other : scenario.compile.FlowSetKey) :
@@ -6921,7 +7510,7 @@ def scenario.compile.FlowSetKey.Insts.CoreCmpPartialOrdFlowSetKey.partial_cmp
   ok (some o)
 
 /-- [days::scenario::compile::{days::scenario::compile::DcqcnTrafficKey}::seed_words]:
-    Source: 'src/scenario/compile.rs', lines 3053:4-3070:5 -/
+    Source: 'src/scenario/compile.rs', lines 3076:4-3093:5 -/
 def scenario.compile.DcqcnTrafficKey.seed_words
   (self : scenario.compile.DcqcnTrafficKey) :
   Result (Array Std.U64 14#usize)
@@ -6940,7 +7529,7 @@ def scenario.compile.DcqcnTrafficKey.seed_words
       ])
 
 /-- [days::scenario::compile::dcqcn_controller_config]:
-    Source: 'src/scenario/compile.rs', lines 3074:0-3088:1 -/
+    Source: 'src/scenario/compile.rs', lines 3097:0-3111:1 -/
 def scenario.compile.dcqcn_controller_config
   (key : scenario.compile.DcqcnTrafficKey) :
   Result days_executor.dcqcn.DcqcnControllerConfig
@@ -6962,7 +7551,7 @@ def scenario.compile.dcqcn_controller_config
     }
 
 /-- [days::scenario::compile::lowered_dcqcn_controller]:
-    Source: 'src/scenario/compile.rs', lines 6757:0-6762:1 -/
+    Source: 'src/scenario/compile.rs', lines 6783:0-6788:1 -/
 def scenario.compile.lowered_dcqcn_controller
   (config : scenario.compile.DcqcnTrafficKey) :
   Result days_executor.dcqcn.DcqcnController
@@ -6974,7 +7563,7 @@ def scenario.compile.lowered_dcqcn_controller
   | core.result.Result.Err _ => fail panic
 
 /-- [days::scenario::compile::packet_count]:
-    Source: 'src/scenario/compile.rs', lines 6931:0-6949:1 -/
+    Source: 'src/scenario/compile.rs', lines 6957:0-6975:1 -/
 def scenario.compile.packet_count
   (traffic : scenario.compile.TrafficKey) : Result Std.U64 := do
   let b ←
@@ -7003,7 +7592,7 @@ def scenario.compile.packet_count
          1#u64 + i1
 
 /-- [days::scenario::compile::roce_pacer]:
-    Source: 'src/scenario/compile.rs', lines 6795:0-6833:1 -/
+    Source: 'src/scenario/compile.rs', lines 6821:0-6859:1 -/
 def scenario.compile.roce_pacer
   (roce : scenario.compile.RoceTrafficKey)
   (traffic : scenario.compile.TrafficKey) (line_rate_bps : Std.U64) :
@@ -7069,7 +7658,7 @@ def scenario.compile.roce_pacer
       ok (core.result.Result.Err scenario.compile.PacerError.Rate)
 
 /-- [days::scenario::compile::paced_status]:
-    Source: 'src/scenario/compile.rs', lines 6836:0-6844:1 -/
+    Source: 'src/scenario/compile.rs', lines 6862:0-6870:1 -/
 def scenario.compile.paced_status
   (rate : Std.U64) (interval : Std.U64) (mtu : Std.U64) (total : Std.U64) :
   Result days_executor.image.GeneratorStatus
@@ -7086,7 +7675,7 @@ def scenario.compile.paced_status
   else ok days_executor.image.GeneratorStatus.Blocked
 
 /-- [days::scenario::compile::initial_roce]:
-    Source: 'src/scenario/compile.rs', lines 6856:0-6915:1 -/
+    Source: 'src/scenario/compile.rs', lines 6882:0-6941:1 -/
 def scenario.compile.initial_roce
   (key : scenario.compile.RoceTrafficKey)
   (pacer : scenario.compile.RocePacerKey) (flow : days_executor.event.FlowId)
@@ -7181,7 +7770,7 @@ def scenario.compile.initial_roce
       }
 
 /-- [days::scenario::compile::initial_roce_receiver]:
-    Source: 'src/scenario/compile.rs', lines 6917:0-6929:1 -/
+    Source: 'src/scenario/compile.rs', lines 6943:0-6955:1 -/
 def scenario.compile.initial_roce_receiver
   (flow : days_executor.event.FlowId) (total_bytes : Std.U64)
   (key : scenario.compile.RoceTrafficKey) :
@@ -7202,7 +7791,7 @@ def scenario.compile.initial_roce_receiver
     }
 
 /-- [days::scenario::compile::mix_seed]:
-    Source: 'src/scenario/compile.rs', lines 7123:0-7128:1 -/
+    Source: 'src/scenario/compile.rs', lines 7149:0-7154:1 -/
 def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   let value1 ←
     lift (core.num.U64.wrapping_add value 11400714819323198485#u64)
@@ -7216,7 +7805,7 @@ def scenario.compile.mix_seed (value : Std.U64) : Result Std.U64 := do
   ok (value3 ^^^ i4)
 
 /-- [days::scenario::compile::mix_bytes]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7116:4-7119:5 -/
+    Source: 'src/scenario/compile.rs', lines 7142:4-7145:5 -/
 @[rust_loop]
 def scenario.compile.mix_bytes_loop
   (state : Std.U64) (bytes : Slice Std.U8) (index : Std.Usize) :
@@ -7235,14 +7824,14 @@ def scenario.compile.mix_bytes_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_bytes]:
-    Source: 'src/scenario/compile.rs', lines 7114:0-7121:1 -/
+    Source: 'src/scenario/compile.rs', lines 7140:0-7147:1 -/
 @[reducible]
 def scenario.compile.mix_bytes
   (state : Std.U64) (bytes : Slice Std.U8) : Result Std.U64 := do
   scenario.compile.mix_bytes_loop state bytes 0#usize
 
 /-- [days::scenario::compile::mix_words]: loop 0:
-    Source: 'src/scenario/compile.rs', lines 7106:4-7109:5 -/
+    Source: 'src/scenario/compile.rs', lines 7132:4-7135:5 -/
 @[rust_loop]
 def scenario.compile.mix_words_loop
   (state : Std.U64) (words : Slice Std.U64) (index : Std.Usize) :
@@ -7260,14 +7849,14 @@ def scenario.compile.mix_words_loop
 partial_fixpoint
 
 /-- [days::scenario::compile::mix_words]:
-    Source: 'src/scenario/compile.rs', lines 7104:0-7111:1 -/
+    Source: 'src/scenario/compile.rs', lines 7130:0-7137:1 -/
 @[reducible]
 def scenario.compile.mix_words
   (state : Std.U64) (words : Slice Std.U64) : Result Std.U64 := do
   scenario.compile.mix_words_loop state words 0#usize
 
 /-- [days::scenario::compile::mix_traffic_seed]:
-    Source: 'src/scenario/compile.rs', lines 7044:0-7101:1 -/
+    Source: 'src/scenario/compile.rs', lines 7070:0-7127:1 -/
 def scenario.compile.mix_traffic_seed
   (state : Std.U64) (traffic : scenario.compile.TrafficKey)
   (roce_keys : Slice scenario.compile.RoceTrafficKey) :
@@ -7346,7 +7935,7 @@ def scenario.compile.mix_traffic_seed
     else ok state7
 
 /-- [days::scenario::compile::generator_seed]:
-    Source: 'src/scenario/compile.rs', lines 6966:0-7042:1 -/
+    Source: 'src/scenario/compile.rs', lines 6992:0-7068:1 -/
 def scenario.compile.generator_seed
   {C : Type _} (ComputeNamesInst : scenario.compile.ComputeNames C)
   (image_seed : Std.U64) (key : scenario.compile.FlowKey)

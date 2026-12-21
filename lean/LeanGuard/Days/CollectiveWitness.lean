@@ -84,6 +84,9 @@ instance : Inhabited StagePos := ⟨.compute 0 0⟩
 private def treePos (g : GroupDecl) (e : Tree.Edge) : StagePos :=
   .collective g.id e.phase e.channel e.source (e.step g.hosts.size)
 
+private def recursivePos (g : GroupDecl) (e : Recursive.Edge) : StagePos :=
+  .collective g.id e.phase 0 e.rank e.step
+
 private structure DerivedStage where
   pos : StagePos
   srcPhys : Nat
@@ -266,6 +269,11 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
       if a == .sendRecv then
         require line (n == 2 && sinks.isEmpty && chRaw.isEmpty && cp == .equalRemainderLast)
           "invalid send_recv group"
+      else if a.isRecursive then
+        require line (kind == .collective && sinks.isEmpty && chRaw.isEmpty &&
+          cp == .equalRemainderLast && stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && Recursive.fits a n totalBytes &&
+          Recursive.count a n ≤ flowCount) "invalid recursive group"
       else if a == .treeAllReduce then
         let [[count]] := chRaw | throw "tree group needs one stripe count"
         require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
@@ -424,6 +432,15 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
             if !ls.contains pos then ls := ls.insert pos; l := pos :: l
           else
             if !is.contains pos then is := is.insert pos; ib := pos :: ib; b := b + pred.totalBytes
+        | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+          if let some (sent, incoming, bytes) := Recursive.last alg n pred.totalBytes r then
+            let ack := recursivePos pred sent
+            if !ls.contains ack then ls := ls.insert ack; l := ack :: l
+            let delivery := recursivePos pred incoming
+            if !is.contains delivery then
+              is := is.insert delivery
+              ib := delivery :: ib
+              b := b + bytes
         | .treeAllReduce =>
           for ch in [0:pred.tree.channels] do
             for edge in pred.tree.sends ch r do
@@ -472,6 +489,24 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
   if b > Collective.maxU64 then throw "inbound dependency bytes exceed u64"
   return (l, ib, b)
 
+/-- Only a first exchange needs an external lookup. Accumulate in flow order
+and propagate that lookup's first failure. -/
+private def recursiveStages (g : GroupDecl) (alg : Algorithm) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let n := g.hosts.size
+  let mut stages := prior
+  for e in Recursive.stages alg n do
+    let src := g.hosts[e.rank]!
+    let dst := g.hosts[e.peer n]!
+    let (off, bytes) := e.chunk n g.totalBytes
+    let entry ← if (e.previous alg n).isNone then lookup src
+      else pure ([], [], 0)
+    let (acks, incoming, need) := e.gate alg n g.totalBytes (recursivePos g) entry
+    stages := stages.push ⟨recursivePos g e, src, dst, carrierFor src dst,
+      off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
+  return stages
+
 private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
     (rail : Option Rail) :
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
@@ -496,6 +531,9 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
       let carrierFor := fun src dst =>
         if (rail.map (sameServer · src dst)).getD false then "notify" else g.transport
       match alg with
+      | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+        stages ← recursiveStages g alg carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
       | .treeAllReduce =>
         for r in [0:n] do
           let src := g.hosts[r]!
@@ -608,6 +646,9 @@ private def algOrd : Algorithm → Nat
   | .allToAll => 3
   | .sendRecv => 4
   | .treeAllReduce => 5
+  | .recursiveAllReduce => 6
+  | .recursiveReduceScatter => 7
+  | .recursiveAllGather => 8
 
 private def chunkOrd : ChunkPolicy → Nat
   | .equalRemainderLast => 0

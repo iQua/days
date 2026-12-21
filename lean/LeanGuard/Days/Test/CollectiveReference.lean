@@ -450,7 +450,7 @@ def checkRowsReference (rows : List Row) : Except String Unit := do
   checkContinuityReference canonical
   for row in canonical do checkRow row
   checkCoverage canonical
-  let silent ← checkTrees (lookupIndex canonical)
+  let silent ← checkExchanges (lookupIndex canonical)
   checkChannelRingsReference canonical
   for row in canonical do checkTargetNodesReference canonical row
   for row in canonical do checkCauseTargetReference canonical row

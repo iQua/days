@@ -434,3 +434,27 @@ fn tree_lowering_heap_scales_linearly_in_ranks() {
         assert!(b <= 16 * a, "tree {label} {a} -> {b}");
     }
 }
+
+/// Eight times as many ranks and 8/5 as many exchanges per rank.
+#[test]
+fn recursive_lowering_heap_scales_with_exchange_count() {
+    let heap = |n: u64| {
+        let path = ring_all_reduce_scenario("recursive-heap", n);
+        let toml = fs::read_to_string(&path)
+            .unwrap()
+            .replace("RingAllReduce", "RecursiveAllReduce");
+        let lines: Vec<_> = toml.lines().filter(|l| !l.starts_with("sinks =")).collect();
+        fs::write(&path, lines.join("\n")).unwrap();
+        stage_heap_use(n, path, 2 * n * u64::from(n.ilog2()))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("recursive {label} {a} -> {b}");
+        assert!(b <= 20 * a, "recursive {label} {a} -> {b}");
+    }
+}

@@ -213,6 +213,15 @@ CPU-1 and CPU-16 exercise the same backend.
   broadcast rows. The original group names and the ranks
   of a seeded group with no messages cannot be recovered from a checkpoint
   alone. The compiler retains the matrix certificate even in this case.
+- [Recursive exchanges](Proof/Recursive/ASSUMPTIONS.md) cover the equal-block
+  results, slot permutation, ordered transfers, predecessor storage,
+  release at consistent cuts and the indexed validator decisions. Parsing
+  and placement must pass the returned depth and slots unchanged. Host,
+  carrier, ordinal and position lookups must describe the same image.
+  An imported notification must fit its full duration even while blocked.
+  Progress alone omits ungated roots. The declaration and message checks
+  bind the intended parents. Map traversal, CSV decoding, transport event
+  generation and GPU execution remain outside the schedule proofs.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

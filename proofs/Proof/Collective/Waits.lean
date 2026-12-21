@@ -163,6 +163,9 @@ def msgBytes (C : CollectiveSpec.Collective) (pos : CollectiveSpec.Position) : N
   match C.algorithm with
   | .allToAll => C.pairs[pos.rank * C.n + (pos.rank + pos.step) % C.n]!
   | .sendRecv => C.total
+  | .recursive op =>
+    let e : RecursiveSpec.Edge := ⟨pos.phase == .allGather, pos.rank, pos.step⟩
+    (e.chunk ⟨op, C.n, C.total⟩).2
   | .treeAllReduce => (CollectiveSpec.block C.total (treeProfile C).channels pos.channel).2
   | _ => (CollectiveSpec.ringStage C (C.algorithm.phases.length - 1) pos.channel pos.rank pos.step).bytes
 
@@ -209,7 +212,17 @@ theorem recv_fn {P : Plan} {q : Group} {C : CollectiveSpec.Collective}
     obtain ⟨e, _, rfl⟩ := List.mem_map.mp he
     simp only [bo, msgBytes, ht]
     rfl
-  · next ha hs ht =>
+  · rename_i op h
+    unfold recursiveReceivedAt at hm
+    split at hm
+    · rename_i a b _
+      simp at hm
+      subst m
+      simp only [bo, msgBytes, h, recursivePosition]
+      cases b with
+      | mk g _ _ => cases g <;> rfl
+    · simp at hm
+  · next ha hs ht hrec =>
     obtain ⟨kk, -, rfl⟩ := List.mem_map.mp hm
     simp only; rw [bo]; unfold msgBytes
     split <;> simp_all
@@ -427,6 +440,10 @@ theorem sentAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     · obtain ⟨_, _, h⟩ := List.mem_flatMap.mp hk
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp h; rfl
     · simp at hk
+  · unfold recursiveSentAt at hk
+    split at hk
+    · simp at hk; subst hk; rfl
+    · simp at hk
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
 
 theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
@@ -443,6 +460,10 @@ theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     split at hm
     · obtain ⟨_, _, h⟩ := List.mem_flatMap.mp hm
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp h; rfl
+    · simp at hm
+  · unfold recursiveReceivedAt at hm
+    split at hm
+    · simp at hm; subst hm; rfl
     · simp at hm
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
 
@@ -567,6 +588,7 @@ theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
   · split <;> simp
   · exact treeSent_nodup nm C r
+  · unfold recursiveSentAt; split <;> simp
   · apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
@@ -589,6 +611,7 @@ theorem receivedAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
   · split <;> simp
   · exact treeReceived_nodup nm C r
+  · unfold recursiveReceivedAt; split <;> simp
   · rw [List.map_map]
     apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e

@@ -1097,7 +1097,7 @@ fn tree_rails_and_ungated_leaf_sends_have_exact_coverage() {
         .replace("size = 5003", "size = 2");
     accept(capture_toml(&local, None).path());
     for fixture in [path, "tests/fixtures/tree_witness.toml"] {
-        let csv = tree_progress(fixture);
+        let csv = collective_progress(fixture);
         check_standalone(&csv, 0);
         let corrupt = csv.replace(",broadcast,", ",reduce,");
         assert_ne!(csv, corrupt);
@@ -1114,7 +1114,7 @@ fn tree_rails_and_ungated_leaf_sends_have_exact_coverage() {
     }
 }
 
-fn tree_progress(path: impl AsRef<Path>) -> String {
+fn collective_progress(path: impl AsRef<Path>) -> String {
     let (image, _) = compile_config_with_witnesses(path).unwrap();
     let (result, _) = run_scalar_with_witnesses(&image, None).unwrap();
     collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image).unwrap()
@@ -1132,7 +1132,7 @@ fn tree_entry_replays_roce_at_the_predecessors_mtu() {
     let file = tempfile::NamedTempFile::new().unwrap();
     fs::write(file.path(), &toml).unwrap();
     accept(capture_path(file.path(), None).path());
-    check_standalone(&tree_progress(file.path()), 0);
+    check_standalone(&collective_progress(file.path()), 0);
 
     // An ungated send/recv has no release row. Its receiver gates the tree
     // with the same 250-byte packets, while the tree itself still sends 500.
@@ -1145,5 +1145,145 @@ fn tree_entry_replays_roce_at_the_predecessors_mtu() {
         .replace("tree_channels = 2\n", "");
     fs::write(file.path(), unlogged).unwrap();
     accept(capture_path(file.path(), None).path());
-    check_standalone(&tree_progress(file.path()), 0);
+    check_standalone(&collective_progress(file.path()), 0);
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn recursive_profiles_have_equal_blocks_including_the_single_rank_identity() {
+    for algorithm in [
+        "RecursiveAllReduce",
+        "RecursiveReduceScatter",
+        "RecursiveAllGather",
+    ] {
+        let toml = format!(
+            r#"{STAR_HEADER}
+[[collective]]
+collective_type = "{algorithm}"
+flow_type = "TCP"
+flow_count = 4
+
+[collective.traffic]
+initial_delay = 0.0
+size = 32
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 8, high = 8 }}
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#
+        );
+        let single = toml.replace("flow_count = 4", "flow_count = 1\nsources = [2]");
+        let dir = capture_toml(&single, None);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("messages.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        accept(dir.path());
+
+        let dir = capture_toml(&toml, None);
+        accept(dir.path());
+        for (old, new) in [
+            (",32,8,", ",31,8,"),
+            ("0;1;2;3,,,", "0;1;2,,,"),
+            ("0;1;2;3,,,", "0;1;2;3,,0|1,"),
+            ("equal_remainder_last", "uniform_floor"),
+        ] {
+            mutate_and_refuse(
+                dir.path(),
+                "groups",
+                |csv| csv.replacen(old, new, 1),
+                "invalid recursive group",
+            );
+        }
+        if algorithm == "RecursiveAllReduce" {
+            // Rank 0's first gather sends the block retained at physical slot 0.
+            // It waits for the last scatter at ranks 0 and 2, flows 1 and 5.
+            mutate_and_refuse(
+                dir.path(),
+                "messages",
+                |csv| csv.replacen("allgather,0,1,0,2,tcp,0,8", "allgather,0,1,0,2,tcp,8,8", 1),
+                "messages.csv disagrees with derived stage",
+            );
+            mutate_and_reject(dir.path(), "stages", |csv| {
+                csv.replacen("allgather,0,1,0,8,1,5,8,", "allgather,0,1,0,8,1,3,8,", 1)
+            });
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn recursive_phases_and_terminal_joins_match_the_original_declarations() {
+    let path = "tests/fixtures/recursive_witness.toml";
+    for cut in [Some(0), Some(10_000)] {
+        accept(capture_path(path, cut).path());
+    }
+    let dir = capture_path(path, None);
+    accept(dir.path());
+    // Physical slot four belongs to logical rank one at the start of gather.
+    mutate_and_refuse(
+        dir.path(),
+        "messages",
+        |s| {
+            s.replacen(
+                "allgather,0,1,1,5,tcp,4000,",
+                "allgather,0,1,1,5,tcp,1000,",
+                1,
+            )
+        },
+        "messages.csv disagrees with derived stage",
+    );
+    // Rank 0 of the separate scatter exits after its own last send and
+    // the last delivery from rank 4. Both gate the unnamed gather.
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replacen(",50;112,62,501,", ",112,62,501,", 1)
+    });
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replacen(",50;112,62,501,", ",50;112,,0,", 1)
+    });
+    mutate_and_refuse(
+        dir.path(),
+        "groups",
+        |s| s.replacen("0x6f7574;0x7368617264", "0x6f7574", 1),
+        "initial stages.csv disagrees with derived DAG",
+    );
+    check_standalone(&collective_progress(path), 0);
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn recursive_progress_binds_unlogged_first_sends_and_reverse_strides() {
+    for path in [
+        "tests/fixtures/recursive_unseeded.toml",
+        "tests/fixtures/recursive_rail.toml",
+    ] {
+        accept(capture_path(path, None).path());
+        let csv = collective_progress(path);
+        check_standalone(&csv, 0);
+        for (old, new) in [
+            (",recursive,", ",ring_next,"),
+            (",allgather,1,4000,1000,", ",allgather,1,1000,1000,"),
+            (
+                ",reduce_scatter,2,2000,2000,",
+                ",reduce_scatter,4,2000,2000,",
+            ),
+        ] {
+            let corrupt = csv.replace(old, new);
+            assert_ne!(csv, corrupt);
+            check_standalone(&corrupt, 1);
+        }
+        // Flow zero never logs its own release. A consistent renaming in
+        // both directions must still disagree with the derived flow order.
+        let corrupt = csv
+            .replace(",local_completion,0,", ",local_completion,1000,")
+            .replace(",inbound_arrival,0,", ",inbound_arrival,1000,")
+            .replace(",recursive,0,3,", ",recursive,1000,3,")
+            .replace(",recursive,3,0,", ",recursive,3,1000,");
+        assert_ne!(csv, corrupt);
+        check_standalone(&corrupt, 1);
+    }
 }
