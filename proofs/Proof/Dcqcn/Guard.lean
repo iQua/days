@@ -106,12 +106,9 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 at its event key, node and flow. -/
 theorem tick_record_guarded (node : NodeId) (nc stop : U64) (parent : Event)
     (packet : PacketDescriptor) (g : FlowGeneratorState) (d : DcqcnGenerator) (seq sourced : U64)
-    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d)
+    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop)
     (token : packet.size_bytes.val =
       min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val))
-    (room : d.rate.credit_quanta.val +
-      (if parent.key.time_ns.val + d.rate.pacing_interval_ns.val ≤ stop.val then 2 else 1) *
-        (d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val) ≤ U128.max)
     (phase : parent.key.phase.val = 1) (below : parent.key.time_ns.val < maxU64) (line : Nat) :
     ∃ res g' seq' sourced' rec',
       scalar.dcqcn.tick node nc stop true parent packet g seq sourced rec =
@@ -122,7 +119,7 @@ theorem tick_record_guarded (node : NodeId) (nc stop : U64) (parent : Event)
   have hv := h.config
   have hs := h.valid
   obtain ⟨res, g', seq', sourced', rec', hrun, hres⟩ :=
-    tick_refines node nc stop true parent packet g d seq sourced rec due h token room
+    tick_refines node nc stop true parent packet g d seq sourced rec due h token
   refine ⟨res, g', seq', sourced', rec', hrun, ?_⟩
   rintro t rfl
   obtain ⟨d', -, -, -, hrec, -⟩ := hres
@@ -136,7 +133,7 @@ open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.sc
 /-- The record the shipped CNP step writes passes LeanGuard's row check at its event key,
 node and flow. -/
 theorem feedback_record_guarded (parent : Event) (node : NodeId) (flow : FlowId)
-    (g : FlowGeneratorState) (d : DcqcnGenerator) (h : Admitted g d)
+    (g : FlowGeneratorState) (d : DcqcnGenerator) {stop : U64} (h : Admitted g d stop)
     (phase : parent.key.phase.val = 0) (line : Nat) :
     ∃ res g', scalar.dcqcn.feedback parent node flow g = ok (res, g') ∧
       ∀ x, res = .Ok (some x) →

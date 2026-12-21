@@ -1,4 +1,4 @@
-import Proof.Dcqcn.HostSpec
+import Proof.Dcqcn.CoverageSpec
 
 /-! CI runs `configs/dcqcn/dcqcn_single_flow.toml`: one 20,000-byte unreliable DCQCN flow at
 10 Gbit/s whose receiver sends two CNPs. `tests/dcqcn_witness.rs` captures every transition of
@@ -82,20 +82,20 @@ def premises (c : Capture) (before : State) (x : List Nat) : Bool :=
   let cfg := cfgOf c.config
   let p := pacingOf c.pacer
   validConfig cfg && validState cfg before && c.pacer[4]! == 1 && x[6]! == before.currentRateBps &&
-    decide (x[1]! ≤ p.total) && pending (nextOf x) &&
-    decide (statusOf x[2]! = predict p before.currentRateBps (senderOf x))
+    decide (x[1]! ≤ p.total) && decide (0 < p.interval) &&
+    decide (x[4]! + future (nextOf x) p.interval c.stop * (cfg.maximumRateBps * p.interval)
+      ≤ 2 ^ 128 - 1) &&
+    (!pending (nextOf x) || (decide (x[3]! ≤ c.stop) &&
+      decide (statusOf x[2]! = predict p before.currentRateBps (senderOf x))))
 
 /-- A tick: the premises, credit room for the ticks left, the pacer, the record. -/
 def tickOk (c : Capture) (st : Step) : Bool :=
-  let cfg := cfgOf c.config
   let p := pacingOf c.pacer
   let before := stateOf st.record 5
   let after := stateOf st.record 16
   let r := p.at after.currentRateBps
   let x := r.tick (senderOf st.s)
-  premises c before st.s &&
-    decide (st.s[4]! + (if st.s[3]! + p.interval ≤ c.stop then 2 else 1) *
-      (cfg.maximumRateBps * p.interval) ≤ 2 ^ 128 - 1) &&
+  pending (nextOf st.s) && premises c before st.s && premises c after st.t &&
     decide (x.1.sent = st.t[1]!) && decide (x.1.packets = st.t[0]!) &&
     decide (x.1.bucket = (st.t[4]! : ℚ) / 1000000000) && decide (x.2 = decide (st.s[0]! < st.t[0]!)) &&
     decide (r.after c.stop st.s[3]! x.1 = nextOf st.t) &&
@@ -110,7 +110,8 @@ def feedbackOk (c : Capture) (st : Step) : Bool :=
   st.t[5]! == st.s[5]! + 1 &&
     if st.record.isEmpty then !pending (nextOf st.s) && st.t.set 5 0 == st.s.set 5 0
     else
-      premises c before st.s && st.record[1]! == 0 &&
+      pending (nextOf st.s) && premises c before st.s && premises c after st.t &&
+        st.record[1]! == 0 &&
         decide (statusOf st.t[2]! = predict p after.currentRateBps (senderOf st.s)) &&
         st.t[6]! == after.currentRateBps &&
         (st.t.set 2 0).set 6 0 == ((st.s.set 2 0).set 6 0).set 5 st.t[5]!

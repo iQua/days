@@ -109,14 +109,31 @@ def Refined (node : NodeId) (nc stop : U64) (full : Bool) (parent : Event)
     else t.next = none ∧ t.fresh = none ∧ t.terminal = !t.emitted ∧ seq' = seq ∧
       g'.next_emission.payload = g.next_emission.payload
 
+/-- The current deposit and, whenever a further tick is in range, its
+prediction are both covered by the validator's full grid reservation. -/
+theorem Admitted.tick_room {g : FlowGeneratorState} {d : DcqcnGenerator}
+    {stop : U64} {parent : Event} (h : Admitted g d stop) (due : TickDue g d parent) :
+    d.rate.credit_quanta.val +
+      (if parent.key.time_ns.val + d.rate.pacing_interval_ns.val ≤ stop.val then 2 else 1) *
+        (d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val) ≤ U128.max := by
+  have hp := (pending_status g).mpr due.2.1
+  have hr := h.room
+  simp only [DcqcnHostSpec.Room, DcqcnHostSpec.future, hp, h.window hp, and_self,
+    ↓reduceIte] at hr
+  simp only [SourceProof.next, due.2.2.2] at hr
+  rw [U128.max_eq]
+  refine le_trans (Nat.add_le_add_left (Nat.mul_le_mul_right _ ?_) _) hr
+  split
+  · have one := (Nat.le_div_iff_mul_le h.interval).mpr
+      (show 1 * d.rate.pacing_interval_ns.val ≤ stop.val - parent.key.time_ns.val by omega)
+    omega
+  · exact Nat.le_add_left 1 _
+
 theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Event)
     (packet : PacketDescriptor) (g : FlowGeneratorState) (d : DcqcnGenerator) (seq sourced : U64)
-    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d)
+    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop)
     (token : packet.size_bytes.val =
-      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val))
-    (room : d.rate.credit_quanta.val +
-      (if parent.key.time_ns.val + d.rate.pacing_interval_ns.val ≤ stop.val then 2 else 1) *
-        (d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val) ≤ U128.max) :
+      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :
     ∃ res g' seq' sourced' rec',
       scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
@@ -125,7 +142,8 @@ theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Eve
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
           e = .CounterOverflow node := by
-  obtain ⟨-, hv, hs, den, mirror, bytes, -, -⟩ := h
+  have room := h.tick_room due
+  obtain ⟨-, hv, hs, den, mirror, bytes, -, -, -, -⟩ := h
   obtain ⟨res, g', seq', sourced', rec', hrun, hres⟩ :=
     tick_composes node nc stop full parent packet g d seq sourced rec due hv hs token
   refine ⟨res, g', seq', sourced', rec', hrun, ?_⟩

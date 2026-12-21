@@ -106,12 +106,13 @@ def FeedbackRefines (parent : Event) (node : NodeId) (flow : FlowId) (g : FlowGe
   | .Err e => e = .CounterOverflow node
 
 theorem feedback_scheduled (parent : Event) (node : NodeId) (flow : FlowId)
-    (g : FlowGeneratorState) (d : DcqcnGenerator) (h : Admitted g d)
+    (g : FlowGeneratorState) (d : DcqcnGenerator) {stop : U64} (h : Admitted g d stop)
     (hstatus : g.next_emission.status = .Scheduled) :
     ∃ res g', scalar.dcqcn.feedback parent node flow g = ok (res, g') ∧
       FeedbackRefines parent node flow g d res g' := by
   unfold FeedbackRefines
-  obtain ⟨kind, hv, hs, den, mirror, bytes, predicted, room⟩ := h
+  have room := h.deposit (Or.inl hstatus)
+  obtain ⟨kind, hv, hs, den, mirror, bytes, predicted, -, -, -⟩ := h
   have ha := valid_alpha hs
   have h1 := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
   rw [show (1#u64).val = 1 from rfl] at h1
@@ -203,12 +204,13 @@ theorem feedback_scheduled (parent : Event) (node : NodeId) (flow : FlowId)
 
 
 theorem feedback_blocked (parent : Event) (node : NodeId) (flow : FlowId)
-    (g : FlowGeneratorState) (d : DcqcnGenerator) (h : Admitted g d)
+    (g : FlowGeneratorState) (d : DcqcnGenerator) {stop : U64} (h : Admitted g d stop)
     (hstatus : g.next_emission.status = .Blocked) :
     ∃ res g', scalar.dcqcn.feedback parent node flow g = ok (res, g') ∧
       FeedbackRefines parent node flow g d res g' := by
   unfold FeedbackRefines
-  obtain ⟨kind, hv, hs, den, mirror, bytes, predicted, room⟩ := h
+  have room := h.deposit (Or.inr hstatus)
+  obtain ⟨kind, hv, hs, den, mirror, bytes, predicted, -, -, -⟩ := h
   have ha := valid_alpha hs
   have h1 := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
   rw [show (1#u64).val = 1 from rfl] at h1
@@ -300,13 +302,13 @@ theorem feedback_blocked (parent : Event) (node : NodeId) (flow : FlowId)
 
 
 theorem feedback_frozen (parent : Event) (node : NodeId) (flow : FlowId)
-    (g : FlowGeneratorState) (d : DcqcnGenerator) (h : Admitted g d)
+    (g : FlowGeneratorState) (d : DcqcnGenerator) {stop : U64} (h : Admitted g d stop)
     (hstatus : g.next_emission.status = .Finished ∨ g.next_emission.status = .Stopped) :
     ∃ res g', scalar.dcqcn.feedback parent node flow g = ok (res, g') ∧
       FeedbackRefines parent node flow g d res g' := by
   unfold FeedbackRefines
-  obtain ⟨kind, hv, hs, den, mirror, bytes, predicted, room⟩ := h
-  have ha := valid_alpha hs
+  have kind := h.kind
+  have mirror := h.mirror
   have h1 := U64.checked_add_bv_spec g.feedback.arrivals 1#u64
   rw [show (1#u64).val = 1 from rfl] at h1
   cases e1 : U64.checked_add g.feedback.arrivals 1#u64 <;> rw [e1] at h1
@@ -315,24 +317,6 @@ theorem feedback_frozen (parent : Event) (node : NodeId) (flow : FlowId)
     simp [e1]
   rename_i v
   obtain ⟨_, hv1, _⟩ := h1
-  obtain ⟨a, t, hof, htc, htα, hspec⟩ := on_feedback_refines d.controller parent.key.time_ns hv ha
-  have htv : validState (cfg d.controller.config) (state t) = true := by
-    have := (successors_valid parent.key.time_ns.val hv hs).2.1
-    rwa [← hspec] at this
-  have hmax := valid_rate htv
-  simp only [cfg] at hmax
-  have fits : d.rate.credit_quanta.val + t.current_rate_bps.val * d.rate.pacing_interval_ns.val ≤
-      U128.max :=
-    (Nat.add_le_add_left (Nat.mul_le_mul_right _ hmax) _).trans room
-  obtain ⟨rem, hrem, hremv, -⟩ := Protocols.success
-    (U64.sub_spec (x := d.rate.total_bytes) (y := g.bytes_emitted) bytes)
-  have hmin := core.cmp.impls.OrdU64.min_val d.rate.packet_size_bytes rem
-  have hst := status_predict g d.rate den t.current_rate_bps fits
-    (core.cmp.impls.OrdU64.min d.rate.packet_size_bytes rem) (by rw [hmin, hremv])
-  have hpend : ∀ x : GeneratorStatus, (x = .Scheduled ∨ x = .Blocked) ↔
-      DcqcnHostSpec.pending (SourceProof.next ⟨x, g.next_emission.departure_time_ns,
-        g.next_emission.payload⟩) = true := by
-    intro x; cases x <;> simp [DcqcnHostSpec.pending, SourceProof.next, SourceProof.status]
   rcases hstatus with hstatus | hstatus
   all_goals
       refine ⟨.Ok none, { g with feedback := { g.feedback with arrivals := v } }, ?_, ?_⟩
@@ -348,7 +332,7 @@ theorem feedback_frozen (parent : Event) (node : NodeId) (flow : FlowId)
       · rw [← mirror]
 
 theorem feedback_refines (parent : Event) (node : NodeId) (flow : FlowId)
-    (g : FlowGeneratorState) (d : DcqcnGenerator) (h : Admitted g d) :
+    (g : FlowGeneratorState) (d : DcqcnGenerator) {stop : U64} (h : Admitted g d stop) :
     ∃ res g', scalar.dcqcn.feedback parent node flow g = ok (res, g') ∧
       FeedbackRefines parent node flow g d res g' := by
   cases hs0 : g.next_emission.status
