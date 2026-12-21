@@ -170,7 +170,10 @@ fn receipt(
 }
 
 fn exit_weight(stage: &CollectiveStageIdentity) -> u64 {
-    if super::is_ring_algorithm(stage.algorithm) || crate::recursive::selected(stage.algorithm) {
+    if super::is_ring_algorithm(stage.algorithm)
+        || crate::recursive::selected(stage.algorithm)
+        || matches!(stage.algorithm, Algorithm::HierarchicalAllReduce)
+    {
         if is_completion_stage(*stage) { 2 } else { 0 }
     } else if matches!(stage.algorithm, Algorithm::TreeAllReduce)
         && matches!(stage.phase, Phase::Reduce)
@@ -200,7 +203,9 @@ fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
         | Algorithm::RecursiveAllGather => super::recursive::entry(stage),
         Algorithm::TreeAllReduce => false,
         Algorithm::AllToAll | Algorithm::SendRecv => true,
-        Algorithm::RingAllReduce => stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter),
+        Algorithm::RingAllReduce | Algorithm::HierarchicalAllReduce => {
+            stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter)
+        }
         Algorithm::ReduceScatter | Algorithm::AllGather => stage.step == 1,
     }
 }

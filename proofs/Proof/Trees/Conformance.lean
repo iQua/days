@@ -113,7 +113,7 @@ theorem tree_coll_ok (h : Shape p key c bs) (hs : key.traffic.termination = .Byt
   have ha : C.algorithm = .treeAllReduce := by simp [C, specOf, h.algorithm, algOf]
   have ch : channelsOf key = [] := by simp [channelsOf, h.shape]
   refine ⟨admitted_of_shape h hs hl sq, rfl, identity_agrees _ _ _ ch _ rings positions,
-    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_⟩
+    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_, ?_⟩
   all_goals intro alg; exact False.elim (by rw [ha] at alg; cases alg)
 
 /-- The common record proof requires the empty predecessor list to be
@@ -249,6 +249,33 @@ private theorem recursive_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : 
   obtain ⟨⟨_,_⟩,_,h⟩ := bind_eq_ok h
   obtain ⟨_,_,h⟩ := bind_eq_ok h
   obtain ⟨⟨_,_⟩,_,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,l⟩,hl,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,i⟩,hi,h⟩ := bind_eq_ok h
+  have both : Clean l ∧ Clean i := ⟨insert_clean hw.1 hl, insert_clean hw.2 hi⟩
+  simp only [uncurry_apply_pair] at h
+  split at h
+  · obtain ⟨v,_,h⟩ := bind_eq_ok h
+    cases v <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame.from] at h
+    · cases core.result.Result.Ok.inj (Result.ok_injective h)
+      exact both
+    · simp at h
+  · cases core.result.Result.Ok.inj (Result.ok_injective h)
+    exact both
+
+private theorem hierarchy_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
+    Preserves w (scenario.compile.hierarchy.completion key o r d w) := by
+  obtain ⟨a,b,t⟩ := w
+  intro hw out h
+  simp only [scenario.compile.hierarchy.completion, lift, bind_ok] at h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,_,_⟩,_,h⟩ := bind_eq_ok h
+  simp only [uncurry_apply_pair] at h
   obtain ⟨_,_,h⟩ := bind_eq_ok h
   obtain ⟨⟨_,l⟩,hl,h⟩ := bind_eq_ok h
   obtain ⟨_,_,h⟩ := bind_eq_ok h
@@ -411,6 +438,7 @@ private theorem follow_clean {G : Type} (GI : entries.Groups G) (groups : G) :
       exact ring_clean k L o r dedup _ hw out h
     case RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather =>
       exact recursive_clean k o r dedup _ hw out h
+    case HierarchicalAllReduce => exact hierarchy_clean k o r dedup _ hw out h
     case TreeAllReduce => exact tree_clean k o r dedup _ hw out h
     case SendRecv =>
       obtain ⟨_,_,h⟩ := bind_eq_ok h

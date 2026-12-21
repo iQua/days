@@ -391,10 +391,30 @@ records. The [ledger](Proof/Recursive/ASSUMPTIONS.md) gives the exact
 boundaries. Run `./proofs/mutate-recursive.sh` separately for the
 first reverse stride.
 
+## Hierarchical AllReduce
+
+[The independent schedule](Proof/Hierarchy/Spec.lean) uses MPI 4.1
+§§6.7, 6.9.6 and 6.10.1 and the two-dimensional case of BlueConnect
+§3.2.3, Algorithm 1. [The data proof](Proof/Hierarchy/Data.lean)
+follows a contribution from a local scatter through the per-rail
+reduction and back to every rank. [The compiler proof](Proof/Hierarchy/Conformance.lean)
+connects dimension checks, physical placement, rank lookup, count,
+ordered emission and the two resolved predecessor runs. [Carrier](Proof/Hierarchy/Carrier.lean)
+checks the emitted endpoints with the rail locality decision and counts
+local and routed bytes. [The import proof](Proof/Hierarchy/Cover.lean)
+covers permutations of the indexed rows. [The cut proof](Proof/Hierarchy/Cut.lean)
+identifies the two underlying counters even at a change of dimension.
+
+[The real-run witness](Proof/Hierarchy/Witness.lean) covers a 2×4 group and
+a 3×1 group with 76 transfers, 19 compute stages and both inline tables.
+The test checks the actual images and 205 progress records. See the
+[ledger](Proof/Hierarchy/ASSUMPTIONS.md) for the boundaries. Run
+`./proofs/mutate-hierarchy.sh` separately to test a changed server peer.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree and recursive exchanges use the same names,
+specification. Double-tree, recursive and hierarchical exchanges use the same names,
 host matching, IDs and join representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point

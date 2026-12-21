@@ -222,6 +222,17 @@ CPU-1 and CPU-16 exercise the same backend.
   Progress alone omits ungated roots. The declaration and message checks
   bind the intended parents. Map traversal, CSV decoding, transport event
   generation and GPU execution remain outside the schedule proofs.
+- [Hierarchical AllReduce](Proof/Hierarchy/ASSUMPTIONS.md) covers the
+  two-dimensional result, ordered compiler output, physical locality,
+  exact payload, resolved joins, release at consistent cuts and the
+  indexed import and checker decisions. The source wrapper supplies the
+  physical rail width and copies the checked fields. Import checks the
+  encoded width against the dense host IDs and the total number of
+  hosts. It requires a common physical width across groups. It cannot
+  recover a separate topology declaration. The host, generator,
+  predecessor and position indexes must refer to the same image. Parsing,
+  index construction, transport event generation and GPU code remain
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.
