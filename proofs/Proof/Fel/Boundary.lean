@@ -44,7 +44,7 @@ theorem equal_heads (s : Shape q) (a t : Recorded) (heapTail timerTail : List Da
 /-- An insertion into a later vector uses exactly the extracted in-bounds index. -/
 theorem bucket_put (a : Recorded) (f : U64) (floor : q.floor = some f.val)
     (later : f.val < a.event.key.time_ns.val) (plain : a.event.kind ≠ .RetransmissionTimeout) :
-    ∃ b, fel.RadixFutureEvents.bucket_index a.event.key.time_ns f = ok b ∧ b.val < 64 ∧
+    ∃ b, fel.bucket_index a.event.key.time_ns f = ok b ∧ b.val < 64 ∧
       q.put a.wire = { q with later := (b.val, a.wire) :: q.later } := by
   obtain ⟨b, call, idx, ran⟩ := bucket_index _ _ later
   have tag : a.wire.kind ≠ .retransmissionTimeout := by

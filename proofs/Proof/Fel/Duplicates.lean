@@ -16,13 +16,13 @@ variable {q : Layout} {p : List Event} {k : EventKey}
 def RepeatedMinimum (xs : List Event) (k : EventKey) : Prop :=
   (∃ ks, (xs.map Event.key).Perm (k :: k :: ks)) ∧ ∀ x ∈ xs, k ≤ x.key
 
-private theorem choice_error {a : Event} {next : Layout}
-    (ch : Choice (prepare q) a next) (pm : (prepare q).contents.Perm q.contents) :
-    (a.key = k ∧ duplicate next a.key = true) ↔ RepeatedMinimum q.contents k := by
+theorem Choice.error {xs : List Event} {a : Event} {next : Layout}
+    (ch : Choice q a next) (pm : q.contents.Perm xs) :
+    (a.key = k ∧ duplicate next a.key = true) ↔ RepeatedMinimum xs k := by
   have all := pm.symm.trans ch.perm
   have keys := all.map Event.key
   rw [List.map_cons] at keys
-  have least : ∀ x ∈ q.contents, a.key ≤ x.key := by
+  have least : ∀ x ∈ xs, a.key ≤ x.key := by
     intro x hx
     rcases List.mem_cons.mp (all.subset hx) with rfl | rest
     · exact EventKey.le_refl _
@@ -32,7 +32,7 @@ private theorem choice_error {a : Event} {next : Layout}
   · rintro ⟨rfl, hit⟩
     exact ⟨⟨_, keys.trans ((List.perm_cons_erase hit).cons _)⟩, least⟩
   · rintro ⟨⟨ks, equal⟩, lower⟩
-    have mem : k ∈ q.contents.map Event.key := equal.symm.subset List.mem_cons_self
+    have mem : k ∈ xs.map Event.key := equal.symm.subset List.mem_cons_self
     obtain ⟨x,hx,rfl⟩ := List.mem_map.mp mem
     have eq := EventKey.le_antisymm (least x hx) (lower a (all.symm.subset List.mem_cons_self))
     rw [← eq] at equal ⊢
@@ -54,7 +54,7 @@ theorem pop_error_iff (s : Shape q) :
     obtain ⟨a,next⟩ := pair
     rw [h] at choice
     have ch : Choice (prepare q) a next := choice
-    rw [← choice_error ch pm]
+    rw [← ch.error pm]
     by_cases dup : duplicate next a.key = true <;> simp [dup]
 
 /-- Raw heap or vector insertion preserves every occurrence. It reports

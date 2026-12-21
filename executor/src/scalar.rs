@@ -1261,6 +1261,37 @@ impl SupersededTimer {
     }
 }
 
+/// Ordered map access for eager cancellation. The caller supplies both inclusive bounds
+/// and the carrier predicate. A match does not modify the map.
+pub(crate) trait TimerSearch {
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey>;
+    fn remove_key(&mut self, key: EventKey) -> Option<Event>;
+}
+
+impl TimerSearch for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey> {
+        self.range(lower..=upper)
+            .find(|(_, event)| predicate(**event))
+            .map(|(key, _)| *key)
+    }
+
+    #[inline]
+    fn remove_key(&mut self, key: EventKey) -> Option<Event> {
+        self.remove(&key)
+    }
+}
+
 /// Removes the event carrying a superseded timer identity from one ordered future-event map: the
 /// retransmission-timeout map of a `FutureEvents`, or a Scalar-rounds LP's whole map.
 ///
@@ -1268,21 +1299,19 @@ impl SupersededTimer {
 /// also the event the lazy recognition would have consumed first. Removal is therefore exact even
 /// when a legacy image supplied indistinguishable duplicates.
 pub(crate) fn remove_superseded_timer(
-    events: &mut BTreeMap<EventKey, Event>,
+    events: &mut impl TimerSearch,
     timer: SupersededTimer,
 ) -> Result<Event, ExecutionError> {
     let (lower, upper) = timer.key_bounds();
     let key = events
-        .range(lower..=upper)
-        .find(|(_, event)| timer.matches(**event))
-        .map(|(key, _)| *key)
+        .first_matching(lower, upper, |candidate| timer.matches(candidate))
         .ok_or(ExecutionError::SupersededTimerMissing {
             node: timer.target,
             payload: timer.payload,
             deadline_ns: timer.deadline_ns,
         })?;
     Ok(events
-        .remove(&key)
+        .remove_key(key)
         .expect("range search established the key"))
 }
 
@@ -3061,13 +3090,26 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
     let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
-    for event in image.initial_events.iter().copied() {
-        if !keys.insert(event.key) {
+    let mut source = image.initial_events.iter().copied();
+    load_events(|| source.next(), |key| keys.insert(key), &mut |event| {
+        events.insert(event)
+    })?;
+    Ok(events)
+}
+
+#[inline]
+fn load_events(
+    mut next: impl FnMut() -> Option<Event>,
+    mut fresh: impl FnMut(EventKey) -> bool,
+    insert: &mut impl FnMut(Event) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    while let Some(event) = next() {
+        if !fresh(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
-        events.insert(event)?;
+        insert(event)?;
     }
-    Ok(events)
+    Ok(())
 }
 
 fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option<PayloadId> {

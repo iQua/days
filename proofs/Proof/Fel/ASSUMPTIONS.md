@@ -1,8 +1,9 @@
 # Scalar future-event list
 
-D1a is an increment toward D1. The live extraction covers the primitives
-below. The queue proofs establish the algorithm over container observations.
-**The connection from the Rust container methods to those observations is open.**
+D1a supplies the independent specification and queue model. D1a2 checks
+the bodies of the generic Scalar queue operations against that model.
+D1 remains open. In particular the live pop proof requires a contract for
+the physical radix pull.
 
 ## Specification
 
@@ -31,6 +32,66 @@ the inclusive stop and optional exclusive cut.
   [Sequence.lean](Sequence.lean) uses `batch_result`, `keys_member` and
   `keys_unique`. Marks are arbitrary and transported intact. Neither
   the mark nor the hop participates in key comparison.
+
+### Queue methods
+
+The following results are in `FelProof.Live`. The operations in the
+statements come from the Time extraction. Each Rust caller uses the same
+generic body with static dispatch.
+
+- [Storage.lean](Storage.lean) defines the heap and map contract `Store`.
+  The observations are sequences of raw records in removal order. A push
+  succeeds with room and retains every occurrence in key order. Equal
+  keys can be removed in any order. A map hit must return an old entry.
+  A failed run never observes the replacement. `Placed` compares each
+  actual array element to its modeled bucket by permutation and ties the
+  actual word and array of minima to those same entries.
+  `Store.view` handles both enum variants.
+- [Write.lean](Write.lean) checks both array accesses, vector push, the
+  minimum comparison and update, the shift and bitwise OR in `push_bucket`.
+  [Enqueue.lean](Enqueue.lean) and [Promote.lean](Promote.lean) check the
+  promotion test, transfer of the original timers, iteration over an
+  arbitrary heap permutation and the final insert. Given `Rep`, room for
+  one more event and a time at or above the floor, `insert_duplicate_iff`
+  characterizes **immediate** refusal by `insert_with` exactly. Only a
+  timeout with an existing timeout key is refused. `insert_with` proves
+  success otherwise. `insert_refines` proves preservation for fresh keys.
+  `ordinary_insertion` keeps both occurrences even for a repeated key.
+- [Loader.lean](Loader.lean) checks the loop in `load_events` on arbitrary
+  input order, starting with the empty layout selected by capacity. The
+  three callbacks supply the iterator, fresh-key set and queue binding.
+  The last must call the extracted insertion on its captured queue.
+  `load_events` identifies the first repeated key or the canonical result.
+  `loader_duplicate_iff` includes collisions across kinds and payloads.
+- [Heads.lean](Heads.lean) checks the two-head merge and the comparisons
+  against both remaining heads. A full-key tie chooses the heap.
+  `check_duplicate` identifies a repeated minimum under `Choice`, including
+  when the two heads have equal keys. [Read.lean](Read.lean) checks the
+  current length, occupancy, cast, cached minimum read, strict earlier
+  timer guard and both paths through the radix peek and pop.
+  [Select.lean](Select.lean) proves the enum's peek, minimum pop and
+  preservation, including on empty input. `eligible` applies the caller's
+  stop and horizon to the live peek and returns `FelSpec.Next`.
+- [Diagnose.lean](Diagnose.lean) uses `Shape` in `pop_error_iff` so the
+  input can contain repeated keys. Pop reports exactly a repeated minimum
+  key. `insert_then_pop` shows when the first pop after an
+  ordinary insertion reports the inserted key, including after promotion.
+- [Redistribute.lean](Redistribute.lean) derives the pull premise `Move`
+  from a physical partition contract `Buffers`. The requested time becomes
+  the floor and the map stays fixed. Heapifying keeps just the equal-time
+  members of the actual drained vector. Every other occurrence goes to its
+  indexed destination, modulo permutation. The word and minima describe
+  the resulting vectors. `scatter_bins` and `Buffers.refines` derive the
+  agreement with the model layout up to tie order. With distinct keys
+  `Observes.determined` forces the exact removal order. Only a pull
+  requested by the live guard needs this contract.
+- [Retire.lean](Retire.lean) checks the inclusive range endpoints, actual
+  predicate closure, remove call, missing-error fields and all three
+  queue delegates. The proof establishes ordered endpoints before
+  invoking the range contract. Given the request identity,
+  `cancel_refines` returns the least carrier selected by `cancelledTimer`
+  and preserves the remaining queue, or reports the missing timer
+  without changing it.
 
 ## Checked on the container model
 
@@ -84,28 +145,28 @@ the inclusive stop and optional exclusive cut.
 
 ## Unchecked boundary
 
-No new axioms or external templates are used. Three connections remain
-outside the claim about shipped Rust.
+No new axioms or external templates are used. The following boundaries
+are explicit.
 
-1. `BinaryHeap` supplies a maximum under the proved reversed order,
-   `BTreeMap` supplies ordered distinct keys associated with the events'
-   actual keys, and `BTreeSet` reports fresh insertion. Pushing, removing,
-   heapifying, range traversal, draining and sorting have their usual
-   contracts. Vectors hold all occurrences, indexing and buffer movement
-   follow the modeled traversal, and capacity operations preserve contents.
-   Allocation succeeds and lengths and counts fit `usize`. The proofs do
-   not verify the library, allocator, capacity selection or these adapters.
-2. The pinned Aeneas translation of the entire Scalar FEL fails on a
-   higher-ranked iterator constraint. A small-heap probe also fails on
-   `pop_hot` and requires external collection templates. The branches,
-   loops, mask updates, moves and container calls of `fel.rs` are reviewed
-   against the model. They are not extracted method bodies. In particular
-   a vector mutation that loses an occurrence would violate the premises.
-3. The loader, cancellation range iteration, timer request construction,
-   cursor reservation, caller guard and ordering of effects in
-   `scalar.rs` are reviewed wiring. Dispatch, trace and checkpoint
-   construction and whole-run composition remain open. CPU scheduling and
-   the device queues are covered by identity tests.
+1. The concrete `BinaryHeap`, `BTreeMap`, `BTreeSet`, iterator and allocation
+   adapters are reviewed. The heap uses the proved reversed order. Map
+   keys equal the stored records' keys. Ordered range traversal returns
+   the first satisfying key. The allocation callback gives a zero-floor
+   radix queue with empty heap and bins and reset caches. The old map
+   overwrites the new one. The nonzero trailing-zero operation has its
+   standard bit-vector meaning. Allocation succeeds, and the total number
+   of pending events, including a proposed insertion, fits `usize`.
+2. The concrete `RadixStorage::pull_next_bucket` loop, its capacity
+   choices, compaction, reservations and heapification are outside the
+   extraction. A lost or misrouted occurrence or stale cache would break
+   `Buffers`. The indexed compaction proof in the model does
+   not establish this contract for the Rust loop. The final sorted drain
+   and the constructor's capacity choice are also modeled only.
+3. The constructor calls, binding of the loader closures, caller's timer
+   request, cursor reservation, stop and horizon check and ordering of
+   effects in `scalar.rs` remain reviewed wiring. Dispatch, trace and
+   checkpoint construction and whole-run composition remain open. CPU
+   scheduling and the device queues are covered by identity tests.
 
 There are zero known counterexamples to the stated refinements. Immediate
 rejection of *every* duplicate by raw `insert` would be false. The model
@@ -124,6 +185,15 @@ does not assume the next handler cancels the timer. The ordinary Rust
 test also loads both the small and direct-radix fixtures and repeats a key
 with a changed payload. The executor FEL unit tests exercise promotion,
 churn, duplicate diagnoses, extreme timestamps and large-bucket reuse.
+
+[Instances.lean](Instances.lean) supplies list implementations of the heap,
+map, search and loader contracts and an empty radix allocation.
+[LiveWitness.lean](LiveWitness.lean) instantiates the extracted loader on
+all 48 records and the extracted pop and cancellation on that cut. It
+also checks a radix insertion and pop of its first completion, including
+a one-bin movement witness for that specific state. Changing the first
+completion's payload and reinserting its key triggers the duplicate
+diagnostic at the following pop.
 
 `proofs/mutate-fel.sh` changes the Rust heap comparison, timer kind or
 radix subtraction in private snapshots. Each change must fail in the
