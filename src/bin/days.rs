@@ -1085,8 +1085,8 @@ fn run_metal(
 ) -> Result<(), String> {
     use days_executor::{MetalConfig, MetalExecutor};
 
-    let executor =
-        MetalExecutor::new().map_err(|error| format!("Metal executor failed: {error:?}"))?;
+    let executor = MetalExecutor::for_image(&image)
+        .map_err(|error| format!("Metal executor failed: {error:?}"))?;
     let warm_start = cli
         .capacity_warm_start
         .as_deref()

@@ -1005,6 +1005,14 @@ impl MetalExecutor {
         Self::cached(false, false)
     }
 
+    /// Selects the cached library matching `image`'s link-control and HPCC features so CLI runs
+    /// do not compile unused Metal libraries up front.
+    pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
+        let credit = crate::device_credit::credit_region_words(image) != 0;
+        let hpcc = crate::device_hpcc::image_has_hpcc(image);
+        Self::cached(credit, hpcc)
+    }
+
     fn cached(credit: bool, hpcc: bool) -> Result<Self, MetalError> {
         let mut cached = METAL_DIRECT[pipeline_cache_index(credit, hpcc)]
             .lock()

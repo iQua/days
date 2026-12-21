@@ -12,11 +12,7 @@
 //! `cuda_kernels.cu` and pinned by `device_mechanism::tests::plan_check_word_indices_match_both_kernels`.
 
 #![cfg_attr(
-    not(any(
-        test,
-        feature = "cuda",
-        all(feature = "metal", target_vendor = "apple")
-    )),
+    not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))),
     allow(dead_code)
 )]
 

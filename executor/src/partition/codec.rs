@@ -400,7 +400,7 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 13);
+        reject(&|bad| bad[7] = 17);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
         let credit = every_packet_kind()[11];

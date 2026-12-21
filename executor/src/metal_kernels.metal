@@ -6818,7 +6818,11 @@ inline bool stage_after_event(
     return true;
 }
 
+#if DAYS_HPCC
 inline bool dispatch_pacing_timer(
+#else
+[[gnu::noinline]] bool dispatch_pacing_timer(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -7045,7 +7049,11 @@ inline bool dispatch_pacing_timer(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_packet_arrival(
+#else
+[[gnu::noinline]] bool dispatch_packet_arrival(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -7333,7 +7341,11 @@ inline bool dispatch_packet_arrival(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_tx_ready(
+#else
+[[gnu::noinline]] bool dispatch_tx_ready(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -7626,7 +7638,11 @@ inline bool dispatch_tx_ready(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_tx_complete(
+#else
+[[gnu::noinline]] bool dispatch_tx_complete(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -7746,7 +7762,11 @@ inline bool dispatch_tx_complete(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_switch_remote(
+#else
+[[gnu::noinline]] bool dispatch_switch_remote(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -7998,7 +8018,11 @@ inline bool dispatch_switch_remote(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_host_tcp_remote(
+#else
+[[gnu::noinline]] bool dispatch_host_tcp_remote(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -8307,7 +8331,11 @@ inline bool dispatch_host_tcp_remote(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_host_timeout(
+#else
+[[gnu::noinline]] bool dispatch_host_timeout(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,
@@ -8425,7 +8453,11 @@ inline bool dispatch_host_timeout(
     }
 }
 
+#if DAYS_HPCC
 inline bool dispatch_host_other_remote(
+#else
+[[gnu::noinline]] bool dispatch_host_other_remote(
+#endif
     ulong node,
     thread ulong *event,
     ulong popped_timer_owner,

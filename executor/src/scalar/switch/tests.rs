@@ -31,7 +31,7 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
     for (name, lookups) in [
         ("switch_remote_arrival", 1),
         ("switch_credit_remote_arrival", 0),
-        ("switch_tx_ready", 1),
+        ("switch_tx_ready_with", 1),
         ("switch_tx_complete", 1),
     ] {
         let (_, tail) = source.split_once(&format!("fn {name}(")).unwrap();
