@@ -303,3 +303,6 @@ scalar::stage::finish_progress
 scalar::stage::start_roce
 scalar::stage::append_progress
 fel::RadixFutureEvents::scatter_bucket
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+scalar::state_slot
+scalar::drive

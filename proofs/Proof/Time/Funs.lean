@@ -75,6 +75,19 @@ def U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from
   let i ← lift (UScalar.cast .U64 value)
   ok (core.result.Result.Ok i)
 
+/-- [core::convert::num::ptr_try_from_impls::{impl core::convert::TryFrom<u64, core::num::error::TryFromIntError> for usize}::try_from]:
+    Source: '/rustc/library/core/src/convert/num.rs', lines 341:12-341:68; this code is generated from a macro invocation at: '/rustc/library/core/src/convert/num.rs', lines 571:4-571:52
+    Name pattern: [core::convert::num::ptr_try_from_impls::{core::convert::TryFrom<usize, u64, core::num::error::TryFromIntError>}::try_from]
+    Visibility: public -/
+@[rust_fun
+  "core::convert::num::ptr_try_from_impls::{core::convert::TryFrom<usize, u64, core::num::error::TryFromIntError>}::try_from"]
+def Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from
+  (value : Std.U64) :
+  Result (core.result.Result Std.Usize core.num.error.TryFromIntError)
+  := do
+  let i ← lift (UScalar.cast .Usize value)
+  ok (core.result.Result.Ok i)
+
 /-- Trait implementation: [core::fmt::num::imp::{impl core::fmt::Display for u64}]
     Source: '/rustc/library/core/src/fmt/num.rs', lines 134:8-134:39; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/num.rs', lines 622:4-622:94
     Name pattern: [core::fmt::Display<u64>] -/
@@ -1641,8 +1654,18 @@ def fel.FutureEvents.pop_hot
     fel.pop_heads PendingHeapInst TimerMapInst self.heap self.timers
   ok (r, { heap := t, timers := t1 })
 
+/-- [days_executor::fel::{days_executor::fel::FutureEvents<H, M>}::pop]:
+    Source: 'executor/src/fel.rs', lines 209:4-211:5 -/
+def fel.FutureEvents.pop
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (self : fel.FutureEvents H M) :
+  Result ((core.result.Result (Option event.Event) scalar.ExecutionError) ×
+    (fel.FutureEvents H M))
+  := do
+  fel.FutureEvents.pop_hot PendingHeapInst TimerMapInst self
+
 /-- [days_executor::scalar::{days_executor::scalar::SupersededTimer}::matches]:
-    Source: 'executor/src/scalar.rs', lines 1255:4-1259:5 -/
+    Source: 'executor/src/scalar.rs', lines 1340:4-1344:5 -/
 def scalar.SupersededTimer.matches
   (self : scalar.SupersededTimer) (candidate : event.Event) : Result Bool := do
   let b ←
@@ -1660,7 +1683,7 @@ def scalar.SupersededTimer.matches
   else ok false
 
 /-- [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::Fn<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}::call]:
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnTupleEventBool.call
   {T0 : Type _} (TimerSearchInst : scalar.TimerSearch T0)
@@ -1670,7 +1693,7 @@ def
   scalar.SupersededTimer.matches c tupled_args
 
 /-- [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::FnMut<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}::call_mut]:
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnMutTupleEventBool.call_mut
   {T0 : Type _} (TimerSearchInst : scalar.TimerSearch T0)
@@ -1683,7 +1706,7 @@ def
   ok (b, state)
 
 /-- [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::FnOnce<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnOnceTupleEventBool.call_once
   {T0 : Type _} (TimerSearchInst : scalar.TimerSearch T0)
@@ -1696,7 +1719,7 @@ def
   ok b
 
 /-- Trait implementation: [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::FnOnce<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}]
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 @[reducible]
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnOnceTupleEventBool
@@ -1709,7 +1732,7 @@ def
 }
 
 /-- Trait implementation: [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::FnMut<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}]
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 @[reducible]
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnMutTupleEventBool
@@ -1725,7 +1748,7 @@ def
 }
 
 /-- Trait implementation: [days_executor::scalar::remove_superseded_timer::{impl core::ops::function::Fn<(days_executor::event::Event,), bool> for days_executor::scalar::remove_superseded_timer::{closure}<'_0, '_1, T0>}]
-    Source: 'executor/src/scalar.rs', lines 1305:38-1305:74 -/
+    Source: 'executor/src/scalar.rs', lines 1390:38-1390:74 -/
 @[reducible]
 def
   scalar.remove_superseded_timer.closure.Insts.CoreOpsFunctionFnTupleEventBool
@@ -1741,7 +1764,7 @@ def
 }
 
 /-- [days_executor::scalar::{days_executor::scalar::SupersededTimer}::key_bounds]:
-    Source: 'executor/src/scalar.rs', lines 1240:4-1252:5 -/
+    Source: 'executor/src/scalar.rs', lines 1325:4-1337:5 -/
 def scalar.SupersededTimer.key_bounds
   (self : scalar.SupersededTimer) :
   Result (event.EventKey × event.EventKey)
@@ -1762,7 +1785,7 @@ def scalar.SupersededTimer.key_bounds
     })
 
 /-- [days_executor::scalar::remove_superseded_timer]:
-    Source: 'executor/src/scalar.rs', lines 1299:0-1314:1 -/
+    Source: 'executor/src/scalar.rs', lines 1384:0-1399:1 -/
 def scalar.remove_superseded_timer
   {T0 : Type _} (TimerSearchInst : scalar.TimerSearch T0) (events : T0)
   (timer : scalar.SupersededTimer) :
@@ -1802,7 +1825,7 @@ def fel.FutureEvents.remove_superseded_timer
   ok (r, { self with timers := t })
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::push_bucket]:
-    Source: 'executor/src/fel.rs', lines 519:4-525:5 -/
+    Source: 'executor/src/fel.rs', lines 521:4-527:5 -/
 def fel.RadixFutureEvents.push_bucket
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (self : fel.RadixFutureEvents H M) (b : Std.Usize)
@@ -1826,7 +1849,7 @@ def fel.RadixFutureEvents.push_bucket
     ok { self with buckets := a, non_empty := i2 }
 
 /-- [days_executor::fel::bucket_index]:
-    Source: 'executor/src/fel.rs', lines 462:0-465:1 -/
+    Source: 'executor/src/fel.rs', lines 464:0-467:1 -/
 def fel.bucket_index
   (time_ns : Std.U64) (last_time_ns : Std.U64) : Result Std.Usize := do
   massert (time_ns > last_time_ns)
@@ -1836,7 +1859,7 @@ def fel.bucket_index
   ok (UScalar.cast .Usize i2)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::insert]:
-    Source: 'executor/src/fel.rs', lines 530:4-556:5 -/
+    Source: 'executor/src/fel.rs', lines 532:4-558:5 -/
 def fel.RadixFutureEvents.insert
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (self : fel.RadixFutureEvents H M) (item : event.Event) :
@@ -1895,7 +1918,7 @@ def fel.RadixFutureEvents.insert
     fail panic
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::promote_and_insert]: loop 0:
-    Source: 'executor/src/fel.rs', lines 329:8-335:5 -/
+    Source: 'executor/src/fel.rs', lines 331:8-337:5 -/
 @[rust_loop]
 def fel.ScalarFutureEvents.promote_and_insert_loop
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -1935,7 +1958,7 @@ def fel.ScalarFutureEvents.promote_and_insert_loop
 partial_fixpoint
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::promote_and_insert]:
-    Source: 'executor/src/fel.rs', lines 319:4-335:5 -/
+    Source: 'executor/src/fel.rs', lines 321:4-337:5 -/
 def fel.ScalarFutureEvents.promote_and_insert
   {H : Type _} {M : Type _} {T2 : Type _} (PendingHeapInst : fel.PendingHeap H)
   (TimerMapInst : fel.TimerMap M)
@@ -1960,7 +1983,7 @@ def fel.ScalarFutureEvents.promote_and_insert
   | fel.ScalarFutureEvents.Radix _ => fail panic
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::insert_with]:
-    Source: 'executor/src/fel.rs', lines 340:4-354:5 -/
+    Source: 'executor/src/fel.rs', lines 342:4-356:5 -/
 def fel.ScalarFutureEvents.insert_with
   {H : Type _} {M : Type _} {T2 : Type _} (PendingHeapInst : fel.PendingHeap H)
   (TimerMapInst : fel.TimerMap M)
@@ -1990,7 +2013,7 @@ def fel.ScalarFutureEvents.insert_with
     ok (r, fel.ScalarFutureEvents.Radix radix1)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<((usize, u64),), u64> for days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}::call_once]:
-    Source: 'executor/src/fel.rs', lines 602:35-602:51 -/
+    Source: 'executor/src/fel.rs', lines 604:35-604:51 -/
 def
   fel.RadixFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeU64U64.call_once
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -2004,7 +2027,7 @@ def
   ok time
 
 /-- Trait implementation: [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<((usize, u64),), u64> for days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}]
-    Source: 'executor/src/fel.rs', lines 602:35-602:51 -/
+    Source: 'executor/src/fel.rs', lines 604:35-604:51 -/
 @[reducible]
 def
   fel.RadixFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeU64U64
@@ -2019,7 +2042,7 @@ def
 }
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::next_bucket]:
-    Source: 'executor/src/fel.rs', lines 573:4-580:5 -/
+    Source: 'executor/src/fel.rs', lines 575:4-582:5 -/
 def fel.RadixFutureEvents.next_bucket
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2040,7 +2063,7 @@ def fel.RadixFutureEvents.next_bucket
   else ok none
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns]:
-    Source: 'executor/src/fel.rs', lines 598:4-613:5 -/
+    Source: 'executor/src/fel.rs', lines 600:4-615:5 -/
 def fel.RadixFutureEvents.peek_min_time_ns
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2074,7 +2097,7 @@ def fel.RadixFutureEvents.peek_min_time_ns
       else ok non_timer
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<(days_executor::event::EventKey,), u64> for days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}::call_once]:
-    Source: 'executor/src/fel.rs', lines 365:55-365:72 -/
+    Source: 'executor/src/fel.rs', lines 367:55-367:72 -/
 def
   fel.ScalarFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyU64.call_once
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -2087,7 +2110,7 @@ def
   ok tupled_args.time_ns
 
 /-- Trait implementation: [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<(days_executor::event::EventKey,), u64> for days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}]
-    Source: 'executor/src/fel.rs', lines 365:55-365:72 -/
+    Source: 'executor/src/fel.rs', lines 367:55-367:72 -/
 @[reducible]
 def
   fel.ScalarFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTupleEventKeyU64
@@ -2102,7 +2125,7 @@ def
 }
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns]:
-    Source: 'executor/src/fel.rs', lines 363:4-368:5 -/
+    Source: 'executor/src/fel.rs', lines 365:4-370:5 -/
 def fel.ScalarFutureEvents.peek_min_time_ns
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2120,7 +2143,7 @@ def fel.ScalarFutureEvents.peek_min_time_ns
       RadixStorageRadixFutureEventsInst radix
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::pop_hot]:
-    Source: 'executor/src/fel.rs', lines 583:4-595:5 -/
+    Source: 'executor/src/fel.rs', lines 585:4-597:5 -/
 def fel.RadixFutureEvents.pop_hot
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2150,7 +2173,7 @@ def fel.RadixFutureEvents.pop_hot
   ok (r, { self1 with current := t, timers := t1 })
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::pop_hot]:
-    Source: 'executor/src/fel.rs', lines 372:4-377:5 -/
+    Source: 'executor/src/fel.rs', lines 374:4-379:5 -/
 def fel.ScalarFutureEvents.pop_hot
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2169,8 +2192,39 @@ def fel.ScalarFutureEvents.pop_hot
         RadixStorageRadixFutureEventsInst radix
     ok (r, fel.ScalarFutureEvents.Radix radix1)
 
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::pop]:
+    Source: 'executor/src/fel.rs', lines 620:4-622:5 -/
+def fel.RadixFutureEvents.pop
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
+  (fel.RadixFutureEvents H M)) (self : fel.RadixFutureEvents H M) :
+  Result ((core.result.Result (Option event.Event) scalar.ExecutionError) ×
+    (fel.RadixFutureEvents H M))
+  := do
+  fel.RadixFutureEvents.pop_hot PendingHeapInst TimerMapInst
+    RadixStorageRadixFutureEventsInst self
+
+/-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::pop]:
+    Source: 'executor/src/fel.rs', lines 384:4-389:5 -/
+def fel.ScalarFutureEvents.pop
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
+  (fel.RadixFutureEvents H M)) (self : fel.ScalarFutureEvents H M) :
+  Result ((core.result.Result (Option event.Event) scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M))
+  := do
+  match self with
+  | fel.ScalarFutureEvents.Small small =>
+    let (r, small1) ← fel.FutureEvents.pop PendingHeapInst TimerMapInst small
+    ok (r, fel.ScalarFutureEvents.Small small1)
+  | fel.ScalarFutureEvents.Radix radix =>
+    let (r, radix1) ←
+      fel.RadixFutureEvents.pop PendingHeapInst TimerMapInst
+        RadixStorageRadixFutureEventsInst radix
+    ok (r, fel.ScalarFutureEvents.Radix radix1)
+
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::remove_superseded_timer]:
-    Source: 'executor/src/fel.rs', lines 695:4-697:5 -/
+    Source: 'executor/src/fel.rs', lines 696:4-698:5 -/
 def fel.RadixFutureEvents.remove_superseded_timer
   {H : Type _} {M : Type _} (scalarTimerSearchInst : scalar.TimerSearch M)
   (self : fel.RadixFutureEvents H M) (timer : scalar.SupersededTimer) :
@@ -2182,7 +2236,7 @@ def fel.RadixFutureEvents.remove_superseded_timer
   ok (r, { self with timers := t })
 
 /-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::remove_superseded_timer]:
-    Source: 'executor/src/fel.rs', lines 382:4-390:5 -/
+    Source: 'executor/src/fel.rs', lines 394:4-402:5 -/
 def fel.ScalarFutureEvents.remove_superseded_timer
   {H : Type _} {M : Type _} (scalarTimerSearchInst : scalar.TimerSearch M)
   (self : fel.ScalarFutureEvents H M) (timer : scalar.SupersededTimer) :
@@ -2202,7 +2256,7 @@ def fel.ScalarFutureEvents.remove_superseded_timer
     ok (r, fel.ScalarFutureEvents.Radix radix1)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_item]:
-    Source: 'executor/src/fel.rs', lines 470:4-496:5 -/
+    Source: 'executor/src/fel.rs', lines 472:4-498:5 -/
 def fel.RadixFutureEvents.scatter_item
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (self : fel.RadixFutureEvents H M)
@@ -2248,7 +2302,7 @@ def fel.RadixFutureEvents.scatter_item
       ok (write1, { self1 with non_empty := i2 }, current, drained1)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_bucket]: loop 0:
-    Source: 'executor/src/fel.rs', lines 510:8-514:9 -/
+    Source: 'executor/src/fel.rs', lines 512:8-516:9 -/
 @[rust_loop]
 def fel.RadixFutureEvents.scatter_bucket_loop
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -2275,7 +2329,7 @@ def fel.RadixFutureEvents.scatter_bucket_loop
 partial_fixpoint
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_bucket]:
-    Source: 'executor/src/fel.rs', lines 501:4-516:5 -/
+    Source: 'executor/src/fel.rs', lines 503:4-518:5 -/
 @[reducible]
 def fel.RadixFutureEvents.scatter_bucket
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -2287,6 +2341,30 @@ def fel.RadixFutureEvents.scatter_bucket
   := do
   fel.RadixFutureEvents.scatter_bucket_loop PendingHeapInst TimerMapInst self
     current drained new_last keep_dst 0#usize 0#usize
+
+/-- [days_executor::model::{impl core::cmp::PartialEq<days_executor::model::NodeKind> for days_executor::model::NodeKind}::eq]:
+    Source: 'executor/src/model.rs', lines 12:39-12:48
+    Visibility: public -/
+def model.NodeKind.Insts.CoreCmpPartialEqNodeKind.eq
+  (self : model.NodeKind) (other : model.NodeKind) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::NodeDescriptor> for days_executor::image::NodeDescriptor}::eq]:
+    Source: 'executor/src/image.rs', lines 18:33-18:42
+    Visibility: public -/
+def image.NodeDescriptor.Insts.CoreCmpPartialEqNodeDescriptor.eq
+  (self : image.NodeDescriptor) (other : image.NodeDescriptor) :
+  Result Bool
+  := do
+  if self.state_slot = other.state_slot
+  then
+    let b ← event.NodeId.Insts.CoreCmpPartialEqNodeId.eq self.id other.id
+    if b
+    then model.NodeKind.Insts.CoreCmpPartialEqNodeKind.eq self.kind other.kind
+    else ok false
+  else ok false
 
 /-- [days_executor::image::CREDIT_RETURN_FRAME_BYTES]
     Source: 'executor/src/image.rs', lines 359:0-359:46
@@ -4299,7 +4377,7 @@ def scalar.credit.take
   ok (position, sets1)
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1548:0-1555:1 -/
+    Source: 'executor/src/scalar.rs', lines 1633:0-1640:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
@@ -4996,7 +5074,7 @@ def scalar.credit.start
           waiting1, busy, depth, discipline)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2011:4-2024:5 -/
+    Source: 'executor/src/scalar.rs', lines 2099:4-2112:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -5195,7 +5273,7 @@ def scalar.credit.publish
         ok (r1, cursor, insert, children)
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3136:0-3158:1 -/
+    Source: 'executor/src/scalar.rs', lines 3258:0-3280:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -5206,7 +5284,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3122:0-3132:1 -/
+    Source: 'executor/src/scalar.rs', lines 3244:0-3254:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -5224,7 +5302,7 @@ def scalar.dcqcn_materialize
       ok (some (controller, da), controller1)
 
 /-- [days_executor::scalar::pacing_tick_credit]:
-    Source: 'executor/src/scalar.rs', lines 2885:0-2887:1 -/
+    Source: 'executor/src/scalar.rs', lines 2967:0-2969:1 -/
 def scalar.pacing_tick_credit
   (rate_bps : Std.U64) (pacing_interval_ns : Std.U64) :
   Result (Option Std.U128)
@@ -5234,14 +5312,14 @@ def scalar.pacing_tick_credit
   ok (U128.checked_mul i i1)
 
 /-- [days_executor::scalar::pacing_credit_scale]:
-    Source: 'executor/src/scalar.rs', lines 2879:0-2881:1 -/
+    Source: 'executor/src/scalar.rs', lines 2961:0-2963:1 -/
 def scalar.pacing_credit_scale
   (rate_denominator : Std.U64) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from rate_denominator)
   ok (U128.checked_mul i 1000000000#u128)
 
 /-- [days_executor::scalar::allocate_payload_id]:
-    Source: 'executor/src/scalar.rs', lines 3113:0-3115:1 -/
+    Source: 'executor/src/scalar.rs', lines 3235:0-3237:1 -/
 def scalar.allocate_payload_id
   (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
   Result (Option event.PayloadId)
@@ -5249,7 +5327,7 @@ def scalar.allocate_payload_id
   event.PayloadId.from_node_sequence source node_count sequence
 
 /-- [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2894:18-2894:48 -/
+    Source: 'executor/src/scalar.rs', lines 2976:18-2976:48 -/
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : scalar.paced_packet_cost.closure) (tupled_args : Std.U128) :
@@ -5258,7 +5336,7 @@ def
   ok (U128.checked_mul tupled_args c)
 
 /-- Trait implementation: [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 2894:18-2894:48 -/
+    Source: 'executor/src/scalar.rs', lines 2976:18-2976:48 -/
 @[reducible]
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -5269,7 +5347,7 @@ def
 }
 
 /-- [days_executor::scalar::paced_packet_cost]:
-    Source: 'executor/src/scalar.rs', lines 2891:0-2895:1 -/
+    Source: 'executor/src/scalar.rs', lines 2973:0-2977:1 -/
 def scalar.paced_packet_cost
   (size_bytes : Std.U64) (scale : Std.U128) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from size_bytes)
@@ -6169,7 +6247,7 @@ def scalar.dcqcn.tick
       record)
 
 /-- [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2865:21-2865:44 -/
+    Source: 'executor/src/scalar.rs', lines 2947:21-2947:44 -/
 def
   scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
   (c : scalar.dcqcn_tick_status.closure) (tupled_args : Std.U128) :
@@ -6178,7 +6256,7 @@ def
   ok (tupled_args >= c)
 
 /-- Trait implementation: [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}]
-    Source: 'executor/src/scalar.rs', lines 2865:21-2865:44 -/
+    Source: 'executor/src/scalar.rs', lines 2947:21-2947:44 -/
 @[reducible]
 def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
   core.ops.function.FnOnce scalar.dcqcn_tick_status.closure Std.U128 Bool := {
@@ -6187,7 +6265,7 @@ def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
 }
 
 /-- [days_executor::scalar::dcqcn_tick_status]:
-    Source: 'executor/src/scalar.rs', lines 2858:0-2871:1 -/
+    Source: 'executor/src/scalar.rs', lines 2940:0-2953:1 -/
 def scalar.dcqcn_tick_status
   (rate : image.RateGenerator) (size_bytes : Std.U64) :
   Result image.GeneratorStatus
@@ -8011,7 +8089,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3161:0-3170:1 -/
+    Source: 'executor/src/scalar.rs', lines 3283:0-3292:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -8147,7 +8225,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3406:37-3406:60 -/
+    Source: 'executor/src/scalar.rs', lines 3528:37-3528:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -8157,7 +8235,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3406:37-3406:60 -/
+    Source: 'executor/src/scalar.rs', lines 3528:37-3528:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -8168,7 +8246,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3405:44-3405:74 -/
+    Source: 'executor/src/scalar.rs', lines 3527:44-3527:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -8177,7 +8255,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3405:44-3405:74 -/
+    Source: 'executor/src/scalar.rs', lines 3527:44-3527:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -8188,7 +8266,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3372:0-3413:1 -/
+    Source: 'executor/src/scalar.rs', lines 3494:0-3535:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -9514,7 +9592,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3261:0-3315:1 -/
+    Source: 'executor/src/scalar.rs', lines 3383:0-3437:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -11964,7 +12042,7 @@ def scalar.qp.send
     ok (r1, generator, sender, next, sourced)
 
 /-- [days_executor::scalar::closing_send_should_park]:
-    Source: 'executor/src/scalar.rs', lines 3222:0-3228:1 -/
+    Source: 'executor/src/scalar.rs', lines 3344:0-3350:1 -/
 def scalar.closing_send_should_park
   (sender : image.RoceGenerator) (floor : Std.U64) : Result Bool := do
   let b ← roce.window_bound sender
@@ -13047,7 +13125,7 @@ def scalar.qp.acknowledge
           generator, roce)
 
 /-- [days_executor::scalar::recheck_window_park_due]:
-    Source: 'executor/src/scalar.rs', lines 3234:0-3250:1 -/
+    Source: 'executor/src/scalar.rs', lines 3356:0-3372:1 -/
 def scalar.recheck_window_park_due
   (generator : image.FlowGeneratorState) (roce : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) :
@@ -13281,7 +13359,7 @@ def scalar.qp.timeout
     ok (r1, generator, { sender with next_psn := sender.snd_una })
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3012:0-3031:1 -/
+    Source: 'executor/src/scalar.rs', lines 3094:0-3113:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -13311,7 +13389,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3002:8-3002:69 -/
+    Source: 'executor/src/scalar.rs', lines 3084:8-3084:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -13320,7 +13398,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3002:8-3002:69 -/
+    Source: 'executor/src/scalar.rs', lines 3084:8-3084:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -13329,7 +13407,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 2987:0-3008:1 -/
+    Source: 'executor/src/scalar.rs', lines 3069:0-3090:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -13909,7 +13987,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1488:0-1494:1 -/
+    Source: 'executor/src/scalar.rs', lines 1573:0-1579:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -14111,13 +14189,13 @@ def scalar.residency.terminal
       ok (core.result.Result.Ok (), packets1)
 
 /-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
-    Source: 'executor/src/scalar.rs', lines 1326:4-1328:5 -/
+    Source: 'executor/src/scalar.rs', lines 1411:4-1413:5 -/
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
   (self : scalar.ResidentPacket) : Result event.PayloadId := do
   ok self.descriptor.id
 
 /-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1324:0-1329:1 -/
+    Source: 'executor/src/scalar.rs', lines 1409:0-1414:1 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
   packet_store.Resident scalar.ResidentPacket := {
@@ -14126,14 +14204,14 @@ def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
 }
 
 /-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
-    Source: 'executor/src/scalar.rs', lines 1316:9-1316:14
+    Source: 'executor/src/scalar.rs', lines 1401:9-1401:14
     Visibility: public -/
 def scalar.ResidentPacket.Insts.CoreCloneClone.clone
   (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
   ok self
 
 /-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1316:9-1316:14 -/
+    Source: 'executor/src/scalar.rs', lines 1401:9-1401:14 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
   scalar.ResidentPacket := {
@@ -14141,7 +14219,7 @@ def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1316:16-1316:20 -/
+    Source: 'executor/src/scalar.rs', lines 1401:16-1401:20 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
   scalar.ResidentPacket := {
@@ -14249,7 +14327,7 @@ def scalar.round_robin.valid
     else scalar.round_robin.valid_loop shares 0#usize
 
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2897:0-2903:1 -/
+    Source: 'executor/src/scalar.rs', lines 2979:0-2985:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -14707,7 +14785,7 @@ def scalar.round_robin.record
         }))
 
 /-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 2905:0-2922:1 -/
+    Source: 'executor/src/scalar.rs', lines 2987:0-3004:1 -/
 def scalar.scheduler_select_position
   {Fair : Type _} (scheduler : model.SchedulerKind Fair)
   (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
@@ -16136,7 +16214,7 @@ def scalar.stage.complete
       }, { deps with local_completed := i })
 
 /-- [days_executor::scalar::{impl core::default::Default for days_executor::scalar::CompletionSignal}::default]:
-    Source: 'executor/src/scalar.rs', lines 349:29-349:36
+    Source: 'executor/src/scalar.rs', lines 351:29-351:36
     Visibility: public -/
 def scalar.CompletionSignal.Insts.CoreDefaultDefault.default
   : Result scalar.CompletionSignal := do
@@ -16627,7 +16705,7 @@ def scalar.tcp.initial
       packet.id), generator, sourced)
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 0:
-    Source: 'executor/src/scalar.rs', lines 3046:4-3049:5 -/
+    Source: 'executor/src/scalar.rs', lines 3128:4-3131:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop0
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (start : Std.U64)
@@ -16650,7 +16728,7 @@ def scalar.tcp_receive_range_loop0
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 1:
-    Source: 'executor/src/scalar.rs', lines 3053:4-3057:5 -/
+    Source: 'executor/src/scalar.rs', lines 3135:4-3139:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop1
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize)
@@ -16674,7 +16752,7 @@ def scalar.tcp_receive_range_loop1
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 2:
-    Source: 'executor/src/scalar.rs', lines 3067:4-3070:5 -/
+    Source: 'executor/src/scalar.rs', lines 3149:4-3152:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop2
   (ranges : alloc.vec.Vec image.TcpReceiveRange)
@@ -16694,7 +16772,7 @@ def scalar.tcp_receive_range_loop2
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]:
-    Source: 'executor/src/scalar.rs', lines 3037:0-3073:1 -/
+    Source: 'executor/src/scalar.rs', lines 3119:0-3155:1 -/
 def scalar.tcp_receive_range
   (receiver : image.TcpReceiverState) (start : Std.U64) («end» : Std.U64) :
   Result image.TcpReceiverState
@@ -17798,7 +17876,7 @@ def scalar.tcp.acknowledge
         sender)
 
 /-- [days_executor::scalar::apply_generator_feedback]:
-    Source: 'executor/src/scalar.rs', lines 3417:0-3433:1 -/
+    Source: 'executor/src/scalar.rs', lines 3539:0-3555:1 -/
 def scalar.apply_generator_feedback
   (generator : image.FlowGeneratorState) (node : event.NodeId) :
   Result ((core.result.Result image.GeneratorFeedbackAction
@@ -20250,7 +20328,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::collective_progress_record]:
-    Source: 'executor/src/scalar.rs', lines 373:0-485:1 -/
+    Source: 'executor/src/scalar.rs', lines 375:0-487:1 -/
 def scalar.collective_progress_record
   (context : scalar.CollectiveProgressContext)
   (cause : scalar.PendingCollectiveProgress)
@@ -20453,8 +20531,570 @@ def scalar.collective_progress_record
         })
     | image.StageRole.Compute _ => ok none
 
+/-- [days_executor::scalar::indexed_lookup]: loop 0:
+    Source: 'executor/src/scalar.rs', lines 3202:4-3204:5 -/
+@[rust_loop]
+def scalar.indexed_lookup_loop0
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleSharedTBoolInst :
+  core.ops.function.Fn T1 T Bool) (table : Slice T) (matches_id : T1)
+  (i : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i1 := Slice.len table
+  if i < i1
+  then
+    let t ← Slice.index_usize table i
+    let b ← coreopsfunctionFnT1TupleSharedTBoolInst.call matches_id t
+    if b
+    then ok i
+    else
+      let i2 ← i + 1#usize
+      scalar.indexed_lookup_loop0 coreopsfunctionFnT1TupleSharedTBoolInst table
+        matches_id i2
+  else ok i
+partial_fixpoint
+
+/-- [days_executor::scalar::indexed_lookup]: loop 1:
+    Source: 'executor/src/scalar.rs', lines 3202:4-3204:5 -/
+@[rust_loop]
+def scalar.indexed_lookup_loop1
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleSharedTBoolInst :
+  core.ops.function.Fn T1 T Bool) (table : Slice T) (matches_id : T1)
+  (i : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i1 := Slice.len table
+  if i < i1
+  then
+    let t ← Slice.index_usize table i
+    let b ← coreopsfunctionFnT1TupleSharedTBoolInst.call matches_id t
+    if b
+    then ok i
+    else
+      let i2 ← i + 1#usize
+      scalar.indexed_lookup_loop1 coreopsfunctionFnT1TupleSharedTBoolInst table
+        matches_id i2
+  else ok i
+partial_fixpoint
+
+/-- [days_executor::scalar::indexed_lookup]: loop 2:
+    Source: 'executor/src/scalar.rs', lines 3202:4-3204:5 -/
+@[rust_loop]
+def scalar.indexed_lookup_loop2
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleSharedTBoolInst :
+  core.ops.function.Fn T1 T Bool) (table : Slice T) (matches_id : T1)
+  (i : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i1 := Slice.len table
+  if i < i1
+  then
+    let t ← Slice.index_usize table i
+    let b ← coreopsfunctionFnT1TupleSharedTBoolInst.call matches_id t
+    if b
+    then ok i
+    else
+      let i2 ← i + 1#usize
+      scalar.indexed_lookup_loop2 coreopsfunctionFnT1TupleSharedTBoolInst table
+        matches_id i2
+  else ok i
+partial_fixpoint
+
+/-- [days_executor::scalar::indexed_lookup]:
+    Source: 'executor/src/scalar.rs', lines 3192:0-3206:1 -/
+def scalar.indexed_lookup
+  {T : Type _} {T1 : Type _} (coreopsfunctionFnT1TupleShared0TBoolInst :
+  core.ops.function.Fn T1 T Bool) (table : Slice T) (id : Std.U64)
+  (matches_id : T1) :
+  Result (Option T)
+  := do
+  let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from id
+  match r with
+  | core.result.Result.Ok index =>
+    let i := Slice.len table
+    if index < i
+    then
+      let t ← Slice.index_usize table index
+      let b ← coreopsfunctionFnT1TupleShared0TBoolInst.call matches_id t
+      if b
+      then ok (some t)
+      else
+        let i1 ←
+          scalar.indexed_lookup_loop0 coreopsfunctionFnT1TupleShared0TBoolInst
+            table matches_id 0#usize
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice T) table i1
+    else
+      let i1 ←
+        scalar.indexed_lookup_loop1 coreopsfunctionFnT1TupleShared0TBoolInst
+          table matches_id 0#usize
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice T) table i1
+  | core.result.Result.Err _ =>
+    let i ←
+      scalar.indexed_lookup_loop2 coreopsfunctionFnT1TupleShared0TBoolInst
+        table matches_id 0#usize
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice T) table i
+
+/-- [days_executor::scalar::node_descriptor::{impl core::ops::function::Fn<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}::call]:
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnTupleShared2NodeDescriptorBool.call
+  (c : scalar.node_descriptor.closure) (tupled_args : image.NodeDescriptor) :
+  Result Bool
+  := do
+  event.NodeId.Insts.CoreCmpPartialEqNodeId.eq tupled_args.id c
+
+/-- [days_executor::scalar::node_descriptor::{impl core::ops::function::FnMut<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}::call_mut]:
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnMutTupleShared2NodeDescriptorBool.call_mut
+  (state : scalar.node_descriptor.closure) (args : image.NodeDescriptor) :
+  Result (Bool × scalar.node_descriptor.closure)
+  := do
+  let b ←
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnTupleShared2NodeDescriptorBool.call
+      state args
+  ok (b, state)
+
+/-- [days_executor::scalar::node_descriptor::{impl core::ops::function::FnOnce<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2NodeDescriptorBool.call_once
+  (c : scalar.node_descriptor.closure) (nd : image.NodeDescriptor) :
+  Result Bool
+  := do
+  let (b, _) ←
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnMutTupleShared2NodeDescriptorBool.call_mut
+      c nd
+  ok b
+
+/-- Trait implementation: [days_executor::scalar::node_descriptor::{impl core::ops::function::FnOnce<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}]
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+@[reducible]
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2NodeDescriptorBool
+  : core.ops.function.FnOnce scalar.node_descriptor.closure
+  image.NodeDescriptor Bool := {
+  call_once :=
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2NodeDescriptorBool.call_once
+}
+
+/-- Trait implementation: [days_executor::scalar::node_descriptor::{impl core::ops::function::FnMut<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}]
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+@[reducible]
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnMutTupleShared2NodeDescriptorBool
+  : core.ops.function.FnMut scalar.node_descriptor.closure image.NodeDescriptor
+  Bool := {
+  FnOnceInst :=
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2NodeDescriptorBool
+  call_mut :=
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnMutTupleShared2NodeDescriptorBool.call_mut
+}
+
+/-- Trait implementation: [days_executor::scalar::node_descriptor::{impl core::ops::function::Fn<(&'_2 days_executor::image::NodeDescriptor,), bool> for days_executor::scalar::node_descriptor::{closure}<'_0, '_1>}]
+    Source: 'executor/src/scalar.rs', lines 3186:38-3186:58 -/
+@[reducible]
+def
+  scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnTupleShared2NodeDescriptorBool
+  : core.ops.function.Fn scalar.node_descriptor.closure image.NodeDescriptor
+  Bool := {
+  FnMutInst :=
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnMutTupleShared2NodeDescriptorBool
+  call :=
+    scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnTupleShared2NodeDescriptorBool.call
+}
+
+/-- [days_executor::scalar::node_descriptor]:
+    Source: 'executor/src/scalar.rs', lines 3185:0-3190:1 -/
+def scalar.node_descriptor
+  (nodes : Slice image.NodeDescriptor) (id : event.NodeId) :
+  Result (core.result.Result image.NodeDescriptor scalar.ExecutionError)
+  := do
+  let o ←
+    scalar.indexed_lookup
+      scalar.node_descriptor.closure.Insts.CoreOpsFunctionFnTupleShared2NodeDescriptorBool
+      nodes id id
+  match o with
+  | none => ok (core.result.Result.Err (scalar.ExecutionError.UnknownNode id))
+  | some node => ok (core.result.Result.Ok node)
+
+/-- [days_executor::scalar::dispatch_target]:
+    Source: 'executor/src/scalar.rs', lines 3158:0-3170:1 -/
+def scalar.dispatch_target
+  (nodes : Slice image.NodeDescriptor) (event : event.Event) :
+  Result (core.result.Result (image.NodeDescriptor × model.TransitionHandler)
+    scalar.ExecutionError)
+  := do
+  let r ← scalar.node_descriptor nodes event.target
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o ← model.resolve_transition val.kind event.kind
+    let r1 ←
+      core.option.Option.ok_or o (scalar.ExecutionError.UnsupportedTransition
+        val.id val.kind event.kind)
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      ok (core.result.Result.Ok (val, val1))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (image.NodeDescriptor × model.TransitionHandler)
+        (core.convert.FromSame scalar.ExecutionError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (image.NodeDescriptor × model.TransitionHandler) (core.convert.FromSame
+      scalar.ExecutionError) residual
+
+/-- [days_executor::scalar::insert_children]: loop 0:
+    Source: 'executor/src/scalar.rs', lines 1070:4-1075:1 -/
+@[rust_loop]
+def scalar.insert_children_loop
+  {H : Type _} {M : Type _} {T2 : Type _} (felPendingHeapInst : fel.PendingHeap
+  H) (felTimerMapInst : fel.TimerMap M)
+  (coreopsfunctionFnOnceT2TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T2 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) (events : fel.ScalarFutureEvents H M)
+  (children : Slice event.Event) (allocate : T2) (i : Std.Usize) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M))
+  := do
+  let i1 := Slice.len children
+  if i < i1
+  then
+    let e ← Slice.index_usize children i
+    let (r, events1) ←
+      fel.ScalarFutureEvents.insert_with felPendingHeapInst felTimerMapInst
+        coreopsfunctionFnOnceT2TuplePairFutureEventsBoxRadixFutureEventsInst
+        events e allocate
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let i2 ← i + 1#usize
+      scalar.insert_children_loop felPendingHeapInst felTimerMapInst
+        coreopsfunctionFnOnceT2TuplePairFutureEventsBoxRadixFutureEventsInst
+        events1 children allocate i2
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, events1)
+  else ok (core.result.Result.Ok (), events)
+partial_fixpoint
+
+/-- [days_executor::scalar::insert_children]:
+    Source: 'executor/src/scalar.rs', lines 1064:0-1075:1 -/
+@[reducible]
+def scalar.insert_children
+  {H : Type _} {M : Type _} {T2 : Type _} (felPendingHeapInst : fel.PendingHeap
+  H) (felTimerMapInst : fel.TimerMap M) (coremarkerCopyInst : core.marker.Copy
+  T2) (coreopsfunctionFnOnceT2TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T2 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) (events : fel.ScalarFutureEvents H M)
+  (children : Slice event.Event) (allocate : T2) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M))
+  := do
+  scalar.insert_children_loop felPendingHeapInst felTimerMapInst
+    coreopsfunctionFnOnceT2TuplePairFutureEventsBoxRadixFutureEventsInst events
+    children allocate 0#usize
+
+/-- [days_executor::scalar::retire_timers]: loop 0:
+    Source: 'executor/src/scalar.rs', lines 1056:4-1061:1 -/
+@[rust_loop]
+def scalar.retire_timers_loop
+  {H : Type _} {M : Type _} (TimerSearchInst : scalar.TimerSearch M)
+  (events : fel.ScalarFutureEvents H M) (timers : Slice scalar.SupersededTimer)
+  (i : Std.Usize) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M))
+  := do
+  let i1 := Slice.len timers
+  if i < i1
+  then
+    let st ← Slice.index_usize timers i
+    let (r, events1) ←
+      fel.ScalarFutureEvents.remove_superseded_timer TimerSearchInst events st
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let i2 ← i + 1#usize
+      scalar.retire_timers_loop TimerSearchInst events1 timers i2
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, events1)
+  else ok (core.result.Result.Ok (), events)
+partial_fixpoint
+
+/-- [days_executor::scalar::retire_timers]:
+    Source: 'executor/src/scalar.rs', lines 1051:0-1061:1 -/
+@[reducible]
+def scalar.retire_timers
+  {H : Type _} {M : Type _} (TimerSearchInst : scalar.TimerSearch M)
+  (events : fel.ScalarFutureEvents H M) (timers : Slice scalar.SupersededTimer)
+  :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M))
+  := do
+  scalar.retire_timers_loop TimerSearchInst events timers 0#usize
+
+/-- [days_executor::scalar::drive::{closure}::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::drive::{closure}::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, H, M, S, T4, T5, HOT_POP>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 1032:47-1032:80 -/
+def
+  scalar.drive.closure.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once
+  {H : Type _} {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} {HOT_POP :
+  Bool} (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst :
+  fel.TimerMap M) (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst
+  : scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M)))
+  (c : scalar.drive.closure.closure H M S T4 T5 HOT_POP)
+  (tupled_args : Std.U64) :
+  Result Bool
+  := do
+  ok (c < tupled_args)
+
+/-- Trait implementation: [days_executor::scalar::drive::{closure}::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::drive::{closure}::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, H, M, S, T4, T5, HOT_POP>}]
+    Source: 'executor/src/scalar.rs', lines 1032:47-1032:80 -/
+@[reducible]
+def scalar.drive.closure.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool {H :
+  Type _} {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} (HOT_POP :
+  Bool) (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst :
+  fel.TimerMap M) (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst
+  : scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) : core.ops.function.FnOnce
+  (scalar.drive.closure.closure H M S T4 T5 HOT_POP) Std.U64 Bool := {
+  call_once :=
+    scalar.drive.closure.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once
+    felPendingHeapInst felTimerMapInst TimerSearchInst ScalarDispatchInst
+    felRadixStorageRadixFutureEventsInst
+    coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst
+    coremarkerCopyInst
+    coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst
+}
+
+/-- [days_executor::scalar::drive::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::drive::{closure}<'_0, '_1, '_2, '_3, '_4, H, M, S, T4, T5, HOT_POP>}::call_once]:
+    Source: 'executor/src/scalar.rs', lines 1030:48-1033:5 -/
+def scalar.drive.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once
+  {H : Type _} {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} {HOT_POP :
+  Bool} (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst :
+  fel.TimerMap M) (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst
+  : scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) (c : scalar.drive.closure H M S T4 T5 HOT_POP)
+  (tupled_args : Std.U64) :
+  Result Bool
+  := do
+  let (i, o) := c
+  if tupled_args <= i
+  then
+    core.option.Option.is_none_or
+      (scalar.drive.closure.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool
+      HOT_POP felPendingHeapInst felTimerMapInst TimerSearchInst
+      ScalarDispatchInst felRadixStorageRadixFutureEventsInst
+      coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst
+      coremarkerCopyInst
+      coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst) o
+      tupled_args
+  else ok false
+
+/-- Trait implementation: [days_executor::scalar::drive::{impl core::ops::function::FnOnce<(u64,), bool> for days_executor::scalar::drive::{closure}<'_0, '_1, '_2, '_3, '_4, H, M, S, T4, T5, HOT_POP>}]
+    Source: 'executor/src/scalar.rs', lines 1030:48-1033:5 -/
+@[reducible]
+def scalar.drive.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool {H : Type _}
+  {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} (HOT_POP : Bool)
+  (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst : fel.TimerMap M)
+  (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst :
+  scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) : core.ops.function.FnOnce
+  (scalar.drive.closure H M S T4 T5 HOT_POP) Std.U64 Bool := {
+  call_once :=
+    scalar.drive.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool.call_once
+    felPendingHeapInst felTimerMapInst TimerSearchInst ScalarDispatchInst
+    felRadixStorageRadixFutureEventsInst
+    coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst
+    coremarkerCopyInst
+    coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst
+}
+
+/-- [days_executor::scalar::drive]: loop 0:
+    Source: 'executor/src/scalar.rs', lines 1030:4-1048:1 -/
+@[rust_loop]
+def scalar.drive_loop
+  {H : Type _} {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} (HOT_POP :
+  Bool) (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst :
+  fel.TimerMap M) (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst
+  : scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleSharedSEventSharedSliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) (events : fel.ScalarFutureEvents H M)
+  (nodes : Slice image.NodeDescriptor) (stop_time_ns : Std.U64)
+  (exclusive_horizon_ns : Option Std.U64) (transitions : S)
+  (after_dispatch : T4) (allocate : T5) (children : alloc.vec.Vec event.Event)
+  (superseded : alloc.vec.Vec scalar.SupersededTimer) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M) × S)
+  := do
+  let o ←
+    fel.ScalarFutureEvents.peek_min_time_ns felPendingHeapInst felTimerMapInst
+      felRadixStorageRadixFutureEventsInst events
+  let b ←
+    core.option.Option.is_some_and
+      (scalar.drive.closure.Insts.CoreOpsFunctionFnOnceTupleU64Bool HOT_POP
+      felPendingHeapInst felTimerMapInst TimerSearchInst ScalarDispatchInst
+      felRadixStorageRadixFutureEventsInst
+      coreopsfunctionFnMutT4TupleSharedSEventSharedSliceEventTupleInst
+      coremarkerCopyInst
+      coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst) o
+      (stop_time_ns, exclusive_horizon_ns)
+  if b
+  then
+    let (events1, r) ←
+      if HOT_POP
+      then
+        do
+        let (r1, events2) ←
+          fel.ScalarFutureEvents.pop_hot felPendingHeapInst felTimerMapInst
+            felRadixStorageRadixFutureEventsInst events
+        ok (events2, r1)
+      else
+        do
+        let (r1, events2) ←
+          fel.ScalarFutureEvents.pop felPendingHeapInst felTimerMapInst
+            felRadixStorageRadixFutureEventsInst events
+        ok (events2, r1)
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let event ←
+        core.option.Option.expect val (toStr
+          "peek_min_time_ns established a pending event")
+      let r1 ← scalar.dispatch_target nodes event
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let (node, handler) := val1
+        let (r2, transitions1, children1) ←
+          ScalarDispatchInst.dispatch_into transitions node handler event
+            children
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let s := alloc.vec.Vec.deref children1
+          let (_, after_dispatch1) ←
+            coreopsfunctionFnMutT4TupleSharedSEventSharedSliceEventTupleInst.call_mut
+              after_dispatch (transitions1, event, s)
+          let (transitions2, superseded1) ←
+            ScalarDispatchInst.take_timers_into transitions1 superseded
+          let s1 := alloc.vec.Vec.deref superseded1
+          let (r3, events2) ← scalar.retire_timers TimerSearchInst events1 s1
+          let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+          match cf3 with
+          | core.ops.control_flow.ControlFlow.Continue _ =>
+            let s2 := alloc.vec.Vec.deref children1
+            let (r4, events3) ←
+              scalar.insert_children felPendingHeapInst felTimerMapInst
+                coremarkerCopyInst
+                coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst
+                events2 s2 allocate
+            let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+            match cf4 with
+            | core.ops.control_flow.ControlFlow.Continue _ =>
+              scalar.drive_loop HOT_POP felPendingHeapInst felTimerMapInst
+                TimerSearchInst ScalarDispatchInst
+                felRadixStorageRadixFutureEventsInst
+                coreopsfunctionFnMutT4TupleSharedSEventSharedSliceEventTupleInst
+                coremarkerCopyInst
+                coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst
+                events3 nodes stop_time_ns exclusive_horizon_ns transitions2
+                after_dispatch1 allocate children1 superseded1
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r5 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame scalar.ExecutionError) residual
+              ok (r5, events3, transitions2)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r4 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                Unit (core.convert.FromSame scalar.ExecutionError) residual
+            ok (r4, events2, transitions2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r3 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r3, events1, transitions1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r2, events1, transitions)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r1, events1, transitions)
+  else ok (core.result.Result.Ok (), events, transitions)
+partial_fixpoint
+
+/-- [days_executor::scalar::drive]:
+    Source: 'executor/src/scalar.rs', lines 1015:0-1048:1 -/
+@[reducible]
+def scalar.drive
+  {H : Type _} {M : Type _} {S : Type _} {T4 : Type _} {T5 : Type _} (HOT_POP :
+  Bool) (felPendingHeapInst : fel.PendingHeap H) (felTimerMapInst :
+  fel.TimerMap M) (TimerSearchInst : scalar.TimerSearch M) (ScalarDispatchInst
+  : scalar.ScalarDispatch S) (felRadixStorageRadixFutureEventsInst :
+  fel.RadixStorage (fel.RadixFutureEvents H M))
+  (coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst :
+  core.ops.function.FnMut T4 (S × event.Event × (Slice event.Event)) Unit)
+  (coremarkerCopyInst : core.marker.Copy T5)
+  (coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst :
+  core.ops.function.FnOnce T5 Unit ((fel.FutureEvents H M) ×
+  (fel.RadixFutureEvents H M))) (events : fel.ScalarFutureEvents H M)
+  (nodes : Slice image.NodeDescriptor) (stop_time_ns : Std.U64)
+  (exclusive_horizon_ns : Option Std.U64) (transitions : S)
+  (after_dispatch : T4) (allocate : T5) :
+  Result ((core.result.Result Unit scalar.ExecutionError) ×
+    (fel.ScalarFutureEvents H M) × S)
+  := do
+  scalar.drive_loop HOT_POP felPendingHeapInst felTimerMapInst TimerSearchInst
+    ScalarDispatchInst felRadixStorageRadixFutureEventsInst
+    coreopsfunctionFnMutT4TupleShared0SEventShared1SliceEventTupleInst
+    coremarkerCopyInst
+    coreopsfunctionFnOnceT5TuplePairFutureEventsBoxRadixFutureEventsInst events
+    nodes stop_time_ns exclusive_horizon_ns transitions after_dispatch allocate
+    (alloc.vec.Vec.new event.Event) (alloc.vec.Vec.new scalar.SupersededTimer)
+
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1497:0-1505:1 -/
+    Source: 'executor/src/scalar.rs', lines 1582:0-1590:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -20479,7 +21119,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1508:0-1531:1 -/
+    Source: 'executor/src/scalar.rs', lines 1593:0-1616:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -20515,8 +21155,27 @@ def scalar.sp_record
       mechanism_trace.MechanismTransitionRecord (core.convert.FromSame
       scalar.ExecutionError) residual
 
+/-- [days_executor::scalar::state_slot]:
+    Source: 'executor/src/scalar.rs', lines 3173:0-3182:1 -/
+def scalar.state_slot
+  (local_node : Option image.NodeDescriptor) (node : image.NodeDescriptor) :
+  Result (core.result.Result Std.Usize scalar.ExecutionError)
+  := do
+  match local_node with
+  | none =>
+    let i ← lift (UScalar.cast .Usize node.state_slot)
+    ok (core.result.Result.Ok i)
+  | some «local» =>
+    let b ←
+      image.NodeDescriptor.Insts.CoreCmpPartialEqNodeDescriptor.eq «local»
+        node
+    if b
+    then ok (core.result.Result.Ok 0#usize)
+    else
+      ok (core.result.Result.Err (scalar.ExecutionError.UnknownNode node.id))
+
 /-- [days_executor::scalar::load_events]: loop 0:
-    Source: 'executor/src/scalar.rs', lines 3104:4-3111:1 -/
+    Source: 'executor/src/scalar.rs', lines 3226:4-3233:1 -/
 @[rust_loop]
 def scalar.load_events_loop
   {T0 : Type _} {T1 : Type _} {T2 : Type _}
@@ -20558,7 +21217,7 @@ def scalar.load_events_loop
 partial_fixpoint
 
 /-- [days_executor::scalar::load_events]:
-    Source: 'executor/src/scalar.rs', lines 3099:0-3111:1 -/
+    Source: 'executor/src/scalar.rs', lines 3221:0-3233:1 -/
 @[reducible]
 def scalar.load_events
   {T0 : Type _} {T1 : Type _} {T2 : Type _}

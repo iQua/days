@@ -304,9 +304,11 @@ impl ScalarFutureEvents {
     /// Allocate the empty replacement and the destination only on promotion.
     #[inline]
     pub(crate) fn insert(&mut self, item: Event) -> Result<(), ExecutionError> {
-        self.insert_with(item, || {
-            (FutureEvents::new(), Box::new(RadixFutureEvents::new()))
-        })
+        self.insert_with(item, Self::promotion_buffers)
+    }
+
+    pub(crate) fn promotion_buffers() -> (FutureEvents, Box<RadixFutureEvents>) {
+        (FutureEvents::new(), Box::new(RadixFutureEvents::new()))
     }
 }
 
@@ -337,7 +339,7 @@ impl<H: PendingHeap, M: TimerMap> ScalarFutureEvents<H, M> {
     /// Adds one pending event. Only a retransmission timeout's duplicate is seen here; any other
     /// duplicate is reported when popped or drained.
     #[inline]
-    fn insert_with(
+    pub(crate) fn insert_with(
         &mut self,
         item: Event,
         allocate: impl FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
@@ -375,6 +377,16 @@ where
             Self::Radix(radix) => radix.pop_hot(),
         }
     }
+
+    /// Removes and returns the minimum pending event. A pending event with the same key, which is
+    /// then the minimum, is a duplicate.
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        match self {
+            Self::Small(small) => small.pop(),
+            Self::Radix(radix) => radix.pop(),
+        }
+    }
 }
 
 impl<H, M: TimerSearch> ScalarFutureEvents<H, M> {
@@ -391,16 +403,6 @@ impl<H, M: TimerSearch> ScalarFutureEvents<H, M> {
 }
 
 impl ScalarFutureEvents {
-    /// Removes and returns the minimum pending event. A pending event with the same key, which is
-    /// then the minimum, is a duplicate.
-    #[inline]
-    pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
-        match self {
-            Self::Small(small) => small.pop(),
-            Self::Radix(radix) => radix.pop(),
-        }
-    }
-
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
         match self {
@@ -611,6 +613,13 @@ where
             (queued, None) => queued,
         }
     }
+
+    /// Removes and returns the minimum pending event. A pending event with the same key, which is
+    /// then the minimum, is a duplicate.
+    #[inline]
+    fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        self.pop_hot()
+    }
 }
 
 impl RadixStorage for RadixFutureEvents {
@@ -679,14 +688,6 @@ impl RadixStorage for RadixFutureEvents {
             }
         }
         self.current = BinaryHeap::from(current);
-    }
-}
-impl RadixFutureEvents {
-    /// Removes and returns the minimum pending event. A pending event with the same key, which is
-    /// then the minimum, is a duplicate.
-    #[inline]
-    fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
-        self.pop_hot()
     }
 }
 
