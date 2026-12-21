@@ -312,6 +312,11 @@ structure event.Event where
 @[reducible]
 def event.is_same_time_tx_ready_continuation.closure := event.EventKey
 
+/-- [days_executor::fel::Pending]
+    Source: 'executor/src/fel.rs', lines 32:0-32:22 -/
+@[reducible]
+def fel.Pending := event.Event
+
 /-- [days_executor::model::NodeKind]
     Source: 'executor/src/model.rs', lines 13:0-16:1
     Visibility: public -/
