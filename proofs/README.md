@@ -369,11 +369,33 @@ use 40 tree transfers and ten compute stages, both transports and both
 parities. See the [ledger](Proof/Trees/ASSUMPTIONS.md) for contracts.
 Run `./proofs/mutate-trees.sh` separately for this schedule.
 
+## Recursive halving and doubling
+
+[The independent schedule](Proof/Recursive/Spec.lean) uses MPI 4.1
+§§6.7, 6.9.6 and 6.10.1 and Rabenseifner §2.5, Fig. 1.
+[The block proof](Proof/Recursive/Data.lean) follows every contributor
+to its rank-ordered result for `RecursiveReduceScatter`,
+`RecursiveAllGather` and `RecursiveAllReduce`. [The compiler
+proof](Proof/Recursive/Conformance.lean) connects the actual depth
+and permutation calls to stage count, expansion and resolved waits.
+[The import proof](Proof/Recursive/Cover.lean) checks a complete
+exchange table and [the release proof](Proof/Recursive/Activation.lean)
+uses the stored IDs and receiver frontiers at any consistent cut.
+[The checker bridge](Proof/Recursive/GuardReplay.lean) covers the
+recursive row decisions in a mixed progress log.
+
+[The real-run witness](Proof/Recursive/Witness.lean) composes all three
+operations with compute stages on eight ranks. It binds the 120 rows
+and 32 join words, then checks the declaration, message and release
+records. The [ledger](Proof/Recursive/ASSUMPTIONS.md) gives the exact
+boundaries. Run `./proofs/mutate-recursive.sh` separately for the
+first reverse stride.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. TreeAllReduce uses the same names, host matching, IDs and
-join representation with the separate schedule above.
+specification. Double-tree and recursive exchanges use the same names,
+host matching, IDs and join representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of

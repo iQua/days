@@ -33,12 +33,14 @@ variable {idf : SKey → Nat} {p : Profile} {stamp : Stamp} {e : Edge} {w : Wait
     {j out : JoinTable} {ident : days_executor.image.CollectiveStageIdentity}
     {d : days_executor.image.StageDependencies}
 
-theorem stored_membership (h : Stored idf p stamp e w j out ident d) (suffix : List Nat) :
+theorem joined_membership {mid : List Nat}
+    (hl : FlowSpec.Stored ((keysOf w.1).map idf) (fvals j.val) (predOf d.local) mid)
+    (hi : FlowSpec.Stored ((keysOf w.2.1).map idf) mid (predOf d.inbound) (fvals out.val))
+    (suffix : List Nat) :
     let t := fvals out.val ++ suffix
     Run t (toRun d.local) ∧ Run t (toRun d.inbound) ∧
       (∀ i, i ∈ members t (toRun d.local) ↔ ∃ k ∈ keysOf w.1, idf k = i) ∧
       (∀ i, i ∈ members t (toRun d.inbound) ↔ ∃ k ∈ keysOf w.2.1, idf k = i) := by
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,mid,hl,hi⟩ := h
   have extension : ∃ tail, fvals out.val = mid ++ tail := by
     obtain ⟨xs,_,hx⟩ := hi
     match xs with
@@ -49,6 +51,14 @@ theorem stored_membership (h : Stored idf p stamp e w j out ident d) (suffix : L
   rw [← List.append_assoc, ← ht] at left
   have right := stored_members hi suffix
   exact ⟨left.1,right.1,left.2,right.2⟩
+
+theorem stored_membership (h : Stored idf p stamp e w j out ident d) (suffix : List Nat) :
+    let t := fvals out.val ++ suffix
+    Run t (toRun d.local) ∧ Run t (toRun d.inbound) ∧
+      (∀ i, i ∈ members t (toRun d.local) ↔ ∃ k ∈ keysOf w.1, idf k = i) ∧
+      (∀ i, i ∈ members t (toRun d.inbound) ↔ ∃ k ∈ keysOf w.2.1, idf k = i) := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,mid,hl,hi⟩ := h
+  exact joined_membership hl hi suffix
 
 /-- The image validator equates the declared total with the sum of
 the referenced flow sizes. No assumption on equality of stripe sizes is used. -/

@@ -170,7 +170,7 @@ fn receipt(
 }
 
 fn exit_weight(stage: &CollectiveStageIdentity) -> u64 {
-    if super::is_ring_algorithm(stage.algorithm) {
+    if super::is_ring_algorithm(stage.algorithm) || crate::recursive::selected(stage.algorithm) {
         if is_completion_stage(*stage) { 2 } else { 0 }
     } else if matches!(stage.algorithm, Algorithm::TreeAllReduce)
         && matches!(stage.phase, Phase::Reduce)
@@ -195,6 +195,9 @@ fn pair_target(stage: &CollectiveStageIdentity) -> Option<u32> {
 /// All other groups use the same complete entry at every start on a host.
 fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
     match stage.algorithm {
+        Algorithm::RecursiveAllReduce
+        | Algorithm::RecursiveReduceScatter
+        | Algorithm::RecursiveAllGather => super::recursive::entry(stage),
         Algorithm::TreeAllReduce => false,
         Algorithm::AllToAll | Algorithm::SendRecv => true,
         Algorithm::RingAllReduce => stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter),

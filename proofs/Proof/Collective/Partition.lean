@@ -21,6 +21,9 @@ def algP : image.CollectiveAlgorithm → CollectiveSpec.Algorithm
   | .AllToAll => .allToAll
   | .SendRecv => .sendRecv
   | .TreeAllReduce => .treeAllReduce
+  | .RecursiveAllReduce => .recursive .allReduce
+  | .RecursiveReduceScatter => .recursive .reduceScatter
+  | .RecursiveAllGather => .recursive .allGather
 
 def phaseP : image.CollectivePhase → CollectiveSpec.Phase
   | .ReduceScatter => .reduceScatter
@@ -505,7 +508,7 @@ theorem judge_spec {T : Type} (SI : validate.partitions.Summary T) (s : T) {g : 
   have h2' : n.val ≤ 2 ^ 31 := by omega
   have hlt : ∀ x ∈ g.owned, x.1 < n.val := fun x hx => by rw [nv]; exact hk.below x hx
   cases hal : shape.algorithm
-  case TreeAllReduce => simp [hal, algP, CollectiveSpec.Algorithm.standard] at hstd
+  case TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather => simp [hal, algP, CollectiveSpec.Algorithm.standard] at hstd
   case AllToAll =>
     simp only [bind_ok, uncurry_apply_pair]
     obtain ⟨r, hr, rv⟩ := all_to_all_spec SI s hS shape n shape.declared_total_bytes h2 h2'
@@ -668,6 +671,7 @@ theorem one_ring_spec (shape : validate.partitions.Shape) :
   cases h1 : shape.chunk_policy <;> cases h2 : shape.channel_policy <;>
     simp [shapeOf, PartitionSpec.Shape.oneRing, chunkP, ringNextP, h1, h2]
 
+set_option maxHeartbeats 500000 in
 /-- **The owner.** On a validated stage (`2 ≤ n`, rank below `n`, `1 ≤ step < n`), `owner` is
 the specification's closed form. -/
 theorem owner_spec (x : image.CollectiveStageIdentity) (hn : 2 ≤ x.group_size.val)

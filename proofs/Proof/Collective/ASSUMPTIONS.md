@@ -1,9 +1,11 @@
 # Collective stage assumptions
 
-The five original schedules satisfy `Algorithm.standard`. The tree schedule
-has [its own specification](../Trees/Spec.lean) and [ledger](../Trees/ASSUMPTIONS.md).
-Trees share `GroupsOk`, the entry walk, key ordering and join storage.
-`CollOk.tree` supplies the completion theorem for any tree in that walk.
+The five original schedules satisfy `Algorithm.standard`.
+[Double-tree](../Trees/ASSUMPTIONS.md) and [recursive
+exchanges](../Recursive/ASSUMPTIONS.md) have separate schedule proofs.
+They share the [source-only checks](Sources.lean), `GroupsOk`, the entry
+walk, key ordering and join storage. `CollOk.tree` and `CollOk.recursive`
+supply the respective completion theorems to the mixed entry walk.
 The common square bound remains a platform constraint.
 
 [The specification](Spec.lean) defines, from MPI's collective operations, the

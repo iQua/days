@@ -290,7 +290,7 @@ fn images() -> Vec<(&'static str, SimulationImage)> {
         .collect()
 }
 
-/// The tree fixtures use the full manifest replay in leanguard_collective_replay.
+/// The tree and recursive fixtures use the full manifest replay in leanguard_collective_replay.
 fn execution_images() -> impl Iterator<Item = (&'static str, SimulationImage)> {
     images().into_iter().chain([
         (
@@ -300,6 +300,17 @@ fn execution_images() -> impl Iterator<Item = (&'static str, SimulationImage)> {
         (
             "tree-rail",
             lower("tree-rail", include_str!("fixtures/tree_rail.toml")),
+        ),
+        (
+            "recursive",
+            lower("recursive", include_str!("fixtures/recursive_witness.toml")),
+        ),
+        (
+            "recursive-rail",
+            lower(
+                "recursive-rail",
+                include_str!("fixtures/recursive_rail.toml"),
+            ),
         ),
     ])
 }

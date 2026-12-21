@@ -180,6 +180,20 @@ def treeReceivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat
       (treeReceivedOn p k r).map fun e => (.stage name (treePosition p e), (e.stripe p).2)
   else []
 
+/-- The recursive group has one final ACK and the opposite delivery. -/
+def recursivePosition (e : RecursiveSpec.Edge) : Position :=
+  ⟨if e.gather then .allGather else .reduceScatter, 0, e.rank, e.step⟩
+
+def recursiveSentAt (name : String) (p : RecursiveSpec.Profile) (r : Nat) : List Key :=
+  match RecursiveSpec.last p r with
+  | some (e, _) => [.stage name (recursivePosition e)]
+  | none => []
+
+def recursiveReceivedAt (name : String) (p : RecursiveSpec.Profile) (r : Nat) : List (Key × Nat) :=
+  match RecursiveSpec.last p r with
+  | some (_, e) => [(.stage name (recursivePosition e), (e.chunk p).2)]
+  | none => []
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
@@ -187,6 +201,7 @@ def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
       .stage name ⟨.allToAll, 0, r, s⟩
   | .sendRecv => if r = 0 then [.stage name ⟨.sendRecv, 0, 0, 1⟩] else []
   | .treeAllReduce => treeSentAt name C r
+  | .recursive op => recursiveSentAt name ⟨op, C.n, C.total⟩ r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -197,6 +212,7 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
       (.stage name ⟨.allToAll, 0, src, s⟩, b)
   | .sendRecv => if r = 1 then [(.stage name ⟨.sendRecv, 0, 0, 1⟩, C.total)] else []
   | .treeAllReduce => treeReceivedAt name C r
+  | .recursive op => recursiveReceivedAt name ⟨op, C.n, C.total⟩ r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

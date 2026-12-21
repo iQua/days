@@ -30,6 +30,8 @@ const FIXTURES: &[&str] = &[
     "configs/roce/roce_tcp_mixed_collectives.toml",
     "tests/fixtures/tree_witness.toml",
     "tests/fixtures/tree_rail.toml",
+    "tests/fixtures/recursive_witness.toml",
+    "tests/fixtures/recursive_rail.toml",
     "configs/roce/roce_compute_dag.toml",
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
 ];

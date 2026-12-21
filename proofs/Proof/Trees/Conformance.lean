@@ -113,7 +113,7 @@ theorem tree_coll_ok (h : Shape p key c bs) (hs : key.traffic.termination = .Byt
   have ha : C.algorithm = .treeAllReduce := by simp [C, specOf, h.algorithm, algOf]
   have ch : channelsOf key = [] := by simp [channelsOf, h.shape]
   refine ⟨admitted_of_shape h hs hl sq, rfl, identity_agrees _ _ _ ch _ rings positions,
-    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl⟩
+    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_⟩
   all_goals intro alg; exact False.elim (by rw [ha] at alg; cases alg)
 
 /-- The common record proof requires the empty predecessor list to be
@@ -238,6 +238,33 @@ private theorem ring_clean (key : Key) (layout : Layout) (o : U64) (r : U32) (d 
         exact ih l' i' _ j' both out hr
     · cases core.result.Result.Ok.inj (Result.ok_injective hr)
       exact hw
+
+private theorem recursive_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
+    Preserves w (scenario.compile.recursive.completion key o r d w) := by
+  obtain ⟨a,b,t⟩ := w
+  intro hw out h
+  simp only [scenario.compile.recursive.completion, lift, bind_ok] at h
+  obtain ⟨⟨_,_⟩,_,h⟩ := bind_eq_ok h
+  simp only [uncurry_apply_pair] at h
+  obtain ⟨⟨_,_⟩,_,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,_⟩,_,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,l⟩,hl,h⟩ := bind_eq_ok h
+  obtain ⟨_,_,h⟩ := bind_eq_ok h
+  obtain ⟨⟨_,i⟩,hi,h⟩ := bind_eq_ok h
+  have both : Clean l ∧ Clean i := ⟨insert_clean hw.1 hl, insert_clean hw.2 hi⟩
+  simp only [uncurry_apply_pair] at h
+  split at h
+  · obtain ⟨v,_,h⟩ := bind_eq_ok h
+    cases v <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame.from] at h
+    · cases core.result.Result.Ok.inj (Result.ok_injective h)
+      exact both
+    · simp at h
+  · cases core.result.Result.Ok.inj (Result.ok_injective h)
+    exact both
 
 private theorem tree_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
     Preserves w (trees.completion key o r d w) := by
@@ -382,6 +409,8 @@ private theorem follow_clean {G : Type} (GI : entries.Groups G) (groups : G) :
     cases ha : k.algorithm <;> rw [ha] at h
     case RingAllReduce | AllGather | ReduceScatter =>
       exact ring_clean k L o r dedup _ hw out h
+    case RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather =>
+      exact recursive_clean k o r dedup _ hw out h
     case TreeAllReduce => exact tree_clean k o r dedup _ hw out h
     case SendRecv =>
       obtain ⟨_,_,h⟩ := bind_eq_ok h
@@ -596,6 +625,48 @@ def Rejected (II : scenario.compile.identities.Ids T) (ids : T) (idf : SKey → 
 
 private theorem pred_eq (ks : PKeys) : predKeys ks = keysOf ks := by cases ks <;> rfl
 
+/-- All collective schedules use the same checked pair of reservations.
+A rejected second run leaves exactly the successful local append. -/
+theorem record_failure {s : scenario.compile.CollectiveStageInput} {err : Unstored}
+    {out : JoinTable} (hi : IdsOk II ids known idf)
+    (known' : ∀ k ∈ predKeys s.local ++ predKeys s.inbound, known k)
+    (many : ∀ ks, s.local = .Many ks ∨ s.inbound = .Many ks → ks.val ≠ [])
+    (j : JoinTable) (space : j.val.length + (predKeys s.local).length +
+      (predKeys s.inbound).length ≤ Usize.max)
+    (run : scenario.compile.identities.record II ids s j = ok (.Err err,out)) :
+    (out = j ∧ Overfull idf s.local j err) ∨
+      (∃ loc, scenario.compile.identities.resolve II ids s.local j = ok (.Ok loc,out) ∧
+        FlowSpec.Stored ((keysOf s.local).map idf) (fvals j.val) (predOf loc) (fvals out.val) ∧
+        Overfull idf s.inbound out err) := by
+  have localKnown := fun k hk => known' k (List.mem_append_left _ hk)
+  have inKnown := fun k hk => known' k (List.mem_append_right _ hk)
+  obtain ⟨first,mid,h1,stored,_⟩ := resolve_spec II ids hi s.local localKnown
+    (fun ks e => many ks (.inl e)) j (by omega)
+  unfold scenario.compile.identities.record at run
+  cases first with
+  | Err u =>
+    simp only [h1, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.FromSame.from] at run
+    simp at run
+    obtain ⟨rfl,rfl⟩ := run
+    exact .inl ((resolve_overfull_iff hi localKnown).mp h1)
+  | Ok prev =>
+    simp only [h1, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨second,last⟩,h2,run⟩ := bind_eq_ok run
+    cases second with
+    | Ok => simp only [uncurry_apply_pair, bind_ok] at run; cases Result.ok_injective run
+    | Err u =>
+      simp only [uncurry_apply_pair, bind_ok,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.FromSame.from] at run
+      simp at run
+      obtain ⟨rfl,rfl⟩ := run
+      obtain ⟨rfl,bad⟩ := (resolve_overfull_iff hi inKnown).mp h2
+      refine .inr ⟨prev,h1,?_,bad⟩
+      rw [← pred_eq]
+      exact stored prev rfl
+
 set_option maxHeartbeats 800000 in
 theorem record_outcome {f : Flow} {limit : Nat}
     (h : Setup p key c bs stamp S) (he : e ∈ edges p) (hf : Emitted p key S stamp ent e f)
@@ -636,36 +707,8 @@ theorem record_outcome {f : Flow} {limit : Nat}
     simp [s, specOf, CollectiveSpec.Collective.pattern, h.algorithm, algOf, policyOf]
   | Err err =>
     refine .inr ⟨s,w,err,out,hs,hw,loc,ins,run,?_⟩
-    have localKnown := fun k hk => known' k (List.mem_append_left _ hk)
-    have inKnown := fun k hk => known' k (List.mem_append_right _ hk)
-    obtain ⟨first,mid,h1,stored,_⟩ := resolve_spec II ids hi s.local localKnown
-      (fun ks e => many ks (.inl e)) j (by omega)
-    unfold scenario.compile.identities.record at run
-    cases first with
-    | Err u =>
-      simp only [h1, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
-        core.convert.FromSame.from] at run
-      simp at run
-      obtain ⟨rfl,rfl⟩ := run
-      rw [← loc]
-      exact .inl ((resolve_overfull_iff hi localKnown).mp h1)
-    | Ok prev =>
-      simp only [h1, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch] at run
-      obtain ⟨⟨second,last⟩,h2,run⟩ := bind_eq_ok run
-      cases second with
-      | Ok => simp only [uncurry_apply_pair, bind_ok] at run; cases Result.ok_injective run
-      | Err u =>
-        simp only [uncurry_apply_pair, bind_ok,
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
-          core.convert.FromSame.from] at run
-        simp at run
-        obtain ⟨rfl,rfl⟩ := run
-        obtain ⟨rfl,bad⟩ := (resolve_overfull_iff hi inKnown).mp h2
-        rw [← loc, ← ins]
-        refine .inr ⟨prev,h1,?_,bad⟩
-        rw [← pred_eq]
-        exact stored prev rfl
+    rw [← loc, ← ins]
+    exact record_failure hi known' many j space run
 
 end
 

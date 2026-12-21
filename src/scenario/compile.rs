@@ -9,6 +9,7 @@ mod groups;
 mod identities;
 mod notify;
 mod plan;
+mod recursive;
 mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
@@ -866,8 +867,8 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Only explicit channel rings and seeded sizes need this allocation. A ring in `sinks` order,
-    /// a uniform all-to-all or a send/recv uses `None`.
+    /// Only explicit rings, seeded sizes, trees and recursive exchanges allocate a shape.
+    /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
 }
@@ -879,6 +880,10 @@ struct CollectiveKey {
 enum CollectiveShapeKey {
     Rings(Vec<Vec<u32>>),
     Seeded(SeededAllToAll),
+    Recursive {
+        depth: u32,
+        slots: Vec<u32>,
+    },
     Trees {
         channels: u32,
         branches: Vec<days_executor::trees::Branch>,
@@ -2337,12 +2342,15 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
     match name {
         "RingAllReduce" => Ok(CollectiveAlgorithm::RingAllReduce),
         "TreeAllReduce" => Ok(CollectiveAlgorithm::TreeAllReduce),
+        "RecursiveAllReduce" => Ok(CollectiveAlgorithm::RecursiveAllReduce),
+        "RecursiveReduceScatter" => Ok(CollectiveAlgorithm::RecursiveReduceScatter),
+        "RecursiveAllGather" => Ok(CollectiveAlgorithm::RecursiveAllGather),
         "AllGather" => Ok(CollectiveAlgorithm::AllGather),
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
         ))),
     }
 }
@@ -2460,6 +2468,9 @@ fn admission_error(
         Rejection::Count => match algorithm {
             CollectiveAlgorithm::RingAllReduce => {
                 "RingAllReduce flow_count must be at least 2".to_owned()
+            }
+            CollectiveAlgorithm::TreeAllReduce => {
+                "TreeAllReduce flow_count must be at least 2".to_owned()
             }
             CollectiveAlgorithm::SendRecv => {
                 "SendRecv flow_count must be 2: sources = [sender, receiver]".to_owned()
@@ -2689,7 +2700,17 @@ fn validate_collective(
                 "tree_channels requires TreeAllReduce".into(),
             ));
         }
-        shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+        if days_executor::recursive::selected(key.algorithm) {
+            if channels.is_some() || chunk.is_some() || seeded.is_some() {
+                return Err(CompileError::Invalid(format!(
+                    "{:?} takes no channels, chunk or alltoall",
+                    key.algorithm
+                )));
+            }
+            recursive::shape(&mut key)?;
+        } else {
+            shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+        }
     }
     Ok(key)
 }
@@ -2937,6 +2958,8 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
         // EqualRemainderLast), which a set cannot declare.
         if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::shape(&mut key, 2)?;
+        } else if days_executor::recursive::selected(key.algorithm) {
+            recursive::shape(&mut key)?;
         } else {
             shape_collective(&mut key, None, None, None)?;
         }
@@ -6215,7 +6238,7 @@ fn canonical_flows<const CAPTURE: bool>(
 
     // Resolve defaults before assigning identities or testing locality.
     let tools = AdmissionTools { hosts };
-    let mut has_trees = false;
+    let mut needs_matrix_certificates = false;
     for semantic in &mut collectives {
         admission::participants(semantic, &tools).map_err(|refusal| {
             CompileError::Invalid(match refusal {
@@ -6227,12 +6250,15 @@ fn canonical_flows<const CAPTURE: bool>(
                 admission::Rejection::Participant(participant) => format!(
                     "collective participant {participant} must be a configured host attachment"
                 ),
-                _ => "collective ring participants must be unique".to_owned(),
+                _ => "collective participants must be unique".to_owned(),
             })
         })?;
         if semantic.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::place(semantic, profile)?;
-            has_trees = true;
+            needs_matrix_certificates = true;
+        } else if days_executor::recursive::selected(semantic.algorithm) {
+            recursive::place(semantic);
+            needs_matrix_certificates |= semantic.flow_count > 1;
         }
     }
     collectives.sort_unstable();
@@ -6336,7 +6362,7 @@ fn canonical_flows<const CAPTURE: bool>(
         identities::Unexpanded::Join => join_overflow(entries::Overflow),
     })?;
 
-    if has_trees {
+    if needs_matrix_certificates {
         // A matrix with only self copies emits no stages but can still pass
         // an entry on to a subset of hosts. Keep its declaration for imports.
         seeded.clear();
