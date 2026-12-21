@@ -39,8 +39,9 @@ theorem publication_space {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
   rw [← call.parent] at request
   have timers := effects.timers
   rw [head] at timers
+  obtain ⟨_, present, later⟩ := timers
   obtain ⟨_, layout, same, seen, valid, _⟩ :=
-    retire c view good request timers.2.1 timers.2.2
+    retire c view good request present later
   cases same.unique removed
   have bound := space layout seen
   have residue : Rep layout (dispatchResidue f.parent f.result.supersededTimer before.pending) := by

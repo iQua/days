@@ -17,10 +17,10 @@ open DispatchSpec FelProof FelProof.Live Lists FelProof.Witness
 open PfcControl PhysicalQueue Reception
 
 open Plain (Ports port)
-def source : NodeDescriptor := ⟨0, .host, 0⟩
-def peer : NodeDescriptor := ⟨19, .switch, 0⟩
+def source : NodeDescriptor := { id := 0, kind := .host, stateSlot := 0 }
+def peer : NodeDescriptor := { id := 19, kind := .switch, stateSlot := 0 }
 /-- The cable endpoint is distinct from the LP receiving the arrival. -/
-def physical : NodeDescriptor := ⟨16, .switch, 1⟩
+def physical : NodeDescriptor := { id := 16, kind := .switch, stateSlot := 1 }
 def packet (p : Nat) : PacketIdentity := ⟨p, 0, 1460, .data⟩
 def old := FelProof.Witness.timeout 0
 def initial := [tx 0, remote 0, old]

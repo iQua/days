@@ -21,7 +21,8 @@ theorem barrier_ready (wf : MachineWellFormed image before) :
     PostExchangeStart image (barrier before) := by
   refine ⟨fun _ _ => rfl, wf, ?_⟩
   intro n mem
-  simpa only [barrier, List.map_nil, List.append_nil] using wf.2.2.2.2.2.1 n mem
+  obtain ⟨_, _, _, _, _, owners, _⟩ := wf
+  simpa only [barrier, List.map_nil, List.append_nil] using owners n mem
 
 variable (ex : Execution c d image body v q before x y last final log frames after)
     {finish : RoundState S} {drained : List Event} {bounds : BoundFamily}

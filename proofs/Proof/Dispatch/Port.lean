@@ -118,9 +118,11 @@ theorem start_call :
   obtain ⟨_, ⟨rest, readyCall, empty⟩, out, sent, emit, _⟩ := service_pair
   have done : rest = Plain.emptyQueue := by rw [Slice.eq_iff]; exact empty
   subst rest
-  have arrival : line.arrival_time_ns ready.key.time_ns send.bytes = ok (.Ok 1234#u64) := sent.1
-  have departure : U64.checked_sub 1234#u64 line.propagation_ns = some 234#u64 := sent.2.1
-  refine ⟨out, ?_, (sent_result sent).2.2.2.2⟩
+  obtain ⟨_, _, _, _, rows⟩ := sent_result sent
+  obtain ⟨clock, subtract, _⟩ := sent
+  have arrival : line.arrival_time_ns ready.key.time_ns send.bytes = ok (.Ok 1234#u64) := clock
+  have departure : U64.checked_sub 1234#u64 line.propagation_ns = some 234#u64 := subtract
+  refine ⟨out, ?_, rows⟩
   intro n old
   simp only [portOps, awake, active, readyCall, bind_ok, arrival, departure, emit, uncurry]
   rfl

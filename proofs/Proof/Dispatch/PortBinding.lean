@@ -10,6 +10,7 @@ open DispatchSpec FelProof FelProof.Live Lists FelProof.Witness
 open private DispatchProof.Tcp.first_tick DispatchProof.Tcp.second_tick
   DispatchProof.Tcp.firstReply DispatchProof.Tcp.secondReply DispatchProof.Tcp.append_wake
   from Proof.Dispatch.Projection
+open private DispatchProof.Tcp.slots from Proof.Dispatch.Admission
 
 theorem awake_rep : Represents api network (queue ready) secondState := by
   obtain ⟨out, tick, wrote⟩ := DispatchProof.Tcp.first_tick
@@ -59,8 +60,8 @@ theorem implements (hot : Bool) :
     Implements network Fired api.marks view (driver hot) := by
   intro x shown next before n h a oldBatch children previous timers slot
     sync wf live declared target branch read input invoke take
-  have member := live.1
-  have bound : belowBound (fun _ => 118) (project api.marks a) := live.2.1.2
+  obtain ⟨member, ⟨_, bound⟩, _⟩ := live
+  change belowBound (fun _ => 118) (project api.marks a) at bound
   change portOps.dispatch_into x n h a oldBatch = _ at invoke
   change ok (shown, alloc.vec.Vec.new scalar.SupersededTimer) = _ at take
   cases ok_injective take
@@ -110,7 +111,7 @@ theorem implements (hot : Bool) :
 theorem binding (hot : Bool) : Binding api (driver hot) network Fired view where
   nodes := rfl
   stop := rfl
-  slots := static_image.2.1
+  slots := DispatchProof.Tcp.slots
   protocol := Plain.protocol laws.ids laws.oracle
   handlers := implements hot
 
