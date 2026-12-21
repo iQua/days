@@ -19,6 +19,7 @@ def algOf : days_executor.image.CollectiveAlgorithm → Algorithm
   | .ReduceScatter => .reduceScatter
   | .AllToAll => .allToAll
   | .SendRecv => .sendRecv
+  | .TreeAllReduce => .treeAllReduce
 
 /-- The Rust name of a spec phase. -/
 def phaseOf : Phase → days_executor.image.CollectivePhase
@@ -26,6 +27,8 @@ def phaseOf : Phase → days_executor.image.CollectivePhase
   | .allGather => .AllGather
   | .allToAll => .AllToAll
   | .sendRecv => .SendRecv
+  | .reduce => .Reduce
+  | .broadcast => .Broadcast
 
 /-- The spec's name of a Rust chunk policy. -/
 def chunkOf : days_executor.image.CollectiveChunkPolicy → Chunk
@@ -36,8 +39,28 @@ def chunkOf : days_executor.image.CollectiveChunkPolicy → Chunk
 /-- The explicit channels of a key, as rank orders. -/
 def channelsOf (semantic : Key) : List (List Nat) :=
   match semantic.shape with
-  | none => []
-  | some shape => shape.channels.val.map fun ring => ring.val.map (·.val)
+  | some (.Rings rings) => rings.val.map fun ring => ring.val.map (·.val)
+  | _ => []
+
+/-- Ring orders seen by the layout and the admission checks. Non-ring shapes
+supply an empty slice. -/
+theorem channels_view (semantic : Key) :
+    ∃ sl, scenario.compile.CollectiveKey.channels semantic = ok sl ∧
+      sl.val.map (fun ring => ring.val.map (·.val)) = channelsOf semantic := by
+  cases h : semantic.shape with
+  | none =>
+    exact ⟨Array.to_slice (Std.Array.empty (alloc.vec.Vec U32)),
+      by simp [scenario.compile.CollectiveKey.channels, h], by
+        simp [channelsOf, h, Array.to_slice, Std.Array.empty]⟩
+  | some shape =>
+    cases shape with
+    | Rings rings => exact ⟨alloc.vec.Vec.deref rings,
+        by simp [scenario.compile.CollectiveKey.channels, h], by
+          simp [channelsOf, h, alloc.vec.Vec.deref]⟩
+    | Seeded _ | Trees _ _ =>
+      exact ⟨Array.to_slice (Std.Array.empty (alloc.vec.Vec U32)),
+        by simp [scenario.compile.CollectiveKey.channels, h], by
+          simp [channelsOf, h, Array.to_slice, Std.Array.empty]⟩
 
 /-- The spec collective of a key declaring `S` bytes, with the pair sizes `pairs`. -/
 def specOf (semantic : Key) (S : Nat) (pairs : List Nat) : Collective :=

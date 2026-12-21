@@ -762,7 +762,7 @@ theorem attach_channels_inv {T : Type} (TI : scenario.compile.admission.Tools T)
     (algOf key.algorithm).ring ∧ key.sinks.val = [] ∧ key.sources.val ≠ [] ∧ cs.val ≠ [] ∧
     (∀ c ∈ cs.val, (ulist c.val).Perm (ulist key.sources.val)) ∧
     (1 < cs.val.length → key.chunk = .UniformFloor) ∧
-    ∃ rings, k1 = { key with shape := some ⟨rings, none⟩ } ∧
+    ∃ rings, k1 = { key with shape := some (.Rings rings) } ∧
       rings.val.map ranksOf = cs.val.map (fun c => rankOrder (ulist key.sources.val) (ulist c.val)) := by
   unfold scenario.compile.admission.attach_channels at h
   rw [is_ring_eq, bind_ok] at h
@@ -809,7 +809,7 @@ theorem attach_seeded_inv {T : Type} (TI : scenario.compile.admission.Tools T) (
     algOf key.algorithm = .allToAll ∧
     SeededSpec.admission (paramsOf sd) key.flow_count.val S.val = none ∧
     (key.shape = none →
-      k1 = { key with shape := some ⟨alloc.vec.Vec.new _, some sd⟩, chunk := .Seeded }) := by
+      k1 = { key with shape := some (.Seeded sd), chunk := .Seeded }) := by
   unfold scenario.compile.admission.attach_seeded at h
   cases ha : key.algorithm <;> simp only [ha, bind_ok, ite_false, Bool.false_eq_true] at h
   all_goals try (simp at h)
@@ -834,21 +834,17 @@ theorem message_eq (key : scenario.compile.CollectiveKey) (S : U64)
   obtain ⟨q, hq, qv⟩ := success (U64.div_spec S (y := key.flow_count) hn0)
   have cc : ∃ c, scenario.compile.admission.channel_count key = ok c ∧
       c.val = (specOf key S.val []).c ∧ c.val ≠ 0 := by
-    unfold scenario.compile.admission.channel_count scenario.compile.CollectiveKey.channels
-    cases hs : key.shape with
-    | none =>
-      refine ⟨1#u64, by simp [Array.to_slice, Std.Array.empty, Slice.len], ?_, by simp⟩
-      simp [specOf, Collective.c, Collective.rings, channelsOf, hs]
-    | some sh =>
-      by_cases e : sh.channels.val = []
-      · refine ⟨1#u64, by simp [Slice.len, e], ?_, by simp⟩
-        simp [specOf, Collective.c, Collective.rings, channelsOf, hs, e]
-      · have hl : sh.channels.val.length ≠ 0 := by simpa using e
-        refine ⟨UScalar.cast .U64 (Slice.len (alloc.vec.Vec.deref sh.channels)), ?_, ?_, ?_⟩
-        · simp [Slice.len, hl]
-        · rw [usize_cast_u64]; simp [specOf, Collective.c, Collective.rings, channelsOf, hs, e,
-            Slice.len]
-        · rw [usize_cast_u64]; simp [Slice.len, hl]
+    obtain ⟨sl, hsl, hv⟩ := channels_view key
+    unfold scenario.compile.admission.channel_count
+    rw [hsl, bind_ok]
+    by_cases e : sl.val = []
+    · refine ⟨1#u64, by simp [Slice.len, e], ?_, by simp⟩
+      simp [specOf, Collective.c, Collective.rings, ← hv, e]
+    · have hl : sl.val.length ≠ 0 := by simpa using e
+      refine ⟨UScalar.cast .U64 (Slice.len sl), ?_, ?_, ?_⟩
+      · simp [Slice.len, hl]
+      · rw [usize_cast_u64]; simp [specOf, Collective.c, Collective.rings, ← hv, e, Slice.len]
+      · rw [usize_cast_u64]; simp [Slice.len, hl]
   obtain ⟨c, hc, cv, c0⟩ := cc
   obtain ⟨q2, hq2, q2v⟩ := success (U64.div_spec q (y := c) c0)
   unfold scenario.compile.admission.message
@@ -860,8 +856,8 @@ def shaped (key : scenario.compile.CollectiveKey) (p : days_executor.image.Colle
     (rings : Option (alloc.vec.Vec (alloc.vec.Vec U32)))
     (seeded : Option days_executor.seeded_matrix.SeededAllToAll) : scenario.compile.CollectiveKey :=
   match rings, seeded with
-  | some rs, _ => { key with chunk := p, shape := some ⟨rs, none⟩ }
-  | none, some sd => { key with chunk := .Seeded, shape := some ⟨alloc.vec.Vec.new _, some sd⟩ }
+  | some rs, _ => { key with chunk := p, shape := some (.Rings rs) }
+  | none, some sd => { key with chunk := .Seeded, shape := some (.Seeded sd) }
   | none, none => { key with chunk := p }
 
 /-- What `shape` establishes for a key without a shape that declares `S` bytes. -/
@@ -1294,7 +1290,7 @@ theorem admission_refines {T : Type} (TI : scenario.compile.admission.Tools T) (
       | some cs => exact ⟨cs, rfl⟩
     have := (adm.channels cs hcs).1
     rw [k2a]; simpa [d, declOf, Algorithm.ring] using this
-  · intro h1
+  · intro _ h1
     rw [spec_eq]; exact adm.message (by simpa [d, declOf, k2n] using h1)
   · intro hsr
     rw [k2n]; rw [k2a] at hsr

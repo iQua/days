@@ -414,3 +414,24 @@ test('placement preserves exact UTF-8 names, names-only records and extreme fini
   assert.ok(first.placement)
   assert.ok(!('placement' in replacement))
 })
+
+test('double-tree labels keep their own phases and a positive step', () => {
+  // The single fixture has one route (flow 0), no stages and no placement.
+  const [dict] = split('single')
+  const decode = (algorithm, phase, step) => {
+    const stage = Buffer.alloc(36)
+    stage[17] = algorithm
+    stage[18] = phase
+    stage.writeUInt32LE(step, 28)
+    const bytes = Buffer.concat([dict, stage])
+    bytes.writeUInt32LE(bytes.length, 8)
+    bytes.writeUInt32LE(1, 108) // n_stages
+    let out
+    new Decoder(row => { out = row }).push(bytes)
+    return out.stages[0]
+  }
+  for (const phase of [4, 5]) assert.equal(decode(5, phase, 1).phase, phase)
+  for (const row of [[5, 3, 1], [4, 4, 1], [5, 4, 0], [6, 4, 1]]) {
+    assert.throws(() => decode(...row), /BadCollective/)
+  }
+})

@@ -1,4 +1,4 @@
-"""Link the compiler's fieldless executor enums to the executor's own definitions."""
+"""Link repeated enums to their defining executor extraction."""
 
 import re
 import sys
@@ -35,32 +35,78 @@ def read_enum(text, module, name, repr, *, external):
 
 time, seeded, endpoints = map(Path, sys.argv[1:])
 owners = {"Time": time.read_bytes().decode(), "Seeded": seeded.read_bytes().decode()}
-raw = endpoints.read_bytes()
-compiler = raw.decode()
-anchor = "public import Aeneas\n"
-if compiler.count(anchor) != 1:
-    sys.exit("Expected the Aeneas import in Endpoints")
-link = (f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\n"
-        "public import Proof.Time.RawTypes\npublic import Proof.Seeded.Types\n")
-compiler = compiler.replace(anchor, anchor + link)
-for owner, module, name, repr in (
+image_enums = (
     ("Time", "image", "CollectiveAlgorithm", "u8"),
     ("Time", "image", "CollectivePhase", "u8"),
     ("Time", "image", "CollectiveChunkPolicy", "u8"),
     ("Time", "image", "CollectiveChannelPolicy", "u8"),
+)
+
+
+def shared_predecessors(text):
+    # This tagged enum also carries an executor-local FlowId. Require the
+    # complete generated declarations, including source spans and payloads,
+    # to be identical in both same-crate extractions.
+    body = """@[discriminant u8]
+inductive image.StagePredecessors where
+| None : image.StagePredecessors
+| One : event.FlowId → image.StagePredecessors
+| Join : Std.U32 → Std.U32 → image.StagePredecessors"""
+    for name, definition in (
+        ("event::FlowId", "@[reducible]\ndef event.FlowId := Std.U64"),
+        ("image::StagePredecessors", body),
+    ):
+        marker = f"/-- [days_executor::{name}]\n"
+        source = owners["Time"]
+        if source.count(marker) != 1 or text.count(marker) != 1:
+            sys.exit(f"Expected one declaration of {name}")
+        block, end, _ = source.split(marker)[1].partition("\n\n/-- [days_executor::")
+        if not end or not block.endswith("\n" + definition) or marker + block + end not in text:
+            sys.exit(f"Conflicting declarations of {name}")
+    return text.replace(body, """abbrev image.StagePredecessors := RustTime.image.StagePredecessors
+namespace image.StagePredecessors
+export RustTime.image.StagePredecessors (None One Join)
+end image.StagePredecessors""")
+
+
+def link(path, enums, *, external):
+    raw = path.read_bytes()
+    text = raw.decode()
+    anchor = "public import Aeneas\n"
+    if text.count(anchor) != 1:
+        sys.exit(f"Expected the Aeneas import in {path}")
+    imports = f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\npublic import Proof.Time.RawTypes\n"
+    if external:
+        imports += "public import Proof.Seeded.Types\n"
+    text = text.replace(anchor, anchor + imports)
+    for owner, module, name, repr in enums:
+        original, _ = read_enum(owners[owner], module, name, repr, external=False)
+        imported, body = read_enum(text, module, name, repr, external=external)
+        if original != imported or text.count(body) != 1:
+            sys.exit(f"Conflicting declarations of days_executor::{module}::{name}")
+        # Export the constructors under the alias too, so generated matches resolve.
+        space = ("days_executor." if external else "") + f"{module}.{name}"
+        alias = (f"abbrev {space} := Rust{owner}.{module}.{name}\n"
+                 f"namespace {space}\nexport Rust{owner}.{module}.{name} ({' '.join(original[1])})\n"
+                 f"end {space}")
+        text = text.replace(body, alias)
+    if not external and "structure image.StageDependencies where" in text:
+        text = shared_predecessors(text)
+    path.write_bytes(text.encode())
+
+
+endpoint_enums = (
+    *image_enums,
     ("Time", "image", "RoceCongestionControl", "u8"),
     ("Time", "image", "GeneratorStatus", "u8"),
     ("Time", "event", "EventKind", "u16"),
     ("Seeded", "seeded_matrix", "RoutingSkew", "isize"),
-):
-    original, _ = read_enum(owners[owner], module, name, repr, external=False)
-    imported, body = read_enum(compiler, module, name, repr, external=True)
-    if original != imported or compiler.count(body) != 1:
-        sys.exit(f"Conflicting declarations of days_executor::{module}::{name}")
-    # Export the constructors under the alias too, so the compiler's matches resolve.
-    space = f"days_executor.{module}.{name}"
-    alias = (f"abbrev {space} := Rust{owner}.{module}.{name}\n"
-             f"namespace {space}\nexport Rust{owner}.{module}.{name} ({' '.join(original[1])})\n"
-             f"end {space}")
-    compiler = compiler.replace(body, alias)
-endpoints.write_bytes(compiler.encode())
+)
+link(endpoints, endpoint_enums, external=True)
+# The same executor stage identity can also be reached by independent validator
+# roots. Only inspect this run's fresh sibling extractions, as given to Aeneas.
+for path in sorted(time.parent.parent.glob("*/Types.lean")):
+    if path in (time, endpoints, seeded):
+        continue
+    if "structure image.CollectiveStageIdentity where" in path.read_text():
+        link(path, image_enums, external=False)

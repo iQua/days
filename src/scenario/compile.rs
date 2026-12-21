@@ -14,6 +14,7 @@ mod routes;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
 mod stages;
+mod trees;
 mod witnesses;
 
 use roce_keys::canonical_roce_keys;
@@ -347,6 +348,8 @@ struct SourceCollective {
     /// Issue stream at each rank (SimAI queue, default 0). Sizing counts the widest operation on
     /// each stream once. A collective on another stream needs a `name`.
     stream: Option<u32>,
+    /// Number of stripes in complementary pairs. Only TreeAllReduce takes this field.
+    tree_channels: Option<std::num::NonZeroU32>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
     channels: Option<Vec<Vec<u64>>>,
     /// Position in workload issue order. It precedes the key content when sorting flows and
@@ -869,32 +872,35 @@ struct CollectiveKey {
     chunk: CollectiveChunkPolicy,
 }
 
-/// The parts of a collective key only channel rings and seeded all-to-alls have. Field order
-/// keeps the keys' order as when they were inline (channels, then the chunk, then the sizes):
-/// a seeded key is the only one with sizes and has the largest chunk policy.
-#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct CollectiveShapeKey {
-    /// Ring channels as rank-index orders (`rank` is a position in `sources`).
-    channels: Vec<Vec<u32>>,
-    /// An all-to-all's seeded per-pair sizes.
-    seeded: Option<SeededAllToAll>,
+/// Only these schedules carry additional per-group data. A plain ring, a uniform
+/// all-to-all and a send/recv use no allocation. The peer tables are shared by
+/// every stage through the collective ordinal.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum CollectiveShapeKey {
+    Rings(Vec<Vec<u32>>),
+    Seeded(SeededAllToAll),
+    Trees {
+        channels: u32,
+        branches: Vec<days_executor::trees::Branch>,
+    },
 }
 
 impl CollectiveKey {
-    /// The ring channels; empty for one ring in `sinks` order, an all-to-all and a send/recv.
     fn channels(&self) -> &[Vec<u32>] {
         match &self.shape {
-            Some(shape) => &shape.channels,
+            Some(shape) => match &**shape {
+                CollectiveShapeKey::Rings(rings) => rings,
+                _ => &[],
+            },
             None => &[],
         }
     }
 
-    /// An all-to-all's seeded per-pair sizes.
     fn seeded(&self) -> Option<&SeededAllToAll> {
         match &self.shape {
-            Some(shape) => match &shape.seeded {
-                Some(seeded) => Some(seeded),
-                None => None,
+            Some(shape) => match &**shape {
+                CollectiveShapeKey::Seeded(seeded) => Some(seeded),
+                _ => None,
             },
             None => None,
         }
@@ -2330,12 +2336,13 @@ fn validate_pairing(pairing: Option<&str>) -> Result<PairingPolicy, CompileError
 fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError> {
     match name {
         "RingAllReduce" => Ok(CollectiveAlgorithm::RingAllReduce),
+        "TreeAllReduce" => Ok(CollectiveAlgorithm::TreeAllReduce),
         "AllGather" => Ok(CollectiveAlgorithm::AllGather),
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, AllGather, ReduceScatter, AllToAll and SendRecv"
         ))),
     }
 }
@@ -2666,7 +2673,24 @@ fn validate_collective(
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
-    shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+    if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+        if channels.is_some() || chunk.is_some() || seeded.is_some() {
+            return Err(CompileError::Invalid(
+                "TreeAllReduce takes tree_channels and no channels, chunk or alltoall".into(),
+            ));
+        }
+        trees::shape(
+            &mut key,
+            source.tree_channels.map_or(2, std::num::NonZeroU32::get),
+        )?;
+    } else {
+        if source.tree_channels.is_some() {
+            return Err(CompileError::Invalid(
+                "tree_channels requires TreeAllReduce".into(),
+            ));
+        }
+        shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+    }
     Ok(key)
 }
 
@@ -2911,7 +2935,11 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
         // Each member is shaped as the same `[[collective]]` block without `channels`, `chunk`
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
-        shape_collective(&mut key, None, None, None)?;
+        if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+            trees::shape(&mut key, 2)?;
+        } else {
+            shape_collective(&mut key, None, None, None)?;
+        }
         Ok(key)
     }
 }
@@ -6187,6 +6215,7 @@ fn canonical_flows<const CAPTURE: bool>(
 
     // Resolve defaults before assigning identities or testing locality.
     let tools = AdmissionTools { hosts };
+    let mut has_trees = false;
     for semantic in &mut collectives {
         admission::participants(semantic, &tools).map_err(|refusal| {
             CompileError::Invalid(match refusal {
@@ -6201,6 +6230,10 @@ fn canonical_flows<const CAPTURE: bool>(
                 _ => "collective ring participants must be unique".to_owned(),
             })
         })?;
+        if semantic.algorithm == CollectiveAlgorithm::TreeAllReduce {
+            trees::place(semantic, profile)?;
+            has_trees = true;
+        }
     }
     collectives.sort_unstable();
     for compute in &computes {
@@ -6284,7 +6317,7 @@ fn canonical_flows<const CAPTURE: bool>(
         .map_err(|error| CompileError::Invalid(format!("stage table is too large: {error}")))?;
     let identities::Expanded {
         mut flows,
-        seeded,
+        mut seeded,
         streams: stage_streams,
     } = identities::expand(
         &plan,
@@ -6302,6 +6335,20 @@ fn canonical_flows<const CAPTURE: bool>(
         }
         identities::Unexpanded::Join => join_overflow(entries::Overflow),
     })?;
+
+    if has_trees {
+        // A matrix with only self copies emits no stages but can still pass
+        // an entry on to a subset of hosts. Keep its declaration for imports.
+        seeded.clear();
+        for (index, semantic) in collectives.iter().enumerate() {
+            if let Some(matrix) = semantic.seeded() {
+                seeded.push(days_executor::SeededCollective {
+                    collective_id: index as u64,
+                    matrix: *matrix,
+                });
+            }
+        }
+    }
 
     debug_assert_eq!(
         flows.len(),

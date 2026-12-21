@@ -273,7 +273,7 @@ theorem attach_channels_ok {T : Type} (TI : scenario.compile.admission.Tools T) 
     (perms : ∀ c ∈ cs.val, (ulist c.val).Perm (ulist key.sources.val))
     (several : 1 < cs.val.length → key.chunk = .UniformFloor) :
     ∃ rings, scenario.compile.admission.attach_channels TI key cs tools =
-        ok (.Ok (), { key with shape := some ⟨rings, none⟩ }) ∧
+        ok (.Ok (), { key with shape := some (.Rings rings) }) ∧
       rings.val.map ranksOf = cs.val.map (fun c => rankOrder (ulist key.sources.val) (ulist c.val)) := by
   obtain ⟨sorted, hsd, sperm, ssorted⟩ := hT.sorted (alloc.vec.Vec.deref key.sources)
   simp only [deref_val] at sperm
@@ -310,7 +310,7 @@ theorem attach_seeded_ok {T : Type} (TI : scenario.compile.admission.Tools T) (t
     (hS : key.traffic.termination = .Bytes S) (ha : algOf key.algorithm = .allToAll)
     (hadm : SeededSpec.admission (paramsOf sd) key.flow_count.val S.val = none) :
     scenario.compile.admission.attach_seeded TI key sd tools =
-      ok (.Ok (), { key with shape := some ⟨alloc.vec.Vec.new _, some sd⟩, chunk := .Seeded }) := by
+      ok (.Ok (), { key with shape := some (.Seeded sd), chunk := .Seeded }) := by
   have hs := hT.seeded sd key.flow_count S hadm
   have ha' : key.algorithm = .AllToAll := by cases h : key.algorithm <;> simp_all [algOf]
   unfold scenario.compile.admission.attach_seeded
@@ -477,7 +477,7 @@ theorem shape_ok {T : Type} (TI : scenario.compile.admission.Tools T) (tools : T
       obtain ⟨ha, hadm⟩ := seed sd hsd
       have hk := attach_seeded_ok TI tools H hT { key with chunk := p } sd S hshape hS ha hadm
       let k1 : scenario.compile.CollectiveKey := { key with
-        shape := some ⟨alloc.vec.Vec.new _, some sd⟩, chunk := .Seeded }
+        shape := some (.Seeded sd), chunk := .Seeded }
       have spec : specOf k1 S.val [] = ⟨algOf key.algorithm, key.flow_count.val, S.val,
           declPolicy key.algorithm chunk seeded.isSome,
           (channels.map fun cs => cs.val.map fun c => rankOrder (ulist key.sources.val)
@@ -494,7 +494,7 @@ theorem shape_ok {T : Type} (TI : scenario.compile.admission.Tools T) (tools : T
     obtain ⟨rings, hatt, rv⟩ := attach_channels_ok TI tools H hT { key with chunk := p } cs hshape hs
       hr hk hsrc hcs perms (fun hgt => by
         have := sev hgt; rw [this] at cp; exact chunkOf_uf (by simpa using cp))
-    let k1 : scenario.compile.CollectiveKey := { key with chunk := p, shape := some ⟨rings, none⟩ }
+    let k1 : scenario.compile.CollectiveKey := { key with chunk := p, shape := some (.Rings rings) }
     have spec : specOf k1 S.val [] = ⟨algOf key.algorithm, key.flow_count.val, S.val,
         declPolicy key.algorithm chunk seeded.isSome,
         (channels.map fun cs => cs.val.map fun c => rankOrder (ulist key.sources.val)

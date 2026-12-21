@@ -32,9 +32,10 @@ theorem saturating_spec (a b : U64) :
     have : a.val * b.val ≤ U64.max := by have := word; omega
     simp [this, h.2.1]
 
-/-- **The stage count.** For every key with the layout `of` builds, `collective_stage_count` is the
+/-- **The stage count.** For every standard key with the layout `of` builds, `collective_stage_count` is the
 number of stages `expand` appends: the spec's stage count, when it fits in `u64`. -/
 theorem count_refines (semantic : Key) (layout : Layout) (S : U64) (pairs : List Nat)
+    (hstd : (algOf semantic.algorithm).standard = true)
     (hS : semantic.traffic.termination = .Bytes S) (hA : Agrees layout (specOf semantic S.val pairs))
     (hn : semantic.flow_count.val ≤ 2 ^ 31)
     (hP : semantic.algorithm = .AllToAll → layout.pair_bytes.val.map (·.val) = pairs ∧
@@ -59,6 +60,7 @@ theorem count_refines (semantic : Key) (layout : Layout) (S : U64) (pairs : List
     have s0 : ¬ S.val = 0 := by omega
     have s0' : ¬ S = 0#u64 := by intro h; apply s0; rw [h]; rfl
     cases ha : semantic.algorithm with
+    | TreeAllReduce => simp [ha, algOf, Algorithm.standard] at hstd
     | AllToAll =>
       obtain ⟨hPv, hlen⟩ := hP ha
       have nb : semantic.flow_count.val ≤ U32.max := by rw [U32.max_eq]; omega

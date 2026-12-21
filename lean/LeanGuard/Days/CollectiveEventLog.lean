@@ -1,5 +1,5 @@
 import DaysExecutor.Event
-import LeanGuard.Days.Collective.Semantics
+import LeanGuard.Days.Collective.Tree
 import LeanGuard.Days.Collective.SeededMatrix
 import LeanGuard.Shared.Check
 import LeanGuard.Shared.Csv
@@ -15,6 +15,7 @@ def parseAlgorithm : String → Except String Collective.Algorithm
   | "reduce_scatter" => pure .reduceScatter
   | "all_to_all" => pure .allToAll
   | "send_recv" => pure .sendRecv
+  | "tree_allreduce" => pure .treeAllReduce
   | other => throw s!"invalid collective algorithm: '{other}'"
 
 def parsePhase : String → Except String Collective.Phase
@@ -22,6 +23,8 @@ def parsePhase : String → Except String Collective.Phase
   | "allgather" => pure .allGather
   | "all_to_all" => pure .allToAll
   | "send_recv" => pure .sendRecv
+  | "reduce" => pure .reduce
+  | "broadcast" => pure .broadcast
   | other => throw s!"invalid collective phase: '{other}'"
 
 def parseChunkPolicy : String → Except String Collective.ChunkPolicy
@@ -35,6 +38,7 @@ def parseChannelPolicy : String → Except String Collective.ChannelPolicy
   | "channels" => pure .channels
   | "all_pairs" => pure .allPairs
   | "pair" => pure .pair
+  | "tree" => pure .tree
   | other => throw s!"invalid channel policy: '{other}'"
 
 def parseCarrier : String → Except String Collective.Carrier
@@ -158,7 +162,7 @@ structure Row where
   /-- Unloaded round trip for a segment and its ACK, compute duration or notify lead
   for a local timer, or full notify delay for an inbound delivery. -/
   causeDelayNs : Nat
-  /-- Ring channel of the stage (zero otherwise). The following policies belong to the
+  /-- Ring channel or tree stripe of the stage (zero otherwise). The following policies belong to the
   collective and are absent for compute stages. -/
   channel : Nat
   chunkPolicy : Option Collective.ChunkPolicy
@@ -341,16 +345,21 @@ def isCompletion (row : Row) : Bool :=
   | some algorithm, some phase =>
       row.stageKind.isTransport &&
         (match algorithm with
-          | .allToAll | .sendRecv => true
+          | .allToAll | .sendRecv | .treeAllReduce => true
           | _ => phase = algorithm.lastPhase && row.step + 1 = row.groupSize)
   | _, _ => false
+
+/-- All local tree sends must finish, but only a broadcast delivers the result. -/
+def isInboundCompletion (row : Row) : Bool :=
+  isCompletion row &&
+    (row.algorithm != some .treeAllReduce || row.collectivePhase == some .broadcast)
 
 /-- The rank a transport stage delivers to, when the row determines it: the next rank of one
 ring, an all-to-all pair's destination, the receiver of a send. A channel's next rank is the
 channel's order, which the row does not carry. -/
 def targetRank (row : Row) : Option Nat :=
   match row.algorithm, row.channelPolicy with
-  | some .allToAll, _ => some ((row.rank + row.step) % row.groupSize)
+  | some .allToAll, _ | some .treeAllReduce, _ => some ((row.rank + row.step) % row.groupSize)
   | some .sendRecv, _ => some 1
   | some _, some .ringNext => some ((row.rank + 1) % row.groupSize)
   | _, _ => none
@@ -454,6 +463,7 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
       match algorithm with
       | .allToAll =>
           sends = .allPairs && row.channel = 0 && (chunk = .uniformFloor || chunk = .seeded)
+      | .treeAllReduce => sends = .tree && chunk = .equalRemainderLast
       | .sendRecv => sends = .pair && row.channel = 0 && chunk = .equalRemainderLast
       | _ =>
           match sends with
@@ -477,7 +487,7 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
     "collective algorithm, phase, rank, or step is illegal"
   require row.srcLine (row.declaredTotalBytes > 0)
     "declared collective total must be positive"
-  if row.chunkPolicy != some .seeded then
+  if row.chunkPolicy != some .seeded && algorithm != .treeAllReduce then
     require row.srcLine (row.groupSize ≤ row.declaredTotalBytes)
       (if tcp then "TCP collective declared total must cover every rank"
         else "RoCE collective declared total must cover every rank")
@@ -527,12 +537,20 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
               row.chunkOffsetBytes = 0 &&
                 row.chunkBytes =
                   Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize 1
+          | .treeAllReduce, _ =>
+              let c := row.groupStages / (2 * (row.groupSize - 1))
+              let stripe := Collective.chunkBounds row.declaredTotalBytes c row.channel
+              Collective.Tree.fits row.groupSize c row.declaredTotalBytes && row.channel < c &&
+                row.chunkOffsetBytes = stripe.1 && row.chunkBytes = stripe.2
           | .sendRecv, _ =>
               row.chunkOffsetBytes = 0 && row.chunkBytes = row.declaredTotalBytes
           | _, _ => row.chunkOffsetBytes = 0 && row.chunkBytes > 0)
         "collective chunk does not match its chunk policy"
-  let root := isRoot row
-  if root then
+  if algorithm == .treeAllReduce then
+    -- Fan-in and external waits are derived together in checkTrees.
+    require row.srcLine (row.inboundPredecessors.isEmpty = decide (row.inboundPredecessorBytes = 0))
+      "tree inbound predecessors and byte count disagree"
+  else if isRoot row then
     -- A root follows its collective's groups: at least one gate, and the completions of any
     -- collective it also follows (a join).
     require row.srcLine (!row.localPredecessors.isEmpty)
@@ -795,10 +813,11 @@ def lookupIndex (rows : List Row) : LookupIndex := Id.run do
         completionsAt :=
           index.completionsAt.insert (group, row.nodeId)
             (index.completionsAt.getD (group, row.nodeId) 0 + 1) }
-      index := { index with
-        completionsInto :=
-          index.completionsInto.insert (group, row.targetNode)
-            (index.completionsInto.getD (group, row.targetNode) 0 + 1) }
+      if isInboundCompletion row then
+        index := { index with
+          completionsInto :=
+            index.completionsInto.insert (group, row.targetNode)
+              (index.completionsInto.getD (group, row.targetNode) 0 + 1) }
     if row.cause = .inboundArrival then
       let key := (row.flowId, row.causeFlowId)
       let before := arrived.getD key 0
@@ -901,7 +920,7 @@ def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String 
       inboundCounts := inboundCounts.insert group (inboundCounts.getD group 0 + 1)
       let delivers := predecessor.targetNode = row.nodeId
       require row.srcLine
-        (isCompletion predecessor && delivers &&
+        (isInboundCompletion predecessor && delivers &&
           (row.inboundPredecessors.length > 1 ||
             predecessor.chunkBytes = row.inboundPredecessorBytes))
         (if compute then
@@ -938,6 +957,10 @@ def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String 
 
 def checkTransportPredecessors (index : LookupIndex) (row : Row) (phase : Collective.Phase) :
     Except String Unit := do
+  if row.algorithm == some .treeAllReduce then
+    requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
+      "tree predecessor stage did not activate earlier"
+    return
   if isRoot row then
     -- A root's gate is a compute stage, never a stage of its own collective.
     require row.srcLine
@@ -1195,18 +1218,20 @@ inductive Replay
   /-- A stage notify delivers its entire chunk at once. -/
   | whole
 
-/-- A RoCE arrival needs the predecessor's MTU. A RoCE stage shares its collective's
-fabric MTU by `checkContinuity`. A compute stage records the MTU in `packet_size_bytes`
-(zero for TCP), even for an unlogged root such as the last stage of an ungated two-rank
-AllGather. `checkEntryPredecessors` checks agreement with logged predecessors. A notify's
-packet size describes its own chunk, so a notify with a RoCE predecessor uses `fabricMtu`
-from the collective's RoCE rows. -/
-def replayOf (fabricMtu : Option Nat) (row : Row) : Replay :=
-  match row.causeKind, row.stageKind with
-  | .notify, _ => .whole
-  | .roce, .notify => .goBackN (fabricMtu.getD 0)
-  | .roce, _ => .goBackN row.packetSizeBytes
-  | _, _ => .tcp
+/-- A RoCE predecessor may belong to a different collective with a different MTU.
+Use its own row whenever logged. For an unlogged external tree predecessor,
+PSN zero fixes its packet size (or its entire payload for a single packet).
+A tree's own unlogged leaves still use its fabric MTU. -/
+def replayOf (fabricMtu : Option Nat) (source : Nat → Option Row)
+    (entryMtu : Nat → Option Nat) (row : Row) : Replay :=
+  match row.causeKind with
+  | .notify => .whole
+  | .roce =>
+    let fallback := if row.stageKind == .notify then fabricMtu.getD 0 else row.packetSizeBytes
+    let packet := (source row.causeFlowId).map (·.packetSizeBytes)
+    let entry := if row.algorithm == some .treeAllReduce then entryMtu row.causeFlowId else none
+    .goBackN ((packet <|> entry).getD fallback)
+  | _ => .tcp
 
 /-- Each inbound RoCE row must describe the predecessor's data packet at its PSN.
 `Collective.goBackNFrontier` advances by the packet size only at the next expected PSN,
@@ -1228,12 +1253,16 @@ packets, TCP's in-order frontier (which merges out-of-order segments) otherwise.
 advance is its predecessor's, and the stage's before and after byte counts are the sum of its
 predecessors' frontiers before and after. One pass in canonical order keeps each (stage, cause)
 `Frontier` and each stage's sum, checks the row against them, and then adds the row's segment. -/
-def checkInboundReplay (rows : List Row) : Except String Unit := do
-  -- Each collective's fabric MTU, from its first RoCE row.
+def checkInboundReplay (index : LookupIndex) (silent : Std.HashSet Nat) (rows : List Row) :
+    Except String Unit := do
+  -- Collect PSN zero before replay in case a later packet arrived first.
   let mut fabric : Std.HashMap GroupId Nat := ∅
+  let mut entryMtu : Std.HashMap Nat Nat := ∅
   for row in rows do
     if row.stageKind = .roce then
       fabric := insertFirst fabric (groupId row) row.packetSizeBytes
+    if row.cause == .inboundArrival && row.segmentSequence == 0 && silent.contains row.causeFlowId then
+      entryMtu := insertFirst entryMtu row.causeFlowId row.segmentBytes
   let mut replays : Std.HashMap (Nat × Nat) Frontier := ∅
   let mut delivered : Std.HashMap Nat Nat := ∅
   for row in rows do
@@ -1241,7 +1270,7 @@ def checkInboundReplay (rows : List Row) : Except String Unit := do
       let key := (row.flowId, row.causeFlowId)
       let state := replays.getD key {}
       let sum := delivered.getD row.flowId 0
-      match replayOf (fabric.get? (groupId row)) row with
+      match replayOf (fabric.get? (groupId row)) index.byFlow.get? entryMtu.get? row with
       | .whole =>
           require row.srcLine
             (row.segmentSequence = 0 && row.segmentBytes = row.causeTotalBytes &&
@@ -1279,7 +1308,7 @@ def localPredecessorTotal (row : Row) : Option Nat :=
   match row.stageKind, row.algorithm, row.collectivePhase with
   | .tcp, some algorithm, some phase | .roce, some algorithm, some phase
   | .notify, some algorithm, some phase =>
-      if isRoot row then some row.causeTotalBytes
+      if isRoot row || algorithm == .treeAllReduce then some row.causeTotalBytes
       else if row.chunkPolicy = some .equalRemainderLast then
         let position := localPredecessorPosition row phase
         let owner :=
@@ -1599,6 +1628,8 @@ def checkCoverage (rows : List Row) : Except String Unit := do
       match row.stageKind, row.algorithm with
       | .tcp, some algorithm | .roce, some algorithm | .notify, some algorithm =>
           if seeded then pairs
+          -- checkTrees identifies the ungated leaves absent from a complete log.
+          else if algorithm == .treeAllReduce then tally.stages
           else Collective.expectedActivationCountOf algorithm row.groupSize tally.channels
             tally.hasRoot
       | _, _ => row.groupSize
@@ -1705,6 +1736,141 @@ def checkLocalCredits (rows : List Row) : Except String Unit := do
         "local predecessor credited a collective stage more than once"
       credited := credited.insert key
 
+/-- An ungated leaf reduction has no progress row. Its ACK is still an exit wait.
+Record both roles from the reconstructed edges, including these silent leaves. -/
+private structure TreeExits where
+  -- Flow to collective, sender, and (for a broadcast) result receiver.
+  roles : Std.HashMap Nat (Nat × Nat × Option Nat) := ∅
+  counts : Std.HashMap (Nat × Nat) Nat := ∅
+  -- External RoCE sends with no release row of their own.
+  silent : Std.HashSet Nat := ∅
+
+/-- Every broadcast is gated, either by a reduction at the root or by delivery
+from a parent. The first broadcast thus locates the group's whole flow interval.
+A channel-zero broadcast via notify marks exactly a rank inside a local chain.
+Only the full witness can bind these boundaries to the declared physical servers. -/
+private def checkTreeGroup (index : LookupIndex) (sample : Row) (members : List Row)
+    (exits : TreeExits) : Except String TreeExits := do
+  let n := sample.groupSize
+  let half := sample.groupStages / 2
+  let channels := half / (n - 1)
+  -- Bound reconstruction by observed stages before allocating by rank or channel.
+  require sample.srcLine (half ≤ members.length) "missing tree broadcasts"
+  let mut firstDown := Collective.maxU64 + 1
+  let mut starts := Array.replicate n true
+  let mut hosts : Std.HashMap Nat Nat := ∅
+  let mut seen : Std.HashSet Nat := ∅
+  let mut transport : Option Collective.StageKind := none
+  for row in members do
+    let dst := (row.rank + row.step) % n
+    for (rank, host) in [(row.rank, row.nodeId), (dst, row.targetNode)] do
+      if let some known := hosts.get? rank then
+        require row.srcLine (known == host) "tree rank names different hosts"
+      else
+        require row.srcLine (!seen.contains host) "tree ranks share a host"
+        hosts := hosts.insert rank host
+        seen := seen.insert host
+    if row.stageKind != .notify then
+      require row.srcLine (transport.all (· == row.stageKind)) "tree mixes transports"
+      transport := some row.stageKind
+    if row.collectivePhase == some .broadcast then
+      firstDown := min firstDown row.flowId
+      if row.channel == 0 && row.stageKind == .notify then
+        require row.srcLine (dst == row.rank + 1) "tree notify is not a local chain edge"
+        starts := starts.set! dst false
+  require sample.srcLine (hosts.size == n && firstDown ≥ half &&
+    firstDown + half ≤ Collective.maxU64 + 1) "incomplete tree host or broadcast coverage"
+  let base := firstDown - half
+  let own := fun id => base ≤ id && id < firstDown + half
+  let tree := Collective.Tree.build starts channels
+  let order := tree.order n
+  let mut ids : Std.HashMap Collective.Tree.Edge Nat := ∅
+  for edge in order, i in [0:order.size] do
+    ids := ids.insert edge (base + i)
+  let mut entries : Std.HashMap Nat (List Nat × List Nat × Nat) := ∅
+  let mut logged := 0
+  let mut exits := exits
+  for edge in order, i in [0:order.size] do
+    let flow := base + i
+    let up := edge.phase == .reduce
+    let child := if up then edge.source else edge.target
+    let kind := if starts[child]! then transport.getD .tcp else .notify
+    let bytes := (Collective.chunkBounds sample.declaredTotalBytes channels edge.channel).2
+    let (entry, waits) := tree.waits edge
+    if up then
+      -- Even an unlogged reduction must appear as a delivery to its parent.
+      let delivered ← requireSome sample.srcLine "tree reduction delivery" (index.delivered.get? flow)
+      require delivered.srcLine (delivered.causeKind == kind.carrier &&
+        delivered.causeTotalBytes == bytes &&
+        (kind != .notify || delivered.causeCollectiveId == some sample.collectiveId))
+        "tree reduction carrier, group or size mismatch"
+    let mut gate : List Nat × List Nat × Nat := ([], [], 0)
+    if let some row := index.byFlow.get? flow then
+      logged := logged + 1
+      require row.srcLine (sameGroup sample row && row.stageKind == kind &&
+        row.collectivePhase == some edge.phase && row.channel == edge.channel &&
+        row.rank == edge.source && row.step == edge.step n)
+        "tree stage disagrees with its canonical edge"
+      let expected := (waits.map fun w => ids.getD w (Collective.maxU64 + 1)).mergeSort (· ≤ ·)
+      let (inside, outside) := row.inboundPredecessors.partition own
+      let need := bytes * waits.length
+      require row.srcLine (inside == expected && row.localPredecessors.all (fun id => !own id) &&
+        row.inboundPredecessorBytes ≥ need) "tree stage does not wait for its exact input edges"
+      let extra := row.inboundPredecessorBytes - need
+      gate := (row.localPredecessors, outside, extra)
+      if entry then
+        checkEntryPredecessors index.entryLookups
+          { row with inboundPredecessors := outside, inboundPredecessorBytes := extra }
+        for prev in outside do
+          if !index.byFlow.contains prev && index.causeKinds.get? prev == some .roce then
+            exits := { exits with silent := exits.silent.insert prev }
+      else
+        require row.srcLine (gate == ([], [], 0)) "tree relay has an extra predecessor"
+    else
+      require sample.srcLine (up && waits.isEmpty) "missing gated tree send"
+    if entry then
+      require sample.srcLine (entries.getD edge.source gate == gate)
+        "tree sends at a rank disagree on their entry waits"
+      entries := entries.insert edge.source gate
+    let group := sample.collectiveId
+    let src := hosts.getD edge.source 0
+    let dst := if up then none else hosts.get? edge.target
+    require sample.srcLine (!exits.roles.contains flow) "tree groups overlap"
+    let mut counts := exits.counts
+    for host in src :: dst.toList do
+      counts := counts.insert (group, host) (counts.getD (group, host) 0 + 1)
+    exits := { exits with roles := exits.roles.insert flow (group, src, dst), counts }
+  require sample.srcLine (logged == members.length) "unexpected tree stage"
+  return exits
+
+/-- Reconstruct each tree once from its distinct logged sends. For a successor,
+the sorted, distinct predecessors must cover all ACKs and result deliveries at
+its host, including ACKs of unlogged sends. Return the unlogged external
+RoCE senders whose MTU must come from their inbound packets. -/
+def checkTrees (index : LookupIndex) : Except String (Std.HashSet Nat) := do
+  let mut groups : Std.HashMap Nat (List Row) := ∅
+  for (_, row) in index.byFlow do
+    if row.algorithm == some .treeAllReduce then
+      groups := groups.insert row.collectiveId (row :: groups.getD row.collectiveId [])
+  if groups.isEmpty then return ∅
+  let mut exits : TreeExits := {}
+  for (_, members) in groups do
+    let sample :: _ := members | continue
+    exits ← checkTreeGroup index sample members exits
+  for (_, row) in index.byFlow do
+    let mut counts : Std.HashMap Nat Nat := ∅
+    for (inbound, ids) in [(false, row.localPredecessors), (true, row.inboundPredecessors)] do
+      for flow in ids do
+        let some (group, src, dst) := exits.roles.get? flow | continue
+        if !row.isCompute && row.collectiveId == group then continue
+        require row.srcLine ((if inbound then dst else some src) == some row.nodeId)
+          "tree exit wait has the wrong role or host"
+        counts := counts.insert group (counts.getD group 0 + 1)
+    for (group, count) in counts do
+      require row.srcLine (count == exits.counts.getD (group, row.nodeId) 0)
+        "incomplete tree exit waits"
+  return exits.silent
+
 def checkRows (rows : List Row) : Except String Unit := do
   require 1 (!rows.isEmpty) "empty collective activation trace"
   let canonical ← canonicalize rows
@@ -1713,12 +1879,13 @@ def checkRows (rows : List Row) : Except String Unit := do
   for row in canonical do checkRow row
   checkCoverage canonical
   let index := lookupIndex canonical
+  let silent ← checkTrees index
   checkChannelRings index canonical
   for row in canonical do checkTargetNodes index row
   let causeHosts ← checkCauseTargets index canonical
   checkInboundDeliveryHosts index causeHosts canonical
   for row in canonical do checkPredecessors index row
-  checkInboundReplay canonical
+  checkInboundReplay index silent canonical
   for row in canonical do
     checkLocalSignal index row
     checkNotifyDelivery index row
