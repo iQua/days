@@ -189,12 +189,14 @@ CPU-1 and CPU-16 exercise the same backend.
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
 - [Stage release and timers](Proof/Stage/ASSUMPTIONS.md) have zero known
-  counterexamples for bounded single-successor updates, the minimum of a
-  current ordered index, timer release, expiry, delivery requests and
-  Full record construction under their stated premises. The caller binds
-  the stage, generator, cause and timer origin. The validator, the outer
-  activation loop and child concatenation remain tested. One edited
-  notification exceeds the Full record's duration premise.
+  counterexamples for stage table and stream admission, dependency
+  counters, ordered release batches, timer operations, the first RoCE
+  tick and Full records. These results use faithful index and iterator
+  reads, bounded frontiers, the matching generator and cause, and local
+  storage and emission contracts. Successful batches preserve other
+  slots, spend one cause per release and concatenate children in order.
+  Dispatch and physical delivery are separate. The notification validator
+  rejects an edited lead and lane whose sum would overflow a Full record.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;

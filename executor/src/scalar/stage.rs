@@ -271,3 +271,111 @@ pub(super) fn receive(
         completion: CompletionSignal::default(),
     }))
 }
+
+/// The generator has been prepared. Publication must wait until after the
+/// progress row, including on the TCP path where there may be many packets.
+pub(super) enum Publication {
+    Tcp(TcpSendPlan),
+    Timer(Option<(PacketDescriptor, ChildEmission)>),
+    Pace(ChildEmission),
+}
+
+/// One host event. Its lookups, packet store and output buffers stay with
+/// the caller. Each step visits one ready stage or one unused cause.
+pub(super) trait Batch {
+    fn ready(&mut self) -> Result<Option<PendingCollectiveProgress>, ExecutionError>;
+    fn prepare(&mut self, flow: FlowId) -> Result<Publication, ExecutionError>;
+    fn record(
+        &mut self,
+        cause: PendingCollectiveProgress,
+        ordinal: u64,
+        activated: bool,
+    ) -> Result<(), ExecutionError>;
+    fn publish(&mut self, plan: Publication) -> Result<(), ExecutionError>;
+}
+
+#[inline]
+pub(super) fn activate(node: NodeId, batch: &mut impl Batch) -> Result<u64, ExecutionError> {
+    let mut ordinal = 0_u64;
+    while let Some(cause) = batch.ready()? {
+        let plan = batch.prepare(cause.flow)?;
+        batch.record(cause, ordinal, true)?;
+        batch.publish(plan)?;
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node))?;
+    }
+    Ok(ordinal)
+}
+
+#[inline]
+pub(super) fn finish_progress(
+    node: NodeId,
+    batch: &mut impl Batch,
+    mut ordinal: u64,
+    mut next: impl FnMut() -> Option<PendingCollectiveProgress>,
+) -> Result<(), ExecutionError> {
+    while let Some(cause) = next() {
+        batch.record(cause, ordinal, false)?;
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node))?;
+    }
+    Ok(())
+}
+
+/// Search the sorted suffix, skipping causes already taken. Count the
+/// same prefix (including the terminal test) on a hit and on a miss.
+pub(super) fn take(
+    causes: &mut [Option<PendingCollectiveProgress>],
+    flow: FlowId,
+    mut next: impl FnMut() -> Option<(FlowId, usize)>,
+) -> (Option<PendingCollectiveProgress>, usize) {
+    let mut examined = 1_usize;
+    while let Some((key, position)) = next() {
+        if key != flow {
+            break;
+        }
+        if let Some(cause) = causes[position].take() {
+            return (Some(cause), examined);
+        }
+        examined += 1;
+    }
+    (None, examined)
+}
+
+pub(super) fn start_roce(
+    generator: &mut FlowGeneratorState,
+    host: NodeId,
+    now: u64,
+) -> Option<ChildEmission> {
+    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
+        return None;
+    };
+    sender.pacer.first_pacing_time_ns = now;
+    sender.pacer_armed = true;
+    generator.next_emission = ScheduledEmission {
+        status: crate::roce::armed_status(&sender),
+        departure_time_ns: now,
+        payload: sender.pacing_timer_payload,
+    };
+    generator.kind = FlowGeneratorKind::Roce(sender);
+    Some(ChildEmission {
+        target: host,
+        kind: EventKind::PacingTimer,
+        payload: sender.pacing_timer_payload,
+        time_ns: now,
+    })
+}
+
+pub(super) fn append_progress(
+    rows: &mut Vec<crate::MechanismTransitionRecord>,
+    record: Option<crate::CollectiveProgressRecord>,
+) -> Option<()> {
+    if let Some(row) = record {
+        rows.push(crate::MechanismTransitionRecord::Collective(row));
+        Some(())
+    } else {
+        None
+    }
+}
