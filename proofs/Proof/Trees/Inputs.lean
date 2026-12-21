@@ -90,9 +90,9 @@ private theorem declaration {p : Profile} {key : Key} {c : U32} {bs : alloc.vec.
   exact ⟨endpoints,(key_iff _ _ _ _ _ _).mpr ⟨S,hs,rfl⟩,fits,by rwa [eq] at run⟩
 
 theorem odd_declared : Declared oddKey (w32 2) (w64 2001) :=
-  declaration odd_shape rfl rfl rfl (by unfold Legal; decide +kernel)
+  declaration odd_shape rfl rfl rfl (by unfold Legal Sources.Legal; decide +kernel)
 
 theorem even_declared : Declared evenKey (w32 4) (w64 4007) :=
-  declaration even_shape rfl rfl rfl (by unfold Legal; decide +kernel)
+  declaration even_shape rfl rfl rfl (by unfold Legal Sources.Legal; decide +kernel)
 
 end TreeWitness

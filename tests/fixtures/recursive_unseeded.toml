@@ -1,0 +1,26 @@
+# No entry waits. The rank order is deliberately non-monotone.
+seed = 26
+edges = [[0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [6, 8], [7, 8]]
+hosts = [0, 1, 2, 3, 4, 5, 6, 7]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+collective_type = "RecursiveAllReduce"
+flow_type = "TCP"
+flow_count = 8
+sources = [5, 0, 7, 3, 1, 6, 4, 2]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

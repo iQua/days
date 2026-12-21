@@ -355,6 +355,11 @@ pub(super) fn completion<G: Groups>(
             }
             Ok((local, inbound, bytes))
         }
+        CollectiveAlgorithm::RecursiveAllReduce
+        | CollectiveAlgorithm::RecursiveReduceScatter
+        | CollectiveAlgorithm::RecursiveAllGather => {
+            super::recursive::completion(semantic, ordinal, rank, dedup, waits)
+        }
         CollectiveAlgorithm::TreeAllReduce => {
             super::trees::completion(semantic, ordinal, rank, dedup, waits)
         }

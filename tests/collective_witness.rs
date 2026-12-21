@@ -112,7 +112,12 @@ fn collective_stages() {
             CollectiveAlgorithm::RingAllReduce => 2,
             CollectiveAlgorithm::AllToAll => 3,
             CollectiveAlgorithm::SendRecv => 4,
-            CollectiveAlgorithm::TreeAllReduce => unreachable!("no tree in this fixture"),
+            CollectiveAlgorithm::RecursiveAllReduce
+            | CollectiveAlgorithm::RecursiveReduceScatter
+            | CollectiveAlgorithm::RecursiveAllGather
+            | CollectiveAlgorithm::TreeAllReduce => {
+                unreachable!("no tree or recursive exchange in this fixture")
+            }
         };
         assert_eq!(code, *algorithm);
         assert_eq!(

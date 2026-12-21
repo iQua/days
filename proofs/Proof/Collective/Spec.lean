@@ -1,4 +1,5 @@
 import Proof.Seeded.Spec
+import Proof.Recursive.Spec
 
 /-!
 # The stages of one collective, as Days lowers it
@@ -80,13 +81,14 @@ inductive Algorithm
   | allToAll
   | sendRecv
   | treeAllReduce
+  | recursive (op : RecursiveSpec.Op)
   deriving DecidableEq, Repr
 
-/-- The algorithms whose stages are specified in this file. The tree schedule
-and its admission rules are specified in `Proof.Trees.Spec`. -/
+/-- The algorithms whose stages are specified in this file. The other schedules
+and their admission rules are specified in `Proof.Trees.Spec` and `Proof.Recursive.Spec`. -/
 def Algorithm.standard : Algorithm → Bool
   | .allGather | .reduceScatter | .allReduce | .allToAll | .sendRecv => true
-  | .treeAllReduce => false
+  | .treeAllReduce | .recursive _ => false
 
 inductive Phase
   | reduceScatter
@@ -105,13 +107,14 @@ inductive Chunk
   deriving DecidableEq, Repr
 
 /-- Which messages a collective sends: one ring in rank order, explicit channel rings, every
-ordered pair, one pair or a pair of trees. -/
+ordered pair, one pair, a pair of trees or a recursive exchange. -/
 inductive Pattern
   | ringNext
   | channels
   | allPairs
   | pair
   | tree
+  | recursive
   deriving DecidableEq, Repr
 
 /-- The ring phases, in order. -/
@@ -119,7 +122,7 @@ def Algorithm.phases : Algorithm → List Phase
   | .allReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
   | .allGather => [.allGather]
-  | .allToAll | .sendRecv | .treeAllReduce => []
+  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ => []
 
 def Algorithm.ring (a : Algorithm) : Bool := !a.phases.isEmpty
 
@@ -160,6 +163,7 @@ def Collective.pattern (C : Collective) : Pattern :=
   | .allToAll => .allPairs
   | .sendRecv => .pair
   | .treeAllReduce => .tree
+  | .recursive _ => .recursive
   | _ => if C.channels = [] then .ringNext else .channels
 
 /-! ## Rings -/

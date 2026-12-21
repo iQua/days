@@ -1,4 +1,5 @@
 import Proof.Trees.Validation
+import Proof.Recursive.Layout
 
 /-!
 # Import validation of a tree schedule
@@ -524,6 +525,10 @@ def Completing (s : image.CollectiveStageIdentity) : Prop :=
   match s.algorithm with
   | .RingAllReduce | .AllGather => s.phase = .AllGather ∧ s.step.val+1 = s.group_size.val
   | .ReduceScatter => s.phase = .ReduceScatter ∧ s.step.val+1 = s.group_size.val
+  | .RecursiveAllReduce | .RecursiveAllGather =>
+    s.phase = .AllGather ∧ 2^s.step.val = s.group_size.val
+  | .RecursiveReduceScatter =>
+    s.phase = .ReduceScatter ∧ 2^s.step.val = s.group_size.val
   | .AllToAll | .SendRecv | .TreeAllReduce => True
 
 theorem completion_stage_iff (s : image.CollectiveStageIdentity) :
@@ -531,7 +536,9 @@ theorem completion_stage_iff (s : image.CollectiveStageIdentity) :
   have h := U32.checked_add_bv_spec s.step 1#u32
   have hu : s.group_size.val ≤ U32.max := by scalar_tac
   cases ha : s.algorithm <;> cases hp : s.phase <;>
-    simp [validate.is_completion_stage, ha, hp, Completing, lift]
+    simp only [validate.is_completion_stage, ha, hp, Completing, lift,
+      validate.recursive.complete, RecursiveProof.final_step, bind_ok, ↓reduceIte,
+      Bool.false_eq_true] <;> simp
   all_goals
     cases hx : U32.checked_add s.step 1#u32 with
     | none => simp [hx] at h; simp; omega
@@ -601,7 +608,7 @@ theorem exit_weight_refines (halg : s.algorithm = .TreeAllReduce)
     (hm : RowMatches p hostAt s endpoint notify e) :
     ∃ w, validate.trees.exit_weight s = ok w ∧ w.val = if e.down then 1 else 2 := by
   have hp := hm.phase
-  cases hd : e.down <;> simp [validate.trees.exit_weight, validate.is_ring_algorithm, halg, hp, phaseFor, hd]
+  cases hd : e.down <;> simp [validate.trees.exit_weight, recursive.selected, validate.is_ring_algorithm, halg, hp, phaseFor, hd]
 
 theorem ring_exit_weight
     (hr : s.algorithm = .RingAllReduce ∨ s.algorithm = .AllGather ∨ s.algorithm = .ReduceScatter) :
@@ -614,7 +621,7 @@ theorem ring_exit_weight
 
 theorem other_exit_weight (ha : s.algorithm = .AllToAll ∨ s.algorithm = .SendRecv) :
     validate.trees.exit_weight s = ok 1#u64 := by
-  rcases ha with h | h <;> simp [h, validate.trees.exit_weight, validate.is_ring_algorithm]
+  rcases ha with h | h <;> simp [h, validate.trees.exit_weight, recursive.selected, validate.is_ring_algorithm]
 
 open scoped Classical in
 /-- Count the receiving endpoint of every active pair. The rank sum uses
@@ -641,10 +648,13 @@ theorem ordinary_entry_refines (s : image.CollectiveStageIdentity) :
     validate.trees.ordinary_entry s = ok (decide (
       s.algorithm = .AllToAll ∨ s.algorithm = .SendRecv ∨
       (s.step.val = 1 ∧ (s.algorithm = .AllGather ∨ s.algorithm = .ReduceScatter ∨
-        s.algorithm = .RingAllReduce ∧ s.phase = .ReduceScatter)))) := by
+        s.algorithm = .RecursiveAllGather ∨
+        (s.algorithm = .RingAllReduce ∨ s.algorithm = .RecursiveReduceScatter ∨
+          s.algorithm = .RecursiveAllReduce) ∧ s.phase = .ReduceScatter)))) := by
   have he : s.step = 1#u32 ↔ s.step.val = 1 := by rw [UScalar.eq_equiv]; rfl
-  cases ha : s.algorithm <;> simp [validate.trees.ordinary_entry, ha, he]
-  cases s.phase <;> by_cases hs : s.step.val = 1 <;> simp [hs]
+  cases ha : s.algorithm <;> simp [validate.trees.ordinary_entry,
+    validate.recursive.entry, ha, he]
+  all_goals cases s.phase <;> by_cases hs : s.step.val = 1 <;> simp [hs]
 
 /-- A pair group can have zero sends or zero receipts at this rank. Once
 the two enumerations are joined, the same cardinality check still suffices. -/
