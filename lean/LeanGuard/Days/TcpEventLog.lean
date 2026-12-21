@@ -215,9 +215,10 @@ def initialSnapshot (algorithm : Algorithm) (mss : Nat) : Snapshot :=
         wMaxScaled := 0, wLastMaxScaled := 0,
         epochStartNs := none, srttNs := 0, kNs := 0 }
 
-partial def consumeRenoCredit (cwnd credit mss : Nat) : Nat × Nat :=
+def consumeRenoCredit (cwnd credit mss : Nat) : Nat × Nat :=
   if credit < max cwnd 1 then (cwnd, credit)
   else consumeRenoCredit (saturatingAdd cwnd mss) (credit - max cwnd 1) mss
+termination_by credit decreasing_by omega
 
 -- recover is the exclusive end of the flight. Equality ends NewReno recovery
 -- but another loss cannot trigger fast retransmit until ACK advances past it.

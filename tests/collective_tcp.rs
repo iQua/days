@@ -516,3 +516,79 @@ fn validator_rejects_an_unreleased_tcp_stage_with_sending_state() {
         format!("flow {flow:?} stage release flag disagrees with its prerequisites")
     );
 }
+
+/// An imported ACK at the first instant would get the same timer slot as
+/// the stage release. No sender can produce the ACK before it is released.
+#[test]
+fn validator_rejects_an_ack_at_tcp_stage_release() {
+    use days_executor::{
+        Event, EventKey, EventKind, PacketDescriptor, PayloadId, TcpAckHeader, event_phase,
+        run_scalar,
+    };
+
+    let mut image = compile_text(
+        "tcp-release-ack",
+        &tcp_collective_config("RingAllReduce", 3, 9_000, 100),
+    );
+    let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let release = progress(&full).into_iter().find(|p| p.activated).unwrap();
+    let time_ns = release.key.time_ns;
+    let cut = run_scalar(&image, Some(time_ns)).unwrap();
+    image.initial_events = cut.pending_events;
+    image.initial_packets = cut.resident_packets;
+    image.host_states = cut.host_states;
+    image.switch_states = cut.switch_states;
+    image.stop_time_ns = time_ns;
+    validate(&image, Backend::Scalar).expect("the unedited cut is admissible");
+
+    let flow = &image.flows[release.flow.0 as usize];
+    let origin_node = image.links[flow.reverse_route.last().unwrap().0 as usize].source;
+    let origin = &mut image.switch_states[image.nodes[origin_node.0 as usize].state_slot as usize];
+    let target = &mut image.host_states[image.nodes[flow.target.0 as usize].state_slot as usize];
+    let id = PayloadId::from_node_sequence(
+        flow.target,
+        image.nodes.len() as u64,
+        target.next_payload_seq,
+    )
+    .unwrap();
+    target.next_payload_seq += 1;
+    image.initial_packets.push(PacketDescriptor {
+        id,
+        flow: flow.id,
+        size_bytes: 40,
+        ecn_marked: false,
+        kind: PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment: 500,
+            acknowledged_bytes: 500,
+            echoed_sent_time_ns: 0,
+        }),
+    });
+    let key = EventKey {
+        time_ns,
+        phase: event_phase(EventKind::RemoteArrival),
+        origin_node,
+        origin_seq: origin.next_origin_seq,
+    };
+    assert!(release.key < key);
+    origin.next_origin_seq += 1;
+    image.initial_events.push(Event {
+        key,
+        target: flow.source,
+        kind: EventKind::RemoteArrival,
+        payload: id,
+    });
+    image.initial_packets.sort_by_key(|p| p.id);
+    image.initial_events.sort_by_key(|e| e.key);
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 16 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        assert_eq!(
+            validate(&image, backend).unwrap_err().to_string(),
+            format!("flow {:?} unreleased TCP stage has a pending ACK", flow.id)
+        );
+    }
+}

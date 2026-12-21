@@ -458,7 +458,7 @@ The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
 conditions, PFC and storage contracts, and the boundary with credit and
 dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
-## TCP congestion control
+## TCP congestion control and host actions
 
 The [controller proofs](Proof/Tcp/Control.lean) connect the
 [shipped Reno, NewReno and CUBIC controller](../executor/src/tcp.rs) to the
@@ -482,14 +482,25 @@ trimming a partly acknowledged one ([Ledger](Proof/Tcp/Ledger.lean)); and
 validation's checks in `validate/tcp.rs` accept exactly those domains and the
 finite-run bounds that fit 64 bits ([Admit](Proof/Tcp/Admit.lean)).
 
-CI checks [21 transition classes from three real runs](../tests/tcp_witness.rs):
-every recorded state is admitted, and the extracted controller replays each
-transition. It also checks [6 receivers and 54 ledgers from cuts of two real
-runs](../tests/tcp_stream_witness.rs) against the receiver and ledger
-domains and replays them through the extracted merge, ledger steps and
-validation checks. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain,
-the map contract, the handler obligations and what the TCP row still needs.
-Run `./proofs/mutate-tcp.sh` for the semantic mutations.
+The [host specification](Proof/Tcp/Host.lean) connects these results to
+the [shipped TCP steps](../executor/src/scalar/tcp.rs). The proofs cover
+checkpoint seeding, sequence checks, first send, cumulative replies,
+duplicate and partial ACKs, retries, window filling, expiry and the order
+of publication and cancellation. [Runtime bounds](Proof/Tcp/Prefix.lean)
+charge attempts and timer installations against the validator's checked
+counts, including simultaneous arrivals and one stage opening.
+[LeanGuard replay](Proof/Tcp/Trace.lean) agrees with the controller
+states of a canonical fresh log, including interleaved flows.
+
+CI checks [21 transition classes](../tests/tcp_witness.rs) and
+[two real sender launches and ACKs](../tests/tcp_witness/host.rs) from
+Scalar. It compares the ordered packets, sender, counters, timers and
+records with extracted steps. It also checks
+[6 receivers and 54 ledgers](../tests/tcp_stream_witness.rs) against
+their domains and replays the merge, ledger and validation checks.
+The [assumptions](Proof/Tcp/ASSUMPTIONS.md) give the exact boundaries,
+including table and queue bindings and the decision-1111 refusal.
+Run `./proofs/mutate-tcp.sh host` for the host mutations.
 
 ## Constant and rational rate sources
 

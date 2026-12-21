@@ -155,6 +155,18 @@ struct PreloadedTcpAcks {
 }
 
 impl PreloadedTcpAcks {
+    // Each count is bounded by the length of the initial event table.
+    fn observe(&mut self, time: u64, admissible: bool, serialized: impl FnOnce() -> bool) {
+        self.total += 1;
+        if admissible {
+            self.within_stop_time += 1;
+            if (self.serialized == 0 || self.last_serialized_ns != time) && serialized() {
+                self.serialized += 1;
+                self.last_serialized_ns = time;
+            }
+        }
+    }
+
     fn extra_triggers(self, status: GeneratorStatus) -> u64 {
         // A scheduled source emission can use the same instant independently.
         if status == GeneratorStatus::Scheduled {
@@ -177,26 +189,18 @@ fn serialized_tcp_ack(
     let Some(egress) = flow.reverse_route.last().and_then(|&id| link(image, id)) else {
         return false;
     };
-    let completion = event.key.time_ns.saturating_sub(egress.propagation_ns);
-    if completion <= image.initial_events[0].key.time_ns {
-        return true;
-    }
-    let Some(origin_seq) = event.key.origin_seq.checked_sub(1) else {
-        return false;
-    };
-    let key = crate::EventKey {
-        time_ns: completion,
-        phase: event_phase(EventKind::TxComplete),
-        origin_node: event.key.origin_node,
-        origin_seq,
-    };
-    image
-        .initial_events
-        .binary_search_by_key(&key, |e| e.key)
-        .is_ok_and(|index| {
-            let sibling = image.initial_events[index];
-            sibling.kind == EventKind::TxComplete && sibling.payload == event.payload
-        })
+    tcp::serialized(
+        *event,
+        egress.propagation_ns,
+        image.initial_events[0].key.time_ns,
+        |key| {
+            image
+                .initial_events
+                .binary_search_by_key(&key, |e| e.key)
+                .ok()
+                .map(|index| image.initial_events[index])
+        },
+    )
 }
 
 /// Generator-keyed views of the initial packet and event tables, and a flow-keyed view of the
@@ -303,14 +307,11 @@ impl FlowIndex {
         let mut retransmission_timeouts = BTreeMap::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
         for event in &image.initial_events {
-            let admissible = event.key.time_ns <= image.stop_time_ns;
-            if admissible {
-                first_admissible_event_time_ns = Some(
-                    first_admissible_event_time_ns.map_or(event.key.time_ns, |earliest| {
-                        earliest.min(event.key.time_ns)
-                    }),
-                );
-            }
+            let admissible = tcp::include_instant(
+                &mut first_admissible_event_time_ns,
+                event.key.time_ns,
+                image.stop_time_ns,
+            );
             if event.kind == EventKind::RetransmissionTimeout {
                 // Bounded by `initial_events.len()`, so the count cannot leave `u64`.
                 *retransmission_timeouts
@@ -345,17 +346,9 @@ impl FlowIndex {
             // All counts are bounded by initial_events.len(). Credit at most
             // one ACK per flow and instant, even in a burst of imported ACKs.
             let counts = preloaded_tcp_acks.entry(packet.flow).or_default();
-            counts.total += 1;
-            if admissible {
-                counts.within_stop_time += 1;
-                let time = event.key.time_ns;
-                if (counts.serialized == 0 || counts.last_serialized_ns != time)
-                    && serialized_tcp_ack(image, event, &image.flows[slot])
-                {
-                    counts.serialized += 1;
-                    counts.last_serialized_ns = time;
-                }
-            }
+            counts.observe(event.key.time_ns, admissible, || {
+                serialized_tcp_ack(image, event, &image.flows[slot])
+            });
         }
 
         // `validate_stage_tables` established that every stage table is empty or has a stage, so
@@ -2786,11 +2779,7 @@ fn validate_generators(
                     )));
                 }
                 let remaining = remaining_generator_packets(generator)?;
-                if tcp.highest_ack > tcp.next_sequence
-                    || tcp.bytes_in_flight != tcp.next_sequence - tcp.highest_ack
-                    || generator.feedback.outstanding_bytes != tcp.bytes_in_flight
-                    || generator.feedback.unacknowledged_bytes != tcp.bytes_in_flight
-                {
+                if !tcp::consistent(&tcp, &generator.feedback) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP acknowledgment, flight, and feedback byte state is inconsistent",
                         flow.id
@@ -2862,7 +2851,15 @@ fn validate_generators(
                     GeneratorStatus::Blocked
                         if generator.stage.is_some_and(|stage| !stage.activated) =>
                     {
-                        validate_unreleased_tcp_stage(flow.id, generator, tcp)?;
+                        tcp::unreleased(generator.generator, &tcp, flow_index.preloaded_tcp_acks(flow.id))
+                            .map_err(|error| match error {
+                                tcp::StageRefusal::SendingState => ValidationError::new(format!(
+                                    "flow {:?} TCP collective stage is dependency-blocked after sending state changed", flow.id
+                                )),
+                                tcp::StageRefusal::PendingAck => ValidationError::new(format!(
+                                    "flow {:?} unreleased TCP stage has a pending ACK", flow.id
+                                )),
+                            })?;
                     }
                     GeneratorStatus::Blocked => {
                         validate_blocked_tcp_timer(image, flow_index, owner.id, flow.id, tcp)?;
@@ -3549,33 +3546,18 @@ fn validate_tcp_sequences(
             generator.flow
         )),
     })?;
-    for packet in flow_index.packets_for_flow(image, generator.flow) {
-        let PacketKind::TcpData(header) = packet.kind else {
-            continue;
-        };
-        if header
-            .sequence
-            .checked_add(packet.size_bytes)
-            .is_none_or(|end| end > tcp.total_bytes)
-        {
-            return Err(ValidationError::new(format!(
+    let mut packets = flow_index.packets_for_flow(image, generator.flow);
+    tcp::sequences(tcp, generator.next_emission, || packets.next())
+        .map_err(|refusal| match refusal {
+            tcp::SequenceRefusal::BeyondTotal(id) => ValidationError::new(format!(
                 "flow {:?} TCP data exceeds its byte sequence space at payload {:?}",
-                generator.flow, packet.id
-            )));
-        }
-        if header.sequence < tcp.next_sequence
-            || generator.next_emission.status == GeneratorStatus::Scheduled
-                && packet.id == generator.next_emission.payload
-                && header.sequence == tcp.next_sequence
-        {
-            continue;
-        }
-        return Err(ValidationError::new(format!(
-            "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
-            generator.flow, header.sequence, tcp.next_sequence
-        )));
-    }
-    Ok(())
+                generator.flow, id
+            )),
+            tcp::SequenceRefusal::Unsent(sequence) => ValidationError::new(format!(
+                "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
+                generator.flow, sequence, tcp.next_sequence
+            )),
+        })
 }
 
 fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -3592,12 +3574,7 @@ fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), Validation
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
-        tcp::ledger_cover(
-            ledger.get(&generator.flow),
-            tcp.highest_ack,
-            tcp.next_sequence,
-        )
-        .map_err(|gap| match gap {
+        tcp::cover(&ledger, generator.flow, &tcp).map_err(|gap| match gap {
             tcp::LedgerGap::Missing(sequence) => incomplete_tcp_segment_ledger(
                 generator.flow,
                 tcp.highest_ack,
@@ -4533,33 +4510,6 @@ fn validate_entry_predecessors(
                 return Err(shape_error());
             }
         }
-    }
-    Ok(())
-}
-
-/// A TCP stage that its prerequisites have not released yet holds the pristine sender state that
-/// its first activation starts from: nothing sent, acknowledged, timed, or reserved.
-fn validate_unreleased_tcp_stage(
-    flow: crate::FlowId,
-    generator: StagedGenerator<'_>,
-    tcp: crate::TcpGenerator,
-) -> Result<(), ValidationError> {
-    if generator.packets_emitted != 0
-        || generator.bytes_emitted != 0
-        || tcp.next_sequence != 0
-        || tcp.highest_ack != 0
-        || tcp.bytes_in_flight != 0
-        || tcp.duplicate_acks != 0
-        || tcp.recovery_high_sequence != 0
-        || tcp.last_attempt != crate::PayloadId(0)
-        || tcp.timer_generation != 0
-        || tcp.active_timer.is_some()
-        || generator.next_emission.departure_time_ns != 0
-        || generator.next_emission.payload != crate::PayloadId(0)
-    {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP collective stage is dependency-blocked after sending state changed"
-        )));
     }
     Ok(())
 }
@@ -7900,12 +7850,11 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
                 generator.flow, generator.bytes_emitted, tcp.next_sequence
             )));
         }
-        let remaining = tcp.total_bytes - tcp.next_sequence;
-        return Ok(if remaining == 0 {
-            0
-        } else {
-            1 + (remaining - 1) / tcp.mss_bytes
-        });
+        return Ok(tcp::remaining(
+            tcp.total_bytes,
+            tcp.next_sequence,
+            tcp.mss_bytes,
+        ));
     };
     source::constant_remaining(generator.generator, constant)
         .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)))
@@ -7953,39 +7902,12 @@ fn tcp_trigger_upper_bound(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Option<u64> {
-    let extra = flow_index
-        .preloaded_tcp_acks(generator.flow)
-        .extra_triggers(generator.next_emission.status);
-    tcp::trigger_bound(
+    tcp::triggers(
         image.stop_time_ns,
         flow_index.first_admissible_event_time_ns,
-        extra,
+        generator.generator,
+        |flow| flow_index.preloaded_tcp_acks(flow),
     )
-}
-
-/// A Scheduled emission beyond the stop time cannot install a timer in this run.
-fn tcp_timer_install_upper_bound(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
-        return Ok(0);
-    };
-    tcp::install_bound(
-        generator.next_emission.status,
-        generator.next_emission.departure_time_ns,
-        image.stop_time_ns,
-        tcp.highest_ack,
-        tcp.total_bytes,
-        tcp_trigger_upper_bound(image, flow_index, generator),
-    )
-    .ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {:?} TCP finite-run timer installation bound exceeds u64",
-            generator.flow
-        ))
-    })
 }
 
 fn validate_tcp_timer_capacity(
@@ -7994,14 +7916,21 @@ fn validate_tcp_timer_capacity(
     generator: StagedGenerator<'_>,
     tcp: crate::TcpGenerator,
 ) -> Result<(), ValidationError> {
-    let installations = tcp_timer_install_upper_bound(image, flow_index, generator)?;
-    if tcp.timer_generation.checked_add(installations).is_none() {
-        return Err(ValidationError::new(format!(
+    tcp::capacity(
+        &tcp,
+        generator.next_emission,
+        image.stop_time_ns,
+        tcp_trigger_upper_bound(image, flow_index, generator),
+    ).map_err(|refusal| match refusal {
+        tcp::TimerRefusal::Installations => ValidationError::new(format!(
+            "flow {:?} TCP finite-run timer installation bound exceeds u64",
+            generator.flow
+        )),
+        tcp::TimerRefusal::Generation(installations) => ValidationError::new(format!(
             "flow {:?} TCP timer generation {} overflows with remaining upper bound {installations}",
             generator.flow, tcp.timer_generation
-        )));
-    }
-    Ok(())
+        )),
+    })
 }
 
 /// Conservative finite-run bound used only to reserve counters and node-strided PayloadIds.
