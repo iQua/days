@@ -2,8 +2,8 @@
 # Change one shipped TCP expression at a time. Only the named TCP proof may reject it.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:reno|1:cubic|1:control|1:receive|1:ledger|1:admit) ;;
-  *) echo "usage: $0 [reno|cubic|control|receive|ledger|admit]" >&2; exit 2 ;;
+  0:|1:reno|1:cubic|1:control|1:receive|1:ledger|1:admit|1:host) ;;
+  *) echo "usage: $0 [reno|cubic|control|receive|ledger|admit|host]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 
@@ -73,4 +73,14 @@ if [[ $selected == all || $selected == admit ]]; then
     'if expected > next_sequence {' 'if expected >= next_sequence {' "Tactic \`rewrite\` failed"
   mutate trigger-instant "$admit" Admit.trigger_bound_spec \
     '.checked_add(1)' '.checked_add(2)' 'Application type mismatch'
+fi
+
+if [[ $selected == all || $selected == host ]]; then
+  host=executor/src/scalar/tcp.rs
+  mutate echo-size "$host" Arrival.data_arrival \
+    'acknowledged_bytes: packet.size_bytes,' 'acknowledged_bytes: receiver.ack_size_bytes,' 'unsolved goals'
+  mutate timeout-base "$host" Timeout.timeout \
+    '.saturating_add(timer.rto_ns)' '.saturating_add(sender.rto_ns)' 'unsolved goals'
+  mutate pending-ack "$admit" Admission.unreleased \
+    'if acks.total != 0 {' 'if acks.total != 1 {' 'unsolved goals'
 fi

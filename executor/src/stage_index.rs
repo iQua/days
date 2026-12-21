@@ -72,6 +72,22 @@ fn releasable(stage: Option<CollectiveStage>) -> bool {
     stage.is_some_and(|stage| !stage.activated && stage.dependencies.prerequisites_complete())
 }
 
+/// The set supplies positions in table order. Count exactly the inspected prefix,
+/// including the selected position if there is one.
+fn first_blocked(
+    generators: &[FlowGeneratorState],
+    mut next: impl FnMut() -> Option<usize>,
+) -> (Option<usize>, usize) {
+    let mut examined = 0;
+    while let Some(position) = next() {
+        examined += 1;
+        if generators[position].next_emission.status == GeneratorStatus::Blocked {
+            return (Some(position), examined);
+        }
+    }
+    (None, examined)
+}
+
 /// The stage record at `position` of a host's stage table, which is empty on a host without
 /// stages.
 fn stage_at(stages: &[Option<CollectiveStage>], position: usize) -> Option<CollectiveStage> {
@@ -282,13 +298,13 @@ impl HostStageIndex {
         generators: &[FlowGeneratorState],
         stages: &[Option<CollectiveStage>],
     ) -> Option<usize> {
-        let mut examined = 0_usize;
-        let ready = self.stage_views.as_deref().and_then(|views| {
-            views.releasable.0.iter().copied().find(|position| {
-                examined += 1;
-                generators[*position].next_emission.status == GeneratorStatus::Blocked
-            })
-        });
+        let (ready, examined) = match self.stage_views.as_deref() {
+            None => (None, 0),
+            Some(views) => {
+                let mut positions = views.releasable.0.iter().copied();
+                first_blocked(generators, || positions.next())
+            }
+        };
         self.probe.note(examined.max(1));
         debug_assert_eq!(
             ready,
@@ -455,11 +471,24 @@ impl<T> Index<usize> for ProbedTable<'_, T> {
     }
 }
 
+#[inline(always)]
+fn slot_mut<T>(items: &mut [T], position: usize) -> &mut T {
+    &mut items[position]
+}
+
 impl<T> IndexMut<usize> for ProbedTable<'_, T> {
     #[inline(always)]
     fn index_mut(&mut self, position: usize) -> &mut T {
-        &mut self.items[position]
+        slot_mut(self.items, position)
     }
+}
+
+fn mark_active(stages: &mut [Option<CollectiveStage>], position: usize) -> Option<CollectiveStage> {
+    let Some(stage) = &mut stages[position] else {
+        return None;
+    };
+    stage.activated = true;
+    Some(*stage)
 }
 
 /// A host's stage table as the stage path sees it. The table is empty on a host without stages, so
@@ -470,6 +499,11 @@ impl ProbedTable<'_, Option<CollectiveStage>> {
     #[inline(always)]
     pub(crate) fn stage(&self, position: usize) -> Option<CollectiveStage> {
         stage_at(self.items, position)
+    }
+
+    /// Mark a ready slot before refreshing the index.
+    pub(crate) fn activate(&mut self, position: usize) -> Option<CollectiveStage> {
+        mark_active(self.items, position)
     }
 
     /// The stage record of the generator at `position`, to write.

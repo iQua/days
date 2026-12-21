@@ -96,6 +96,7 @@ inductive TrafficKindInputs
   | constant
   | tcpReno
   | tcpCubic
+  | tcpDctcp
   | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
@@ -158,6 +159,7 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .constant => s
   | .tcpReno => mixWord s 0x5450435f52454e4f
   | .tcpCubic => mixWord s 0x5450435f43554249
+  | .tcpDctcp => mixWord s 0x5450435f44435443
   | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
   | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin =>
     let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
@@ -296,7 +298,7 @@ private def parseKeyFields (kind fieldsStr : String) : Except String FlowKeyInpu
     match fieldsStr.splitOn ";" with
     | [fc, dup, ph, ch, rk, st] =>
       let phase ← parseU64Token ph
-      unless phase < 4 do throw "collective_stage phase must be < 4"
+      unless phase < 6 do throw "collective_stage phase must be < 6"
       pure (.collectiveStage (← parseU64Token fc) (← parseU64Token dup) phase
         (← parseU64Token ch) (← parseU64Token rk) (← parseU64Token st))
     | _ => throw s!"invalid collective_stage key_fields: '{fieldsStr}'"
@@ -359,6 +361,9 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
       | "tcp_cubic" =>
         unless rest.isEmpty do throw "tcp_cubic traffic takes no extra fields"
         pure TrafficKindInputs.tcpCubic
+      | "tcp_dctcp" =>
+        unless rest.isEmpty do throw "tcp_dctcp traffic takes no extra fields"
+        pure TrafficKindInputs.tcpDctcp
       | "dcqcn" =>
         TrafficKindInputs.dcqcn <$> parseDcqcnNamedFields rest
       | "roce_dcqcn" =>
@@ -881,11 +886,12 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .constant => (0, [])
     | .tcpReno => (1, [])
     | .tcpCubic => (2, [])
-    | .dcqcn d => (3, d.seedWords)
+    | .tcpDctcp => (3, [])
+    | .dcqcn d => (4, d.seedWords)
     | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (4, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
     | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (5, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 
 def Pairing.ordTag : Pairing → Nat

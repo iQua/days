@@ -40,6 +40,7 @@ def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindI
   | .Constant => some .constant
   | .Tcp .Reno => some .tcpReno
   | .Tcp .Cubic => some .tcpCubic
+  | .Tcp .Dctcp => some .tcpDctcp
   | .Dcqcn d => some (.dcqcn (dcqcn d))
   | .Roce i => rs[i.val]?.map roce
 

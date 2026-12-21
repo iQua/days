@@ -348,7 +348,74 @@ link-ID contracts and the `emit` and public-table glue. CI checks a [live
 k = 4 workload](Proof/FatTree/Witness.lean). Run `./proofs/mutate-fattree.sh` and
 `./proofs/mutate-fattree-hash.sh` separately for the mutation tests.
 
+## Double-tree AllReduce
+
+[The tree specification](Proof/Trees/Spec.lean) follows MPI 4.1 §6.9.6
+for the result and the pinned NCCL tree construction for the schedule.
+[The laws](Proof/Trees/Laws.lean) show coverage, complementary branches,
+release order and byte totals. [Conformance](Proof/Trees/Conformance.lean)
+covers the actual count, entry walk, expansion and resolved records for
+named and anonymous groups, including overflow. [Import](Proof/Trees/Import.lean)
+and [storage](Proof/Trees/Storage.lean) relate indexed validation to the
+stored positions and predecessor runs. [Release](Proof/Trees/Release.lean)
+checks the executor's counter predicate at every consistent cut.
+[Accounting](Proof/Trees/Accounting.lean) ties these checks to the original
+prerequisites and the individual flow sizes. [Guard](Proof/Trees/Guard.lean)
+proves that LeanGuard derives the same tree, ordering, waits and demand
+from the declared server order and bytes.
+
+The [witness](Proof/Trees/Witness.lean) and [read-back](Proof/Trees/ReadBack.lean)
+use 40 tree transfers and ten compute stages, both transports and both
+parities. See the [ledger](Proof/Trees/ASSUMPTIONS.md) for contracts.
+Run `./proofs/mutate-trees.sh` separately for this schedule.
+
+## Recursive halving and doubling
+
+[The independent schedule](Proof/Recursive/Spec.lean) uses MPI 4.1
+§§6.7, 6.9.6 and 6.10.1 and Rabenseifner §2.5, Fig. 1.
+[The block proof](Proof/Recursive/Data.lean) follows every contributor
+to its rank-ordered result for `RecursiveReduceScatter`,
+`RecursiveAllGather` and `RecursiveAllReduce`. [The compiler
+proof](Proof/Recursive/Conformance.lean) connects the actual depth
+and permutation calls to stage count, expansion and resolved waits.
+[The import proof](Proof/Recursive/Cover.lean) checks a complete
+exchange table and [the release proof](Proof/Recursive/Activation.lean)
+uses the stored IDs and receiver frontiers at any consistent cut.
+[The checker bridge](Proof/Recursive/GuardReplay.lean) covers the
+recursive row decisions in a mixed progress log.
+
+[The real-run witness](Proof/Recursive/Witness.lean) composes all three
+operations with compute stages on eight ranks. It binds the 120 rows
+and 32 join words, then checks the declaration, message and release
+records. The [ledger](Proof/Recursive/ASSUMPTIONS.md) gives the exact
+boundaries. Run `./proofs/mutate-recursive.sh` separately for the
+first reverse stride.
+
+## Hierarchical AllReduce
+
+[The independent schedule](Proof/Hierarchy/Spec.lean) uses MPI 4.1
+§§6.7, 6.9.6 and 6.10.1 and the two-dimensional case of BlueConnect
+§3.2.3, Algorithm 1. [The data proof](Proof/Hierarchy/Data.lean)
+follows a contribution from a local scatter through the per-rail
+reduction and back to every rank. [The compiler proof](Proof/Hierarchy/Conformance.lean)
+connects dimension checks, physical placement, rank lookup, count,
+ordered emission and the two resolved predecessor runs. [Carrier](Proof/Hierarchy/Carrier.lean)
+checks the emitted endpoints with the rail locality decision and counts
+local and routed bytes. [The import proof](Proof/Hierarchy/Cover.lean)
+covers permutations of the indexed rows. [The cut proof](Proof/Hierarchy/Cut.lean)
+identifies the two underlying counters even at a change of dimension.
+
+[The real-run witness](Proof/Hierarchy/Witness.lean) covers a 2×4 group and
+a 3×1 group with 76 transfers, 19 compute stages and both inline tables.
+The test checks the actual images and 205 progress records. See the
+[ledger](Proof/Hierarchy/ASSUMPTIONS.md) for the boundaries. Run
+`./proofs/mutate-hierarchy.sh` separately to test a changed server peer.
+
 ## Collective stages
+
+The five algorithms selected by `Algorithm.standard` share this stage
+specification. Double-tree, recursive and hierarchical exchanges use the same names,
+host matching, IDs and join representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of
@@ -433,14 +500,15 @@ The [ledger](Proof/RoundRobin/ASSUMPTIONS.md) lists the admission
 conditions, PFC and storage contracts, and the boundary with credit and
 dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 
-## TCP congestion control
+## TCP congestion control and host actions
 
 The [controller proofs](Proof/Tcp/Control.lean) connect the
-[shipped Reno, NewReno and CUBIC controller](../executor/src/tcp.rs) to the
+[shipped Reno, NewReno, CUBIC and DCTCP controller](../executor/src/tcp.rs) to the
 [independent specification](Proof/Tcp/Spec.lean), written from RFC 5681,
-RFC 6582, RFC 9438 and RFC 6298. For every admitted controller state and
+RFC 6582, RFC 9438 and RFC 6298, and the [RFC 8257 specification](Proof/Tcp/Dctcp.lean).
+For every admitted controller state and
 every input word, a new ACK, a duplicate ACK followed by the recovery-point
-write on fast retransmit, a timeout followed by that write, and both
+write on fast retransmit, a timeout followed by that write, and all three
 constructors compute the specification's state exactly. `update_rto_ns`
 computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
 the exact radicand.
@@ -457,14 +525,32 @@ trimming a partly acknowledged one ([Ledger](Proof/Tcp/Ledger.lean)); and
 validation's checks in `validate/tcp.rs` accept exactly those domains and the
 finite-run bounds that fit 64 bits ([Admit](Proof/Tcp/Admit.lean)).
 
-CI checks [21 transition classes from three real runs](../tests/tcp_witness.rs):
-every recorded state is admitted, and the extracted controller replays each
-transition. It also checks [6 receivers and 54 ledgers from cuts of two real
-runs](../tests/tcp_stream_witness.rs) against the receiver and ledger
-domains and replays them through the extracted merge, ledger steps and
-validation checks. The [ledger](Proof/Tcp/ASSUMPTIONS.md) lists the domain,
-the map contract, the handler obligations and what the TCP row still needs.
-Run `./proofs/mutate-tcp.sh` for the semantic mutations.
+The [host specification](Proof/Tcp/Host.lean) connects these results to
+the [shipped TCP steps](../executor/src/scalar/tcp.rs). The proofs cover
+checkpoint seeding, sequence checks, first send, cumulative replies,
+duplicate and partial ACKs, retries, window filling, expiry and the order
+of publication and cancellation. [Runtime bounds](Proof/Tcp/Prefix.lean)
+charge attempts and timer installations against the validator's checked
+counts, including simultaneous arrivals and one stage opening.
+[LeanGuard replay](Proof/Tcp/Trace.lean) agrees with the controller
+states of a canonical fresh Reno and CUBIC log, including interleaved flows.
+The v1 checker excludes DCTCP because it lacks the ECN echo and observation
+state. [DCTCP host refinement](Proof/Tcp/DctcpHost.lean) relates those
+fields to the TCP handlers. [Feedback](Proof/Tcp/Feedback.lean) proves the
+handler selected by each admitted flow retains that mode and records the
+corresponding ACK input. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
+and changes one ECE bit to test sensitivity. Run `./proofs/mutate-dctcp.sh`
+to change the shipped window boundary and check rejection by the proof.
+
+CI checks [21 transition classes](../tests/tcp_witness.rs) and
+[two real sender launches and ACKs](../tests/tcp_witness/host.rs) from
+Scalar. It compares the ordered packets, sender, counters, timers and
+records with extracted steps. It also checks
+[6 receivers and 54 ledgers](../tests/tcp_stream_witness.rs) against
+their domains and replays the merge, ledger and validation checks.
+The [assumptions](Proof/Tcp/ASSUMPTIONS.md) give the exact boundaries,
+including table and queue bindings and the decision-1111 refusal.
+Run `./proofs/mutate-tcp.sh host` for the host mutations.
 
 ## Constant and rational rate sources
 
@@ -537,11 +623,37 @@ standard are listed in the file.
   specification and the shipped steps write passes LeanGuard's DCQCN row
   check (`tick_guarded`, `feedback_guarded`, `tick_record_guarded`,
   `feedback_record_guarded`).
+- [Admission](Proof/Dcqcn/Admission.lean) and
+  [Preserve](Proof/Dcqcn/Preserve.lean) derive and preserve the
+  [remaining grid budget](Proof/Dcqcn/CoverageSpec.lean). Pending
+  deadlines must lie within the stop. A frozen sender needs no deposit.
+- [Replay](Proof/Dcqcn/Replay.lean) and [Join](Proof/Dcqcn/Join.lean)
+  characterize controller continuity, tick spacing and the CNP join.
+  [Transport](Proof/Dcqcn/Transport.lean) and
+  [Dispatch](Proof/Dcqcn/Dispatch.lean) relate the witness checks to the
+  host specification, including the converse on a matching dispatch.
+- [ImageScan](Proof/Dcqcn/ImageScan.lean) proves which resident
+  occurrences count. [LiveFlows](Proof/Dcqcn/LiveFlows.lean) relates
+  the extracted marking scan to the reverse frame forecast.
+  [ReserveCut](Proof/Dcqcn/ReserveCut.lean) connects the dense counts
+  and the checked receiver sum to a fresh payload ID, including for
+  data in flight after the sender freezes.
+- [R2](Proof/Dcqcn/R2.lean) proves the extracted remaining ticks,
+  packet prefix and successor allocations against the rational bucket.
+  [Bounds](Proof/Dcqcn/Bounds.lean) proves the formulas and
+  [Capacity](Proof/Dcqcn/Capacity.lean) bounds adaptive sends by the
+  maximum-rate forecast. The library boundary is the individual
+  operations on `BigUint`.
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
-  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`. Run
-  `./proofs/mutate-dcqcn.sh` for the semantic mutations. The
-  [ledger](Proof/Dcqcn/ASSUMPTIONS.md) lists the premises, the reviewed
-  wiring and the open admission and remaining-tick items.
+  [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
+  [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the joint log and
+  forecast. It proves that the extracted validator accepts the initial
+  generator and a frozen sender at extreme credit.
+  [InventoryWitness](Proof/Dcqcn/InventoryWitness.lean) checks the
+  extracted forecasts and two revalidated cuts of the same run.
+  Run `./proofs/mutate-dcqcn.sh` for the semantic mutations.
+  The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
+  the precise domains, documented limits and reviewed wiring.
 
 ## Credit flow control
 
@@ -567,6 +679,46 @@ CI checks conservation on [three unedited Scalar cuts](../tests/credit_witness.r
 and runs the shipped return and release steps on their values.
 The [ledger](Proof/Credit/ASSUMPTIONS.md) lists the caller bindings and
 word premises. Run `./proofs/mutate-credit.sh` for the semantic mutations.
+
+## RoCE queue pairs
+
+[The specification](Proof/Roce/Spec.lean) describes Days' reliable
+byte stream, with one cumulative frontier, optional retransmission
+timeout and a pacing grid per pair. It lists the differences from the
+InfiniBand and RoCEv2 specifications. A replay spends credit and gets
+a fresh payload ID. Only a first transmission extends the emitted
+prefix. An equal NACK rewinds to the first outstanding byte.
+
+- [Opening](Proof/Roce/Opening.lean) checks the compiler's initial
+  sender, token, event and receiver. [Validation](Proof/Roce/Validated.lean)
+  and [Peer](Proof/Roce/Peer.lean) give the controller, inventory and
+  packet conditions on an admitted image.
+- [Pacing](Proof/Roce/HostTick.lean), [DATA](Proof/Roce/Delivery.lean),
+  [replies](Proof/Roce/HostFeedback.lean) and
+  [timeouts](Proof/Roce/HostTimeout.lean) relate the
+  [shipped host steps](../executor/src/scalar/qp.rs) to LeanGuard.
+  They cover controller phases, typed observations, cancellation and
+  [ordered timer requests](Proof/Roce/Timers.lean).
+  [Continuity](Proof/Roce/Continuity.lean) carries the local premises
+  across these steps. [Signal](Proof/Roce/Signal.lean) applies the
+  [controller refinements](Proof/Dcqcn/Transitions.lean) to a CE echo
+  and to settlement after a final ACK.
+- [Sender replay](Proof/Roce/ReplayRecord.lean) and
+  [receiver replay](Proof/Roce/ReceiverRow.lean) connect the logs to
+  the host results. The [transport witness](Proof/Roce/WitnessBinding.lean)
+  binds packets, deadlines and stored state to a dispatch.
+- [Reservation](Proof/Roce/Reservation.lean) bounds future sends, grid
+  restarts and timer installations using the validator's checked sums.
+  [CreditRoom](Proof/Roce/CreditRoom.lean) bounds each credit addition.
+  [Wake](Proof/Roce/Wake.lean) derives the ordinary queue bound used
+  by PFC.
+
+CI compares [seven Scalar dispatches](../tests/roce_witness.rs) with
+[the kernel witness](Proof/Roce/Witness.lean). The trace includes a
+window park, a live timeout, a cumulative reply that cancels its
+replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
+lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
+for the semantic mutations.
 
 ## Register a proof group
 
@@ -666,15 +818,21 @@ translates each registered set of roots. The [Rail roots](Proof/Rail/roots)
 include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink).
 The check rejects translation errors and external templates.
 
-Time and Endpoints both extract the four collective enums from
-`executor/src/image.rs`, and Seeded and Endpoints both extract
+Time and Endpoints both extract the four collective enums,
+`RoceCongestionControl` and `GeneratorStatus` from `executor/src/image.rs`
+and `EventKind` from `executor/src/event.rs`. Seeded and Endpoints both extract
 `RoutingSkew` from `executor/src/seeded_matrix.rs`. Aeneas gives their
 discriminant instances the same Lean names. [The extraction check](share-types.py)
 compares each pair of fresh declarations by Rust path, source start,
-representation (`u8` or `isize`) and ordered fieldless variants. It
+representation (`u8`, `u16` or `isize`) and ordered fieldless variants. It
 rejects any disagreement or unsupported syntax, then replaces only those
-five Endpoints definitions with aliases of the executor types and exports
-their constructors under the alias, so the compiler's matches resolve. The linked file records the SHA-256 of the raw compiler output.
+eight Endpoints definitions with aliases of the executor types and exports
+their constructors under the alias, so the compiler's matches resolve.
+An executor group that also extracts a stage identity shares the same four
+collective enums with Time. For the release predicate it also shares
+`StagePredecessors` after a byte comparison of the complete generated enum
+and its `FlowId` payload definition, including source spans. Each linked
+file records the SHA-256 of its own raw Aeneas output.
 
 The check extracts fresh Lean before building. When Rust changes, run
 `./proofs/extract.sh` to refresh the generated files and rerun the check.

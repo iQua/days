@@ -184,7 +184,7 @@ fn listed(keys: &PredecessorKeys, key: StageKey) -> bool {
 
 /// Appends `key`. (Two pushes rather than `vec!`, which the extraction does not model.)
 #[allow(clippy::vec_init_then_push)]
-fn push(keys: &mut PredecessorKeys, key: StageKey) {
+pub(super) fn push(keys: &mut PredecessorKeys, key: StageKey) {
     match keys {
         PredecessorKeys::None => *keys = PredecessorKeys::One(key),
         PredecessorKeys::One(first) => {
@@ -201,7 +201,7 @@ fn push(keys: &mut PredecessorKeys, key: StageKey) {
 /// Appends `key`; under `dedup` only when it is not already listed. Returns whether it was
 /// appended. Only a zero-send all-to-all rank's completion dedups: the ordinary paths name each
 /// group once, so their keys are distinct and they pay nothing.
-fn insert(keys: &mut PredecessorKeys, key: StageKey, dedup: bool) -> bool {
+pub(super) fn insert(keys: &mut PredecessorKeys, key: StageKey, dedup: bool) -> bool {
     if dedup && listed(keys, key) {
         return false;
     }
@@ -210,7 +210,7 @@ fn insert(keys: &mut PredecessorKeys, key: StageKey, dedup: bool) -> bool {
 }
 
 /// `bytes + more`, refused above `u64`.
-fn add(bytes: u64, more: u64) -> Result<u64, Overflow> {
+pub(super) fn add(bytes: u64, more: u64) -> Result<u64, Overflow> {
     match bytes.checked_add(more) {
         Some(sum) => Ok(sum),
         None => Err(Overflow),
@@ -355,6 +355,17 @@ pub(super) fn completion<G: Groups>(
             }
             Ok((local, inbound, bytes))
         }
+        CollectiveAlgorithm::RecursiveAllReduce
+        | CollectiveAlgorithm::RecursiveReduceScatter
+        | CollectiveAlgorithm::RecursiveAllGather => {
+            super::recursive::completion(semantic, ordinal, rank, dedup, waits)
+        }
+        CollectiveAlgorithm::HierarchicalAllReduce => {
+            super::hierarchy::completion(semantic, ordinal, rank, dedup, waits)
+        }
+        CollectiveAlgorithm::TreeAllReduce => {
+            super::trees::completion(semantic, ordinal, rank, dedup, waits)
+        }
         _ => ring_completion((semantic, layout), ordinal, rank, dedup, waits),
     }
 }
@@ -442,6 +453,10 @@ pub(super) struct Entries<'a, G: Groups> {
 }
 
 impl<G: Groups> stages::Entries<Overflow> for Entries<'_, G> {
+    fn overflow(&self) -> Overflow {
+        Overflow
+    }
+
     fn entry(&self, rank: u32) -> Result<Waits, Overflow> {
         entry(
             self.groups,

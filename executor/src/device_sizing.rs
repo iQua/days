@@ -449,7 +449,7 @@ pub(crate) fn roce_data_packet_estimate(
         .saturating_sub(generator.bytes_emitted))
     .div_ceil(mtu);
     let resend = (generator.bytes_emitted.saturating_sub(roce.snd_una)).div_ceil(mtu);
-    let ticks = crate::validate::roce_grid_ticks(image, generator, roce);
+    let ticks = crate::validate::roce_grid_ticks(image.stop_time_ns, generator, &roce);
     usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
 }
 
@@ -1535,10 +1535,12 @@ pub(crate) fn tcp_execution_transition_bound(
 fn tcp_encoded_window_segments(tcp: crate::TcpGenerator) -> usize {
     let outstanding = u64_segments(tcp.bytes_in_flight, tcp.mss_bytes);
     let (cwnd, slow_start_ceiling) = match tcp.control {
-        crate::TcpCongestionControl::Reno(state) => (
-            u64_segments(state.cwnd_bytes, state.mss_bytes),
-            u64_segments(state.ssthresh_bytes, state.mss_bytes),
-        ),
+        crate::TcpCongestionControl::Reno(state) | crate::TcpCongestionControl::Dctcp(state, _) => {
+            (
+                u64_segments(state.cwnd_bytes, state.mss_bytes),
+                u64_segments(state.ssthresh_bytes, state.mss_bytes),
+            )
+        }
         crate::TcpCongestionControl::Cubic(state) => (
             usize::try_from(state.cwnd_scaled.div_ceil(crate::CUBIC_WINDOW_SCALE))
                 .unwrap_or(usize::MAX),
@@ -2512,6 +2514,7 @@ mod tests {
                 target: NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![LinkId(0)],
                 reverse_route: vec![LinkId(1)],
             }],
@@ -2703,6 +2706,7 @@ mod tests {
                 target: NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![LinkId(0)],
                 reverse_route: vec![LinkId(1)],
             }],

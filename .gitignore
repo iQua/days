@@ -43,3 +43,9 @@ leanguard_corpus/**
 /proofs/Proof/Shortest/Types.lean
 /proofs/Proof/Time/Funs.lean
 /proofs/Proof/Time/RawTypes.lean
+/proofs/Proof/Hierarchy/Funs.lean
+/proofs/Proof/Hierarchy/Types.lean
+/proofs/Proof/Recursive/Funs.lean
+/proofs/Proof/Recursive/Types.lean
+/proofs/Proof/Trees/Funs.lean
+/proofs/Proof/Trees/Types.lean

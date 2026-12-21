@@ -1,0 +1,73 @@
+# The four seeded ranks route every token to a local expert. Their waits
+# on the tree pass through to tail, while host 4 waits only for start.
+seed = 26
+edges = [[0, 5], [1, 5], [2, 5], [3, 5], [4, 5]]
+hosts = [0, 1, 2, 3, 4]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "start"
+hosts = [0, 1, 2, 3, 4]
+duration_ns = 2000
+
+[[collective]]
+name = "odd"
+after = "start"
+issue_ordinal = 0
+stream = 1
+collective_type = "TreeAllReduce"
+flow_type = "TCP"
+flow_count = 5
+sources = [0, 1, 2, 3, 4]
+tree_channels = 2
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2001
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[collective]]
+name = "silent"
+after = ["start", "odd"]
+issue_ordinal = 0
+stream = 1
+collective_type = "AllToAll"
+flow_type = "TCP"
+flow_count = 4
+sources = [0, 1, 2, 3]
+
+[collective.alltoall]
+seed = 32
+matrix = 0
+group = 0
+transpose = false
+experts = 128
+topk = 1
+tokens = 1
+bytes_per_copy = 2
+skew = "Zipf1"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "tail"
+hosts = [0, 1, 2, 3, 4]
+after = ["silent", "start"]
+duration_ns = 500

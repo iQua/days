@@ -71,6 +71,8 @@ private structure GroupDecl where
   mtu : Nat
   seeded : Option SeededMatrix.Params
   pairBytes : Array Nat
+  tree : Tree.Layout
+  hierarchy : Hierarchy.Layout
 deriving Inhabited
 
 private inductive StagePos where
@@ -79,6 +81,23 @@ private inductive StagePos where
 deriving DecidableEq, Hashable, Repr
 
 instance : Inhabited StagePos := ⟨.compute 0 0⟩
+
+private def treePos (g : GroupDecl) (e : Tree.Edge) : StagePos :=
+  .collective g.id e.phase e.channel e.source (e.step g.hosts.size)
+
+private def recursivePos (g : GroupDecl) (e : Recursive.Edge) : StagePos :=
+  .collective g.id e.phase 0 e.rank e.step
+
+private def hierarchyPos (g : GroupDecl) (e : Recursive.Edge) : StagePos :=
+  .collective g.id e.phase g.hierarchy.channel e.rank e.step
+
+private def exchangeLast (g : GroupDecl) (a : Algorithm) (r : Nat) :
+    Option (StagePos × StagePos × Nat) :=
+  if a == .hierarchicalAllReduce then
+    (g.hierarchy.last r).map fun (s, t, b) => (hierarchyPos g s, hierarchyPos g t, b)
+  else
+    (Recursive.last a g.hosts.size g.totalBytes r).map fun (s, t, b) =>
+      (recursivePos g s, recursivePos g t, b)
 
 private structure DerivedStage where
   pos : StagePos
@@ -206,7 +225,8 @@ private def GroupDecl.ringChunk (g : GroupDecl) (alg : Algorithm) (phase : Phase
     ((owner * c + ch) * bytes, bytes)
   | _ => Collective.chunkBounds g.totalBytes n owner
 
-private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : Option Rail) :
+private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : Option Rail)
+    (flowCount : Nat) :
     Except String (Array GroupDecl × Std.HashMap String Nat) := do
   let header := "group_kind,group_id,name_hex,after_hex,hosts,sinks,channels,algorithm,chunk,transport,issue,stream,start_ns,duration_ns,total_bytes,mtu,seeded"
   let mut groups : Array GroupDecl := #[]
@@ -229,7 +249,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
     let chunk ← parseOpt parseChunkPolicy (← get "chunk")
     let transport ← get "transport"
     let issue ← parseOpt u64 (← get "issue")
-    let _ ← u64 (← get "stream")
+    let stream ← u64 (← get "stream")
     let startNs ← u64 (← get "start_ns")
     let durationNs ← u64 (← get "duration_ns")
     let totalBytes ← u64 (← get "total_bytes")
@@ -246,6 +266,8 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
     let mut channels : Array (Array Nat) := #[]
     let mut positions : Array (Array Nat) := #[]
     let mut pairBytes : Array Nat := #[]
+    let mut tree : Tree.Layout := {}
+    let mut hierarchy : Hierarchy.Layout := default
     match kind with
     | .compute =>
       require line (name.isSome && sinks.isEmpty && chRaw.isEmpty && alg.isNone && chunk.isNone &&
@@ -260,6 +282,29 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
       if a == .sendRecv then
         require line (n == 2 && sinks.isEmpty && chRaw.isEmpty && cp == .equalRemainderLast)
           "invalid send_recv group"
+      else if a == .hierarchicalAllReduce then
+        let some r := rail | throw "hierarchical group requires rail.csv"
+        let [[g, s]] := chRaw | throw "hierarchical group needs two dimensions"
+        hierarchy := ⟨r.gpusPerServer, g, s, totalBytes⟩
+        require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
+          stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && hierarchy.fits n && hierarchy.count ≤ flowCount &&
+          hierarchy.placement hosts) "invalid hierarchical group or rail placement"
+      else if a.isRecursive then
+        require line (kind == .collective && sinks.isEmpty && chRaw.isEmpty &&
+          cp == .equalRemainderLast && stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && Recursive.fits a n totalBytes &&
+          Recursive.count a n ≤ flowCount) "invalid recursive group"
+      else if a == .treeAllReduce then
+        let [[count]] := chRaw | throw "tree group needs one stripe count"
+        require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
+          stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && Tree.fits n count totalBytes &&
+          2 * (n - 1) * count ≤ flowCount)
+          "invalid tree group or stripe count"
+        let servers := hosts.map fun h => (rail.map fun r => h / r.gpusPerServer).getD h
+        let some layout := Tree.ofServers servers count | throw "tree server ranks are not contiguous"
+        tree := layout
       else if a == .allToAll then
         require line (sinks.isEmpty && chRaw.isEmpty && (cp == .uniformFloor || cp == .seeded))
           "invalid all_to_all group"
@@ -319,7 +364,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
         require line (!isLocalRing && durationNs == 0)
           "unfolded single-server ring or nonzero collective duration"
     return GroupDecl.mk line kind gid name after hosts hostRank sinks channels positions
-      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes
+      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes tree hierarchy
   for g in raw do
     match g.kind with
     | .collective =>
@@ -408,6 +453,24 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
             if !ls.contains pos then ls := ls.insert pos; l := pos :: l
           else
             if !is.contains pos then is := is.insert pos; ib := pos :: ib; b := b + pred.totalBytes
+        | .hierarchicalAllReduce | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+          if let some (ack, delivery, bytes) := exchangeLast pred alg r then
+            if !ls.contains ack then ls := ls.insert ack; l := ack :: l
+            if !is.contains delivery then
+              is := is.insert delivery
+              ib := delivery :: ib
+              b := b + bytes
+        | .treeAllReduce =>
+          for ch in [0:pred.tree.channels] do
+            for edge in pred.tree.sends ch r do
+              let pos := treePos pred edge
+              if !ls.contains pos then ls := ls.insert pos; l := pos :: l
+            if let some delivery := pred.tree.delivery ch r then
+              let pos := treePos pred delivery
+              if !is.contains pos then
+                is := is.insert pos
+                ib := pos :: ib
+                b := b + (chunkBounds pred.totalBytes pred.tree.channels ch).2
         | .allToAll =>
           let mut sends := false
           for s in [1:n] do
@@ -445,6 +508,41 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
   if b > Collective.maxU64 then throw "inbound dependency bytes exceed u64"
   return (l, ib, b)
 
+/-- Only a first exchange needs an external lookup. Accumulate in flow order
+and propagate that lookup's first failure. -/
+private def recursiveStages (g : GroupDecl) (alg : Algorithm) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let n := g.hosts.size
+  let mut stages := prior
+  for e in Recursive.stages alg n do
+    let src := g.hosts[e.rank]!
+    let dst := g.hosts[e.peer n]!
+    let (off, bytes) := e.chunk n g.totalBytes
+    let entry ← if (e.previous alg n).isNone then lookup src
+      else pure ([], [], 0)
+    let (acks, incoming, need) := e.gate alg n g.totalBytes (recursivePos g) entry
+    stages := stages.push ⟨recursivePos g e, src, dst, carrierFor src dst,
+      off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
+  return stages
+
+/-- Only the first send takes the group's entry. Derive the local timer
+or routed carrier from the same placement as the other collectives. -/
+private def hierarchyStages (g : GroupDecl) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let p := g.hierarchy
+  let mut stages := prior
+  for e in p.stages do
+    let src := g.hosts[e.rank]!
+    let dst := g.hosts[p.target e]!
+    let (off, bytes) := p.chunk e
+    let entry ← if (p.previous e).isNone then lookup src else pure ([], [], 0)
+    let (acks, incoming, need) := p.gate e (hierarchyPos g) entry
+    stages := stages.push ⟨hierarchyPos g e, src, dst, carrierFor src dst,
+      off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
+  return stages
+
 private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
     (rail : Option Rail) :
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
@@ -469,6 +567,27 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
       let carrierFor := fun src dst =>
         if (rail.map (sameServer · src dst)).getD false then "notify" else g.transport
       match alg with
+      | .hierarchicalAllReduce =>
+        stages ← hierarchyStages g carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
+      | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+        stages ← recursiveStages g alg carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
+      | .treeAllReduce =>
+        for r in [0:n] do
+          let src := g.hosts[r]!
+          let entry ← collectDeps groups named g.after src fuel
+          for ch in [0:g.tree.channels] do
+            let (off, sz) := chunkBounds g.totalBytes g.tree.channels ch
+            for edge in g.tree.sends ch r do
+              let dst := g.hosts[edge.target]!
+              let (atEntry, waits) := g.tree.waits edge
+              let (loc, inb, b) := if atEntry then entry else ([], [], 0)
+              let bytes := b + waits.length * sz
+              require g.line (bytes ≤ Collective.maxU64) "tree inbound join exceeds u64"
+              stages := stages.push ⟨treePos g edge, src, dst, carrierFor src dst,
+                off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu,
+                loc, waits.map (treePos g) ++ inb, bytes⟩
       | .allToAll =>
         for r in [0:n] do
           let src := g.hosts[r]!
@@ -556,6 +675,8 @@ private def phaseOrd : Phase → Nat
   | .allGather => 1
   | .allToAll => 2
   | .sendRecv => 3
+  | .reduce => 4
+  | .broadcast => 5
 
 private def algOrd : Algorithm → Nat
   | .ringAllReduce => 0
@@ -563,6 +684,11 @@ private def algOrd : Algorithm → Nat
   | .reduceScatter => 2
   | .allToAll => 3
   | .sendRecv => 4
+  | .treeAllReduce => 5
+  | .recursiveAllReduce => 6
+  | .recursiveReduceScatter => 7
+  | .recursiveAllGather => 8
+  | .hierarchicalAllReduce => 9
 
 private def chunkOrd : ChunkPolicy → Nat
   | .equalRemainderLast => 0
@@ -628,7 +754,7 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
       | none => none
       | some o =>
         step o fun _ =>
-        let hasShape (g : GroupDecl) := !g.channels.isEmpty || g.seeded.isSome
+        let hasShape (g : GroupDecl) := !g.channels.isEmpty || g.seeded.isSome || g.tree.channels > 0
         step (compare (if hasShape g1 then 1 else 0) (if hasShape g2 then 1 else 0)) fun _ =>
         let chCmp :=
           let c1 := g1.channels.toList.map Array.toList
@@ -642,6 +768,7 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
           | none, none => .eq | none, some _ => .lt | some _, none => .gt
           | some s1, some s2 => cmpList (seededOrdKey s1) (seededOrdKey s2)
         step seedCmp fun _ =>
+        step (compare g1.tree.channels g2.tree.channels) fun _ =>
         some (compare (g1.chunk.map chunkOrd |>.getD 0) (g2.chunk.map chunkOrd |>.getD 0))
   | _, _ => none
 
@@ -733,6 +860,19 @@ private def expectedTimerSender (s : DerivedStage) (phase : TimerPhase) : Sender
     ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
       d, p, 0, 0, 0, 0, 0⟩
 
+/-- Initial and released timers use the same host and descriptor checks. -/
+@[inline] private def timerMatches (e : Event) (p : Witness.Packet) (label : Stamp)
+    (srcLp flow deadline : Nat) (isNotify : Bool) (chunk : Nat) : Bool :=
+  let expectedKind := if isNotify then "stage_notify" else "data"
+  let expectedBytes := if isNotify then chunk else 0
+  e.kind == "pacing_timer" && e.key.time == deadline && e.key.phase == 1 &&
+    e.key.origin == srcLp && e.target == srcLp && p.stamp == label && p.flow == flow &&
+    p.kind == expectedKind && p.bytes == expectedBytes && !p.ce
+
+@[inline] private def deliveryMatches (c : Event) (srcLp dstLp arrival payload : Nat) : Bool :=
+  c.kind == "remote_arrival" && c.key.time == arrival && c.key.phase == 0 &&
+    c.key.origin == srcLp && c.target == dstLp && c.payload == payload && c.hop.isNone
+
 private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap Nat DerivedStage)
     (hostToLp : Std.HashMap Nat Nat) : Except String Unit := do
   -- Index initial events by flow for compute/notify stages.
@@ -784,11 +924,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
         else
           let [e] := evs | throw s!"root {s.carrier} stage {f} missing initial pacing_timer"
           let some p := t.packets.get? e.payload | throw s!"missing initial packet for {f}"
-          let expectedKind := if isNotify then "stage_notify" else "data"
-          let expectedBytes := if isNotify then s.chunk else 0
-          unless e.kind == "pacing_timer" && e.key.time == deadline && e.key.phase == 1 &&
-              e.key.origin == srcLp && e.target == srcLp && p.stamp == .initial &&
-              p.flow == f && p.kind == expectedKind && p.bytes == expectedBytes && !p.ce do
+          unless timerMatches e p .initial srcLp f deadline isNotify s.chunk do
             throw s!"root {s.carrier} stage {f} initial timer disagrees with lowering"
           allocatedPackets := allocatedPackets + 1
           pure (TimerPhase.armed deadline e.payload)
@@ -831,11 +967,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
               | throw s!"line {line}: activated {s.carrier} {f} must emit one pacing_timer"
             expectedChildren := expectedChildren.erase f
             let some p := t.packets.get? c.payload | throw "missing timer packet"
-            let expectedKind := if isNotify then "stage_notify" else "data"
-            let expectedBytes := if isNotify then s.chunk else 0
-            require line (c.kind == "pacing_timer" && c.key.time == deadline && c.key.phase == 1 &&
-              c.key.origin == srcLp && c.target == srcLp && p.stamp == label && p.flow == f &&
-              p.kind == expectedKind && p.bytes == expectedBytes && !p.ce)
+            require line (timerMatches c p label srcLp f deadline isNotify s.chunk)
               s!"activated {s.carrier} {f} pacing_timer disagrees with lead"
             allocatedPackets := allocatedPackets + 1
             pure (TimerPhase.armed deadline c.payload)
@@ -862,9 +994,7 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
               let [c] := expectedChildren.getD f []
                 | throw s!"line {line}: notify {f} must emit one remote_arrival"
               expectedChildren := expectedChildren.erase f
-              require line (c.kind == "remote_arrival" && c.key.time == arrival &&
-                c.key.phase == 0 && c.key.origin == srcLp && c.target == dstLp &&
-                c.payload == payload && c.hop.isNone)
+              require line (deliveryMatches c srcLp dstLp arrival payload)
                 s!"notify {f} remote_arrival disagrees with lane={s.lane}"
               pure (TimerPhase.inFlight arrival payload)
             else
@@ -920,7 +1050,7 @@ def check (t : Trace) (routingCsv flowsCsv linksCsv groupsCsv messagesCsv railCs
       unless gps == r.gpusPerServer do
         throw "rail.csv gpus_per_server disagrees with routing.csv"
     | _ => throw "invalid SpectrumX topology_params in routing.csv"
-  let (groups, named) ← parseGroups groupsCsv hostToLp rail
+  let (groups, named) ← parseGroups groupsCsv hostToLp rail manifestFlows.size
   let (derived, lanes) ← deriveStages groups named rail
   unless derived.size ≤ manifestFlows.size do
     throw s!"derived stages {derived.size} exceed routing manifest flows {manifestFlows.size}"

@@ -113,9 +113,9 @@ impl HostState {
     /// Whether the stage table has one of its two accepted shapes: empty, or one entry per
     /// generator with at least one stage.
     pub fn stages_are_canonical(&self) -> bool {
-        self.stages.is_empty()
-            || (self.stages.len() == self.generators.len()
-                && self.stages.iter().any(Option::is_some))
+        canonical_stages(self.generators.len(), self.stages.len(), || {
+            self.stages.iter().any(Option::is_some)
+        })
     }
 
     /// Host-link PFC egress state, or `None` when the host has no PFC state or uses hop-by-hop
@@ -545,7 +545,7 @@ pub struct SwitchState {
     pub departed_packets: u64,
 }
 
-/// Stable endpoints and canonical directed route for one open-loop flow.
+/// Stable endpoints and canonical directed routes for one flow.
 #[derive(Clone, Eq, PartialEq)]
 pub struct FlowDescriptor {
     pub id: FlowId,
@@ -558,6 +558,8 @@ pub struct FlowDescriptor {
     /// Equal to `priority` unless a DCQCN or RoCE flow names another class; every other packet of
     /// the flow, TCP ACKs included, uses `priority` (see [`Self::packet_priority`]).
     pub feedback_priority: u8,
+    /// Echo each data segment's CE bit in its ACK (RFC 8257 §3.2).
+    pub dctcp: bool,
     /// Canonical data-packet route from source to target.
     pub route: Vec<LinkId>,
     /// Canonical feedback-packet route from target back to source.
@@ -577,6 +579,9 @@ impl fmt::Debug for FlowDescriptor {
         // Omit the default feedback priority to preserve the frozen image bytes.
         if self.feedback_priority != self.priority {
             debug.field("feedback_priority", &self.feedback_priority);
+        }
+        if self.dctcp {
+            debug.field("dctcp", &self.dctcp);
         }
         debug
             .field("route", &self.route)
@@ -671,6 +676,16 @@ pub enum CollectiveAlgorithm {
     AllToAll = 3,
     /// One message from the group's rank 0 to its rank 1.
     SendRecv = 4,
+    /// Paired reduction and broadcast trees, one stripe per channel.
+    TreeAllReduce = 5,
+    /// Recursive halving followed by recursive doubling.
+    RecursiveAllReduce = 6,
+    /// Recursive halving in bit-reversed block order.
+    RecursiveReduceScatter = 7,
+    /// Reverse exchanges from one rank-ordered block per participant.
+    RecursiveAllGather = 8,
+    /// Local scatter, one AllReduce per rail and local gather.
+    HierarchicalAllReduce = 9,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -683,6 +698,10 @@ pub enum CollectivePhase {
     AllToAll = 2,
     /// A send/recv's one phase.
     SendRecv = 3,
+    /// Toward the tree root. The step is the cyclic distance to the parent.
+    Reduce = 4,
+    /// From the root. A different distance identifies each child.
+    Broadcast = 5,
 }
 
 /// Chunk partition policy retained explicitly in every stage image.
@@ -708,6 +727,12 @@ pub enum CollectiveChannelPolicy {
     AllPairs = 2,
     /// The one pair rank 0 to rank 1 (a send/recv).
     Pair = 3,
+    /// Even and odd channels use complementary trees of the same nodes.
+    Tree = 4,
+    /// One logical channel. The exchange distance selects the peer.
+    Recursive = 5,
+    /// One channel with physical and participating widths in its high and low halves.
+    Hierarchy = 6,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.
@@ -820,7 +845,8 @@ impl StageDependencies {
 pub struct CollectiveStageIdentity {
     pub collective_id: u64,
     pub algorithm: CollectiveAlgorithm,
-    /// The channel (ring) this stage runs on; 0 for a single-ring collective.
+    /// The channel this stage runs on. A single ring uses zero. A hierarchy
+    /// carries the physical server width and selected lane count here.
     pub channel: u32,
     pub group_size: u32,
     pub declared_total_bytes: u64,
@@ -1184,7 +1210,8 @@ pub struct PacketDescriptor {
     pub id: PayloadId,
     pub flow: FlowId,
     pub size_bytes: u64,
-    /// Congestion-experienced bit carried unchanged across every hop.
+    /// CE on data, or the end-to-end ECE echo on a DCTCP ACK. The kind distinguishes
+    /// the two. A pure ACK is always Not-ECT and a queue cannot mark it.
     pub ecn_marked: bool,
     pub kind: PacketKind,
 }
@@ -1493,7 +1520,9 @@ pub struct SimulationImage {
     pub stage_joins: Vec<FlowId>,
     /// Seeded all-to-all parameters in ascending collective ID order. The stages carry the
     /// matrix byte counts, and LeanGuard recomputes each pair's count from the parameters in
-    /// the progress certificate. Empty without allocation if there is no seeded all-to-all.
+    /// the progress certificate. Tree images retain matrices with only self copies,
+    /// which can propagate waits without emitting a stage. Empty without allocation
+    /// if there is no seeded all-to-all.
     pub seeded_all_to_alls: Vec<SeededCollective>,
     /// Nonzero issue streams by stage group, in ascending operation order. At each host,
     /// sizing counts the widest operation on each stream once. The table stays empty without
@@ -1548,6 +1577,10 @@ impl fmt::Debug for SimulationImage {
         }
         debug.finish()
     }
+}
+
+fn canonical_stages(generators: usize, slots: usize, occupied: impl FnOnce() -> bool) -> bool {
+    slots == 0 || (slots == generators && occupied())
 }
 
 #[cfg(test)]

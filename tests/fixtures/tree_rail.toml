@@ -1,0 +1,41 @@
+# Three nodes with two local ranks apiece. The order on each server is explicit.
+seed = 26
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 400
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+collective_type = "TreeAllReduce"
+flow_type = "TCP"
+flow_count = 6
+sources = [1, 0, 4, 5, 3, 2]
+
+[collective.traffic]
+initial_delay = 0.000001
+size = 5003
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

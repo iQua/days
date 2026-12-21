@@ -38,17 +38,17 @@ def other : PfcIngressState :=
     class3 1000#u64, class3 0#u64, flags false⟩
 
 def flowA : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 2#u64, 3#u8, 3#u8,
+  ⟨0#u64, 0#u64, 2#u64, 3#u8, 3#u8, false,
     alloc.vec.Vec.from [0#u64, 5#u64, 14#u64, 15#u64, 8#u64] (by scalar_tac),
     alloc.vec.Vec.from [2#u64, 9#u64, 17#u64, 12#u64, 4#u64] (by scalar_tac)⟩
 
 def flowB : FlowDescriptor :=
-  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8,
+  ⟨1#u64, 1#u64, 2#u64, 0#u8, 0#u8, false,
     alloc.vec.Vec.from [1#u64, 7#u64, 14#u64, 15#u64, 8#u64] (by scalar_tac),
     alloc.vec.Vec.from [2#u64, 9#u64, 17#u64, 13#u64, 6#u64] (by scalar_tac)⟩
 
 def flowC : FlowDescriptor :=
-  ⟨2#u64, 3#u64, 2#u64, 3#u8, 3#u8,
+  ⟨2#u64, 3#u64, 2#u64, 3#u8, 3#u8, false,
     alloc.vec.Vec.from [3#u64, 11#u64, 15#u64, 8#u64] (by scalar_tac),
     alloc.vec.Vec.from [2#u64, 9#u64, 16#u64, 10#u64] (by scalar_tac)⟩
 

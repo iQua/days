@@ -329,6 +329,7 @@ def trafficOf (t : List Nat) : Option Traffic :=
       | 0 => some .constant
       | 1 => some .reno
       | 2 => some .cubic
+      | 6 => some .dctcp
       | 3 => some (.dcqcn (dcqcnOf rest))
       | 4 => some (.roce ⟨.dcqcn (dcqcnOf rest), rest[14]!, rest[15]!, rest[16]!, rest[17]! = 1,
           rest[18]!, rest[19]!, rest[20]! = 1⟩)
@@ -404,6 +405,7 @@ def rTraffic (t : List Nat) (i : Nat) : TrafficKey where
     | 0 => .Constant
     | 1 => .Tcp .Reno
     | 2 => .Tcp .Cubic
+    | 6 => .Tcp .Dctcp
     | 3 => .Dcqcn (rDcqcn (t.drop 6))
     | _ => .Roce (w64 i)
 
@@ -411,6 +413,8 @@ def rPhase : Nat → RustEndpoints.days_executor.image.CollectivePhase
   | 0 => .ReduceScatter
   | 1 => .AllGather
   | 2 => .AllToAll
+  | 4 => .Reduce
+  | 5 => .Broadcast
   | _ => .SendRecv
 
 def rPairing : Nat → RustEndpoints.topos.build.PairingPolicy

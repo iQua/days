@@ -119,7 +119,7 @@ def collectiveKey (r : GroupRow) : CollectiveProof.Key where
   «name» := some r.label
   after := afterOf r.after
   shape := if r.chunk = 2 then
-    some { channels := vec [], seeded := some (matrix (if r.label = "d1" then 1 else 2)) }
+    some (.Seeded (matrix (if r.label = "d1" then 1 else 2)))
     else none
   chunk := match r.chunk with
     | 0 => .EqualRemainderLast
@@ -175,11 +175,13 @@ theorem coll_ok_of (r : GroupRow)
     (hch : channelsOf (collectiveKey r) = [])
     (hhosts : ulist (collectiveKey r).sources.val = r.hosts)
     (ha : afterNamesOf (collectiveKey r).after = r.after)
-    (hpairs : AllToAllProof.vals (alloc.vec.Vec.deref (layoutOf r).pair_bytes) = r.pairs) :
+    (hpairs : AllToAllProof.vals (alloc.vec.Vec.deref (layoutOf r).pair_bytes) = r.pairs)
+    (hstd : (collectiveOf r).algorithm.standard = true) :
     CollOk (groupOf r) (collectiveOf r) (collectiveKey r) (layoutOf r) (w64 r.total) := by
   refine ⟨admitted_of_admits _ _ r.pairs rfl (hspec ▸ hadm) (by omega) hlen (by simp [hch])
     ((Nat.mul_le_mul hsmall hsmall).trans (le_trans (by decide) usize_ge)), hspec, ?_, hhosts, ha,
-    fun _ => hpairs, hadm.2.2.2.2.2.2.2.1⟩
+    fun _ => hpairs, hadm.2.2.2.2.2.2.2.1, fun h => by rw [h] at hstd; contradiction,
+    fun _ h => by rw [h] at hstd; contradiction, fun h => by rw [h] at hstd; contradiction⟩
   rw [hspec]
   exact identity_agrees _ _ _ hch _ rfl rfl
 

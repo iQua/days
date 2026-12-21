@@ -83,12 +83,18 @@ pub(super) fn groups_csv(
         let Termination::Bytes(total) = group.traffic.termination else {
             unreachable!("collectives require byte termination")
         };
-        let channels = group
-            .channels()
-            .iter()
-            .map(|ranks| list(ranks))
-            .collect::<Vec<_>>()
-            .join("|");
+        let channels = match group.shape.as_deref() {
+            Some(super::CollectiveShapeKey::Trees { channels, .. }) => channels.to_string(),
+            Some(super::CollectiveShapeKey::Hierarchy(grid)) => {
+                format!("{};{}", grid.local, grid.servers)
+            }
+            _ => group
+                .channels()
+                .iter()
+                .map(|ranks| list(ranks))
+                .collect::<Vec<_>>()
+                .join("|"),
+        };
         let issue = group
             .issue_order
             .checked_sub(1)

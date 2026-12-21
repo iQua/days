@@ -31,6 +31,7 @@ def kindOf (rs : List RoceTrafficKey) : TrafficKind → Option Kind
   | .Constant => some .constant
   | .Tcp .Reno => some .reno
   | .Tcp .Cubic => some .cubic
+  | .Tcp .Dctcp => some .dctcp
   | .Dcqcn d => some (.dcqcn (dcqcnOf d))
   | .Roce i => rs[i.val]?.map (.roce ∘ roceOf)
 
@@ -50,6 +51,8 @@ def phaseOf : RustEndpoints.days_executor.image.CollectivePhase → Nat
   | .AllGather => 1
   | .AllToAll => 2
   | .SendRecv => 3
+  | .Reduce => 4
+  | .Broadcast => 5
 
 /-- The key of a flow that crosses the fabric (every key but a compute stage), with the
 collective table `cs` and the RoCE table `rs`. -/

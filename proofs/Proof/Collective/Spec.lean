@@ -1,4 +1,6 @@
 import Proof.Seeded.Spec
+import Proof.Recursive.Spec
+import Proof.Hierarchy.Spec
 
 /-!
 # The stages of one collective, as Days lowers it
@@ -79,13 +81,24 @@ inductive Algorithm
   | allReduce
   | allToAll
   | sendRecv
+  | treeAllReduce
+  | recursive (op : RecursiveSpec.Op)
+  | hierarchy
   deriving DecidableEq, Repr
+
+/-- The algorithms whose stages are specified in this file. The other schedules
+and their admission rules are specified in `Proof.Trees.Spec`, `Proof.Recursive.Spec` and `Proof.Hierarchy.Spec`. -/
+def Algorithm.standard : Algorithm → Bool
+  | .allGather | .reduceScatter | .allReduce | .allToAll | .sendRecv => true
+  | .treeAllReduce | .recursive _ | .hierarchy => false
 
 inductive Phase
   | reduceScatter
   | allGather
   | allToAll
   | sendRecv
+  | reduce
+  | broadcast
   deriving DecidableEq, Repr
 
 /-- How a collective divides its declared total into messages. -/
@@ -96,12 +109,15 @@ inductive Chunk
   deriving DecidableEq, Repr
 
 /-- Which messages a collective sends: one ring in rank order, explicit channel rings, every
-ordered pair, or one pair. -/
+ordered pair, one pair, a pair of trees, a recursive exchange or a two-dimensional ring. -/
 inductive Pattern
   | ringNext
   | channels
   | allPairs
   | pair
+  | tree
+  | recursive
+  | hierarchy
   deriving DecidableEq, Repr
 
 /-- The ring phases, in order. -/
@@ -109,9 +125,13 @@ def Algorithm.phases : Algorithm → List Phase
   | .allReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
   | .allGather => [.allGather]
-  | .allToAll | .sendRecv => []
+  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ | .hierarchy => []
 
 def Algorithm.ring (a : Algorithm) : Bool := !a.phases.isEmpty
+
+theorem Algorithm.standard_of_ring {a : Algorithm} (h : a.phases ≠ []) :
+    a.standard = true := by
+  cases a <;> simp_all [Algorithm.phases, Algorithm.standard]
 
 /-- Ring steps per channel, `n − 1` per phase; one exchange round for an all-to-all
 (`CollectiveShape::steps` sizes the AICB adapter's rings with this). -/
@@ -122,7 +142,9 @@ def steps (a : Algorithm) (n : Nat) : Nat :=
 
 /-- One collective, as lowering sees it after admission. `channels` lists explicit rings as rank
 orders; `[]` is one ring in declared rank order. `pairs` holds an all-to-all's row-major bytes
-per ordered pair. -/
+per ordered pair. For a tree it holds the channel count followed by the node heads,
+as decoded by `DependencySpec.treeProfile`. For a hierarchy it holds the two
+dimensions followed by the physical server width. -/
 structure Collective where
   algorithm : Algorithm
   n : Nat
@@ -144,6 +166,9 @@ def Collective.pattern (C : Collective) : Pattern :=
   match C.algorithm with
   | .allToAll => .allPairs
   | .sendRecv => .pair
+  | .treeAllReduce => .tree
+  | .recursive _ => .recursive
+  | .hierarchy => .hierarchy
   | _ => if C.channels = [] then .ringNext else .channels
 
 /-! ## Rings -/
@@ -263,7 +288,7 @@ def pairStages (C : Collective) : List Stage :=
     (SeededSpec.sends C.pairs C.n r).map fun (r, s, t, b) =>
       ⟨⟨.allToAll, 0, r, s⟩, t, 0, b, .entry⟩
 
-/-- Every stage of `C`, in expansion order. -/
+/-- Every stage of a standard algorithm in expansion order. -/
 def stages (C : Collective) : List Stage :=
   if C.n ≤ 1 ∨ C.total = 0 then []
   else match C.algorithm with
@@ -281,7 +306,7 @@ def uniformPairs (S n : Nat) : List Nat :=
 /-- Whether `ring` orders exactly the ranks `0 … n − 1`. -/
 def orders (n : Nat) (ring : List Nat) : Prop := ring.Perm (List.range n)
 
-/-- The declared shape rules: rank counts per algorithm, channels only on rings and each a
+/-- Declared shape rules for standard algorithms: rank counts, channels only on rings and each a
 permutation of the ranks, several channels only under `UniformFloor`, a seeded size only on an
 all-to-all, at least `n` bytes except for a seeded all-to-all, and at least one byte per
 message. -/

@@ -226,6 +226,10 @@ fn lowering_heap_use(ranks: u64) -> HeapUse {
 }
 
 fn lowering_heap_use_of(ranks: u64, path: PathBuf) -> HeapUse {
+    stage_heap_use(ranks, path, stages(ranks))
+}
+
+fn stage_heap_use(ranks: u64, path: PathBuf, expected: u64) -> HeapUse {
     let baseline = LIVE_BYTES.with(Cell::get);
     PEAK_BYTES.with(|peak| peak.set(baseline));
     let allocated_before = ALLOCATED_BYTES.with(Cell::get);
@@ -241,7 +245,7 @@ fn lowering_heap_use_of(ranks: u64, path: PathBuf) -> HeapUse {
         .flat_map(|state| &state.stages)
         .flatten()
         .count() as u64;
-    assert_eq!(generators, stages(ranks), "{ranks} ranks: stage count");
+    assert_eq!(generators, expected, "{ranks} ranks: stage count");
     drop(image);
     HeapUse {
         allocations,
@@ -403,5 +407,84 @@ fn serial_route_lowering_is_the_compile_config_image() {
             production == measured,
             "{ranks} ranks: the serial-route image differs from compile_config's"
         );
+    }
+}
+
+/// Two complementary trees cost four messages per non-root rank. Eight times as many
+/// ranks must stay well below the quadratic cost of copying a rank order per stage.
+#[test]
+fn tree_lowering_heap_scales_linearly_in_ranks() {
+    let heap = |n| {
+        let path = ring_all_reduce_scenario("tree-heap", n);
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("RingAllReduce", "TreeAllReduce");
+        let lines: Vec<_> = text.lines().filter(|l| !l.starts_with("sinks =")).collect();
+        fs::write(&path, lines.join("\n")).unwrap();
+        stage_heap_use(n, path, 4 * (n - 1))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("tree {label} {a} -> {b}");
+        assert!(b <= 16 * a, "tree {label} {a} -> {b}");
+    }
+}
+
+/// Eight times as many ranks and 8/5 as many exchanges per rank.
+#[test]
+fn recursive_lowering_heap_scales_with_exchange_count() {
+    let heap = |n: u64| {
+        let path = ring_all_reduce_scenario("recursive-heap", n);
+        let toml = fs::read_to_string(&path)
+            .unwrap()
+            .replace("RingAllReduce", "RecursiveAllReduce");
+        let lines: Vec<_> = toml.lines().filter(|l| !l.starts_with("sinks =")).collect();
+        fs::write(&path, lines.join("\n")).unwrap();
+        stage_heap_use(n, path, 2 * n * u64::from(n.ilog2()))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("recursive {label} {a} -> {b}");
+        assert!(b <= 20 * a, "recursive {label} {a} -> {b}");
+    }
+}
+
+/// Four lanes on 8 and 64 servers. Limit heap growth per transfer in
+/// particular to catch any clone of a rank list in the inner loop.
+#[test]
+fn hierarchical_lowering_heap_scales_with_transfer_count() {
+    let heap = |n| {
+        let path = ring_all_reduce_scenario("hierarchical-heap", n);
+        let servers = n / 4;
+        let text = include_str!("fixtures/hierarchy_rail.toml")
+            .replace("gpus = 8", &format!("gpus = {n}"))
+            .replace("gpus_per_server = 2", "gpus_per_server = 4")
+            .replace("nics_per_asw = 2", "nics_per_asw = 8")
+            .replace("flow_count = 8", &format!("flow_count = {n}"))
+            .replace("size = 8000", &format!("size = {}", n * 1000))
+            .replace("[2, 4]", &format!("[4, {servers}]"));
+        fs::write(&path, text).unwrap();
+        stage_heap_use(n, path, 2 * n * (3 + servers - 1))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("hierarchical {label} {a} -> {b}");
+        // 52.8 times as many stages. Allow 25% extra per stage.
+        assert!(b <= 66 * a, "hierarchical {label} {a} -> {b}");
     }
 }

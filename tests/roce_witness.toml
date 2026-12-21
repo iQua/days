@@ -1,0 +1,45 @@
+# A marked two-packet pair. The first timeout (30 us) precedes its ACK
+# (34.048 us). The ACK overtakes the rewind before the next grid point.
+seed = 42
+edges = [[0, 1], [1, 2]]
+hosts = [0, 2]
+duration = 0.0002
+
+[switch]
+port_rate = 1000000000
+capacity = 1000
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 1000000
+ecn = { kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }
+
+[link]
+propagation_ns = 0
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1500
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.5
+ai_rate_gbps = 0.25
+hai_rate_gbps = 0.25
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 1000
+rp_timer_ns = 5000
+pacing_interval_ns = 50000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 30000
+window_bytes = 1000
+variable_window = true

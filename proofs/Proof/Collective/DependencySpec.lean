@@ -1,4 +1,4 @@
-import Proof.Collective.Spec
+import Proof.Trees.Spec
 
 /-!
 # Stage groups: the `after` rules, and what each stage waits for
@@ -149,12 +149,81 @@ def rankOf (q : Group) (h : Nat) : Nat := q.hosts.idxOf h
 def lastPhase (C : Collective) : Phase := C.algorithm.phases.getD (C.algorithm.phases.length - 1)
   .allGather
 
+/-- For trees the schedule-specific payload is the channel count followed
+by the ranks at the heads of the nodes, in declared order. -/
+def treeProfile (C : Collective) : TreeSpec.Profile :=
+  ⟨C.n, C.pairs.drop 1, C.pairs.headD 0, C.total⟩
+
+def treePosition (p : TreeSpec.Profile) (e : TreeSpec.Edge) : Position :=
+  ⟨if e.down then .broadcast else .reduce, e.channel, e.source p, e.step p⟩
+
+/-- Per stripe, a non-root sends to its parent. Every rank sends to all its
+children. Only a non-root waits to receive the result. -/
+def treeSentOn (p : TreeSpec.Profile) (k r : Nat) : List TreeSpec.Edge :=
+  (if TreeSpec.parent p k r = r then [] else [⟨false, k, r⟩]) ++
+    (TreeSpec.children p k r).map (TreeSpec.Edge.mk true k)
+
+def treeReceivedOn (p : TreeSpec.Profile) (k r : Nat) : List TreeSpec.Edge :=
+  if TreeSpec.parent p k r = r then [] else [⟨true, k, r⟩]
+
+def treeSentAt (name : String) (C : Collective) (r : Nat) : List Key :=
+  let p := treeProfile C
+  if r < C.n then
+    (List.range p.channels).flatMap fun k =>
+      (treeSentOn p k r).map fun e => .stage name (treePosition p e)
+  else []
+
+def treeReceivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
+  let p := treeProfile C
+  if r < C.n then
+    (List.range p.channels).flatMap fun k =>
+      (treeReceivedOn p k r).map fun e => (.stage name (treePosition p e), (e.stripe p).2)
+  else []
+
+/-- The recursive group has one final ACK and the opposite delivery. -/
+def recursivePosition (e : RecursiveSpec.Edge) : Position :=
+  ⟨if e.gather then .allGather else .reduceScatter, 0, e.rank, e.step⟩
+
+def recursiveSentAt (name : String) (p : RecursiveSpec.Profile) (r : Nat) : List Key :=
+  match RecursiveSpec.last p r with
+  | some (e, _) => [.stage name (recursivePosition e)]
+  | none => []
+
+def recursiveReceivedAt (name : String) (p : RecursiveSpec.Profile) (r : Nat) : List (Key × Nat) :=
+  match RecursiveSpec.last p r with
+  | some (_, e) => [(.stage name (recursivePosition e), (e.chunk p).2)]
+  | none => []
+
+/-- The final ring of a hierarchy is local unless there is just one lane. -/
+def hierarchyProfile (C : Collective) : HierarchySpec.Profile :=
+  ⟨C.pairs[0]?.getD 0, C.pairs[1]?.getD 0, C.total⟩
+
+def hierarchyStride (C : Collective) : Nat := C.pairs[2]?.getD 0
+
+def hierarchyPosition (p : HierarchySpec.Profile) (stride : Nat) (e : HierarchySpec.Edge) :
+    Position :=
+  ⟨if e.gather then .allGather else .reduceScatter, p.channel stride, e.rank, e.step⟩
+
+def hierarchySentAt (name : String) (p : HierarchySpec.Profile) (stride r : Nat) : List Key :=
+  match HierarchySpec.last p r with
+  | some (e, _) => [.stage name (hierarchyPosition p stride e)]
+  | none => []
+
+def hierarchyReceivedAt (name : String) (p : HierarchySpec.Profile) (stride r : Nat) :
+    List (Key × Nat) :=
+  match HierarchySpec.last p r with
+  | some (_, e) => [(.stage name (hierarchyPosition p stride e), (e.chunk p).2)]
+  | none => []
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
   | .allToAll => (SeededSpec.sends C.pairs C.n r).map fun (r, s, _, _) =>
       .stage name ⟨.allToAll, 0, r, s⟩
   | .sendRecv => if r = 0 then [.stage name ⟨.sendRecv, 0, 0, 1⟩] else []
+  | .treeAllReduce => treeSentAt name C r
+  | .recursive op => recursiveSentAt name ⟨op, C.n, C.total⟩ r
+  | .hierarchy => hierarchySentAt name (hierarchyProfile C) (hierarchyStride C) r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -164,6 +233,9 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
   | .allToAll => (SeededSpec.receipts C.pairs C.n r).map fun (src, s, _, b) =>
       (.stage name ⟨.allToAll, 0, src, s⟩, b)
   | .sendRecv => if r = 1 then [(.stage name ⟨.sendRecv, 0, 0, 1⟩, C.total)] else []
+  | .treeAllReduce => treeReceivedAt name C r
+  | .recursive op => recursiveReceivedAt name ⟨op, C.n, C.total⟩ r
+  | .hierarchy => hierarchyReceivedAt name (hierarchyProfile C) (hierarchyStride C) r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

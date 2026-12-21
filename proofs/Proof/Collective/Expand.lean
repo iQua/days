@@ -67,15 +67,8 @@ theorem vec_index_usize_u64 (v : alloc.vec.Vec U64) (i : Usize) (h : i.val < v.l
 theorem channels_spec (semantic : Key) :
     ∃ sl, scenario.compile.CollectiveKey.channels semantic = ok sl ∧
       (sl.val = [] ↔ channelsOf semantic = []) := by
-  cases h : semantic.shape with
-  | none =>
-    refine ⟨Array.to_slice (Std.Array.empty (alloc.vec.Vec U32)),
-      by simp [scenario.compile.CollectiveKey.channels, h], ?_⟩
-    simp [channelsOf, h, Array.to_slice, Std.Array.empty]
-  | some shape =>
-    refine ⟨alloc.vec.Vec.deref shape.channels,
-      by simp [scenario.compile.CollectiveKey.channels, h], ?_⟩
-    simp [channelsOf, h, alloc.vec.Vec.deref]
+  obtain ⟨sl, hsl, hv⟩ := channels_view semantic
+  exact ⟨sl, hsl, by rw [← hv]; simp⟩
 
 /-- `stage` builds the flow that encodes a spec stage from its words. -/
 theorem stage_spec (semantic : Key) (S : U64) (hS : semantic.traffic.termination = .Bytes S)
@@ -105,6 +98,7 @@ documented limits of `2^31` ranks and channels, one source per rank, a layout th
 spec and at least one byte per message. -/
 structure Ready (semantic : Key) (layout : Layout) (stamp : Stamp) (S : U64) (pairs : List Nat) :
     Prop where
+  standard : (algOf semantic.algorithm).standard = true
   bytes : semantic.traffic.termination = .Bytes S
   size : stamp.group_size.val = semantic.flow_count.val
   small : semantic.flow_count.val ≤ 2 ^ 31
@@ -934,6 +928,7 @@ theorem expand_refines {T1 : Type} (EntriesInst : scenario.compile.stages.Entrie
       simpa [specOf] using small
     simp only [Expands, small, ↓reduceIte]
     cases ha : semantic.algorithm with
+    | TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce => have := hR.standard; simp [ha, algOf, Algorithm.standard] at this
     | AllToAll =>
       obtain ⟨hPv, hlen⟩ := hP ha
       have hst : stages (specOf semantic S.val pairs) =

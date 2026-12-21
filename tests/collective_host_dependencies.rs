@@ -290,6 +290,31 @@ fn images() -> Vec<(&'static str, SimulationImage)> {
         .collect()
 }
 
+/// The tree and recursive fixtures use the full manifest replay in leanguard_collective_replay.
+fn execution_images() -> impl Iterator<Item = (&'static str, SimulationImage)> {
+    images().into_iter().chain([
+        (
+            "tree",
+            lower("tree", include_str!("fixtures/tree_witness.toml")),
+        ),
+        (
+            "tree-rail",
+            lower("tree-rail", include_str!("fixtures/tree_rail.toml")),
+        ),
+        (
+            "recursive",
+            lower("recursive", include_str!("fixtures/recursive_witness.toml")),
+        ),
+        (
+            "recursive-rail",
+            lower(
+                "recursive-rail",
+                include_str!("fixtures/recursive_rail.toml"),
+            ),
+        ),
+    ])
+}
+
 /// The flow ids of a group's stages at a host: the compute stage of `compute_id`, or every stage
 /// of collective `collective_id` sourced there.
 fn stages_at(image: &SimulationImage, host: u64) -> Vec<(StageRole, u64, Vec<u64>, Vec<u64>)> {
@@ -458,7 +483,7 @@ fn unmatched_after_lists_are_rejected() {
 #[cfg(feature = "test")]
 #[test]
 fn the_width_rule_bounds_every_hosts_active_stages() {
-    for (label, image) in images() {
+    for (label, image) in execution_images() {
         let widths = days_executor::stage_widths_for_testing(&image);
         let sized = image
             .host_states
@@ -546,7 +571,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
 /// Four checkpoints up to the last departure followed by each fixture's initial image.
 fn suite_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
-    for (label, image) in images() {
+    for (label, image) in execution_images() {
         let full = scalar(&image, None, ObservationMode::Full);
         let end = full
             .departures
@@ -569,7 +594,7 @@ fn suite_images() -> Vec<(String, SimulationImage)> {
 
 #[test]
 fn every_fixture_runs_to_completion_on_scalar() {
-    for (label, image) in images() {
+    for (label, image) in execution_images() {
         let result = scalar(&image, None, ObservationMode::Summary);
         for state in &result.host_states {
             for (generator, stage) in state.generators_with_stages() {
@@ -593,7 +618,7 @@ fn cpu_matches_scalar_on_every_fixture_and_checkpoint() {
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         for mode in [ObservationMode::Full, ObservationMode::Summary] {
             let expected = scalar(&image, None, mode);
-            for workers in [1, 2, 4] {
+            for workers in [1, 2, 4, 16] {
                 let actual = run_cpu_with_observations(
                     &image,
                     None,

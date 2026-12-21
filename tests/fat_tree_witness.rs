@@ -140,6 +140,7 @@ fn fat_tree_routes() {
                 EcmpTrafficKindInputs::Constant => words.push(0),
                 EcmpTrafficKindInputs::TcpReno => words.push(1),
                 EcmpTrafficKindInputs::TcpCubic => words.push(2),
+                EcmpTrafficKindInputs::TcpDctcp => words.push(6),
                 EcmpTrafficKindInputs::Dcqcn { dcqcn: d } => {
                     words.push(3);
                     words.extend(dcqcn(&d));

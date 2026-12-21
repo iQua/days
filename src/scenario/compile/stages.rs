@@ -22,6 +22,8 @@ pub(super) type Waits = (PredecessorKeys, PredecessorKeys, u64);
 pub(super) trait Entries<E> {
     /// The predecessors of rank `rank`'s root stages.
     fn entry(&self, rank: u32) -> Result<Waits, E>;
+    /// A reduction joined to an entry exceeds the inbound byte counter.
+    fn overflow(&self) -> E;
 }
 
 /// A seeded all-to-all's matrix: [`SeededAllToAll::bytes`].
@@ -125,6 +127,14 @@ pub(super) fn collective_stage_count(semantic: &CollectiveKey, layout: &Collecti
             all_to_all::count(&layout.pair_bytes, n as u32)
         }
         CollectiveAlgorithm::SendRecv => 1,
+        CollectiveAlgorithm::HierarchicalAllReduce => super::hierarchy::count(semantic),
+        CollectiveAlgorithm::RecursiveAllReduce
+        | CollectiveAlgorithm::RecursiveReduceScatter
+        | CollectiveAlgorithm::RecursiveAllGather => super::recursive::count(semantic),
+        CollectiveAlgorithm::TreeAllReduce => {
+            let (channels, _) = super::trees::plan(semantic);
+            2 * (n - 1) * channels as u64
+        }
         _ => saturating(
             saturating(
                 saturating(
@@ -315,7 +325,7 @@ fn key(
 }
 
 /// The stage at `position` sending `chunk` to the host `target` once `waits` are done.
-fn stage(
+pub(super) fn stage(
     semantic: &CollectiveKey,
     stamp: Stamp,
     position: CollectiveStagePosition,
@@ -326,6 +336,11 @@ fn stage(
     let channel_policy = match semantic.algorithm {
         CollectiveAlgorithm::AllToAll => CollectiveChannelPolicy::AllPairs,
         CollectiveAlgorithm::SendRecv => CollectiveChannelPolicy::Pair,
+        CollectiveAlgorithm::RecursiveAllReduce
+        | CollectiveAlgorithm::RecursiveReduceScatter
+        | CollectiveAlgorithm::RecursiveAllGather => CollectiveChannelPolicy::Recursive,
+        CollectiveAlgorithm::TreeAllReduce => CollectiveChannelPolicy::Tree,
+        CollectiveAlgorithm::HierarchicalAllReduce => CollectiveChannelPolicy::Hierarchy,
         _ if semantic.channels().is_empty() => CollectiveChannelPolicy::RingNext,
         _ => CollectiveChannelPolicy::Channels,
     };
@@ -569,6 +584,15 @@ pub(super) fn expand<E>(
             ));
             Ok(flows)
         }
+        CollectiveAlgorithm::RecursiveAllReduce
+        | CollectiveAlgorithm::RecursiveReduceScatter
+        | CollectiveAlgorithm::RecursiveAllGather => {
+            super::recursive::expand(flows, semantic, stamp, entries)
+        }
+        CollectiveAlgorithm::HierarchicalAllReduce => {
+            super::hierarchy::expand(flows, semantic, stamp, entries)
+        }
+        CollectiveAlgorithm::TreeAllReduce => super::trees::expand(flows, semantic, stamp, entries),
         _ => ring(flows, plan, entries),
     }
 }

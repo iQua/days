@@ -10,18 +10,23 @@ cannot establish that it came from a particular simulation.
 
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
-- The [shared-type check](share-types.py) that identifies the compiler's
-  four collective enums and `RoutingSkew` with the executor's after
-  comparing both extractions.
+- The [shared-type check](share-types.py) identifies the compiler's
+  four collective enums, `RoutingSkew`, `RoceCongestionControl`,
+  `GeneratorStatus` and `EventKind` with the executor's after
+  comparing both extractions. The independent validator extraction
+  also uses the four executor enums. Sharing `StagePredecessors` requires
+  matching both same-crate declarations and the `FlowId` payload type.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
   protocol decisions still require proof.
-- `BTreeMap<u64, PacketDescriptor>` behind the TCP ledger's `Segments`
-  trait, implementing a sorted association list
-  (`TcpProof.Ledger.MapContract`: `split_off`, `pop_last`, `get`,
-  `insert` and `first_from`). `TcpProof.MapModel.contract` shows a sorted
-  list meets it.
+- The TCP ledger's nested `BTreeMap` implements two interfaces.
+  `TcpProof.Ledger.MapContract` gives sorted, word-keyed segment
+  queues with split, last removal, lookup, insertion, emptiness and
+  lower bound. `TcpProof.Bank.Contract` gives construction, lookup,
+  writeback, default insertion, emptiness and removal by flow.
+  `TcpProof.MapModel.contract` and `TcpProof.Bank.Model.contract` prove
+  both contracts satisfiable. The library and its adapters are trusted.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -34,8 +39,9 @@ to satisfy its endpoint contract on every permitted draw stream.
 
 Complete-state comparisons test Scalar dispatch, CPU channels
 (`crossbeam`), device interfaces and the Metal and CUDA kernels. The
-F1–F5 scheduling theorems assume a transition relation. Refining it
-with the actual dispatcher, timers and child streams remains open.
+F1–F5 scheduling theorems assume a transition relation. The Scalar
+composition below uses a handler graph with explicit role and storage
+obligations. Full production dispatcher refinement remains open.
 CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
@@ -49,20 +55,27 @@ CPU-1 and CPU-16 exercise the same backend.
   with LeanGuard's replayed steps. The handlers' lookups and the order of
   their effects, and the lowering loop's construction of the fresh state,
   are reviewed wiring. An imported rate credit within two ticks of
-  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
-  the DCQCN row.
+  `u128::MAX` is a documented limit. The DCQCN group proves the rate
+  forecasts at the big-integer interface below.
 - [DCQCN at the hosts](Proof/Dcqcn/ASSUMPTIONS.md) has zero known
-  counterexamples for the notification point's CNP decision and arrival
-  counts, the CNP step at the source (`onFeedback` and the re-predicted
-  pending tick), and the pacing tick (controller advance, the rate-source
-  tick at the advanced rate, the freeze and the tick record) on generators
-  that satisfy the steps' premises (`Admitted`), and every record those
-  steps write passes LeanGuard's DCQCN row check. The handlers' lookups and
-  effect order are reviewed wiring. Open: the validator's sender admission
-  implies the steps' premises, their preservation, the CNP reservation, the
-  trace-level LeanGuard continuity, and the remaining-tick bounds (R2). The
-  remaining-tick bound at the configured minimum rate is a documented LOW
-  limit.
+  counterexamples within the stated domain. Sender admission implies
+  the host premises for pending deadlines through the stop and for
+  frozen senders. Each successful tick and CNP preserves them.
+  The proofs relate notifications, feedback, the pacer, controller
+  records, continuity, the CNP join and transport step checks to
+  the specification. They also cover the executable resident scan,
+  route and queue eligibility, dense counts, checked receiver sum and
+  payload reservation. They assume faithful indexed lookups, distinct
+  delivery from the cut or later sends, and separate budgets for
+  unrelated allocations. The handler lookups, collection adapters,
+  CSV path and outer witness tables are reviewed wiring.
+  The three extracted pacing bounds interpret the individual
+  `num-bigint` operations and conversions as natural-number arithmetic.
+  The concrete library and its thin adapter are trusted. The proofs
+  check subtraction, division, narrowing and the maximum-rate choice.
+  No external arithmetic templates are trusted. The origin-sequence
+  bound at the configured minimum rate and edited pending timers
+  beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps
@@ -91,6 +104,21 @@ CPU-1 and CPU-16 exercise the same backend.
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
   rows. The handler wiring is reviewed.
+- [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
+  counterexamples to the extracted loader, insertion, promotion, bucket
+  updates, peek, minimum pop and cancellation refinements. The proofs
+  require the heap, map, iterator, allocation and bit-scan contracts.
+  The extracted radix scatter loop establishes the partition and cache
+  equations under the detach, reservation, truncate and heapify contracts.
+  The concrete storage adapters, final drain and caller wiring remain
+  outside the live proof. D1 remains open.
+- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
+  finite hot-loop replay and the F1–F5 connections under the stated
+  role, inventory, timer, wire, channel and scheduling hypotheses.
+  It connects the extracted queue, M3, selected queue and transport
+  paths, and Full record writes. The loop skeleton, binding of all
+  nine handler bodies, route lookup and checkpoint and diagnostic
+  projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
@@ -114,19 +142,45 @@ CPU-1 and CPU-16 exercise the same backend.
   arithmetic ranges. Dispatch, route enumeration, the credit grant,
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
-- [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for the
-  Reno, NewReno and CUBIC controller events, the constructors and the RTO
-  estimator on validation's controller domain (positive MSS and CUBIC
-  windows within two million segments), which every event preserves; for
-  the receiver's range merge on canonical receivers; for the segment
-  ledger's record and cumulative-ACK steps on validation's queue domain,
-  which they preserve; and for validation's receiver, ledger-cover and
-  finite-run bound checks. The ledger relies on the `BTreeMap` contract
-  above. The host handlers' inputs and call order are reviewed, and the
-  host sender and receiver steps remain open in the TCP row (H4c).
+- [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for
+  Reno, NewReno, CUBIC and DCTCP, RTO estimation, canonical receive merge,
+  ledger import and updates, admission, sender and receiver actions,
+  retries, ordered bursts, timer replacement and retirement, or the
+  per-flow attempt and installation bounds. The proofs require the
+  validated byte and controller domains, the map contracts above,
+  consistent table and iterator bindings, reserved host counters and
+  the stated packet and queue callbacks. The bounds use ordered
+  delivery, one opening and positive serial final-link service.
+  Stage activation and physical timer removal belong to the executor.
+  Decision 1111 adds one LOW admission refusal for edited checkpoints.
+  An unreleased TCP stage cannot have a pending imported ACK at its
+  sender. Release and a credited ACK could otherwise install two
+  timers against one instant. No producer has sent data for that stage.
+  DCTCP additionally requires the validated observation interval and
+  matching sender and receiver profile. The host binds the immutable
+  profile to the corresponding data and ACK handlers. The proof covers
+  the endpoint check and its route error. It checks that admission
+  selects the sender's mode, the ACK step preserves
+  it, and the recorded input carries ECE only on a DCTCP advance. It covers
+  the fixed-point response including imported cuts. The 40-column log
+  lacks the DCTCP fields.
+  LeanGuard's `TcpEventLog` agrees on typed Reno and CUBIC records with
+  positive times and canonical keys in a continuous fresh history.
+  The outer bindings, CSV and the separate packet checker lie outside
+  this replay claim.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
+- [RoCE queue pairs](Proof/Roce/ASSUMPTIONS.md) cover opening, local
+  admission, pacing, DATA, ACK/NACK, timeout, settlement and the
+  transport inputs to PFC. There are zero known counterexamples in
+  this domain. The caller binds the owner, flow, descriptor, class,
+  controller and live inventory. Successful effects require space for
+  the checked words and children. Timer and wake bounds use ordered,
+  nonduplicating delivery, queue effects and route counts. Physical
+  cancellation, stage release, complete histories and progress are
+  separate obligations. The DCQCN feedback and settlement proofs
+  require a valid configuration and alpha in the unit interval.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport
@@ -142,6 +196,15 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof models reservations as an empty vector or a refusal. Stage
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
+- [Stage release and timers](Proof/Stage/ASSUMPTIONS.md) have zero known
+  counterexamples for stage table and stream admission, dependency
+  counters, ordered release batches, timer operations, the first RoCE
+  tick and Full records. These results use faithful index and iterator
+  reads, bounded frontiers, the matching generator and cause, and local
+  storage and emission contracts. Successful batches preserve other
+  slots, spend one cause per release and concatenate children in order.
+  Dispatch and physical delivery are separate. The notification validator
+  rejects an edited lead and lane whose sum would overflow a Full record.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
@@ -171,6 +234,37 @@ CPU-1 and CPU-16 exercise the same backend.
   the key, and the ordinal table must return the last count written. The
   next-hop order is SimAI's measured descending order. Descriptor fields
   other than the routes and the serving table handoff are outside it.
+- [Double-tree AllReduce](Proof/Trees/ASSUMPTIONS.md) covers the topology
+  tables, ordered transfers, resolved gates and indexed row and join checks.
+  The host, name, ID and partition readers describe one consistent image.
+  Release uses the actual counter predicate with one local completion per
+  finished predecessor and bounded in-order receiver frontiers. The map
+  traversal, transport updates and GPU programs are outside these theorems.
+  The LeanGuard bridge covers scheduling and waits from a decoded
+  declaration and reconstructs the indexed layout from the corresponding
+  broadcast rows. The original group names and the ranks
+  of a seeded group with no messages cannot be recovered from a checkpoint
+  alone. The compiler retains the matrix certificate even in this case.
+- [Recursive exchanges](Proof/Recursive/ASSUMPTIONS.md) cover the equal-block
+  results, slot permutation, ordered transfers, predecessor storage,
+  release at consistent cuts and the indexed validator decisions. Parsing
+  and placement must pass the returned depth and slots unchanged. Host,
+  carrier, ordinal and position lookups must describe the same image.
+  An imported notification must fit its full duration even while blocked.
+  Progress alone omits ungated roots. The declaration and message checks
+  bind the intended parents. Map traversal, CSV decoding, transport event
+  generation and GPU execution remain outside the schedule proofs.
+- [Hierarchical AllReduce](Proof/Hierarchy/ASSUMPTIONS.md) covers the
+  two-dimensional result, ordered compiler output, physical locality,
+  exact payload, resolved joins, release at consistent cuts and the
+  indexed import and checker decisions. The source wrapper supplies the
+  physical rail width and copies the checked fields. Import checks the
+  encoded width against the dense host IDs and the total number of
+  hosts. It requires a common physical width across groups. It cannot
+  recover a separate topology declaration. The host, generator,
+  predecessor and position indexes must refer to the same image. Parsing,
+  index construction, transport event generation and GPU code remain
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.
@@ -196,8 +290,14 @@ CPU-1 and CPU-16 exercise the same backend.
 Counts are lower bounds. They count distinct examples or classes of edits,
 not all possible inputs.
 
-- **One known accepted import.** An imported stage notification can
-  overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
+- **One known accepted import.** Full progress requires the notification
+  lead plus its lane delay to fit in `u64`. An edited blocked notification
+  with both at `2^63` ns passes validation and Summary but overflows in
+  Full. Lowering takes the lead from a representable delay minus the
+  lane, including when a serving floor lowers that lane. An unedited
+  checkpoint preserves both constants. This limitation concerns only
+  externally constructed images.
+- The [PFC regression cases](../executor/tests/pfc_semantics)
   cover six earlier gaps in imported states. Validation now accounts
   for TCP retransmissions, late ACKs and split-priority feedback, and
   refuses unsafe pending control order, service events on control frames

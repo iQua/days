@@ -1,0 +1,65 @@
+# Two tree pairs with remainders. The second operation is unnamed, in a
+# different rank order, and takes both compute and collective entry waits.
+seed = 26
+edges = [[0, 5], [1, 5], [2, 5], [3, 5], [4, 5]]
+hosts = [0, 1, 2, 3, 4]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "start"
+hosts = [0, 1, 2, 3, 4]
+duration_ns = 2000
+
+[[collective]]
+name = "odd"
+after = "start"
+issue_ordinal = 0
+stream = 1
+collective_type = "TreeAllReduce"
+flow_type = "TCP"
+flow_count = 5
+sources = [0, 1, 2, 3, 4]
+tree_channels = 2
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2001
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "finish"
+hosts = [4, 3, 2, 1, 0]
+duration_ns = 1000
+after = "odd"
+
+[[collective]]
+after = ["finish", "odd"]
+issue_ordinal = 1
+collective_type = "TreeAllReduce"
+flow_type = "RoCE"
+flow_count = 4
+sources = [3, 1, 2, 0]
+tree_channels = 4
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4007
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000

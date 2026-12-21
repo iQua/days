@@ -48,6 +48,7 @@ pub mod collective_csv {
     };
 }
 
+pub mod hierarchy;
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
@@ -61,6 +62,7 @@ pub mod partition;
 pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod planner_capacity;
+pub mod recursive;
 mod roce;
 pub mod safe_horizon;
 pub mod scalar;
@@ -73,6 +75,7 @@ mod tcp_ledger;
 mod tcp_ledger_ring;
 pub mod tcp_trace;
 pub mod time;
+pub mod trees;
 pub mod validate;
 
 /// Optional driver-thread observer. Workers and kernels never access the sink.
@@ -223,7 +226,7 @@ pub use seeded_matrix::{Inadmissible, RoutingSkew, SeededAllToAll};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;
-pub use tcp::{CUBIC_WINDOW_SCALE, TcpCongestionControl, TcpPhase};
+pub use tcp::{CUBIC_WINDOW_SCALE, DCTCP_SCALE, DctcpWindow, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
 pub use validate::{

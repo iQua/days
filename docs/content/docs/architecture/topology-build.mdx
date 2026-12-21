@@ -25,7 +25,7 @@ Supported inputs are FatTree, Torus, Dragonfly, Spectrum-X (`src/topos/rail.rs`)
 
 Scheduling supports FIFO, strict priority, WFQ, DRR, and WRR; the compiler rejects VirtualClock. Routing supports shortest path, `FatTreeEcmp`, and `SimAiEcmp`. `FatTreeEcmp` requires a canonical FatTree and derives a stable semantic flow hash rather than using construction order; `SimAiEcmp` requires the Spectrum-X fabric and hashes each flow's SimAI addresses and port with Murmur3, as SimAI does.
 
-Flow sets support `Random`, `SwitchOffsetHalf`, and `SameSwitchNext` pairing. Days collectives are `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, and `SendRecv`, over byte-terminated TCP or RoCE queue pairs, and `[[compute]]` adds delay-only compute stages; see [Collectives](/docs/configuration/collectives). An AICB trace lowers through the same path from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
+Flow sets support `Random`, `SwitchOffsetHalf`, and `SameSwitchNext` pairing. Days collectives are `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, and `SendRecv`, over byte-terminated TCP or RoCE queue pairs, and `[[compute]]` adds delay-only compute stages; see [Collectives](/docs/configuration/collectives). An AICB trace lowers through the same path from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
 
 Callers pass the completed `SimulationImage` to `executor::validate(image, backend)`. Image invariants are backend-independent; capability checks then reject mechanisms not ported to the selected device.
 

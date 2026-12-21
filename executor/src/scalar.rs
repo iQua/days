@@ -4,13 +4,16 @@ pub(crate) mod credit;
 mod dcqcn;
 mod host;
 mod pfc;
+mod qp;
 mod queue;
 mod record;
 mod residency;
 mod round_robin;
 mod source;
 mod sp;
+mod stage;
 mod switch;
+mod tcp;
 pub(crate) mod wfq;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +74,13 @@ pub enum TcpTransitionInput {
     Timeout {
         flight_size_bytes: u64,
         recovery_high_sequence: u64,
+    },
+    DctcpAck {
+        acknowledged_bytes: u64,
+        rtt_sample_ns: u64,
+        flight_size_bytes: u64,
+        acknowledgment: u64,
+        ece: bool,
     },
 }
 
@@ -364,9 +374,8 @@ fn collective_progress_record(
     context: CollectiveProgressContext,
     cause: PendingCollectiveProgress,
     generator: &crate::FlowGeneratorState,
-    stage: Option<crate::CollectiveStage>,
+    stage: crate::CollectiveStage,
 ) -> Option<crate::CollectiveProgressRecord> {
-    let stage = stage?;
     let dependencies = stage.dependencies;
     let record = crate::CollectiveProgressRecord {
         key: context.key,
@@ -541,19 +550,10 @@ impl PendingCauses {
             self.sorted = true;
         }
         let start = self.by_flow.partition_point(|(key, _)| *key < flow);
-        let mut examined = 1_usize;
-        for &(key, position) in &self.by_flow[start..] {
-            if key != flow {
-                break;
-            }
-            if let Some(cause) = self.causes[position].take() {
-                probe.note(examined);
-                return Some(cause);
-            }
-            examined += 1;
-        }
+        let mut suffix = self.by_flow[start..].iter().copied();
+        let (cause, examined) = stage::take(&mut self.causes, flow, || suffix.next());
         probe.note(examined);
-        None
+        cause
     }
 
     fn into_remaining(
@@ -585,26 +585,15 @@ fn complete_local_successors(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        // The index lists each successor once per predecessor, and a predecessor completes in
-        // exactly one event, so each local edge is counted once.
-        if dependencies.local_complete() {
-            continue;
-        }
-        causes.push(PendingCollectiveProgress {
-            flow: successor.flow,
-            cause: crate::CollectiveActivationCause::LocalCompletion,
-            cause_flow: completed,
-            arrival_bytes: 0,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: dependencies.inbound_complete(),
-            before_inbound_bytes: dependencies.inbound_bytes_received,
-            segment_sequence: 0,
-            segment_bytes: 0,
+        let Some(cause) = stage::complete(
+            &mut stage.dependencies,
+            successor.flow,
+            completed,
             completion,
-        });
-        dependencies.local_completed += 1;
-        stage.dependencies = dependencies;
+        ) else {
+            continue;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
 }
@@ -646,36 +635,17 @@ fn record_inbound_progress(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        if dependencies.inbound_complete() {
+        let Some(cause) = stage::receive(
+            &mut stage.dependencies,
+            generator.flow,
+            inbound,
+            progress,
+            node,
+        )?
+        else {
             continue;
-        }
-        let before_inbound_bytes = dependencies.inbound_bytes_received;
-        let InboundProgress::Segment {
-            sequence,
-            bytes,
-            advance: arrival_bytes,
-        } = progress;
-        causes.push(PendingCollectiveProgress {
-            flow: generator.flow,
-            cause: crate::CollectiveActivationCause::InboundArrival,
-            cause_flow: inbound,
-            arrival_bytes,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: false,
-            before_inbound_bytes,
-            segment_sequence: sequence,
-            segment_bytes: bytes,
-            completion: CompletionSignal::default(),
-        });
-        dependencies.inbound_bytes_received = dependencies
-            .inbound_bytes_received
-            .checked_add(arrival_bytes)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
-        if dependencies.inbound_bytes_received > dependencies.inbound_predecessor_bytes {
-            return Err(ExecutionError::CounterOverflow(node));
-        }
-        stage.dependencies = dependencies;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
     Ok(())
@@ -1282,10 +1252,41 @@ impl SupersededTimer {
     }
 
     /// Returns whether `event` is a candidate carrier of this timer identity.
-    fn matches(self, event: Event) -> bool {
-        event.kind == EventKind::RetransmissionTimeout
-            && event.target == self.target
-            && event.payload == self.payload
+    fn matches(self, candidate: Event) -> bool {
+        candidate.kind == EventKind::RetransmissionTimeout
+            && candidate.target == self.target
+            && candidate.payload == self.payload
+    }
+}
+
+/// Ordered map access for eager cancellation. The caller supplies both inclusive bounds
+/// and the carrier predicate. A match does not modify the map.
+pub(crate) trait TimerSearch {
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey>;
+    fn remove_key(&mut self, key: EventKey) -> Option<Event>;
+}
+
+impl TimerSearch for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey> {
+        self.range(lower..=upper)
+            .find(|(_, event)| predicate(**event))
+            .map(|(key, _)| *key)
+    }
+
+    #[inline]
+    fn remove_key(&mut self, key: EventKey) -> Option<Event> {
+        self.remove(&key)
     }
 }
 
@@ -1296,21 +1297,19 @@ impl SupersededTimer {
 /// also the event the lazy recognition would have consumed first. Removal is therefore exact even
 /// when a legacy image supplied indistinguishable duplicates.
 pub(crate) fn remove_superseded_timer(
-    events: &mut BTreeMap<EventKey, Event>,
+    events: &mut impl TimerSearch,
     timer: SupersededTimer,
 ) -> Result<Event, ExecutionError> {
     let (lower, upper) = timer.key_bounds();
     let key = events
-        .range(lower..=upper)
-        .find(|(_, event)| timer.matches(**event))
-        .map(|(key, _)| *key)
+        .first_matching(lower, upper, |candidate| timer.matches(candidate))
         .ok_or(ExecutionError::SupersededTimerMissing {
             node: timer.target,
             payload: timer.payload,
             deadline_ns: timer.deadline_ns,
         })?;
     Ok(events
-        .remove(&key)
+        .remove_key(key)
         .expect("range search established the key"))
 }
 
@@ -1769,18 +1768,6 @@ impl<'image> TransitionState<'image> {
             state.ensure_pfc_order(state_slot, queue_slot)?;
         }
         Ok(state)
-    }
-
-    /// Records that `timer` stopped being the armed timer of a flow owned by `node`.
-    ///
-    /// Called at every `active_timer` `Some -> None` transition except the one performed by the
-    /// timer's own firing event, which the queue already removed by popping it.
-    fn cancel_superseded_timer(&mut self, node: NodeId, timer: TcpTimerState) {
-        self.superseded_timers.push(SupersededTimer {
-            target: node,
-            payload: timer.attempt,
-            deadline_ns: timer.deadline_ns,
-        });
     }
 
     /// Drains the eager-removal obligations produced by the last dispatch.
@@ -2692,22 +2679,6 @@ impl<'image> TransitionState<'image> {
     }
 }
 
-fn seed_tcp_segment(
-    segments: &mut crate::tcp_ledger::TcpSegmentLedger,
-    packet: PacketDescriptor,
-) -> Result<(), ExecutionError> {
-    crate::tcp_ledger::seed_segment(segments, packet).map_err(tcp_segment_conflict_error)
-}
-
-fn acknowledge_tcp_segments(
-    segments: &mut crate::tcp_ledger::TcpSegmentLedger,
-    flow: FlowId,
-    acknowledgment: u64,
-) -> Result<(), ExecutionError> {
-    crate::tcp_ledger::acknowledge_segments(segments, flow, acknowledgment)
-        .map_err(tcp_segment_conflict_error)
-}
-
 pub(crate) fn tcp_segment_conflict_error(
     conflict: crate::tcp_ledger::TcpSegmentConflict,
 ) -> ExecutionError {
@@ -3117,13 +3088,26 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
     let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
-    for event in image.initial_events.iter().copied() {
-        if !keys.insert(event.key) {
+    let mut source = image.initial_events.iter().copied();
+    load_events(|| source.next(), |key| keys.insert(key), &mut |event| {
+        events.insert(event)
+    })?;
+    Ok(events)
+}
+
+#[inline]
+fn load_events(
+    mut next: impl FnMut() -> Option<Event>,
+    mut fresh: impl FnMut(EventKey) -> bool,
+    insert: &mut impl FnMut(Event) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    while let Some(event) = next() {
+        if !fresh(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
-        events.insert(event)?;
+        insert(event)?;
     }
-    Ok(events)
+    Ok(())
 }
 
 fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option<PayloadId> {
@@ -3235,12 +3219,12 @@ thread_local! {
 /// `window_bound` check and its 128-bit division out of the windowless pacing path.
 #[cold]
 #[inline(never)]
-fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
+fn closing_send_should_park(sender: &crate::RoceGenerator, floor: u64) -> bool {
     #[cfg(test)]
     ROCE_CLOSING_PARK_CALLS.with(|calls| calls.set(calls.get() + 1));
-    crate::roce::window_bound(roce)
-        && !(roce.variable_window && roce.controller.due_ns() <= floor)
-        && !(roce.rto_ns != 0 && roce.rto_deadline_ns == floor)
+    crate::roce::window_bound(sender)
+        && !(sender.variable_window && sender.controller.due_ns() <= floor)
+        && !(sender.rto_ns != 0 && sender.rto_deadline_ns == floor)
 }
 
 /// Recheck the next controller deadline after feedback arrives at or before the window floor.
@@ -3453,6 +3437,27 @@ mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
 
+    #[test]
+    fn tcp_arrival_checks_all_endpoint_bits_in_both_profiles() {
+        use crate::{ExecutionError, FlowId, NodeId};
+
+        let flow = FlowId(17);
+        let node = NodeId(9);
+        for dctcp in [false, true] {
+            assert_eq!(
+                super::tcp::arrival_profile(node, node, flow, dctcp),
+                Ok(dctcp)
+            );
+            for bit in 0..64 {
+                let other = NodeId(node.0 ^ (1 << bit));
+                assert_eq!(
+                    super::tcp::arrival_profile(node, other, flow, dctcp),
+                    Err(ExecutionError::FlowRouteMiss { flow, node })
+                );
+            }
+        }
+    }
+
     /// The merge before the ordered pass: sort, join touching ranges, absorb at the frontier.
     fn sorting_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u64) {
         use crate::TcpReceiveRange;
@@ -3631,8 +3636,8 @@ mod tests {
     #[test]
     fn roce_floor_park_stays_off_the_windowless_hot_path() {
         assert!(
-            include_str!("scalar/host.rs").contains(
-                "if !roce.pacer_armed {\n                    if roce.next_psn < total && roce.snd_una < total {\n                        tick_ns =\n                            restart_roce_pacer("
+            include_str!("scalar/qp.rs").contains(
+                "if !roce.pacer_armed {\n            if roce.next_psn < total && roce.snd_una < total {\n                tick_ns = restart_roce_pacer("
             ),
             "host_roce_feedback_arrival must skip restart_roce_pacer when roce.pacer_armed or complete"
         );
@@ -3788,6 +3793,7 @@ mod tests {
                     target: h1,
                     priority: 3,
                     feedback_priority: 0,
+                    dctcp: false,
                     route: vec![l01],
                     reverse_route: vec![l10],
                 }],

@@ -7,6 +7,9 @@
 //! is checked by `CheckTcp.lean`: every state lies in the proofs' admitted domain, and the
 //! extracted Rust controller reproduces each recorded transition.
 
+#[path = "tcp_witness/host.rs"]
+mod host;
+
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -39,6 +42,7 @@ const fn phase(phase: TcpPhase) -> u64 {
 /// Every controller field, Reno padded with zeros to CUBIC's twelve words.
 fn state(control: TcpCongestionControl) -> Vec<u64> {
     match control {
+        TcpCongestionControl::Dctcp(..) => panic!("DCTCP has a separate witness"),
         TcpCongestionControl::Reno(s) => vec![
             s.mss_bytes,
             s.cwnd_bytes,
@@ -88,6 +92,7 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
             acknowledgment,
             0,
         ],
+        TcpTransitionInput::DctcpAck { .. } => panic!("unexpected DCTCP ACK in TCP v1"),
         TcpTransitionInput::DuplicateAck {
             flight_size_bytes,
             recovery_high_sequence,
@@ -151,4 +156,5 @@ fn tcp_controller_transitions() {
         "{stdout}"
     );
     print!("{stdout}");
+    host::check(RENO_LOSS, cubic_path.to_str().unwrap());
 }

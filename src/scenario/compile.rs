@@ -6,14 +6,17 @@ mod descriptors;
 mod entries;
 mod flow_sets;
 mod groups;
+mod hierarchy;
 mod identities;
 mod notify;
 mod plan;
+mod recursive;
 mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
 pub(crate) mod serving;
 mod stages;
+mod trees;
 mod witnesses;
 
 use roce_keys::canonical_roce_keys;
@@ -347,6 +350,10 @@ struct SourceCollective {
     /// Issue stream at each rank (SimAI queue, default 0). Sizing counts the widest operation on
     /// each stream once. A collective on another stream needs a `name`.
     stream: Option<u32>,
+    /// Number of stripes in complementary pairs. Only TreeAllReduce takes this field.
+    tree_channels: Option<std::num::NonZeroU32>,
+    /// Selected rails per server and server count for HierarchicalAllReduce.
+    dimensions: Option<[u32; 2]>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
     channels: Option<Vec<Vec<u64>>>,
     /// Position in workload issue order. It precedes the key content when sorting flows and
@@ -365,7 +372,7 @@ struct SourceCollective {
     sources: Option<Vec<u64>>,
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -424,6 +431,7 @@ fn after_names(after: Option<&AfterGroups>) -> &[String] {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollectiveSet {
+    dimensions: Option<[u32; 2]>,
     collective_type: String,
     collective_count: u64,
     first_flow_id: Option<u64>,
@@ -432,7 +440,7 @@ struct SourceCollectiveSet {
     sources: Option<Vec<Vec<u64>>>,
     sinks: Option<Vec<Vec<u64>>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -539,8 +547,7 @@ struct SourceDcqcn {
 #[serde(deny_unknown_fields)]
 struct SourceTcp {
     cc_algorithm: String,
-    #[serde(default)]
-    ecn: bool,
+    ecn: Option<bool>,
     cubic: Option<SourceCubic>,
 }
 
@@ -647,6 +654,7 @@ struct DcqcnTrafficKey {
 enum TcpAlgorithm {
     Reno,
     Cubic,
+    Dctcp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -740,6 +748,8 @@ pub enum FatTreeEcmpTransport {
     TcpReno,
     /// TCP CUBIC.
     TcpCubic,
+    /// Data Center TCP.
+    TcpDctcp,
 }
 
 /// Traffic identity shared by the exact compiler and legacy fat-tree ECMP selection.
@@ -773,6 +783,7 @@ impl From<FatTreeEcmpTrafficKey> for TrafficKey {
                 FatTreeEcmpTransport::Constant => TrafficKind::Constant,
                 FatTreeEcmpTransport::TcpReno => TrafficKind::Tcp(TcpAlgorithm::Reno),
                 FatTreeEcmpTransport::TcpCubic => TrafficKind::Tcp(TcpAlgorithm::Cubic),
+                FatTreeEcmpTransport::TcpDctcp => TrafficKind::Tcp(TcpAlgorithm::Dctcp),
             },
         }
     }
@@ -863,38 +874,46 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Only explicit channel rings and seeded sizes need this allocation. A ring in `sinks` order,
-    /// a uniform all-to-all or a send/recv uses `None`.
+    /// Only explicit rings, seeded sizes, trees, recursive exchanges and hierarchies allocate a shape.
+    /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
 }
 
-/// The parts of a collective key only channel rings and seeded all-to-alls have. Field order
-/// keeps the keys' order as when they were inline (channels, then the chunk, then the sizes):
-/// a seeded key is the only one with sizes and has the largest chunk policy.
-#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct CollectiveShapeKey {
-    /// Ring channels as rank-index orders (`rank` is a position in `sources`).
-    channels: Vec<Vec<u32>>,
-    /// An all-to-all's seeded per-pair sizes.
-    seeded: Option<SeededAllToAll>,
+/// Only these schedules carry additional per-group data. A plain ring, a uniform
+/// all-to-all and a send/recv use no allocation. The peer tables are shared by
+/// every stage through the collective ordinal.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum CollectiveShapeKey {
+    Rings(Vec<Vec<u32>>),
+    Seeded(SeededAllToAll),
+    Hierarchy(hierarchy::Grid),
+    Recursive {
+        depth: u32,
+        slots: Vec<u32>,
+    },
+    Trees {
+        channels: u32,
+        branches: Vec<days_executor::trees::Branch>,
+    },
 }
 
 impl CollectiveKey {
-    /// The ring channels; empty for one ring in `sinks` order, an all-to-all and a send/recv.
     fn channels(&self) -> &[Vec<u32>] {
         match &self.shape {
-            Some(shape) => &shape.channels,
+            Some(shape) => match &**shape {
+                CollectiveShapeKey::Rings(rings) => rings,
+                _ => &[],
+            },
             None => &[],
         }
     }
 
-    /// An all-to-all's seeded per-pair sizes.
     fn seeded(&self) -> Option<&SeededAllToAll> {
         match &self.shape {
-            Some(shape) => match &shape.seeded {
-                Some(seeded) => Some(seeded),
-                None => None,
+            Some(shape) => match &**shape {
+                CollectiveShapeKey::Seeded(seeded) => Some(seeded),
+                _ => None,
             },
             None => None,
         }
@@ -2208,7 +2227,7 @@ fn validate_flow_type(flow_type: &str) -> Result<SourceFlowKind, CompileError> {
         "DCQCN" => Ok(SourceFlowKind::Dcqcn),
         "RoCE" => Ok(SourceFlowKind::Roce),
         _ => Err(CompileError::Unsupported(format!(
-            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC, exact DCQCN, and RoCE queue-pair traffic"
+            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC/DCTCP, exact DCQCN, and RoCE queue-pair traffic"
         ))),
     }
 }
@@ -2330,12 +2349,17 @@ fn validate_pairing(pairing: Option<&str>) -> Result<PairingPolicy, CompileError
 fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError> {
     match name {
         "RingAllReduce" => Ok(CollectiveAlgorithm::RingAllReduce),
+        "TreeAllReduce" => Ok(CollectiveAlgorithm::TreeAllReduce),
+        "RecursiveAllReduce" => Ok(CollectiveAlgorithm::RecursiveAllReduce),
+        "RecursiveReduceScatter" => Ok(CollectiveAlgorithm::RecursiveReduceScatter),
+        "RecursiveAllGather" => Ok(CollectiveAlgorithm::RecursiveAllGather),
+        "HierarchicalAllReduce" => Ok(CollectiveAlgorithm::HierarchicalAllReduce),
         "AllGather" => Ok(CollectiveAlgorithm::AllGather),
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
         ))),
     }
 }
@@ -2365,7 +2389,7 @@ fn collective_key(
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
     first_flow_id: Option<u64>,
-    routing: Option<&toml::Value>,
+    routing: Option<&serde::de::IgnoredAny>,
     paths: Option<&[Vec<u64>]>,
     graph: Option<&[(u64, u64)]>,
     traffic: SourceTraffic,
@@ -2453,6 +2477,9 @@ fn admission_error(
         Rejection::Count => match algorithm {
             CollectiveAlgorithm::RingAllReduce => {
                 "RingAllReduce flow_count must be at least 2".to_owned()
+            }
+            CollectiveAlgorithm::TreeAllReduce => {
+                "TreeAllReduce flow_count must be at least 2".to_owned()
             }
             CollectiveAlgorithm::SendRecv => {
                 "SendRecv flow_count must be 2: sources = [sender, receiver]".to_owned()
@@ -2666,7 +2693,49 @@ fn validate_collective(
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
-    shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+    if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+        if channels.is_some()
+            || chunk.is_some()
+            || seeded.is_some()
+            || source.tree_channels.is_some()
+        {
+            return Err(CompileError::Invalid(
+                "HierarchicalAllReduce takes dimensions and no channels, tree_channels, chunk or alltoall".into(),
+            ));
+        }
+        hierarchy::shape(&mut key, source.dimensions)?;
+    } else if source.dimensions.is_some() {
+        return Err(CompileError::Invalid(
+            "dimensions requires HierarchicalAllReduce".into(),
+        ));
+    } else if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+        if channels.is_some() || chunk.is_some() || seeded.is_some() {
+            return Err(CompileError::Invalid(
+                "TreeAllReduce takes tree_channels and no channels, chunk or alltoall".into(),
+            ));
+        }
+        trees::shape(
+            &mut key,
+            source.tree_channels.map_or(2, std::num::NonZeroU32::get),
+        )?;
+    } else {
+        if source.tree_channels.is_some() {
+            return Err(CompileError::Invalid(
+                "tree_channels requires TreeAllReduce".into(),
+            ));
+        }
+        if days_executor::recursive::selected(key.algorithm) {
+            if channels.is_some() || chunk.is_some() || seeded.is_some() {
+                return Err(CompileError::Invalid(format!(
+                    "{:?} takes no channels, chunk or alltoall",
+                    key.algorithm
+                )));
+            }
+            recursive::shape(&mut key)?;
+        } else {
+            shape_collective(&mut key, channels, chunk.as_deref(), seeded)?;
+        }
+    }
     Ok(key)
 }
 
@@ -2840,7 +2909,13 @@ fn expand_collective_set(
     roce_keys: &mut Vec<RoceTrafficKey>,
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
-    collective_algorithm(&source.collective_type)?;
+    let algorithm = collective_algorithm(&source.collective_type)?;
+    if source.dimensions.is_some() != (algorithm == CollectiveAlgorithm::HierarchicalAllReduce) {
+        return Err(CompileError::Invalid(
+            "dimensions is required for HierarchicalAllReduce and only for HierarchicalAllReduce"
+                .into(),
+        ));
+    }
     let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
@@ -2911,7 +2986,15 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
         // Each member is shaped as the same `[[collective]]` block without `channels`, `chunk`
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
-        shape_collective(&mut key, None, None, None)?;
+        if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+            trees::shape(&mut key, 2)?;
+        } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::shape(&mut key, source.dimensions)?;
+        } else if days_executor::recursive::selected(key.algorithm) {
+            recursive::shape(&mut key)?;
+        } else {
+            shape_collective(&mut key, None, None, None)?;
+        }
         Ok(key)
     }
 }
@@ -3191,11 +3274,6 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            if tcp.ecn {
-                return Err(CompileError::Unsupported(
-                    "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
-                ));
-            }
             let algorithm = match tcp.cc_algorithm.as_str() {
                 "TCPReno" | "RENO" | "Reno" | "reno" => {
                     if tcp.cubic.is_some() {
@@ -3209,12 +3287,33 @@ fn validate_traffic(
                     validate_cubic_profile(tcp.cubic.as_ref(), scenario_text)?;
                     TcpAlgorithm::Cubic
                 }
+                "DCTCP" | "Dctcp" | "dctcp" => {
+                    if tcp.cubic.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported CUBIC parameters on a DCTCP flow".to_owned(),
+                        ));
+                    }
+                    TcpAlgorithm::Dctcp
+                }
                 unsupported => {
+                    // Legacy scenario lowering pins this diagnostic and the loss-only ECN refusal.
                     return Err(CompileError::Unsupported(format!(
                         "unsupported TCP congestion control `{unsupported}`; Days executor supports exact Reno and CUBIC"
                     )));
                 }
             };
+            // There is no SYN exchange. The selected profile configures both endpoints.
+            match (algorithm, tcp.ecn) {
+                (TcpAlgorithm::Dctcp, Some(false)) => {
+                    return Err(CompileError::Unsupported("DCTCP requires ECN".to_owned()));
+                }
+                (TcpAlgorithm::Reno | TcpAlgorithm::Cubic, Some(true)) => {
+                    return Err(CompileError::Unsupported(
+                        "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
+                    ));
+                }
+                _ => {}
+            }
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated TCP traffic; the executor requires an exact byte `size`"
@@ -4908,67 +5007,63 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             continue;
         }
         let emission_count = packet_count(&flow.traffic);
-        // A RoCE queue pair's full key.
-        let roce = match flow.traffic.kind {
-            TrafficKind::Roce(ordinal) => Some(roce_key(&roce_keys, ordinal)),
-            _ => None,
-        };
-        // Use the DCQCN pacer when configured and the source host's line rate otherwise.
-        let pacer = roce
-            .map(|roce| {
-                let egress = LinkKey {
-                    source: PhysicalNodeKey::Host(flow.source),
-                    target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
-                };
-                roce_pacer(roce, &flow.traffic, link_rate.of(egress))
-            })
-            .transpose()?;
         // Nothing has run at lowering, so a stage is ready exactly when it waits for nothing.
         let collective_ready = flow
             .collective
             .as_ref()
             .is_none_or(|stage| stage.local.is_none() && stage.inbound.is_none());
-        // A gated RoCE stage starts with zero time anchors. Release sets both pacer and controller
-        // anchors to the release time.
-        let gated_roce = roce.is_some() && !collective_ready;
-        let anchor_ns = if gated_roce {
-            0
-        } else {
-            flow.traffic.initial_delay_ns
-        };
-        let next_emission = if emission_count == 0 {
+        let mut sender = None;
+        let next_emission = if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
+            let roce = roce_key(&roce_keys, ordinal);
+            let egress = LinkKey {
+                source: PhysicalNodeKey::Host(flow.source),
+                target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
+            };
+            let rate = link_rate.of(egress);
+            let pacer =
+                roce_pacer(roce, &flow.traffic, rate).map_err(|error| error.message(rate))?;
+            let Termination::Bytes(total) = flow.traffic.termination else {
+                unreachable!("RoCE validation requires byte termination")
+            };
+            // Allocate even a gated pair's token now so the executor can pin
+            // it. The controller needs no token of its own.
+            let label = if collective_ready {
+                "initial payload sequence"
+            } else {
+                "RoCE stage token payload sequence"
+            };
+            let sequence = payload_sequences.entry(source).or_default();
+            let token = allocate_payload_id(ids.node(source), node_count, *sequence, label)?;
+            *sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| CompileError::Invalid(format!("{label} overflow at {source:?}")))?;
+            let opening = initial_roce(
+                roce,
+                pacer,
+                descriptor.id,
+                token,
+                flow.traffic.packet_size_bytes,
+                total,
+                flow.traffic.initial_delay_ns,
+                !collective_ready,
+            );
+            initial_packets.push(opening.token);
+            if let Some(kind) = opening.first {
+                initial_event_inputs.push((
+                    source,
+                    opening.emission.departure_time_ns,
+                    descriptor.id,
+                    token,
+                    kind,
+                ));
+            }
+            sender = Some(opening.sender);
+            opening.emission
+        } else if emission_count == 0 {
             ScheduledEmission {
                 status: GeneratorStatus::Finished,
                 departure_time_ns: 0,
                 payload: PayloadId(0),
-            }
-        } else if gated_roce {
-            // Allocate a gated pair's pacing token now so the CPU executor can import and pin it.
-            // The token stays resident without a scheduled event until release. The DCQCN
-            // controller needs no token of its own.
-            let sequence = payload_sequences.entry(source).or_default();
-            let token = allocate_payload_id(
-                ids.node(source),
-                node_count,
-                *sequence,
-                "RoCE stage token payload sequence",
-            )?;
-            *sequence = sequence.checked_add(1).ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "RoCE stage token payload sequence overflow at {source:?}"
-                ))
-            })?;
-            initial_packets.push(PacketDescriptor {
-                id: token,
-                flow: descriptor.id,
-                size_bytes: 0,
-                ecn_marked: false,
-                kind: PacketKind::RocePacingTimer,
-            });
-            ScheduledEmission {
-                status: GeneratorStatus::Blocked,
-                departure_time_ns: 0,
-                payload: token,
             }
         } else if !collective_ready {
             ScheduledEmission {
@@ -4988,9 +5083,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 CompileError::Invalid(format!("initial payload sequence overflow at {source:?}"))
             })?;
             let initial_size_bytes = match (flow.traffic.kind, &flow.traffic.termination) {
-                // A queue pair's first payload is its zero-byte pacing token: its data packets
-                // are created when the pacer sends them.
-                (TrafficKind::Roce(_), _) => 0,
                 (TrafficKind::Tcp(_) | TrafficKind::Dcqcn(_), Termination::Bytes(total_bytes)) => {
                     flow.traffic.packet_size_bytes.min(*total_bytes)
                 }
@@ -5004,7 +5096,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     retransmission: false,
                 }),
                 TrafficKind::Dcqcn(_) => PacketKind::Data,
-                TrafficKind::Roce(_) => PacketKind::RocePacingTimer,
+                TrafficKind::Roce(_) => unreachable!("queue pairs allocate a timer token above"),
             };
             initial_packets.push(PacketDescriptor {
                 id: payload,
@@ -5018,35 +5110,20 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 flow.traffic.initial_delay_ns,
                 descriptor.id,
                 payload,
-                if matches!(
-                    flow.traffic.kind,
-                    TrafficKind::Dcqcn(_) | TrafficKind::Roce(_)
-                ) {
+                if matches!(flow.traffic.kind, TrafficKind::Dcqcn(_)) {
                     EventKind::PacingTimer
                 } else {
                     EventKind::PacketArrival
                 },
             ));
-            // A DCQCN flow's or queue pair's status predicts its first tick: it sends iff one
-            // tick of credit covers the first packet (the validator's next-tick rule).
-            let paced = match flow.traffic.kind {
-                TrafficKind::Dcqcn(config) => {
-                    Some((config.initial_rate_bps, config.pacing_interval_ns))
-                }
-                _ => pacer.map(|pacer| (pacer.controller.current_rate_bps, pacer.interval_ns)),
-            };
             ScheduledEmission {
-                status: match (paced, &flow.traffic.termination) {
-                    (Some((rate_bps, interval_ns)), Termination::Bytes(total_bytes)) => {
-                        let first_packet = flow.traffic.packet_size_bytes.min(*total_bytes);
-                        let tick_credit = u128::from(rate_bps) * u128::from(interval_ns);
-                        let cost = u128::from(first_packet) * 8 * 1_000_000_000;
-                        if tick_credit >= cost {
-                            GeneratorStatus::Scheduled
-                        } else {
-                            GeneratorStatus::Blocked
-                        }
-                    }
+                status: match (flow.traffic.kind, &flow.traffic.termination) {
+                    (TrafficKind::Dcqcn(config), Termination::Bytes(total)) => paced_status(
+                        config.initial_rate_bps,
+                        config.pacing_interval_ns,
+                        flow.traffic.packet_size_bytes,
+                        *total,
+                    ),
                     _ => GeneratorStatus::Scheduled,
                 },
                 departure_time_ns: flow.traffic.initial_delay_ns,
@@ -5110,6 +5187,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     TcpAlgorithm::Cubic => {
                                         TcpCongestionControl::cubic(flow.traffic.packet_size_bytes)
                                     }
+                                    TcpAlgorithm::Dctcp => {
+                                        TcpCongestionControl::dctcp(flow.traffic.packet_size_bytes)
+                                    }
                                 };
                                 FlowGeneratorKind::Tcp(TcpGenerator::new(
                                     total_bytes,
@@ -5138,34 +5218,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     cnp_size_bytes: 64,
                                 })
                             }
-                            TrafficKind::Roce(_) => {
-                                let roce = roce.expect("a RoCE flow carries its key");
-                                let pacer = pacer.expect("a RoCE flow carries its pacer");
-                                let Termination::Bytes(total_bytes) = flow.traffic.termination
-                                else {
-                                    unreachable!("RoCE validation requires byte termination")
-                                };
-                                FlowGeneratorKind::Roce(RoceGenerator {
-                                    pacer: RocePacer {
-                                        first_pacing_time_ns: anchor_ns,
-                                        pacing_interval_ns: pacer.interval_ns,
-                                        mtu_bytes: flow.traffic.packet_size_bytes,
-                                        total_bytes,
-                                        credit_quanta: 0,
-                                    },
-                                    controller: pacer.controller,
-                                    pacing_timer_payload: next_emission.payload,
-                                    next_psn: 0,
-                                    snd_una: 0,
-                                    rto_deadline_ns: 0,
-                                    rto_ns: roce.retransmit_timeout_ns,
-                                    pacer_armed: !gated_roce,
-                                    window_bytes: roce.window_bytes,
-                                    variable_window: roce.variable_window.0,
-                                    window_parked: false,
-                                    congestion_control: pacer.congestion_control,
-                                })
-                            }
+                            TrafficKind::Roce(_) => FlowGeneratorKind::Roce(
+                                sender.expect("a RoCE flow carries its sender"),
+                            ),
                         }
                     },
                 },
@@ -5246,17 +5301,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             roce_receivers_by_target
                 .get_mut(&LpKey::Host(flow.target))
                 .expect("every RoCE target's receivers were counted")
-                .push(RoceReceiverState {
-                    flow: descriptor.id,
-                    total_bytes,
-                    expected_psn: 0,
-                    ack_every_packets: roce.ack_every_packets,
-                    packets_since_ack: 0,
-                    ack_size_bytes: roce.ack_size_bytes,
-                    nack_interval_ns: roce.nack_interval_ns,
-                    last_nack: None,
-                    duplicate_ack: roce.duplicate_ack.0,
-                });
+                .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
             tcp_receivers_by_target
@@ -5876,6 +5921,7 @@ fn build_routing_inputs(
             TrafficKind::Constant => EcmpTrafficKindInputs::Constant,
             TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
             TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
+            TrafficKind::Tcp(TcpAlgorithm::Dctcp) => EcmpTrafficKindInputs::TcpDctcp,
             TrafficKind::Dcqcn(dcqcn) => EcmpTrafficKindInputs::Dcqcn {
                 dcqcn: dcqcn_inputs(dcqcn),
             },
@@ -6244,6 +6290,7 @@ fn canonical_flows<const CAPTURE: bool>(
 
     // Resolve defaults before assigning identities or testing locality.
     let tools = AdmissionTools { hosts };
+    let mut needs_matrix_certificates = false;
     for semantic in &mut collectives {
         admission::participants(semantic, &tools).map_err(|refusal| {
             CompileError::Invalid(match refusal {
@@ -6255,9 +6302,19 @@ fn canonical_flows<const CAPTURE: bool>(
                 admission::Rejection::Participant(participant) => format!(
                     "collective participant {participant} must be a configured host attachment"
                 ),
-                _ => "collective ring participants must be unique".to_owned(),
+                _ => "collective participants must be unique".to_owned(),
             })
         })?;
+        if semantic.algorithm == CollectiveAlgorithm::TreeAllReduce {
+            trees::place(semantic, profile)?;
+            needs_matrix_certificates = true;
+        } else if semantic.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::place(semantic, profile)?;
+            needs_matrix_certificates |= semantic.flow_count > 1;
+        } else if days_executor::recursive::selected(semantic.algorithm) {
+            recursive::place(semantic);
+            needs_matrix_certificates |= semantic.flow_count > 1;
+        }
     }
     collectives.sort_unstable();
     for compute in &computes {
@@ -6341,7 +6398,7 @@ fn canonical_flows<const CAPTURE: bool>(
         .map_err(|error| CompileError::Invalid(format!("stage table is too large: {error}")))?;
     let identities::Expanded {
         mut flows,
-        seeded,
+        mut seeded,
         streams: stage_streams,
     } = identities::expand(
         &plan,
@@ -6359,6 +6416,20 @@ fn canonical_flows<const CAPTURE: bool>(
         }
         identities::Unexpanded::Join => join_overflow(entries::Overflow),
     })?;
+
+    if needs_matrix_certificates {
+        // A matrix with only self copies emits no stages but can still pass
+        // an entry on to a subset of hosts. Keep its declaration for imports.
+        seeded.clear();
+        for (index, semantic) in collectives.iter().enumerate() {
+            if let Some(matrix) = semantic.seeded() {
+                seeded.push(days_executor::SeededCollective {
+                    collective_id: index as u64,
+                    matrix: *matrix,
+                });
+            }
+        }
+    }
 
     debug_assert_eq!(
         flows.len(),
@@ -6765,8 +6836,10 @@ fn validate_input_bounds(flows: &[FlowInput]) -> Result<(), CompileError> {
 /// Create a pristine Mellanox DCQCN reaction point for a flow or queue pair. Its timers start on
 /// the first feedback.
 fn lowered_dcqcn_controller(config: DcqcnTrafficKey) -> DcqcnController {
-    DcqcnController::new(dcqcn_controller_config(config))
-        .expect("validated DCQCN controller configuration")
+    let Ok(controller) = DcqcnController::new(dcqcn_controller_config(config)) else {
+        unreachable!("validated DCQCN controller configuration")
+    };
+    controller
 }
 
 /// A queue pair's lowered pacer: its controller, its pacing interval and its mode.
@@ -6777,6 +6850,26 @@ struct RocePacerKey {
     congestion_control: RoceCongestionControl,
 }
 
+enum PacerError {
+    Rate,
+    Interval,
+    Time,
+}
+
+impl PacerError {
+    fn message(self, rate: u64) -> CompileError {
+        CompileError::Invalid(match self {
+            Self::Rate => format!(
+                "a queue pair without congestion control needs a host line rate of at least 3 bit/s, got {rate}"
+            ),
+            Self::Interval => {
+                "the line-rate pacing interval of a queue pair exceeds u64".to_owned()
+            }
+            Self::Time => "packet input time exceeds u64".to_owned(),
+        })
+    }
+}
+
 /// Use the DCQCN controller and interval when configured. Otherwise use a fixed-rate controller
 /// and allow one MTU per `ceil(MTU * 8e9 / line_rate_bps)` nanoseconds, matching the AICB pacer.
 /// Rounding up keeps the effective rate at or below the source link rate.
@@ -6784,7 +6877,7 @@ fn roce_pacer(
     roce: RoceTrafficKey,
     traffic: &TrafficKey,
     line_rate_bps: u64,
-) -> Result<RocePacerKey, CompileError> {
+) -> Result<RocePacerKey, PacerError> {
     match roce.control {
         RoceControlKey::Dcqcn(dcqcn) => Ok(RocePacerKey {
             controller: lowered_dcqcn_controller(dcqcn),
@@ -6793,32 +6886,126 @@ fn roce_pacer(
         }),
         RoceControlKey::LineRate { .. } => {
             let controller = DcqcnController::fixed_rate(line_rate_bps);
-            controller.config.validate().map_err(|_| {
-                CompileError::Invalid(format!(
-                    "a queue pair without congestion control needs a host line rate of at least 3 bit/s, got {line_rate_bps}"
-                ))
-            })?;
-            let interval_ns = u64::try_from(
-                (u128::from(traffic.packet_size_bytes) * 8 * 1_000_000_000)
-                    .div_ceil(u128::from(line_rate_bps)),
-            )
-            .map_err(|_| {
-                CompileError::Invalid(
-                    "the line-rate pacing interval of a queue pair exceeds u64".to_owned(),
-                )
-            })?;
-            // The input-time bound the parse-time check applies to a DCQCN key's interval.
+            let Ok(()) = controller.config.validate() else {
+                return Err(PacerError::Rate);
+            };
+            let period = (u128::from(traffic.packet_size_bytes) * 8 * 1_000_000_000)
+                .div_ceil(u128::from(line_rate_bps));
+            if period > u128::from(u64::MAX) {
+                return Err(PacerError::Interval);
+            }
+            let interval_ns = period as u64;
+            // Match the input-time bound for a DCQCN key's interval.
             let packets = packet_count(traffic);
-            interval_ns
+            let extent = interval_ns
                 .checked_mul(packets.saturating_sub(1))
-                .and_then(|extent| traffic.initial_delay_ns.checked_add(extent))
-                .ok_or_else(|| CompileError::Invalid("packet input time exceeds u64".to_owned()))?;
+                .ok_or(PacerError::Time)?;
+            traffic
+                .initial_delay_ns
+                .checked_add(extent)
+                .ok_or(PacerError::Time)?;
             Ok(RocePacerKey {
                 controller,
                 interval_ns,
                 congestion_control: RoceCongestionControl::None,
             })
         }
+    }
+}
+
+/// Predict whether the first tick can fund the first packet.
+fn paced_status(rate: u64, interval: u64, mtu: u64, total: u64) -> GeneratorStatus {
+    let tick_credit = u128::from(rate) * u128::from(interval);
+    let cost = u128::from(mtu.min(total)) * 8 * 1_000_000_000;
+    if tick_credit >= cost {
+        GeneratorStatus::Scheduled
+    } else {
+        GeneratorStatus::Blocked
+    }
+}
+
+struct RoceOpening {
+    sender: RoceGenerator,
+    emission: ScheduledEmission,
+    token: PacketDescriptor,
+    first: Option<EventKind>,
+}
+
+/// A gated stage owns its token from the outset. Its first pacing time
+/// stays zero until release and no timer is scheduled yet.
+#[allow(clippy::too_many_arguments)]
+fn initial_roce(
+    key: RoceTrafficKey,
+    pacer: RocePacerKey,
+    flow: FlowId,
+    token: PayloadId,
+    mtu: u64,
+    total: u64,
+    start: u64,
+    gated: bool,
+) -> RoceOpening {
+    let first = if gated { 0 } else { start };
+    RoceOpening {
+        sender: RoceGenerator {
+            pacer: RocePacer {
+                first_pacing_time_ns: first,
+                pacing_interval_ns: pacer.interval_ns,
+                mtu_bytes: mtu,
+                total_bytes: total,
+                credit_quanta: 0,
+            },
+            controller: pacer.controller,
+            pacing_timer_payload: token,
+            next_psn: 0,
+            snd_una: 0,
+            rto_deadline_ns: 0,
+            rto_ns: key.retransmit_timeout_ns,
+            pacer_armed: !gated,
+            window_bytes: key.window_bytes,
+            variable_window: key.variable_window.0,
+            window_parked: false,
+            congestion_control: pacer.congestion_control,
+        },
+        emission: ScheduledEmission {
+            status: if gated {
+                GeneratorStatus::Blocked
+            } else {
+                paced_status(
+                    pacer.controller.current_rate_bps,
+                    pacer.interval_ns,
+                    mtu,
+                    total,
+                )
+            },
+            departure_time_ns: first,
+            payload: token,
+        },
+        token: PacketDescriptor {
+            id: token,
+            flow,
+            size_bytes: 0,
+            ecn_marked: false,
+            kind: PacketKind::RocePacingTimer,
+        },
+        first: if gated {
+            None
+        } else {
+            Some(EventKind::PacingTimer)
+        },
+    }
+}
+
+fn initial_roce_receiver(flow: FlowId, total_bytes: u64, key: RoceTrafficKey) -> RoceReceiverState {
+    RoceReceiverState {
+        flow,
+        total_bytes,
+        expected_psn: 0,
+        ack_every_packets: key.ack_every_packets,
+        packets_since_ack: 0,
+        ack_size_bytes: key.ack_size_bytes,
+        nack_interval_ns: key.nack_interval_ns,
+        last_nack: None,
+        duplicate_ack: key.duplicate_ack.0,
     }
 }
 
@@ -6953,6 +7140,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Constant => state,
         TrafficKind::Tcp(TcpAlgorithm::Reno) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
         TrafficKind::Tcp(TcpAlgorithm::Cubic) => mix_seed(state ^ 0x5450_435f_4355_4249),
+        TrafficKind::Tcp(TcpAlgorithm::Dctcp) => mix_seed(state ^ 0x5450_435f_4443_5443),
         TrafficKind::Dcqcn(dcqcn) => {
             state = mix_seed(state ^ 0x4443_5143_4e00_0000);
             mix_words(state, &dcqcn.seed_words())
@@ -7040,6 +7228,29 @@ mod tests {
             super::Backend::Scalar,
         )
         .map(|scenario| scenario.image.into_image())
+    }
+
+    #[test]
+    fn tcp_ecn_requires_dctcp_at_both_endpoints() {
+        let dctcp = include_str!("../../configs/dctcp.toml");
+        for (config, reason) in [
+            (format!("{dctcp}\necn = false"), "DCTCP requires ECN"),
+            (format!("{dctcp}\ncubic = {{}}"), "CUBIC parameters"),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "Reno")),
+                "unsupported TCP ECN",
+            ),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "CUBIC")),
+                "unsupported TCP ECN",
+            ),
+        ] {
+            let error = lower(&config).unwrap_err();
+            assert!(
+                matches!(error, super::CompileError::Unsupported(ref s) if s.contains(reason)),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -8372,6 +8583,14 @@ hosts = [0]
             collective <= 144 && compute <= 96,
             "stage sidecars grew to {collective} B and {compute} B: keep predecessors as stage keys"
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn collective_declaration_budget() {
+        let bytes = std::mem::size_of::<super::SourceCollective>();
+        eprintln!("collective declaration {bytes} B");
+        assert!(bytes <= 880, "collective declaration widened to {bytes} B");
     }
 
     #[cfg(target_pointer_width = "64")]

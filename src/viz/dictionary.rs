@@ -418,6 +418,45 @@ mod tests {
     }
 
     #[test]
+    fn collective_stage_labels_round_trip_through_the_wire_dictionary() {
+        use crate::viz::{
+            Backend, Source,
+            wire::{Body, Decoder},
+        };
+        for (path, expected) in [
+            (
+                "tests/fixtures/tree_witness.toml",
+                vec![((5, 4), 20), ((5, 5), 20)],
+            ),
+            (
+                "tests/fixtures/hierarchy_rail.toml",
+                vec![((9, 0), 32), ((9, 1), 32)],
+            ),
+            (
+                "tests/fixtures/recursive_witness.toml",
+                vec![((6, 0), 24), ((6, 1), 24), ((7, 0), 24), ((8, 1), 24)],
+            ),
+        ] {
+            let bytes = Source::Offline(Backend::Scalar)
+                .record(path.as_ref(), Some(1), None, 1)
+                .unwrap();
+            let mut decoder = Decoder::default();
+            let mut labels = BTreeMap::new();
+            decoder
+                .push(&bytes, |record| {
+                    if let Body::Dict(d) = record.body {
+                        for s in d.stages.iter().filter(|s| s.role == 0) {
+                            *labels.entry((s.algorithm, s.phase)).or_default() += 1;
+                        }
+                    }
+                })
+                .unwrap();
+            decoder.finish().unwrap();
+            assert_eq!(labels.into_iter().collect::<Vec<(_, usize)>>(), expected);
+        }
+    }
+
+    #[test]
     fn rail_notifies_have_stages_but_no_physical_link_rows() {
         let text = include_str!("../../configs/rail/rail_mini_roce.toml");
         let image = compile(text);
