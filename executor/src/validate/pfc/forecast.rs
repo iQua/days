@@ -80,6 +80,7 @@ fn sizes(
             .packet_size_bytes
             .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
         FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
+        FlowGeneratorKind::Hpcc(hpcc) => super::super::hpcc_future_data_max_bytes(hpcc),
     };
     let reply = match generator.kind {
         FlowGeneratorKind::Tcp(tcp)
@@ -93,6 +94,13 @@ fn sizes(
         FlowGeneratorKind::Roce(roce)
             if executable
                 || roce.snd_una < generator.bytes_emitted
+                || transport.resident_roce(flow.id) =>
+        {
+            transport.reply_size(flow)
+        }
+        FlowGeneratorKind::Hpcc(hpcc)
+            if executable
+                || hpcc.snd_una < generator.bytes_emitted
                 || transport.resident_roce(flow.id) =>
         {
             transport.reply_size(flow)

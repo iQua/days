@@ -10,6 +10,7 @@ use crossbeam::channel::{Receiver, RecvError, Select, Sender, TryRecvError, boun
 use crate::event::{EventFelClass, event_fel_class, is_same_time_tx_ready_continuation};
 use crate::fel::FutureEvents;
 use crate::safe_horizon::{LpRoundWork, RoundMetrics};
+use crate::scalar::hpcc::OutboundHpccInt;
 use crate::scalar::{
     DiagnosticPlanes, ExecutionError, LocalNodeState, LocalTransitionResult, ObservationMode,
     PacketArrivalObservation, PacketDeparture, RunResult, RunSummary, TransitionState,
@@ -1117,7 +1118,7 @@ impl CpuLp<'_> {
         worker: usize,
         round: u64,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<(LpRoundWork, Vec<RemoteEnvelope>), ExecutionError> {
+    ) -> Result<(LpRoundWork, Vec<RemoteEnvelope>, Vec<OutboundHpccInt>), ExecutionError> {
         let mut scratch = DrainScratch::default();
         #[rustfmt::skip]
         let work = self.drain_with(
@@ -1125,7 +1126,7 @@ impl CpuLp<'_> {
             fault, worker, round,
             #[cfg(feature = "viz")] tap,
         )?;
-        Ok((work, scratch.outbox))
+        Ok((work, scratch.outbox, scratch.hpcc_outbound))
     }
     /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
@@ -1143,10 +1144,12 @@ impl CpuLp<'_> {
             children,
             outbox,
             superseded,
+            hpcc_outbound,
         } = scratch;
         children.clear();
         outbox.clear();
         superseded.clear();
+        hpcc_outbound.clear();
         let mut events_processed = 0_u64;
         let mut same_time_continuations = 0_u64;
         let mut fallback_classified_pushes = 0_u64;
@@ -1186,9 +1189,16 @@ impl CpuLp<'_> {
                 None
             };
             #[cfg(not(feature = "viz"))]
-            self.transitions.dispatch(event, children)?;
+            self.transitions
+                .dispatch_with_hpcc(event, children, Some(hpcc_outbound))?;
             #[cfg(feature = "viz")]
-            tap.dispatch(&mut self.transitions, self.node, event, children)?;
+            tap.dispatch(
+                &mut self.transitions,
+                self.node,
+                event,
+                children,
+                Some(hpcc_outbound),
+            )?;
             if let Some(packet) = preserved_packet {
                 self.transitions.install_packet(packet)?;
             }
@@ -1268,6 +1278,7 @@ struct DrainScratch {
     children: Vec<Event>,
     outbox: Vec<RemoteEnvelope>,
     superseded: Vec<crate::scalar::SupersededTimer>,
+    hpcc_outbound: Vec<OutboundHpccInt>,
 }
 
 #[derive(Clone, Copy)]
@@ -1299,11 +1310,11 @@ struct ReturnedLp<'image> {
 
 #[derive(Clone)]
 struct OwnerRoutes {
-    remote: Sender<Vec<RemoteEnvelope>>,
+    remote: Sender<(Vec<RemoteEnvelope>, Vec<OutboundHpccInt>)>,
 }
 
 struct OwnerIngress {
-    remote: Receiver<Vec<RemoteEnvelope>>,
+    remote: Receiver<(Vec<RemoteEnvelope>, Vec<OutboundHpccInt>)>,
 }
 
 #[derive(Clone)]
@@ -1330,6 +1341,7 @@ struct StaticOwnerBatch {
     /// The sending worker, to which the owner hands the emptied buffer back.
     source: usize,
     envelopes: Vec<RemoteEnvelope>,
+    hpcc_int: Vec<OutboundHpccInt>,
 }
 
 #[derive(Clone, Copy)]
@@ -1350,6 +1362,7 @@ struct ClassifiedReturnBatch<'image> {
     source: usize,
     states: Vec<ReturnedLp<'image>>,
     envelopes: Vec<RemoteEnvelope>,
+    hpcc_int: Vec<OutboundHpccInt>,
 }
 
 /// One bit per recipient. Up to 64 owners fit inline (16 B), otherwise use a thin pointer.
@@ -1566,6 +1579,8 @@ struct WorkerShard<'image> {
     drain_scratch: DrainScratch,
     /// This round's outbound envelopes, one buffer per owner (static path).
     outboxes: Vec<Vec<RemoteEnvelope>>,
+    /// This round's outbound HPCC INT payloads, one buffer per owner (allocated only on HPCC).
+    hpcc_outboxes: Vec<Vec<OutboundHpccInt>>,
     /// Emptied buffers of batches this worker sent, handed back by each owner, at most two per
     /// owner (static path). Buffers move between workers only inside messages.
     returned_buffers: Vec<Vec<Vec<RemoteEnvelope>>>,
@@ -1640,6 +1655,7 @@ enum WorkerReply<'image> {
         executed: Vec<ExecutedLp>,
         returned: Vec<ReturnedLp<'image>>,
         remote_by_owner: Vec<Vec<RemoteEnvelope>>,
+        hpcc_by_owner: Vec<Vec<OutboundHpccInt>>,
         busy_ns: u64,
     },
     MergeComplete {
@@ -1777,6 +1793,7 @@ fn worker_loop<'image>(
                 let mut executed = Vec::with_capacity(items.len());
                 let mut returned = Vec::with_capacity(items.len());
                 let mut remote_by_owner = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
+                let mut hpcc_by_owner = (0..workers).map(|_| Vec::new()).collect::<Vec<_>>();
                 for (offset, mut active) in items.into_iter().enumerate() {
                     let lp_started = Instant::now();
                     let started_after_ns =
@@ -1790,7 +1807,7 @@ fn worker_loop<'image>(
                         #[cfg(feature = "viz")]
                         &mut tap,
                     );
-                    let (work, outbox) = match drain {
+                    let (work, outbox, hpcc_outbox) = match drain {
                         Ok(result) => result,
                         Err(error) => {
                             let _ = replies.send(WorkerReply::Failed { error });
@@ -1829,6 +1846,15 @@ fn worker_loop<'image>(
                         };
                         remote_by_owner[target_slot % workers].push(envelope);
                     }
+                    for item in hpcc_outbox {
+                        let Ok(target_slot) = usize::try_from(item.target.0) else {
+                            let _ = replies.send(WorkerReply::Failed {
+                                error: ExecutionError::UnknownNode(item.target),
+                            });
+                            return;
+                        };
+                        hpcc_by_owner[target_slot % workers].push(item);
+                    }
                     executed.push(ExecutedLp {
                         work,
                         estimated_events: active.estimated_events,
@@ -1844,6 +1870,7 @@ fn worker_loop<'image>(
                     executed,
                     returned,
                     remote_by_owner,
+                    hpcc_by_owner,
                     busy_ns: elapsed_ns(chunk_started),
                 })
             }
@@ -2060,12 +2087,15 @@ fn classified_worker_loop<'image>(
                 let mut remote_by_owner = (0..config.workers)
                     .map(|_| Vec::new())
                     .collect::<Vec<Vec<RemoteEnvelope>>>();
+                let mut hpcc_by_owner = (0..config.workers)
+                    .map(|_| Vec::new())
+                    .collect::<Vec<Vec<OutboundHpccInt>>>();
                 let mut outbound_owners = OwnerSet::new(config.workers);
                 for (dispatch_order, mut active) in assigned.into_iter().enumerate() {
                     let lp_started = Instant::now();
                     let started_after_ns =
                         duration_ns(lp_started.saturating_duration_since(started));
-                    let (work, outbox) = match active.lp.drain(
+                    let (work, outbox, hpcc_outbox) = match active.lp.drain(
                         exclusive_horizon_ns,
                         config.max_outbox_events_per_lp,
                         config.fault_injection,
@@ -2107,6 +2137,24 @@ fn classified_worker_loop<'image>(
                         };
                         remote_by_owner[owner].push(envelope);
                     }
+                    for item in hpcc_outbox {
+                        let target_slot = match usize::try_from(item.target.0) {
+                            Ok(slot) => slot,
+                            Err(_) => {
+                                let _ = replies.send(OwnedWorkerReply::Failed {
+                                    error: ExecutionError::UnknownNode(item.target),
+                                });
+                                return;
+                            }
+                        };
+                        let Some((owner, _)) = placement.locate(target_slot) else {
+                            let _ = replies.send(OwnedWorkerReply::Failed {
+                                error: ExecutionError::UnknownNode(item.target),
+                            });
+                            return;
+                        };
+                        hpcc_by_owner[owner].push(item);
+                    }
                     let node = active.lp.node.id;
                     let class = if active.estimated_events > threshold {
                         WorkClass::Straggler
@@ -2146,6 +2194,7 @@ fn classified_worker_loop<'image>(
                             source: shard.worker,
                             states: std::mem::take(&mut returned_by_owner[owner]),
                             envelopes: std::mem::take(&mut remote_by_owner[owner]),
+                            hpcc_int: std::mem::take(&mut hpcc_by_owner[owner]),
                         })
                         .is_err()
                     {
@@ -2158,6 +2207,7 @@ fn classified_worker_loop<'image>(
 
                 let mut returned = Vec::new();
                 let mut inbox = Vec::new();
+                let mut hpcc_inbox = Vec::new();
                 let mut return_seen = vec![false; config.workers];
                 for _ in 0..config.workers {
                     let mut batch = match receive_classified_or_abort(&return_ingress, &commands) {
@@ -2179,10 +2229,16 @@ fn classified_worker_loop<'image>(
                     return_seen[batch.source] = true;
                     returned.append(&mut batch.states);
                     inbox.append(&mut batch.envelopes);
+                    hpcc_inbox.append(&mut batch.hpcc_int);
                 }
                 let (frontier_updates, heap_pops, physical_lp_probes, minimum_ns) = match shard
-                    .restore_classified_round(returned, inbox, exclusive_horizon_ns, placement)
-                {
+                    .restore_classified_round(
+                        returned,
+                        inbox,
+                        hpcc_inbox,
+                        exclusive_horizon_ns,
+                        placement,
+                    ) {
                     Ok(result) => result,
                     Err(error) => {
                         let _ = replies.send(OwnedWorkerReply::Failed { error });
@@ -2373,12 +2429,18 @@ fn owned_worker_loop<'image>(
                         .map(|envelope| envelope.event.key.time_ns)
                         .chain(next_minimum_ns)
                         .min();
+                    let hpcc_int = shard
+                        .hpcc_outboxes
+                        .get_mut(owner)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
                     if route
                         .remote
                         .send(OwnerMessage::Batch(StaticOwnerBatch {
                             round,
                             source: shard.worker,
                             envelopes,
+                            hpcc_int,
                         }))
                         .is_err()
                     {
@@ -2655,12 +2717,13 @@ fn merge_static_owner_batch(
     let StaticOwnerBatch {
         source,
         mut envelopes,
+        mut hpcc_int,
         ..
     } = batch;
     // The merge leaves the batch empty; its buffer is sized by the batch it carried.
     let carried = envelopes.len();
     let (frontier_updates, heap_pops, physical_lp_probes) =
-        shard.merge_static_remote(&mut envelopes, remote_floor_ns, placement)?;
+        shard.merge_static_remote(&mut envelopes, &mut hpcc_int, remote_floor_ns, placement)?;
     shard.give_back(source, envelopes, carried, routes);
     debug_assert_eq!(heap_pops, 0, "a merge pops no frontier entry");
     metrics.frontier_updates = metrics.frontier_updates.saturating_add(frontier_updates);
@@ -2700,6 +2763,7 @@ struct RoundExecution<'image> {
     executed: Vec<ExecutedLp>,
     returned_by_owner: Vec<Vec<ReturnedLp<'image>>>,
     remote_by_source_and_owner: Vec<Vec<Vec<RemoteEnvelope>>>,
+    hpcc_by_source_and_owner: Vec<Vec<Vec<OutboundHpccInt>>>,
 }
 
 impl RoundExecution<'_> {
@@ -2708,6 +2772,9 @@ impl RoundExecution<'_> {
             executed: Vec::new(),
             returned_by_owner: (0..workers).map(|_| Vec::new()).collect(),
             remote_by_source_and_owner: (0..workers)
+                .map(|_| (0..workers).map(|_| Vec::new()).collect())
+                .collect(),
+            hpcc_by_source_and_owner: (0..workers)
                 .map(|_| (0..workers).map(|_| Vec::new()).collect())
                 .collect(),
         }
@@ -2830,14 +2897,20 @@ fn run_coordinator<'image>(
         };
 
         let mut owner_batch_messages = 0_u64;
-        for batches_by_owner in execution.remote_by_source_and_owner {
-            for (owner, batch) in batches_by_owner.into_iter().enumerate() {
-                if batch.is_empty() {
+        for (batches_by_owner, hpcc_by_owner) in execution
+            .remote_by_source_and_owner
+            .into_iter()
+            .zip(execution.hpcc_by_source_and_owner)
+        {
+            for (owner, (batch, hpcc)) in
+                batches_by_owner.into_iter().zip(hpcc_by_owner).enumerate()
+            {
+                if batch.is_empty() && hpcc.is_empty() {
                     continue;
                 }
                 routes[owner]
                     .remote
-                    .send(batch)
+                    .send((batch, hpcc))
                     .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
                 owner_batch_messages = owner_batch_messages.saturating_add(1);
             }
@@ -3716,6 +3789,7 @@ fn execute_assignment<'image>(
                 executed,
                 returned,
                 remote_by_owner,
+                hpcc_by_owner,
                 busy_ns,
             } if reply_round == round && inflight[worker] == Some(class) => {
                 inflight[worker] = None;
@@ -3727,6 +3801,9 @@ fn execute_assignment<'image>(
                 }
                 for (owner, batch) in remote_by_owner.into_iter().enumerate() {
                     execution.remote_by_source_and_owner[worker][owner].extend(batch);
+                }
+                for (owner, batch) in hpcc_by_owner.into_iter().enumerate() {
+                    execution.hpcc_by_source_and_owner[worker][owner].extend(batch);
                 }
 
                 let next = match class {
@@ -4187,6 +4264,7 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
             FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
             FlowGeneratorKind::Roce(roce) => roce.pacer.pacing_interval_ns,
+            FlowGeneratorKind::Hpcc(hpcc) => hpcc.pacer.pacing_interval_ns,
         };
         let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
             continue;
@@ -4438,8 +4516,14 @@ fn queue_pair_tokens(image: &SimulationImage) -> BTreeMap<PayloadId, usize> {
             continue;
         };
         for generator in state.generators.iter() {
-            if let crate::FlowGeneratorKind::Roce(roce) = generator.kind {
-                tokens.insert(roce.pacing_timer_payload, lp_slot);
+            match generator.kind {
+                crate::FlowGeneratorKind::Roce(roce) => {
+                    tokens.insert(roce.pacing_timer_payload, lp_slot);
+                }
+                crate::FlowGeneratorKind::Hpcc(hpcc) => {
+                    tokens.insert(hpcc.pacing_timer_payload, lp_slot);
+                }
+                _ => {}
             }
         }
     }
@@ -4748,6 +4832,7 @@ impl<'image> WorkerShard<'image> {
             merge_touched: Vec::new(),
             drain_scratch: DrainScratch::default(),
             outboxes: Vec::new(),
+            hpcc_outboxes: Vec::new(),
             returned_buffers: Vec::new(),
         })
     }
@@ -4789,7 +4874,12 @@ impl<'image> WorkerShard<'image> {
         let mut frontier_updates = 0_u64;
         let mut heap_pops = 0_u64;
         let mut physical_lp_probes = 0_u64;
-        let mut inbox = ingress.remote.try_iter().flatten().collect::<Vec<_>>();
+        let mut inbox = Vec::new();
+        let mut hpcc_inbox = Vec::new();
+        for (mut envelopes, mut hpcc) in ingress.remote.try_iter() {
+            inbox.append(&mut envelopes);
+            hpcc_inbox.append(&mut hpcc);
+        }
         for state in states {
             let node = state.lp.node.id;
             let next = state.lp.next_key();
@@ -4806,10 +4896,12 @@ impl<'image> WorkerShard<'image> {
         }
 
         // The dynamic path places LP `slot` on worker `slot % workers`, at `slot / workers`.
-        let (remote_updates, _, remote_probes) =
-            self.merge_remote_with(&mut inbox, exclusive_horizon_ns, |global_slot| {
-                Some((global_slot % workers, global_slot / workers))
-            })?;
+        let (remote_updates, _, remote_probes) = self.merge_remote_with(
+            &mut inbox,
+            &mut hpcc_inbox,
+            exclusive_horizon_ns,
+            |global_slot| Some((global_slot % workers, global_slot / workers)),
+        )?;
         frontier_updates = frontier_updates.saturating_add(remote_updates);
         physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
 
@@ -5136,7 +5228,7 @@ fn merge_test_shard(
         .next()
         .unwrap();
     #[rustfmt::skip]
-    let (_, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let (_, outbox, _) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
     let template = |target: u64| {
         *outbox
             .iter()
@@ -5203,7 +5295,7 @@ fn a_shuffled_batch_merges_to_the_same_queues_stores_and_frontier() {
             .collect::<Vec<_>>();
         order(&mut batch);
         let counts = shard
-            .merge_static_remote(&mut batch, 0, &placement)
+            .merge_static_remote(&mut batch, &mut Vec::new(), 0, &placement)
             .unwrap();
         let mut probes = 0;
         let mut pops = 0;
@@ -5238,7 +5330,7 @@ fn a_warm_merge_allocates_nothing() {
     let (mut shard, placement, templates) = merge_test_shard(&image);
     let mut first = merge_test_batch(templates, 1_000, 100, false);
     shard
-        .merge_static_remote(&mut first, 0, &placement)
+        .merge_static_remote(&mut first, &mut Vec::new(), 0, &placement)
         .unwrap();
     for lp in shard.lps.iter_mut().map(|lp| lp.as_mut().unwrap()) {
         while lp.futures.pop().unwrap().is_some() {}
@@ -5247,7 +5339,7 @@ fn a_warm_merge_allocates_nothing() {
     merge_test_shuffle(&mut second, 3);
     let before = test_allocations::allocations();
     shard
-        .merge_static_remote(&mut second, 0, &placement)
+        .merge_static_remote(&mut second, &mut Vec::new(), 0, &placement)
         .unwrap();
     let allocations = test_allocations::allocations() - before;
     assert_eq!(allocations, 0, "a warm merge of 1,000 envelopes allocated");
@@ -5274,6 +5366,7 @@ fn a_returned_batch_buffer_keeps_its_capacity_unless_far_larger_than_its_batch()
             round: 0,
             source: 0,
             envelopes,
+            hpcc_int: Vec::new(),
         };
         let mut metrics = InboundMergeMetrics::default();
         merge_static_owner_batch(&mut shard, batch, 0, &placement, true, &mut metrics, &[])
@@ -5298,7 +5391,7 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
         .next()
         .unwrap();
     #[rustfmt::skip]
-    let (work, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
+    let (work, outbox, _) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
 
     assert_eq!(
         work,
@@ -5535,6 +5628,19 @@ impl<'image> WorkerShard<'image> {
                     .ok_or(ExecutionError::UnknownNode(envelope.event.target))?;
                 self.outboxes[owner_worker].push(envelope);
             }
+            if !self.drain_scratch.hpcc_outbound.is_empty() {
+                if self.hpcc_outboxes.len() != placement.workers {
+                    self.hpcc_outboxes.resize_with(placement.workers, Vec::new);
+                }
+                for item in self.drain_scratch.hpcc_outbound.drain(..) {
+                    let target_slot = usize::try_from(item.target.0)
+                        .map_err(|_| ExecutionError::UnknownNode(item.target))?;
+                    let (owner_worker, _) = placement
+                        .locate(target_slot)
+                        .ok_or(ExecutionError::UnknownNode(item.target))?;
+                    self.hpcc_outboxes[owner_worker].push(item);
+                }
+            }
             let node = lp.node.id;
             let next = lp.next_key();
             let timing = LpExecutionTiming {
@@ -5637,10 +5743,11 @@ impl<'image> WorkerShard<'image> {
     fn merge_static_remote(
         &mut self,
         inbox: &mut Vec<RemoteEnvelope>,
+        hpcc_inbox: &mut Vec<OutboundHpccInt>,
         remote_floor_ns: u128,
         placement: &StaticPlacement,
     ) -> Result<(u64, u64, u64), ExecutionError> {
-        self.merge_remote_with(inbox, remote_floor_ns, |global_slot| {
+        self.merge_remote_with(inbox, hpcc_inbox, remote_floor_ns, |global_slot| {
             placement.locate(global_slot)
         })
     }
@@ -5649,6 +5756,7 @@ impl<'image> WorkerShard<'image> {
         &mut self,
         states: Vec<ReturnedLp<'image>>,
         mut inbox: Vec<RemoteEnvelope>,
+        mut hpcc_inbox: Vec<OutboundHpccInt>,
         exclusive_horizon_ns: u128,
         placement: &StaticPlacement,
     ) -> Result<(u64, u64, u64, Option<u64>), ExecutionError> {
@@ -5673,7 +5781,7 @@ impl<'image> WorkerShard<'image> {
             frontier_updates = frontier_updates.saturating_add(1);
         }
         let (remote_updates, remote_heap_pops, remote_probes) =
-            self.merge_static_remote(&mut inbox, exclusive_horizon_ns, placement)?;
+            self.merge_static_remote(&mut inbox, &mut hpcc_inbox, exclusive_horizon_ns, placement)?;
         frontier_updates = frontier_updates.saturating_add(remote_updates);
         heap_pops = heap_pops.saturating_add(remote_heap_pops);
         physical_lp_probes = physical_lp_probes.saturating_add(remote_probes);
@@ -5699,18 +5807,10 @@ impl<'image> WorkerShard<'image> {
         Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns))
     }
 
-    /// Merges one inbound batch into its owners' queues and stores, in arrival order, then
-    /// updates the frontier once per LP the batch touched.
-    ///
-    /// The order of arrival reaches no output: each LP's queue pops in unique-key order whatever
-    /// its insertion history (`crate::fel`), the packet store has no iteration API, and
-    /// `install_packet` is idempotent for an equal descriptor. Batches from different sources
-    /// already arrive in thread-timing order. The frontier work matches a per-target pass
-    /// exactly: one probe and one update per distinct target of the batch.
-    /// The batch is left empty, its buffer kept for reuse.
     fn merge_remote_with(
         &mut self,
         inbox: &mut Vec<RemoteEnvelope>,
+        hpcc_inbox: &mut Vec<OutboundHpccInt>,
         remote_floor_ns: u128,
         locate: impl Fn(usize) -> Option<(usize, usize)>,
     ) -> Result<(u64, u64, u64), ExecutionError> {
@@ -5720,12 +5820,19 @@ impl<'image> WorkerShard<'image> {
         debug_assert!(self.merge_touched.is_empty());
         let merged = self.merge_envelopes(inbox, remote_floor_ns, &locate, &mut physical_lp_probes);
         inbox.clear();
+        let hpcc_merged = if merged.is_ok() && !hpcc_inbox.is_empty() {
+            self.merge_hpcc_int(hpcc_inbox, &locate)
+        } else {
+            hpcc_inbox.clear();
+            Ok(())
+        };
         // The touched LPs are cleared even when the merge failed, so the scratch stays empty.
         let touched = std::mem::take(&mut self.merge_touched);
         for owner_slot in &touched {
             self.merge_marks[*owner_slot] = false;
         }
         merged?;
+        hpcc_merged?;
         for owner_slot in touched.iter().copied() {
             let lp = self.lps[owner_slot]
                 .as_ref()
@@ -5738,6 +5845,34 @@ impl<'image> WorkerShard<'image> {
         self.merge_touched = touched;
         self.merge_touched.clear();
         Ok((frontier_updates, heap_pops, physical_lp_probes))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn merge_hpcc_int(
+        &mut self,
+        hpcc_inbox: &mut Vec<OutboundHpccInt>,
+        locate: &impl Fn(usize) -> Option<(usize, usize)>,
+    ) -> Result<(), ExecutionError> {
+        for item in hpcc_inbox.drain(..) {
+            let target = item.target;
+            let global_slot =
+                usize::try_from(target.0).map_err(|_| ExecutionError::UnknownNode(target))?;
+            let Some((owner_worker, owner_slot)) = locate(global_slot) else {
+                return Err(ExecutionError::UnknownNode(target));
+            };
+            if owner_worker != self.worker {
+                return Err(ExecutionError::UnknownNode(target));
+            }
+            let lp = self
+                .lps
+                .get_mut(owner_slot)
+                .and_then(Option::as_mut)
+                .filter(|lp| lp.node.id == target)
+                .ok_or(ExecutionError::UnknownNode(target))?;
+            lp.transitions.install_hpcc_int(item.packet, item.record)?;
+        }
+        Ok(())
     }
 
     fn merge_envelopes(

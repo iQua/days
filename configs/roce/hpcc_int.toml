@@ -1,0 +1,66 @@
+# Two-bottleneck INT-based HPCC scenario (Li et al., ACM SIGCOMM 2019).
+# Host 0 sends an HPCC RoCE flow to Host 1 across switches 0 -> 4 -> 5 -> 1 while
+# cross traffic shifts from Sw4->Sw5 (early) to Sw5->Sw1 (late).
+seed = 30
+edges = [[0, 4], [2, 4], [4, 5], [5, 1], [5, 3], [6, 5]]
+hosts = [0, 1, 2, 3, 6]
+duration = 0.002
+
+[switch]
+port_rate = 10000000000
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "None"
+propagation_ns = 1000
+
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 200000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "hpcc"
+retransmit_timeout_ns = 500000
+ack_every_packets = 1
+nack_interval_ns = 50000
+ack_size_bytes = 64
+
+[flow.traffic.hpcc]
+base_rtt_ns = 10000
+target_ppm = 950000
+ai_bytes = 500
+max_stage = 5
+min_rate_bps = 100000000
+max_rate_bps = 10000000000
+int_bytes_per_hop = 8
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[2, 3]]
+
+[flow.traffic]
+initial_delay = 0.00001
+duration = 0.00015
+arr_dist = { type = "Uniform", low = 0.0000009, high = 0.0000009 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[6, 1]]
+
+[flow.traffic]
+initial_delay = 0.00020
+duration = 0.00015
+arr_dist = { type = "Uniform", low = 0.0000009, high = 0.0000009 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }

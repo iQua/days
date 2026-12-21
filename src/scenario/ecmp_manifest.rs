@@ -153,6 +153,21 @@ pub enum EcmpTrafficKindInputs {
         window_bytes: u64,
         variable_window: bool,
     },
+    RoceHpcc {
+        base_rtt_ns: u64,
+        target_ppm: u32,
+        ai_bytes: u64,
+        max_stage: u32,
+        min_rate_bps: Option<u64>,
+        max_rate_bps: Option<u64>,
+        int_bytes_per_hop: u64,
+        feedback_priority: u8,
+        retransmit_timeout_ns: u64,
+        ack_every_packets: u64,
+        nack_interval_ns: u64,
+        duplicate_ack: bool,
+        ack_size_bytes: u64,
+    },
 }
 
 /// Pre-hash semantic traffic key fields for one routed flow.
@@ -359,6 +374,30 @@ fn format_traffic_inputs(traffic: EcmpTrafficInputs) -> String {
                 "roce_line_rate;{feedback_priority};{retransmit_timeout_ns};{ack_every_packets};{nack_interval_ns};{};{ack_size_bytes};{window_bytes};{}",
                 u8::from(duplicate_ack),
                 u8::from(variable_window)
+            )
+            .expect("writing to String cannot fail");
+        }
+        EcmpTrafficKindInputs::RoceHpcc {
+            base_rtt_ns,
+            target_ppm,
+            ai_bytes,
+            max_stage,
+            min_rate_bps,
+            max_rate_bps,
+            int_bytes_per_hop,
+            feedback_priority,
+            retransmit_timeout_ns,
+            ack_every_packets,
+            nack_interval_ns,
+            duplicate_ack,
+            ack_size_bytes,
+        } => {
+            write!(
+                out,
+                "roce_hpcc;{base_rtt_ns};{target_ppm};{ai_bytes};{max_stage};{};{};{int_bytes_per_hop};{feedback_priority};{retransmit_timeout_ns};{ack_every_packets};{nack_interval_ns};{};{ack_size_bytes}",
+                min_rate_bps.unwrap_or(0),
+                max_rate_bps.unwrap_or(0),
+                u8::from(duplicate_ack),
             )
             .expect("writing to String cannot fail");
         }

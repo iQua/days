@@ -26,10 +26,10 @@ fn cuda_source() -> String {
     format!("{CUDA}\n{}", cuda_round_body())
 }
 
-/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, collective
-/// and compute stages, and stage notifications. Only calls from outside this set
-/// need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 57] = [
+/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, HPCC INT and
+/// controller transitions, collective and compute stages, and stage notifications. Only
+/// calls from outside this set need a separate specialization guard.
+const MECHANISM_FUNCTIONS: [&str; 70] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -53,6 +53,19 @@ const MECHANISM_FUNCTIONS: [&str; 57] = [
     "dcqcn_settle",
     "emit_pfc_frame",
     "flow_route_mechanisms",
+    "hpcc_clamp_window_u128",
+    "hpcc_compute_wind",
+    "hpcc_ewma_q32",
+    "hpcc_int_dequeue",
+    "hpcc_link_util_q32",
+    "hpcc_live_int_delete_at",
+    "hpcc_live_int_find",
+    "hpcc_lp_row",
+    "hpcc_mul_div_floor_q32",
+    "hpcc_on_ack",
+    "hpcc_outbound_push",
+    "hpcc_rate_from_window",
+    "hpcc_switch_int_drop",
     // Sender timer for a stage notification.
     "notify_timer",
     "packet_egress_mechanisms",
@@ -97,34 +110,68 @@ const MECHANISM_READS: [&str; 3] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-/// Elide the unselected arms of the flat DAYS_CREDIT guards. A branch
-/// header and its body can be on opposite sides of an #endif. Keep line
-/// numbers intact so the guard checks below report the original source.
-fn link_control(source: &str, credit: bool) -> String {
-    let mut active = None;
+/// Elide the unselected arms of the DAYS_CREDIT and DAYS_HPCC preprocessor guards.
+/// Supports nested `#if DAYS_CREDIT` / `#if DAYS_HPCC` guards while keeping line numbers
+/// intact so the guard checks below report the original source.
+fn preprocess(source: &str, credit: bool, hpcc: bool) -> String {
+    let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
     for line in source.lines() {
-        match line.trim() {
-            "#if DAYS_CREDIT" => active = Some(credit),
-            "#if !DAYS_CREDIT" => active = Some(!credit),
-            "#else" if active.is_some() => active = active.map(|arm| !arm),
-            "#endif" if active.is_some() => active = None,
-            _ if active != Some(false) => result.push_str(line),
-            _ => {}
+        let trimmed = line.trim();
+        match trimmed {
+            "#if DAYS_CREDIT" => stack.push(Some(credit)),
+            "#if !DAYS_CREDIT" => stack.push(Some(!credit)),
+            "#if DAYS_HPCC" => stack.push(Some(hpcc)),
+            "#if !DAYS_HPCC" => stack.push(Some(!hpcc)),
+            _ if trimmed.starts_with("#if") => stack.push(None),
+            "#else" => {
+                if let Some(top) = stack.last_mut() {
+                    *top = top.map(|arm| !arm);
+                }
+            }
+            "#endif" => {
+                assert!(stack.pop().is_some(), "unmatched #endif");
+            }
+            _ => {
+                let active = stack.iter().all(|arm| *arm != Some(false));
+                if active {
+                    result.push_str(line);
+                }
+            }
         }
         result.push('\n');
     }
-    assert!(active.is_none(), "unterminated DAYS_CREDIT guard");
+    assert!(stack.is_empty(), "unterminated preprocessor guard");
     result
 }
 
-fn kernels() -> [(&'static str, String, &'static str); 4] {
+fn kernels() -> [(&'static str, String, &'static str); 8] {
     let cuda = cuda_source();
     [
-        ("CUDA", link_control(&cuda, false), "MECHANISMS"),
-        ("Metal", link_control(METAL, false), "DAYS_MECHANISMS"),
-        ("CUDA credit", link_control(&cuda, true), "MECHANISMS"),
-        ("Metal credit", link_control(METAL, true), "DAYS_MECHANISMS"),
+        ("CUDA", preprocess(&cuda, false, false), "MECHANISMS"),
+        ("Metal", preprocess(METAL, false, false), "DAYS_MECHANISMS"),
+        ("CUDA credit", preprocess(&cuda, true, false), "MECHANISMS"),
+        (
+            "Metal credit",
+            preprocess(METAL, true, false),
+            "DAYS_MECHANISMS",
+        ),
+        ("CUDA hpcc", preprocess(&cuda, false, true), "MECHANISMS"),
+        (
+            "Metal hpcc",
+            preprocess(METAL, false, true),
+            "DAYS_MECHANISMS",
+        ),
+        (
+            "CUDA hpcc+credit",
+            preprocess(&cuda, true, true),
+            "MECHANISMS",
+        ),
+        (
+            "Metal hpcc+credit",
+            preprocess(METAL, true, true),
+            "DAYS_MECHANISMS",
+        ),
     ]
 }
 
@@ -286,14 +333,16 @@ fn both_kernels_guard_the_same_entry_points() {
             .collect::<Vec<_>>()
     };
     for credit in [false, true] {
-        let mut cuda = tokens(&link_control(&cuda_source(), credit));
-        let mut metal = tokens(&link_control(METAL, credit));
-        cuda.sort_unstable();
-        metal.sort_unstable();
-        assert_eq!(
-            cuda, metal,
-            "the Metal port must guard exactly the CUDA entry points (credit={credit})"
-        );
+        for hpcc in [false, true] {
+            let mut cuda = tokens(&preprocess(&cuda_source(), credit, hpcc));
+            let mut metal = tokens(&preprocess(METAL, credit, hpcc));
+            cuda.sort_unstable();
+            metal.sort_unstable();
+            assert_eq!(
+                cuda, metal,
+                "the Metal port must guard exactly the CUDA entry points (credit={credit}, hpcc={hpcc})"
+            );
+        }
     }
 }
 
@@ -302,21 +351,48 @@ fn both_kernels_guard_the_same_entry_points() {
 /// sees a non-credit build. The pacer's 128-bit rate credit is independent of link credits.
 #[test]
 fn non_credit_builds_exclude_link_credit_code() {
-    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
-        let ordinary = link_control(&source, false);
-        for (index, line) in ordinary.lines().enumerate() {
-            for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                if matches!(token, "credit_low" | "credit_high") {
-                    continue;
+    for hpcc in [false, true] {
+        for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+            let ordinary = preprocess(&source, false, hpcc);
+            for (index, line) in ordinary.lines().enumerate() {
+                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    if matches!(token, "credit_low" | "credit_high") {
+                        continue;
+                    }
+                    assert!(
+                        !["credit_", "CREDIT_", "CR_", "CI_"]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix))
+                            && token != "is_credit",
+                        "{backend}:{}: {token} visible without DAYS_CREDIT (hpcc={hpcc})",
+                        index + 1
+                    );
                 }
-                assert!(
-                    !["credit_", "CREDIT_", "CR_", "CI_"]
-                        .iter()
-                        .any(|prefix| token.starts_with(prefix))
-                        && token != "is_credit",
-                    "{backend}:{}: {token} visible without DAYS_CREDIT",
-                    index + 1
-                );
+            }
+        }
+    }
+}
+
+/// Non-HPCC builds must exclude all HPCC controller and INT helper code before compilation so
+/// existing plain, mechanisms, partitioned and credit builds stay register- and spill-identical.
+#[test]
+fn non_hpcc_builds_exclude_hpcc_code() {
+    for credit in [false, true] {
+        for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+            let ordinary = preprocess(&source, credit, false);
+            for (index, line) in ordinary.lines().enumerate() {
+                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    if token == "DAYS_HPCC" {
+                        continue;
+                    }
+                    assert!(
+                        !["hpcc_", "HPCC_", "G_HPCC_"]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix)),
+                        "{backend}:{}: {token} visible without DAYS_HPCC (credit={credit})",
+                        index + 1
+                    );
+                }
             }
         }
     }
@@ -364,12 +440,16 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // Both the partitioned and credit modules use the mechanisms entry point.
+    // Partitioned, credit and HPCC modules use the mechanisms entry point.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 3\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5\n#error"
     ));
-    assert!(CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3)"));
+    assert!(
+        CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)")
+    );
+    assert!(CUDA.contains("#define DAYS_HPCC (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)"));
     assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
+    assert!(METAL.contains("#ifndef DAYS_HPCC\n#define DAYS_HPCC 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
         .expect("the plain module's branch");
@@ -398,6 +478,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
         ("2", "days_cuda_kernels_partitioned.fatbin"),
         ("3", "days_cuda_kernels_credit.fatbin"),
+        ("4", "days_cuda_kernels_hpcc.fatbin"),
+        ("5", "days_cuda_kernels_hpcc_credit.fatbin"),
     ] {
         assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
     }
@@ -407,6 +489,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         "\"/days_cuda_kernels.fatbin\"",
         "\"/days_cuda_kernels_mechanisms.fatbin\"",
         "\"/days_cuda_kernels_credit.fatbin\"",
+        "\"/days_cuda_kernels_hpcc.fatbin\"",
+        "\"/days_cuda_kernels_hpcc_credit.fatbin\"",
     ] {
         assert_eq!(
             cuda_host.matches(fatbin).count(),

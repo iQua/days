@@ -221,7 +221,12 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
     state
         .generators
         .iter()
-        .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
+        .filter(|generator| {
+            matches!(
+                generator.kind,
+                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+            )
+        })
         .map(|generator| generator.flow.0)
 }
 
@@ -451,7 +456,10 @@ pub(crate) fn append_pfc_region(
                 let mut parked = pfc.pause_parked.each_ref().map(|set| set.iter().peekable());
                 let mut slot = 0;
                 for (position, generator) in state.generators.iter().enumerate() {
-                    if !matches!(generator.kind, FlowGeneratorKind::Roce(_)) {
+                    if !matches!(
+                        generator.kind,
+                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+                    ) {
                         continue;
                     }
                     let flow = generator.flow.0;
@@ -513,12 +521,7 @@ pub(crate) fn restore_host_pfc(
     let bitset_words = usize::try_from(words[row + 2]).map_err(|_| "PFC bitset width")?;
     let bitsets = usize::try_from(words[row + 3]).map_err(|_| "PFC bitset offset")?;
     let list = usize::try_from(words[row + 4]).map_err(|_| "PFC queue-pair list offset")?;
-    let pairs = state
-        .generators
-        .iter()
-        .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
-        .map(|generator| generator.flow.0)
-        .collect::<Vec<_>>();
+    let pairs = host_queue_pairs(state).collect::<Vec<_>>();
     if words[row + 1] != 0
         || words[list] != pairs.len() as u64
         || words[list + 1..list + 1 + pairs.len()] != pairs[..]

@@ -17,8 +17,8 @@
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::scalar::ExecutionError;
 use crate::{
-    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId,
-    PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
+    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, HpccDataHeader, LinkId,
+    NodeId, PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
     TcpAckHeader, TcpDataHeader,
 };
 
@@ -116,7 +116,8 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         PacketKind::Data
         | PacketKind::Feedback
         | PacketKind::RocePacingTimer
-        | PacketKind::StageNotify => [0; 3],
+        | PacketKind::StageNotify
+        | PacketKind::HpccPacingTimer => [0; 3],
         PacketKind::TcpData(header) => [
             header.sequence,
             header.sent_time_ns,
@@ -139,10 +140,18 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             header.sent_time_ns,
             u64::from(header.retransmission),
         ],
-        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+        PacketKind::RoceAck(header)
+        | PacketKind::RoceNack(header)
+        | PacketKind::HpccAck(header)
+        | PacketKind::HpccNack(header) => [
             header.acknowledgment,
             header.echoed_sent_time_ns,
             u64::from(header.acknowledged_bytes) | u64::from(header.ce_echo) << 32,
+        ],
+        PacketKind::HpccData(header) => [
+            header.psn,
+            header.sent_time_ns,
+            u64::from(header.payload_bytes) | u64::from(header.retransmission) << 32,
         ],
     }
 }
@@ -197,6 +206,15 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
                 credits: metadata[1],
             }))
         }
+        13 if metadata[2] >> 33 == 0 => Ok(PacketKind::HpccData(HpccDataHeader {
+            psn: metadata[0],
+            sent_time_ns: metadata[1],
+            payload_bytes: metadata[2] as u32,
+            retransmission: metadata[2] >> 32 != 0,
+        })),
+        14 => roce_ack().map(PacketKind::HpccAck),
+        15 => roce_ack().map(PacketKind::HpccNack),
+        16 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(ExecutionError::InvalidFrame(
             "a record's packet kind or its metadata is invalid",
         )),

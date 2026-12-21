@@ -124,8 +124,9 @@ pub(crate) trait Drain {
         _node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<crate::scalar::hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        state.dispatch(event, children)
+        state.dispatch_with_hpcc(event, children, hpcc_outbound)
     }
     fn root(&mut self, _local: Option<u64>) {}
     fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
@@ -242,8 +243,9 @@ impl Drain for Worker {
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<crate::scalar::hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        state.dispatch_observed(node, event, children, self)
+        state.dispatch_observed(node, event, children, hpcc_outbound, self)
     }
     fn root(&mut self, local: Option<u64>) {
         self.batch.root = local;

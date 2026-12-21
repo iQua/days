@@ -90,12 +90,19 @@ impl ProducerWitnesses {
                 h.sent_time_ns,
                 bit(h.retransmission)
             ),
+            HpccData(h) => writeln!(
+                csv,
+                "{},{},{},,,,,,,,",
+                h.psn,
+                h.sent_time_ns,
+                bit(h.retransmission)
+            ),
             TcpAck(h) => writeln!(
                 csv,
                 ",,,{},{},{},,,,,",
                 h.acknowledgment, h.acknowledged_bytes, h.echoed_sent_time_ns
             ),
-            RoceAck(h) | RoceNack(h) => writeln!(
+            RoceAck(h) | RoceNack(h) | HpccAck(h) | HpccNack(h) => writeln!(
                 csv,
                 ",,,{},{},{},{},,,,",
                 h.acknowledgment,
@@ -112,7 +119,9 @@ impl ProducerWitnesses {
                 bit(h.pause)
             ),
             CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
-            Data | Feedback | RocePacingTimer | StageNotify => writeln!(csv, ",,,,,,,,,,"),
+            Data | Feedback | RocePacingTimer | HpccPacingTimer | StageNotify => {
+                writeln!(csv, ",,,,,,,,,,")
+            }
         }
         .unwrap();
     }

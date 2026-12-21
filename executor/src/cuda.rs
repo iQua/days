@@ -656,6 +656,25 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 credits: metadata[1],
             }))
         }
+        13 => crate::device_hpcc::hpcc_data_header_of_words(metadata)
+            .map(PacketKind::HpccData)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::HpccAck)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        15 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::HpccNack)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        16 if metadata == [0, 0, 0] => Ok(PacketKind::HpccPacingTimer),
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -1309,7 +1328,7 @@ impl CudaExecutor {
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
         let held = self
             .direct
-            .hold_round_module(build, false)
+            .hold_round_module(build, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let module = &held.module.handle;
         KERNEL_NAMES
@@ -1344,11 +1363,11 @@ impl CudaExecutor {
         };
         let held = self
             .direct
-            .hold_round_module(build, false)
+            .hold_round_module(build, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let own = &held.module;
         // Declared after `held`, so it is dropped (unloaded) first, while the guard is held.
-        let other = RoundModule::load(&self.direct, other_build, false)
+        let other = RoundModule::load(&self.direct, other_build, false, false)
             .unwrap_or_else(|error| panic!("{other_build:?} round module: {error}"));
         let functions: [&CudaFunction; KERNEL_NAMES.len()] = std::array::from_fn(|index| {
             if borrowed.contains(&index) {
@@ -1378,7 +1397,9 @@ impl CudaExecutor {
         }
         // The plain round module, held with the execution guard for the whole hook, as a run holds
         // its module.
-        let held = self.direct.hold_round_module(RoundKernel::Plain, false)?;
+        let held = self
+            .direct
+            .hold_round_module(RoundKernel::Plain, false, false)?;
         let supported = [2_usize, 3]
             .into_iter()
             .map(|index| {
@@ -1572,7 +1593,7 @@ impl CudaExecutor {
         let image = run_image.image();
         validate_config(config)?;
         let direct = self.direct_for(config.device_index)?;
-        let (round_kernel, credit) = selected_round_kernel(image, config);
+        let (round_kernel, credit, hpcc) = selected_round_kernel(image, config);
 
         let retry_budget = config.max_capacity_retries;
         let mut attempt_config = config;
@@ -1590,7 +1611,7 @@ impl CudaExecutor {
         // Load the module under the execution guard before planning so the temporary fatbin
         // copy is gone when the planner allocates its planes. Hold the module and guard
         // across retries. On return or unwinding, unload the module before releasing the guard.
-        let held = direct.hold_round_module(round_kernel, credit)?;
+        let held = direct.hold_round_module(round_kernel, credit, hpcc)?;
         loop {
             let attempt = (|| {
                 let image = run_image.image();
@@ -1618,9 +1639,10 @@ impl CudaExecutor {
                 } else if crate::device_credit::credit_region_offset(plan.params[PARAM_PFC_OFFSET])
                     .is_some()
                     != credit
+                    || plan.hpcc_offset.is_some() != hpcc
                 {
                     return Err(CudaError::Validation(
-                        "CUDA round module and planned credit region disagree".into(),
+                        "CUDA round module and planned mechanism regions disagree".into(),
                     )
                     .into());
                 }
@@ -2158,8 +2180,8 @@ fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
     Ok(())
 }
 
-/// Select the kernel and its credit specialization in a single pass, before planning.
-fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, bool) {
+/// Select the kernel and its credit/HPCC specializations in a single pass, before planning.
+fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, bool, bool) {
     let flags = crate::device_mechanism::mechanism_flags(image);
     let kernel = RoundKernel::from_flags(flags);
     #[cfg(feature = "cuda-test-hooks")]
@@ -2168,6 +2190,7 @@ fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundK
     (
         kernel,
         flags & crate::device_mechanism::MECHANISM_CREDIT != 0,
+        flags & crate::device_mechanism::MECHANISM_HPCC != 0,
     )
 }
 
@@ -2237,6 +2260,7 @@ impl CudaPlan {
             pfc_offset: self.params[PARAM_PFC_OFFSET],
             roce_offset: self.params[PARAM_ROCE_OFFSET],
             stage_offset: self.params[PARAM_STAGE_OFFSET],
+            hpcc_offset: self.hpcc_offset.map_or(NONE, |offset| offset as u64),
             receiver_offset: self.params[PARAM_RECEIVER_OFFSET],
             // `P_NODE_COUNT` and `P_FLOW_COUNT`.
             node_count: self.params[0] as usize,
@@ -2305,6 +2329,7 @@ struct CudaPlan {
     stream_records: ZeroPlane,
     scheduler_state: Vec<u64>,
     tcp_state: Vec<u64>,
+    hpcc_offset: Option<usize>,
     stream_layout: StreamLayout,
     memory_layout: CudaMemoryLayout,
     channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -2508,6 +2533,8 @@ struct TcpLayout {
     roce_offset: Option<usize>,
     /// Stage region before the RoCE region, or `None` without stages.
     stage_offset: Option<usize>,
+    /// HPCC INT/history region at the tail of `tcp_state`, or `None` without HPCC.
+    hpcc_offset: Option<usize>,
 }
 
 fn encode_control(control: TcpCongestionControl, words: &mut [u64]) {
@@ -2560,6 +2587,7 @@ fn prepare_tcp_state(
     image: &SimulationImage,
     flow_rows: FlowRows<'_>,
     has_stages: bool,
+    hpcc_region_plan: Option<&crate::device_hpcc::HpccRegionPlan>,
     capacity_context: &PlannerCapacityContext,
     storage: crate::planner_capacity::TcpStorage,
     tcp_capacity_floors: &crate::device_capacity::TcpCapacityFloors,
@@ -2679,6 +2707,13 @@ fn prepare_tcp_state(
     } else {
         crate::device_mechanism::append_roce_region(image, receiver_offset, &mut state)
     };
+    let hpcc_offset = match hpcc_region_plan {
+        Some(plan) => Some(
+            crate::device_hpcc::append_hpcc_region(plan, image, &mut state)
+                .map_err(|error| CudaError::Validation(error.into()))?,
+        ),
+        None => None,
+    };
     Ok((
         state,
         TcpLayout {
@@ -2686,6 +2721,7 @@ fn prepare_tcp_state(
             ledger_meta_offset,
             roce_offset,
             stage_offset,
+            hpcc_offset,
         },
     ))
 }
@@ -3286,7 +3322,7 @@ impl CudaPlan {
             .checked_mul(TCP_LEDGER_META_WORDS)
             .and_then(|n| n.checked_add(target_rows.checked_mul(TCP_RECEIVER_WORDS)?))
             .ok_or_else(|| CudaError::Validation("TCP metadata size overflows usize".into()))?;
-        let storage = capacity_context
+        let mut storage = capacity_context
             .tcp_storage(
                 image,
                 &flow_data_counts,
@@ -3299,11 +3335,32 @@ impl CudaPlan {
                 |flow| plan_owns(partition, image.flows[flow].target.0 as usize),
             )
             .map_err(CudaError::Validation)?;
+        let hpcc_region_plan = if partition.is_none() {
+            crate::device_hpcc::plan_hpcc_region(
+                image,
+                &queue_caps,
+                &fel_caps,
+                &streams.state.channel_caps,
+                &remote_capacities,
+                config.streams_enabled,
+            )
+            .map_err(|error| CudaError::Validation(error.to_owned()))?
+        } else {
+            None
+        };
+        let hpcc_words = hpcc_region_plan.as_ref().map_or(0, |plan| plan.total_words);
+        storage.total_words = storage
+            .total_words
+            .checked_add(hpcc_words)
+            .ok_or_else(|| CudaError::Validation("TCP state plane overflows usize".into()))?;
 
         // Admit the entire upload before allocating any capacity-sized plane.
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_WORDS,
-            params: partition.map_or(PARAM_STAGE_OFFSET + 1, |_| partition_param_words(image)),
+            params: partition.map_or(
+                PARAM_STAGE_OFFSET + 1 + usize::from(hpcc_region_plan.is_some()),
+                |_| partition_param_words(image),
+            ),
             generator_rows: source_rows,
             routes: route_bound,
             fel_slots: streams.memory_layout.fallback_heap_event_slots,
@@ -3473,6 +3530,12 @@ impl CudaPlan {
                                     &mut generators[offset..offset + GENERATOR_WORDS],
                                 );
                             }
+                            FlowGeneratorKind::Hpcc(hpcc) => {
+                                crate::device_hpcc::encode_hpcc_generator(
+                                    &hpcc,
+                                    &mut generators[offset..offset + GENERATOR_WORDS],
+                                );
+                            }
                         }
                     }
                 }
@@ -3540,10 +3603,17 @@ impl CudaPlan {
             .filter(|event| plan_owns(ownership, event.target.0 as usize))
         {
             let packet = if event.kind == EventKind::RetransmissionTimeout {
-                // As in Scalar's `host_retransmission_timeout`, a RoCE timeout carries the
-                // pair's resident `RocePacingTimer` token. The other timeouts belong to TCP.
+                // As in Scalar's `host_retransmission_timeout`, a RoCE or HPCC timeout carries
+                // the pair's resident pacing token. The other timeouts belong to TCP.
                 match initial_by_payload.get(&event.payload) {
-                    Some(token) if token.kind == PacketKind::RocePacingTimer => *token,
+                    Some(token)
+                        if matches!(
+                            token.kind,
+                            PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer
+                        ) =>
+                    {
+                        *token
+                    }
                     _ => timer_packet_for(image, *event)?,
                 }
             } else {
@@ -3601,6 +3671,7 @@ impl CudaPlan {
             image,
             flow_rows,
             has_stages,
+            hpcc_region_plan.as_ref(),
             &capacity_context,
             storage,
             tcp_capacity_floors,
@@ -3711,6 +3782,7 @@ impl CudaPlan {
             stream_records: streams.records,
             scheduler_state,
             tcp_state,
+            hpcc_offset: tcp_layout.hpcc_offset,
             stream_layout: streams.layout,
             memory_layout: streams.memory_layout,
             channel_stream_capacity_distribution: streams.channel_stream_capacity_distribution,
@@ -3786,6 +3858,12 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 );
                 continue;
             }
+            if let FlowGeneratorKind::Hpcc(hpcc) = generator.kind {
+                data_counts[index] = data_counts[index].saturating_add(
+                    crate::device_hpcc::hpcc_data_packet_estimate(image, generator, hpcc),
+                );
+                continue;
+            }
             let FlowGeneratorKind::Constant(constant) = generator.kind else {
                 let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
                     unreachable!()
@@ -3846,7 +3924,8 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
-                | FlowGeneratorKind::Roce(_) => 1,
+                | FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Hpcc(_) => 1,
                 FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => 0,
             };
             if per_packet != 0 {
@@ -3898,12 +3977,13 @@ fn add_flow_route_capacities(
             )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RoceData(_) => (flow.route.as_slice(), flow.target),
-        PacketKind::RoceAck(_) | PacketKind::RoceNack(_) => {
-            (flow.reverse_route.as_slice(), flow.source)
-        }
-        PacketKind::RocePacingTimer => {
-            unreachable!("the zero-byte RoCE pacing token is never routed")
+        PacketKind::RoceData(_) | PacketKind::HpccData(_) => (flow.route.as_slice(), flow.target),
+        PacketKind::RoceAck(_)
+        | PacketKind::RoceNack(_)
+        | PacketKind::HpccAck(_)
+        | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
+        PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer => {
+            unreachable!("the zero-byte RoCE/HPCC pacing token is never routed")
         }
         PacketKind::StageNotify => {
             unreachable!("a stage notify crosses its host pair's lane, never a flow route")
@@ -4569,6 +4649,11 @@ fn derived_transition_bound(
                     image, generator, roce,
                 ))
                 .saturating_add(1)),
+            FlowGeneratorKind::Hpcc(hpcc) => Ok(bound
+                .saturating_add(crate::device_hpcc::hpcc_transition_bound(
+                    image, generator, hpcc,
+                ))
+                .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {
                 tcp_execution = tcp_execution.saturating_add(
                     crate::device_sizing::tcp_execution_transition_bound(
@@ -4790,12 +4875,22 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             header.sent_time_ns,
             u64::from(header.retransmission),
         ],
-        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+        PacketKind::HpccData(header) => [
+            header.psn,
+            header.sent_time_ns,
+            crate::device_hpcc::hpcc_data_meta2(header),
+        ],
+        PacketKind::RoceAck(header)
+        | PacketKind::RoceNack(header)
+        | PacketKind::HpccAck(header)
+        | PacketKind::HpccNack(header) => [
             header.acknowledgment,
             header.echoed_sent_time_ns,
             crate::device_mechanism::roce_ack_size_echo_word(header),
         ],
-        PacketKind::RocePacingTimer | PacketKind::StageNotify => [0; 3],
+        PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer | PacketKind::StageNotify => {
+            [0; 3]
+        }
     }
 }
 
@@ -5114,6 +5209,7 @@ impl DevicePtr<u64> for CudaBufferView<'_> {
 
 struct CudaBuffers {
     planes: Vec<CudaBuffer>,
+    hpcc_offset: Option<usize>,
     orphan_packets: Vec<PacketDescriptor>,
     node_count: usize,
     /// Lowered-image policy: false only for streams + Summary observations.
@@ -5165,7 +5261,7 @@ impl CudaBuffers {
         // Test hooks append one zeroed RESUME counter row per LP to `scheduler_state`.
         // Parameter word 34 records the start of these rows.
         #[cfg(feature = "cuda-test-hooks")]
-        let plan = {
+        let mut plan = {
             let mut plan = plan;
             let offset = plan.scheduler_state.len();
             plan.scheduler_state.resize(
@@ -5191,6 +5287,12 @@ impl CudaBuffers {
             plan.params[PARAM_MERGE_AUDIT_OFFSET] = merge_audit_offset as u64;
             plan
         };
+        #[cfg(not(feature = "cuda-test-hooks"))]
+        let mut plan = plan;
+        let hpcc_offset = plan.hpcc_offset;
+        if let Some(offset) = hpcc_offset {
+            plan.params.push(offset as u64);
+        }
         let round_capacity = plan.round_capacity;
         let dispatch_capacity = plan.dispatch_capacity;
         let orphan_packets = plan.orphan_packets;
@@ -5198,10 +5300,11 @@ impl CudaBuffers {
         let memory_layout = plan.memory_layout;
         let channel_stream_capacity_distribution = plan.channel_stream_capacity_distribution;
         let node_count = plan.params[0] as usize;
-        let finalize_sweep_required = crate::device_sizing::finalize_sweep_required(
-            plan.params[8] != 0,
-            plan.params[14] != 0,
-        );
+        let finalize_sweep_required = hpcc_offset.is_some()
+            || crate::device_sizing::finalize_sweep_required(
+                plan.params[8] != 0,
+                plan.params[14] != 0,
+            );
         // Upload populated planes and let the device clear the rest.
         let host = PlaneSource::Host;
         let zero = PlaneSource::Zero;
@@ -5249,6 +5352,7 @@ impl CudaBuffers {
         .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             planes,
+            hpcc_offset,
             orphan_packets,
             node_count,
             finalize_sweep_required,
@@ -5600,18 +5704,42 @@ impl CudaBuffers {
         };
         // Read the RoCE receiver region only when present.
         let roce_region = if params[PARAM_ROCE_OFFSET] != NONE {
+            let words = if flow_rows.is_partitioned() {
+                image
+                    .host_states
+                    .iter()
+                    .filter_map(|host| host.roce_receivers.as_deref())
+                    .flatten()
+                    .filter(|receiver| flow_rows.target(receiver.flow.0 as usize).is_some())
+                    .count()
+                    * crate::device_mechanism::ROCE_RECEIVER_WORDS
+            } else {
+                crate::device_mechanism::roce_region_words(image)
+            };
             let [region] = bounded_plane_words(
                 stream,
                 [(
                     live_plane(&planes, 28),
                     params[PARAM_ROCE_OFFSET] as usize,
-                    live_plane(&planes, 28)
-                        .len()
-                        .saturating_sub(params[PARAM_ROCE_OFFSET] as usize),
+                    words,
                     "RoCE receiver region",
                 )],
             )?;
             Some(region)
+        } else {
+            None
+        };
+        let hpcc_region = if let Some(offset) = self.hpcc_offset {
+            let [region] = bounded_plane_words(
+                stream,
+                [(
+                    live_plane(&planes, 28),
+                    offset,
+                    live_plane(&planes, 28).len().saturating_sub(offset),
+                    "HPCC INT/history region",
+                )],
+            )?;
+            Some((offset, region))
         } else {
             None
         };
@@ -5915,6 +6043,18 @@ impl CudaBuffers {
                                     }
                                 })?;
                             }
+                            FlowGeneratorKind::Hpcc(hpcc) => {
+                                crate::device_hpcc::decode_hpcc_generator(
+                                    &generators[offset..offset + GENERATOR_WORDS],
+                                    hpcc,
+                                )
+                                .map_err(|_| {
+                                    CudaError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                })?;
+                            }
                         }
                     }
                     for receiver in &mut state.tcp_receivers {
@@ -6024,6 +6164,19 @@ impl CudaBuffers {
                 crate::device_mechanism::decode_roce_receivers(region, &mut host_states)
             };
             decoded.map_err(|_| CudaError::DeviceExecution {
+                code: 96,
+                node: None,
+            })?;
+        }
+        if let Some((offset, region)) = &hpcc_region {
+            crate::device_hpcc::decode_hpcc_region(
+                region,
+                *offset,
+                image,
+                &mut host_states,
+                &mut switch_states,
+            )
+            .map_err(|_| CudaError::DeviceExecution {
                 code: 96,
                 node: None,
             })?;
@@ -6402,15 +6555,24 @@ struct HeldRoundModule<'device> {
 
 impl RoundModule {
     /// The embedded fatbin of `build`'s module, for sm_121, sm_89 and sm_86.
-    fn fatbin(build: RoundKernel, credit: bool) -> &'static [u8] {
-        match build {
-            RoundKernel::Plain => {
+    fn fatbin(build: RoundKernel, credit: bool, hpcc: bool) -> &'static [u8] {
+        match (build, credit, hpcc) {
+            (RoundKernel::Plain, _, _) => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels.fatbin"))
             }
-            RoundKernel::Mechanisms if credit => {
+            (RoundKernel::Mechanisms, true, true) => {
+                include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/days_cuda_kernels_hpcc_credit.fatbin"
+                ))
+            }
+            (RoundKernel::Mechanisms, false, true) => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_hpcc.fatbin"))
+            }
+            (RoundKernel::Mechanisms, true, false) => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_credit.fatbin"))
             }
-            RoundKernel::Mechanisms => include_bytes!(concat!(
+            (RoundKernel::Mechanisms, false, false) => include_bytes!(concat!(
                 env!("OUT_DIR"),
                 "/days_cuda_kernels_mechanisms.fatbin"
             )),
@@ -6422,8 +6584,13 @@ impl RoundModule {
     /// kernel can be launched from the module.
     ///
     /// The caller holds the device's execution guard.
-    fn load(direct: &DirectCuda, build: RoundKernel, credit: bool) -> Result<Self, CudaError> {
-        Self::load_from(direct, build, Self::fatbin(build, credit))
+    fn load(
+        direct: &DirectCuda,
+        build: RoundKernel,
+        credit: bool,
+        hpcc: bool,
+    ) -> Result<Self, CudaError> {
+        Self::load_from(direct, build, Self::fatbin(build, credit, hpcc))
     }
 
     /// Loads the supplied fatbin and resolves the round entry point for `build`.
@@ -6560,10 +6727,11 @@ impl DirectCuda {
         &self,
         build: RoundKernel,
         credit: bool,
+        hpcc: bool,
     ) -> Result<HeldRoundModule<'_>, CudaError> {
         let execution_guard = self.execution_guard();
         let load_started = Instant::now();
-        let module = RoundModule::load(self, build, credit)?;
+        let module = RoundModule::load(self, build, credit, hpcc)?;
         Ok(HeldRoundModule {
             module,
             load_ns: duration_ns(load_started.elapsed()),
@@ -7657,8 +7825,8 @@ mod tests {
 
     #[test]
     fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
-        if super::RoundModule::fatbin(super::RoundKernel::Plain, false).is_empty()
-            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms, false).is_empty()
+        if super::RoundModule::fatbin(super::RoundKernel::Plain, false, false).is_empty()
+            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms, false, false).is_empty()
         {
             // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
             // tests can compile and run without nvcc or a CUDA device.
@@ -7674,9 +7842,11 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..super::CudaConfig::default()
             };
-            let (round_kernel, credit) = super::selected_round_kernel(image, config);
+            let (round_kernel, credit, hpcc) = super::selected_round_kernel(image, config);
             let direct = executor.direct_for(config.device_index).unwrap();
-            let held = direct.hold_round_module(round_kernel, credit).unwrap();
+            let held = direct
+                .hold_round_module(round_kernel, credit, hpcc)
+                .unwrap();
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::CudaPlan::new_with_entity_capacity_floors(
@@ -7779,18 +7949,18 @@ mod tests {
         let mut image = crate::device_credit::tests::sample_credit_image();
         assert_eq!(
             super::selected_round_kernel(&image, config),
-            (super::RoundKernel::Mechanisms, true)
+            (super::RoundKernel::Mechanisms, true, false)
         );
         image.host_states[0].pfc = Some(Box::default());
         image.switch_states[0].queues[0].pfc = None;
         assert_eq!(
             super::selected_round_kernel(&image, config),
-            (super::RoundKernel::Mechanisms, false)
+            (super::RoundKernel::Mechanisms, false, false)
         );
         let plain = crate::stage_sizing::tests::routed_tcp_image();
         assert_eq!(
             super::selected_round_kernel(&plain, config),
-            (super::RoundKernel::Plain, false)
+            (super::RoundKernel::Plain, false, false)
         );
     }
 
@@ -7823,14 +7993,7 @@ mod tests {
         );
 
         let mut restored_host = image.host_states[0].clone();
-        restored_host
-            .pfc
-            .as_deref_mut()
-            .unwrap()
-            .credit
-            .as_deref_mut()
-            .unwrap()
-            .available_credits = 0;
+        restored_host.credit_state_mut().unwrap().available_credits = 0;
         crate::device_credit::restore_host_credit(
             &plan.scheduler_state,
             region,

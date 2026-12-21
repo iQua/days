@@ -5,24 +5,32 @@ use super::*;
 use crate::viz::{VizObserver, WindowRecord, WindowSample};
 use objc2_metal::MTLResource;
 
-static OBSERVED: PipelineCache = [const { Mutex::new(None) }; 2];
-static WINDOW_DIRECT: PipelineCache = [const { Mutex::new(None) }; 2];
+static OBSERVED: PipelineCache = [const { Mutex::new(None) }; 4];
+static WINDOW_DIRECT: PipelineCache = [const { Mutex::new(None) }; 4];
 
 pub(super) fn compile(
     device: &ProtocolObject<dyn MTLDevice>,
     observed: bool,
     credit: bool,
+    hpcc: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     if !observed {
-        return compile_library(device, false, credit);
+        return compile_library(device, false, credit, hpcc);
     }
     let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
+    let mut prefix = String::new();
+    if credit {
+        prefix.push_str("#define DAYS_CREDIT 1\n");
+    }
+    if hpcc {
+        prefix.push_str("#define DAYS_HPCC 1\n");
+    }
     let active_source;
-    let source = if credit {
-        active_source = format!("#define DAYS_CREDIT 1\n{source}");
-        &active_source
-    } else {
+    let source = if prefix.is_empty() {
         source
+    } else {
+        active_source = format!("{prefix}{source}");
+        &active_source
     };
     device
         .newLibraryWithSource_options_error(&NSString::from_str(source), None)
@@ -31,14 +39,14 @@ pub(super) fn compile(
         })
 }
 
-fn observed(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = OBSERVED[usize::from(credit)]
+fn observed(credit: bool, hpcc: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = OBSERVED[pipeline_cache_index(credit, hpcc)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let direct = match cached.as_ref() {
         Some(direct) => direct.clone(),
         None => {
-            let direct = Arc::new(DirectMetal::new(credit, true)?);
+            let direct = Arc::new(DirectMetal::new(credit, hpcc, true)?);
             *cached = Some(direct.clone());
             direct
         }
@@ -46,21 +54,21 @@ fn observed(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
     Ok(direct)
 }
 
-fn window_direct(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = WINDOW_DIRECT[usize::from(credit)]
+fn window_direct(credit: bool, hpcc: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = WINDOW_DIRECT[pipeline_cache_index(credit, hpcc)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(direct) = cached.as_ref() {
         return Ok(direct.clone());
     }
-    let ordinary = MetalExecutor::cached(credit)?.direct;
+    let ordinary = MetalExecutor::cached(credit, hpcc)?.direct;
     let library = ordinary
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
         .map_err(|error| {
             MetalError::Unavailable(format!("window MSL: {}", error.localizedDescription()))
         })?;
-    let finalize = create_pipeline(&ordinary.device, &library, MetalKernel::Finalize)?;
+    let finalize = create_pipeline(&ordinary.device, &library, MetalKernel::Finalize, None)?;
     let mut pipelines = ordinary.pipelines.clone();
     pipelines[MetalKernel::Finalize as usize] = finalize;
     let direct = DirectMetal {
@@ -68,6 +76,7 @@ fn window_direct(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
         queue: ordinary.queue.clone(),
         initialization_timings: ordinary.initialization_timings,
         pipelines,
+        hpcc_table: ordinary.hpcc_table.clone(),
     };
     direct.check_limits(None, None)?;
     let direct = Arc::new(direct);
@@ -443,13 +452,14 @@ impl Driver<'_, '_> {
     ) -> Result<(MetalBuffers, MetalTiming, &DirectMetal), MetalError> {
         let tag = buffers.planes[1].word(PARAM_PFC_OFFSET);
         let credit = crate::device_credit::credit_region_offset(tag).is_some();
+        let hpcc = buffers.hpcc_offset.is_some();
         let prepared = self.session.as_mut().and_then(|session| {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
                 let direct = if session.tap.windows {
-                    window_direct(credit)
+                    window_direct(credit, hpcc)
                 } else {
-                    observed(credit)
+                    observed(credit, hpcc)
                 };
                 self.pipelines = Some(
                     direct
@@ -469,8 +479,8 @@ impl Driver<'_, '_> {
                 session.tap.invalidate(3);
                 self.pipelines = None;
             }
-            if credit || self.pipelines.is_none() {
-                self.pipelines = Some(MetalExecutor::cached(credit)?.direct);
+            if credit || hpcc || self.pipelines.is_none() {
+                self.pipelines = Some(MetalExecutor::cached(credit, hpcc)?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
             let timing = direct.run(&buffers, config, kernel, high_water, progress, ())?;

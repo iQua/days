@@ -502,6 +502,12 @@ fn run_with_exchange(
                         )
                         .into());
                     }
+                    if crate::device_hpcc::image_has_hpcc(image) {
+                        return Err(crate::cuda::CudaError::Validation(
+                            "partitioned CUDA does not support INT-based HPCC".into(),
+                        )
+                        .into());
+                    }
                     device_retry = Some(DeviceRetry::new(*cuda)?);
                 }
             },

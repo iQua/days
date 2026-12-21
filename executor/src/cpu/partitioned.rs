@@ -718,6 +718,7 @@ impl<'image> Runner<'_, 'image> {
                     round,
                     source: self.workers,
                     envelopes,
+                    hpcc_int: Vec::new(),
                 }))
                 .map_err(|_| self.fail(ExecutionError::WorkerChannelDisconnected))?;
             expected[worker] += 1;

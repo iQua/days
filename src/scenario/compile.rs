@@ -31,16 +31,17 @@ use std::path::Path;
 use days_executor::{
     Backend, CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy,
     CollectiveChunkPolicy, CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage,
-    ConstantGenerator, CreditEgressState, CreditIngressState, DcqcnController,
+    ConstantGenerator, CreditEgressState, CreditIngressState, CreditIntQueueState, DcqcnController,
     DcqcnControllerConfig, DcqcnGenerator, DcqcnReceiverState, DropMarkPolicy, EcnRampPolicy,
     Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
-    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor,
-    LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
-    PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl,
+    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostHpccState, HostLinkExtra,
+    HostPfcState, HostState, HpccConfig, HpccGenerator, HpccSenderHistory, LinkDescriptor, LinkId,
+    NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, PfcIngressState,
+    PfcIntQueueState, PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl,
     RoceGenerator, RocePacer, RoceReceiverState, ScheduledEmission, SchedulerKind, SimulationImage,
-    StageDependencies, StagePredecessors, StageRole, SwitchLinkControl, SwitchQueueState,
-    SwitchState, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState,
-    ValidatedImage, event_phase,
+    StageDependencies, StagePredecessors, StageRole, SwitchIntState, SwitchLinkControl,
+    SwitchQueueState, SwitchState, TcpCongestionControl, TcpDataHeader, TcpGenerator,
+    TcpReceiverState, ValidatedImage, event_phase, hpcc,
 };
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
@@ -444,8 +445,30 @@ struct SourceCollectiveSet {
     traffic: SourceTraffic,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// `[flow.traffic.hpcc]` configures INT-based HPCC (Li et al., ACM SIGCOMM 2019).
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SourceHpcc {
+    base_rtt_ns: u64,
+    target_ppm: Option<u32>,
+    ai_bytes: Option<u64>,
+    max_stage: Option<u32>,
+    min_rate_bps: Option<u64>,
+    max_rate_bps: Option<u64>,
+    int_bytes_per_hop: Option<u64>,
+}
+
+/// Mutually exclusive congestion-control table on `[flow.traffic]`, keeping `SourceTraffic` at
+/// its 544-byte size via `SourceDcqcn`'s niche.
+#[derive(Clone, Debug)]
+enum SourceCcTable {
+    None,
+    Dcqcn(SourceDcqcn),
+    Hpcc(SourceHpcc),
+    Both,
+}
+
+#[derive(Clone, Debug)]
 struct SourceTraffic {
     initial_delay: Option<ExactDecimal>,
     duration: Option<ExactDecimal>,
@@ -453,18 +476,54 @@ struct SourceTraffic {
     arr_dist: SourceDistributionInfo,
     pkt_size_dist: SourceDistributionInfo,
     tcp: Option<SourceTcp>,
-    dcqcn: Option<SourceDcqcn>,
+    cc: SourceCcTable,
     roce: Option<SourceRoce>,
+}
+
+impl<'de> Deserialize<'de> for SourceTraffic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            initial_delay: Option<ExactDecimal>,
+            duration: Option<ExactDecimal>,
+            size: Option<u64>,
+            arr_dist: SourceDistributionInfo,
+            pkt_size_dist: SourceDistributionInfo,
+            tcp: Option<SourceTcp>,
+            dcqcn: Option<SourceDcqcn>,
+            hpcc: Option<SourceHpcc>,
+            roce: Option<SourceRoce>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let cc = match (raw.dcqcn, raw.hpcc) {
+            (None, None) => SourceCcTable::None,
+            (Some(d), None) => SourceCcTable::Dcqcn(d),
+            (None, Some(h)) => SourceCcTable::Hpcc(h),
+            (Some(_), Some(_)) => SourceCcTable::Both,
+        };
+        Ok(Self {
+            initial_delay: raw.initial_delay,
+            duration: raw.duration,
+            size: raw.size,
+            arr_dist: raw.arr_dist,
+            pkt_size_dist: raw.pkt_size_dist,
+            tcp: raw.tcp,
+            cc,
+            roce: raw.roce,
+        })
+    }
 }
 
 /// `[flow.traffic.roce]` configures Go-Back-N recovery and congestion control for a queue pair. By
 /// default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without congestion control
-/// the pair paces at the host's line rate and omits the DCQCN table.
+/// the pair paces at the host's line rate and omits the DCQCN table. With `"hpcc"`,
+/// `[flow.traffic.hpcc]` configures INT-based HPCC.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
-    /// Accept only `"dcqcn"` (default) and `"none"`. The one-byte enum fits in the table's padding
-    /// and needs no string allocation.
+    /// Accept `"dcqcn"` (default), `"none"`, and `"hpcc"`. The one-byte enum fits in the table's
+    /// padding and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
     /// Required: a fixed retransmission timeout, or `0` for none (NACK-only recovery: a lost last
     /// packet then stalls the queue pair for the rest of the run).
@@ -486,6 +545,7 @@ struct SourceRoce {
 enum SourceCongestionControl {
     Dcqcn,
     None,
+    Hpcc,
 }
 
 #[derive(Clone, Debug)]
@@ -610,6 +670,18 @@ struct RoceTrafficKey {
     variable_window: KeyFlag,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct HpccTrafficKey {
+    base_rtt_ns: u64,
+    ai_bytes: u64,
+    min_rate_bps: Option<u64>,
+    max_rate_bps: Option<u64>,
+    int_bytes_per_hop: u64,
+    target_ppm: u32,
+    max_stage: u32,
+    feedback_priority: u8,
+}
+
 /// A queue pair's congestion control. Keeping `Dcqcn` first preserves the ordering of DCQCN keys
 /// under the derived comparison.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -620,6 +692,8 @@ enum RoceControlKey {
     /// No congestion control: the pacer runs at the source host's line rate, one MTU per
     /// `ceil(MTU * 8e9 / rate)` ns, resolved at lowering ([`roce_pacer`]).
     LineRate { feedback_priority: u8 },
+    /// INT-based HPCC (Li et al., ACM SIGCOMM 2019).
+    Hpcc(HpccTrafficKey),
 }
 
 impl RoceControlKey {
@@ -628,6 +702,14 @@ impl RoceControlKey {
         match self {
             Self::Dcqcn(dcqcn) => dcqcn.cnp_priority,
             Self::LineRate { feedback_priority } => feedback_priority,
+            Self::Hpcc(hpcc) => hpcc.feedback_priority,
+        }
+    }
+
+    const fn hpcc_int_bytes_per_hop(self) -> Option<u64> {
+        match self {
+            Self::Hpcc(hpcc) => Some(hpcc.int_bytes_per_hop),
+            _ => None,
         }
     }
 }
@@ -3221,9 +3303,9 @@ fn validate_traffic(
     }
     let (kind, interval_ns, termination) = match flow_kind {
         SourceFlowKind::PacketDistribution => {
-            if traffic.dcqcn.is_some() {
+            if !matches!(traffic.cc, SourceCcTable::None) {
                 return Err(CompileError::Unsupported(
-                    "unsupported DCQCN options on PacketDistribution traffic; use `flow_type = \"DCQCN\"`"
+                    "unsupported DCQCN or HPCC options on PacketDistribution traffic; use `flow_type = \"DCQCN\"` or `flow_type = \"RoCE\"`"
                         .to_owned(),
                 ));
             }
@@ -3259,9 +3341,9 @@ fn validate_traffic(
             (TrafficKind::Constant, interval_ns, termination)
         }
         SourceFlowKind::Tcp => {
-            if traffic.dcqcn.is_some() {
+            if !matches!(traffic.cc, SourceCcTable::None) {
                 return Err(CompileError::Unsupported(
-                    "unsupported DCQCN options on TCP traffic; use `flow_type = \"DCQCN\"`"
+                    "unsupported DCQCN or HPCC options on TCP traffic; use `flow_type = \"DCQCN\"` or `flow_type = \"RoCE\"`"
                         .to_owned(),
                 ));
             }
@@ -3322,12 +3404,21 @@ fn validate_traffic(
                         .to_owned(),
                 ));
             }
-            let dcqcn = traffic.dcqcn.ok_or_else(|| {
-                CompileError::Invalid(
-                    "DCQCN traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]`"
-                        .to_owned(),
-                )
-            })?;
+            let dcqcn = match traffic.cc {
+                SourceCcTable::Dcqcn(dcqcn) => dcqcn,
+                SourceCcTable::Hpcc(_) | SourceCcTable::Both => {
+                    return Err(CompileError::Unsupported(
+                        "unsupported `[flow.traffic.hpcc]` on unreliable DCQCN traffic; use `flow_type = \"RoCE\"` with `congestion_control = \"hpcc\"`"
+                            .to_owned(),
+                    ));
+                }
+                SourceCcTable::None => {
+                    return Err(CompileError::Invalid(
+                        "DCQCN traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]`"
+                            .to_owned(),
+                    ));
+                }
+            };
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated DCQCN traffic; the executor requires an exact byte `size`"
@@ -3358,44 +3449,9 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            // The default `"dcqcn"` requires a DCQCN table for the controller and pacer. With
-            // `"none"` the pair omits that table and paces at line rate.
-            let line_rate = roce.congestion_control == Some(SourceCongestionControl::None);
-            let dcqcn = if line_rate {
-                if traffic.dcqcn.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a queue pair without congestion control has no DCQCN controller and paces at its host's line rate; remove the `traffic.dcqcn` table"
-                            .to_owned(),
-                    ));
-                }
-                if roce.variable_window == Some(true) {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `variable_window = true` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a variable window scales with the DCQCN rate, which a queue pair without congestion control does not have; use a fixed `window_bytes`"
-                            .to_owned(),
-                    ));
-                }
-                None
-            } else {
-                let dcqcn = traffic.dcqcn.ok_or_else(|| {
-                    CompileError::Invalid(
-                        "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"` in `[flow.traffic.roce]`"
-                            .to_owned(),
-                    )
-                })?;
-                if dcqcn.cnp_priority.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `cnp_priority` on RoCE traffic; set the ACK and NACK class with `[flow.traffic.roce] feedback_priority`"
-                            .to_owned(),
-                    ));
-                }
-                if dcqcn.cnp_interval_ns.is_some() {
-                    return Err(CompileError::Unsupported(
-                        "unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP"
-                            .to_owned(),
-                    ));
-                }
-                Some(dcqcn)
-            };
+            let cc_mode = roce
+                .congestion_control
+                .unwrap_or(SourceCongestionControl::Dcqcn);
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated RoCE traffic; the executor requires an exact byte `size`"
@@ -3419,13 +3475,123 @@ fn validate_traffic(
                     "RoCE `feedback_priority` must be in IEEE 802.1Q range 0..=7".to_owned(),
                 ));
             }
-            let control = match dcqcn {
-                Some(dcqcn) => {
+            let control = match cc_mode {
+                SourceCongestionControl::None => {
+                    if !matches!(traffic.cc, SourceCcTable::None) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `[flow.traffic.dcqcn]` or `[flow.traffic.hpcc]` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a queue pair without congestion control paces at its host's line rate; remove the controller table"
+                                .to_owned(),
+                        ));
+                    }
+                    if roce.variable_window == Some(true) {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `variable_window = true` with `congestion_control = \"none\"` in `[flow.traffic.roce]`: a variable window scales with the DCQCN rate, which a queue pair without congestion control does not have; use a fixed `window_bytes`"
+                                .to_owned(),
+                        ));
+                    }
+                    RoceControlKey::LineRate { feedback_priority }
+                }
+                SourceCongestionControl::Dcqcn => {
+                    let dcqcn = match traffic.cc {
+                        SourceCcTable::Dcqcn(dcqcn) => dcqcn,
+                        SourceCcTable::Hpcc(_) | SourceCcTable::Both => {
+                            return Err(CompileError::Invalid(
+                                "`[flow.traffic.hpcc]` requires `congestion_control = \"hpcc\"` in `[flow.traffic.roce]` and cannot be combined with `[flow.traffic.dcqcn]`"
+                                    .to_owned(),
+                            ));
+                        }
+                        SourceCcTable::None => {
+                            return Err(CompileError::Invalid(
+                                "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"` or `\"hpcc\"` in `[flow.traffic.roce]`"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    if dcqcn.cnp_priority.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `cnp_priority` on RoCE traffic; set the ACK and NACK class with `[flow.traffic.roce] feedback_priority`"
+                                .to_owned(),
+                        ));
+                    }
+                    if dcqcn.cnp_interval_ns.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported `cnp_interval_ns` on RoCE traffic. The receiver echoes ECN on ACKs and NACKs and sends no CNP"
+                                .to_owned(),
+                        ));
+                    }
                     let mut controller = dcqcn_traffic_key(&dcqcn, priority, scenario_text)?;
                     controller.cnp_priority = feedback_priority;
                     RoceControlKey::Dcqcn(controller)
                 }
-                None => RoceControlKey::LineRate { feedback_priority },
+                SourceCongestionControl::Hpcc => {
+                    if roce.window_bytes.is_some() || roce.variable_window.is_some() {
+                        return Err(CompileError::Invalid(
+                            "HPCC manages its own dynamic window; do not set `window_bytes` or `variable_window` in `[flow.traffic.roce]`"
+                                .to_owned(),
+                        ));
+                    }
+                    let src = match traffic.cc {
+                        SourceCcTable::Hpcc(src) => src,
+                        SourceCcTable::Both | SourceCcTable::Dcqcn(_) => {
+                            return Err(CompileError::Invalid(
+                                "`congestion_control = \"hpcc\"` cannot be combined with `[flow.traffic.dcqcn]`"
+                                    .to_owned(),
+                            ));
+                        }
+                        SourceCcTable::None => {
+                            return Err(CompileError::Invalid(
+                                "`congestion_control = \"hpcc\"` requires `[flow.traffic.hpcc]` with `base_rtt_ns`"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    let target_ppm = src.target_ppm.unwrap_or(950_000);
+                    let ai_bytes = src.ai_bytes.unwrap_or(packet_size_bytes);
+                    let max_stage = src.max_stage.unwrap_or(5);
+                    let int_bytes_per_hop = src.int_bytes_per_hop.unwrap_or(0);
+                    if src.base_rtt_ns == 0 {
+                        return Err(CompileError::Invalid(
+                            "HPCC `base_rtt_ns` must be positive".to_owned(),
+                        ));
+                    }
+                    if target_ppm == 0 || u64::from(target_ppm) > hpcc::PPM_SCALE {
+                        return Err(CompileError::Invalid(
+                            "HPCC `target_ppm` must be in 1..=1_000_000".to_owned(),
+                        ));
+                    }
+                    if ai_bytes == 0 {
+                        return Err(CompileError::Invalid(
+                            "HPCC `ai_bytes` must be positive".to_owned(),
+                        ));
+                    }
+                    if max_stage == 0 {
+                        return Err(CompileError::Invalid(
+                            "HPCC `max_stage` must be positive".to_owned(),
+                        ));
+                    }
+                    if src.min_rate_bps == Some(0) || src.max_rate_bps == Some(0) {
+                        return Err(CompileError::Invalid(
+                            "HPCC `min_rate_bps` and `max_rate_bps` must be positive".to_owned(),
+                        ));
+                    }
+                    if let (Some(min_r), Some(max_r)) = (src.min_rate_bps, src.max_rate_bps) {
+                        if min_r > max_r {
+                            return Err(CompileError::Invalid(
+                                "HPCC `min_rate_bps` cannot exceed `max_rate_bps`".to_owned(),
+                            ));
+                        }
+                    }
+                    RoceControlKey::Hpcc(HpccTrafficKey {
+                        base_rtt_ns: src.base_rtt_ns,
+                        ai_bytes,
+                        min_rate_bps: src.min_rate_bps,
+                        max_rate_bps: src.max_rate_bps,
+                        int_bytes_per_hop,
+                        target_ppm,
+                        max_stage,
+                        feedback_priority,
+                    })
+                }
             };
             let retransmit_timeout_ns = roce.retransmit_timeout_ns.ok_or_else(|| {
                 CompileError::Invalid(
@@ -3471,11 +3637,11 @@ fn validate_traffic(
                 variable_window: KeyFlag(variable_window),
             };
             let ordinal = roce_keys::intern(roce_keys, key);
-            // A line-rate pacer's interval depends on the host's link, known only at lowering
-            // ([`roce_pacer`]); the key's interval is then zero, a constant in its seed.
+            // A line-rate or HPCC pacer's interval depends on the host's link / route hop count,
+            // known only at lowering; the key's interval is then zero, a constant in its seed.
             let interval_ns = match control {
                 RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
-                RoceControlKey::LineRate { .. } => 0,
+                RoceControlKey::LineRate { .. } | RoceControlKey::Hpcc(_) => 0,
             };
             (
                 TrafficKind::Roce(u64::try_from(ordinal).expect("key count fits u64")),
@@ -4993,7 +5159,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .collective
             .as_ref()
             .is_none_or(|stage| stage.local.is_none() && stage.inbound.is_none());
-        let mut sender = None;
+        let mut sender: Option<FlowGeneratorKind> = None;
         let next_emission = if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
             let roce = roce_key(&roce_keys, ordinal);
             let egress = LinkKey {
@@ -5001,8 +5167,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
             };
             let rate = link_rate.of(egress);
-            let pacer =
-                roce_pacer(roce, &flow.traffic, rate).map_err(|error| error.message(rate))?;
             let Termination::Bytes(total) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
@@ -5018,28 +5182,152 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             *sequence = sequence
                 .checked_add(1)
                 .ok_or_else(|| CompileError::Invalid(format!("{label} overflow at {source:?}")))?;
-            let opening = initial_roce(
-                roce,
-                pacer,
-                descriptor.id,
-                token,
-                flow.traffic.packet_size_bytes,
-                total,
-                flow.traffic.initial_delay_ns,
-                !collective_ready,
-            );
-            initial_packets.push(opening.token);
-            if let Some(kind) = opening.first {
-                initial_event_inputs.push((
-                    source,
-                    opening.emission.departure_time_ns,
-                    descriptor.id,
-                    token,
-                    kind,
-                ));
+            match roce.control {
+                RoceControlKey::Hpcc(hpcc_key) => {
+                    let hops = descriptor.route.len().saturating_sub(1);
+                    if hops == 0 || descriptor.reverse_route.len() < 2 {
+                        return Err(CompileError::Invalid(
+                            "HPCC requires at least one switch hop on both forward and reverse routes"
+                                .to_owned(),
+                        ));
+                    }
+                    let max_rate_bps = hpcc_key.max_rate_bps.unwrap_or(rate);
+                    let min_rate_bps = hpcc_key
+                        .min_rate_bps
+                        .unwrap_or_else(|| 100_000_000_u64.min(max_rate_bps).max(1));
+                    let config = HpccConfig {
+                        base_rtt_ns: hpcc_key.base_rtt_ns,
+                        ai_bytes: hpcc_key.ai_bytes,
+                        min_rate_bps,
+                        max_rate_bps,
+                        int_bytes_per_hop: hpcc_key.int_bytes_per_hop,
+                        target_ppm: hpcc_key.target_ppm,
+                        max_stage: hpcc_key.max_stage,
+                    };
+                    if !hpcc::valid_config(config) {
+                        return Err(CompileError::Invalid(
+                            "invalid HPCC configuration (check rates and BDP window)".to_owned(),
+                        ));
+                    }
+                    let int_wire = hpcc::int_wire_bytes(config, hops as u64).ok_or_else(|| {
+                        CompileError::Invalid("HPCC INT wire overhead overflows u64".to_owned())
+                    })?;
+                    let wire_mtu =
+                        hpcc::data_wire_bytes(config, hops as u64, flow.traffic.packet_size_bytes)
+                            .ok_or_else(|| {
+                                CompileError::Invalid("HPCC wire MTU overflows u64".to_owned())
+                            })?;
+                    let interval_ns = hpcc::pacing_interval_ns(wire_mtu, config.max_rate_bps)
+                        .ok_or_else(|| {
+                            CompileError::Invalid("HPCC pacing interval overflows u64".to_owned())
+                        })?;
+                    if !hpcc::can_reach_acks(
+                        config,
+                        flow.traffic.packet_size_bytes,
+                        total,
+                        roce.retransmit_timeout_ns,
+                        roce.ack_every_packets,
+                    ) {
+                        return Err(CompileError::Invalid(
+                            "HPCC with retransmit_timeout_ns = 0 cannot reach ack_every_packets at W_min"
+                                .to_owned(),
+                        ));
+                    }
+                    let init = hpcc::initial_control_state(config);
+                    let gated = !collective_ready;
+                    let first = if gated {
+                        0
+                    } else {
+                        flow.traffic.initial_delay_ns
+                    };
+                    let hpcc_sender = HpccGenerator {
+                        pacer: RocePacer {
+                            first_pacing_time_ns: first,
+                            pacing_interval_ns: interval_ns,
+                            mtu_bytes: flow.traffic.packet_size_bytes,
+                            total_bytes: total,
+                            credit_quanta: 0,
+                        },
+                        config,
+                        pacing_timer_payload: token,
+                        next_psn: 0,
+                        snd_una: 0,
+                        rto_deadline_ns: 0,
+                        rto_ns: roce.retransmit_timeout_ns,
+                        window_bytes: init.window_bytes,
+                        reference_window_bytes: init.reference_window_bytes,
+                        current_rate_bps: init.current_rate_bps,
+                        last_update_seq: 0,
+                        smoothed_u_q32: 0,
+                        int_wire_bytes: int_wire,
+                        inc_stage: 0,
+                        pacer_armed: !gated,
+                        window_parked: false,
+                    };
+                    let status = if gated {
+                        GeneratorStatus::Blocked
+                    } else {
+                        let first_wire = flow.traffic.packet_size_bytes.min(total) + int_wire;
+                        let tick_credit =
+                            u128::from(init.current_rate_bps) * u128::from(interval_ns);
+                        let cost = u128::from(first_wire) * u128::from(hpcc::BITS_PER_BYTE_NS);
+                        if tick_credit >= cost {
+                            GeneratorStatus::Scheduled
+                        } else {
+                            GeneratorStatus::Blocked
+                        }
+                    };
+                    let emission = ScheduledEmission {
+                        status,
+                        departure_time_ns: first,
+                        payload: token,
+                    };
+                    initial_packets.push(PacketDescriptor {
+                        id: token,
+                        flow: descriptor.id,
+                        size_bytes: 0,
+                        ecn_marked: false,
+                        kind: PacketKind::HpccPacingTimer,
+                    });
+                    if !gated {
+                        initial_event_inputs.push((
+                            source,
+                            first,
+                            descriptor.id,
+                            token,
+                            EventKind::PacingTimer,
+                        ));
+                    }
+                    sender = Some(FlowGeneratorKind::Hpcc(hpcc_sender));
+                    emission
+                }
+                RoceControlKey::Dcqcn(_) | RoceControlKey::LineRate { .. } => {
+                    let pacer = roce_pacer(roce, &flow.traffic, rate)
+                        .map_err(|error| error.message(rate))?;
+                    let opening = initial_roce(
+                        roce,
+                        pacer,
+                        descriptor.id,
+                        token,
+                        flow.traffic.packet_size_bytes,
+                        total,
+                        flow.traffic.initial_delay_ns,
+                        !collective_ready,
+                    );
+                    initial_packets.push(opening.token);
+                    if let Some(kind) = opening.first {
+                        initial_event_inputs.push((
+                            source,
+                            opening.emission.departure_time_ns,
+                            descriptor.id,
+                            token,
+                            kind,
+                        ));
+                    }
+                    sender = Some(FlowGeneratorKind::Roce(opening.sender));
+                    opening.emission
+                }
             }
-            sender = Some(opening.sender);
-            opening.emission
         } else if emission_count == 0 {
             ScheduledEmission {
                 status: GeneratorStatus::Finished,
@@ -5196,9 +5484,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     cnp_size_bytes: 64,
                                 })
                             }
-                            TrafficKind::Roce(_) => FlowGeneratorKind::Roce(
-                                sender.expect("a RoCE flow carries its sender"),
-                            ),
+                            TrafficKind::Roce(_) => {
+                                sender.expect("a RoCE/HPCC flow carries its sender")
+                            }
                         }
                     },
                 },
@@ -5276,10 +5564,23 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let Termination::Bytes(total_bytes) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
+            let mut receiver = initial_roce_receiver(descriptor.id, total_bytes, roce);
+            if let Some(per_hop) = roce.control.hpcc_int_bytes_per_hop() {
+                let hops = descriptor.route.len().saturating_sub(1) as u64;
+                let overhead = hops.checked_mul(per_hop).ok_or_else(|| {
+                    CompileError::Invalid("HPCC INT wire overhead overflows u64".to_owned())
+                })?;
+                receiver.ack_size_bytes = receiver
+                    .ack_size_bytes
+                    .checked_add(overhead)
+                    .ok_or_else(|| {
+                        CompileError::Invalid("HPCC feedback wire size overflows u64".to_owned())
+                    })?;
+            }
             roce_receivers_by_target
                 .get_mut(&LpKey::Host(flow.target))
                 .expect("every RoCE target's receivers were counted")
-                .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
+                .push(receiver);
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
             tcp_receivers_by_target
@@ -5360,19 +5661,36 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             TrafficKind::Tcp(_) | TrafficKind::Dcqcn(_) => 1,
             // A queue pair's packets are a full MTU or the short last one, retransmissions
             // included, so its channels keep the exact bound.
-            TrafficKind::Roce(_) => {
+            TrafficKind::Roce(ordinal) => {
                 let Termination::Bytes(total_bytes) = input.traffic.termination else {
                     unreachable!("RoCE validation requires byte termination")
                 };
-                match total_bytes % input.traffic.packet_size_bytes {
+                let payload_min = match total_bytes % input.traffic.packet_size_bytes {
                     0 => input.traffic.packet_size_bytes,
                     tail => tail,
-                }
+                };
+                let roce = roce_key(&roce_keys, ordinal);
+                let overhead = roce
+                    .control
+                    .hpcc_int_bytes_per_hop()
+                    .map(|b| (flow.route.len().saturating_sub(1) as u64).saturating_mul(b))
+                    .unwrap_or(0);
+                payload_min.saturating_add(overhead)
             }
             TrafficKind::Constant => input.traffic.packet_size_bytes,
         };
         let mut routed_packets = vec![(flow.route.as_slice(), flow.target, data_min_size, "data")];
-        if let Some((size, kind)) = input.traffic.feedback_frame(&roce_keys) {
+        if let Some((mut size, kind)) = input.traffic.feedback_frame(&roce_keys) {
+            if let TrafficKind::Roce(ordinal) = input.traffic.kind {
+                if let Some(per_hop) = roce_key(&roce_keys, ordinal)
+                    .control
+                    .hpcc_int_bytes_per_hop()
+                {
+                    let overhead =
+                        (flow.route.len().saturating_sub(1) as u64).saturating_mul(per_hop);
+                    size = size.saturating_add(overhead);
+                }
+            }
             routed_packets.push((flow.reverse_route.as_slice(), flow.source, size, kind));
         }
         for (route, terminal, packet_size_bytes, direction) in routed_packets {
@@ -5459,11 +5777,21 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             // Data uses the flow's class along the forward path. Receiver feedback uses the
             // feedback class on the reverse path.
             let priority = usize::from(descriptor.priority);
+            let hpcc_overhead = match input.traffic.kind {
+                TrafficKind::Roce(ordinal) => roce_key(&roce_keys, ordinal)
+                    .control
+                    .hpcc_int_bytes_per_hop()
+                    .map(|b| (descriptor.route.len().saturating_sub(1) as u64).saturating_mul(b))
+                    .unwrap_or(0),
+                _ => 0,
+            };
             if pfc.xoff[priority] != 0 {
                 // A short queue pair never puts a full MTU on the wire, even on a retry.
                 let mtu = input.traffic.packet_size_bytes;
                 let data_size = match (input.traffic.kind, &input.traffic.termination) {
-                    (TrafficKind::Roce(_), Termination::Bytes(total)) => mtu.min(*total),
+                    (TrafficKind::Roce(_), Termination::Bytes(total)) => {
+                        mtu.min(*total).saturating_add(hpcc_overhead)
+                    }
                     _ => mtu,
                 };
                 for link_id in &descriptor.route {
@@ -5477,6 +5805,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let feedback = input.traffic.feedback_frame(&roce_keys);
             if let Some((feedback_size, _)) = feedback.filter(|_| pfc.xoff[feedback_priority] != 0)
             {
+                let feedback_size = feedback_size.saturating_add(hpcc_overhead);
                 for link_id in &descriptor.reverse_route {
                     max_frame_by_link_priority
                         .entry((*link_id, feedback_priority))
@@ -5676,11 +6005,10 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         .get_or_insert(egress_state);
                 }
                 NodeKind::Host => {
-                    host_states[upstream_slot]
-                        .pfc
-                        .get_or_insert_with(Box::default)
-                        .credit
-                        .get_or_insert_with(|| Box::new(egress_state));
+                    let slot = &mut host_states[upstream_slot].pfc;
+                    if slot.is_none() {
+                        *slot = Some(Box::new(HostPfcState::with_credit(egress_state)));
+                    }
                 }
             }
 
@@ -5701,6 +6029,106 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     credit.unit_bytes,
                     credit.coalesce_units,
                 ));
+        }
+    }
+
+    // Attach actor-local HPCC host and switch INT state only to LPs participating in HPCC flows.
+    fn ensure_host_hpcc(host_state: &mut HostState) -> &mut HostHpccState {
+        if host_state.pfc.is_none() {
+            host_state.pfc = Some(Box::new(HostPfcState {
+                paused_by_controller: Default::default(),
+                pause_parked: Default::default(),
+                extra: Some(Box::new(HostLinkExtra::Hpcc(HostHpccState {
+                    link_pfc: false,
+                    histories: Vec::new(),
+                    live_int: Vec::new(),
+                }))),
+            }));
+        }
+        host_state
+            .pfc
+            .as_deref_mut()
+            .expect("host pfc installed")
+            .ensure_hpcc_mut()
+    }
+    let ensure_switch_int = |queue: &mut SwitchQueueState, stamps: bool| {
+        let existing = queue.pfc.take();
+        queue.pfc = Some(match existing {
+            None => SwitchLinkControl::Int(Box::new(SwitchIntState {
+                tx_bytes: 0,
+                stamps,
+                live_int: Vec::new(),
+            })),
+            Some(SwitchLinkControl::Pfc(pfc)) => {
+                SwitchLinkControl::PfcInt(Box::new(PfcIntQueueState {
+                    pfc,
+                    int: SwitchIntState {
+                        tx_bytes: 0,
+                        stamps,
+                        live_int: Vec::new(),
+                    },
+                }))
+            }
+            Some(SwitchLinkControl::Credit(credit)) => {
+                SwitchLinkControl::CreditInt(Box::new(CreditIntQueueState {
+                    credit: *credit,
+                    int: SwitchIntState {
+                        tx_bytes: 0,
+                        stamps,
+                        live_int: Vec::new(),
+                    },
+                }))
+            }
+            Some(SwitchLinkControl::Int(mut int)) => {
+                int.stamps |= stamps;
+                SwitchLinkControl::Int(int)
+            }
+            Some(SwitchLinkControl::PfcInt(mut both)) => {
+                both.int.stamps |= stamps;
+                SwitchLinkControl::PfcInt(both)
+            }
+            Some(SwitchLinkControl::CreditInt(mut both)) => {
+                both.int.stamps |= stamps;
+                SwitchLinkControl::CreditInt(both)
+            }
+        });
+    };
+    for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
+        let TrafficKind::Roce(ordinal) = input.traffic.kind else {
+            continue;
+        };
+        if !matches!(
+            roce_key(&roce_keys, ordinal).control,
+            RoceControlKey::Hpcc(_)
+        ) {
+            continue;
+        }
+        let src_slot = nodes[descriptor.source.0 as usize].state_slot as usize;
+        let hpcc_src = ensure_host_hpcc(&mut host_states[src_slot]);
+        hpcc_src.histories.push(HpccSenderHistory {
+            flow: descriptor.id,
+            entries: Vec::new(),
+        });
+        let dst_slot = nodes[descriptor.target.0 as usize].state_slot as usize;
+        let _ = ensure_host_hpcc(&mut host_states[dst_slot]);
+
+        for &link_id in descriptor.route.iter().skip(1) {
+            let sw = nodes[links[link_id.0 as usize].source.0 as usize];
+            let q = switch_states[sw.state_slot as usize]
+                .queues
+                .iter_mut()
+                .find(|q| q.egress_link == Some(link_id))
+                .expect("lowered forward switch egress exists");
+            ensure_switch_int(q, true);
+        }
+        for &link_id in descriptor.reverse_route.iter().skip(1) {
+            let sw = nodes[links[link_id.0 as usize].source.0 as usize];
+            let q = switch_states[sw.state_slot as usize]
+                .queues
+                .iter_mut()
+                .find(|q| q.egress_link == Some(link_id))
+                .expect("lowered reverse switch egress exists");
+            ensure_switch_int(q, false);
         }
     }
 
@@ -5927,6 +6355,21 @@ fn build_routing_inputs(
                             variable_window: roce.variable_window.0,
                         }
                     }
+                    RoceControlKey::Hpcc(hpcc_key) => EcmpTrafficKindInputs::RoceHpcc {
+                        base_rtt_ns: hpcc_key.base_rtt_ns,
+                        target_ppm: hpcc_key.target_ppm,
+                        ai_bytes: hpcc_key.ai_bytes,
+                        max_stage: hpcc_key.max_stage,
+                        min_rate_bps: hpcc_key.min_rate_bps,
+                        max_rate_bps: hpcc_key.max_rate_bps,
+                        int_bytes_per_hop: hpcc_key.int_bytes_per_hop,
+                        feedback_priority: hpcc_key.feedback_priority,
+                        retransmit_timeout_ns: roce.retransmit_timeout_ns,
+                        ack_every_packets: roce.ack_every_packets,
+                        nack_interval_ns: roce.nack_interval_ns,
+                        duplicate_ack: roce.duplicate_ack.0,
+                        ack_size_bytes: roce.ack_size_bytes,
+                    },
                 }
             }
         },
@@ -6887,6 +7330,9 @@ fn roce_pacer(
                 congestion_control: RoceCongestionControl::None,
             })
         }
+        RoceControlKey::Hpcc(_) => {
+            unreachable!("HPCC pacers are lowered directly in the HPCC branch")
+        }
     }
 }
 
@@ -7133,6 +7579,20 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                 RoceControlKey::LineRate { feedback_priority } => mix_words(
                     state,
                     &[0x4e4f_4343_4c49_4e45, u64::from(feedback_priority)],
+                ),
+                RoceControlKey::Hpcc(h) => mix_words(
+                    state,
+                    &[
+                        0x4850_4343_494e_5400,
+                        h.base_rtt_ns,
+                        u64::from(h.target_ppm),
+                        h.ai_bytes,
+                        u64::from(h.max_stage),
+                        h.min_rate_bps.unwrap_or(0),
+                        h.max_rate_bps.unwrap_or(0),
+                        h.int_bytes_per_hop,
+                        u64::from(h.feedback_priority),
+                    ],
                 ),
             };
             state = mix_words(

@@ -4,8 +4,9 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::{
-    DcqcnController, DropMarkPolicy, Event, EventKind, FlowId, LinkId, NodeId, NodeKind, PayloadId,
-    SchedulerKind, TcpCongestionControl, TimeError, link_arrival_time_ns,
+    CreditIntQueueState, DcqcnController, DropMarkPolicy, Event, EventKind, FlowId, HostHpccState,
+    HpccDataHeader, HpccGenerator, LinkId, NodeId, NodeKind, PayloadId, PfcIntQueueState,
+    SchedulerKind, SwitchIntState, TcpCongestionControl, TimeError, link_arrival_time_ns,
 };
 
 /// The plan's default constant propagation delay for a directed link.
@@ -134,7 +135,29 @@ impl HostState {
     /// Host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditEgressState> {
-        self.pfc.as_deref().and_then(|pfc| pfc.credit.as_deref())
+        self.pfc.as_deref().and_then(HostPfcState::credit_state)
+    }
+
+    /// Mutable host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
+    #[inline(always)]
+    pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
+        self.pfc
+            .as_deref_mut()
+            .and_then(HostPfcState::credit_state_mut)
+    }
+
+    /// Host-owned HPCC sender history and live INT prefixes, or `None` on non-HPCC hosts.
+    #[inline(always)]
+    pub fn hpcc_state(&self) -> Option<&HostHpccState> {
+        self.pfc.as_deref().and_then(HostPfcState::hpcc_state)
+    }
+
+    /// Mutable host-owned HPCC sender history and live INT prefixes.
+    #[inline(always)]
+    pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
+        self.pfc
+            .as_deref_mut()
+            .and_then(HostPfcState::hpcc_state_mut)
     }
 }
 
@@ -246,34 +269,32 @@ pub struct SwitchQueueState {
 impl SwitchQueueState {
     #[inline(always)]
     pub fn pfc_state(&self) -> Option<&PfcQueueState> {
-        match self.pfc.as_ref() {
-            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
-            _ => None,
-        }
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_pfc)
     }
 
     #[inline(always)]
     pub fn pfc_state_mut(&mut self) -> Option<&mut PfcQueueState> {
-        match self.pfc.as_mut() {
-            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
-            _ => None,
-        }
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_pfc_mut)
     }
 
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditQueueState> {
-        match self.pfc.as_ref() {
-            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
-            _ => None,
-        }
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_credit)
     }
 
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditQueueState> {
-        match self.pfc.as_mut() {
-            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
-            _ => None,
-        }
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_credit_mut)
+    }
+
+    #[inline(always)]
+    pub fn int_state(&self) -> Option<&SwitchIntState> {
+        self.pfc.as_ref().and_then(SwitchLinkControl::as_int)
+    }
+
+    #[inline(always)]
+    pub fn int_state_mut(&mut self) -> Option<&mut SwitchIntState> {
+        self.pfc.as_mut().and_then(SwitchLinkControl::as_int_mut)
     }
 }
 
@@ -295,6 +316,17 @@ impl fmt::Debug for SwitchQueueState {
             Some(SwitchLinkControl::Credit(credit)) => {
                 debug.field("credit", credit);
             }
+            Some(SwitchLinkControl::Int(int)) => {
+                debug.field("int", int);
+            }
+            Some(SwitchLinkControl::PfcInt(both)) => {
+                debug.field("pfc", &Some(&both.pfc));
+                debug.field("int", &both.int);
+            }
+            Some(SwitchLinkControl::CreditInt(both)) => {
+                debug.field("credit", &both.credit);
+                debug.field("int", &both.int);
+            }
         }
         debug
             .field("queue", &self.queue)
@@ -304,14 +336,18 @@ impl fmt::Debug for SwitchQueueState {
     }
 }
 
-/// Queue-level link flow control owned by a switch egress queue: mutually exclusive PFC state
-/// (216 B inline, zero extra allocation on PFC runs) or boxed hop-by-hop credit state (8 B).
-/// `Option<SwitchLinkControl>` stays 216 B via `PfcQueueState::ingresses`'s `Vec` capacity niche.
+/// Queue-level link flow control and optional HPCC INT state owned by a switch egress queue.
+/// `Pfc` stays 216 B inline (zero extra allocation on PFC runs); Credit and INT combinations are
+/// boxed (8 B). `Option<SwitchLinkControl>` stays 216 B via `PfcQueueState::ingresses`'s `Vec`
+/// capacity niche.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SwitchLinkControl {
     Pfc(PfcQueueState),
     Credit(Box<CreditQueueState>),
+    Int(Box<SwitchIntState>),
+    PfcInt(Box<PfcIntQueueState>),
+    CreditInt(Box<CreditIntQueueState>),
 }
 
 impl SwitchLinkControl {
@@ -319,7 +355,8 @@ impl SwitchLinkControl {
     pub fn as_pfc(&self) -> Option<&PfcQueueState> {
         match self {
             Self::Pfc(pfc) => Some(pfc),
-            Self::Credit(_) => None,
+            Self::PfcInt(both) => Some(&both.pfc),
+            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
         }
     }
 
@@ -327,7 +364,8 @@ impl SwitchLinkControl {
     pub fn as_pfc_mut(&mut self) -> Option<&mut PfcQueueState> {
         match self {
             Self::Pfc(pfc) => Some(pfc),
-            Self::Credit(_) => None,
+            Self::PfcInt(both) => Some(&mut both.pfc),
+            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
         }
     }
 
@@ -335,7 +373,8 @@ impl SwitchLinkControl {
     pub fn as_credit(&self) -> Option<&CreditQueueState> {
         match self {
             Self::Credit(credit) => Some(credit),
-            Self::Pfc(_) => None,
+            Self::CreditInt(both) => Some(&both.credit),
+            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
         }
     }
 
@@ -343,7 +382,28 @@ impl SwitchLinkControl {
     pub fn as_credit_mut(&mut self) -> Option<&mut CreditQueueState> {
         match self {
             Self::Credit(credit) => Some(credit),
-            Self::Pfc(_) => None,
+            Self::CreditInt(both) => Some(&mut both.credit),
+            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_int(&self) -> Option<&SwitchIntState> {
+        match self {
+            Self::Int(int) => Some(int),
+            Self::PfcInt(both) => Some(&both.int),
+            Self::CreditInt(both) => Some(&both.int),
+            Self::Pfc(_) | Self::Credit(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_int_mut(&mut self) -> Option<&mut SwitchIntState> {
+        match self {
+            Self::Int(int) => Some(int),
+            Self::PfcInt(both) => Some(&mut both.int),
+            Self::CreditInt(both) => Some(&mut both.int),
+            Self::Pfc(_) | Self::Credit(_) => None,
         }
     }
 }
@@ -447,7 +507,19 @@ pub struct CreditQueueState {
     pub ingresses: Vec<CreditIngressState>,
 }
 
-/// PFC or hop-by-hop credit state for one host's outgoing link.
+/// Optional host-level credit and/or HPCC INT extensions boxed inside `HostPfcState`.
+/// Keeps `HostPfcState` at 392 B (zero byte growth on PFC-only runs) and `HostState` at 224 B.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostLinkExtra {
+    Credit(CreditEgressState),
+    Hpcc(HostHpccState),
+    CreditHpcc {
+        credit: CreditEgressState,
+        hpcc: HostHpccState,
+    },
+}
+
+/// PFC, hop-by-hop credit, and/or HPCC state for one host's outgoing link.
 ///
 /// Downstream switch egress LPs assert pause per priority, as for a switch queue
 /// (`PfcQueueState::paused_by_controller`). A pacing tick parks the queue pair if its data
@@ -461,10 +533,9 @@ pub struct HostPfcState {
     /// Generator positions (canonical `FlowId` order) of the queue pairs a paused or
     /// credit-blocked tick parked, by data class.
     pub pause_parked: [BTreeSet<usize>; 8],
-    /// Upstream egress credit counter when this host's egress link is credit-controlled, or `None`
-    /// on a PFC-controlled host. Boxed so `HostPfcState` grows by only 8 B (keeping
-    /// `rail_mini_roce` within its byte cap) and `HostState` stays 224 B.
-    pub credit: Option<Box<CreditEgressState>>,
+    /// Optional credit and/or HPCC state. Boxed behind one pointer so `HostPfcState` stays 392 B
+    /// (zero growth on `rail_mini_roce`) and `HostState` stays 224 B.
+    pub extra: Option<Box<HostLinkExtra>>,
 }
 
 impl fmt::Debug for HostPfcState {
@@ -473,9 +544,19 @@ impl fmt::Debug for HostPfcState {
         debug
             .field("paused_by_controller", &self.paused_by_controller)
             .field("pause_parked", &self.pause_parked);
-        // Omitting the absent credit field preserves every frozen PFC image and result byte.
-        if let Some(credit) = &self.credit {
-            debug.field("credit", credit);
+        // Omitting absent fields preserves every frozen PFC and Credit image and result byte.
+        match self.extra.as_deref() {
+            None => {}
+            Some(HostLinkExtra::Credit(credit)) => {
+                debug.field("credit", credit);
+            }
+            Some(HostLinkExtra::Hpcc(hpcc)) => {
+                debug.field("hpcc", hpcc);
+            }
+            Some(HostLinkExtra::CreditHpcc { credit, hpcc }) => {
+                debug.field("credit", credit);
+                debug.field("hpcc", hpcc);
+            }
         }
         debug.finish()
     }
@@ -487,13 +568,134 @@ impl HostPfcState {
     }
 
     #[inline(always)]
-    pub const fn is_pfc(&self) -> bool {
-        self.credit.is_none()
+    pub fn is_pfc(&self) -> bool {
+        match self.extra.as_deref() {
+            None => true,
+            Some(HostLinkExtra::Hpcc(hpcc)) => hpcc.link_pfc,
+            Some(HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. }) => false,
+        }
     }
 
     #[inline(always)]
-    pub const fn has_credit(&self) -> bool {
-        self.credit.is_some()
+    pub fn has_credit(&self) -> bool {
+        matches!(
+            self.extra.as_deref(),
+            Some(HostLinkExtra::Credit(_) | HostLinkExtra::CreditHpcc { .. })
+        )
+    }
+
+    #[inline(always)]
+    pub fn has_link_control(&self) -> bool {
+        self.is_pfc() || self.has_credit()
+    }
+
+    #[inline(always)]
+    pub fn credit_state(&self) -> Option<&CreditEgressState> {
+        match self.extra.as_deref() {
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some(credit)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
+        match self.extra.as_deref_mut() {
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some(credit)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn hpcc_state(&self) -> Option<&HostHpccState> {
+        match self.extra.as_deref() {
+            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
+        match self.extra.as_deref_mut() {
+            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
+            _ => None,
+        }
+    }
+
+    /// Split borrow for host egress `TxReady` when PFC or credit flow control is active.
+    #[inline(always)]
+    pub fn link_control_parts_mut(
+        &mut self,
+    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<&mut CreditEgressState>)> {
+        let paused = &self.paused_by_controller;
+        match self.extra.as_deref_mut() {
+            None => Some((paused, None)),
+            Some(HostLinkExtra::Hpcc(hpcc)) => hpcc.link_pfc.then_some((paused, None)),
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some((paused, Some(credit)))
+            }
+        }
+    }
+
+    /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
+    #[inline(always)]
+    pub fn link_control_parts(
+        &self,
+    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
+        let paused = &self.paused_by_controller;
+        match self.extra.as_deref() {
+            None => Some((paused, None)),
+            Some(HostLinkExtra::Hpcc(hpcc)) => hpcc.link_pfc.then_some((paused, None)),
+            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
+                Some((paused, Some(*credit)))
+            }
+        }
+    }
+
+    /// Split borrow for RoCE/HPCC pacing tick link gate when PFC or credit is active.
+    #[inline(always)]
+    #[allow(clippy::type_complexity)]
+    pub fn link_tick_parts_mut(
+        &mut self,
+    ) -> Option<(
+        &[BTreeSet<NodeId>; 8],
+        &mut [BTreeSet<usize>; 8],
+        Option<CreditEgressState>,
+    )> {
+        let credit = self.credit_state().copied();
+        let active = credit.is_some() || self.is_pfc();
+        active.then_some((&self.paused_by_controller, &mut self.pause_parked, credit))
+    }
+
+    /// Construct a credit-controlled host state (no PFC, no HPCC).
+    pub fn with_credit(credit: CreditEgressState) -> Self {
+        Self {
+            paused_by_controller: std::array::from_fn(|_| BTreeSet::new()),
+            pause_parked: std::array::from_fn(|_| BTreeSet::new()),
+            extra: Some(Box::new(HostLinkExtra::Credit(credit))),
+        }
+    }
+
+    /// Attach or retrieve mutable HPCC state on this host, preserving existing PFC or credit state.
+    pub fn ensure_hpcc_mut(&mut self) -> &mut HostHpccState {
+        let existing_extra = self.extra.take();
+        let next = match existing_extra.map(|b| *b) {
+            None => HostLinkExtra::Hpcc(HostHpccState {
+                link_pfc: true,
+                histories: Vec::new(),
+                live_int: Vec::new(),
+            }),
+            Some(HostLinkExtra::Credit(credit)) => HostLinkExtra::CreditHpcc {
+                credit,
+                hpcc: HostHpccState::default(),
+            },
+            Some(already @ (HostLinkExtra::Hpcc(_) | HostLinkExtra::CreditHpcc { .. })) => already,
+        };
+        self.extra = Some(Box::new(next));
+        self.hpcc_state_mut().expect("hpcc state was installed")
     }
 }
 
@@ -595,9 +797,11 @@ impl FlowDescriptor {
     #[inline(always)]
     pub const fn packet_priority(&self, kind: PacketKind) -> u8 {
         match kind {
-            PacketKind::DcqcnCnp(_) | PacketKind::RoceAck(_) | PacketKind::RoceNack(_) => {
-                self.feedback_priority
-            }
+            PacketKind::DcqcnCnp(_)
+            | PacketKind::RoceAck(_)
+            | PacketKind::RoceNack(_)
+            | PacketKind::HpccAck(_)
+            | PacketKind::HpccNack(_) => self.feedback_priority,
             _ => self.priority,
         }
     }
@@ -902,6 +1106,7 @@ pub enum FlowGeneratorKind {
     Rate(RateGenerator),
     Dcqcn(DcqcnGenerator),
     Roce(RoceGenerator),
+    Hpcc(HpccGenerator),
 }
 
 /// Exact rational rate source paced by a timer in the fallback heap.
@@ -1323,6 +1528,14 @@ pub enum PacketKind {
     /// On dequeue, the downstream switch egress LP returns credits to the upstream link
     /// owner over the reverse control channel.
     CreditReturn(CreditReturnHeader) = 12,
+    /// HPCC RoCE data packet carrying application payload plus configured INT wire overhead.
+    HpccData(HpccDataHeader) = 13,
+    /// HPCC cumulative ACK echoing the triggering data packet's INT prefix.
+    HpccAck(RoceAckHeader) = 14,
+    /// HPCC cumulative NACK echoing the triggering data packet's INT prefix.
+    HpccNack(RoceAckHeader) = 15,
+    /// A source-local zero-byte token of an HPCC pacer. Never enqueued or transmitted.
+    HpccPacingTimer = 16,
 }
 
 impl PartialEq for PacketKind {
@@ -1332,14 +1545,19 @@ impl PartialEq for PacketKind {
             (Self::Data, Self::Data)
             | (Self::Feedback, Self::Feedback)
             | (Self::RocePacingTimer, Self::RocePacingTimer)
-            | (Self::StageNotify, Self::StageNotify) => true,
+            | (Self::StageNotify, Self::StageNotify)
+            | (Self::HpccPacingTimer, Self::HpccPacingTimer) => true,
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
             (Self::DcqcnCnp(a), Self::DcqcnCnp(b)) => a == b,
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
-            (Self::RoceAck(a), Self::RoceAck(b)) | (Self::RoceNack(a), Self::RoceNack(b)) => a == b,
+            (Self::RoceAck(a), Self::RoceAck(b))
+            | (Self::RoceNack(a), Self::RoceNack(b))
+            | (Self::HpccAck(a), Self::HpccAck(b))
+            | (Self::HpccNack(a), Self::HpccNack(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
+            (Self::HpccData(a), Self::HpccData(b)) => a == b,
             _ => false,
         }
     }
@@ -1348,7 +1566,10 @@ impl PartialEq for PacketKind {
 impl PacketKind {
     #[inline(always)]
     pub const fn is_data(self) -> bool {
-        matches!(self, Self::Data | Self::TcpData(_) | Self::RoceData(_))
+        matches!(
+            self,
+            Self::Data | Self::TcpData(_) | Self::RoceData(_) | Self::HpccData(_)
+        )
     }
 
     /// Out-of-band link flow-control frame (`Pfc` or `CreditReturn`) travelling on a reverse
@@ -1369,25 +1590,31 @@ impl PacketKind {
                 | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::HpccAck(_)
+                | Self::HpccNack(_)
         )
     }
 
-    /// A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of other queued packets.
-    /// [`FlowDescriptor::packet_priority`] assigns only these kinds to `feedback_priority`.
-    /// The broader `is_feedback` also includes TCP ACKs, PFC frames, credit returns and
-    /// constant-generator feedback.
+    /// A host NIC serves RoCE ACKs, RoCE NACKs, HPCC ACKs/NACKs and DCQCN CNPs ahead of other
+    /// queued packets. [`FlowDescriptor::packet_priority`] assigns only these kinds to
+    /// `feedback_priority`. The broader `is_feedback` also includes TCP ACKs, PFC frames,
+    /// credit returns and constant-generator feedback.
     #[inline(always)]
     pub const fn is_roce_control(self) -> bool {
         matches!(
             self,
-            Self::RoceAck(_) | Self::RoceNack(_) | Self::DcqcnCnp(_)
+            Self::RoceAck(_)
+                | Self::RoceNack(_)
+                | Self::HpccAck(_)
+                | Self::HpccNack(_)
+                | Self::DcqcnCnp(_)
         )
     }
 
-    /// A zero-byte source-local timer token (a RoCE pacing tick): never enqueued, transmitted or
-    /// delivered.
+    /// A zero-byte source-local timer token (a RoCE or HPCC pacing tick): never enqueued,
+    /// transmitted or delivered.
     pub const fn is_timer_token(self) -> bool {
-        matches!(self, Self::RocePacingTimer)
+        matches!(self, Self::RocePacingTimer | Self::HpccPacingTimer)
     }
 
     pub const fn code(self) -> u8 {
@@ -1404,6 +1631,10 @@ impl PacketKind {
             Self::RocePacingTimer => 10,
             Self::StageNotify => 11,
             Self::CreditReturn(_) => 12,
+            Self::HpccData(_) => 13,
+            Self::HpccAck(_) => 14,
+            Self::HpccNack(_) => 15,
+            Self::HpccPacingTimer => 16,
         }
     }
 }

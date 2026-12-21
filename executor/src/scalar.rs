@@ -3,6 +3,7 @@
 pub(crate) mod credit;
 mod dcqcn;
 mod host;
+pub(crate) mod hpcc;
 mod pfc;
 mod qp;
 mod queue;
@@ -1528,7 +1529,9 @@ fn sp_record(
 /// A queue without a PFC monitor cannot report a paused priority, so every queued packet is
 /// eligible, and a head-serving discipline (`scheduler_serves_head`) serves the head.
 fn queue_serves_head(queue: &crate::SwitchQueueState) -> bool {
-    queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
+    queue.pfc_state().is_none()
+        && queue.credit_state().is_none()
+        && scheduler_serves_head(&queue.scheduler)
 }
 
 /// Whether a discipline always selects position zero of the eligible packets.
@@ -1973,6 +1976,15 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        self.dispatch_with_hpcc(event, children, None)
+    }
+
+    pub(crate) fn dispatch_with_hpcc(
+        &mut self,
+        event: Event,
+        children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
         let node = self.node(event.target)?;
         let handler = resolve_transition(node.kind, event.kind).ok_or(
             ExecutionError::UnsupportedTransition {
@@ -1984,12 +1996,16 @@ impl<'image> TransitionState<'image> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
-            TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
+            TransitionHandler::HostTxReady => {
+                self.host_tx_ready(node, event, children, hpcc_outbound)
+            }
             TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
                 self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
-            TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
+            TransitionHandler::SwitchTxReady => {
+                self.switch_tx_ready_with(node, event, children, hpcc_outbound)
+            }
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
@@ -2487,6 +2503,92 @@ impl<'image> TransitionState<'image> {
             .as_deref()?
             .0
             .get(&(state_slot, queue_slot))
+    }
+
+    /// Deliver an HPCC INT prefix emitted across an LP boundary.
+    /// In Scalar (`hpcc_outbound.is_none()`), installs directly into the target LP's `live_int`.
+    /// In CPU (`hpcc_outbound.is_some()`), appends to the caller's round outbox.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn deliver_hpcc_int(
+        &mut self,
+        target: NodeId,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
+        if let Some(out) = hpcc_outbound {
+            out.push(hpcc::OutboundHpccInt {
+                target,
+                packet,
+                record,
+            });
+            return Ok(());
+        }
+        let target_node = self.node(target)?;
+        self.install_hpcc_int_at(target_node, packet, record)
+    }
+
+    /// Install an inbound HPCC INT prefix on the local LP (CPU batch merge).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn install_hpcc_int(
+        &mut self,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+    ) -> Result<(), ExecutionError> {
+        let local = self
+            .local_node
+            .ok_or(ExecutionError::UnknownNode(NodeId(0)))?;
+        self.install_hpcc_int_at(local, packet, record)
+    }
+
+    fn install_hpcc_int_at(
+        &mut self,
+        target_node: NodeDescriptor,
+        packet: PacketDescriptor,
+        record: crate::HpccPacketInt,
+    ) -> Result<(), ExecutionError> {
+        match target_node.kind {
+            NodeKind::Host => {
+                let host = self.host_state_mut(target_node)?;
+                let hpcc = host
+                    .hpcc_state_mut()
+                    .ok_or(ExecutionError::InconsistentRocePacket {
+                        flow: packet.flow,
+                        payload: packet.id,
+                    })?;
+                if !crate::hpcc::live_int_insert(&mut hpcc.live_int, record) {
+                    return Err(ExecutionError::DuplicatePayload(packet.id));
+                }
+                Ok(())
+            }
+            NodeKind::Switch => {
+                let egress_link = self
+                    .packet_hop_at(packet, target_node.id)?
+                    .egress
+                    .map(|l| l.id);
+                let state_slot = self.local_state_slot(target_node)?;
+                let queue = self.switch_states[state_slot]
+                    .queues
+                    .iter_mut()
+                    .find(|q| q.egress_link == egress_link)
+                    .ok_or(ExecutionError::MissingSwitchQueue {
+                        node: target_node.id,
+                        egress_link,
+                    })?;
+                let int = queue
+                    .int_state_mut()
+                    .ok_or(ExecutionError::InconsistentRocePacket {
+                        flow: packet.flow,
+                        payload: packet.id,
+                    })?;
+                if !crate::hpcc::live_int_insert(&mut int.live_int, record) {
+                    return Err(ExecutionError::DuplicatePayload(packet.id));
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Gives a FIFO PFC queue its class order if it has none; returns the queued entries read.
@@ -3422,6 +3524,7 @@ fn apply_generator_feedback(
         FlowGeneratorKind::Rate(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Dcqcn(_) => Ok(GeneratorFeedbackAction::None),
         FlowGeneratorKind::Roce(_) => Ok(GeneratorFeedbackAction::None),
+        FlowGeneratorKind::Hpcc(_) => Ok(GeneratorFeedbackAction::None),
     }
 }
 
@@ -3935,6 +4038,7 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
         tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         if event.kind == EventKind::RemoteArrival {
@@ -3944,7 +4048,7 @@ impl TransitionState<'_> {
                 NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
             }
         } else {
-            self.dispatch(event, children)
+            self.dispatch_with_hpcc(event, children, hpcc_outbound)
         }
     }
 }

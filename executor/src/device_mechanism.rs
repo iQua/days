@@ -62,17 +62,22 @@ impl RoundKernel {
 
 /// Derives the mechanism flags from the image for host-side kernel selection.
 /// The flags occupy no device storage.
+pub(crate) const MECHANISM_HPCC: u64 = 128;
+
 pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     // Classify link control during the existing host, packet and queue walks.
     // Separate presence checks would scan the whole image again on plain runs.
     let mut flags = 0;
     for state in &image.host_states {
         if let Some(control) = state.pfc.as_deref() {
-            flags |= if control.has_credit() {
-                MECHANISM_CREDIT
-            } else {
-                MECHANISM_PFC
-            };
+            if control.has_credit() {
+                flags |= MECHANISM_CREDIT;
+            } else if control.is_pfc() {
+                flags |= MECHANISM_PFC;
+            }
+            if control.hpcc_state().is_some() {
+                flags |= MECHANISM_HPCC;
+            }
         }
         // Stage presence takes one length check per host in the same pass.
         if !state.stages.is_empty() {
@@ -88,6 +93,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             match generator.kind {
                 FlowGeneratorKind::Dcqcn(_) => flags |= MECHANISM_DCQCN,
                 FlowGeneratorKind::Roce(_) => flags |= MECHANISM_ROCE,
+                FlowGeneratorKind::Hpcc(_) => flags |= MECHANISM_ROCE | MECHANISM_HPCC,
                 FlowGeneratorKind::Constant(_)
                 | FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Rate(_) => {}
@@ -103,6 +109,10 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RocePacingTimer => MECHANISM_ROCE,
+            PacketKind::HpccData(_)
+            | PacketKind::HpccAck(_)
+            | PacketKind::HpccNack(_)
+            | PacketKind::HpccPacingTimer => MECHANISM_ROCE | MECHANISM_HPCC,
             // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data
@@ -115,6 +125,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         flags |= match &queue.pfc {
             Some(crate::SwitchLinkControl::Pfc(_)) => MECHANISM_PFC,
             Some(crate::SwitchLinkControl::Credit(_)) => MECHANISM_CREDIT,
+            Some(crate::SwitchLinkControl::Int(_)) => MECHANISM_HPCC,
+            Some(crate::SwitchLinkControl::PfcInt(_)) => MECHANISM_PFC | MECHANISM_HPCC,
+            Some(crate::SwitchLinkControl::CreditInt(_)) => MECHANISM_CREDIT | MECHANISM_HPCC,
             None => 0,
         };
         if matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)) {
@@ -127,6 +140,8 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
 pub(crate) const GENERATOR_KIND_DCQCN: u64 = 3;
 /// Generator kind of a RoCE queue pair.
 pub(crate) const GENERATOR_KIND_ROCE: u64 = 4;
+/// Generator kind of an HPCC queue pair.
+pub(crate) const GENERATOR_KIND_HPCC: u64 = crate::device_hpcc::GENERATOR_KIND_HPCC;
 
 // Word layout shared by both device plans and kernels; `plan_check_word_indices_match_both_kernels`
 // pins each against `cuda_kernels.cu` and `metal_kernels.metal`.
@@ -153,6 +168,10 @@ const ROCE_PACING_TIMER_PACKET: u64 = 10;
 const STAGE_NOTIFY_PACKET: u64 = 11;
 /// Hop-by-hop credit return (`PacketKind::CreditReturn`).
 const CREDIT_RETURN_PACKET: u64 = 12;
+const HPCC_DATA_PACKET: u64 = crate::device_hpcc::HPCC_DATA_PACKET;
+const HPCC_ACK_PACKET: u64 = crate::device_hpcc::HPCC_ACK_PACKET;
+const HPCC_NACK_PACKET: u64 = crate::device_hpcc::HPCC_NACK_PACKET;
+const HPCC_PACING_TIMER_PACKET: u64 = crate::device_hpcc::HPCC_PACING_TIMER_PACKET;
 
 /// The planes of one uploaded device plan that the plain-kernel check reads, in the word layout
 /// both device backends share (`cuda_kernels.cu` and `metal_kernels.metal`). Each backend fills it
@@ -168,6 +187,8 @@ pub(crate) struct UploadedPlan<'a> {
     pub(crate) roce_offset: u64,
     /// `params[P_STAGE_OFFSET]` holds the stage offset in `tcp_state` or `NONE` without stages.
     pub(crate) stage_offset: u64,
+    /// `params[P_HPCC_OFFSET]` holds the HPCC region offset in `tcp_state` or `NONE` without HPCC.
+    pub(crate) hpcc_offset: u64,
     pub(crate) node_count: usize,
     pub(crate) flow_count: usize,
     pub(crate) node_state: &'a [u64],
@@ -198,12 +219,16 @@ pub(crate) enum PlainKernelRefusal {
     PfcRegion,
     /// The plan carries a RoCE receiver region.
     RoceRegion,
+    /// The plan carries an HPCC INT/history region.
+    HpccRegion,
     /// A valid generator row is a DCQCN reaction point.
     DcqcnGenerator { flow: u64, owner: u64 },
     /// A flow's receiver row carries a DCQCN notification-point marker.
     DcqcnReceiver { flow: u64, target: u64 },
     /// A valid generator row is a RoCE queue pair.
     RoceGenerator { flow: u64, owner: u64 },
+    /// A valid generator row is an HPCC queue pair.
+    HpccGenerator { flow: u64, owner: u64 },
     /// A flow's receiver row carries the RoCE queue-pair receiver marker.
     RoceReceiver { flow: u64, target: u64 },
     /// A meta or row index points outside its plane, so the plan cannot be checked.
@@ -230,10 +255,14 @@ impl PlainKernelRefusal {
     /// The LP the refusal concerns, where there is one.
     pub(crate) fn node(self) -> Option<crate::NodeId> {
         match self {
-            Self::StageRegion | Self::PfcRegion | Self::RoceRegion | Self::MalformedPlan => None,
-            Self::DcqcnGenerator { owner, .. } | Self::RoceGenerator { owner, .. } => {
-                Some(crate::NodeId(owner))
-            }
+            Self::StageRegion
+            | Self::PfcRegion
+            | Self::RoceRegion
+            | Self::HpccRegion
+            | Self::MalformedPlan => None,
+            Self::DcqcnGenerator { owner, .. }
+            | Self::RoceGenerator { owner, .. }
+            | Self::HpccGenerator { owner, .. } => Some(crate::NodeId(owner)),
             Self::DcqcnReceiver { target, .. } | Self::RoceReceiver { target, .. } => {
                 Some(crate::NodeId(target))
             }
@@ -283,6 +312,9 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
     if plan.roce_offset != PLAN_NONE {
         return Ok(Some(PlainKernelRefusal::RoceRegion));
     }
+    if plan.hpcc_offset != PLAN_NONE {
+        return Ok(Some(PlainKernelRefusal::HpccRegion));
+    }
     for flow in 0..plan.flow_count {
         let row = words(
             plan.generators,
@@ -297,6 +329,12 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
         }
         if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_ROCE {
             return Ok(Some(PlainKernelRefusal::RoceGenerator {
+                flow: flow as u64,
+                owner: row[G_OWNER],
+            }));
+        }
+        if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_HPCC {
+            return Ok(Some(PlainKernelRefusal::HpccGenerator {
                 flow: flow as u64,
                 owner: row[G_OWNER],
             }));
@@ -338,6 +376,10 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 | ROCE_PACING_TIMER_PACKET
                 | STAGE_NOTIFY_PACKET
                 | CREDIT_RETURN_PACKET
+                | HPCC_DATA_PACKET
+                | HPCC_ACK_PACKET
+                | HPCC_NACK_PACKET
+                | HPCC_PACING_TIMER_PACKET
         )
         .then_some(PlainKernelRefusal::MechanismPacket { arena, lp, kind })
     };
@@ -909,10 +951,10 @@ pub(crate) fn queue_pair_tokens(
         .iter()
         .flat_map(|state| &state.generators)
         .filter_map(|generator| match generator.kind {
-            FlowGeneratorKind::Roce(roce) => Some(roce),
+            FlowGeneratorKind::Roce(roce) => Some(roce.pacing_timer_payload),
+            FlowGeneratorKind::Hpcc(hpcc) => Some(hpcc.pacing_timer_payload),
             _ => None,
         })
-        .map(|roce| roce.pacing_timer_payload)
         .filter_map(|payload| initial_by_payload.get(&payload).copied())
         .collect()
 }
@@ -1270,14 +1312,13 @@ mod tests {
         assert!(!crate::device_pfc::image_has_pfc(&credit_sw));
 
         let mut credit_host = host(Vec::new());
-        credit_host.pfc = Some(Box::new(crate::HostPfcState {
-            credit: Some(Box::new(crate::CreditEgressState {
+        credit_host.pfc = Some(Box::new(crate::HostPfcState::with_credit(
+            crate::CreditEgressState {
                 initial_credits: 4,
                 available_credits: 4,
                 unit_bytes: 1000,
-            })),
-            ..Default::default()
-        }));
+            },
+        )));
         let credit_host_img = image(vec![credit_host], Vec::new());
         assert_eq!(mechanism_flags(&credit_host_img), MECHANISM_CREDIT);
         assert_eq!(mechanism_flags(&credit_host_img) & MECHANISM_PFC, 0);
@@ -1578,6 +1619,7 @@ mod tests {
         pfc_offset: u64,
         roce_offset: u64,
         stage_offset: u64,
+        hpcc_offset: u64,
         receiver_offset: u64,
         node_state: Vec<u64>,
         generators: Vec<u64>,
@@ -1674,6 +1716,7 @@ mod tests {
                 pfc_offset: T_NONE,
                 roce_offset: T_NONE,
                 stage_offset: T_NONE,
+                hpcc_offset: T_NONE,
                 receiver_offset: 0,
                 node_state: vec![0_u64; 2 * 11],
                 generators,
@@ -1694,6 +1737,7 @@ mod tests {
                 pfc_offset: self.pfc_offset,
                 roce_offset: self.roce_offset,
                 stage_offset: self.stage_offset,
+                hpcc_offset: self.hpcc_offset,
                 receiver_offset: self.receiver_offset,
                 node_count: 2,
                 flow_count: 2,
@@ -1841,6 +1885,7 @@ mod tests {
             pfc_offset: plan.pfc_offset,
             roce_offset: plan.roce_offset,
             stage_offset: plan.stage_offset,
+            hpcc_offset: plan.hpcc_offset,
             receiver_offset: plan.receiver_offset,
             node_count: 2,
             flow_count: 2,
@@ -2055,6 +2100,79 @@ mod tests {
         // The stage offset follows the RoCE offset on each backend.
         assert!(include_str!("cuda_kernels.cu").contains("constexpr uint P_STAGE_OFFSET = 33;"));
         assert!(include_str!("metal_kernels.metal").contains("constant uint P_STAGE_OFFSET = 34;"));
+        // HPCC generator row, packet kinds, and region layout words.
+        for (backend, source, declare) in [
+            ("CUDA", include_str!("cuda_kernels.cu"), "constexpr"),
+            ("Metal", include_str!("metal_kernels.metal"), "constant"),
+        ] {
+            use crate::device_hpcc as hpcc;
+            for (name, value) in [
+                ("ulong GENERATOR_KIND_HPCC", hpcc::GENERATOR_KIND_HPCC),
+                ("ulong HPCC_DATA_PACKET", hpcc::HPCC_DATA_PACKET),
+                ("ulong HPCC_ACK_PACKET", hpcc::HPCC_ACK_PACKET),
+                ("ulong HPCC_NACK_PACKET", hpcc::HPCC_NACK_PACKET),
+                (
+                    "ulong HPCC_PACING_TIMER_PACKET",
+                    hpcc::HPCC_PACING_TIMER_PACKET,
+                ),
+                ("uint G_HPCC_BASE_RTT", hpcc::G_HPCC_BASE_RTT as u64),
+                ("uint G_HPCC_AI_BYTES", hpcc::G_HPCC_AI_BYTES as u64),
+                ("uint G_HPCC_MIN_RATE", hpcc::G_HPCC_MIN_RATE as u64),
+                ("uint G_HPCC_MAX_RATE", hpcc::G_HPCC_MAX_RATE as u64),
+                ("uint G_HPCC_INT_PER_HOP", hpcc::G_HPCC_INT_PER_HOP as u64),
+                (
+                    "uint G_HPCC_TARGET_MAX_STAGE",
+                    hpcc::G_HPCC_TARGET_MAX_STAGE as u64,
+                ),
+                ("uint G_HPCC_INT_WIRE", hpcc::G_HPCC_INT_WIRE as u64),
+                ("uint G_HPCC_WINDOW", hpcc::G_HPCC_WINDOW as u64),
+                ("uint G_HPCC_REF_WINDOW", hpcc::G_HPCC_REF_WINDOW as u64),
+                ("uint G_HPCC_CURRENT_RATE", hpcc::G_HPCC_CURRENT_RATE as u64),
+                (
+                    "uint G_HPCC_LAST_UPDATE_SEQ",
+                    hpcc::G_HPCC_LAST_UPDATE_SEQ as u64,
+                ),
+                ("uint G_HPCC_SMOOTHED_U", hpcc::G_HPCC_SMOOTHED_U as u64),
+                ("uint G_HPCC_INC_STAGE", hpcc::G_HPCC_INC_STAGE as u64),
+                ("uint G_HPCC_WINDOW_MIN", hpcc::G_HPCC_WINDOW_MIN as u64),
+                ("uint G_HPCC_WINDOW_MAX", hpcc::G_HPCC_WINDOW_MAX as u64),
+                ("uint HPCC_HEADER_WORDS", hpcc::HPCC_HEADER_WORDS as u64),
+                ("uint HPCC_HDR_MAX_HOPS", hpcc::HPCC_HDR_MAX_HOPS as u64),
+                (
+                    "uint HPCC_HDR_ENTRY_WORDS",
+                    hpcc::HPCC_HDR_ENTRY_WORDS as u64,
+                ),
+                (
+                    "uint HPCC_HDR_OUTBOUND_ENTRY_WORDS",
+                    hpcc::HPCC_HDR_OUTBOUND_ENTRY_WORDS as u64,
+                ),
+                ("uint HPCC_HDR_HIST_DIR", hpcc::HPCC_HDR_HIST_DIR as u64),
+                ("uint HPCC_LP_WORDS", hpcc::HPCC_LP_WORDS as u64),
+                ("uint HPCC_LP_FLAGS", hpcc::HPCC_LP_FLAGS as u64),
+                ("uint HPCC_LP_TX_BYTES", hpcc::HPCC_LP_TX_BYTES as u64),
+                ("uint HPCC_LP_LIVE_OFFSET", hpcc::HPCC_LP_LIVE_OFFSET as u64),
+                ("uint HPCC_LP_LIVE_CAP", hpcc::HPCC_LP_LIVE_CAP as u64),
+                ("uint HPCC_LP_LIVE_COUNT", hpcc::HPCC_LP_LIVE_COUNT as u64),
+                ("uint HPCC_LP_OUT_OFFSET", hpcc::HPCC_LP_OUT_OFFSET as u64),
+                ("uint HPCC_LP_OUT_CAP", hpcc::HPCC_LP_OUT_CAP as u64),
+                ("uint HPCC_LP_OUT_COUNT", hpcc::HPCC_LP_OUT_COUNT as u64),
+                ("ulong HPCC_LP_FLAG_HAS_STATE", hpcc::HPCC_LP_FLAG_HAS_STATE),
+                ("ulong HPCC_LP_FLAG_STAMPS", hpcc::HPCC_LP_FLAG_STAMPS),
+                (
+                    "uint HPCC_HIST_HEADER_WORDS",
+                    hpcc::HPCC_HIST_HEADER_WORDS as u64,
+                ),
+                ("uint HPCC_HIST_CAP", hpcc::HPCC_HIST_CAP as u64),
+                ("uint HPCC_HIST_LEN", hpcc::HPCC_HIST_LEN as u64),
+                (
+                    "uint HPCC_HIST_ENTRY_WORDS",
+                    hpcc::HPCC_HIST_ENTRY_WORDS as u64,
+                ),
+            ] {
+                let line = format!("{declare} {name} = {value};");
+                assert!(source.contains(&line), "{backend}: `{line}`");
+            }
+        }
     }
 
     #[test]
