@@ -59,7 +59,7 @@ def rawTx (i : Nat) : event.Event :=
 theorem live_primitives :
     captured.pending.take 2 = [fields (wire (rawTx 0) false), fields (wire (rawTx 1) false)] ∧
     fel.Pending.Insts.CoreCmpOrd.cmp (rawTx 0) (rawTx 1) = ok .gt ∧
-    ∃ b, fel.RadixFutureEvents.bucket_index (rawTx 0).key.time_ns 0#u64 = ok b ∧ b.val = 6 := by
+    ∃ b, fel.bucket_index (rawTx 0).key.time_ns 0#u64 = ok b ∧ b.val = 6 := by
   refine ⟨rfl, ?_, ?_⟩
   · rw [pending_order]; apply congrArg ok; decide +kernel
   · obtain ⟨b, call, idx, _⟩ := bucket_index (rawTx 0).key.time_ns 0#u64 (by decide +kernel)
