@@ -1,0 +1,14 @@
+imports = ["Proof.Stage.Start", "Proof.Stage.Replay"]
+checks = []
+results = [
+  "StageProof.opening_refines",
+  "StageProof.delay_eq",
+  "StageProof.bytes_eq",
+  "StageProof.start_refines",
+  "StageProof.Replay.progress",
+  "StageProof.Replay.timer",
+  "StageProof.Replay.compute",
+  "StageProof.Replay.notify",
+  "StageProof.Replay.local_timer",
+  "StageProof.Replay.delivery",
+]
