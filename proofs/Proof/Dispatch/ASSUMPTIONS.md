@@ -154,9 +154,12 @@ handler bodies remains open.
    `Validated` in place of those premises. Two facts are reviewed
    glue, not extracted: `validate_passes` calls `validate_node_ids` and
    `validate_events`, which return these helpers' refusals with `?`
-   (`executor/src/validate.rs`); the CLI validates the image while
-   lowering (`compile_config_with_source` with `Backend::Scalar`,
-   `src/bin/days.rs` around 694) and runs Scalar on that same image, whose
+   (`executor/src/validate.rs`); the CLI lowers through
+   `compile_config_with_source` with `Backend::Scalar`
+   (`src/bin/days.rs` around 694), which returns a `ValidatedImage`
+   built only by `ValidatedImage::new` and hence `validate`
+   (`src/scenario/compile.rs` around 1576), and runs Scalar on that
+   same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
    `image.initial_events` the loader reads. `ExactStateOwnership` stays
    in `Binding.slots`. The other twelve conjuncts are named in
