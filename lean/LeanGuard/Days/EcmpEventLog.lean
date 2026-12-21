@@ -92,6 +92,15 @@ def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
   , d.cnpPriority
   ]
 
+inductive RoceRecoveryInputs
+  | goBackN
+  | selective (reorderPackets retryLimit : Nat)
+  deriving DecidableEq, Repr
+
+def RoceRecoveryInputs.ordWords : RoceRecoveryInputs → List Nat
+  | .goBackN => [0]
+  | .selective reorderPackets retryLimit => [1, reorderPackets, retryLimit]
+
 inductive TrafficKindInputs
   | constant
   | tcpReno
@@ -99,7 +108,9 @@ inductive TrafficKindInputs
   | tcpDctcp
   | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
   deriving DecidableEq, Repr
 
 structure TrafficInputs where
@@ -161,14 +172,22 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .tcpCubic => mixWord s 0x5450435f43554249
   | .tcpDctcp => mixWord s 0x5450435f44435443
   | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
-  | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+  | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
-    if winBytes != 0 then foldWords s [winBytes, varWin] else s
-  | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+  | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := mixWord (mixWord (mixWord s 0x524f43455f515000) 0x4e4f43434c494e45) fbPrio
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
-    if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
 
 def fatTreeFlowHash (seed : Nat) (flow : FlowDecl) (traffic : TrafficInputs) : Except String Nat := do
   let s0 := SplitMix.mix ((seed ^^^ 0x45434d505f484153) ^^^ 0x6a09e667f3bcc909)
@@ -553,7 +572,8 @@ def isDataPacketKind : String → Bool
   | _ => false
 
 def isFeedbackPacketKind : String → Bool
-  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "dcqcn_cnp" => true
+  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
+  | "roce_selective_nack" | "dcqcn_cnp" => true
   | _ => false
 
 private def parseEventKey (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -888,10 +908,12 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .tcpCubic => (2, [])
     | .tcpDctcp => (3, [])
     | .dcqcn d => (4, d.seedWords)
-    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
-    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
+    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 
 def Pairing.ordTag : Pairing → Nat

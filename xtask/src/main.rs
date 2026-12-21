@@ -411,12 +411,21 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // An arrival advances collective stages waiting on the pair's Go-back-N frontier.
     // A stage release re-anchors and arms the pair.
     "host_roce_data_arrival",
+    // Selective-recovery RoCE transitions (R25) use keyed lookups through the counted view.
+    "host_roce_selective_pacing_timer",
+    "host_roce_selective_ack_arrival",
+    "host_roce_selective_nack_arrival",
+    "host_roce_selective_timeout",
+    "host_roce_selective_data_arrival",
+    "arm_selective_roce_stage",
     "start_roce_stage",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.
     "host_pfc_remote_arrival",
+    "host_pfc_remote_arrival_selective",
     // A credit return uses the same counted view to restart pairs parked for credit.
     "host_credit_return_arrival",
+    "host_credit_return_arrival_selective",
     // A stage notification's sender timer completes its local successors. Its arrival
     // advances waiting stages through the counted view.
     "host_notify_timer",

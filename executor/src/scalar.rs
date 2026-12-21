@@ -9,6 +9,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod selective;
 mod source;
 mod sp;
 mod stage;
@@ -511,6 +512,8 @@ struct HostView<'a> {
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// Target-owned RoCE queue-pair receivers, read by binary search on the flow (never scanned).
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
+    /// Owner-local selective-recovery RoCE state, read by binary search on the flow.
+    roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -1288,6 +1291,7 @@ pub(crate) struct TransitionState<'image> {
     local_node: Option<NodeDescriptor>,
     packets: PacketStore<ResidentPacket>,
     observation_mode: ObservationMode,
+    has_selective_roce: bool,
     summary: RunSummary,
     observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
     departures: Vec<(EventKey, PacketDeparture)>,
@@ -1725,6 +1729,7 @@ impl<'image> TransitionState<'image> {
             paused_fifo_queues,
         } = derive_switch_queue_bytes(image, &switch_states, None, &packets)?;
 
+        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
         let mut state = Self {
             image,
             hosts,
@@ -1734,6 +1739,7 @@ impl<'image> TransitionState<'image> {
             local_node: None,
             packets,
             observation_mode,
+            has_selective_roce,
             summary: RunSummary::default(),
             observed_packets: BTreeMap::new(),
             departures: Vec::new(),
@@ -1828,6 +1834,7 @@ impl<'image> TransitionState<'image> {
             paused_fifo_queues,
         } = derive_switch_queue_bytes(image, &switch_states, Some(node), &resident)?;
 
+        let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
         let mut state = Self {
             image,
             hosts,
@@ -1837,6 +1844,7 @@ impl<'image> TransitionState<'image> {
             local_node: Some(node),
             packets: resident,
             observation_mode,
+            has_selective_roce,
             summary: RunSummary::default(),
             observed_packets: BTreeMap::new(),
             departures: Vec::new(),
@@ -2090,9 +2098,11 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::SwitchRemoteArrival =>
                 self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout(node, event, children)
+                self.dispatch_host_retransmission_timeout(node, event, children)
             }
-            TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
+            TransitionHandler::HostPacingTimer => {
+                self.dispatch_host_pacing_timer(node, event, children)
+            }
         }
     }
 
@@ -2162,6 +2172,7 @@ impl<'image> TransitionState<'image> {
             received_packets,
             pfc,
             roce_receivers,
+            roce_selective,
             ..
         } = state;
         let view = HostView {
@@ -2180,6 +2191,7 @@ impl<'image> TransitionState<'image> {
             egress_link: *egress_link,
             pfc,
             roce_receivers,
+            roce_selective,
         };
         Ok((view, index))
     }
@@ -3871,8 +3883,9 @@ mod tests {
                         }],
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: None,
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 1,
                         next_payload_seq: 1,
@@ -3888,7 +3901,7 @@ mod tests {
                         generators: Vec::new(),
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: Some(Box::new([crate::RoceReceiverState {
                             flow,
                             total_bytes,
@@ -3900,6 +3913,7 @@ mod tests {
                             last_nack: None,
                             duplicate_ack: false,
                         }])),
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 0,
                         next_payload_seq: 0,

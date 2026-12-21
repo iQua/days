@@ -243,9 +243,9 @@ fn dcqcn_lowers_to_rate_controller_receiver_and_one_pacing_event() {
         (1_000, 4_000, 100_000, 1, false)
     );
     assert_eq!(dcqcn.controller, DcqcnController::pristine(config));
-    assert_eq!(image.host_states[1].dcqcn_receivers.len(), 1);
+    assert_eq!(image.host_states[1].dcqcn_receivers_slice().len(), 1);
     assert_eq!(
-        image.host_states[1].dcqcn_receivers[0].cnp_interval_ns,
+        image.host_states[1].dcqcn_receivers_slice()[0].cnp_interval_ns,
         10_000
     );
     // Each flow starts with one pacing tick. The controller owns no timer token or event.
@@ -351,7 +351,7 @@ fn canonical_dcqcn_cnp_checkpoint_keeps_validating() {
     state.received_packets += 1;
     state.queue.push_back(cnp_payload);
     state.tx_ready_pending = true;
-    state.dcqcn_receivers[0].last_cnp_time_ns = Some(1);
+    state.dcqcn_receivers_slice_mut()[0].last_cnp_time_ns = Some(1);
     let trigger_payload = image.host_states[0].generators[0].next_emission.payload;
     image.initial_packets.push(days_executor::PacketDescriptor {
         id: cnp_payload,
@@ -759,7 +759,7 @@ fn dcqcn_validator_covers_state_ranges_and_exact_credit_representability() {
     );
 
     let mut receiver_mismatch = image.clone();
-    receiver_mismatch.host_states[1].dcqcn_receivers[0].cnp_size_bytes += 1;
+    receiver_mismatch.host_states[1].dcqcn_receivers_slice_mut()[0].cnp_size_bytes += 1;
     assert!(
         validate(&receiver_mismatch, Backend::Scalar)
             .unwrap_err()

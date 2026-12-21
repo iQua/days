@@ -12,8 +12,13 @@ fn repeated_flows(template: &str, count: usize) -> SimulationImage {
     assert_eq!(image.flows.len(), count);
     assert_eq!(image.initial_packets.len(), count);
     assert_eq!(image.initial_events.len(), count);
-    assert!(image.host_states.iter().any(|state|
-        state.tcp_receivers.len() == count || state.dcqcn_receivers.len() == count));
+    assert!(
+        image
+            .host_states
+            .iter()
+            .any(|state| state.tcp_receivers.len() == count
+                || state.dcqcn_receivers_slice().len() == count)
+    );
     image
 }
 

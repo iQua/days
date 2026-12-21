@@ -101,7 +101,7 @@ fn inventory_cuts(image: &SimulationImage) {
         let host = &checkpoint.host_states[1];
         assert_eq!(host.next_payload_seq, seq);
         assert_eq!(
-            host.dcqcn_receivers,
+            host.dcqcn_receivers_slice(),
             [DcqcnReceiverState {
                 flow: FlowId(0),
                 cnp_interval_ns: 10_000,

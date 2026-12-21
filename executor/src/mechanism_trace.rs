@@ -348,6 +348,8 @@ pub enum MechanismTransitionRecord {
     Collective(CollectiveProgressRecord),
     /// A RoCE queue pair's reliability transition.
     Roce(crate::RoceTransitionRecord),
+    /// A selective-recovery RoCE queue pair's transition, boxed to keep the enum within 384 B.
+    RoceSelective(Box<crate::RoceSelectiveTransitionRecord>),
     /// An exact WFQ transition, boxed to keep the enum as small as its other variants allow.
     Wfq(Box<WfqTransitionRecord>),
     /// A static priority transition.
@@ -367,6 +369,7 @@ impl MechanismTransitionRecord {
             Self::Dcqcn(record) => record.key,
             Self::Collective(record) => record.key,
             Self::Roce(record) => record.key(),
+            Self::RoceSelective(record) => record.key(),
             Self::Wfq(record) => record.key,
             Self::Sp(record) => record.key,
             Self::Fifo(record) => record.key,
@@ -385,6 +388,7 @@ impl MechanismTransitionRecord {
             Self::Collective(record) => (6, record.ordinal),
             // A RESUME or credit return can restart several queue pairs at one event key.
             Self::Roce(record) => (7, record.flow().0),
+            Self::RoceSelective(record) => (11, record.flow().0),
             Self::Wfq(_) => (8, 0),
             Self::Sp(_) => (9, 0),
             Self::Fifo(_) => (10, 0),
@@ -1031,6 +1035,180 @@ pub fn roce_receiver_transitions_csv(
 
 pub(crate) fn optional_u64(value: Option<u64>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
+}
+
+/// Selective-recovery RoCE sender transitions, one row per event (or one per restarted pair on
+/// host RESUME / credit return) in canonical `(EventKey, FlowId)` order.
+pub fn roce_selective_sender_transitions_csv(
+    records: &[MechanismTransitionRecord],
+) -> Result<String, MechanismTraceError> {
+    let mut records = records
+        .iter()
+        .filter_map(|record| match record {
+            MechanismTransitionRecord::RoceSelective(inner) => match inner.as_ref() {
+                crate::RoceSelectiveTransitionRecord::Sender(record) => Some(*record),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    records.sort_unstable_by_key(|record| (record.key, record.flow));
+    if let Some(pair) = records.windows(2).find(|pair| {
+        pair[0].key == pair[1].key
+            && (pair[0].flow == pair[1].flow
+                || pair[0].node != pair[1].node
+                || pair[0].kind != crate::RoceSelectiveSenderKind::Resume
+                || pair[1].kind != crate::RoceSelectiveSenderKind::Resume)
+    }) {
+        return Err(MechanismTraceError {
+            mechanism: "RoCE selective sender",
+            duplicate_key: pair[0].key,
+        });
+    }
+    let mut csv = String::from(
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,reorder_packets,retry_limit,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_cack_psn,input_sack_bitmap,input_trigger_offset,input_sack_offset,input_nack_psn,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_una_ord,before_snd_una,before_high_ord,before_bytes_emitted,before_packets_emitted,before_acked_count,before_pending_repair_count,before_timer_generation,before_active_timer_generation,before_rto_deadline_ns,before_retry_count,before_exhausted,before_credit_quanta,before_pacer,before_next_tick_ns,before_status,after_una_ord,after_snd_una,after_high_ord,after_bytes_emitted,after_packets_emitted,after_acked_count,after_pending_repair_count,after_timer_generation,after_active_timer_generation,after_rto_deadline_ns,after_retry_count,after_exhausted,after_credit_quanta,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
+    );
+    for record in records {
+        let emitted = record.emitted;
+        let ack = record.input_ack;
+        write!(
+            csv,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            record.key.time_ns,
+            record.key.phase,
+            record.key.origin_node.0,
+            record.key.origin_seq,
+            record.node.0,
+            record.flow.0,
+            record.kind.label(),
+            bit(record.class_paused),
+            bit(record.window_blocked),
+            record.data_class,
+            record.mtu_bytes,
+            record.total_bytes,
+            record.reorder_packets,
+            record.retry_limit,
+            record.pacing_interval_ns,
+            record.before.grid_anchor_ns,
+            record.rto_ns,
+            record.window_bytes,
+            bit(record.variable_window),
+            record.maximum_rate_bps,
+            record.initial_rate_bps,
+            optional_u64(record.rate_bps),
+            optional_u64(ack.map(|h| h.acknowledgment)),
+            optional_u64(ack.map(|h| h.sack_bitmap)),
+            ack.map_or_else(String::new, |h| h.trigger_offset.to_string()),
+            optional_u64(ack.map(|h| u64::from(h.sack_offset))),
+            optional_u64(record.input_nack_psn),
+            optional_bit(record.input_ce_echo),
+            bit(emitted.is_some()),
+            optional_u64(emitted.map(|e| e.psn)),
+            optional_u64(emitted.map(|e| e.bytes)),
+            emitted.map_or_else(String::new, |e| bit(e.retransmission).to_string()),
+            optional_u64(emitted.map(|e| e.payload.0)),
+        )
+        .expect("writing to String cannot fail");
+        for view in [record.before, record.after] {
+            write!(
+                csv,
+                ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                view.una_ord,
+                view.snd_una,
+                view.high_ord,
+                view.bytes_emitted,
+                view.packets_emitted,
+                view.acked_count,
+                view.pending_repair_count,
+                view.timer_generation,
+                view.active_timer_generation,
+                optional_u64(view.rto_deadline_ns),
+                view.retry_count,
+                bit(view.exhausted),
+                view.credit_quanta,
+                view.pacer.label(),
+                optional_u64(view.next_tick_ns),
+                status(view.status),
+            )
+            .expect("writing to String cannot fail");
+        }
+        csv.push_str(match record.congestion_control {
+            crate::RoceCongestionControl::Dcqcn => ",dcqcn",
+            crate::RoceCongestionControl::None => ",none",
+        });
+        writeln!(
+            csv,
+            ",{},{}",
+            record.after.grid_anchor_ns, record.controller_due_ns
+        )
+        .expect("writing to String cannot fail");
+    }
+    Ok(csv)
+}
+
+/// Selective-recovery RoCE receiver transitions, one row per data arrival in `EventKey` order.
+pub fn roce_selective_receiver_transitions_csv(
+    records: &[MechanismTransitionRecord],
+) -> Result<String, MechanismTraceError> {
+    let records = canonical(
+        "RoCE selective receiver",
+        records
+            .iter()
+            .filter_map(|record| match record {
+                MechanismTransitionRecord::RoceSelective(inner) => match inner.as_ref() {
+                    crate::RoceSelectiveTransitionRecord::Receiver(record) => {
+                        Some((record.key, *record))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+    )?;
+    let mut csv = String::from(
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,total_bytes,mtu_bytes,reorder_packets,ack_size_bytes,packet_psn,packet_bytes,packet_sent_time_ns,packet_retransmission,packet_ce,action,frontier_advance,feedback_payload,feedback_cack_psn,feedback_sack_bitmap,feedback_trigger_offset,feedback_sack_offset,feedback_ce_echo,before_expected_ord,before_expected_psn,before_high_ord,before_buffered_packets,after_expected_ord,after_expected_psn,after_high_ord,after_buffered_packets\n",
+    );
+    for record in records {
+        let ack = record.feedback_ack;
+        write!(
+            csv,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            record.key.time_ns,
+            record.key.phase,
+            record.key.origin_node.0,
+            record.key.origin_seq,
+            record.node.0,
+            record.flow.0,
+            record.total_bytes,
+            record.mtu_bytes,
+            record.reorder_packets,
+            record.ack_size_bytes,
+            record.packet_psn,
+            record.packet_bytes,
+            record.packet_sent_time_ns,
+            bit(record.packet_retransmission),
+            bit(record.packet_ce),
+            record.action.label(),
+            record.frontier_advance,
+            optional_u64(record.feedback_payload.map(|p| p.0)),
+            optional_u64(ack.map(|h| h.acknowledgment)),
+            optional_u64(ack.map(|h| h.sack_bitmap)),
+            ack.map_or_else(String::new, |h| h.trigger_offset.to_string()),
+            optional_u64(ack.map(|h| u64::from(h.sack_offset))),
+            optional_bit(ack.map(|h| h.ce_echo)),
+        )
+        .expect("writing to String cannot fail");
+        for view in [record.before, record.after] {
+            write!(
+                csv,
+                ",{},{},{},{}",
+                view.expected_ord, view.expected_psn, view.high_ord, view.buffered_packets,
+            )
+            .expect("writing to String cannot fail");
+        }
+        csv.push('\n');
+    }
+    Ok(csv)
 }
 
 fn optional_bit(value: Option<bool>) -> &'static str {

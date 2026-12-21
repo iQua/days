@@ -236,7 +236,12 @@ inductive Control where
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
   | lineRate (feedback : Nat)
 
-/-- A RoCE queue pair: its control, then its Go-back-N reliability. -/
+/-- Queue-pair recovery mode: Go-Back-N adds no hash words so existing seeds are unchanged. -/
+inductive Recovery where
+  | goBackN
+  | selective (reorderPackets retryLimit : Nat)
+
+/-- A RoCE queue pair: its control, then its reliability parameters. -/
 structure Roce where
   control : Control
   retransmitTimeout : Nat
@@ -246,6 +251,7 @@ structure Roce where
   ackSize : Nat
   window : Nat
   variableWindow : Bool
+  recovery : Recovery := .goBackN
 
 def Roce.words (r : Roce) : List Nat :=
   [tag "ROCE_QP"] ++
@@ -253,7 +259,10 @@ def Roce.words (r : Roce) : List Nat :=
     | .dcqcn d => d.words
     | .lineRate fb => [tag "NOCCLINE", fb]) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
-  (if r.window ≠ 0 then [r.window, bit r.variableWindow] else [])
+  (if r.window ≠ 0 then [r.window, bit r.variableWindow] else []) ++
+  (match r.recovery with
+    | .goBackN => []
+    | .selective reorderPackets retryLimit => [tag "SELECTIV", reorderPackets, retryLimit])
 
 inductive Termination where
   | bytes (n : Nat)

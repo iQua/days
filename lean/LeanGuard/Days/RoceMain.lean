@@ -1,6 +1,7 @@
 import LeanGuard.Days.TransportMain
 import LeanGuard.Days.DcqcnEventLog
 import LeanGuard.Days.RoceEventLog
+import LeanGuard.Days.RoceSelectiveEventLog
 import LeanGuard.Days.RoceStages
 
 open LeanGuard.Shared (parseDecimal?)
@@ -80,6 +81,23 @@ def main (args : List String) : IO UInt32 := do
       match parseReceiverCsv content with
       | .error error => parseError error
       | .ok rows => report (checkReceiverRows rows)
+  | ["selective-receiver", path] =>
+      let content ← IO.FS.readFile path
+      match LeanGuard.Days.RoceSelectiveEventLog.parseReceiverCsv content with
+      | .error error => parseError error
+      | .ok rows => report (LeanGuard.Days.RoceSelectiveEventLog.checkReceiverRows rows)
+  | ["selective-trace", senderPath, receiverPath, dcqcnPath] =>
+      let sender ← IO.FS.readFile senderPath
+      let receiver ← IO.FS.readFile receiverPath
+      let dcqcn ← IO.FS.readFile dcqcnPath
+      let parsed := do
+        let s ← inRole "selective-sender" (LeanGuard.Days.RoceSelectiveEventLog.parseSenderCsv sender)
+        let r ← inRole "selective-receiver" (LeanGuard.Days.RoceSelectiveEventLog.parseReceiverCsv receiver)
+        let d ← inRole "dcqcn" (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
+        pure (s, r, d)
+      match parsed with
+      | .error error => parseError error
+      | .ok (s, r, d) => report (LeanGuard.Days.RoceSelectiveEventLog.checkSelectiveTrace s r d)
   | "sender" :: senderPath :: dcqcnPath :: rest =>
       match parseOptions rest with
       | none =>

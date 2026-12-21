@@ -19,7 +19,7 @@ use crate::scalar::ExecutionError;
 use crate::{
     CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId,
     PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
-    TcpAckHeader, TcpDataHeader,
+    RoceSelectiveAckHeader, TcpAckHeader, TcpDataHeader,
 };
 
 /// Words of one channel record.
@@ -139,10 +139,19 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             header.sent_time_ns,
             u64::from(header.retransmission),
         ],
-        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+        PacketKind::RoceAck(header)
+        | PacketKind::RoceNack(header)
+        | PacketKind::RoceSelectiveNack(header) => [
             header.acknowledgment,
             header.echoed_sent_time_ns,
             u64::from(header.acknowledged_bytes) | u64::from(header.ce_echo) << 32,
+        ],
+        PacketKind::RoceSelectiveAck(header) => [
+            header.acknowledgment,
+            header.sack_bitmap,
+            u64::from(header.trigger_offset as u32)
+                | (u64::from(header.sack_offset) << 32)
+                | (u64::from(header.ce_echo) << 48),
         ],
     }
 }
@@ -159,6 +168,19 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
             })
             .ok_or(ExecutionError::InvalidFrame(
                 "a RoCE ACK's size word is corrupt",
+            ))
+    };
+    let roce_selective_ack = || {
+        (metadata[2] >> 49 == 0)
+            .then(|| RoceSelectiveAckHeader {
+                acknowledgment: metadata[0],
+                sack_bitmap: metadata[1],
+                trigger_offset: metadata[2] as u32 as i32,
+                sack_offset: (metadata[2] >> 32) as u16,
+                ce_echo: (metadata[2] >> 48) & 1 != 0,
+            })
+            .ok_or(ExecutionError::InvalidFrame(
+                "a selective RoCE ACK's metadata word is corrupt",
             ))
     };
     match code {
@@ -197,6 +219,8 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
                 credits: metadata[1],
             }))
         }
+        13 => roce_selective_ack().map(PacketKind::RoceSelectiveAck),
+        14 => roce_ack().map(PacketKind::RoceSelectiveNack),
         _ => Err(ExecutionError::InvalidFrame(
             "a record's packet kind or its metadata is invalid",
         )),
@@ -207,7 +231,7 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
 pub(crate) mod tests {
     use super::*;
 
-    /// One packet of every kind code (0 to 11, code 6 retired), with non-zero metadata where the
+    /// One packet of every kind code (0 to 14, code 6 retired), with non-zero metadata where the
     /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
     /// (`cuda.rs` `timer_packet_for`: no flow, zero bytes, a retransmitted `TcpData`).
     pub(crate) fn every_packet_kind() -> Vec<PacketDescriptor> {
@@ -254,6 +278,19 @@ pub(crate) mod tests {
             PacketKind::CreditReturn(CreditReturnHeader {
                 controlled_link: LinkId(29),
                 credits: 4,
+            }),
+            PacketKind::RoceSelectiveAck(RoceSelectiveAckHeader {
+                acknowledgment: 72_000,
+                sack_bitmap: 0x0000_0000_0000_0005,
+                trigger_offset: 2,
+                sack_offset: 0,
+                ce_echo: true,
+            }),
+            PacketKind::RoceSelectiveNack(RoceAckHeader {
+                acknowledgment: 63_000,
+                echoed_sent_time_ns: 0,
+                acknowledged_bytes: 64,
+                ce_echo: true,
             }),
         ];
         let mut packets = kinds
@@ -382,9 +419,35 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 13);
+        reject(&|bad| bad[7] = 15);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
+        let selective_ack = every_packet_kind()[12];
+        assert!(matches!(
+            selective_ack.kind,
+            PacketKind::RoceSelectiveAck(_)
+        ));
+        let sack_words = encode_channel_record(arrival(selective_ack, 9, 0), selective_ack)
+            .expect("selective ack encodes");
+        let mut bad_sack = sack_words;
+        bad_sack[10] |= 1 << 49;
+        assert!(matches!(
+            decode_channel_record(&bad_sack, NodeId(9)),
+            Err(ExecutionError::InvalidFrame(_))
+        ));
+        let selective_nack = every_packet_kind()[13];
+        assert!(matches!(
+            selective_nack.kind,
+            PacketKind::RoceSelectiveNack(_)
+        ));
+        let snack_words = encode_channel_record(arrival(selective_nack, 9, 0), selective_nack)
+            .expect("selective nack encodes");
+        let mut bad_snack = snack_words;
+        bad_snack[10] |= 1 << 33;
+        assert!(matches!(
+            decode_channel_record(&bad_snack, NodeId(9)),
+            Err(ExecutionError::InvalidFrame(_))
+        ));
         let credit = every_packet_kind()[11];
         assert!(matches!(credit.kind, PacketKind::CreditReturn(_)));
         let credit_words =

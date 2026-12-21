@@ -9,7 +9,7 @@ open LeanGuard.Days.MechanismEventLog.EcmpLog
 abbrev Packets := Std.HashMap Nat Packet
 
 private def isControl (p : Packet) : Bool :=
-  ["dcqcn_cnp", "roce_ack", "roce_nack"].contains p.kind
+  ["dcqcn_cnp", "roce_ack", "roce_nack", "roce_selective_ack", "roce_selective_nack"].contains p.kind
 
 private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data"].contains p.kind
 
@@ -25,7 +25,8 @@ private def legalKind (source : String) (p : Packet) : Bool :=
   | "data" => if p.bytes == 0 then source == "compute"
               else ["constant", "rate", "dcqcn"].contains source
   | "tcp_data" | "tcp_ack" => source == "tcp"
-  | "roce_data" | "roce_ack" | "roce_nack" | "roce_pacing_timer" => source == "roce"
+  | "roce_data" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
+  | "roce_pacing_timer" => source == "roce"
   | "dcqcn_cnp" => source == "dcqcn"
   | "stage_notify" => source == "notify"
   | "pfc" => p.bytes == 64 && p.controlledLink.isSome && p.pause.isSome && p.priority.isSome
