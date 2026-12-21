@@ -107,8 +107,9 @@ CPU-1 and CPU-16 exercise the same backend.
   counterexamples to the extracted loader, insertion, promotion, bucket
   updates, peek, minimum pop and cancellation refinements. The proofs
   require the heap, map, iterator, allocation and bit-scan contracts.
-  The radix pull still needs a buffer partition and cache contract.
-  Concrete adapters, the pull loop, final drain and caller wiring remain
+  The extracted radix scatter loop establishes the partition and cache
+  equations under the detach, reservation, truncate and heapify contracts.
+  The concrete storage adapters, final drain and caller wiring remain
   outside the live proof. D1 remains open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,

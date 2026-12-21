@@ -2,8 +2,8 @@
 
 D1a supplies the independent specification and queue model. D1a2 checks
 the bodies of the generic Scalar queue operations against that model.
-D1 remains open. In particular the live pop proof requires a contract for
-the physical radix pull.
+D1b verifies the loop that moves the records during both radix pulls.
+D1 remains open. The surrounding allocation and heap adapters are reviewed.
 
 ## Specification
 
@@ -85,6 +85,20 @@ generic body with static dispatch.
   agreement with the model layout up to tie order. With distinct keys
   `Observes.determined` forces the exact removal order. Only a pull
   requested by the live guard needs this contract.
+- [Scatter.lean](Scatter.lean) and [ScatterLoop.lean](ScatterLoop.lean)
+  verify the extracted common loop in `pull_next_bucket`. The write
+  cursor counts the retained prefix. At each read it may equal the read
+  cursor but cannot reach an unread slot. For every input occurrence the
+  current-time vector or exactly one future vector gains that occurrence.
+  Both destination paths update the minimum and occupancy bit. Index 64
+  means that no bin reuses the input. The induction covers repeated keys.
+- [Pull.lean](Pull.lean) proves `Buffers` from that loop and the storage
+  operations around it. The placement and lowest-bin premises imply any
+  chosen lower bin is empty. The proof uses the actual detached vector in
+  its own order, proves the final truncate bound, and derives both cache
+  equations even at the largest timestamp. The aggregate number of events
+  in the vectors must fit `usize`. The result `move_of_adapter` supplies the
+  `Move` used in the minimum-pop proof.
 - [Retire.lean](Retire.lean) checks the inclusive range endpoints, actual
   predicate closure, remove call, missing-error fields and all three
   queue delegates. The proof establishes ordered endpoints before
@@ -156,12 +170,15 @@ are explicit.
    overwrites the new one. The nonzero trailing-zero operation has its
    standard bit-vector meaning. Allocation succeeds, and the total number
    of pending events, including a proposed insertion, fits `usize`.
-2. The concrete `RadixStorage::pull_next_bucket` loop, its capacity
-   choices, compaction, reservations and heapification are outside the
-   extraction. A lost or misrouted occurrence or stale cache would break
-   `Buffers`. The indexed compaction proof in the model does
-   not establish this contract for the Rust loop. The final sorted drain
-   and the constructor's capacity choice are also modeled only.
+2. `PullAdapter` describes the unextracted storage wrapper. Taking the
+   buffers must reset the source bit and minimum, use the chosen time as
+   floor and hand the loop the exact detached input and an empty output
+   vector. Counting, reserving and selecting a destination below the source
+   (or none) must preserve contents. After the extracted call, truncation
+   and heapification install the prefix and order the current-time vector,
+   leaving the loop's other bins, caches, floor and timer map unchanged.
+   The capacity policy and these bindings remain reviewed. The final
+   sorted drain and constructor capacity choice remain modeled only.
 3. The constructor calls, binding of the loader closures, caller's timer
    request, cursor reservation, stop and horizon check and ordering of
    effects in `scalar.rs` remain reviewed wiring. Dispatch, trace and
@@ -190,11 +207,13 @@ churn, duplicate diagnoses, extreme timestamps and large-bucket reuse.
 map, search and loader contracts and an empty radix allocation.
 [LiveWitness.lean](LiveWitness.lean) instantiates the extracted loader on
 all 48 records and the extracted pop and cancellation on that cut. It
-also checks a radix insertion and pop of its first completion, including
-a one-bin movement witness for that specific state. Changing the first
+also checks a radix insertion and pop of its first completion, running
+the extracted scatter and discharging `PullAdapter` for this one-bin state.
+The Rust unit test `scatter_updates_the_reused_prefix_and_all_three_destinations`
+covers both buffer policies with a nonempty reused prefix. Changing the first
 completion's payload and reinserting its key triggers the duplicate
 diagnostic at the following pop.
 
-`proofs/mutate-fel.sh` changes the Rust heap comparison, timer kind or
-radix subtraction in private snapshots. Each change must fail in the
-named theorem of `Primitives.lean` after fresh extraction.
+`proofs/mutate-fel.sh` changes the Rust heap comparison, timer kind,
+radix subtraction or reuse comparison in private snapshots. Each change must fail in the
+named theorem of `Primitives.lean` or `Scatter.lean` after fresh extraction.

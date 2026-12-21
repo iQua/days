@@ -83,7 +83,7 @@ theorem scatter_bins (q : Layout) (t : Nat) (fl : q.floor = some t) (es : List E
         · rw [List.filter_cons_of_neg (show keepAt t i a ≠ true by simp [keepAt, hit])]
           simpa [bin, hit] using moved
 
-private theorem min_perm {us vs : List Nat} (h : us.Perm vs) : us.min? = vs.min? := by
+theorem min_perm {us vs : List Nat} (h : us.Perm vs) : us.min? = vs.min? := by
   cases ha : us.min? with
   | none =>
     rw [List.min?_eq_none_iff.mp ha] at h
