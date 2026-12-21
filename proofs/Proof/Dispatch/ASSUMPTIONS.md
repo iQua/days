@@ -161,6 +161,28 @@ handler bodies remains open.
   descriptor with `UnknownNode`, even one with the same kind and slot.
   The Scalar `production` path uses only `state_slot none`.
 
+- D1g states the per-arm and initial-cursor obligations first in
+  [ArmSpec.lean](ArmSpec.lean). [Arms.lean](Arms.lean) proves that
+  `Handles` of the union `Dispatched` follows from one `HandlesAt` per
+  arm (`Handles.dispatched`). `Arms.binding` builds D1c's `Binding`
+  from one `Arm` (the arm's `Protocol` and `HandlesAt`) per handler,
+  with slot ownership taken from `StaticImageWellFormed`.
+  `production_arms` runs D1d's `production_pinned` from these, with the
+  `valid` premise replaced by the empty timer buffer. In
+  [Initial.lean](Initial.lean), a `Decoded` view reads each declared
+  LP's cursor from its stored role state, as Rust keeps
+  `next_origin_seq` in each `HostState` and `SwitchState`; a node ID
+  outside the image keeps the image's initial value. `Decoded.initial`
+  derives the `cursor` premise of `production` from its `arena` premise
+  and `OriginsStored`. `Implements.pinned_decoded` pins the cursor
+  without D1d's separate `CursorLinked` invariant. `Decoded.step`
+  derives a handler's `cursor` field from its `write` field and
+  `Advances` (the written role state carries the advanced cursor).
+  `production_decoded` composes all of these.
+  [ArmsWitness.lean](ArmsWitness.lean) instantiates `Arm` and
+  `Arms.binding` on the projected FIFO port of `Port.lean`, which runs
+  one body on every arm; it is not a binding of the nine Rust arms.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
@@ -181,6 +203,10 @@ handler bodies remains open.
    and the arena and cursors of `TransitionState::new` (Scalar,
    `local_node = None`, cloned host and switch tables) to those inputs
    remains open: `TransitionState` has no extracted projection.
+   On a `Decoded` view the initial cursor follows from the arena and
+   `OriginsStored` (`Decoded.initial`), so only the arena remains for
+   `new`; `OriginsStored` holds once the image's cursors are projected
+   from the same tables.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
@@ -193,7 +219,14 @@ handler bodies remains open.
    `dispatch_selected`, route and hop selection, mixed emissions, the
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
-   model still require bindings to `Handles`.
+   model still require bindings to `Handles`. By `Handles.dispatched`
+   each arm owes only its own `HandlesAt`. None of the nine arms is
+   bound: each arm calls the extracted row functions from unextracted
+   `TransitionState` methods, and no production state family, body,
+   view or driver over the extracted `TransitionState` exists. One arm
+   serves several rows; the pacing-timer arm, for example, selects RoCE,
+   stage notification, compute, DCQCN or rate sources by packet and
+   generator kind.
    `Protocol` requires M3 batch correctness and the protocol's
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
