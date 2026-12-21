@@ -2022,6 +2022,7 @@ impl<'image> TransitionState<'image> {
         image_has_hpcc(self.image)
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch(
         &mut self,
         event: Event,
