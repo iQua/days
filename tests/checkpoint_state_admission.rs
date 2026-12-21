@@ -108,7 +108,7 @@ fn both_unreliable_endpoints_use_the_wire_cnp_size() {
             unreachable!()
         };
         dcqcn.cnp_size_bytes = sender;
-        edited.host_states[1].dcqcn_receivers[0].cnp_size_bytes = receiver;
+        edited.host_states[1].dcqcn_receivers_slice_mut()[0].cnp_size_bytes = receiver;
         reject(&edited, "64-byte CNP");
     }
     resume(&fresh, None);

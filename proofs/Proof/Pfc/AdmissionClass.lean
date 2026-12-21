@@ -39,6 +39,8 @@ def packetTag : PacketKind → String
   | .RoceData _ => "roce_data"
   | .RoceAck _ => "roce_ack"
   | .RoceNack _ => "roce_nack"
+  | .RoceSelectiveAck _ => "roce_selective_ack"
+  | .RoceSelectiveNack _ => "roce_selective_nack"
   | .RocePacingTimer => "roce_pacing_timer"
   | .StageNotify => "stage_notify"
   | .CreditReturn _ => "credit_return"

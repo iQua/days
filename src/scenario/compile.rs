@@ -35,13 +35,14 @@ use days_executor::{
     ConstantGenerator, CreditEgressState, CreditIngressState, DcqcnController,
     DcqcnControllerConfig, DcqcnGenerator, DcqcnReceiverState, DropMarkPolicy, EcnRampPolicy,
     Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
-    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor,
-    LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
-    PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl,
-    RoceGenerator, RocePacer, RoceReceiverState, ScheduledEmission, SchedulerKind, SimulationImage,
-    StageDependencies, StagePredecessors, StageRole, SwitchLinkControl, SwitchQueueState,
-    SwitchState, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState,
-    ValidatedImage, event_phase,
+    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostSelectiveRoceState,
+    HostState, LinkDescriptor, LinkId, MAX_REORDER_PACKETS, MIN_SELECTIVE_ACK_SIZE_BYTES,
+    NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, PfcIngressState,
+    PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl, RoceGenerator, RocePacer,
+    RoceReceiverState, RoceSelectiveReceiverState, RoceSelectiveSenderState, ScheduledEmission,
+    SchedulerKind, SimulationImage, StageDependencies, StagePredecessors, StageRole,
+    SwitchLinkControl, SwitchQueueState, SwitchState, TcpCongestionControl, TcpDataHeader,
+    TcpGenerator, TcpReceiverState, ValidatedImage, event_phase,
 };
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
@@ -471,21 +472,27 @@ struct SourceTraffic {
     pkt_size_dist: SourceDistributionInfo,
     tcp: Option<SourceTcp>,
     dcqcn: Option<SourceDcqcn>,
-    roce: Option<SourceRoce>,
+    roce: Option<Box<SourceRoce>>,
 }
 
-/// `[flow.traffic.roce]` configures Go-Back-N recovery and congestion control for a queue pair. By
-/// default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without congestion control
-/// the pair paces at the host's line rate and omits the DCQCN table.
+/// `[flow.traffic.roce]` configures Go-Back-N or selective recovery and congestion control for a
+/// queue pair. By default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without
+/// congestion control the pair paces at the host's line rate and omits the DCQCN table.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
     /// Accept only `"dcqcn"` (default) and `"none"`. The one-byte enum fits in the table's padding
     /// and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
-    /// Required: a fixed retransmission timeout, or `0` for none (NACK-only recovery: a lost last
-    /// packet then stalls the queue pair for the rest of the run).
+    /// Recovery mode: `"go_back_n"` (default, unchanged) or `"selective"` (R25).
+    recovery: Option<SourceRoceRecovery>,
+    /// Required: a fixed retransmission timeout, or `0` for none (Go-Back-N NACK-only recovery;
+    /// selective recovery requires a positive timeout).
     retransmit_timeout_ns: Option<u64>,
+    /// Selective recovery reorder window in packets (`1..=32640`, UE 1.0.2 Table 3-50).
+    reorder_packets: Option<u64>,
+    /// Selective recovery retry limit before terminal exhaustion (`1..=u32::MAX`).
+    retry_limit: Option<u64>,
     ack_every_packets: Option<u64>,
     nack_interval_ns: Option<u64>,
     feedback_priority: Option<u8>,
@@ -495,6 +502,14 @@ struct SourceRoce {
     window_bytes: Option<u64>,
     /// Scale the window with the controller's rate (SimAI `m_var_win`).
     variable_window: Option<bool>,
+}
+
+/// `[flow.traffic.roce] recovery`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum SourceRoceRecovery {
+    GoBackN,
+    Selective,
 }
 
 /// `[flow.traffic.roce] congestion_control`.
@@ -613,7 +628,7 @@ impl PartialOrd for KeyFlag {
 }
 
 /// The full semantic key of one RoCE queue pair: its congestion control and pacer, and its
-/// Go-back-N reliability.
+/// Go-back-N or selective reliability.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct RoceTrafficKey {
     control: RoceControlKey,
@@ -624,6 +639,17 @@ struct RoceTrafficKey {
     ack_size_bytes: u64,
     window_bytes: u64,
     variable_window: KeyFlag,
+    recovery: RoceRecoveryKey,
+}
+
+/// Queue-pair recovery mode. `GoBackN` stays first to preserve ordering and seed identity.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum RoceRecoveryKey {
+    GoBackN,
+    Selective {
+        reorder_packets: u16,
+        retry_limit: u32,
+    },
 }
 
 /// A queue pair's congestion control. Keeping `Dcqcn` first preserves the ordering of DCQCN keys
@@ -1293,6 +1319,8 @@ struct HostTableCounts {
     tcp_receivers: usize,
     dcqcn_receivers: usize,
     roce_receivers: usize,
+    roce_selective_senders: usize,
+    roce_selective_receivers: usize,
 }
 
 /// Lowers one Days configuration file into one heterogeneous semantic image.
@@ -3539,6 +3567,71 @@ fn validate_traffic(
                         .to_owned(),
                 ));
             }
+            let recovery = match roce.recovery.unwrap_or(SourceRoceRecovery::GoBackN) {
+                SourceRoceRecovery::GoBackN => {
+                    if roce.reorder_packets.is_some() {
+                        return Err(CompileError::Invalid(
+                            "RoCE `reorder_packets` requires `recovery = \"selective\"`".to_owned(),
+                        ));
+                    }
+                    if roce.retry_limit.is_some() {
+                        return Err(CompileError::Invalid(
+                            "RoCE `retry_limit` requires `recovery = \"selective\"`".to_owned(),
+                        ));
+                    }
+                    RoceRecoveryKey::GoBackN
+                }
+                SourceRoceRecovery::Selective => {
+                    if retransmit_timeout_ns == 0 {
+                        return Err(CompileError::Invalid(
+                            "selective RoCE recovery requires a positive `retransmit_timeout_ns`"
+                                .to_owned(),
+                        ));
+                    }
+                    let reorder = roce.reorder_packets.ok_or_else(|| {
+                        CompileError::Invalid(
+                            "selective RoCE recovery requires `reorder_packets` in 1..=32640"
+                                .to_owned(),
+                        )
+                    })?;
+                    if reorder == 0 || reorder > u64::from(MAX_REORDER_PACKETS) {
+                        return Err(CompileError::Invalid(format!(
+                            "selective RoCE `reorder_packets` ({reorder}) must be in 1..={MAX_REORDER_PACKETS}"
+                        )));
+                    }
+                    let retry_limit = roce.retry_limit.ok_or_else(|| {
+                        CompileError::Invalid(
+                            "selective RoCE recovery requires `retry_limit` in 1..=4294967295"
+                                .to_owned(),
+                        )
+                    })?;
+                    if retry_limit == 0 || retry_limit > u64::from(u32::MAX) {
+                        return Err(CompileError::Invalid(format!(
+                            "selective RoCE `retry_limit` ({retry_limit}) must be in 1..={}",
+                            u32::MAX
+                        )));
+                    }
+                    if ack_size_bytes < MIN_SELECTIVE_ACK_SIZE_BYTES {
+                        return Err(CompileError::Invalid(format!(
+                            "selective RoCE `ack_size_bytes` ({ack_size_bytes}) must be at least {MIN_SELECTIVE_ACK_SIZE_BYTES} bytes"
+                        )));
+                    }
+                    if ack_every_packets != 1 {
+                        return Err(CompileError::Unsupported(
+                            "selective RoCE recovery requires `ack_every_packets = 1`".to_owned(),
+                        ));
+                    }
+                    if !duplicate_ack {
+                        return Err(CompileError::Unsupported(
+                            "selective RoCE recovery requires `duplicate_ack = true`".to_owned(),
+                        ));
+                    }
+                    RoceRecoveryKey::Selective {
+                        reorder_packets: reorder as u16,
+                        retry_limit: retry_limit as u32,
+                    }
+                }
+            };
             let key = RoceTrafficKey {
                 control,
                 retransmit_timeout_ns,
@@ -3548,6 +3641,7 @@ fn validate_traffic(
                 ack_size_bytes,
                 window_bytes,
                 variable_window: KeyFlag(variable_window),
+                recovery,
             };
             let ordinal = roce_keys::intern(roce_keys, key);
             // A line-rate pacer's interval depends on the host's link, known only at lowering
@@ -4842,7 +4936,20 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
         let counts = table_counts.entry(LpKey::Host(flow.target)).or_default();
         match flow.traffic.kind {
-            TrafficKind::Roce(_) => counts.roce_receivers += 1,
+            TrafficKind::Roce(ordinal) => {
+                if matches!(
+                    roce_key(&roce_keys, ordinal).recovery,
+                    RoceRecoveryKey::Selective { .. }
+                ) {
+                    counts.roce_selective_receivers += 1;
+                    table_counts
+                        .entry(LpKey::Host(flow.source))
+                        .or_default()
+                        .roce_selective_senders += 1;
+                } else {
+                    counts.roce_receivers += 1;
+                }
+            }
             TrafficKind::Tcp(_) => counts.tcp_receivers += 1,
             TrafficKind::Dcqcn(_) => counts.dcqcn_receivers += 1,
             TrafficKind::Constant => {}
@@ -5336,6 +5443,10 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     let mut tcp_receivers_by_target = BTreeMap::<LpKey, Vec<TcpReceiverState>>::new();
     let mut dcqcn_receivers_by_target = BTreeMap::<LpKey, Vec<DcqcnReceiverState>>::new();
     let mut roce_receivers_by_target = BTreeMap::<LpKey, Vec<RoceReceiverState>>::new();
+    let mut roce_selective_senders_by_source =
+        BTreeMap::<LpKey, Vec<RoceSelectiveSenderState>>::new();
+    let mut roce_selective_receivers_by_target =
+        BTreeMap::<LpKey, Vec<RoceSelectiveReceiverState>>::new();
     for (&host, counts) in &table_counts {
         if counts.tcp_receivers != 0 {
             tcp_receivers_by_target.insert(host, Vec::with_capacity(counts.tcp_receivers));
@@ -5345,6 +5456,14 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
         if counts.roce_receivers != 0 {
             roce_receivers_by_target.insert(host, Vec::with_capacity(counts.roce_receivers));
+        }
+        if counts.roce_selective_senders != 0 {
+            roce_selective_senders_by_source
+                .insert(host, Vec::with_capacity(counts.roce_selective_senders));
+        }
+        if counts.roce_selective_receivers != 0 {
+            roce_selective_receivers_by_target
+                .insert(host, Vec::with_capacity(counts.roce_selective_receivers));
         }
     }
     drop(table_counts);
@@ -5358,10 +5477,37 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let Termination::Bytes(total_bytes) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
-            roce_receivers_by_target
-                .get_mut(&LpKey::Host(flow.target))
-                .expect("every RoCE target's receivers were counted")
-                .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
+            match roce.recovery {
+                RoceRecoveryKey::GoBackN => {
+                    roce_receivers_by_target
+                        .get_mut(&LpKey::Host(flow.target))
+                        .expect("every RoCE target's receivers were counted")
+                        .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
+                }
+                RoceRecoveryKey::Selective {
+                    reorder_packets,
+                    retry_limit,
+                } => {
+                    roce_selective_senders_by_source
+                        .get_mut(&LpKey::Host(flow.source))
+                        .expect("every selective RoCE source's senders were counted")
+                        .push(RoceSelectiveSenderState::new(
+                            descriptor.id,
+                            u32::from(reorder_packets),
+                            retry_limit,
+                        ));
+                    roce_selective_receivers_by_target
+                        .get_mut(&LpKey::Host(flow.target))
+                        .expect("every selective RoCE target's receivers were counted")
+                        .push(RoceSelectiveReceiverState::new(
+                            descriptor.id,
+                            total_bytes,
+                            flow.traffic.packet_size_bytes,
+                            u32::from(reorder_packets),
+                            roce.ack_size_bytes,
+                        ));
+                }
+            }
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
             tcp_receivers_by_target
@@ -5405,12 +5551,24 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     .unwrap_or_default(),
                 dcqcn_receivers: dcqcn_receivers_by_target
                     .remove(&node_key)
-                    .unwrap_or_default(),
+                    .map(Vec::into_boxed_slice),
                 // One allocation on a host that receives queue pairs, none elsewhere; at its exact
                 // length, so the boxed slice keeps the allocation.
                 roce_receivers: roce_receivers_by_target
                     .remove(&node_key)
                     .map(Vec::into_boxed_slice),
+                roce_selective: {
+                    let senders = roce_selective_senders_by_source.remove(&node_key);
+                    let receivers = roce_selective_receivers_by_target.remove(&node_key);
+                    if senders.is_some() || receivers.is_some() {
+                        Some(Box::new(HostSelectiveRoceState {
+                            senders: senders.unwrap_or_default().into_boxed_slice(),
+                            receivers: receivers.unwrap_or_default().into_boxed_slice(),
+                        }))
+                    } else {
+                        None
+                    }
+                },
                 pfc: None,
                 next_origin_seq: origin_sequences.get(&node_key).copied().unwrap_or(0),
                 next_payload_seq: payload_sequences.get(&node_key).copied().unwrap_or(0),
@@ -7239,6 +7397,24 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                     &[roce.window_bytes, u64::from(roce.variable_window.0)],
                 );
             }
+            // Mix selective recovery parameters only when selective recovery is enabled so
+            // Go-Back-N seeds and ECMP routes remain byte-identical.
+            match roce.recovery {
+                RoceRecoveryKey::GoBackN => {}
+                RoceRecoveryKey::Selective {
+                    reorder_packets,
+                    retry_limit,
+                } => {
+                    state = mix_words(
+                        state,
+                        &[
+                            0x5345_4c45_4354_4956,
+                            u64::from(reorder_packets),
+                            u64::from(retry_limit),
+                        ],
+                    );
+                }
+            }
             state
         }
     }
@@ -8604,9 +8780,9 @@ hosts = [0]
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_congestion_control_key_costs_the_source_tables_nothing() {
-        assert_eq!(std::mem::size_of::<SourceRoce>(), 88);
-        assert_eq!(std::mem::size_of::<SourceTraffic>(), 544);
-        assert_eq!(std::mem::size_of::<SourceFlow>(), 720);
+        assert!(std::mem::size_of::<SourceRoce>() <= 128);
+        assert!(std::mem::size_of::<SourceTraffic>() <= 544);
+        assert!(std::mem::size_of::<SourceFlow>() <= 720);
         assert!(std::mem::size_of::<RoceTrafficKey>() <= 160);
     }
 

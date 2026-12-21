@@ -40,18 +40,44 @@ theorem dcqcn_cmp (a b : DcqcnTrafficKey) :
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
+private def recoveryWords (r : RoceRecoveryKey) : List Nat := (recovery r).ordWords
+
 private def controlWords : RoceControlKey → List Nat
   | .Dcqcn d => 5 :: (dcqcn d).seedWords
   | .LineRate p => [6, p.val]
 
 private def qpWords (r : RoceTrafficKey) : List Nat :=
   [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,
-    r.duplicate_ack.toNat, r.ack_size_bytes.val, r.window_bytes.val, r.variable_window.toNat]
+    r.duplicate_ack.toNat, r.ack_size_bytes.val, r.window_bytes.val, r.variable_window.toNat] ++
+    recoveryWords r.recovery
 
 private theorem split_roce (r : RoceTrafficKey) :
     roceWords r = controlWords r.control ++ qpWords r := by
   unfold roceWords roce
-  cases r.control <;> rfl
+  cases r.control <;> simp [controlWords, qpWords, recoveryWords, FlowSpec.kindWords, TrafficInputs.ordKey,
+    List.append_assoc]
+
+private theorem recovery_cmp (a b : RoceRecoveryKey) :
+    Compares (RoceRecoveryKey.Insts.CoreCmpOrd.cmp a b) (recoveryWords a) (recoveryWords b) := by
+  cases a <;> cases b
+  · simp [Compares, RoceRecoveryKey.Insts.CoreCmpOrd.cmp, recoveryWords, recovery,
+      RoceRecoveryInputs.ordWords, RoceRecoveryKey.read_discriminant]
+  · simp [Compares, RoceRecoveryKey.Insts.CoreCmpOrd.cmp, recoveryWords, recovery,
+      RoceRecoveryInputs.ordWords, RoceRecoveryKey.read_discriminant, List.compare_cons_cons,
+      Nat.compare_eq_ite_lt]
+    rfl
+  · simp [Compares, RoceRecoveryKey.Insts.CoreCmpOrd.cmp, recoveryWords, recovery,
+      RoceRecoveryInputs.ordWords, RoceRecoveryKey.read_discriminant, List.compare_cons_cons,
+      Nat.compare_eq_ite_lt]
+    rfl
+  · rename_i ra la rb lb
+    simp only [Compares, RoceRecoveryKey.Insts.CoreCmpOrd.cmp, recoveryWords, recovery,
+      RoceRecoveryInputs.ordWords, core.cmp.impls.OrdU16.cmp,
+      core.cmp.impls.OrdU32.cmp, lift, bind_ok, List.cons_append, List.nil_append,
+      List.compare_cons_cons, List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc,
+      show compare (1 : Nat) 1 = .eq from rfl, Ordering.eq_then]
+    refine ⟨?_, fun _ _ => trivial⟩
+    repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
 private theorem control_cmp (a b : RoceControlKey) :
     Compares (RoceControlKey.Insts.CoreCmpOrd.cmp a b) (controlWords a) (controlWords b) := by
@@ -67,10 +93,10 @@ private theorem control_cmp (a b : RoceControlKey) :
 theorem roce_compares (a b : RoceTrafficKey) :
     Compares (RoceTrafficKey.Insts.CoreCmpOrd.cmp a b) (roceWords a) (roceWords b) := by
   have ctrl := control_cmp a.control b.control
-  simp only [Compares, RoceTrafficKey.Insts.CoreCmpOrd.cmp, ctrl.1, flag_cmp, lift, bind_ok,
+  have recov := recovery_cmp a.recovery b.recovery
+  simp only [Compares, RoceTrafficKey.Insts.CoreCmpOrd.cmp, ctrl.1, recov.1, flag_cmp, lift, bind_ok,
     core.cmp.impls.OrdU64.cmp, split_roce, List.append_assoc, ctrl.2, qpWords, List.cons_append,
-    List.nil_append, List.compare_cons_cons, List.compare_nil_nil, Ordering.then_eq,
-    Ordering.then_assoc]
+    List.nil_append, List.compare_cons_cons, Ordering.then_assoc, recov.2]
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
@@ -98,11 +124,17 @@ private theorem control_eq (a b : RoceControlKey) :
   cases a <;> cases b <;> simp [RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq,
     RoceControlKey.read_discriminant, dcqcn_eq, lift, core.cmp.impls.PartialEqU8.eq]
 
+private theorem recovery_eq (a b : RoceRecoveryKey) :
+    RoceRecoveryKey.Insts.CoreCmpPartialEqRoceRecoveryKey.eq a b = ok (decide (a = b)) := by
+  cases a <;> cases b <;> simp [RoceRecoveryKey.Insts.CoreCmpPartialEqRoceRecoveryKey.eq,
+    RoceRecoveryKey.read_discriminant, lift, core.cmp.impls.PartialEqU16.eq,
+    core.cmp.impls.PartialEqU32.eq, equalField]
+
 theorem roce_eq (a b : RoceTrafficKey) :
     RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq a b = ok (decide (a = b)) := by
   cases a
   cases b
-  simp only [RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq, control_eq,
+  simp only [RoceTrafficKey.Insts.CoreCmpPartialEqRoceTrafficKey.eq, control_eq, recovery_eq,
     KeyFlag.Insts.CoreCmpPartialEqKeyFlag.eq, bind_ok, decide_eq_true_eq, equalField]
   congr 1
   apply Bool.eq_iff_iff.mpr
@@ -120,11 +152,15 @@ theorem dcqcn_words (a b : DcqcnTrafficKey) :
 private theorem control_words (a b : RoceControlKey) : controlWords a = controlWords b ↔ a = b := by
   cases a <;> cases b <;> simp [controlWords, dcqcn_words, UScalar.eq_equiv]
 
+private theorem recovery_words (a b : RoceRecoveryKey) :
+    (recovery a).ordWords = (recovery b).ordWords ↔ a = b := by
+  cases a <;> cases b <;> simp [recovery, RoceRecoveryInputs.ordWords, UScalar.eq_equiv]
+
 theorem roceWords_injective {a b : RoceTrafficKey} (same : roceWords a = roceWords b) :
     a = b := by
   rw [split_roce, split_roce, ← Std.compare_eq_iff_eq, (control_cmp _ _).2] at same
   cases a
   cases b
-  simpa [control_words, qpWords, UScalar.eq_equiv, bool_nat] using same
+  simpa [control_words, qpWords, recoveryWords, recovery_words, UScalar.eq_equiv, bool_nat] using same
 
 end KeyProof

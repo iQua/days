@@ -182,6 +182,18 @@ CPU-1 and CPU-16 exercise the same backend.
   cancellation, stage release, complete histories and progress are
   separate obligations. The DCQCN feedback and settlement proofs
   require a valid configuration and alpha in the unit interval.
+- [RoCE selective recovery](Proof/Selective/ASSUMPTIONS.md) covers
+  circular bitmap projection without aliasing across wrap-arounds,
+  out-of-order placement, contiguous byte-frontier credit-once
+  publication (including short tails), trigger-relative SACK anchors,
+  OR-only positive acknowledgment, targeted single-ordinal NACK,
+  generation-tagged timeout suppression and enumeration, retry
+  exhaustion, checkpoint admission, and LeanGuard step agreement
+  (decision 1110) against Ultra Ethernet 1.0.2 RUD. There are zero
+  known counterexamples in this domain. Host lookups, child emission
+  dispatch, CSV decoding, complete-history joins and GPU kernels lie
+  outside the Rust proof; Metal and CUDA parity is checked by
+  complete-state identity.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport

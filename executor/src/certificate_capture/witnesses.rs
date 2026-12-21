@@ -98,12 +98,20 @@ impl ProducerWitnesses {
                 h.echoed_sent_time_ns,
                 if packet.ecn_marked { "1" } else { "" }
             ),
-            RoceAck(h) | RoceNack(h) => writeln!(
+            RoceAck(h) | RoceNack(h) | RoceSelectiveNack(h) => writeln!(
                 csv,
                 ",,,{},{},{},{},,,,",
                 h.acknowledgment,
                 h.acknowledged_bytes,
                 h.echoed_sent_time_ns,
+                bit(h.ce_echo)
+            ),
+            RoceSelectiveAck(h) => writeln!(
+                csv,
+                ",,,{},{},{},{},,,,",
+                h.acknowledgment,
+                h.sack_bitmap,
+                u64::from(h.trigger_offset as u32) | (u64::from(h.sack_offset) << 32),
                 bit(h.ce_echo)
             ),
             DcqcnCnp(h) => writeln!(csv, ",,,,,,,{},,,", h.trigger_payload.0),
@@ -365,6 +373,9 @@ impl<'a> Capture<'a> {
                             bit(r.after_local_complete), bit(r.after_inbound_complete)).unwrap();
                     }
                     MechanismTransitionRecord::Roce(r) => {
+                        affected.insert(r.flow());
+                    }
+                    MechanismTransitionRecord::RoceSelective(r) => {
                         affected.insert(r.flow());
                     }
                     _ => {}
