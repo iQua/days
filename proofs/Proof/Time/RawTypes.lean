@@ -143,7 +143,7 @@ inductive image.PacketKind where
 | CreditReturn : image.CreditReturnHeader → image.PacketKind
 
 /-- [days_executor::scalar::AqmTransitionAction]
-    Source: 'executor/src/scalar.rs', lines 93:0-97:1
+    Source: 'executor/src/scalar.rs', lines 94:0-98:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.AqmTransitionAction where
@@ -357,7 +357,7 @@ inductive model.NodeKind where
 | Switch : model.NodeKind
 
 /-- [days_executor::scalar::ExecutionError]
-    Source: 'executor/src/scalar.rs', lines 189:0-321:1
+    Source: 'executor/src/scalar.rs', lines 190:0-322:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ExecutionError where
@@ -469,7 +469,7 @@ structure fel.FutureEvents (H : Type _) (M : Type _) where
   timers : M
 
 /-- Trait declaration: [days_executor::scalar::TimerSearch]
-    Source: 'executor/src/scalar.rs', lines 1296:0-1304:1 -/
+    Source: 'executor/src/scalar.rs', lines 1266:0-1274:1 -/
 structure scalar.TimerSearch (Self : Type _) where
   first_matching : forall {T1 : Type} (coreopsfunctionFnPTupleEventBoolInst :
     core.ops.function.Fn T1 event.Event Bool), Self → event.EventKey →
@@ -478,14 +478,14 @@ structure scalar.TimerSearch (Self : Type _) where
     Self)
 
 /-- [days_executor::scalar::SupersededTimer]
-    Source: 'executor/src/scalar.rs', lines 1264:0-1268:1 -/
+    Source: 'executor/src/scalar.rs', lines 1234:0-1238:1 -/
 structure scalar.SupersededTimer where
   target : event.NodeId
   payload : event.PayloadId
   deadline_ns : Std.U64
 
 /-- [days_executor::scalar::remove_superseded_timer::{closure}]
-    Source: 'executor/src/scalar.rs', lines 1337:38-1337:74 -/
+    Source: 'executor/src/scalar.rs', lines 1307:38-1307:74 -/
 @[reducible]
 def scalar.remove_superseded_timer.closure (T0 : Type _) :=
   scalar.SupersededTimer
@@ -1619,7 +1619,7 @@ structure scalar.credit.Admission where
   wake : scalar.credit.Wake
 
 /-- [days_executor::scalar::QueueAdmissionAction]
-    Source: 'executor/src/scalar.rs', lines 2957:0-2961:1 -/
+    Source: 'executor/src/scalar.rs', lines 2927:0-2931:1 -/
 @[discriminant isize]
 inductive scalar.QueueAdmissionAction where
 | Enqueue : scalar.QueueAdmissionAction
@@ -1627,7 +1627,7 @@ inductive scalar.QueueAdmissionAction where
 | Drop : scalar.QueueAdmissionAction
 
 /-- [days_executor::scalar::CreditReturnPlan]
-    Source: 'executor/src/scalar.rs', lines 1398:0-1402:1 -/
+    Source: 'executor/src/scalar.rs', lines 1368:0-1372:1 -/
 structure scalar.CreditReturnPlan where
   channel_index : Std.U32
   flow : event.FlowId
@@ -1642,7 +1642,7 @@ structure scalar.pfc.host.Queue (Self : Type _) where
   remove : Self → Std.Usize → Result ((Option event.PayloadId) × Self)
 
 /-- [days_executor::scalar::ChildEmission]
-    Source: 'executor/src/scalar.rs', lines 1383:0-1388:1 -/
+    Source: 'executor/src/scalar.rs', lines 1353:0-1358:1 -/
 structure scalar.ChildEmission where
   target : event.NodeId
   kind : event.EventKind
@@ -1670,7 +1670,7 @@ structure scalar.dcqcn.Tick where
   terminal : Bool
 
 /-- [days_executor::scalar::paced_packet_cost::{closure}]
-    Source: 'executor/src/scalar.rs', lines 2926:18-2926:48 -/
+    Source: 'executor/src/scalar.rs', lines 2896:18-2896:48 -/
 @[reducible]
 def scalar.paced_packet_cost.closure := Std.U128
 
@@ -1687,7 +1687,7 @@ structure scalar.source.Successor where
   terminal : Bool
 
 /-- [days_executor::scalar::dcqcn_tick_status::{closure}]
-    Source: 'executor/src/scalar.rs', lines 2897:21-2897:44 -/
+    Source: 'executor/src/scalar.rs', lines 2867:21-2867:44 -/
 @[reducible]
 def scalar.dcqcn_tick_status.closure := Std.U128
 
@@ -1712,7 +1712,7 @@ structure scalar.pfc.egress.PortState (C : Type _) where
   busy : Option event.PayloadId
 
 /-- [days_executor::scalar::PfcFramePlan]
-    Source: 'executor/src/scalar.rs', lines 1391:0-1395:1 -/
+    Source: 'executor/src/scalar.rs', lines 1361:0-1365:1 -/
 structure scalar.PfcFramePlan where
   channel_index : Std.U32
   flow : event.FlowId
@@ -1755,7 +1755,7 @@ structure scalar.pfc.order.Lane (Self : Type _) where
   slices : Self → Result ((Slice Std.U64) × (Slice Std.U64))
 
 /-- [days_executor::scalar::PfcSelection]
-    Source: 'executor/src/scalar.rs', lines 1431:0-1436:1 -/
+    Source: 'executor/src/scalar.rs', lines 1401:0-1406:1 -/
 structure scalar.PfcSelection where
   position : Std.Usize
   packet : image.PacketDescriptor
@@ -1763,7 +1763,7 @@ structure scalar.PfcSelection where
   incoming_link : Option event.LinkId
 
 /-- [days_executor::scalar::ObservationMode]
-    Source: 'executor/src/scalar.rs', lines 119:0-123:1
+    Source: 'executor/src/scalar.rs', lines 120:0-124:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ObservationMode where
@@ -1819,7 +1819,7 @@ structure scalar.pfc.park.Blocked where
   parked : Option Std.Usize
 
 /-- [days_executor::stage_index::ProbedTable]
-    Source: 'executor/src/stage_index.rs', lines 387:0-391:1 -/
+    Source: 'executor/src/stage_index.rs', lines 403:0-407:1 -/
 structure stage_index.ProbedTable (T : Type _) where
   items : Slice T
 
@@ -1838,12 +1838,12 @@ def scalar.pfc.Response.finish.closure :=
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
 /-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3438:37-3438:60 -/
+    Source: 'executor/src/scalar.rs', lines 3408:37-3408:60 -/
 @[reducible]
 def scalar.roce_sender_record.closure_1 := Unit
 
 /-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3437:44-3437:74 -/
+    Source: 'executor/src/scalar.rs', lines 3407:44-3407:74 -/
 @[reducible]
 def scalar.roce_sender_record.closure := Unit
 
@@ -2068,7 +2068,7 @@ structure scalar.queue.Waiting (Self : Type _) where
   put : Self → Std.Usize → event.PayloadId → Result Self
 
 /-- [days_executor::scalar::ecn_ramp_action::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3034:8-3034:69 -/
+    Source: 'executor/src/scalar.rs', lines 3004:8-3004:69 -/
 def scalar.ecn_ramp_action.closure := Std.U64 × Std.U64 × Std.U64 × Std.U64
 
 /-- [days_executor::scalar::queue::arrive::{closure}]
@@ -2078,7 +2078,7 @@ def scalar.queue.arrive.closure (K : Type _) (C : Type _) (T2 : Type _) :=
   image.PacketDescriptor × Std.U64 × event.Event × Std.U64
 
 /-- [days_executor::scalar::AqmTransitionRecord]
-    Source: 'executor/src/scalar.rs', lines 103:0-115:1
+    Source: 'executor/src/scalar.rs', lines 104:0-116:1
     Visibility: public -/
 structure scalar.AqmTransitionRecord where
   key : event.EventKey
@@ -2093,7 +2093,7 @@ structure scalar.AqmTransitionRecord where
   action : scalar.AqmTransitionAction
 
 /-- [days_executor::scalar::ResidentPacket]
-    Source: 'executor/src/scalar.rs', lines 1349:0-1354:1 -/
+    Source: 'executor/src/scalar.rs', lines 1319:0-1324:1 -/
 structure scalar.ResidentPacket where
   descriptor : image.PacketDescriptor
   source_time_ns : Option Std.U64
@@ -2101,7 +2101,7 @@ structure scalar.ResidentPacket where
   terminal : Bool
 
 /-- [days_executor::scalar::RunSummary]
-    Source: 'executor/src/scalar.rs', lines 127:0-140:1
+    Source: 'executor/src/scalar.rs', lines 128:0-141:1
     Visibility: public -/
 structure scalar.RunSummary where
   sourced_packets : Std.U128
@@ -2118,7 +2118,7 @@ structure scalar.RunSummary where
   feedback_bytes : Std.U128
 
 /-- [days_executor::scalar::ArrivalDisposition]
-    Source: 'executor/src/scalar.rs', lines 37:0-42:1
+    Source: 'executor/src/scalar.rs', lines 38:0-43:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.ArrivalDisposition where
@@ -2128,7 +2128,7 @@ inductive scalar.ArrivalDisposition where
 | Feedback : scalar.ArrivalDisposition
 
 /-- [days_executor::scalar::PacketArrivalObservation]
-    Source: 'executor/src/scalar.rs', lines 54:0-58:1
+    Source: 'executor/src/scalar.rs', lines 55:0-59:1
     Visibility: public -/
 structure scalar.PacketArrivalObservation where
   payload : event.PayloadId
@@ -2136,7 +2136,7 @@ structure scalar.PacketArrivalObservation where
   disposition : scalar.ArrivalDisposition
 
 /-- [days_executor::scalar::PacketDeparture]
-    Source: 'executor/src/scalar.rs', lines 46:0-50:1
+    Source: 'executor/src/scalar.rs', lines 47:0-51:1
     Visibility: public -/
 structure scalar.PacketDeparture where
   payload : event.PayloadId
@@ -2204,6 +2204,54 @@ structure scalar.source.Tick where
   terminal : Bool
   record : mechanism_trace.RateTransitionRecord
 
+/-- [days_executor::scalar::stage::Timer]
+    Source: 'executor/src/scalar/stage.rs', lines 9:0-12:1 -/
+@[discriminant isize]
+inductive scalar.stage.Timer where
+| Compute : Std.U64 → scalar.stage.Timer
+| Notify : image.ConstantGenerator → scalar.stage.Timer
+
+/-- [days_executor::scalar::stage::Opening]
+    Source: 'executor/src/scalar/stage.rs', lines 14:0-18:1 -/
+@[discriminant isize]
+inductive scalar.stage.Opening where
+| Tcp : scalar.stage.Opening
+| Roce : scalar.stage.Opening
+| Timer : scalar.stage.Timer → scalar.stage.Opening
+
+/-- [days_executor::scalar::stage::Start]
+    Source: 'executor/src/scalar/stage.rs', lines 43:0-46:1 -/
+structure scalar.stage.Start where
+  next : image.ScheduledEmission
+  request : Option (image.PacketDescriptor × scalar.ChildEmission)
+
+/-- [days_executor::scalar::CompletionSignal]
+    Source: 'executor/src/scalar.rs', lines 343:0-352:1 -/
+structure scalar.CompletionSignal where
+  ack_number : Std.U64
+  origin_ns : Std.U64
+  delay_ns : Std.U64
+
+/-- [days_executor::scalar::InboundProgress]
+    Source: 'executor/src/scalar.rs', lines 605:0-616:1 -/
+@[discriminant isize]
+inductive scalar.InboundProgress where
+| Segment : Std.U64 → Std.U64 → Std.U64 → scalar.InboundProgress
+
+/-- [days_executor::scalar::PendingCollectiveProgress]
+    Source: 'executor/src/scalar.rs', lines 325:0-339:1 -/
+structure scalar.PendingCollectiveProgress where
+  flow : event.FlowId
+  cause : mechanism_trace.CollectiveActivationCause
+  cause_flow : event.FlowId
+  arrival_bytes : Std.U64
+  before_local_completed : Std.U32
+  before_inbound_complete : Bool
+  before_inbound_bytes : Std.U64
+  segment_sequence : Std.U64
+  segment_bytes : Std.U64
+  completion : scalar.CompletionSignal
+
 /-- [days_executor::scalar::tcp::Request]
     Source: 'executor/src/scalar/tcp.rs', lines 114:0-118:1 -/
 structure scalar.tcp.Request where
@@ -2212,7 +2260,7 @@ structure scalar.tcp.Request where
   reserved : Bool
 
 /-- [days_executor::scalar::TcpTransitionInput]
-    Source: 'executor/src/scalar.rs', lines 62:0-77:1
+    Source: 'executor/src/scalar.rs', lines 63:0-78:1
     Visibility: public -/
 @[discriminant isize]
 inductive scalar.TcpTransitionInput where
@@ -2234,7 +2282,7 @@ structure scalar.tcp.Action where
   superseded : Option image.TcpTimerState
 
 /-- [days_executor::scalar::TcpTransitionRecord]
-    Source: 'executor/src/scalar.rs', lines 81:0-89:1
+    Source: 'executor/src/scalar.rs', lines 82:0-90:1
     Visibility: public -/
 structure scalar.TcpTransitionRecord where
   key : event.EventKey
@@ -2308,7 +2356,7 @@ structure scalar.tcp.Source where
   now : Std.U64
 
 /-- [days_executor::scalar::TcpSendPlan]
-    Source: 'executor/src/scalar.rs', lines 1589:0-1592:1 -/
+    Source: 'executor/src/scalar.rs', lines 1559:0-1562:1 -/
 structure scalar.TcpSendPlan where
   packets : alloc.vec.Vec image.PacketDescriptor
   timer : Option image.TcpTimerState
@@ -2341,6 +2389,20 @@ structure scalar.wfq.Tags (Self : Type _) (Fraction : Type _) where
   store : Self → event.PayloadId → Fraction → Result ((Option Fraction)
     × Self)
   erase : Self → event.PayloadId → Result ((Option Fraction) × Self)
+
+/-- [days_executor::scalar::CollectiveProgressContext]
+    Source: 'executor/src/scalar.rs', lines 355:0-361:1 -/
+structure scalar.CollectiveProgressContext where
+  key : event.EventKey
+  ordinal : Std.U64
+  node : event.NodeId
+  stop_time_ns : Std.U64
+  activated : Bool
+
+/-- [days_executor::stage_index::releasable::{closure}]
+    Source: 'executor/src/stage_index.rs', lines 72:22-72:93 -/
+@[reducible]
+def stage_index.releasable.closure := Unit
 
 /-- [days_executor::validate::control::Window]
     Source: 'executor/src/validate/control.rs', lines 16:0-21:1 -/

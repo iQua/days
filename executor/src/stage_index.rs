@@ -72,6 +72,22 @@ fn releasable(stage: Option<CollectiveStage>) -> bool {
     stage.is_some_and(|stage| !stage.activated && stage.dependencies.prerequisites_complete())
 }
 
+/// The set supplies positions in table order. Count exactly the inspected prefix,
+/// including the selected position if there is one.
+fn first_blocked(
+    generators: &[FlowGeneratorState],
+    mut next: impl FnMut() -> Option<usize>,
+) -> (Option<usize>, usize) {
+    let mut examined = 0;
+    while let Some(position) = next() {
+        examined += 1;
+        if generators[position].next_emission.status == GeneratorStatus::Blocked {
+            return (Some(position), examined);
+        }
+    }
+    (None, examined)
+}
+
 /// The stage record at `position` of a host's stage table, which is empty on a host without
 /// stages.
 fn stage_at(stages: &[Option<CollectiveStage>], position: usize) -> Option<CollectiveStage> {
@@ -282,13 +298,13 @@ impl HostStageIndex {
         generators: &[FlowGeneratorState],
         stages: &[Option<CollectiveStage>],
     ) -> Option<usize> {
-        let mut examined = 0_usize;
-        let ready = self.stage_views.as_deref().and_then(|views| {
-            views.releasable.0.iter().copied().find(|position| {
-                examined += 1;
-                generators[*position].next_emission.status == GeneratorStatus::Blocked
-            })
-        });
+        let (ready, examined) = match self.stage_views.as_deref() {
+            None => (None, 0),
+            Some(views) => {
+                let mut positions = views.releasable.0.iter().copied();
+                first_blocked(generators, || positions.next())
+            }
+        };
         self.probe.note(examined.max(1));
         debug_assert_eq!(
             ready,
