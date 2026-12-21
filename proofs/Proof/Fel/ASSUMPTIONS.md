@@ -42,10 +42,11 @@ generic body with static dispatch.
 - [Storage.lean](Storage.lean) defines the heap and map contract `Store`.
   The observations are sequences of raw records in removal order. A push
   succeeds with room and retains every occurrence in key order. Equal
-  keys can be removed in any order. A map hit must return an old entry. A failed run never observes
-  the replacement. `Placed` compares each actual array element to its
-  modeled bucket by permutation and ties the actual word and array of
-  minima to those same entries. `Store.view` handles both enum variants.
+  keys can be removed in any order. A map hit must return an old entry.
+  A failed run never observes the replacement. `Placed` compares each
+  actual array element to its modeled bucket by permutation and ties the
+  actual word and array of minima to those same entries.
+  `Store.view` handles both enum variants.
 - [Write.lean](Write.lean) checks both array accesses, vector push, the
   minimum comparison and update, the shift and bitwise OR in `push_bucket`.
   [Enqueue.lean](Enqueue.lean) and [Promote.lean](Promote.lean) check the
@@ -71,9 +72,9 @@ generic body with static dispatch.
   [Select.lean](Select.lean) proves the enum's peek, minimum pop and
   preservation, including on empty input. `eligible` applies the caller's
   stop and horizon to the live peek and returns `FelSpec.Next`.
-- [Diagnose.lean](Diagnose.lean) needs only `Shape` for the extracted
-  `pop_error_iff`. It proves that the error names exactly a repeated
-  minimum key. `insert_then_pop` shows when the first pop after an
+- [Diagnose.lean](Diagnose.lean) uses `Shape` in `pop_error_iff` so the
+  input can contain repeated keys. Pop reports exactly a repeated minimum
+  key. `insert_then_pop` shows when the first pop after an
   ordinary insertion reports the inserted key, including after promotion.
 - [Redistribute.lean](Redistribute.lean) derives the pull premise `Move`
   from a physical partition contract `Buffers`. The requested time becomes
@@ -86,9 +87,11 @@ generic body with static dispatch.
   requested by the live guard needs this contract.
 - [Retire.lean](Retire.lean) checks the inclusive range endpoints, actual
   predicate closure, remove call, missing-error fields and all three
-  queue delegates. Given the request identity, `cancel_refines` returns
-  the least carrier selected by `cancelledTimer` and preserves the
-  remaining queue, or reports the missing timer without changing it.
+  queue delegates. The proof establishes ordered endpoints before
+  invoking the range contract. Given the request identity,
+  `cancel_refines` returns the least carrier selected by `cancelledTimer`
+  and preserves the remaining queue, or reports the missing timer
+  without changing it.
 
 ## Checked on the container model
 

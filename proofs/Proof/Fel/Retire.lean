@@ -18,7 +18,7 @@ def inBounds (f : core.ops.function.Fn F Raw Bool) (state : F)
 structure Search (ts : M → List Raw) where
   ops : scalar.TimerSearch M
   first : ∀ {F : Type} (f : core.ops.function.Fn F Raw Bool) (state : F) t lo hi (p : Raw → Bool),
-    (∀ a, inBounds f state lo hi a = ok (p a)) →
+    key lo ≤ key hi → (∀ a, inBounds f state lo hi a = ok (p a)) →
     ops.first_matching f t lo hi state = ok (((ts t).find? p).map event.Event.key)
   remove : ∀ t before (a : Raw) rest, ts t = before ++ a :: rest → key a.key ∉ keys before →
     ∃ t', ops.remove_key t a.key = ok (some a, t') ∧ ts t' = before ++ rest
@@ -54,7 +54,9 @@ theorem retire_map (s : scalar.SupersededTimer) (parent : Event) (timer : ArmedT
     unfold p
     rw [target]
     exact h
-  have first := search.first f s t lo hi p test
+  have ordered : key lo ≤ key hi :=
+    Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.zero_le _⟩⟩⟩
+  have first := search.first f s t lo hi p ordered test
   unfold f at first
   have found : lookup q parent timer = ((c.ts t).find? p).map (project m) := by
     rw [lookup, ← entries, List.find?_map]; rfl

@@ -78,7 +78,7 @@ def search : Search store.ts where
       ok (answer.map event.Event.key)
     remove_key := fun xs k => ok (xs.find? (same k), xs.eraseP (same k)) }
   first := by
-    intro F f state xs lo hi p test
+    intro F f state xs lo hi p _ test
     change (do
       let answer ← xs.findM? (inBounds f state lo hi)
       ok (answer.map event.Event.key)) = ok ((xs.find? p).map event.Event.key)
