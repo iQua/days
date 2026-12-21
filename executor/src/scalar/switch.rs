@@ -7,7 +7,7 @@ use super::*;
 mod tests;
 
 impl TransitionState<'_> {
-    pub(super) fn switch_remote_arrival(
+    pub(super) fn switch_remote_arrival<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -50,7 +50,7 @@ impl TransitionState<'_> {
                 Some(
                     crate::SwitchLinkControl::Credit(_) | crate::SwitchLinkControl::CreditInt(_),
                 ) => {
-                    let marked = self.switch_credit_remote_arrival(
+                    let marked = self.switch_credit_remote_arrival::<HPCC>(
                         node,
                         event,
                         queue_slot,
@@ -182,9 +182,10 @@ impl TransitionState<'_> {
 
         record::decided(self, node.id, event, packet, admission.kept, admission.mark)?;
         if !admission.kept {
-            if self.switch_states[state_slot].queues[queue_slot]
-                .int_state()
-                .is_some()
+            if HPCC
+                && self.switch_states[state_slot].queues[queue_slot]
+                    .int_state()
+                    .is_some()
             {
                 self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
             }
@@ -217,7 +218,7 @@ impl TransitionState<'_> {
     /// Credit arrival continues with the queue and insertion position already resolved.
     #[cold]
     #[inline(never)]
-    fn switch_credit_remote_arrival(
+    fn switch_credit_remote_arrival<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -319,9 +320,10 @@ impl TransitionState<'_> {
         }
         record::decided(self, node.id, event, packet, admission.kept, admission.mark)?;
         if !admission.kept {
-            if self.switch_states[state_slot].queues[queue_slot]
-                .int_state()
-                .is_some()
+            if HPCC
+                && self.switch_states[state_slot].queues[queue_slot]
+                    .int_state()
+                    .is_some()
             {
                 let egress_link = self.switch_states[state_slot].queues[queue_slot].egress_link;
                 self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
@@ -503,10 +505,14 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.switch_tx_ready_with(node, event, children, None)
+        if image_has_hpcc(self.image) {
+            self.switch_tx_ready_with::<true>(node, event, children, None)
+        } else {
+            self.switch_tx_ready_with::<false>(node, event, children, None)
+        }
     }
 
-    pub(super) fn switch_tx_ready_with(
+    pub(super) fn switch_tx_ready_with<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -546,7 +552,7 @@ impl TransitionState<'_> {
                 Some(packet) if payload == event.payload => Ok(packet.descriptor),
                 _ => self.packet(payload),
             };
-            let plan = if queue_serves_head(queue) {
+            let plan = if queue_serves_head::<HPCC>(queue) {
                 SwitchServicePlan::Head(queue.queue.front().copied().map(selected).transpose()?)
             } else if let Some(pfc) = queue
                 .pfc_state()
@@ -574,7 +580,7 @@ impl TransitionState<'_> {
                 ));
                 SwitchServicePlan::PfcFirst(selection)
             } else if queue.credit_state().is_some() {
-                return self.switch_credit_tx_ready(node, event, children, hpcc_outbound);
+                return self.switch_credit_tx_ready::<HPCC>(node, event, children, hpcc_outbound);
             } else {
                 if queue.pfc_state().is_some() {
                     probed_entries = Some((queue.queue.len(), None));
@@ -733,9 +739,10 @@ impl TransitionState<'_> {
             }
             _ => self.packet_remote_target_for(selected_packet, link.id),
         };
-        if self.switch_states[state_slot].queues[queue_slot]
-            .int_state()
-            .is_some()
+        if HPCC
+            && self.switch_states[state_slot].queues[queue_slot]
+                .int_state()
+                .is_some()
         {
             if let Ok(target_id) = target {
                 self.switch_hpcc_dequeue(
@@ -877,7 +884,7 @@ impl TransitionState<'_> {
     /// the layout of `switch_tx_ready` for queues without credits.
     #[cold]
     #[inline(never)]
-    fn switch_credit_tx_ready(
+    fn switch_credit_tx_ready<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1030,9 +1037,10 @@ impl TransitionState<'_> {
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
 
         let target = self.packet_remote_target_for(selected_packet, link.id);
-        if self.switch_states[state_slot].queues[queue_slot]
-            .int_state()
-            .is_some()
+        if HPCC
+            && self.switch_states[state_slot].queues[queue_slot]
+                .int_state()
+                .is_some()
         {
             if let Ok(target_id) = target {
                 self.switch_hpcc_dequeue(

@@ -955,6 +955,29 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
+    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    if image_has_hpcc(image) {
+        run_scalar_event_loop_inner::<HOT_POP, true>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            after_dispatch,
+        )
+    } else {
+        run_scalar_event_loop_inner::<HOT_POP, false>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            after_dispatch,
+        )
+    }
+}
+
+fn run_scalar_event_loop_inner<'image, const HOT_POP: bool, const HPCC: bool>(
+    image: &'image SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
@@ -972,7 +995,7 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
             events.pop()
         }?
         .expect("peek_min_time_ns established a pending event");
-        transitions.dispatch(event, &mut children)?;
+        transitions.dispatch_inner::<HPCC>(event, &mut children, None)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
@@ -988,6 +1011,19 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     let mut pending_events = events.into_sorted_vec()?;
     pending_events.shrink_to_fit();
     Ok((transitions, pending_events))
+}
+
+/// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
+/// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
+pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
+    image.host_states.iter().any(|host| {
+        host.pfc
+            .as_deref()
+            .is_some_and(|p| p.hpcc_state().is_some())
+    }) || image
+        .switch_states
+        .iter()
+        .any(|switch| switch.queues.iter().any(|q| q.int_state().is_some()))
 }
 
 /// Test hook: a Scalar run with the number of events it dispatched and the number of
@@ -1535,10 +1571,14 @@ fn sp_record(
 ///
 /// A queue without a PFC monitor cannot report a paused priority, so every queued packet is
 /// eligible, and a head-serving discipline (`scheduler_serves_head`) serves the head.
-fn queue_serves_head(queue: &crate::SwitchQueueState) -> bool {
-    queue.pfc_state().is_none()
-        && queue.credit_state().is_none()
-        && scheduler_serves_head(&queue.scheduler)
+fn queue_serves_head<const HPCC: bool>(queue: &crate::SwitchQueueState) -> bool {
+    if HPCC {
+        queue.pfc_state().is_none()
+            && queue.credit_state().is_none()
+            && scheduler_serves_head(&queue.scheduler)
+    } else {
+        queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
+    }
 }
 
 /// Whether a discipline always selects position zero of the eligible packets.
@@ -1978,15 +2018,23 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    pub(crate) fn has_hpcc(&self) -> bool {
+        image_has_hpcc(self.image)
+    }
+
     pub(crate) fn dispatch(
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.dispatch_with_hpcc(event, children, None)
+        if image_has_hpcc(self.image) {
+            self.dispatch_inner::<true>(event, children, None)
+        } else {
+            self.dispatch_inner::<false>(event, children, None)
+        }
     }
 
-    pub(crate) fn dispatch_with_hpcc(
+    pub(crate) fn dispatch_inner<const HPCC: bool>(
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
@@ -2004,23 +2052,25 @@ impl<'image> TransitionState<'image> {
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
             TransitionHandler::HostTxReady => {
-                self.host_tx_ready(node, event, children, hpcc_outbound)
+                self.host_tx_ready::<HPCC>(node, event, children, hpcc_outbound)
             }
             TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival::<HPCC>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => {
-                self.switch_tx_ready_with(node, event, children, hpcc_outbound)
+                self.switch_tx_ready_with::<HPCC>(node, event, children, hpcc_outbound)
             }
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.switch_remote_arrival::<HPCC>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout(node, event, children)
+                self.host_retransmission_timeout::<HPCC>(node, event, children)
             }
-            TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
+            TransitionHandler::HostPacingTimer => {
+                self.host_pacing_timer::<HPCC>(node, event, children)
+            }
         }
     }
 
@@ -3667,11 +3717,11 @@ mod tests {
             "the paused queue search must stay #[inline(never)]"
         );
         for sig in [
-            "    #[inline(never)]\n    fn switch_credit_remote_arrival(",
+            "    #[inline(never)]\n    fn switch_credit_remote_arrival<const HPCC: bool>(",
             "    #[inline(never)]\n    fn switch_credit_return_arrival(",
             "    #[inline(never)]\n    fn switch_credit_next_eligible(",
             "    #[inline(never)]\n    fn switch_credit_claim_and_emit(",
-            "    #[inline(never)]\n    fn switch_credit_tx_ready(",
+            "    #[inline(never)]\n    fn switch_credit_tx_ready<const HPCC: bool>(",
             "    #[inline(never)]\n    fn emit_credit_return(",
         ] {
             assert!(switch.contains(sig), "`{sig}` must stay #[inline(never)]");
@@ -4062,7 +4112,7 @@ impl TransitionState<'_> {
     // Only remote arrivals can change pause state or mark admission. Share the
     // ordinary dispatch for every other kind to preserve handler inlining.
     #[inline(always)]
-    pub(crate) fn dispatch_observed(
+    pub(crate) fn dispatch_observed<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -4073,11 +4123,11 @@ impl TransitionState<'_> {
         if event.kind == EventKind::RemoteArrival {
             self.stage_probe.note_dispatch();
             match node.kind {
-                NodeKind::Host => self.host_remote_arrival(node, event, children, tap),
-                NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
+                NodeKind::Host => self.host_remote_arrival::<HPCC>(node, event, children, tap),
+                NodeKind::Switch => self.switch_remote_arrival::<HPCC>(node, event, children, tap),
             }
         } else {
-            self.dispatch_with_hpcc(event, children, hpcc_outbound)
+            self.dispatch_inner::<HPCC>(event, children, hpcc_outbound)
         }
     }
 }

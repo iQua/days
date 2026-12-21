@@ -489,7 +489,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_tx_ready(
+    pub(super) fn host_tx_ready<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -533,10 +533,12 @@ impl TransitionState<'_> {
 
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for(packet, link.id);
-        if matches!(
-            packet.kind,
-            PacketKind::HpccAck(_) | PacketKind::HpccNack(_)
-        ) {
+        if HPCC
+            && matches!(
+                packet.kind,
+                PacketKind::HpccAck(_) | PacketKind::HpccNack(_)
+            )
+        {
             if let Ok(target_id) = target {
                 self.transfer_host_hpcc_int(node, target_id, packet, hpcc_outbound)?;
             }
@@ -710,7 +712,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_remote_arrival(
+    pub(super) fn host_remote_arrival<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -751,14 +753,14 @@ impl TransitionState<'_> {
                 return self
                     .host_roce_feedback_arrival(node, event, packet, header, true, children);
             }
-            PacketKind::HpccData(header) => {
+            PacketKind::HpccData(header) if HPCC => {
                 return self.host_hpcc_data_arrival(node, event, packet, header, children);
             }
-            PacketKind::HpccAck(header) => {
+            PacketKind::HpccAck(header) if HPCC => {
                 return self
                     .host_hpcc_feedback_arrival(node, event, packet, header, false, children);
             }
-            PacketKind::HpccNack(header) => {
+            PacketKind::HpccNack(header) if HPCC => {
                 return self
                     .host_hpcc_feedback_arrival(node, event, packet, header, true, children);
             }
@@ -1107,7 +1109,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_retransmission_timeout(
+    pub(super) fn host_retransmission_timeout<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1120,7 +1122,7 @@ impl TransitionState<'_> {
                     PacketKind::RocePacingTimer => {
                         return self.host_roce_timeout(node, event, children);
                     }
-                    PacketKind::HpccPacingTimer => {
+                    PacketKind::HpccPacingTimer if HPCC => {
                         return self.host_hpcc_timeout(node, event, children);
                     }
                     _ => {}
@@ -1153,7 +1155,7 @@ impl TransitionState<'_> {
         self.install_tcp_attempts(node, event, plan, children)
     }
 
-    pub(super) fn host_pacing_timer(
+    pub(super) fn host_pacing_timer<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1164,7 +1166,7 @@ impl TransitionState<'_> {
         if matches!(packet.kind, PacketKind::RocePacingTimer) {
             return self.host_roce_pacing_timer(node, event, packet, children);
         }
-        if matches!(packet.kind, PacketKind::HpccPacingTimer) {
+        if HPCC && matches!(packet.kind, PacketKind::HpccPacingTimer) {
             return self.host_hpcc_pacing_timer(node, event, packet, children);
         }
         // A stage notify's token names its sender's timer.

@@ -118,7 +118,7 @@ impl Collect for () {
 
 pub(crate) trait Drain {
     #[inline(always)]
-    fn dispatch(
+    fn dispatch<const HPCC: bool>(
         &mut self,
         state: &mut TransitionState<'_>,
         _node: NodeDescriptor,
@@ -126,7 +126,7 @@ pub(crate) trait Drain {
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<crate::scalar::hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        state.dispatch_with_hpcc(event, children, hpcc_outbound)
+        state.dispatch_inner::<HPCC>(event, children, hpcc_outbound)
     }
     fn root(&mut self, _local: Option<u64>) {}
     fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
@@ -237,7 +237,7 @@ fn mask(sets: &[std::collections::BTreeSet<crate::NodeId>]) -> u8 {
 
 impl Drain for Worker {
     #[inline(always)]
-    fn dispatch(
+    fn dispatch<const HPCC: bool>(
         &mut self,
         state: &mut TransitionState<'_>,
         node: NodeDescriptor,
@@ -245,7 +245,7 @@ impl Drain for Worker {
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<crate::scalar::hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        state.dispatch_observed(node, event, children, hpcc_outbound, self)
+        state.dispatch_observed::<HPCC>(node, event, children, hpcc_outbound, self)
     }
     fn root(&mut self, local: Option<u64>) {
         self.batch.root = local;

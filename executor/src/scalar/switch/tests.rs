@@ -28,13 +28,13 @@ fn service_buffer_stays_inlined() {
 #[test]
 fn pfc_handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
-    for (name, lookups) in [
-        ("switch_remote_arrival", 1),
-        ("switch_credit_remote_arrival", 0),
-        ("switch_tx_ready_with", 1),
-        ("switch_tx_complete", 1),
+    for (name, suffix, lookups) in [
+        ("switch_remote_arrival", "<const HPCC: bool>(", 1),
+        ("switch_credit_remote_arrival", "<const HPCC: bool>(", 0),
+        ("switch_tx_ready_with", "<const HPCC: bool>(", 1),
+        ("switch_tx_complete", "(", 1),
     ] {
-        let (_, tail) = source.split_once(&format!("fn {name}(")).unwrap();
+        let (_, tail) = source.split_once(&format!("fn {name}{suffix}")).unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();
         if name != "switch_credit_remote_arrival" {
             assert_eq!(body.matches("switch_slot_and_state(").count(), 1, "{name}");
@@ -61,7 +61,9 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
 #[test]
 fn pfc_arrival_reuses_the_egress_walk() {
     let source = include_str!("../switch.rs");
-    let (_, tail) = source.split_once("fn switch_remote_arrival(").unwrap();
+    let (_, tail) = source
+        .split_once("fn switch_remote_arrival<const HPCC: bool>(")
+        .unwrap();
     let (arrival, _) = tail.split_once("\n    }").unwrap();
     assert!(arrival.contains("hop.incoming"));
     assert!(!arrival.contains("self.flow("));
