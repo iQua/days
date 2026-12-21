@@ -2010,9 +2010,11 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::SwitchRemoteArrival =>
                 self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout(node, event, children)
+                self.dispatch_host_retransmission_timeout(node, event, children)
             }
-            TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
+            TransitionHandler::HostPacingTimer => {
+                self.dispatch_host_pacing_timer(node, event, children)
+            }
         }
     }
 

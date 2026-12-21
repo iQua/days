@@ -617,11 +617,6 @@ impl TransitionState<'_> {
         header: crate::PfcHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if self.has_selective_roce
-            && self.host_pfc_remote_arrival_maybe_selective(node, event, header, children)?
-        {
-            return Ok(());
-        }
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
         let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
@@ -651,22 +646,6 @@ impl TransitionState<'_> {
             state.next_origin_seq,
         )
         .finish(self)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_pfc_remote_arrival_maybe_selective(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        header: crate::PfcHeader,
-        children: &mut Vec<Event>,
-    ) -> Result<bool, ExecutionError> {
-        if self.host_state(node)?.roce_selective.is_none() {
-            return Ok(false);
-        }
-        self.host_pfc_remote_arrival_selective(node, event, header, children)?;
-        Ok(true)
     }
 
     #[cold]
@@ -801,11 +780,6 @@ impl TransitionState<'_> {
         header: crate::CreditReturnHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if self.has_selective_roce
-            && self.host_credit_return_arrival_maybe_selective(node, event, header, children)?
-        {
-            return Ok(());
-        }
         let image = self.image;
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
@@ -868,15 +842,15 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_credit_return_arrival_maybe_selective(
+    fn host_credit_return_arrival_dispatch_selective(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         header: crate::CreditReturnHeader,
         children: &mut Vec<Event>,
-    ) -> Result<bool, ExecutionError> {
+    ) -> Result<(), ExecutionError> {
         if self.host_state(node)?.roce_selective.is_none() {
-            return Ok(false);
+            return self.host_credit_return_arrival(node, event, header, children);
         }
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
@@ -889,8 +863,7 @@ impl TransitionState<'_> {
             *credit
         };
         self.mark_terminal(event.payload)?;
-        self.host_credit_return_arrival_selective(node, event, credit, children)?;
-        Ok(true)
+        self.host_credit_return_arrival_selective(node, event, credit, children)
     }
 
     #[cold]
@@ -995,6 +968,15 @@ impl TransitionState<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
+        #[cfg(feature = "viz")]
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            tap.pfc_received();
+        }
+        if self.has_selective_roce
+            && self.host_remote_arrival_maybe_selective(node, &event, &packet, children)?
+        {
+            return Ok(());
+        }
         let flow = self.flow(packet.flow)?;
         let (flow_id, flow_source, flow_target) = (flow.id, flow.source, flow.target);
         // Select the TCP handler as part of the existing endpoint check.
@@ -1031,8 +1013,6 @@ impl TransitionState<'_> {
             // Keep PFC after the triggering flow lookup to preserve TCP/CNP inlining
             // in `dispatch` (see `hostpfc-impl/tooling/inline-probe/`).
             PacketKind::Pfc(header) => {
-                #[cfg(feature = "viz")]
-                tap.pfc_received();
                 return self.host_pfc_remote_arrival(node, event, header, children);
             }
             PacketKind::CreditReturn(header) => {
@@ -1055,12 +1035,6 @@ impl TransitionState<'_> {
         let expected_target = if packet.kind.is_data() {
             flow_target
         } else {
-            if matches!(
-                packet.kind,
-                PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_)
-            ) {
-                return self.host_roce_selective_feedback_arrival(node, event, packet, children);
-            }
             flow_source
         };
         let (disposition, feedback_action) = {
@@ -1381,7 +1355,32 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_retransmission_timeout(
+    #[inline(always)]
+    pub(super) fn dispatch_host_retransmission_timeout(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        if self.has_selective_roce {
+            return self.host_retransmission_timeout_selective(node, event, children);
+        }
+        self.host_retransmission_timeout::<false>(node, event, children)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn host_retransmission_timeout_selective(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        self.host_retransmission_timeout::<true>(node, event, children)
+    }
+
+    #[inline(always)]
+    fn host_retransmission_timeout<const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1393,7 +1392,11 @@ impl TransitionState<'_> {
                 matches!(resident.descriptor.kind, PacketKind::RocePacingTimer)
             })
         {
-            return self.host_roce_timeout(node, event, children);
+            return if SELECTIVE {
+                self.host_roce_timeout_dispatch_selective(node, event, children)
+            } else {
+                self.host_roce_timeout(node, event, children)
+            };
         }
         let Some((flow, sequence, transition)) = timed_out else {
             // Eager removal leaves only imported timer identities eligible for lazy retirement.
@@ -1421,7 +1424,32 @@ impl TransitionState<'_> {
         self.install_tcp_attempts(node, event, plan, children)
     }
 
-    pub(super) fn host_pacing_timer(
+    #[inline(always)]
+    pub(super) fn dispatch_host_pacing_timer(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        if self.has_selective_roce {
+            return self.host_pacing_timer_selective(node, event, children);
+        }
+        self.host_pacing_timer::<false>(node, event, children)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn host_pacing_timer_selective(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        self.host_pacing_timer::<true>(node, event, children)
+    }
+
+    #[inline(always)]
+    fn host_pacing_timer<const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1430,7 +1458,11 @@ impl TransitionState<'_> {
         let packet = self.packet(event.payload)?;
         // A queue pair's pacing token names its own transition: no generator scan is needed.
         if matches!(packet.kind, PacketKind::RocePacingTimer) {
-            return self.host_roce_pacing_timer(node, event, packet, children);
+            return if SELECTIVE {
+                self.host_roce_pacing_timer_dispatch_selective(node, event, packet, children)
+            } else {
+                self.host_roce_pacing_timer(node, event, packet, children)
+            };
         }
         // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
@@ -1637,11 +1669,6 @@ impl TransitionState<'_> {
             payload: event.payload,
         };
         let (emission, next_tick_ns, timer_ns, dcqcn_transition, record) = 'tick: {
-            if self.has_selective_roce
-                && self.host_roce_pacing_timer_maybe_selective(node, event, packet, children)?
-            {
-                return Ok(());
-            }
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index.first_generator(packet.flow).ok_or(unexpected)?;
             let generator = &mut state.generators[position];
@@ -1866,11 +1893,6 @@ impl TransitionState<'_> {
         let full = self.observation_mode == ObservationMode::Full;
         let descriptor = image_flow(self.image, flow)?;
         let (timer_ns, tick_ns, record, dcqcn_transition) = {
-            if self.has_selective_roce
-                && self.host_roce_timeout_maybe_selective(node, event, flow, children)?
-            {
-                return Ok(());
-            }
             let (mut state, index) = self.host_parts_mut(node)?;
             let position = index
                 .first_generator(flow)
@@ -1963,11 +1985,6 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        if self.has_selective_roce
-            && self.host_roce_data_arrival_maybe_selective(node, event, packet, header, children)?
-        {
-            return Ok(());
-        }
         let now = event.key.time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let (feedback, schedule_ready, record, stage_causes) = {
@@ -2055,79 +2072,92 @@ impl TransitionState<'_> {
 
     #[cold]
     #[inline(never)]
-    fn host_roce_pacing_timer_maybe_selective(
+    fn host_remote_arrival_maybe_selective(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
-        packet: PacketDescriptor,
+        event: &Event,
+        packet: &PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        if self
-            .host_state(node)?
-            .selective_sender(packet.flow)
-            .is_none()
-        {
-            return Ok(false);
+        match packet.kind {
+            PacketKind::RoceSelectiveAck(header) => {
+                self.host_roce_selective_ack_arrival(node, *event, *packet, header, children)?;
+                Ok(true)
+            }
+            PacketKind::RoceSelectiveNack(header) => {
+                self.host_roce_selective_nack_arrival(node, *event, *packet, header, children)?;
+                Ok(true)
+            }
+            PacketKind::RoceData(header) => {
+                let flow = self.flow(packet.flow)?;
+                if flow.target != node.id {
+                    return Err(ExecutionError::FlowRouteMiss {
+                        flow: flow.id,
+                        node: node.id,
+                    });
+                }
+                if self
+                    .host_state(node)?
+                    .selective_receiver(packet.flow)
+                    .is_some()
+                {
+                    self.host_roce_selective_data_arrival(node, *event, *packet, header, children)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            PacketKind::Pfc(header) => {
+                if self.host_state(node)?.roce_selective.is_some() {
+                    self.host_pfc_remote_arrival_selective(node, *event, header, children)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            PacketKind::CreditReturn(header) => {
+                if self.host_state(node)?.roce_selective.is_some() {
+                    self.host_credit_return_arrival_dispatch_selective(
+                        node, *event, header, children,
+                    )?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
         }
-        self.host_roce_selective_pacing_timer(node, event, packet, children)?;
-        Ok(true)
     }
 
     #[cold]
     #[inline(never)]
-    fn host_roce_timeout_maybe_selective(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        flow: FlowId,
-        children: &mut Vec<Event>,
-    ) -> Result<bool, ExecutionError> {
-        if self.host_state(node)?.selective_sender(flow).is_none() {
-            return Ok(false);
-        }
-        self.host_roce_selective_timeout(node, event, flow, children)?;
-        Ok(true)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn host_roce_selective_feedback_arrival(
+    fn host_roce_pacing_timer_dispatch_selective(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         packet: PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        match packet.kind {
-            PacketKind::RoceSelectiveAck(header) => {
-                self.host_roce_selective_ack_arrival(node, event, packet, header, children)
-            }
-            PacketKind::RoceSelectiveNack(header) => {
-                self.host_roce_selective_nack_arrival(node, event, packet, header, children)
-            }
-            _ => unreachable!("dispatched only for selective RoCE feedback"),
+        if self
+            .host_state(node)?
+            .selective_sender(packet.flow)
+            .is_some()
+        {
+            return self.host_roce_selective_pacing_timer(node, event, packet, children);
         }
+        self.host_roce_pacing_timer(node, event, packet, children)
     }
 
     #[cold]
     #[inline(never)]
-    fn host_roce_data_arrival_maybe_selective(
+    fn host_roce_timeout_dispatch_selective(
         &mut self,
         node: NodeDescriptor,
         event: Event,
-        packet: PacketDescriptor,
-        header: crate::RoceDataHeader,
         children: &mut Vec<Event>,
-    ) -> Result<bool, ExecutionError> {
-        if self
-            .host_state(node)?
-            .selective_receiver(packet.flow)
-            .is_none()
-        {
-            return Ok(false);
+    ) -> Result<(), ExecutionError> {
+        let flow = self.packet(event.payload)?.flow;
+        if self.host_state(node)?.selective_sender(flow).is_some() {
+            return self.host_roce_selective_timeout(node, event, flow, children);
         }
-        self.host_roce_selective_data_arrival(node, event, packet, header, children)?;
-        Ok(true)
+        self.host_roce_timeout(node, event, children)
     }
 
     #[cold]
