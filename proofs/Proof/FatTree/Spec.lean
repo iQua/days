@@ -231,10 +231,26 @@ def Dcqcn.words (d : Dcqcn) : List Nat :=
     d.alphaInterval, d.decreaseInterval, d.increaseInterval, d.fastRecoverySteps,
     bit d.clampTargetRate, d.cnpInterval, d.pacingInterval, d.cnpPriority]
 
+structure Hpcc where
+  baseRttNs : Nat
+  targetPpm : Nat
+  aiBytes : Nat
+  maxStage : Nat
+  minRateBps : Nat
+  maxRateBps : Nat
+  intBytesPerHop : Nat
+  feedbackPriority : Nat
+  deriving DecidableEq
+
+def Hpcc.words (h : Hpcc) : List Nat :=
+  [h.baseRttNs, h.targetPpm, h.aiBytes, h.maxStage, h.minRateBps, h.maxRateBps,
+    h.intBytesPerHop, h.feedbackPriority]
+
 inductive Control where
   | dcqcn (d : Dcqcn)
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
   | lineRate (feedback : Nat)
+  | hpcc (h : Hpcc)
 
 /-- A RoCE queue pair: its control, then its Go-back-N reliability. -/
 structure Roce where
@@ -251,7 +267,8 @@ def Roce.words (r : Roce) : List Nat :=
   [tag "ROCE_QP"] ++
   (match r.control with
     | .dcqcn d => d.words
-    | .lineRate fb => [tag "NOCCLINE", fb]) ++
+    | .lineRate fb => [tag "NOCCLINE", fb]
+    | .hpcc h => tag "HPCCINT" :: h.words) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
   (if r.window ≠ 0 then [r.window, bit r.variableWindow] else [])
 

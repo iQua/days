@@ -24,6 +24,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.Data, rfl⟩
   · exact ⟨.TcpData ⟨0#u64, 0#u64, false⟩, rfl⟩
   · exact ⟨.RoceData ⟨0#u64, 0#u64, false⟩, rfl⟩
+  · exact ⟨.HpccData ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.Feedback, rfl⟩
   · exact ⟨.TcpAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.Pfc ⟨0#u64, 0#u8, false⟩, rfl⟩
@@ -31,6 +32,9 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.RoceAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RocePacingTimer, rfl⟩
+  · exact ⟨.HpccAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.HpccNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.HpccPacingTimer, rfl⟩
   · exact ⟨.StageNotify, rfl⟩
   · contradiction
 

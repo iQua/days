@@ -80,7 +80,7 @@ theorem emit {x : Counters} {a b : Flags} {i : Usize} {n : Nat} (hi : i.val < 8)
   · simp [Traffic.monitored, on]
 
 def dataKind : PacketKind → Bool
-  | .Data | .TcpData _ | .RoceData _ => true
+  | .Data | .TcpData _ | .RoceData _ | .HpccData _ => true
   | _ => false
 
 theorem data_kind (d : PacketDescriptor) : d.kind.is_data = ok (dataKind d.kind) := by

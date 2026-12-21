@@ -14,9 +14,14 @@ def dcqcnOf (d : DcqcnTrafficKey) : Dcqcn :=
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
     d.clamp_target_rate, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
 
+def hpccOf (h : HpccTrafficKey) : Hpcc :=
+  ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
+    h.min_rate_bps.val, h.max_rate_bps.val, h.int_bytes_per_hop.val, h.feedback_priority.val⟩
+
 def controlOf : RoceControlKey → Control
   | .Dcqcn d => .dcqcn (dcqcnOf d)
   | .LineRate p => .lineRate p.val
+  | .Hpcc h => .hpcc (hpccOf h)
 
 def roceOf (r : RoceTrafficKey) : Roce :=
   ⟨controlOf r.control, r.retransmit_timeout_ns.val, r.ack_every_packets.val,

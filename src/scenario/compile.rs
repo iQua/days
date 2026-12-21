@@ -674,8 +674,8 @@ struct RoceTrafficKey {
 struct HpccTrafficKey {
     base_rtt_ns: u64,
     ai_bytes: u64,
-    min_rate_bps: Option<u64>,
-    max_rate_bps: Option<u64>,
+    min_rate_bps: u64,
+    max_rate_bps: u64,
     int_bytes_per_hop: u64,
     target_ppm: u32,
     max_stage: u32,
@@ -3584,8 +3584,8 @@ fn validate_traffic(
                     RoceControlKey::Hpcc(HpccTrafficKey {
                         base_rtt_ns: src.base_rtt_ns,
                         ai_bytes,
-                        min_rate_bps: src.min_rate_bps,
-                        max_rate_bps: src.max_rate_bps,
+                        min_rate_bps: src.min_rate_bps.unwrap_or(0),
+                        max_rate_bps: src.max_rate_bps.unwrap_or(0),
                         int_bytes_per_hop,
                         target_ppm,
                         max_stage,
@@ -5191,10 +5191,16 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                 .to_owned(),
                         ));
                     }
-                    let max_rate_bps = hpcc_key.max_rate_bps.unwrap_or(rate);
-                    let min_rate_bps = hpcc_key
-                        .min_rate_bps
-                        .unwrap_or_else(|| 100_000_000_u64.min(max_rate_bps).max(1));
+                    let max_rate_bps = if hpcc_key.max_rate_bps != 0 {
+                        hpcc_key.max_rate_bps
+                    } else {
+                        rate
+                    };
+                    let min_rate_bps = if hpcc_key.min_rate_bps != 0 {
+                        hpcc_key.min_rate_bps
+                    } else {
+                        100_000_000_u64.min(max_rate_bps).max(1)
+                    };
                     let config = HpccConfig {
                         base_rtt_ns: hpcc_key.base_rtt_ns,
                         ai_bytes: hpcc_key.ai_bytes,
@@ -6360,8 +6366,8 @@ fn build_routing_inputs(
                         target_ppm: hpcc_key.target_ppm,
                         ai_bytes: hpcc_key.ai_bytes,
                         max_stage: hpcc_key.max_stage,
-                        min_rate_bps: hpcc_key.min_rate_bps,
-                        max_rate_bps: hpcc_key.max_rate_bps,
+                        min_rate_bps: (hpcc_key.min_rate_bps != 0).then_some(hpcc_key.min_rate_bps),
+                        max_rate_bps: (hpcc_key.max_rate_bps != 0).then_some(hpcc_key.max_rate_bps),
                         int_bytes_per_hop: hpcc_key.int_bytes_per_hop,
                         feedback_priority: hpcc_key.feedback_priority,
                         retransmit_timeout_ns: roce.retransmit_timeout_ns,
@@ -7588,8 +7594,8 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                         u64::from(h.target_ppm),
                         h.ai_bytes,
                         u64::from(h.max_stage),
-                        h.min_rate_bps.unwrap_or(0),
-                        h.max_rate_bps.unwrap_or(0),
+                        h.min_rate_bps,
+                        h.max_rate_bps,
                         h.int_bytes_per_hop,
                         u64::from(h.feedback_priority),
                     ],

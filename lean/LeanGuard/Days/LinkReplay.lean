@@ -9,9 +9,10 @@ open LeanGuard.Days.MechanismEventLog.EcmpLog
 abbrev Packets := Std.HashMap Nat Packet
 
 private def isControl (p : Packet) : Bool :=
-  ["dcqcn_cnp", "roce_ack", "roce_nack"].contains p.kind
+  ["dcqcn_cnp", "roce_ack", "roce_nack", "hpcc_ack", "hpcc_nack"].contains p.kind
 
-private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data"].contains p.kind
+private def isData (p : Packet) : Bool :=
+  ["data", "tcp_data", "roce_data", "hpcc_data"].contains p.kind
 
 private def physical (p : Packet) : Bool :=
   p.bytes > 0 && (isData p || isControl p || p.kind == "tcp_ack")
@@ -26,6 +27,7 @@ private def legalKind (source : String) (p : Packet) : Bool :=
               else ["constant", "rate", "dcqcn"].contains source
   | "tcp_data" | "tcp_ack" => source == "tcp"
   | "roce_data" | "roce_ack" | "roce_nack" | "roce_pacing_timer" => source == "roce"
+  | "hpcc_data" | "hpcc_ack" | "hpcc_nack" | "hpcc_pacing_timer" => source == "hpcc"
   | "dcqcn_cnp" => source == "dcqcn"
   | "stage_notify" => source == "notify"
   | "pfc" => p.bytes == 64 && p.controlledLink.isSome && p.pause.isSome && p.priority.isSome
@@ -174,7 +176,8 @@ private def checkFresh (nodes : Std.HashMap Nat Node) (packets : Packets)
     if p.stamp == .initial then
       let n ← lookup nodes (id % nodes.size) "initial allocator"
       unless n.host && id / nodes.size < n.payload && !p.ce &&
-          (tokens.contains id || p.kind == "roce_pacing_timer") do
+          (tokens.contains id || p.kind == "roce_pacing_timer" ||
+            p.kind == "hpcc_pacing_timer") do
         throw "unexpected fresh packet descriptor"
       descriptors := descriptors + 1
   unless origins.size == nodes.fold (fun total _ n => total + n.origin) 0 &&
@@ -258,7 +261,8 @@ private def park (ps : Pauses) (net : Network) (state : Std.HashMap (Nat × Nat)
   let key := (id, f.priority)
   let held := ps.getD key {}
   if held.controllers.isEmpty || f.source != id then return ps
-  let tick := e.kind == "pacing_timer" && p.kind == "roce_pacing_timer"
+  let tick := e.kind == "pacing_timer" &&
+    (p.kind == "roce_pacing_timer" || p.kind == "hpcc_pacing_timer")
   if !tick && !held.parked.contains p.flow then return ps
   let (s, _) ← lookup state (step, p.flow) "paused pacer"
   if tick then
@@ -293,7 +297,8 @@ private def checkResidents (packets final : Packets) (marked : Std.HashSet Nat)
   for row in events do
     if row.stamp == .final && row.event.kind != "timeout" then live := live.insert row.event.payload
   for (id, p) in packets do
-    if p.kind == "roce_pacing_timer" then live := live.insert id
+    if p.kind == "roce_pacing_timer" || p.kind == "hpcc_pacing_timer" then
+      live := live.insert id
   let mut residents := live
   let outstanding ← rows ledger "at,flow_id,sequence,payload,size_bytes,sent_time_ns,retransmission"
     fun _ get => do return (← get "at", ← u64 (← get "payload"))

@@ -164,6 +164,20 @@ CPU-1 and CPU-16 exercise the same backend.
   cancellation, stage release, complete histories and progress are
   separate obligations. The DCQCN feedback and settlement proofs
   require a valid configuration and alpha in the unit interval.
+- [INT-based HPCC](Proof/Hpcc/ASSUMPTIONS.md) has zero known
+  counterexamples for Q32.32 fixed-point arithmetic (including exact
+  32-bit restoring division in `mul_div_floor_q32`), single-link
+  utilization, EWMA smoothing, window/rate computation, switch egress
+  INT stamping, sample reconstruction, staleness detection, sorted
+  `live_int` and sender-history tables, full `on_ack` refinement and
+  invariant preservation, host pacing/receive/feedback/timeout steps,
+  switch INT drop/dequeue lifecycle, and configuration/state/table
+  admission. The outer host/switch handlers and full-image validator
+  must pass the validated route, matching sender history, sorted
+  `live_int`, and first-hop flag. `LeanGuard.Days.Roce` remains scoped
+  to fixed-rate and DCQCN CE-echo rows; real HPCC runs are certified
+  by `CheckHpcc.lean` and `Proof/Hpcc/Witness.lean`. Metal and CUDA
+  kernels are checked by five-backend byte-identity tests.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport

@@ -203,6 +203,99 @@ pub(super) struct TickOutcome {
     pub timer_ns: Option<u64>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pace_emit(
+    generator: &mut FlowGeneratorState,
+    sender: &mut HpccGenerator,
+    next: &mut u64,
+    sourced: &mut u64,
+    node: NodeId,
+    count: u64,
+    now: u64,
+    flow: FlowId,
+) -> Result<(Option<(RoceEmission, u64)>, Option<u64>), ExecutionError> {
+    if sender.next_psn >= sender.pacer.total_bytes {
+        return Ok((None, None));
+    }
+    let overflow = ExecutionError::CounterOverflow(node);
+    let tick = pacing_tick_credit(sender.current_rate_bps, sender.pacer.pacing_interval_ns)
+        .ok_or(overflow)?;
+    sender.pacer.credit_quanta = sender
+        .pacer
+        .credit_quanta
+        .checked_add(tick)
+        .ok_or(overflow)?;
+    let psn = sender.next_psn;
+    let payload_bytes =
+        hpcc::packet_payload_bytes(sender.pacer.mtu_bytes, sender.pacer.total_bytes, psn);
+    let wire_bytes = payload_bytes
+        .checked_add(sender.int_wire_bytes)
+        .ok_or(overflow)?;
+    let cost = packet_cost(wire_bytes);
+    if sender.pacer.credit_quanta < cost {
+        return Ok((None, None));
+    }
+    sender.pacer.credit_quanta -= cost;
+    let retransmission = psn < generator.bytes_emitted;
+    let outstanding_before = sender.snd_una < generator.bytes_emitted;
+    let payload = allocate(node, count, next, sourced)?;
+    sender.next_psn = psn + payload_bytes;
+    if !retransmission {
+        generator.bytes_emitted = sender.next_psn;
+        generator.packets_emitted = generator.packets_emitted.checked_add(1).ok_or(overflow)?;
+    }
+    let timer = if sender.rto_ns != 0 && !outstanding_before {
+        let deadline = now
+            .checked_add(sender.rto_ns)
+            .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
+        sender.rto_deadline_ns = deadline;
+        Some(deadline)
+    } else {
+        None
+    };
+    Ok((
+        Some((
+            RoceEmission {
+                psn,
+                bytes: payload_bytes,
+                retransmission,
+                payload,
+            },
+            wire_bytes,
+        )),
+        timer,
+    ))
+}
+
+fn pace_reschedule(
+    generator: &mut FlowGeneratorState,
+    sender: &mut HpccGenerator,
+    emitted: bool,
+    now: u64,
+    flow: FlowId,
+    stop: u64,
+) -> Result<(GeneratorStatus, Option<u64>), ExecutionError> {
+    if sender.next_psn >= sender.pacer.total_bytes {
+        return Ok((GeneratorStatus::Blocked, None));
+    }
+    let next_tick = now
+        .checked_add(sender.pacer.pacing_interval_ns)
+        .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
+    generator.next_emission.departure_time_ns = next_tick;
+    if next_tick > stop {
+        return Ok((GeneratorStatus::Stopped, None));
+    }
+    if emitted
+        && hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
+        && !(sender.rto_ns != 0 && sender.rto_deadline_ns == next_tick)
+    {
+        sender.window_parked = true;
+        return Ok((GeneratorStatus::Blocked, None));
+    }
+    sender.pacer_armed = true;
+    Ok((GeneratorStatus::Blocked, Some(next_tick)))
+}
+
 /// Advance one HPCC pacing tick after verifying the host link gate is open.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pace(
@@ -230,81 +323,9 @@ pub(super) fn pace(
     }
 
     let now = parent.key.time_ns;
-    let overflow = ExecutionError::CounterOverflow(node);
-    let (emission, timer_ns) = if sender.next_psn < sender.pacer.total_bytes {
-        let tick = pacing_tick_credit(sender.current_rate_bps, sender.pacer.pacing_interval_ns)
-            .ok_or(overflow)?;
-        sender.pacer.credit_quanta = sender
-            .pacer
-            .credit_quanta
-            .checked_add(tick)
-            .ok_or(overflow)?;
-        let psn = sender.next_psn;
-        let payload_bytes =
-            hpcc::packet_payload_bytes(sender.pacer.mtu_bytes, sender.pacer.total_bytes, psn);
-        let wire_bytes = payload_bytes
-            .checked_add(sender.int_wire_bytes)
-            .ok_or(overflow)?;
-        let cost = packet_cost(wire_bytes);
-        if sender.pacer.credit_quanta < cost {
-            (None, None)
-        } else {
-            sender.pacer.credit_quanta -= cost;
-            let retransmission = psn < generator.bytes_emitted;
-            let outstanding_before = sender.snd_una < generator.bytes_emitted;
-            let payload = allocate(node, count, next, sourced)?;
-            sender.next_psn = psn + payload_bytes;
-            if !retransmission {
-                generator.bytes_emitted = sender.next_psn;
-                generator.packets_emitted =
-                    generator.packets_emitted.checked_add(1).ok_or(overflow)?;
-            }
-            let mut timer = None;
-            if sender.rto_ns != 0 && !outstanding_before {
-                let deadline = now
-                    .checked_add(sender.rto_ns)
-                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-                sender.rto_deadline_ns = deadline;
-                timer = Some(deadline);
-            }
-            (
-                Some((
-                    RoceEmission {
-                        psn,
-                        bytes: payload_bytes,
-                        retransmission,
-                        payload,
-                    },
-                    wire_bytes,
-                )),
-                timer,
-            )
-        }
-    } else {
-        (None, None)
-    };
-
-    let (parked_status, tick_ns) = if sender.next_psn >= sender.pacer.total_bytes {
-        (GeneratorStatus::Blocked, None)
-    } else {
-        let next_tick = now
-            .checked_add(sender.pacer.pacing_interval_ns)
-            .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-        generator.next_emission.departure_time_ns = next_tick;
-        if next_tick > stop {
-            (GeneratorStatus::Stopped, None)
-        } else if emission.is_some()
-            && hpcc::window_bound(sender.next_psn, sender.snd_una, sender.window_bytes)
-            && !(sender.rto_ns != 0 && sender.rto_deadline_ns == next_tick)
-        {
-            sender.window_parked = true;
-            (GeneratorStatus::Blocked, None)
-        } else {
-            sender.pacer_armed = true;
-            (GeneratorStatus::Blocked, Some(next_tick))
-        }
-    };
-
+    let (emission, timer_ns) = pace_emit(generator, sender, next, sourced, node, count, now, flow)?;
+    let (parked_status, tick_ns) =
+        pace_reschedule(generator, sender, emission.is_some(), now, flow, stop)?;
     settle_sender(generator, sender, parked_status);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
     Ok(TickOutcome {
@@ -321,11 +342,13 @@ pub(super) fn data_packet(
     emission: RoceEmission,
     wire_bytes: u64,
 ) -> Result<PacketDescriptor, ExecutionError> {
-    let payload_bytes =
-        u32::try_from(emission.bytes).map_err(|_| ExecutionError::InconsistentRocePacket {
+    if emission.bytes > u64::from(u32::MAX) {
+        return Err(ExecutionError::InconsistentRocePacket {
             flow,
             payload: emission.payload,
-        })?;
+        });
+    }
+    let payload_bytes = emission.bytes as u32;
     Ok(PacketDescriptor {
         id: emission.payload,
         flow,
@@ -427,6 +450,107 @@ pub(super) struct FeedbackTimers {
     pub snd_una_before: u64,
 }
 
+fn feedback_advance(
+    bytes_emitted: u64,
+    hpcc_gen: &mut HpccGenerator,
+    flow: FlowId,
+    acknowledgment: u64,
+    nack: bool,
+    now: u64,
+) -> Result<(bool, Option<u64>, Option<u64>), ExecutionError> {
+    let frontier_moved =
+        acknowledgment > hpcc_gen.snd_una || (nack && acknowledgment == hpcc_gen.snd_una);
+    if !frontier_moved {
+        return Ok((false, None, None));
+    }
+    let outstanding_before = hpcc_gen.snd_una < bytes_emitted;
+    hpcc_gen.snd_una = hpcc_gen.snd_una.max(acknowledgment);
+    hpcc_gen.next_psn = hpcc_gen.next_psn.max(hpcc_gen.snd_una);
+    if nack {
+        hpcc_gen.next_psn = hpcc_gen.snd_una;
+    }
+    if hpcc_gen.rto_ns == 0 {
+        return Ok((true, None, None));
+    }
+    let superseded_ns = if outstanding_before {
+        Some(hpcc_gen.rto_deadline_ns)
+    } else {
+        None
+    };
+    let timer_ns = if hpcc_gen.snd_una < bytes_emitted {
+        let deadline = now
+            .checked_add(hpcc_gen.rto_ns)
+            .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
+        hpcc_gen.rto_deadline_ns = deadline;
+        Some(deadline)
+    } else {
+        hpcc_gen.rto_deadline_ns = 0;
+        None
+    };
+    Ok((true, superseded_ns, timer_ns))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feedback_control(
+    hpcc_gen: &mut HpccGenerator,
+    history: &mut Vec<hpcc::HpccHistoryEntry>,
+    switch_links: &[(LinkId, u64)],
+    hops: &[HpccIntHop],
+    packet: PacketDescriptor,
+    acknowledgment: u64,
+    snd_una_before: u64,
+) -> Result<(), ExecutionError> {
+    let total = hpcc_gen.pacer.total_bytes;
+    if snd_una_before >= total || hpcc_gen.snd_una >= total {
+        return Ok(());
+    }
+    let samples = hpcc::reconstruct_samples(switch_links, hops).ok_or(
+        ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        },
+    )?;
+    let updated = hpcc::on_ack(
+        hpcc_gen.config,
+        hpcc_gen.control_state(),
+        history,
+        acknowledgment,
+        hpcc_gen.next_psn,
+        &samples,
+    )
+    .ok_or(ExecutionError::InconsistentRocePacket {
+        flow: packet.flow,
+        payload: packet.id,
+    })?;
+    hpcc_gen.apply_control_state(updated);
+    Ok(())
+}
+
+fn feedback_resume(
+    generator: &mut FlowGeneratorState,
+    hpcc_gen: &mut HpccGenerator,
+    frontier_moved: bool,
+    now: u64,
+    stop_time_ns: u64,
+) -> Result<Option<u64>, ExecutionError> {
+    if hpcc_gen.pacer_armed {
+        return Ok(None);
+    }
+    let total = hpcc_gen.pacer.total_bytes;
+    if hpcc_gen.next_psn >= total || hpcc_gen.snd_una >= total {
+        hpcc_gen.window_parked = false;
+        return Ok(None);
+    }
+    let can_unpark = frontier_moved
+        || (hpcc_gen.window_parked
+            && !hpcc::window_bound(hpcc_gen.next_psn, hpcc_gen.snd_una, hpcc_gen.window_bytes));
+    if can_unpark {
+        restart_pacer(generator, hpcc_gen, now, stop_time_ns, true)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Apply an arriving `HpccAck` or `HpccNack` and its echoed INT vector to the sender.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn feedback(
@@ -441,7 +565,6 @@ pub(super) fn feedback(
     now: u64,
     stop_time_ns: u64,
 ) -> Result<FeedbackTimers, ExecutionError> {
-    let total = hpcc_gen.pacer.total_bytes;
     if header.acknowledgment > generator.bytes_emitted {
         return Err(ExecutionError::InconsistentRocePacket {
             flow: packet.flow,
@@ -449,75 +572,24 @@ pub(super) fn feedback(
         });
     }
     let snd_una_before = hpcc_gen.snd_una;
-    let mut superseded_ns = None;
-    let mut timer_ns = None;
-    let frontier_moved = header.acknowledgment > hpcc_gen.snd_una
-        || (nack && header.acknowledgment == hpcc_gen.snd_una);
-
-    if frontier_moved {
-        let outstanding_before = hpcc_gen.snd_una < generator.bytes_emitted;
-        hpcc_gen.snd_una = hpcc_gen.snd_una.max(header.acknowledgment);
-        hpcc_gen.next_psn = hpcc_gen.next_psn.max(hpcc_gen.snd_una);
-        if nack {
-            hpcc_gen.next_psn = hpcc_gen.snd_una;
-        }
-        if hpcc_gen.rto_ns != 0 {
-            if outstanding_before {
-                superseded_ns = Some(hpcc_gen.rto_deadline_ns);
-            }
-            if hpcc_gen.snd_una < generator.bytes_emitted {
-                let deadline = now
-                    .checked_add(hpcc_gen.rto_ns)
-                    .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                hpcc_gen.rto_deadline_ns = deadline;
-                timer_ns = Some(deadline);
-            } else {
-                hpcc_gen.rto_deadline_ns = 0;
-            }
-        }
-    }
-
-    // Completed pairs ignore further congestion feedback.
-    if snd_una_before < total && hpcc_gen.snd_una < total {
-        let samples = hpcc::reconstruct_samples(switch_links, hops).ok_or(
-            ExecutionError::InconsistentRocePacket {
-                flow: packet.flow,
-                payload: packet.id,
-            },
-        )?;
-        let updated = hpcc::on_ack(
-            hpcc_gen.config,
-            hpcc_gen.control_state(),
-            history,
-            header.acknowledgment,
-            hpcc_gen.next_psn,
-            &samples,
-        )
-        .ok_or(ExecutionError::InconsistentRocePacket {
-            flow: packet.flow,
-            payload: packet.id,
-        })?;
-        hpcc_gen.apply_control_state(updated);
-    }
-
-    let mut tick_ns = None;
-    if !hpcc_gen.pacer_armed {
-        if hpcc_gen.next_psn < total && hpcc_gen.snd_una < total {
-            let can_unpark = frontier_moved
-                || (hpcc_gen.window_parked
-                    && !hpcc::window_bound(
-                        hpcc_gen.next_psn,
-                        hpcc_gen.snd_una,
-                        hpcc_gen.window_bytes,
-                    ));
-            if can_unpark {
-                tick_ns = restart_pacer(generator, hpcc_gen, now, stop_time_ns, true)?;
-            }
-        } else {
-            hpcc_gen.window_parked = false;
-        }
-    }
-
+    let (frontier_moved, superseded_ns, timer_ns) = feedback_advance(
+        generator.bytes_emitted,
+        hpcc_gen,
+        packet.flow,
+        header.acknowledgment,
+        nack,
+        now,
+    )?;
+    feedback_control(
+        hpcc_gen,
+        history,
+        switch_links,
+        hops,
+        packet,
+        header.acknowledgment,
+        snd_una_before,
+    )?;
+    let tick_ns = feedback_resume(generator, hpcc_gen, frontier_moved, now, stop_time_ns)?;
     settle_sender(generator, hpcc_gen, generator.next_emission.status);
     generator.kind = FlowGeneratorKind::Hpcc(*hpcc_gen);
     Ok(FeedbackTimers {

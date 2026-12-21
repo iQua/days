@@ -42,35 +42,23 @@ fn visit_parked(
     paused: &impl Fn(usize) -> bool,
     visit: &mut impl FnMut(usize, usize),
 ) {
-    let (next_psn, total_bytes, pacer_armed, window_parked, snd_una, next_wire_bytes) =
-        match generator.kind {
-            FlowGeneratorKind::Roce(sender) => (
-                sender.next_psn,
-                sender.pacer.total_bytes,
-                sender.pacer_armed,
-                sender.window_parked,
-                sender.snd_una,
-                if sender.next_psn < sender.pacer.total_bytes {
-                    crate::roce::packet_size(&sender, sender.next_psn)
-                } else {
-                    0
-                },
-            ),
-            FlowGeneratorKind::Hpcc(sender) => (
-                sender.next_psn,
-                sender.pacer.total_bytes,
-                sender.pacer_armed,
-                sender.window_parked,
-                sender.snd_una,
-                if sender.next_psn < sender.pacer.total_bytes {
-                    crate::scalar::hpcc::packet_wire_bytes(&sender, sender.next_psn)
-                        .unwrap_or(u64::MAX)
-                } else {
-                    0
-                },
-            ),
-            _ => return,
-        };
+    let (next_psn, total_bytes, pacer_armed, window_parked, snd_una) = match generator.kind {
+        FlowGeneratorKind::Roce(sender) => (
+            sender.next_psn,
+            sender.pacer.total_bytes,
+            sender.pacer_armed,
+            sender.window_parked,
+            sender.snd_una,
+        ),
+        FlowGeneratorKind::Hpcc(sender) => (
+            sender.next_psn,
+            sender.pacer.total_bytes,
+            sender.pacer_armed,
+            sender.window_parked,
+            sender.snd_una,
+        ),
+        _ => return,
+    };
     // A host without stages has an empty table. An unreleased stage has never ticked.
     if position < stages.len() && stages[position].is_some_and(|stage| !stage.activated) {
         return;
@@ -80,6 +68,15 @@ fn visit_parked(
     };
     let class = usize::from(class);
     let blocked = if let Some(credit) = credit {
+        let next_wire_bytes = match generator.kind {
+            FlowGeneratorKind::Roce(sender) if sender.next_psn < sender.pacer.total_bytes => {
+                crate::roce::packet_size(&sender, sender.next_psn)
+            }
+            FlowGeneratorKind::Hpcc(sender) if sender.next_psn < sender.pacer.total_bytes => {
+                crate::scalar::hpcc::packet_wire_bytes(&sender, sender.next_psn).unwrap_or(u64::MAX)
+            }
+            _ => 0,
+        };
         next_psn < total_bytes && credit.available_credits < credit.packet_units(next_wire_bytes)
     } else {
         paused(class)

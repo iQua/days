@@ -92,6 +92,39 @@ def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
   , d.cnpPriority
   ]
 
+structure HpccInputs where
+  baseRttNs : Nat
+  targetPpm : Nat
+  aiBytes : Nat
+  maxStage : Nat
+  minRateBps : Nat
+  maxRateBps : Nat
+  intBytesPerHop : Nat
+  feedbackPriority : Nat
+  deriving DecidableEq, Repr
+
+def HpccInputs.seedWords (h : HpccInputs) : List Nat :=
+  [ h.baseRttNs
+  , h.targetPpm
+  , h.aiBytes
+  , h.maxStage
+  , h.minRateBps
+  , h.maxRateBps
+  , h.intBytesPerHop
+  , h.feedbackPriority
+  ]
+
+def HpccInputs.ordWords (h : HpccInputs) : List Nat :=
+  [ h.baseRttNs
+  , h.aiBytes
+  , h.minRateBps
+  , h.maxRateBps
+  , h.intBytesPerHop
+  , h.targetPpm
+  , h.maxStage
+  , h.feedbackPriority
+  ]
+
 inductive TrafficKindInputs
   | constant
   | tcpReno
@@ -99,6 +132,7 @@ inductive TrafficKindInputs
   | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+  | roceHpcc (hpcc : HpccInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
   deriving DecidableEq, Repr
 
 structure TrafficInputs where
@@ -165,6 +199,10 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
     if winBytes != 0 then foldWords s [winBytes, varWin] else s
   | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
     let s := mixWord (mixWord (mixWord s 0x524f43455f515000) 0x4e4f43434c494e45) fbPrio
+    let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
+    if winBytes != 0 then foldWords s [winBytes, varWin] else s
+  | .roceHpcc hpcc rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+    let s := foldWords (mixWord (mixWord s 0x524f43455f515000) 0x48504343494e5400) hpcc.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
     if winBytes != 0 then foldWords s [winBytes, varWin] else s
 
@@ -381,6 +419,25 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
             (← parseBitToken dupAck) (← parseU64Token ackSize)
             (← parseU64Token winBytes) (← parseBitToken varWin))
         | _ => throw "roce_line_rate traffic requires 8 fields"
+      | "roce_hpcc" =>
+        match rest with
+        | [baseRtt, targetPpm, aiBytes, maxStage, minRate, maxRate, intBytes, fbPrio,
+           rto, ackEvery, nackInt, dupAck, ackSize] =>
+          let fp ← parseU64Token fbPrio
+          unless fp < 8 do throw "roce_hpcc feedback_priority must be < 8"
+          let hpcc : HpccInputs :=
+            { baseRttNs := ← parseU64Token baseRtt
+              targetPpm := ← parseU64Token targetPpm
+              aiBytes := ← parseU64Token aiBytes
+              maxStage := ← parseU64Token maxStage
+              minRateBps := ← parseU64Token minRate
+              maxRateBps := ← parseU64Token maxRate
+              intBytesPerHop := ← parseU64Token intBytes
+              feedbackPriority := fp }
+          pure (TrafficKindInputs.roceHpcc hpcc
+            (← parseU64Token rto) (← parseU64Token ackEvery) (← parseU64Token nackInt)
+            (← parseBitToken dupAck) (← parseU64Token ackSize) 0 0)
+        | _ => throw "roce_hpcc traffic requires 13 fields"
       | other => throw s!"invalid traffic_kind: '{other}'"
     pure (TrafficInputs.mk initialDelayNs intervalNs packetSizeBytes termination kind)
   | _ => throw s!"invalid traffic_fields: '{s}'"
@@ -544,11 +601,12 @@ inductive EventRecord
   | summary (row : SummaryRow)
 
 def isDataPacketKind : String → Bool
-  | "data" | "tcp_data" | "roce_data" => true
+  | "data" | "tcp_data" | "roce_data" | "hpcc_data" => true
   | _ => false
 
 def isFeedbackPacketKind : String → Bool
-  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "dcqcn_cnp" => true
+  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "hpcc_ack" | "hpcc_nack"
+  | "dcqcn_cnp" => true
   | _ => false
 
 private def parseEventKey (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -886,6 +944,8 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
       (4, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
     | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
       (5, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+    | .roceHpcc h rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+      (6, h.ordWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 
 def Pairing.ordTag : Pairing → Nat
@@ -1266,6 +1326,7 @@ private def checkPriorities (decl : FlowDecl) (f : RunFlow) : Except String Unit
   let feedback := match decl.traffic.map (·.kind) with
     | some (.dcqcn d) | some (.roceDcqcn d ..) => d.cnpPriority
     | some (.roceLineRate p ..) => p
+    | some (.roceHpcc h ..) => h.feedbackPriority
     | _ => priority
   require decl.line (priority < 8 && f.priority == priority && f.feedback == feedback)
     s!"flow {decl.flowId} priority mismatch"

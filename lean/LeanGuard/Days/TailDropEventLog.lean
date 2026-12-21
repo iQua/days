@@ -56,7 +56,7 @@ def parseDisposition : String → Except String Disposition
 
 def isValidTrafficPacketKind : String → Bool
   | "data" | "feedback" | "tcp_data" | "tcp_ack" | "dcqcn_cnp" | "roce_data" | "roce_ack"
-  | "roce_nack" => true
+  | "roce_nack" | "hpcc_data" | "hpcc_ack" | "hpcc_nack" => true
   | _ => false
 
 /-- Independently derives the IEEE 802.1Q PFC priority class from declared per-flow priorities
@@ -68,8 +68,8 @@ def derivePfcPriority (monitor : Bool) (dataPriority feedbackPriority : Nat) (pa
     pure 0
   else
     match packetKind with
-    | "dcqcn_cnp" | "roce_ack" | "roce_nack" => pure feedbackPriority
-    | "data" | "feedback" | "tcp_data" | "tcp_ack" | "roce_data" => pure dataPriority
+    | "dcqcn_cnp" | "roce_ack" | "roce_nack" | "hpcc_ack" | "hpcc_nack" => pure feedbackPriority
+    | "data" | "feedback" | "tcp_data" | "tcp_ack" | "roce_data" | "hpcc_data" => pure dataPriority
     | other => throw s!"invalid packet_kind for PFC priority derivation: '{other}'"
 
 structure QueueDecl where

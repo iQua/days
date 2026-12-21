@@ -44,6 +44,7 @@ theorem checked_host {P B V T S C : Type} {lookup : PriorityRead P} {gate : Paus
     (resolved : ∀ g ∈ table.items.val, ∃ d, classes g.flow = some d)
     (view : InventoryView lookup gate visit arg b classes p.mask put)
     (input : InventoryInputs read ctx f.now table.items stages classes p.mask)
+    (noHpcc : ∀ g ∈ table.items.val, ∀ h, g.kind ≠ .Hpcc h)
     (initial : V) (contains : V → Nat × Nat → Prop) (empty : ∀ x, ¬ contains initial x)
     (insert : ∀ v x y, y.1 < 8 → y.2 < table.items.val.length →
       (contains (put v y) x ↔ x = y ∨ contains v x))
@@ -68,7 +69,7 @@ theorem checked_host {P B V T S C : Type} {lookup : PriorityRead P} {gate : Paus
           c table it ctx children = ok (actual, final, out) ∧
         Output parent p f stop.val qs table port.cursor children actual final out := by
   obtain ⟨qs, order, all, snapshot, enumeration, picked, capacity⟩ :=
-    inventory_table f view input initial contains empty insert accepted checked
+    inventory_table f view input noHpcc initial contains empty insert accepted checked
       positions strict stored steps
   have rows := physical ▸ queue.rows
   refine ⟨qs, order, all, ?_, snapshot, receive_host_refines stop children inp rows enumeration picked

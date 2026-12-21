@@ -17,6 +17,10 @@ def kindName : image.PacketKind → String
   | .RoceAck _ => "roce_ack"
   | .RoceNack _ => "roce_nack"
   | .RocePacingTimer => "roce_pacing_timer"
+  | .HpccData _ => "hpcc_data"
+  | .HpccAck _ => "hpcc_ack"
+  | .HpccNack _ => "hpcc_nack"
+  | .HpccPacingTimer => "hpcc_pacing_timer"
   | .StageNotify => "stage_notify"
   | .CreditReturn _ => "credit_return"
 

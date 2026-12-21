@@ -12,12 +12,19 @@ def dcqcn (d : DcqcnTrafficKey) : DcqcnInputs :=
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
     d.clamp_target_rate.toNat, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
 
+def hpcc (h : HpccTrafficKey) : HpccInputs :=
+  ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
+    h.min_rate_bps.val, h.max_rate_bps.val, h.int_bytes_per_hop.val, h.feedback_priority.val⟩
+
 def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   match r.control with
   | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat
   | .LineRate p => .roceLineRate p.val r.retransmit_timeout_ns.val r.ack_every_packets.val
+      r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
+      r.variable_window.toNat
+  | .Hpcc h => .roceHpcc (hpcc h) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat
 

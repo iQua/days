@@ -60,6 +60,9 @@ scenario::compile::initial_roce_receiver
 --include=days_executor::image::DcqcnCnpHeader
 --include=days_executor::image::RoceDataHeader
 --include=days_executor::image::RoceAckHeader
+--include=days_executor::hpcc::HpccDataHeader
+--include=days_executor::hpcc::HpccConfig
+--include=days_executor::hpcc::HpccGenerator
 --include=days_executor::event::PayloadId
 --include=days_executor::event::EventKind
 --include=core::hint::must_use

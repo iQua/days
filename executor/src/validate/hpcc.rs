@@ -51,29 +51,37 @@ pub(crate) fn validate_config(
     None
 }
 
-/// Validate mutable HPCC sender state, status, and feedback counters (also checked on checkpoints).
 #[allow(clippy::manual_is_multiple_of)]
-pub(crate) fn validate_generator_state(
+fn is_mtu_aligned(value: u64, total: u64, mtu: u64) -> bool {
+    if value < total {
+        value % mtu == 0
+    } else {
+        true
+    }
+}
+
+fn validate_generator_counters(
     generator: &FlowGeneratorState,
     sender: &HpccGenerator,
-    hops: usize,
-    history: &[HpccHistoryEntry],
 ) -> Option<&'static str> {
     let total = sender.pacer.total_bytes;
     let mtu = sender.pacer.mtu_bytes;
     if generator.bytes_emitted > total {
         return Some("HPCC bytes_emitted exceeds total_bytes");
     }
-    if sender.snd_una > generator.bytes_emitted || sender.next_psn > total {
+    if sender.snd_una > generator.bytes_emitted {
         return Some("HPCC snd_una or next_psn out of range");
     }
-    if sender.snd_una < total && sender.snd_una % mtu != 0 {
+    if sender.next_psn > total {
+        return Some("HPCC snd_una or next_psn out of range");
+    }
+    if !is_mtu_aligned(sender.snd_una, total, mtu) {
         return Some("HPCC snd_una is not aligned to MTU");
     }
-    if sender.next_psn < total && sender.next_psn % mtu != 0 {
+    if !is_mtu_aligned(sender.next_psn, total, mtu) {
         return Some("HPCC next_psn is not aligned to MTU");
     }
-    if generator.bytes_emitted < total && generator.bytes_emitted % mtu != 0 {
+    if !is_mtu_aligned(generator.bytes_emitted, total, mtu) {
         return Some("HPCC bytes_emitted is not aligned to MTU");
     }
     let expected_packets = generator.bytes_emitted.div_ceil(mtu);
@@ -81,19 +89,30 @@ pub(crate) fn validate_generator_state(
         return Some("HPCC packets_emitted does not match bytes_emitted");
     }
     let outstanding = generator.bytes_emitted - sender.snd_una;
-    if generator.feedback.outstanding_bytes != outstanding
-        || generator.feedback.unacknowledged_bytes != outstanding
-    {
+    if generator.feedback.outstanding_bytes != outstanding {
         return Some("HPCC feedback counters do not match bytes_emitted - snd_una");
     }
-    if !hpcc::valid_control_state(sender.config, hops, sender.control_state(), history) {
-        return Some("HPCC controller state violates bounds or rate_from_window invariant");
+    if generator.feedback.unacknowledged_bytes != outstanding {
+        return Some("HPCC feedback counters do not match bytes_emitted - snd_una");
     }
+    None
+}
+
+fn validate_generator_flags(
+    generator: &FlowGeneratorState,
+    sender: &HpccGenerator,
+) -> Option<&'static str> {
+    let total = sender.pacer.total_bytes;
     if sender.pacer_armed && sender.window_parked {
         return Some("HPCC pacer cannot be both armed and window_parked");
     }
-    if sender.window_parked && (sender.next_psn >= total || sender.snd_una >= total) {
-        return Some("HPCC window_parked is set with no remaining unsent data");
+    if sender.window_parked {
+        if sender.next_psn >= total {
+            return Some("HPCC window_parked is set with no remaining unsent data");
+        }
+        if sender.snd_una >= total {
+            return Some("HPCC window_parked is set with no remaining unsent data");
+        }
     }
     if sender.rto_ns == 0 && sender.rto_deadline_ns != 0 {
         return Some("HPCC rto_deadline_ns must be zero when rto_ns is zero");
@@ -104,9 +123,20 @@ pub(crate) fn validate_generator_state(
     {
         return Some("HPCC rto_deadline_ns must be zero when no bytes are outstanding");
     }
+    None
+}
+
+fn validate_generator_status(
+    generator: &FlowGeneratorState,
+    sender: &HpccGenerator,
+) -> Option<&'static str> {
+    if let Some(err) = validate_generator_flags(generator, sender) {
+        return Some(err);
+    }
     if generator.next_emission.payload != sender.pacing_timer_payload {
         return Some("HPCC next_emission.payload does not match pacing_timer_payload");
     }
+    let total = sender.pacer.total_bytes;
     let expected_status = if sender.snd_una >= total {
         GeneratorStatus::Finished
     } else if sender.pacer_armed {
@@ -121,6 +151,22 @@ pub(crate) fn validate_generator_state(
         return Some("HPCC generator status does not match armed/settled status");
     }
     None
+}
+
+/// Validate mutable HPCC sender state, status, and feedback counters (also checked on checkpoints).
+pub(crate) fn validate_generator_state(
+    generator: &FlowGeneratorState,
+    sender: &HpccGenerator,
+    hops: usize,
+    history: &[HpccHistoryEntry],
+) -> Option<&'static str> {
+    if let Some(err) = validate_generator_counters(generator, sender) {
+        return Some(err);
+    }
+    if !hpcc::valid_control_state(sender.config, hops, sender.control_state(), history) {
+        return Some("HPCC controller state violates bounds or rate_from_window invariant");
+    }
+    validate_generator_status(generator, sender)
 }
 
 /// Validate that `receiver` is compatible with an HPCC sender's `total_bytes` and `int_wire_bytes`.

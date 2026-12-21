@@ -64,6 +64,7 @@ inductive Source where
   | dcqcn (packet unsent cnp : Nat) (markable : Bool)
   | tcp (mss suffix ack : Nat) (outstanding resident : Bool)
   | roce (mtu unacked reply : Nat) (outstanding resident : Bool)
+  | hpcc (mtu unacked intWire reply : Nat) (outstanding resident : Bool)
   deriving Repr
 
 /-- `executable` includes a restartable source. The TCP suffix is the
@@ -74,9 +75,12 @@ def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
   | .constant packet, false => executable && decide (bytes ≤ packet)
   | .rate packet rest, false | .dcqcn packet rest .., false
   | .roce packet rest .., false => executable && decide (bytes ≤ packet ∧ bytes ≤ rest)
+  | .hpcc packet rest intWire .., false =>
+      executable && decide (bytes ≤ min (min packet rest + intWire) (2 ^ 64 - 1))
   | .tcp mss suffix _ issued _, false =>
       (executable && decide (bytes ≤ mss)) || (issued && decide (bytes ≤ suffix))
-  | .tcp _ _ ack issued resident, true | .roce _ _ ack issued resident, true =>
+  | .tcp _ _ ack issued resident, true | .roce _ _ ack issued resident, true
+  | .hpcc _ _ _ ack issued resident, true =>
       (executable || issued || resident) && decide (bytes = ack)
   | .dcqcn _ _ cnp markable, true => (executable || markable) && decide (bytes = cnp)
   | _, true => false

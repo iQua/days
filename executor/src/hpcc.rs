@@ -426,8 +426,12 @@ pub fn link_util_q32(
     } else {
         prev.qlen_bytes
     };
-    let q_term = mul_div_floor_q32(q_min, rate_bps, base_rtt_ns)?;
-    let tx_term = mul_div_floor_q32(dtx, rate_bps, dt)?;
+    let Some(q_term) = mul_div_floor_q32(q_min, rate_bps, base_rtt_ns) else {
+        return None;
+    };
+    let Some(tx_term) = mul_div_floor_q32(dtx, rate_bps, dt) else {
+        return None;
+    };
     q_term.checked_add(tx_term)
 }
 
@@ -469,7 +473,9 @@ pub fn stamp_dequeue(
     packet_wire_bytes: u64,
     hops: &mut Vec<HpccIntHop>,
 ) -> Option<u64> {
-    let next_tx = tx_bytes_before.checked_add(packet_wire_bytes)?;
+    let Some(next_tx) = tx_bytes_before.checked_add(packet_wire_bytes) else {
+        return None;
+    };
     if stamps && is_hpcc_data {
         hops.push(HpccIntHop {
             qlen_bytes: waiting_after_dequeue,
@@ -597,7 +603,10 @@ pub fn on_ack(
         } else if curr.hop.ts_ns == prev.hop.ts_ns {
             next_history.push(prev);
         } else {
-            let u = link_util_q32(config.base_rtt_ns, prev.hop, curr.hop, curr.rate_bps)?;
+            let Some(u) = link_util_q32(config.base_rtt_ns, prev.hop, curr.hop, curr.rate_bps)
+            else {
+                return None;
+            };
             let dt = curr.hop.ts_ns - prev.hop.ts_ns;
             if !has_peak || u > peak_u {
                 has_peak = true;
@@ -669,7 +678,18 @@ pub fn live_int_insert(table: &mut Vec<HpccPacketInt>, record: HpccPacketInt) ->
         }
         pos += 1;
     }
-    table.insert(pos, record);
+    let mut next = Vec::with_capacity(table.len() + 1);
+    let mut i = 0;
+    while i < pos {
+        next.push(table[i].clone());
+        i += 1;
+    }
+    next.push(record);
+    while i < table.len() {
+        next.push(table[i].clone());
+        i += 1;
+    }
+    *table = next;
     true
 }
 
@@ -679,17 +699,32 @@ pub fn live_int_remove(
     payload: PayloadId,
 ) -> Option<HpccPacketInt> {
     let mut pos = 0;
+    let mut found = false;
     while pos < table.len() {
         let key = table[pos].payload.0;
         if key == payload.0 {
-            return Some(table.remove(pos));
+            found = true;
+            break;
         }
         if key > payload.0 {
             return None;
         }
         pos += 1;
     }
-    None
+    if !found {
+        return None;
+    }
+    let removed = table[pos].clone();
+    let mut next = Vec::with_capacity(table.len() - 1);
+    let mut i = 0;
+    while i < table.len() {
+        if i != pos {
+            next.push(table[i].clone());
+        }
+        i += 1;
+    }
+    *table = next;
+    Some(removed)
 }
 
 /// Find the index of `flow` in a `histories` table sorted strictly ascending by `FlowId`.
