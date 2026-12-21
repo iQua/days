@@ -2,7 +2,7 @@
 -- [days]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 5eec02035b5858b4296de07bb5f4ceb8e52a20d9dff361b715204a33d7b36c57
+-- SHA-256 before sharing types 776c48ddf3d8f031bbde07162c4fa54ac85475d7919747f17a9bc729255d93d9
 public import Proof.Time.RawTypes
 public import Proof.Seeded.Types
 @[expose] public section
@@ -116,11 +116,12 @@ structure days_executor.image.FlowDescriptor where
   target : days_executor.event.NodeId
   priority : Std.U8
   feedback_priority : Std.U8
+  dctcp : Bool
   route : alloc.vec.Vec days_executor.event.LinkId
   reverse_route : alloc.vec.Vec days_executor.event.LinkId
 
 /-- [days_executor::image::GeneratorStatus]
-    Source: 'executor/src/image.rs', lines 609:0-609:24
+    Source: 'executor/src/image.rs', lines 614:0-614:24
     Name pattern: [days_executor::image::GeneratorStatus]
     Visibility: public -/
 abbrev days_executor.image.GeneratorStatus := RustTime.image.GeneratorStatus
@@ -129,7 +130,7 @@ export RustTime.image.GeneratorStatus (Scheduled Blocked Finished Stopped)
 end days_executor.image.GeneratorStatus
 
 /-- [days_executor::image::ScheduledEmission]
-    Source: 'executor/src/image.rs', lines 620:0-620:28
+    Source: 'executor/src/image.rs', lines 625:0-625:28
     Name pattern: [days_executor::image::ScheduledEmission]
     Visibility: public -/
 @[rust_type "days_executor::image::ScheduledEmission"]
@@ -139,7 +140,7 @@ structure days_executor.image.ScheduledEmission where
   payload : days_executor.event.PayloadId
 
 /-- [days_executor::image::CollectiveAlgorithm]
-    Source: 'executor/src/image.rs', lines 665:0-665:28
+    Source: 'executor/src/image.rs', lines 670:0-670:28
     Name pattern: [days_executor::image::CollectiveAlgorithm]
     Visibility: public -/
 abbrev days_executor.image.CollectiveAlgorithm := RustTime.image.CollectiveAlgorithm
@@ -148,7 +149,7 @@ export RustTime.image.CollectiveAlgorithm (RingAllReduce AllGather ReduceScatter
 end days_executor.image.CollectiveAlgorithm
 
 /-- [days_executor::image::CollectivePhase]
-    Source: 'executor/src/image.rs', lines 689:0-689:24
+    Source: 'executor/src/image.rs', lines 694:0-694:24
     Name pattern: [days_executor::image::CollectivePhase]
     Visibility: public -/
 abbrev days_executor.image.CollectivePhase := RustTime.image.CollectivePhase
@@ -157,7 +158,7 @@ export RustTime.image.CollectivePhase (ReduceScatter AllGather AllToAll SendRecv
 end days_executor.image.CollectivePhase
 
 /-- [days_executor::image::CollectiveChunkPolicy]
-    Source: 'executor/src/image.rs', lines 705:0-705:30
+    Source: 'executor/src/image.rs', lines 710:0-710:30
     Name pattern: [days_executor::image::CollectiveChunkPolicy]
     Visibility: public -/
 abbrev days_executor.image.CollectiveChunkPolicy := RustTime.image.CollectiveChunkPolicy
@@ -166,7 +167,7 @@ export RustTime.image.CollectiveChunkPolicy (EqualRemainderLast UniformFloor See
 end days_executor.image.CollectiveChunkPolicy
 
 /-- [days_executor::image::CollectiveChannelPolicy]
-    Source: 'executor/src/image.rs', lines 717:0-717:32
+    Source: 'executor/src/image.rs', lines 722:0-722:32
     Name pattern: [days_executor::image::CollectiveChannelPolicy]
     Visibility: public -/
 abbrev days_executor.image.CollectiveChannelPolicy := RustTime.image.CollectiveChannelPolicy
@@ -175,7 +176,7 @@ export RustTime.image.CollectiveChannelPolicy (RingNext Channels AllPairs Pair T
 end days_executor.image.CollectiveChannelPolicy
 
 /-- [days_executor::image::StagePredecessors]
-    Source: 'executor/src/image.rs', lines 742:0-742:26
+    Source: 'executor/src/image.rs', lines 747:0-747:26
     Name pattern: [days_executor::image::StagePredecessors]
     Visibility: public -/
 @[discriminant u8, rust_type "days_executor::image::StagePredecessors"]
@@ -185,7 +186,7 @@ inductive days_executor.image.StagePredecessors where
 | Join : Std.U32 → Std.U32 → days_executor.image.StagePredecessors
 
 /-- [days_executor::image::StageDependencies]
-    Source: 'executor/src/image.rs', lines 805:0-805:28
+    Source: 'executor/src/image.rs', lines 810:0-810:28
     Name pattern: [days_executor::image::StageDependencies]
     Visibility: public -/
 @[rust_type "days_executor::image::StageDependencies"]
@@ -197,7 +198,7 @@ structure days_executor.image.StageDependencies where
   local_completed : Std.U32
 
 /-- [days_executor::image::CollectiveStageIdentity]
-    Source: 'executor/src/image.rs', lines 840:0-840:34
+    Source: 'executor/src/image.rs', lines 845:0-845:34
     Name pattern: [days_executor::image::CollectiveStageIdentity]
     Visibility: public -/
 @[rust_type "days_executor::image::CollectiveStageIdentity"]
@@ -216,7 +217,7 @@ structure days_executor.image.CollectiveStageIdentity where
   chunk_bytes : Std.U64
 
 /-- [days_executor::image::RocePacer]
-    Source: 'executor/src/image.rs', lines 943:0-943:20
+    Source: 'executor/src/image.rs', lines 948:0-948:20
     Name pattern: [days_executor::image::RocePacer]
     Visibility: public -/
 @[rust_type "days_executor::image::RocePacer"]
@@ -228,7 +229,7 @@ structure days_executor.image.RocePacer where
   credit_quanta : Std.U128
 
 /-- [days_executor::image::RoceCongestionControl]
-    Source: 'executor/src/image.rs', lines 955:0-955:30
+    Source: 'executor/src/image.rs', lines 960:0-960:30
     Name pattern: [days_executor::image::RoceCongestionControl]
     Visibility: public -/
 abbrev days_executor.image.RoceCongestionControl := RustTime.image.RoceCongestionControl
@@ -237,7 +238,7 @@ export RustTime.image.RoceCongestionControl (Dcqcn None)
 end days_executor.image.RoceCongestionControl
 
 /-- [days_executor::image::RoceGenerator]
-    Source: 'executor/src/image.rs', lines 979:0-979:24
+    Source: 'executor/src/image.rs', lines 984:0-984:24
     Name pattern: [days_executor::image::RoceGenerator]
     Visibility: public -/
 @[rust_type "days_executor::image::RoceGenerator"]
@@ -256,7 +257,7 @@ structure days_executor.image.RoceGenerator where
   congestion_control : days_executor.image.RoceCongestionControl
 
 /-- [days_executor::image::RoceNackMark]
-    Source: 'executor/src/image.rs', lines 1170:0-1170:23
+    Source: 'executor/src/image.rs', lines 1175:0-1175:23
     Name pattern: [days_executor::image::RoceNackMark]
     Visibility: public -/
 @[rust_type "days_executor::image::RoceNackMark"]
@@ -265,7 +266,7 @@ structure days_executor.image.RoceNackMark where
   time_ns : Std.U64
 
 /-- [days_executor::image::RoceReceiverState]
-    Source: 'executor/src/image.rs', lines 1179:0-1179:28
+    Source: 'executor/src/image.rs', lines 1184:0-1184:28
     Name pattern: [days_executor::image::RoceReceiverState]
     Visibility: public -/
 @[rust_type "days_executor::image::RoceReceiverState"]
@@ -281,7 +282,7 @@ structure days_executor.image.RoceReceiverState where
   duplicate_ack : Bool
 
 /-- [days_executor::image::RoceAckHeader]
-    Source: 'executor/src/image.rs', lines 1294:0-1294:24
+    Source: 'executor/src/image.rs', lines 1300:0-1300:24
     Name pattern: [days_executor::image::RoceAckHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::RoceAckHeader"]
@@ -292,7 +293,7 @@ structure days_executor.image.RoceAckHeader where
   ce_echo : Bool
 
 /-- [days_executor::image::RoceDataHeader]
-    Source: 'executor/src/image.rs', lines 1281:0-1281:25
+    Source: 'executor/src/image.rs', lines 1287:0-1287:25
     Name pattern: [days_executor::image::RoceDataHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::RoceDataHeader"]
@@ -302,7 +303,7 @@ structure days_executor.image.RoceDataHeader where
   retransmission : Bool
 
 /-- [days_executor::image::TcpAckHeader]
-    Source: 'executor/src/image.rs', lines 1272:0-1272:23
+    Source: 'executor/src/image.rs', lines 1278:0-1278:23
     Name pattern: [days_executor::image::TcpAckHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::TcpAckHeader"]
@@ -312,7 +313,7 @@ structure days_executor.image.TcpAckHeader where
   echoed_sent_time_ns : Std.U64
 
 /-- [days_executor::image::TcpDataHeader]
-    Source: 'executor/src/image.rs', lines 1263:0-1263:24
+    Source: 'executor/src/image.rs', lines 1269:0-1269:24
     Name pattern: [days_executor::image::TcpDataHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::TcpDataHeader"]
@@ -322,7 +323,7 @@ structure days_executor.image.TcpDataHeader where
   retransmission : Bool
 
 /-- [days_executor::image::DcqcnCnpHeader]
-    Source: 'executor/src/image.rs', lines 1247:0-1247:25
+    Source: 'executor/src/image.rs', lines 1253:0-1253:25
     Name pattern: [days_executor::image::DcqcnCnpHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::DcqcnCnpHeader"]
@@ -330,7 +331,7 @@ structure days_executor.image.DcqcnCnpHeader where
   trigger_payload : days_executor.event.PayloadId
 
 /-- [days_executor::image::CreditReturnHeader]
-    Source: 'executor/src/image.rs', lines 1239:0-1239:29
+    Source: 'executor/src/image.rs', lines 1245:0-1245:29
     Name pattern: [days_executor::image::CreditReturnHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::CreditReturnHeader"]
@@ -339,7 +340,7 @@ structure days_executor.image.CreditReturnHeader where
   credits : Std.U64
 
 /-- [days_executor::image::PfcHeader]
-    Source: 'executor/src/image.rs', lines 1230:0-1230:20
+    Source: 'executor/src/image.rs', lines 1236:0-1236:20
     Name pattern: [days_executor::image::PfcHeader]
     Visibility: public -/
 @[rust_type "days_executor::image::PfcHeader"]
@@ -349,7 +350,7 @@ structure days_executor.image.PfcHeader where
   pause : Bool
 
 /-- [days_executor::image::PacketKind]
-    Source: 'executor/src/image.rs', lines 1304:0-1304:19
+    Source: 'executor/src/image.rs', lines 1310:0-1310:19
     Name pattern: [days_executor::image::PacketKind]
     Visibility: public -/
 @[discriminant u8 [0,1,2,3,4,5,7,8,9,10,11,12], rust_type
@@ -381,7 +382,7 @@ inductive days_executor.image.PacketKind where
   days_executor.image.PacketKind
 
 /-- [days_executor::image::PacketDescriptor]
-    Source: 'executor/src/image.rs', lines 1204:0-1204:27
+    Source: 'executor/src/image.rs', lines 1209:0-1209:27
     Name pattern: [days_executor::image::PacketDescriptor]
     Visibility: public -/
 @[rust_type "days_executor::image::PacketDescriptor"]
@@ -393,7 +394,7 @@ structure days_executor.image.PacketDescriptor where
   kind : days_executor.image.PacketKind
 
 /-- [days_executor::image::StageOperation]
-    Source: 'executor/src/image.rs', lines 1529:0-1529:23
+    Source: 'executor/src/image.rs', lines 1535:0-1535:23
     Name pattern: [days_executor::image::StageOperation]
     Visibility: public -/
 @[discriminant isize, rust_type "days_executor::image::StageOperation"]
@@ -402,7 +403,7 @@ inductive days_executor.image.StageOperation where
 | Compute : Std.U64 → days_executor.image.StageOperation
 
 /-- [days_executor::image::StageStream]
-    Source: 'executor/src/image.rs', lines 1536:0-1536:22
+    Source: 'executor/src/image.rs', lines 1542:0-1542:22
     Name pattern: [days_executor::image::StageStream]
     Visibility: public -/
 @[rust_type "days_executor::image::StageStream"]
@@ -436,7 +437,7 @@ structure days_executor.seeded_matrix.SeededAllToAll where
   skew : days_executor.seeded_matrix.RoutingSkew
 
 /-- [days_executor::image::SeededCollective]
-    Source: 'executor/src/image.rs', lines 1543:0-1543:27
+    Source: 'executor/src/image.rs', lines 1549:0-1549:27
     Name pattern: [days_executor::image::SeededCollective]
     Visibility: public -/
 @[rust_type "days_executor::image::SeededCollective"]
@@ -531,7 +532,7 @@ structure scenario.compile.hierarchy.Grid where
   channel : Std.U32
 
 /-- [days::scenario::compile::CollectiveShapeKey]
-    Source: 'src/scenario/compile.rs', lines 884:0-896:1 -/
+    Source: 'src/scenario/compile.rs', lines 887:0-899:1 -/
 @[discriminant isize]
 inductive scenario.compile.CollectiveShapeKey where
 | Rings :
@@ -553,19 +554,20 @@ inductive scenario.compile.CollectiveShapeKey where
   scenario.compile.CollectiveShapeKey
 
 /-- [days::scenario::compile::TcpAlgorithm]
-    Source: 'src/scenario/compile.rs', lines 655:0-658:1 -/
+    Source: 'src/scenario/compile.rs', lines 654:0-658:1 -/
 @[discriminant isize]
 inductive scenario.compile.TcpAlgorithm where
 | Reno : scenario.compile.TcpAlgorithm
 | Cubic : scenario.compile.TcpAlgorithm
+| Dctcp : scenario.compile.TcpAlgorithm
 
 /-- [days::scenario::compile::KeyFlag]
-    Source: 'src/scenario/compile.rs', lines 585:0-585:21 -/
+    Source: 'src/scenario/compile.rs', lines 584:0-584:21 -/
 @[reducible]
 def scenario.compile.KeyFlag := Bool
 
 /-- [days::scenario::compile::DcqcnTrafficKey]
-    Source: 'src/scenario/compile.rs', lines 636:0-652:1 -/
+    Source: 'src/scenario/compile.rs', lines 635:0-651:1 -/
 structure scenario.compile.DcqcnTrafficKey where
   initial_rate_bps : Std.U64
   minimum_rate_bps : Std.U64
@@ -583,7 +585,7 @@ structure scenario.compile.DcqcnTrafficKey where
   cnp_priority : Std.U8
 
 /-- [days::scenario::compile::TrafficKind]
-    Source: 'src/scenario/compile.rs', lines 570:0-579:1 -/
+    Source: 'src/scenario/compile.rs', lines 569:0-578:1 -/
 @[discriminant isize]
 inductive scenario.compile.TrafficKind where
 | Constant : scenario.compile.TrafficKind
@@ -592,7 +594,7 @@ inductive scenario.compile.TrafficKind where
 | Roce : Std.U64 → scenario.compile.TrafficKind
 
 /-- [days::scenario::compile::Termination]
-    Source: 'src/scenario/compile.rs', lines 564:0-567:1 -/
+    Source: 'src/scenario/compile.rs', lines 563:0-566:1 -/
 @[discriminant isize]
 inductive scenario.compile.Termination where
 | Bytes : Std.U64 → scenario.compile.Termination
@@ -615,7 +617,7 @@ inductive scenario.compile.AfterGroups where
 | Many : Slice String → scenario.compile.AfterGroups
 
 /-- [days::scenario::compile::CollectiveKey]
-    Source: 'src/scenario/compile.rs', lines 860:0-878:1 -/
+    Source: 'src/scenario/compile.rs', lines 863:0-881:1 -/
 structure scenario.compile.CollectiveKey where
   issue_order : Std.U32
   algorithm : days_executor.image.CollectiveAlgorithm
@@ -659,7 +661,7 @@ structure scenario.workload.Collective where
   issue_ordinal : Option Std.U64
 
 /-- [days::scenario::compile::ComputeKey]
-    Source: 'src/scenario/compile.rs', lines 922:0-928:1 -/
+    Source: 'src/scenario/compile.rs', lines 925:0-931:1 -/
 structure scenario.compile.ComputeKey where
   «name» : String
   hosts : alloc.vec.Vec Std.U64
@@ -748,7 +750,7 @@ structure scenario.compile.descriptors.Nodes (Self : Type _) where
   host : Self → Std.U64 → Result days_executor.event.NodeId
 
 /-- [days::scenario::compile::CollectiveStagePosition]
-    Source: 'src/scenario/compile.rs', lines 931:0-937:1 -/
+    Source: 'src/scenario/compile.rs', lines 934:0-940:1 -/
 structure scenario.compile.CollectiveStagePosition where
   phase : days_executor.image.CollectivePhase
   channel : Std.U32
@@ -756,7 +758,7 @@ structure scenario.compile.CollectiveStagePosition where
   step : Std.U32
 
 /-- [days::scenario::compile::StageKey]
-    Source: 'src/scenario/compile.rs', lines 1095:0-1105:1 -/
+    Source: 'src/scenario/compile.rs', lines 1098:0-1108:1 -/
 @[discriminant isize]
 inductive scenario.compile.StageKey where
 | Collective :
@@ -767,7 +769,7 @@ inductive scenario.compile.StageKey where
 | Compute : Std.U64 → Std.U32 → scenario.compile.StageKey
 
 /-- [days::scenario::compile::PredecessorKeys]
-    Source: 'src/scenario/compile.rs', lines 1127:0-1132:1 -/
+    Source: 'src/scenario/compile.rs', lines 1130:0-1135:1 -/
 @[discriminant isize]
 inductive scenario.compile.PredecessorKeys where
 | None : scenario.compile.PredecessorKeys
@@ -777,7 +779,7 @@ inductive scenario.compile.PredecessorKeys where
   scenario.compile.PredecessorKeys
 
 /-- [days::scenario::compile::ComputeStageInput]
-    Source: 'src/scenario/compile.rs', lines 1141:0-1149:1 -/
+    Source: 'src/scenario/compile.rs', lines 1144:0-1152:1 -/
 structure scenario.compile.ComputeStageInput where
   compute_id : Std.U64
   group_size : Std.U32
@@ -788,7 +790,7 @@ structure scenario.compile.ComputeStageInput where
   inbound_predecessor_bytes : Std.U64
 
 /-- [days::scenario::compile::CollectiveStageInput]
-    Source: 'src/scenario/compile.rs', lines 968:0-984:1 -/
+    Source: 'src/scenario/compile.rs', lines 971:0-987:1 -/
 structure scenario.compile.CollectiveStageInput where
   collective_id : Std.U64
   algorithm : days_executor.image.CollectiveAlgorithm
@@ -814,7 +816,7 @@ inductive topos.build.PairingPolicy where
 | SameSwitchNext : topos.build.PairingPolicy
 
 /-- [days::scenario::compile::FlowSetKey]
-    Source: 'src/scenario/compile.rs', lines 852:0-857:1 -/
+    Source: 'src/scenario/compile.rs', lines 855:0-860:1 -/
 structure scenario.compile.FlowSetKey where
   flow_count : Std.U64
   priority : Std.U8
@@ -822,7 +824,7 @@ structure scenario.compile.FlowSetKey where
   pairing : topos.build.PairingPolicy
 
 /-- [days::scenario::compile::ExplicitFlowKey]
-    Source: 'src/scenario/compile.rs', lines 842:0-847:1 -/
+    Source: 'src/scenario/compile.rs', lines 845:0-850:1 -/
 structure scenario.compile.ExplicitFlowKey where
   source : Std.U64
   target : Std.U64
@@ -830,7 +832,7 @@ structure scenario.compile.ExplicitFlowKey where
   traffic : scenario.compile.TrafficKey
 
 /-- [days::scenario::compile::FlowKey]
-    Source: 'src/scenario/compile.rs', lines 940:0-965:1 -/
+    Source: 'src/scenario/compile.rs', lines 943:0-968:1 -/
 @[discriminant isize]
 inductive scenario.compile.FlowKey where
 | Explicit :
@@ -852,7 +854,7 @@ inductive scenario.compile.FlowKey where
 | ComputeStage : Std.U64 → Std.U32 → scenario.compile.FlowKey
 
 /-- [days::scenario::compile::FlowInput]
-    Source: 'src/scenario/compile.rs', lines 1155:0-1163:1 -/
+    Source: 'src/scenario/compile.rs', lines 1158:0-1166:1 -/
 structure scenario.compile.FlowInput where
   key : scenario.compile.FlowKey
   source : Std.U64
@@ -863,14 +865,14 @@ structure scenario.compile.FlowInput where
   compute : Option scenario.compile.ComputeStageInput
 
 /-- [days::scenario::compile::RoceControlKey]
-    Source: 'src/scenario/compile.rs', lines 616:0-623:1 -/
+    Source: 'src/scenario/compile.rs', lines 615:0-622:1 -/
 @[discriminant isize]
 inductive scenario.compile.RoceControlKey where
 | Dcqcn : scenario.compile.DcqcnTrafficKey → scenario.compile.RoceControlKey
 | LineRate : Std.U8 → scenario.compile.RoceControlKey
 
 /-- [days::scenario::compile::RoceTrafficKey]
-    Source: 'src/scenario/compile.rs', lines 602:0-611:1 -/
+    Source: 'src/scenario/compile.rs', lines 601:0-610:1 -/
 structure scenario.compile.RoceTrafficKey where
   control : scenario.compile.RoceControlKey
   retransmit_timeout_ns : Std.U64
@@ -1179,14 +1181,14 @@ structure scenario.compile.ComputeNames (Self : Type _) where
   duration_ns : Self → Std.U64 → Result Std.U64
 
 /-- [days::scenario::compile::RocePacerKey]
-    Source: 'src/scenario/compile.rs', lines 6824:0-6828:1 -/
+    Source: 'src/scenario/compile.rs', lines 6847:0-6851:1 -/
 structure scenario.compile.RocePacerKey where
   controller : days_executor.dcqcn.DcqcnController
   interval_ns : Std.U64
   congestion_control : days_executor.image.RoceCongestionControl
 
 /-- [days::scenario::compile::PacerError]
-    Source: 'src/scenario/compile.rs', lines 6830:0-6834:1 -/
+    Source: 'src/scenario/compile.rs', lines 6853:0-6857:1 -/
 @[discriminant isize]
 inductive scenario.compile.PacerError where
 | Rate : scenario.compile.PacerError
@@ -1194,7 +1196,7 @@ inductive scenario.compile.PacerError where
 | Time : scenario.compile.PacerError
 
 /-- [days::scenario::compile::RoceOpening]
-    Source: 'src/scenario/compile.rs', lines 6904:0-6909:1 -/
+    Source: 'src/scenario/compile.rs', lines 6927:0-6932:1 -/
 structure scenario.compile.RoceOpening where
   sender : days_executor.image.RoceGenerator
   emission : days_executor.image.ScheduledEmission
