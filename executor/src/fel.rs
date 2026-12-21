@@ -465,6 +465,56 @@ fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
 }
 
 impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M> {
+    /// Place one event, returning the length of the reused prefix.
+    #[inline(always)]
+    fn scatter_item(
+        &mut self,
+        current: &mut Vec<Pending>,
+        drained: &mut Vec<Event>,
+        new_last: u64,
+        keep_dst: usize,
+        mut write: usize,
+        item: Event,
+    ) -> usize {
+        let time_ns = item.key.time_ns;
+        if time_ns == new_last {
+            current.push(Pending(item));
+        } else {
+            let dst = bucket_index(time_ns, new_last);
+            if dst == keep_dst {
+                drained[write] = item;
+                write += 1;
+            } else {
+                self.buckets[dst].push(item);
+            }
+            if time_ns < self.bucket_min[dst] {
+                self.bucket_min[dst] = time_ns;
+            }
+            self.non_empty |= 1_u64 << dst;
+        }
+        write
+    }
+
+    /// Scatter a detached bin. Index 64 means no destination reuses the input.
+    /// The compacted prefix never overlaps unread entries.
+    #[inline(always)]
+    fn scatter_bucket(
+        &mut self,
+        current: &mut Vec<Pending>,
+        drained: &mut Vec<Event>,
+        new_last: u64,
+        keep_dst: usize,
+    ) -> usize {
+        let mut write = 0_usize;
+        let mut read = 0;
+        while read < drained.len() {
+            let event = drained[read];
+            write = self.scatter_item(current, drained, new_last, keep_dst, write, event);
+            read += 1;
+        }
+        write
+    }
+
     #[inline(always)]
     fn push_bucket(&mut self, b: usize, item: Event) {
         self.buckets[b].push(item);
@@ -587,15 +637,8 @@ impl RadixStorage for RadixFutureEvents {
         let mut current = std::mem::take(&mut self.current).into_vec();
         let mut drained = std::mem::take(&mut self.buckets[b]);
         if drained.capacity() <= MAX_RETAINED_BUCKET_CAPACITY {
-            for event in drained.drain(..) {
-                let time_ns = event.key.time_ns;
-                if time_ns == new_last {
-                    current.push(Pending(event));
-                } else {
-                    let dst = bucket_index(time_ns, new_last);
-                    self.push_bucket(dst, event);
-                }
-            }
+            self.scatter_bucket(&mut current, &mut drained, new_last, 64);
+            drained.clear();
             self.buckets[b] = drained;
         } else {
             let mut counts = [0_usize; 64];
@@ -625,26 +668,8 @@ impl RadixStorage for RadixFutureEvents {
                     self.buckets[dst].reserve_exact(count);
                 }
             }
-            let mut write = 0_usize;
-            for read in 0..drained.len() {
-                let event = drained[read];
-                let time_ns = event.key.time_ns;
-                if time_ns == new_last {
-                    current.push(Pending(event));
-                } else {
-                    let dst = bucket_index(time_ns, new_last);
-                    if Some(dst) == keep_dst {
-                        drained[write] = event;
-                        write += 1;
-                    } else {
-                        self.buckets[dst].push(event);
-                    }
-                    if time_ns < self.bucket_min[dst] {
-                        self.bucket_min[dst] = time_ns;
-                    }
-                    self.non_empty |= 1_u64 << dst;
-                }
-            }
+            let write =
+                self.scatter_bucket(&mut current, &mut drained, new_last, keep_dst.unwrap_or(64));
             if let Some(dst) = keep_dst {
                 drained.truncate(write);
                 if drained.capacity() > write.saturating_mul(2) {
@@ -1232,6 +1257,37 @@ mod tests {
             queue.into_sorted_vec().unwrap(),
             model.into_values().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn scatter_updates_the_reused_prefix_and_all_three_destinations() {
+        let input: Vec<_> = [8, 15, 9, 8, 12, 14]
+            .into_iter()
+            .enumerate()
+            .map(|(i, time)| event(time, i as u64, EventKind::TxReady))
+            .collect();
+        for keep in [2, 64] {
+            let mut radix = RadixFutureEvents::new();
+            let mut current = Vec::<Pending>::new();
+            let mut drained = input.clone();
+            let written = radix.scatter_bucket(&mut current, &mut drained, 8, keep);
+            assert_eq!(
+                current.iter().map(|pending| pending.0).collect::<Vec<_>>(),
+                [input[0], input[3]]
+            );
+            assert_eq!(radix.buckets[0], [input[2]]);
+            assert_eq!(radix.bucket_min[0], 9);
+            assert_eq!(radix.bucket_min[2], 12);
+            assert_eq!(radix.non_empty, 0b101);
+            let later = [input[1], input[4], input[5]];
+            if keep == 2 {
+                assert_eq!(drained[..written], later);
+                assert!(radix.buckets[2].is_empty());
+            } else {
+                assert_eq!(written, 0);
+                assert_eq!(radix.buckets[2], later);
+            }
+        }
     }
 
     /// Pulling a bucket larger than `MAX_RETAINED_BUCKET_CAPACITY` compacts the largest

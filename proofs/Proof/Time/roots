@@ -286,3 +286,4 @@ fel::ScalarFutureEvents::remove_superseded_timer
 fel::ScalarFutureEvents::peek_min_time_ns
 fel::ScalarFutureEvents::pop_hot
 scalar::load_events
+fel::RadixFutureEvents::scatter_bucket
