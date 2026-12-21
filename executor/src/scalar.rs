@@ -11,6 +11,7 @@ mod residency;
 mod round_robin;
 mod source;
 mod sp;
+mod stage;
 mod switch;
 mod tcp;
 pub(crate) mod wfq;
@@ -366,9 +367,8 @@ fn collective_progress_record(
     context: CollectiveProgressContext,
     cause: PendingCollectiveProgress,
     generator: &crate::FlowGeneratorState,
-    stage: Option<crate::CollectiveStage>,
+    stage: crate::CollectiveStage,
 ) -> Option<crate::CollectiveProgressRecord> {
-    let stage = stage?;
     let dependencies = stage.dependencies;
     let record = crate::CollectiveProgressRecord {
         key: context.key,
@@ -587,26 +587,15 @@ fn complete_local_successors(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        // The index lists each successor once per predecessor, and a predecessor completes in
-        // exactly one event, so each local edge is counted once.
-        if dependencies.local_complete() {
-            continue;
-        }
-        causes.push(PendingCollectiveProgress {
-            flow: successor.flow,
-            cause: crate::CollectiveActivationCause::LocalCompletion,
-            cause_flow: completed,
-            arrival_bytes: 0,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: dependencies.inbound_complete(),
-            before_inbound_bytes: dependencies.inbound_bytes_received,
-            segment_sequence: 0,
-            segment_bytes: 0,
+        let Some(cause) = stage::complete(
+            &mut stage.dependencies,
+            successor.flow,
+            completed,
             completion,
-        });
-        dependencies.local_completed += 1;
-        stage.dependencies = dependencies;
+        ) else {
+            continue;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
 }
@@ -648,36 +637,17 @@ fn record_inbound_progress(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        if dependencies.inbound_complete() {
+        let Some(cause) = stage::receive(
+            &mut stage.dependencies,
+            generator.flow,
+            inbound,
+            progress,
+            node,
+        )?
+        else {
             continue;
-        }
-        let before_inbound_bytes = dependencies.inbound_bytes_received;
-        let InboundProgress::Segment {
-            sequence,
-            bytes,
-            advance: arrival_bytes,
-        } = progress;
-        causes.push(PendingCollectiveProgress {
-            flow: generator.flow,
-            cause: crate::CollectiveActivationCause::InboundArrival,
-            cause_flow: inbound,
-            arrival_bytes,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: false,
-            before_inbound_bytes,
-            segment_sequence: sequence,
-            segment_bytes: bytes,
-            completion: CompletionSignal::default(),
-        });
-        dependencies.inbound_bytes_received = dependencies
-            .inbound_bytes_received
-            .checked_add(arrival_bytes)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
-        if dependencies.inbound_bytes_received > dependencies.inbound_predecessor_bytes {
-            return Err(ExecutionError::CounterOverflow(node));
-        }
-        stage.dependencies = dependencies;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
     Ok(())
