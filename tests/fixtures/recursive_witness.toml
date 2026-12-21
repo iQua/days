@@ -1,0 +1,85 @@
+# Eight logical blocks, a complete reduction, then separate scatter and gather.
+seed = 26
+edges = [[0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [6, 8], [7, 8]]
+hosts = [0, 1, 2, 3, 4, 5, 6, 7]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "begin"
+hosts = [0, 1, 2, 3, 4, 5, 6, 7]
+duration_ns = 2000
+
+[[collective]]
+name = "global"
+after = "begin"
+issue_ordinal = 0
+collective_type = "RecursiveAllReduce"
+flow_type = "TCP"
+flow_count = 8
+sources = [0, 1, 2, 3, 4, 5, 6, 7]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "middle"
+hosts = [7, 6, 5, 4, 3, 2, 1, 0]
+duration_ns = 1000
+after = "global"
+
+[[collective]]
+name = "shard"
+after = ["middle", "global"]
+issue_ordinal = 1
+collective_type = "RecursiveReduceScatter"
+flow_type = "RoCE"
+flow_count = 8
+sources = [5, 0, 7, 3, 1, 6, 4, 2]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4008
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[compute]]
+name = "out"
+hosts = [5, 0, 7, 3, 1, 6, 4, 2]
+duration_ns = 1500
+after = "shard"
+
+[[collective]]
+after = ["out", "shard"]
+issue_ordinal = 2
+collective_type = "RecursiveAllGather"
+flow_type = "TCP"
+flow_count = 8
+sources = [5, 0, 7, 3, 1, 6, 4, 2]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4008
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

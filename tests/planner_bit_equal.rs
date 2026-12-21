@@ -49,6 +49,8 @@ const FIXTURES: &[&str] = &[
     "configs/roce/roce_tcp_mixed_collectives.toml",
     "tests/fixtures/tree_witness.toml",
     "tests/fixtures/tree_rail.toml",
+    "tests/fixtures/recursive_witness.toml",
+    "tests/fixtures/recursive_rail.toml",
 ];
 
 const TEST_CAPS: DeviceCapacityCaps = DeviceCapacityCaps {

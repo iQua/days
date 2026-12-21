@@ -21,6 +21,9 @@ inductive Algorithm
   | sendRecv
   /-- Paired complementary trees, one disjoint stripe per channel. -/
   | treeAllReduce
+  | recursiveAllReduce
+  | recursiveReduceScatter
+  | recursiveAllGather
   deriving DecidableEq, Repr
 
 inductive Phase
@@ -50,31 +53,36 @@ inductive ChannelPolicy
   | allPairs
   | pair
   | tree
+  | recursive
   deriving DecidableEq, Repr
 
 /-- Whether an algorithm runs on rings. -/
 def Algorithm.isRing : Algorithm → Bool
   | .allGather | .ringAllReduce | .reduceScatter => true
-  | .allToAll | .sendRecv | .treeAllReduce => false
+  | _ => false
+
+def Algorithm.isRecursive : Algorithm → Bool
+  | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather => true
+  | _ => false
 
 /-- The phase a collective's stages start in, and the one they end in. -/
 def Algorithm.firstPhase : Algorithm → Phase
-  | .ringAllReduce | .reduceScatter => .reduceScatter
-  | .allGather => .allGather
+  | .ringAllReduce | .reduceScatter | .recursiveAllReduce | .recursiveReduceScatter => .reduceScatter
+  | .allGather | .recursiveAllGather => .allGather
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
   | .treeAllReduce => .reduce
 
 def Algorithm.lastPhase : Algorithm → Phase
-  | .ringAllReduce | .allGather => .allGather
-  | .reduceScatter => .reduceScatter
+  | .ringAllReduce | .allGather | .recursiveAllReduce | .recursiveAllGather => .allGather
+  | .reduceScatter | .recursiveReduceScatter => .reduceScatter
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
   | .treeAllReduce => .broadcast
 
-/-- Ring phases per channel. -/
+/-- Number of ring or recursive exchange phases. -/
 def Algorithm.phases : Algorithm → Nat
-  | .ringAllReduce => 2
+  | .ringAllReduce | .recursiveAllReduce => 2
   | _ => 1
 
 inductive Cause
@@ -141,16 +149,17 @@ def chunkBounds (totalBytes groupSize owner : Nat) : Nat × Nat :=
 
 def legalPosition
     (algorithm : Algorithm) (phase : Phase) (groupSize rank step : Nat) : Bool :=
-  groupSize ≥ 2 && rank < groupSize && step > 0 && step < groupSize &&
+  rank < groupSize && step > 0 &&
+    (if algorithm.isRecursive then step ≤ groupSize.log2 else step < groupSize) &&
     match algorithm with
-    | .allGather => phase = .allGather
-    | .ringAllReduce => phase = .reduceScatter || phase = .allGather
-    | .reduceScatter => phase = .reduceScatter
+    | .allGather | .recursiveAllGather => phase = .allGather
+    | .ringAllReduce | .recursiveAllReduce => phase = .reduceScatter || phase = .allGather
+    | .reduceScatter | .recursiveReduceScatter => phase = .reduceScatter
     | .allToAll => phase = .allToAll
     | .treeAllReduce => phase = .reduce || phase = .broadcast
     | .sendRecv => phase = .sendRecv && groupSize = 2 && rank = 0 && step = 1
 
-/-- A ring starts at step one of its first phase. Every all-to-all or send/recv message
+/-- A ring or recursive exchange starts at step one of its first phase. Every all-to-all or send/recv message
 is a root because it has no predecessor in its own collective. -/
 def rootPosition (algorithm : Algorithm) (phase : Phase) (step : Nat) : Bool :=
   match algorithm with
@@ -160,11 +169,13 @@ def rootPosition (algorithm : Algorithm) (phase : Phase) (step : Nat) : Bool :=
   | _ => step = 1 && phase = algorithm.firstPhase
 
 /-- Each rank has `2n - 3` non-root stages per ring all-reduce channel and `n - 2`
-for AllGather or ReduceScatter. Other algorithms have only roots. -/
+for AllGather or ReduceScatter. Recursive steps use the binary logarithm of n. -/
 def nonRootStagesPerRank (algorithm : Algorithm) (groupSize : Nat) : Nat :=
   match algorithm with
   | .allGather | .reduceScatter => groupSize - 2
   | .ringAllReduce => 2 * groupSize - 3
+  | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+      algorithm.phases * groupSize.log2 - 1
   | .allToAll | .sendRecv | .treeAllReduce => 0
 
 /-- A complete ring channel logs every non-root release and, when gated, the release of
@@ -179,6 +190,8 @@ def expectedActivationCountOf (algorithm : Algorithm) (groupSize channels : Nat)
   match algorithm with
   | .allToAll => if gated then groupSize * (groupSize - 1) else 0
   | .sendRecv => if gated then 1 else 0
+  | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
+      if groupSize = 1 then 0 else expectedActivationCount algorithm groupSize gated
   -- Each non-root edge carries a reduction and a broadcast.
   | .treeAllReduce => 2 * (groupSize - 1) * channels
   | _ => channels * expectedActivationCount algorithm groupSize gated

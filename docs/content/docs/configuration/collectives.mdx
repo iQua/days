@@ -1,9 +1,9 @@
 ---
 title: Collectives
-description: Days ring, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
+description: Ring, double-tree, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
 ---
 
-Days models collective traffic and dependency timing. It accepts six algorithms (`RingAllReduce`, `TreeAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll` and `SendRecv`) and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
+Days models collective traffic and dependency timing. It accepts nine collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
 
 ## Days collectives
 
@@ -71,13 +71,13 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `name` | A stage-group name that `after` fields can reference. Optional, except on a `stream` other than 0. Names must be unique across `[[collective]]` and `[[compute]]`. |
 | `after` | Optional. One stage-group name, or a list of names. Rank `r` of the collective waits, at its host, for each listed group that runs on that host, through that group's stage there; see [Host-matched `after`](#host-matched-after). At least one listed group must be a compute group. |
 | `stream` | Optional, default `0`. The issue stream the collective runs on at each rank (SimAI's queue). The image records a nonzero stream for device sizing; see [Internals](/docs/internals#device-planning-and-bounded-arenas). |
-| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, or `SendRecv`. |
+| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, or `SendRecv`. |
 | `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
-| `flow_count` | The rank count. At least 2 for `RingAllReduce` and `TreeAllReduce`, exactly 2 for `SendRecv`, at least 1 otherwise. |
-| `sources`, `sinks` | The ranks in order. A ring algorithm takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). `TreeAllReduce` and `AllToAll` take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
+| `flow_count` | The rank count. At least 2 for `RingAllReduce` and `TreeAllReduce`, exactly 2 for `SendRecv`, a positive power of two for [recursive exchanges](#recursive-halving-and-doubling), at least 1 otherwise. |
+| `sources`, `sinks` | The ranks in order. A ring algorithm takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Trees, recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
 | `tree_channels` | `TreeAllReduce` only. A positive even stripe count, default `2`. See [Double-tree AllReduce](#double-tree-allreduce). |
 | `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Any `channels` list that emits stages, even a single ring, needs `chunk = "UniformFloor"`. |
-| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). `TreeAllReduce` and `SendRecv` take no `chunk` key. See [Stages and messages](#stages-and-messages). |
+| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). Omit `chunk` for trees, recursive exchanges and `SendRecv`. See [Stages and messages](#stages-and-messages). |
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
 | `priority` | Optional 802.1Q priority in `0..=7`; default `0`. |
@@ -87,7 +87,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts all six algorithms with per-member `sources` and `sinks` lists (a tree, all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A tree member uses two stripes. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` accepts all nine algorithms with per-member `sources` and `sinks` lists (a tree, recursive, all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A tree member uses two stripes. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### `[[compute]]` fields
 
@@ -222,6 +222,33 @@ The source order assigns ranks. Omit `sources` to use every configured host in a
 
 Days builds the first binary tree in node order. For the second, it reflects an even number of nodes or shifts an odd number forward by one. Even channels use the first tree and odd channels use the second. With `c` stripes, the first `c - 1` each carry `floor(S / c)` bytes and the last also carries the remainder. Require `S >= c` and at most `2^32 - 1` stages. Omit `sinks`, `channels`, `chunk` and `alltoall`.
 
+### Recursive halving and doubling
+
+With eight ranks and an 8,000-byte vector, `RecursiveAllReduce` sends 48 messages. Each rank exchanges 4,000, 2,000 and 1,000 bytes in the reduce-scatter phase, then 1,000, 2,000 and 4,000 bytes in the all-gather phase. Rank 3 exchanges with ranks 2, 1 and 7 on the way down and with 7, 1 and 2 on the way back.
+
+```toml
+[[collective]]
+collective_type = "RecursiveAllReduce"
+flow_type = "TCP"
+flow_count = 8
+sources = [0, 1, 2, 3, 4, 5, 6, 7]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+```
+
+Use `RecursiveReduceScatter` or `RecursiveAllGather` to run just one phase. For all three operations `size` is the **whole vector** in bytes. It must divide into `n` equal, positive blocks. Rank `r` finishes scatter with logical block `r` and supplies block `r` at the start of a standalone gather. Days tracks traffic and dependencies without computing tensor values.
+
+The order of `sources` assigns ranks. Omit it to use all configured hosts in ascending order. With `n = 2^k`, rank `r` exchanges with `r XOR 2^d`. Scatter visits `d = 0` through `k - 1` and gather visits the same values in reverse. Each message carries `S / 2^(d + 1)` bytes. To keep every message contiguous, the exchange buffer stores block `r` at the index obtained by reversing its `k` rank bits. The eight slots in this example hold blocks `0, 4, 2, 6, 1, 5, 3, 7`. The local rearrangement has no simulated cost.
+
+A one-rank group emits no transfers and cannot be named as a predecessor. Omit `sinks`, `channels`, `tree_channels`, `alltoall` and `chunk`. On the rail fabric, same-server exchanges use the ordinary notification delay. The ring fold does not apply.
+
 ### Stages and messages
 
 Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`, `n` the rank count, and `c` the channel count (the stripe count for trees, otherwise 1 without `channels`):
@@ -231,6 +258,8 @@ Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`,
 | `AllGather` | `n (n - 1)` per channel: each rank sends one chunk per step over `n - 1` steps | see the chunk policy |
 | `ReduceScatter` | `n (n - 1)` per channel, the reduce-scatter phase alone | see the chunk policy |
 | `TreeAllReduce` | `2 (n - 1)` per stripe, one reduction and one broadcast per edge | the full stripe, totalling `2 (n - 1) S` across the group |
+| `RecursiveReduceScatter`, `RecursiveAllGather` | `n log₂(n)` in one phase | `S / 2^(d + 1)` per exchange, totalling `(n - 1) S` |
+| `RecursiveAllReduce` | `2 n log₂(n)` across both phases | the same exchange sizes, totalling `2 (n - 1) S` |
 | `RingAllReduce` | `2 n (n - 1)` per channel: a reduce-scatter phase, then an all-gather phase | see the chunk policy |
 | `AllToAll` | one per ordered pair `(r, r + k mod n)`, `k` in `1..n-1`: `n (n - 1)` for a uniform all-to-all, fewer when a seeded pair is empty | `floor(S / n)` per pair; seeded sizes from the matrix |
 | `SendRecv` | one, from `sources[0]` to `sources[1]` | `S` |
@@ -289,6 +318,8 @@ A stage keeps a count of its completed predecessors of each kind and starts at t
 
 For a tree stripe, a non-root rank sends up after its local release and all its child reductions arrive. The root broadcasts after the same conditions hold there. Each relay forwards the result when its parent’s broadcast arrives. Sibling sends can start together.
 
+The first recursive exchange at a rank takes that host's entry waits. Each later exchange requires both the previous local send to finish and the previous peer's whole message to arrive. The first gather step of `RecursiveAllReduce` follows this rule using the final scatter exchange. Ranks proceed independently.
+
 For a ring step, the local predecessor is the same rank's previous step on the same channel (for the first all-gather step of `RingAllReduce`, the rank's last reduce-scatter step), and the inbound predecessor is the previous rank's previous step on the same channel. The first step of each channel has no predecessor in the collective: with `after`, it waits for the listed groups' stages at its host; without, it starts at the traffic's `initial_delay`.
 
 Every stage of an all-to-all is a root: a rank's sends start together, at its release by the listed groups at its host. A `SendRecv`'s one stage starts at its sender's release.
@@ -298,6 +329,7 @@ Every stage of an all-to-all is a root: a rank's sends start together, at its re
 A group that lists a collective in its `after` waits, at each host, for the collective's completion there:
 
 - **Trees.** Every local send must complete. On each stripe where the rank has a parent, its broadcast must also arrive. This includes leaves with no result to forward.
+- **Recursive exchanges.** The last local send must finish and the final peer's message must arrive. The last phase is scatter for `RecursiveReduceScatter` and gather for the other two operations.
 - **Rings.** At rank `r`'s host: the acknowledgement that completes `r`'s final stage on each channel (local), and the delivery of the final stage that targets the host on each channel (inbound). With `c` channels that is `c + c` predecessors.
 - **All-to-all.** The acknowledgement of every message the rank sends (local) and the delivery of every message that targets the host (inbound). A seeded rank that sends nothing completes at the all-to-all's release at its host (the groups the all-to-all's own `after` names there) and the delivery of its arrivals; a group listed both by the all-to-all and by the dependent counts once.
 - **Send/receive.** At the sender, the acknowledgement of the message (local); at the receiver, its delivery (inbound). The receiver's next group lists the `SendRecv` as any other predecessor, and the coverage rules of [Host-matched `after`](#host-matched-after) apply at the sender only.
@@ -378,6 +410,8 @@ In the first example, every `forward` stage finishes at 5,000 ns, and each `back
 
 ### Traces
 
+Recursive rows use `recursive_allreduce`, `recursive_reduce_scatter` or `recursive_allgather`, channel policy `recursive`, channel 0 and phase `reduce_scatter` or `allgather`. `step` starts at 1 in each phase. `chunk_offset_bytes` indexes the bit-reversed exchange buffer. The image records `EqualRemainderLast` with a zero remainder.
+
 A tree row has algorithm `tree_allreduce`, channel policy `tree` and phase `reduce` or `broadcast`. Its `step` is the positive cyclic distance to the target, so the destination rank is `(rank + step) % n`.
 
 With Full observation, Scalar and CPU record one row per collective progress event; `collective_transitions_csv` in the executor library serializes them. `stage_kind` is `tcp`, `roce`, `compute`, or `notify`, and `duration_ns` is the compute duration, or a notify's delay (0 on TCP and RoCE rows). `packet_size_bytes` is the MSS on TCP rows and the MTU on RoCE rows; `interval_ns` is 0 on TCP rows and the pacing interval on RoCE rows. A compute row whose inbound predecessor is a RoCE stage carries that queue pair's MTU and pacing interval in the same two columns, so a checker can replay its inbound packets as the Go-back-N frontier even when the predecessor itself is not logged; every other compute row writes 0 in both. Compute rows leave `algorithm` and `collective_phase` empty.
@@ -401,10 +435,11 @@ Metal and CUDA run collectives, compute stages, counted joins and stage notifies
 The compiler and the validator name the rejected field or backend:
 
 ```text
-unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, AllGather, ReduceScatter, AllToAll and SendRecv
+unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv
 unsupported collective flow type `...`; collectives require a reliable transport, flow_type = "TCP" or "RoCE" (a RoCE queue pair is DCQCN with Go-back-N)
 TreeAllReduce requires at least two ranks, paired nonempty tree_channels and a stage count within u32
 TreeAllReduce requires contiguous ranks on each server
+RecursiveAllReduce requires a power-of-two rank count, equal nonempty blocks and a stage count within u32
 SendRecv flow_count must be 2: sources = [sender, receiver]
 AllToAll takes `sources` only: no `sinks`
 TCP collective byte size 2 must be at least flow_count 3

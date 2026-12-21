@@ -7,6 +7,7 @@ mod parked;
 mod partitions;
 mod pfc;
 mod qp;
+mod recursive;
 mod source;
 mod sp;
 mod tcp;
@@ -3429,11 +3430,16 @@ fn validate_collective_partitions(
         })?;
     }
 
-    let mut has_trees = false;
+    let mut check_group_exits = false;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
-            has_trees = true;
+            check_group_exits = true;
             trees::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if crate::recursive::selected(state.shape.algorithm) {
+            check_group_exits = true;
+            recursive::check(image, index, positions, *collective_id, state)?;
             continue;
         }
         partitions::judge(&state.shape, state).map_err(|refusal| {
@@ -3470,7 +3476,7 @@ fn validate_collective_partitions(
             .any(|entry| match collectives.get(&entry.collective_id) {
                 Some(state) => state.shape.chunk_policy != Chunk::Seeded,
                 None => {
-                    !has_trees
+                    !check_group_exits
                         || entry.matrix.experts == 0
                         || entry.matrix.topk > entry.matrix.experts
                         || entry
@@ -3491,7 +3497,7 @@ fn validate_collective_partitions(
                 .to_owned(),
         ));
     }
-    if has_trees {
+    if check_group_exits {
         trees::exits(image, index, &collectives)?;
     }
     Ok(())
@@ -3859,6 +3865,9 @@ fn validate_collective_stage(
         Algorithm::RingAllReduce => {
             matches!(collective.phase, Phase::ReduceScatter | Phase::AllGather)
         }
+        Algorithm::RecursiveAllReduce
+        | Algorithm::RecursiveReduceScatter
+        | Algorithm::RecursiveAllGather => recursive::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
                 && collective.channel_policy == Channels::Tree
@@ -3889,7 +3898,7 @@ fn validate_collective_stage(
                     )
             }
             Channels::Channels => collective.chunk_policy == Chunk::UniformFloor,
-            Channels::AllPairs | Channels::Pair | Channels::Tree => false,
+            Channels::AllPairs | Channels::Pair | Channels::Tree | Channels::Recursive => false,
         })
         && (ring || collective.channel == 0 || collective.algorithm == Algorithm::TreeAllReduce);
     if !consistent {
@@ -3927,6 +3936,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if crate::recursive::selected(collective.algorithm) {
+        return if recursive::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the prior exchange after establishing the admitted depth.
+            Ok(())
+        };
+    }
     // The tree check needs every channel's positions to recover the node layout.
     if collective.algorithm == Algorithm::TreeAllReduce {
         return Ok(());
@@ -4210,6 +4227,12 @@ fn inbound_frontier(
     host_inbound_frontier(state, predecessor.generator)
 }
 
+/// A blocked timer has no due time yet. Its progress record still needs the
+/// full delay when a predecessor releases it, even past the simulation stop.
+fn notify_duration_fits(lead: u64, lane: u64) -> bool {
+    lead != 0 && lead.checked_add(lane).is_some()
+}
+
 /// Generator and timer invariants of a stage notify.
 ///
 /// The generator is a constant timer of the stage's chunk: `interval_ns` is the sender's lead (at
@@ -4237,7 +4260,7 @@ fn validate_notify_timer(
     let emission = generator.next_emission;
     let fired = emission.status == GeneratorStatus::Finished;
     if flow_index.notify_lane(flow.source, flow.target) != Some(constant.first_departure_ns)
-        || constant.interval_ns == 0
+        || !notify_duration_fits(constant.interval_ns, constant.first_departure_ns)
         || constant.packet_size_bytes != chunk
         || constant.termination != GeneratorTermination::Bytes(chunk)
         || (generator.packets_emitted, generator.bytes_emitted)
@@ -4435,9 +4458,13 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// a ring's final step of its last phase, any all-to-all pair, the send of a send/recv.
+/// The final exchange of a ring or recursive group, any all-to-all pair, or a send/recv.
+/// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
+        crate::CollectiveAlgorithm::RecursiveAllReduce
+        | crate::CollectiveAlgorithm::RecursiveReduceScatter
+        | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
         crate::CollectiveAlgorithm::AllToAll
         | crate::CollectiveAlgorithm::SendRecv
         | crate::CollectiveAlgorithm::TreeAllReduce => true,

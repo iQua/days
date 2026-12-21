@@ -61,6 +61,7 @@ pub mod partition;
 pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod planner_capacity;
+pub mod recursive;
 mod roce;
 pub mod safe_horizon;
 pub mod scalar;

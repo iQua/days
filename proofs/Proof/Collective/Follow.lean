@@ -1,5 +1,6 @@
 import Proof.Collective.Ranks
 import Proof.Collective.Resolution
+import Proof.Recursive.Volume
 
 /-! The walk over an `after` list (`entries::follow`, `follow_one`, `completion`) against a
 list model, by induction on a fuel above the depths of the listed parents. Only parents
@@ -147,6 +148,19 @@ structure TreeCompletion (q : Group) (C : CollectiveSpec.Collective) (key : Key)
       Out ordOf (foldL d st.1 (treeSentAt q.name C rank.val),
         foldI d st.2 (treeReceivedAt q.name C rank.val)) res
 
+/-- A recursive predecessor contributes exactly its last exchange, with
+the same deduplication and checked sum as every other predecessor. -/
+structure RecursiveCompletion (q : Group) (C : CollectiveSpec.Collective) (key : Key)
+    (op : RecursiveSpec.Op) : Prop where
+  fits : (RecursiveSpec.Profile.mk op C.n C.total).fits = true
+  run : 2 ≤ C.n → ∀ {ordOf : String → U64} {P : Plan}, Inj ordOf (KeyOk P) →
+    ∀ rank : U32, rank.val < C.n → OwnOk P q C rank.val →
+    ∀ (d : Bool) (st : St) (w : Waits), Rel ordOf st w → StOk P st →
+    st.1.length + 1 < Usize.max → st.2.length + 1 < Usize.max →
+    ∃ res, scenario.compile.recursive.completion key (ordOf q.name) rank d w = ok res ∧
+      Out ordOf (foldL d st.1 (sentAt q.name C rank.val),
+        foldI d st.2 (receivedAt q.name C rank.val)) res
+
 /-- What the boundary returns for a collective `q`: its key and layout, as admitted. -/
 structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout : Layout)
     (S : U64) : Prop where
@@ -158,6 +172,7 @@ structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout
   pairs : C.algorithm = .allToAll → AllToAllProof.vals (alloc.vec.Vec.deref layout.pair_bytes) = C.pairs
   square : C.algorithm = .allToAll → C.pairs.length = C.n * C.n
   tree : C.algorithm = .treeAllReduce → TreeCompletion q C key
+  recursive : ∀ op, C.algorithm = .recursive op → RecursiveCompletion q C key op
 
 /-- The groups boundary's contract: names and membership answer by value, the rank tables'
 hosts are the plan's, a name gives its group's ordinal in its table (distinct within a kind),
@@ -583,6 +598,11 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
       have tot : C.total = S.val := by rw [hco.spec]; rfl
       simp only [foldL, foldI]
       rw [tot]; exact hout
+  | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather =>
+    have ht : ∃ op, C.algorithm = .recursive op := by rw [hCa, ha]; exact ⟨_, rfl⟩
+    obtain ⟨op, hop⟩ := ht
+    rw [notA (by rw [hop]; simp)]
+    exact (hco.recursive op hop).run hn2 hinj rank hr hown d st w hrel hst (by omega) (by omega)
   | TreeAllReduce =>
     have ht : C.algorithm = .treeAllReduce := by rw [hCa, ha]; rfl
     rw [notA (by rw [ht]; decide)] at roomL roomI ⊢
@@ -729,6 +749,18 @@ private theorem treeStageOk {P : Plan} {q : Group} (hq : q ∈ P)
     split <;> omega
   · exact Nat.lt_trans (Nat.mod_lt _ (show 0 < C.n by omega)) (show C.n < 2 ^ 32 by omega)
 
+private theorem recursiveStageOk {P : Plan} {q : Group} (hq : q ∈ P)
+    {C : CollectiveSpec.Collective} (hk : q.kind = .collective C) {op : RecursiveSpec.Op}
+    (hn : C.n ≤ 2 ^ 31) {e : RecursiveSpec.Edge}
+    (he : e ∈ RecursiveSpec.edges ⟨op, C.n, C.total⟩) :
+    KeyOk P (.stage q.name (recursivePosition e)) := by
+  obtain ⟨_, hr, _, hs⟩ := RecursiveSpec.mem_edges.mp he
+  change e.rank < C.n at hr
+  change e.step ≤ C.n.log2 at hs
+  have hlog := Nat.log2_le_self C.n
+  exact stageOk hq C hk _ (by simp [recursivePosition]) (by simp only [recursivePosition]; omega)
+    (by simp only [recursivePosition]; omega)
+
 /-- A collective's own completion keys at a rank are keys of the plan. -/
 theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Collective}
     (hk : q.kind = .collective C) {key : Key} {layout : Layout} {S : U64}
@@ -758,6 +790,15 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
           exact treeStageOk hq hk ht hn _ hlt hr
       · obtain ⟨child, hc, rfl⟩ := List.mem_map.mp hdown
         exact treeStageOk hq hk ht hn _ hlt (List.mem_range.mp (List.mem_filter.mp hc).1)
+    · rename_i op hop
+      have hf := (hco.recursive op hop).fits
+      unfold recursiveSentAt at hm
+      by_cases h : (RecursiveSpec.Profile.mk op C.n C.total).depth = 0
+      · simp [RecursiveSpec.last, h] at hm
+      obtain ⟨a, b, hl, ha, _⟩ := RecursiveSpec.last_pair hf hr (Nat.pos_of_ne_zero h)
+      simp [hl] at hm
+      subst k
+      exact recursiveStageOk hq hk hn ha
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hm
       simp at hkk
       exact stageOk hq C hk _ (by simp; omega) (by simp; omega) (by simp; omega)
@@ -781,6 +822,15 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
       · simp at he
       · obtain rfl := List.mem_singleton.mp he
         exact treeStageOk hq hk ht hn _ (List.mem_range.mp hch) hr
+    · rename_i op hop
+      have hf := (hco.recursive op hop).fits
+      unfold recursiveReceivedAt at hmm
+      by_cases h : (RecursiveSpec.Profile.mk op C.n C.total).depth = 0
+      · simp [RecursiveSpec.last, h] at hmm
+      obtain ⟨a, b, hl, _, hb, _⟩ := RecursiveSpec.last_pair hf hr (Nat.pos_of_ne_zero h)
+      simp [hl] at hmm
+      subst m
+      exact recursiveStageOk hq hk hn hb
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hmm
       simp at hkk
       have hp : CollectiveSpec.prev (C.rings.getD kk []) C.n r < C.n :=
