@@ -13,6 +13,7 @@ mod qp;
 mod recursive;
 mod source;
 mod sp;
+mod stages;
 mod tcp;
 mod trees;
 mod wfq;
@@ -973,10 +974,12 @@ const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u
 /// why `HostState`'s `Debug` rendering, and with it every image and result fingerprint, prints the
 /// records inline and not the table.
 fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError> {
-    for (slot, state) in image.host_states.iter().enumerate() {
-        if state.stages_are_canonical() {
-            continue;
-        }
+    if let Some((slot, state)) = image
+        .host_states
+        .iter()
+        .enumerate()
+        .find(|(_, state)| !state.stages_are_canonical())
+    {
         return Err(ValidationError::new(
             if state.stages.len() == state.generators.len() {
                 format!(
@@ -3363,23 +3366,14 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
     let mut operations = BTreeSet::new();
     for state in &image.host_states {
         for stage in state.stages.iter().flatten() {
-            operations.insert(match stage.role {
-                crate::StageRole::Collective(identity) => {
-                    crate::StageOperation::Collective(identity.collective_id)
-                }
-                crate::StageRole::Compute(compute) => {
-                    crate::StageOperation::Compute(compute.compute_id)
-                }
-            });
+            operations.insert(stages::operation(stage.role));
         }
     }
-    if streams
-        .windows(2)
-        .any(|pair| pair[0].operation >= pair[1].operation)
-        || streams
-            .iter()
-            .any(|entry| entry.stream == 0 || !operations.contains(&entry.operation))
-    {
+    let mut entries = streams.iter();
+    if !stages::streams(|| {
+        let entry = *entries.next()?;
+        Some((entry, operations.contains(&entry.operation)))
+    }) {
         return Err(ValidationError::new(
             "stage streams must name existing stage groups, ascending, on streams other than 0"
                 .to_owned(),
@@ -4078,10 +4072,7 @@ fn validate_stage_dependencies<'a>(
     for predecessors in [dependencies.local, dependencies.inbound] {
         if let crate::StagePredecessors::Join { count, .. } = predecessors {
             let run = predecessors.join_run(&image.stage_joins);
-            if count < 2
-                || run.len() != count as usize
-                || run.windows(2).any(|pair| pair[0] >= pair[1])
-            {
+            if !stages::join(count, run.len(), run.is_sorted_by(|a, b| a < b)) {
                 return Err(ValidationError::new(format!(
                     "flow {:?} stage join is not a strictly ascending run of at least two stage_joins entries",
                     flow.id
@@ -4090,93 +4081,83 @@ fn validate_stage_dependencies<'a>(
         }
     }
     let mut inline = InlinePredecessors::default();
-    let mut local_finished = 0_u32;
-    for id in dependencies.local.iter(&image.stage_joins) {
-        let local = flow_index
-            .generator_for_flow(image, id)
-            .filter(|candidate| {
-                candidate.stage.is_some()
-                    && candidate.flow != flow.id
-                    && flow_source(image, candidate.flow) == Some(flow.source)
-            })
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} local predecessor {id:?} is not a stage on its host",
-                    flow.id
-                ))
-            })?;
-        if local.next_emission.status == GeneratorStatus::Finished {
-            local_finished += 1;
-        }
-        if dependencies.local.one().is_some() {
-            inline.local = Some(local);
-        }
-    }
-    if dependencies.local_completed != local_finished {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage local completion count {} disagrees with predecessor state ({} finished)",
-            flow.id, dependencies.local_completed, local_finished
-        )));
-    }
-    let mut required = 0_u64;
-    let mut frontiers = 0_u64;
-    for id in dependencies.inbound.iter(&image.stage_joins) {
-        let inbound = flow_index
-            .generator_for_flow(image, id)
-            .filter(|candidate| {
-                collective_identity(*candidate).is_some()
-                    && self::flow(image, candidate.flow)
-                        .is_some_and(|predecessor| predecessor.target == flow.source)
-            })
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} inbound predecessor {id:?} is not a collective stage delivering to its host",
-                    flow.id
-                ))
-            })?;
-        let total = delivered_total_bytes(inbound).ok_or_else(|| {
-            ValidationError::new(format!(
+    let invalid = |fault| {
+        use stages::Fault::*;
+        ValidationError::new(match fault {
+            Local(id) => format!(
+                "flow {:?} local predecessor {id:?} is not a stage on its host",
+                flow.id
+            ),
+            Completed(n) => format!(
+                "flow {:?} stage local completion count {} disagrees with predecessor state ({n} finished)",
+                flow.id, dependencies.local_completed
+            ),
+            Inbound(id) => format!(
+                "flow {:?} inbound predecessor {id:?} is not a collective stage delivering to its host",
+                flow.id
+            ),
+            Transport(id) => format!(
                 "flow {:?} inbound predecessor {id:?} is not a TCP, RoCE or stage-notify stage",
                 flow.id
-            ))
-        })?;
-        let frontier = inbound_frontier(image, state, inbound).ok_or_else(|| {
-            ValidationError::new(format!(
+            ),
+            Receiver(id) => format!(
                 "flow {:?} inbound predecessor {id:?} has no receiver on its host",
                 flow.id
-            ))
-        })?;
-        required = required.checked_add(total).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} inbound byte requirement exceeds u64",
+            ),
+            RequirementOverflow => {
+                format!("flow {:?} inbound byte requirement exceeds u64", flow.id)
+            }
+            FrontierOverflow => format!("flow {:?} inbound byte count exceeds u64", flow.id),
+            Requirement(required) => format!(
+                "flow {:?} stage inbound requirement {} is not its predecessors' {required} bytes",
+                flow.id, dependencies.inbound_predecessor_bytes
+            ),
+            Frontier(frontiers) => format!(
+                "flow {:?} stage inbound bytes {} disagree with the in-order frontiers {frontiers} of its inbound predecessors",
+                flow.id, dependencies.inbound_bytes_received
+            ),
+            Release => format!(
+                "flow {:?} stage release flag disagrees with its prerequisites",
                 flow.id
-            ))
-        })?;
-        frontiers = frontiers.checked_add(frontier).ok_or_else(|| {
-            ValidationError::new(format!("flow {:?} inbound byte count exceeds u64", flow.id))
-        })?;
-        if dependencies.inbound.one().is_some() {
-            inline.inbound = Some(inbound);
+            ),
+        })
+    };
+    let mut local = dependencies.local.iter(&image.stage_joins);
+    stages::locals(flow.id, flow.source, dependencies.local_completed, || {
+        let id = local.next()?;
+        let candidate = flow_index.generator_for_flow(image, id);
+        if dependencies.local.one().is_some() {
+            inline.local = candidate;
         }
-    }
-    if dependencies.inbound_predecessor_bytes != required {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage inbound requirement {} is not its predecessors' {required} bytes",
-            flow.id, dependencies.inbound_predecessor_bytes
-        )));
-    }
-    if dependencies.inbound_bytes_received != frontiers {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage inbound bytes {} disagree with the in-order frontiers {frontiers} of its inbound predecessors",
-            flow.id, dependencies.inbound_bytes_received
-        )));
-    }
-    if stage.activated != dependencies.prerequisites_complete() {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage release flag disagrees with its prerequisites",
-            flow.id
-        )));
-    }
+        Some((
+            id,
+            candidate.map(|candidate| stages::Local {
+                flow: candidate.flow,
+                source: flow_source(image, candidate.flow),
+                stage: candidate.stage.is_some(),
+                finished: candidate.next_emission.status == GeneratorStatus::Finished,
+            }),
+        ))
+    })
+    .map_err(invalid)?;
+    let mut inbound = dependencies.inbound.iter(&image.stage_joins);
+    stages::inbound(flow.source, stage, || {
+        let id = inbound.next()?;
+        let candidate = flow_index.generator_for_flow(image, id);
+        if dependencies.inbound.one().is_some() {
+            inline.inbound = candidate;
+        }
+        Some((
+            id,
+            candidate.map(|p| stages::Inbound {
+                target: self::flow(image, p.flow).map(|f| f.target),
+                collective: collective_identity(p).is_some(),
+                total: delivered_total_bytes(p),
+                frontier: inbound_frontier(image, state, p),
+            }),
+        ))
+    })
+    .map_err(invalid)?;
     Ok(inline)
 }
 

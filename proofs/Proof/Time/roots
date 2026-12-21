@@ -289,3 +289,16 @@ fel::ScalarFutureEvents::remove_superseded_timer
 fel::ScalarFutureEvents::peek_min_time_ns
 fel::ScalarFutureEvents::pop_hot
 scalar::load_events
+image::canonical_stages
+validate::stages::operation
+validate::stages::streams
+validate::stages::join
+validate::stages::locals
+validate::stages::inbound
+stage_index::slot_mut
+stage_index::mark_active
+scalar::stage::take
+scalar::stage::activate
+scalar::stage::finish_progress
+scalar::stage::start_roce
+scalar::stage::append_progress

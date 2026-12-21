@@ -550,19 +550,10 @@ impl PendingCauses {
             self.sorted = true;
         }
         let start = self.by_flow.partition_point(|(key, _)| *key < flow);
-        let mut examined = 1_usize;
-        for &(key, position) in &self.by_flow[start..] {
-            if key != flow {
-                break;
-            }
-            if let Some(cause) = self.causes[position].take() {
-                probe.note(examined);
-                return Some(cause);
-            }
-            examined += 1;
-        }
+        let mut suffix = self.by_flow[start..].iter().copied();
+        let (cause, examined) = stage::take(&mut self.causes, flow, || suffix.next());
         probe.note(examined);
-        None
+        cause
     }
 
     fn into_remaining(
