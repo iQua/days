@@ -101,57 +101,98 @@ pub(crate) fn seed_packets(
     image: &SimulationImage,
     packets: impl IntoIterator<Item = PacketDescriptor>,
 ) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    let mut segments = TcpSegmentLedger::new();
-    for packet in packets {
-        seed_segment(&mut segments, packet)?;
+    let mut packets = packets.into_iter();
+    let mut generators = image.host_states.iter().flat_map(|state| &state.generators);
+    seed(|| packets.next(), || generators.next())
+}
+
+/// The outer map owns one ordered segment queue per flow.
+pub(crate) trait Flows {
+    type Queue: Segments;
+    fn new() -> Self;
+    fn is_empty(&self) -> bool;
+    fn queue(&self, flow: FlowId) -> Option<&Self::Queue>;
+    fn queue_mut(&mut self, flow: FlowId) -> Option<&mut Self::Queue>;
+    fn queue_or_default(&mut self, flow: FlowId) -> &mut Self::Queue;
+    fn remove_flow(&mut self, flow: FlowId);
+}
+
+impl Flows for TcpSegmentLedger {
+    type Queue = BTreeMap<u64, PacketDescriptor>;
+    fn new() -> Self {
+        BTreeMap::new()
     }
-    normalize_image(&mut segments, image)?;
+    fn is_empty(&self) -> bool {
+        BTreeMap::is_empty(self)
+    }
+    fn queue(&self, flow: FlowId) -> Option<&Self::Queue> {
+        self.get(&flow)
+    }
+    fn queue_mut(&mut self, flow: FlowId) -> Option<&mut Self::Queue> {
+        self.get_mut(&flow)
+    }
+    fn queue_or_default(&mut self, flow: FlowId) -> &mut Self::Queue {
+        self.entry(flow).or_default()
+    }
+    fn remove_flow(&mut self, flow: FlowId) {
+        self.remove(&flow);
+    }
+}
+
+/// Both whole-image and owner-local import use the same ordered passes.
+fn seed<'a, L: Flows>(
+    mut packet: impl FnMut() -> Option<PacketDescriptor>,
+    generator: impl FnMut() -> Option<&'a crate::FlowGeneratorState>,
+) -> Result<L, TcpSegmentConflict> {
+    let mut segments = L::new();
+    while let Some(p) = packet() {
+        seed_segment(&mut segments, p)?;
+    }
+    normalize_image(&mut segments, generator)?;
     Ok(segments)
 }
 
-fn normalize_image(
-    segments: &mut TcpSegmentLedger,
-    image: &SimulationImage,
+fn normalize_image<'a>(
+    segments: &mut impl Flows,
+    mut generator: impl FnMut() -> Option<&'a crate::FlowGeneratorState>,
 ) -> Result<(), TcpSegmentConflict> {
-    // `acknowledge_segments` is a total no-op on a flow the ledger does not carry, so an empty
-    // ledger cannot be changed by any generator. Skipping the whole-image generator walk in that
-    // case keeps the per-LP seeding of a TCP-free image out of `O(nodes x generators)`.
+    // Do not scan all generators per LP on TCP-free images.
     if segments.is_empty() {
         return Ok(());
     }
-    for generator in image.host_states.iter().flat_map(|state| &state.generators) {
-        if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
-            acknowledge_segments(segments, generator.flow, tcp.highest_ack)?;
+    while let Some(g) = generator() {
+        if let FlowGeneratorKind::Tcp(tcp) = g.kind {
+            acknowledge_segments(segments, g.flow, tcp.highest_ack)?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn seed_segment(
-    segments: &mut TcpSegmentLedger,
+    segments: &mut impl Flows,
     packet: PacketDescriptor,
 ) -> Result<(), TcpSegmentConflict> {
     let PacketKind::TcpData(header) = packet.kind else {
         return Ok(());
     };
     record(
-        segments.entry(packet.flow).or_default(),
+        segments.queue_or_default(packet.flow),
         packet,
         header.sequence,
     )
 }
 
 pub(crate) fn acknowledge_segments(
-    segments: &mut TcpSegmentLedger,
+    segments: &mut impl Flows,
     flow: FlowId,
     acknowledgment: u64,
 ) -> Result<(), TcpSegmentConflict> {
-    let Some(flow_segments) = segments.get_mut(&flow) else {
+    let Some(flow_segments) = segments.queue_mut(flow) else {
         return Ok(());
     };
     acknowledge(flow_segments, flow, acknowledgment)?;
     if flow_segments.is_empty() {
-        segments.remove(&flow);
+        segments.remove_flow(flow);
     }
     Ok(())
 }
@@ -159,6 +200,7 @@ pub(crate) fn acknowledge_segments(
 /// The ordered-map operations one flow's segment ledger needs, keyed by sequence number.
 /// `BTreeMap` supplies them; the proofs assume this contract (`Proof/Tcp/ASSUMPTIONS.md`).
 pub(crate) trait Segments {
+    fn is_empty(&self) -> bool;
     /// Remove and return the entries at or after `sequence`.
     fn split_off(&mut self, sequence: u64) -> Self;
     /// Remove and return the entry with the greatest sequence.
@@ -172,6 +214,9 @@ pub(crate) trait Segments {
 }
 
 impl Segments for BTreeMap<u64, PacketDescriptor> {
+    fn is_empty(&self) -> bool {
+        BTreeMap::is_empty(self)
+    }
     #[inline]
     fn split_off(&mut self, sequence: u64) -> Self {
         BTreeMap::split_off(self, &sequence)

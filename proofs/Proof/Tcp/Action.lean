@@ -1,0 +1,220 @@
+import Proof.Tcp.HostBase
+import Proof.Tcp.Bridge
+
+/-! The host's three decisions on a cumulative ACK. The logged input
+includes the pre-update flight and the actually credited prefix, even when
+the wire ACK claims more. Only progress restarts the estimator. -/
+
+namespace TcpProof.Host
+
+open Aeneas Aeneas.Std Result RustTime TcpHost TcpSpec
+
+set_option maxHeartbeats 900000
+
+abbrev Action := scalar.tcp.Action
+abbrev AckHeader := image.TcpAckHeader
+abbrev Controller := tcp.TcpCongestionControl
+
+def input : scalar.TcpTransitionInput → Input
+  | .NewAck b r f k => .progress b.val r.val f.val k.val
+  | .DuplicateAck f k => .duplicate f.val k.val
+  | .Timeout f k => .expiry f.val k.val
+
+def estimator (s : Sender) : Estimator := ⟨s.srtt_ns.val, s.rtt_var_ns.val⟩
+
+def duplicates : Control → ℕ
+  | .reno s => s.dupacks
+  | .cubic s => s.dupacks
+
+def update (s : Sender) (now : ℕ) : Option Input → Control × Bool
+  | none => (controlOf s.control, false)
+  | some i => reaction (controlOf s.control) now i
+
+def response (s : Sender) (now : ℕ) (i : Option Input) : Response :=
+  let (c, entered) := update s now i
+  respond s.highest_ack.val s.total_bytes.val entered c.phase c.recover i
+
+def onAck (s : Sender) (h : AckHeader) (now : U64) : Option Input :=
+  TcpHost.feedback s.highest_ack.val s.next_sequence.val h.acknowledgment.val
+    now.val h.echoed_sent_time_ns.val
+
+/-- Fields untouched by controller feedback. -/
+structure Frame (s t : Sender) : Prop where
+  total : t.total_bytes = s.total_bytes
+  mss : t.mss_bytes = s.mss_bytes
+  ackSize : t.ack_size_bytes = s.ack_size_bytes
+  next : t.next_sequence = s.next_sequence
+  last : t.last_attempt = s.last_attempt
+  generation : t.timer_generation = s.timer_generation
+
+def History (s t : Sender) : Option Input → Prop
+  | none => t = s
+  | some (.progress _ sample _ ack) =>
+    t.highest_ack.val = ack ∧ t.duplicate_acks.val = 0 ∧
+    t.recovery_high_sequence.val = (controlOf t.control).recover ∧
+    estimator t = (estimator s).sample sample ∧ t.rto_ns.val = (estimator t).rto
+  | some (.duplicate ..) =>
+    t.highest_ack = s.highest_ack ∧ t.duplicate_acks.val = duplicates (controlOf t.control) ∧
+    estimator t = estimator s ∧ t.rto_ns = s.rto_ns
+  | some (.expiry ..) => False
+
+structure ActionResult (s t : Sender) (a : Action) (now : ℕ) (i : Option Input) : Prop where
+  state : Valid t
+  frame : Frame s t
+  ctrl : controlOf t.control = (update s now i).1
+  detail : History s t i
+  high : i = some (.duplicate s.bytes_in_flight.val s.next_sequence.val) →
+    t.recovery_high_sequence =
+      (if (update s now i).2 then s.next_sequence else s.recovery_high_sequence)
+  row : a.input.map input = i
+  retry : a.retry.map UScalar.val = (response s now i).retry
+  fill : a.fill = (response s now i).fill
+  cancel : a.superseded = (if (response s now i).cancel then s.active_timer else none)
+  timer : t.active_timer = (if (response s now i).cancel then none else s.active_timer)
+
+theorem phase_get (c : Controller) :
+    ∃ p, c.phase = ok p ∧ phaseOf p = (controlOf c).phase := by
+  cases c with
+  | Reno s => exact ⟨s.phase, rfl, rfl⟩
+  | Cubic s => exact ⟨s.phase, rfl, rfl⟩
+
+theorem high_get (c : Controller) :
+    ∃ k, c.recovery_high_sequence = ok k ∧ k.val = (controlOf c).recover := by
+  cases c with
+  | Reno s => exact ⟨s.recovery_high_sequence, rfl, rfl⟩
+  | Cubic s => exact ⟨s.recovery_high_sequence, rfl, rfl⟩
+
+theorem dup_get (c : Controller) :
+    ∃ d, c.duplicate_acks = ok d ∧ d.val = duplicates (controlOf c) := by
+  cases c with
+  | Reno s => exact ⟨s.duplicate_acks, rfl, rfl⟩
+  | Cubic s => exact ⟨s.duplicate_acks, rfl, rfl⟩
+
+theorem set_preserves (c r : Controller) (hi : U64) (h : c.set_recovery_high_sequence hi = ok r) :
+    duplicates (controlOf c) = duplicates (controlOf r) := by
+  cases c <;> simp only [tcp.TcpCongestionControl.set_recovery_high_sequence, ok.injEq] at h <;>
+    subst r <;> rfl
+
+theorem then_some (b : Bool) (n : U64) :
+    core.bool.Bool.then_some b n = ok (if b then some n else none) := by cases b <;> rfl
+
+def credit (s : Sender) (ack now echo : U64) : Input :=
+  .progress (ack.val - s.highest_ack.val) (max (now.val - echo.val) 1)
+    (s.next_sequence.val - s.highest_ack.val) ack.val
+
+theorem progress (s : Sender) (ack now echo : U64) (v : Valid s)
+    (lo : s.highest_ack.val < ack.val) (hi : ack.val ≤ s.next_sequence.val) :
+    ∃ a t, scalar.tcp.progress s ack now echo = ok (a,t) ∧
+      ActionResult s t a now.val (some (credit s ack now echo)) := by
+  let sample := core.cmp.impls.OrdU64.max (core.num.U64.saturating_sub now echo) 1#u64
+  have sv : sample.val = max (now.val - echo.val) 1 := by
+    unfold sample; rw [core.cmp.impls.OrdU64.max_val, sat_sub_val]; rfl
+  obtain ⟨bytes, sub, bv, _⟩ := Protocols.success
+    (U64.sub_spec (x := ack) (y := s.highest_ack) (le_of_lt lo))
+  obtain ⟨rto, srtt, variance, updateRTT, est, rv⟩ := rto_refines s.srtt_ns s.rtt_var_ns sample
+  obtain ⟨ctrl, run, ctl⟩ := new_ack_refines s.control bytes now sample s.bytes_in_flight ack v.control.1
+  obtain ⟨k, high, kv⟩ := high_get ctrl
+  obtain ⟨p, phase, pv⟩ := phase_get ctrl
+  have vc := Control.newAck_valid v.control bytes.val now.val sample.val ack.val
+  rw [← ctl] at vc
+  have flight :
+      (core.num.U64.saturating_sub s.bytes_in_flight bytes).val = s.next_sequence.val - ack.val := by
+    rw [sat_sub_val, bv, v.flight]; omega
+  simp only [scalar.tcp.progress, sub, lift, bind_ok]
+  rewrite [updateRTT]
+  dsimp only [sample] at run
+  simp only [bind_ok, uncurry, run, high, phase, phase_eq_ok, show phaseOf .FastRecovery = .recovery by rfl, decide_eq_true_eq,
+    core.option.Option.take]
+  have cond : (if phaseOf p = .recovery then ok (decide (ack < k)) else ok false) =
+      ok (decide (phaseOf p = .recovery ∧ ack.val < k.val)) := by
+    split <;> simp_all only [UScalar.lt_equiv, false_and, true_and, decide_false]
+  rewrite [cond]
+  simp only [bind_ok, then_some, decide_eq_true_eq]
+  refine ⟨_, _, rfl, ?_⟩
+  refine ⟨⟨hi, v.sent, flight, v.mss, vc⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    ?_, ?_, by simp [credit], ?_, ?_, ?_, rfl, rfl⟩
+  · simp only [credit, update, reaction, ← bv, ← sv, ctl]
+  · simp only [credit, History, estimator, ← sv, zero_val, kv, est, rv, and_self]
+  · unfold sample at sv
+    simp only [Option.map_some, input, credit, bv, sv, v.flight]
+  · simp only [credit, response, update, reaction, respond, ← bv, ← sv, ← ctl, pv, kv]
+    split_ifs <;> rfl
+  · simp only [credit, response, respond, UScalar.lt_equiv]
+
+def repeatInput (s : Sender) : Input :=
+  .duplicate (s.next_sequence.val - s.highest_ack.val) s.next_sequence.val
+
+theorem duplicate (s : Sender) (now : U64) (v : Valid s) :
+    ∃ a t, scalar.tcp.duplicate s now = ok (a,t) ∧
+      ActionResult s t a now.val (some (repeatInput s)) := by
+  obtain ⟨b, c, c', run, reset, eq⟩ :=
+    dup_ack_refines s.control s.bytes_in_flight now s.next_sequence v.control.1
+  obtain ⟨d, get, dv⟩ := dup_get c
+  have valid := Control.dupAck_valid v.control s.bytes_in_flight.val s.next_sequence.val (le_refl _)
+  rw [← eq] at valid
+  have inputEq : repeatInput s = .duplicate s.bytes_in_flight.val s.next_sequence.val := by
+    rw [v.flight]; rfl
+  have result : update s now.val (some (repeatInput s)) = (controlOf c', b) := by
+    rw [inputEq]; exact eq.symm
+  simp only [scalar.tcp.duplicate, run, bind_ok, uncurry, get, then_some]
+  cases b with
+  | true =>
+    simp only [↓reduceIte] at reset ⊢
+    simp only [reset, bind_ok, uncurry, core.option.Option.take]
+    refine ⟨_, _, rfl, ?_⟩
+    refine ⟨⟨v.ack, v.sent, v.flight, v.mss, valid⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+      by rw [result], ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · exact ⟨rfl, dv.trans (set_preserves c c' _ reset), rfl, rfl⟩
+    · simp only [result, ↓reduceIte, implies_true]
+    · exact congrArg some inputEq.symm
+    all_goals
+      simp only [response, result]
+      simp only [repeatInput, respond, Bool.not_true, Bool.false_and, ↓reduceIte, Option.map_some]
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, ok.injEq] at reset
+    subst c'
+    obtain ⟨p, phase, pv⟩ := phase_get c
+    simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, uncurry, phase, phase_eq_ok]
+    refine ⟨_, _, rfl, ?_⟩
+    refine ⟨⟨v.ack, v.sent, v.flight, v.mss, valid⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+      by rw [result], ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · exact ⟨rfl, dv, rfl, rfl⟩
+    · simp only [result, Bool.false_eq_true, ↓reduceIte, implies_true]
+    · exact congrArg some inputEq.symm
+    all_goals
+      simp only [response, result]
+      simp only [repeatInput, respond, Bool.false_eq_true, ↓reduceIte, Option.map_none, Bool.not_false,
+        Bool.true_and, pv, show phaseOf .FastRecovery = .recovery by rfl]
+    cases (controlOf c).phase <;> rfl
+
+theorem acknowledge (s : Sender) (h : AckHeader) (now : U64) (v : Valid s) :
+    ∃ a t, scalar.tcp.acknowledge s h now = ok (a,t) ∧
+      ActionResult s t a now.val (onAck s h now) := by
+  let k := core.cmp.impls.OrdU64.min h.acknowledgment s.next_sequence
+  have kv : k.val = min h.acknowledgment.val s.next_sequence.val :=
+    core.cmp.impls.OrdU64.min_val _ _
+  have hi : k.val ≤ s.next_sequence.val := by rw [kv]; exact min_le_right _ _
+  have sent := v.sent
+  have ack := v.ack
+  have flight := v.flight
+  simp only [scalar.tcp.acknowledge, lift, bind_ok, onAck, TcpHost.feedback, gt_iff_lt,
+    UScalar.lt_equiv, UScalar.eq_equiv, bne_iff_ne, ne_eq, zero_val, core.cmp.impls.OrdU64.min_val]
+  by_cases lo : s.highest_ack.val < k.val
+  · have adv := progress s k now h.echoed_sent_time_ns v lo hi
+    rw [kv] at lo
+    simp only [lo, ↓reduceIte]
+    simpa only [credit, kv] using adv
+  · rw [kv] at lo
+    by_cases dup : min h.acknowledgment.val s.next_sequence.val = s.highest_ack.val ∧ s.highest_ack.val < s.next_sequence.val
+    · have lt : s.highest_ack.val < s.total_bytes.val := by omega
+      have ne : s.bytes_in_flight.val ≠ 0 := by omega
+      simp only [dup.1, dup.2, lt, ne, and_self, not_false_eq_true, lt_self_iff_false, ↓reduceIte]
+      exact duplicate s now v
+    · have ignore : ActionResult s s ⟨none, none, false, none⟩ now.val none :=
+        ⟨v, ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩, rfl, rfl, by simp, rfl, rfl, rfl, rfl, rfl⟩
+      refine ⟨⟨none, none, false, none⟩, s, ?_, ?_⟩
+      · split_ifs <;> first | rfl | omega
+      · simp only [lo, dup, ↓reduceIte]
+        exact ignore
+
+end TcpProof.Host
