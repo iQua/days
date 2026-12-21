@@ -360,6 +360,9 @@ pub(super) fn completion<G: Groups>(
         | CollectiveAlgorithm::RecursiveAllGather => {
             super::recursive::completion(semantic, ordinal, rank, dedup, waits)
         }
+        CollectiveAlgorithm::Broadcast => {
+            super::broadcast::completion(semantic, ordinal, rank, dedup, waits)
+        }
         CollectiveAlgorithm::HierarchicalAllReduce => {
             super::hierarchy::completion(semantic, ordinal, rank, dedup, waits)
         }

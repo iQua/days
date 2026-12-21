@@ -25,6 +25,7 @@ def algP : image.CollectiveAlgorithm → CollectiveSpec.Algorithm
   | .RecursiveReduceScatter => .recursive .reduceScatter
   | .RecursiveAllGather => .recursive .allGather
   | .HierarchicalAllReduce => .hierarchy
+  | .Broadcast => .broadcast
 
 def phaseP : image.CollectivePhase → CollectiveSpec.Phase
   | .ReduceScatter => .reduceScatter
@@ -509,7 +510,7 @@ theorem judge_spec {T : Type} (SI : validate.partitions.Summary T) (s : T) {g : 
   have h2' : n.val ≤ 2 ^ 31 := by omega
   have hlt : ∀ x ∈ g.owned, x.1 < n.val := fun x hx => by rw [nv]; exact hk.below x hx
   cases hal : shape.algorithm
-  case TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce => simp [hal, algP, CollectiveSpec.Algorithm.standard] at hstd
+  case TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce | Broadcast => simp [hal, algP, CollectiveSpec.Algorithm.standard] at hstd
   case AllToAll =>
     simp only [bind_ok, uncurry_apply_pair]
     obtain ⟨r, hr, rv⟩ := all_to_all_spec SI s hS shape n shape.declared_total_bytes h2 h2'

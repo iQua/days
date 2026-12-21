@@ -82,10 +82,18 @@ abbrev Plan := List Group
 /-- The group named `name`. -/
 def find (P : Plan) (name : String) : Option Group := P.find? (·.name = name)
 
-/-- Where a group starts: a send/recv at its sender, every other group at all its hosts. -/
+/-- The broadcast root is the only participant that imports group waits.
+The full host table remains available to dependent groups. -/
+def Group.entryHosts (g : Group) : List Nat :=
+  match g.kind with
+  | .collective C => if C.algorithm = .broadcast then
+      (g.hosts.drop (C.pairs.headD 0)).take 1 else g.hosts
+  | .compute => g.hosts
+
+/-- A send/recv starts at its sender, a broadcast at its root. -/
 def Group.starts (g : Group) : List Nat :=
   match g.kind with
-  | .collective C => if C.algorithm = .sendRecv then g.hosts.take 1 else g.hosts
+  | .collective C => if C.algorithm = .sendRecv then g.hosts.take 1 else g.entryHosts
   | .compute => g.hosts
 
 /-- The rank count a listed collective must exceed one: `n`, or none for a compute group. -/
@@ -215,6 +223,21 @@ def hierarchyReceivedAt (name : String) (p : HierarchySpec.Profile) (stride r : 
   | some (_, e) => [(.stage name (hierarchyPosition p stride e), (e.chunk p).2)]
   | none => []
 
+/-- Root and normalized channel orders, independent of the shared ring layout. -/
+def broadcastProfile (C : Collective) : BroadcastSpec.Profile :=
+  let rows := C.pairs.tail
+  let rings := (List.range (rows.length / C.n)).map fun k => (rows.drop (k * C.n)).take C.n
+  ⟨C.n, C.total, C.pairs.headD 0, rings⟩
+
+def broadcastPosition (e : BroadcastSpec.Edge) : Position :=
+  ⟨.broadcast, e.channel, e.rank, e.step⟩
+
+def broadcastSentAt (name : String) (p : BroadcastSpec.Profile) (r : Nat) : List Key :=
+  (BroadcastSpec.sends p r).map fun e => .stage name (broadcastPosition e)
+
+def broadcastReceivedAt (name : String) (p : BroadcastSpec.Profile) (r : Nat) : List (Key × Nat) :=
+  (BroadcastSpec.receipts p r).map fun e => (.stage name (broadcastPosition e), (e.chunk p).2)
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
@@ -224,6 +247,7 @@ def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   | .treeAllReduce => treeSentAt name C r
   | .recursive op => recursiveSentAt name ⟨op, C.n, C.total⟩ r
   | .hierarchy => hierarchySentAt name (hierarchyProfile C) (hierarchyStride C) r
+  | .broadcast => broadcastSentAt name (broadcastProfile C) r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -236,6 +260,7 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
   | .treeAllReduce => treeReceivedAt name C r
   | .recursive op => recursiveReceivedAt name ⟨op, C.n, C.total⟩ r
   | .hierarchy => hierarchyReceivedAt name (hierarchyProfile C) (hierarchyStride C) r
+  | .broadcast => broadcastReceivedAt name (broadcastProfile C) r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

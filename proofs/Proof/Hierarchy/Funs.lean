@@ -165,6 +165,7 @@ def validate.hierarchy.policy
       | image.CollectiveChannelPolicy.Tree => ok false
       | image.CollectiveChannelPolicy.Recursive => ok false
       | image.CollectiveChannelPolicy.Hierarchy => ok true
+      | image.CollectiveChannelPolicy.Broadcast => ok false
     if b1
     then
       match s.chunk_policy with

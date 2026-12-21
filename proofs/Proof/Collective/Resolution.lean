@@ -77,16 +77,16 @@ theorem find_of_some {F : String → Option scenario.compile.groups.Found} {P : 
 `k ≥ 1` of its hosts, the shipped rules (`Rules`, with their equal-list shortcut) hold exactly
 when the documented ones do (`Follows`). -/
 theorem rules_iff_follows {F : String → Option scenario.compile.groups.Found} {P : Plan}
-    (hM : FMatches F P) (g : Group) (k : Nat) (hk : 1 ≤ k) (hne : g.hosts ≠ [])
-    (hst : g.starts = g.hosts.take k) (coll : Bool) (hcoll : coll = !g.isCompute) :
-    Rules F g.after g.hosts (g.hosts.take k) coll ↔ Follows P g := by
-  have head : ∃ h, h ∈ g.hosts.take k ∧ h ∈ g.hosts := by
+    (hM : FMatches F P) (g : Group) (k : Nat) (hk : 1 ≤ k) (hne : g.entryHosts ≠ [])
+    (hst : g.starts = g.entryHosts.take k) (coll : Bool) (hcoll : coll = !g.isCompute) :
+    Rules F g.after g.entryHosts (g.entryHosts.take k) coll ↔ Follows P g := by
+  have head : ∃ h, h ∈ g.entryHosts.take k ∧ h ∈ g.entryHosts := by
     obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil hne
     refine ⟨x, ?_, by rw [hx]; simp⟩
     rw [hx]; cases k with
     | zero => omega
     | succ k => simp
-  have sub : ∀ h ∈ g.hosts.take k, h ∈ g.hosts := fun h hh => List.mem_of_mem_take hh
+  have sub : ∀ h ∈ g.entryHosts.take k, h ∈ g.entryHosts := fun h hh => List.mem_of_mem_take hh
   rw [← hst] at head sub ⊢
   constructor
   · intro R
@@ -98,11 +98,11 @@ theorem rules_iff_follows {F : String → Option scenario.compile.groups.Found} 
     · intro nm hm q hq
       obtain ⟨f, hf⟩ := some_of_find hM hq
       have e := ((hM nm).2 f q hf hq).1
-      by_cases he : theirsOf f = g.hosts
+      by_cases he : theirsOf f = g.entryHosts
       · obtain ⟨h, h1, h2⟩ := head; exact ⟨h, h1, by rw [← e, he]; exact h2⟩
       · obtain ⟨h, h1, h2⟩ := R.meets nm hm f hf he; exact ⟨h, h1, by rw [← e]; exact h2⟩
     · intro hne' h hh
-      by_cases all : ∀ nm ∈ g.after, ∀ f, F nm = some f → theirsOf f ≠ g.hosts
+      by_cases all : ∀ nm ∈ g.after, ∀ f, F nm = some f → theirsOf f ≠ g.entryHosts
       · obtain ⟨nm, hm, f, hf, hin⟩ := R.covers hne' all h hh
         obtain ⟨q, hq⟩ := find_of_some hM hf
         exact ⟨nm, hm, q, hq, by rw [← ((hM nm).2 f q hf hq).1]; exact hin⟩

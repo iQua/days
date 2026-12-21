@@ -48,6 +48,7 @@ pub mod collective_csv {
     };
 }
 
+pub mod broadcast;
 pub mod hierarchy;
 #[cfg(any(
     feature = "cuda-test-hooks",

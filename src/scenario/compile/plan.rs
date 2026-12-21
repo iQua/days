@@ -8,7 +8,19 @@
 use days_executor::CollectiveAlgorithm;
 
 use super::groups::{self, Lookup, Unmet};
-use super::{CollectiveKey, ComputeKey};
+use super::{CollectiveKey, CollectiveShapeKey, ComputeKey};
+
+/// Every broadcast channel imports its dependencies at the same root.
+/// Named successors still see the full participant list in the lookup.
+pub(super) fn entry_hosts(key: &CollectiveKey) -> &[u64] {
+    if let Some(shape) = &key.shape {
+        if let CollectiveShapeKey::Broadcast { root, .. } = &**shape {
+            let r = *root as usize;
+            return &key.sources[r..r + 1];
+        }
+    }
+    &key.sources
+}
 
 /// The stage groups in order: the collectives, then the compute groups.
 pub(super) trait Plan {
@@ -16,7 +28,7 @@ pub(super) trait Plan {
     fn count(&self) -> usize;
     /// The group's name; `None` for a collective without one.
     fn name(&self, group: usize) -> Option<&String>;
-    /// The group's hosts, in rank order.
+    /// The group's hosts for the entry check, in rank order.
     fn hosts(&self, group: usize) -> &[u64];
     /// A collective's algorithm; `None` for a compute group.
     fn algorithm(&self, group: usize) -> Option<CollectiveAlgorithm>;

@@ -1,5 +1,6 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod broadcast;
 mod control;
 mod credit;
 mod dcqcn;
@@ -3428,6 +3429,11 @@ fn validate_collective_partitions(
             trees::check(image, index, positions, *collective_id, state)?;
             continue;
         }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::Broadcast {
+            check_group_exits = true;
+            broadcast::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
         if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
             check_group_exits = true;
             hierarchy_width = hierarchy::check(
@@ -3835,6 +3841,7 @@ fn validate_collective_stage(
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
+        Algorithm::Broadcast => broadcast::policy(&collective),
         Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
@@ -3870,13 +3877,14 @@ fn validate_collective_stage(
             | Channels::Pair
             | Channels::Tree
             | Channels::Recursive
-            | Channels::Hierarchy => false,
+            | Channels::Hierarchy
+            | Channels::Broadcast => false,
         })
         && (ring
             || collective.channel == 0
             || matches!(
                 collective.algorithm,
-                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce
+                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce | Algorithm::Broadcast
             ));
     if !consistent {
         return Err(ValidationError::new(format!(
@@ -3913,6 +3921,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::Broadcast {
+        return if broadcast::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the relay against the complete ordered path.
+            Ok(())
+        };
+    }
     if collective.algorithm == Algorithm::HierarchicalAllReduce {
         return if hierarchy::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4430,7 +4446,7 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// The final exchange of a ring, hierarchy or recursive group, any all-to-all pair, or a send/recv.
+/// The final exchange of a ring, hierarchy or recursive group, any broadcast hop, all-to-all pair or send/recv.
 /// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
@@ -4440,6 +4456,7 @@ const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
         crate::CollectiveAlgorithm::AllToAll
         | crate::CollectiveAlgorithm::SendRecv
+        | crate::CollectiveAlgorithm::Broadcast
         | crate::CollectiveAlgorithm::TreeAllReduce => true,
         crate::CollectiveAlgorithm::ReduceScatter => {
             matches!(stage.phase, crate::CollectivePhase::ReduceScatter)

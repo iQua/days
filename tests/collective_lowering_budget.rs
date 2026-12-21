@@ -488,3 +488,38 @@ fn hierarchical_lowering_heap_scales_with_transfer_count() {
         assert!(b <= 66 * a, "hierarchical {label} {a} -> {b}");
     }
 }
+
+/// A forward and a reverse order give each channel a different terminal.
+/// Eight times as many ranks must stay well below quadratic heap growth.
+#[test]
+fn broadcast_heap_scales_with_channel_hops() {
+    let heap = |n| {
+        let path = ring_all_reduce_scenario("broadcast-heap", n);
+        let ranks = (0..n).collect::<Vec<_>>();
+        let reverse = (0..n).rev().collect::<Vec<_>>();
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("RingAllReduce", "Broadcast");
+        let mut text = text
+            .lines()
+            .filter(|s| !s.starts_with("sinks ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        text = text.replace(
+            "[collective.traffic]",
+            &format!("root_rank = 7\nchannels = [{ranks:?}, {reverse:?}]\n[collective.traffic]"),
+        );
+        fs::write(&path, text).unwrap();
+        stage_heap_use(n, path, 2 * (n - 1))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("broadcast {label} {a} -> {b}");
+        assert!(b <= 14 * a, "broadcast {label} {a} -> {b}");
+    }
+}

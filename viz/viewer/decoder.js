@@ -77,7 +77,8 @@ function dictionary(d) {
       const valid = stage.algorithm <= 4 ? stage.phase <= 3 :
         stage.algorithm === 5 ? stage.phase === 4 || stage.phase === 5 :
           (stage.algorithm === 6 || stage.algorithm === 9) ? stage.phase <= 1 :
-            (stage.algorithm === 7 && stage.phase === 0) || (stage.algorithm === 8 && stage.phase === 1)
+            (stage.algorithm === 7 && stage.phase === 0) || (stage.algorithm === 8 && stage.phase === 1) ||
+              (stage.algorithm === 10 && stage.phase === 5)
       check(valid && stage.step > 0, 'BadCollective')
     } else {
       check(
