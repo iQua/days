@@ -9,13 +9,13 @@ open LeanGuard.Shared LeanGuard.Shared.Witness LeanGuard.Days.Transport LeanGuar
 /-! The controller log proves the rate at each event. The notification point and pacer
 below derive which events must be present, including silent ticks and ignored late CNPs. -/
 
-private structure Receiver where
+structure Receiver where
   size : Nat
   interval : Nat
   last : Option Nat
 deriving BEq
 
-private def receive (step : Step) (p : Witness.Packet) (r : Receiver) : Except String Receiver := do
+def receive (step : Step) (p : Witness.Packet) (r : Receiver) : Except String Receiver := do
   let now := step.row.event.key.time
   let some ce := step.row.ce | throw "DCQCN data arrival missing CE bit"
   require step.row.line (p.kind == "data") "expected DCQCN data"
@@ -28,18 +28,18 @@ private def receive (step : Step) (p : Witness.Packet) (r : Receiver) : Except S
   require step.row.line step.enqueued.isEmpty "unexpected CNP"
   return r
 
-private def pacer (src : Source) (sent : Sender) : Rate.State :=
+def pacer (src : Source) (sent : Sender) : Rate.State :=
   ⟨sent.rate, src.denominator, src.interval, src.size, src.total, sent.bytes, sent.credit⟩
 
-private def prediction (s : Rate.State) : String :=
+def prediction (s : Rate.State) : String :=
   if s.creditQuanta + Rate.tickCredit s ≥ Rate.packetCost s (min s.packetSizeBytes
       (s.totalBytes - s.emittedBytes)) then "scheduled" else "blocked"
 
-private def armed (s : Sender) : Bool := s.status == "scheduled" || s.status == "blocked"
+def armed (s : Sender) : Bool := s.status == "scheduled" || s.status == "blocked"
 
 /-- A blocked tick keeps its descriptor. A successful tick schedules a fresh one only
 when another tick will run. The event inventory binds this child to dispatch or the cut. -/
-private def checkTimer (t : Trace) (src : Source) (s : Sender) (e : Event)
+def checkTimer (t : Trace) (src : Source) (s : Sender) (e : Event)
     (created : Option Stamp) : Except String Unit := do
   unless e.kind == "pacing_timer" && e.key.time == s.nextTime && e.key.phase == 1 &&
       e.target == src.node && e.key.origin == src.node && e.payload == s.nextPayload do
@@ -49,7 +49,7 @@ private def checkTimer (t : Trace) (src : Source) (s : Sender) (e : Event)
       p.bytes == min src.size (src.total - s.bytes) do
     throw s!"wrong DCQCN pacing descriptor for flow {src.flow}"
 
-private def tick (t : Trace) (src : Source) (s : Sender) (step : Step)
+def tick (t : Trace) (src : Source) (s : Sender) (step : Step)
     (row : DcqcnEventLog.Row) : Except String Sender := do
   let now := step.row.event.key.time
   let result := Rate.tick (pacer src s) (min src.size (src.total - s.bytes)) now t.run.stop
