@@ -1,4 +1,4 @@
-imports = ["Proof.Fel.Primitives", "Proof.Fel.Insert"]
+imports = ["Proof.Fel.Primitives", "Proof.Fel.Pop"]
 checks = []
 results = [
   "FelProof.pending_order",
@@ -27,4 +27,16 @@ results = [
   "FelProof.monotone_child",
   "FelProof.load_refines",
   "FelProof.load_duplicate_iff",
+  "FelProof.lowest_spec",
+  "FelProof.First.all",
+  "FelProof.First.destination",
+  "FelProof.pull_rep",
+  "FelProof.pull_timers",
+  "FelProof.prepare_spec",
+  "FelProof.choose_spec",
+  "FelProof.Choice.least",
+  "FelProof.duplicate_iff",
+  "FelProof.Choice.refines",
+  "FelProof.pop_refines",
+  "FelProof.step_refines",
 ]
