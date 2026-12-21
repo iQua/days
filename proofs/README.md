@@ -411,11 +411,31 @@ The test checks the actual images and 205 progress records. See the
 [ledger](Proof/Hierarchy/ASSUMPTIONS.md) for the boundaries. Run
 `./proofs/mutate-hierarchy.sh` separately to test a changed server peer.
 
+## Ring broadcast
+
+[The independent schedule](Proof/Broadcast/Spec.lean) uses MPI 4.1 §6.4
+for the result and NCCL `runRing` at 73cf1122 for each channel's order.
+[Data](Proof/Broadcast/Data.lean) follows the root's bytes to the last
+receiver. [The compiler proof](Proof/Broadcast/Conformance.lean) covers
+the inverse tables, phase and hop fields, emission order, dependency
+walk and stored IDs. [The import proof](Proof/Broadcast/Cover.lean)
+recovers the root and transmission order from the checked rows.
+[The cut proof](Proof/Broadcast/Cut.lean) covers the root's external
+gate, a relay's inbound frontier and the last receipt in a later join.
+
+[The witness](Proof/Broadcast/Witness.lean) uses root 2, two differently
+ordered channels and a timer on the host receiving both final stripes.
+It checks eight transfers, two timers, two join words and 40 progress
+records. The [ledger](Proof/Broadcast/ASSUMPTIONS.md) describes the
+interfaces. Run `./proofs/mutate-broadcast.sh` separately to test the
+effect of hard-coding the stop rank to zero.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree, recursive and hierarchical exchanges use the same names,
-host matching, IDs and join representation with the schedules above.
+specification. Double-tree, recursive and hierarchical exchanges and
+broadcast use the same names, host matching, IDs and join representation
+with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of

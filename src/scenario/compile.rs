@@ -1,5 +1,6 @@
 mod admission;
 mod all_to_all;
+mod broadcast;
 mod credit;
 mod declare;
 mod descriptors;
@@ -353,6 +354,9 @@ struct SourceCollective {
     stream: Option<u32>,
     /// Number of stripes in complementary pairs. Only TreeAllReduce takes this field.
     tree_channels: Option<std::num::NonZeroU32>,
+    /// Zero-based source rank. Stored plus one to keep omission in the same word.
+    #[serde(default, deserialize_with = "broadcast::rank")]
+    root_rank: Option<std::num::NonZeroU32>,
     /// Selected rails per server and server count for HierarchicalAllReduce.
     dimensions: Option<[u32; 2]>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
@@ -429,13 +433,26 @@ fn after_names(after: Option<&AfterGroups>) -> &[String] {
     }
 }
 
+/// Collective IDs are derived from stage keys. Keep the u64 type check at
+/// parsing time and report an unsupported explicit ID when lowering a member.
+fn explicit_flow_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    u64::deserialize(d).map(|_| true)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollectiveSet {
+    #[serde(default, deserialize_with = "broadcast::rank")]
+    root_rank: Option<std::num::NonZeroU32>,
     dimensions: Option<[u32; 2]>,
     collective_type: String,
     collective_count: u64,
-    first_flow_id: Option<u64>,
+    #[serde(
+        default,
+        rename = "first_flow_id",
+        deserialize_with = "explicit_flow_id"
+    )]
+    has_flow_id: bool,
     flow_type: Option<String>,
     flow_count: u64,
     sources: Option<Vec<Vec<u64>>>,
@@ -900,7 +917,7 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Only explicit rings, seeded sizes, trees, recursive exchanges and hierarchies allocate a shape.
+    /// Only explicit rings, seeded sizes, trees, recursive exchanges, broadcasts and hierarchies allocate a shape.
     /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
@@ -921,6 +938,10 @@ enum CollectiveShapeKey {
     Trees {
         channels: u32,
         branches: Vec<days_executor::trees::Branch>,
+    },
+    Broadcast {
+        root: u32,
+        lanes: Vec<broadcast::Channel>,
     },
 }
 
@@ -2386,8 +2407,9 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
+        "Broadcast" => Ok(CollectiveAlgorithm::Broadcast),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast and SendRecv"
         ))),
     }
 }
@@ -2416,7 +2438,7 @@ fn collective_key(
     sources: Option<Vec<u64>>,
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
-    first_flow_id: Option<u64>,
+    has_flow_id: bool,
     routing: Option<&serde::de::IgnoredAny>,
     paths: Option<&[Vec<u64>]>,
     graph: Option<&[(u64, u64)]>,
@@ -2427,7 +2449,7 @@ fn collective_key(
 ) -> Result<CollectiveKey, CompileError> {
     let algorithm = collective_algorithm(collective_type)?;
     let flow_kind = validate_collective_transport(flow_type)?;
-    if first_flow_id.is_some() {
+    if has_flow_id {
         return Err(CompileError::Unsupported(
             "unsupported explicit collective flow IDs; scenario-local flow identity is derived from the collective stage key"
                 .to_owned(),
@@ -2706,7 +2728,7 @@ fn validate_collective(
         source.sources,
         source.sinks,
         source.priority,
-        source.first_flow_id,
+        source.first_flow_id.is_some(),
         source.routing.as_ref(),
         source.paths.as_deref(),
         source.graph.as_deref(),
@@ -2721,7 +2743,29 @@ fn validate_collective(
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
-    if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+    if source.root_rank.is_some() && key.algorithm != CollectiveAlgorithm::Broadcast {
+        return Err(CompileError::Invalid("root_rank requires Broadcast".into()));
+    }
+    if key.algorithm == CollectiveAlgorithm::Broadcast {
+        if chunk.is_some()
+            || seeded.is_some()
+            || source.tree_channels.is_some()
+            || source.dimensions.is_some()
+        {
+            return Err(CompileError::Invalid(
+                "Broadcast takes root_rank and optional channels, with no chunk, alltoall, dimensions or tree_channels".into(),
+            ));
+        }
+        // The witness stores only the list of names. Use those same names
+        // for tie-breaking and duplicate ordinals, independent of TOML syntax.
+        key.after = match key.after {
+            Some(AfterGroups::Many(names)) if names.len() <= 1 => {
+                names.into_vec().pop().map(AfterGroups::One)
+            }
+            other => other,
+        };
+        broadcast::shape(&mut key, source.root_rank, channels)?;
+    } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
         if channels.is_some()
             || chunk.is_some()
             || seeded.is_some()
@@ -2902,7 +2946,7 @@ impl declare::Declare<CompileError> for Operations<'_, '_> {
             Some(hosts),
             sinks,
             Some(transport.priority),
-            None,
+            false,
             None,
             None,
             None,
@@ -2938,6 +2982,11 @@ fn expand_collective_set(
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
     let algorithm = collective_algorithm(&source.collective_type)?;
+    if source.root_rank.is_some() != (algorithm == CollectiveAlgorithm::Broadcast) {
+        return Err(CompileError::Invalid(
+            "root_rank is required for Broadcast and only for Broadcast".into(),
+        ));
+    }
     if source.dimensions.is_some() != (algorithm == CollectiveAlgorithm::HierarchicalAllReduce) {
         return Err(CompileError::Invalid(
             "dimensions is required for HierarchicalAllReduce and only for HierarchicalAllReduce"
@@ -2955,6 +3004,15 @@ fn expand_collective_set(
         )));
     }
     if count == 0 {
+        // With no member, the broadcast shape check cannot validate the root.
+        if source
+            .root_rank
+            .is_some_and(|r| u64::from(r.get()) > source.flow_count)
+        {
+            return Err(CompileError::Invalid(
+                "Broadcast root_rank must be less than flow_count".into(),
+            ));
+        }
         // No member will check the traffic. Do not intern a key for absent work.
         validate_traffic(
             source.traffic,
@@ -3002,7 +3060,7 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
             sources,
             sinks,
             source.priority,
-            source.first_flow_id,
+            source.has_flow_id,
             source.routing.as_ref(),
             None,
             None,
@@ -3018,6 +3076,8 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
             trees::shape(&mut key, 2)?;
         } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
             hierarchy::shape(&mut key, source.dimensions)?;
+        } else if key.algorithm == CollectiveAlgorithm::Broadcast {
+            broadcast::shape(&mut key, source.root_rank, None)?;
         } else if days_executor::recursive::selected(key.algorithm) {
             recursive::shape(&mut key)?;
         } else {
@@ -6469,6 +6529,8 @@ fn canonical_flows<const CAPTURE: bool>(
         } else if semantic.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
             hierarchy::place(semantic, profile)?;
             needs_matrix_certificates |= semantic.flow_count > 1;
+        } else if semantic.algorithm == CollectiveAlgorithm::Broadcast {
+            needs_matrix_certificates |= semantic.flow_count > 1;
         } else if days_executor::recursive::selected(semantic.algorithm) {
             recursive::place(semantic);
             needs_matrix_certificates |= semantic.flow_count > 1;
@@ -6745,7 +6807,7 @@ impl plan::Plan for GroupPlan<'_> {
 
     fn hosts(&self, group: usize) -> &[u64] {
         match self.group(group) {
-            StageGroup::Collective(collective) => &collective.sources,
+            StageGroup::Collective(collective) => plan::entry_hosts(collective),
             StageGroup::Compute(compute) => &compute.hosts,
         }
     }
@@ -8765,8 +8827,10 @@ hosts = [0]
     #[test]
     fn collective_declaration_budget() {
         let bytes = std::mem::size_of::<super::SourceCollective>();
-        eprintln!("collective declaration {bytes} B");
-        assert!(bytes <= 880, "collective declaration widened to {bytes} B");
+        let set = std::mem::size_of::<super::SourceCollectiveSet>();
+        eprintln!("collective declaration {bytes} B, collective set {set} B");
+        assert!(bytes <= 864, "collective declaration widened to {bytes} B");
+        assert!(set <= 688, "collective set widened to {set} B");
     }
 
     #[cfg(target_pointer_width = "64")]

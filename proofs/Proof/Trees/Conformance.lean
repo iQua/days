@@ -113,7 +113,7 @@ theorem tree_coll_ok (h : Shape p key c bs) (hs : key.traffic.termination = .Byt
   have ha : C.algorithm = .treeAllReduce := by simp [C, specOf, h.algorithm, algOf]
   have ch : channelsOf key = [] := by simp [channelsOf, h.shape]
   refine ⟨admitted_of_shape h hs hl sq, rfl, identity_agrees _ _ _ ch _ rings positions,
-    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_, ?_⟩
+    hosts, after, ?_, ?_, fun _ => completion_spec (by rw [hp]; exact h) ha hs rfl, fun _ => ?_, ?_, ?_⟩
   all_goals intro alg; exact False.elim (by rw [ha] at alg; cases alg)
 
 /-- The common record proof requires the empty predecessor list to be
@@ -265,6 +265,57 @@ private theorem recursive_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : 
     · simp at h
   · cases core.result.Result.Ok.inj (Result.ok_injective h)
     exact both
+
+private theorem broadcast_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
+    Preserves w (scenario.compile.broadcast.completion key o r d w) := by
+  obtain ⟨a,b,t⟩ := w
+  intro before v h
+  simp only [scenario.compile.broadcast.completion, lift, bind_ok] at h
+  obtain ⟨⟨root,lanes⟩,_,h⟩ := bind_eq_ok h
+  simp only [uncurry_apply_pair] at h
+  obtain ⟨count,_,h⟩ := bind_eq_ok h
+  refine scenario.compile.broadcast.completion_loop.fixpoint_induct key.issue_order key.algorithm
+    key.flow_count key.sources key.sinks key.priority key.traffic key.name key.after key.shape
+    key.chunk r d root lanes count o o (UScalar.cast .U32 key.flow_count)
+    (fun loop => ∀ l i n k, Preserves (l,i,n) (loop l i n k)) ?_ ?_ a b t 0#u32 before v h
+  · repeat' apply Aeneas.DspecInduction.curry_admissible
+    repeat' (first | exact admissible_call _ _ _ _ | apply admissible_pi; intro)
+  · intro loop ih l i n k hw out hr
+    simp only [lift, bind_ok] at hr
+    split at hr
+    · obtain ⟨⟨_,_,_⟩,_,hr⟩ := bind_eq_ok hr
+      simp only [uncurry_apply_pair] at hr
+      obtain ⟨_,_,hr⟩ := bind_eq_ok hr
+      obtain ⟨l',hl,hr⟩ := bind_eq_ok hr
+      have cl : Clean l' := by
+        split at hl
+        · iterate 2 obtain ⟨_,_,hl⟩ := bind_eq_ok hl
+          obtain ⟨⟨_,_⟩,hi,hl⟩ := bind_eq_ok hl
+          cases Result.ok_injective hl
+          exact insert_clean hw.1 hi
+        · cases Result.ok_injective hl
+          exact hw.1
+      split at hr
+      · obtain ⟨_,_,hr⟩ := bind_eq_ok hr
+        obtain ⟨⟨_,i'⟩,hi,hr⟩ := bind_eq_ok hr
+        have both : Clean l' ∧ Clean i' := ⟨cl,insert_clean hw.2 hi⟩
+        simp only [uncurry_apply_pair] at hr
+        split at hr
+        · obtain ⟨_,_,hr⟩ := bind_eq_ok hr
+          obtain ⟨⟨_,_⟩,_,hr⟩ := bind_eq_ok hr
+          obtain ⟨added,_,hr⟩ := bind_eq_ok hr
+          cases added <;> simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+            core.convert.FromSame.from] at hr
+          · obtain ⟨k',_,hr⟩ := bind_eq_ok hr
+            exact ih l' i' _ k' both out hr
+          · simp at hr
+        · obtain ⟨k',_,hr⟩ := bind_eq_ok hr
+          exact ih l' i' _ k' both out hr
+      · obtain ⟨k',_,hr⟩ := bind_eq_ok hr
+        exact ih l' i _ k' ⟨cl,hw.2⟩ out hr
+    · cases core.result.Result.Ok.inj (Result.ok_injective hr)
+      exact hw
 
 private theorem hierarchy_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits) :
     Preserves w (scenario.compile.hierarchy.completion key o r d w) := by
@@ -439,6 +490,7 @@ private theorem follow_clean {G : Type} (GI : entries.Groups G) (groups : G) :
     case RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather =>
       exact recursive_clean k o r dedup _ hw out h
     case HierarchicalAllReduce => exact hierarchy_clean k o r dedup _ hw out h
+    case Broadcast => exact broadcast_clean k o r dedup _ hw out h
     case TreeAllReduce => exact tree_clean k o r dedup _ hw out h
     case SendRecv =>
       obtain ⟨_,_,h⟩ := bind_eq_ok h

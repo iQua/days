@@ -174,7 +174,7 @@ theorem coll_ok : CollOk c.group c.C c.key layout (w64 c.p.total) := by
   have spec : c.C = specOf c.key (w64 c.p.total).val c.C.pairs := by cases c <;> rfl
   have admitted := (shape c).admitted (S := w64 c.p.total) rfl (source_count c) (small c)
   refine ⟨admitted, spec, ?_, by cases c <;> rfl, by cases c <;> rfl,
-    by simp [Fixture.C], by simp [Fixture.C], by simp [Fixture.C], by simp [Fixture.C], ?_⟩
+    by simp [Fixture.C], by simp [Fixture.C], by simp [Fixture.C], by simp [Fixture.C], ?_, by simp [Fixture.C]⟩
   · rw [spec]
     exact identity_agrees c.key (w64 c.p.total) _ rfl _ rfl rfl
   · intro _
