@@ -91,6 +91,43 @@ position under any appended stage suffix.
   `./proofs/mutate-endpoints.sh assembly` changes the structural offset,
   duplicate counter and member direction one at a time.
 
+## LeanGuard checker bridge
+
+[GuardSample.lean](GuardSample.lean) and [Guard.lean](Guard.lean) bridge
+LeanGuard's flow-set checker in `lean/LeanGuard/Days/EcmpEventLog.lean`
+(`sampleCanonicalFlowPairs`, `structuralFlowPairs`, `checkFlowSetRuns`,
+`checkFlowSets`) against `EndpointSpec`, `GridSpec`, and `FlowSpec`.
+
+- **Domain of agreement.** Manifests whose configured host IDs are unique
+  (`(m.hosts.map (·.hostId)).Nodup`, enforced by `verifyFabric`) and fit in
+  `u32` (`m.hosts.length < 2^32`). Within this domain:
+  - `sample_distinct_iff`, `sample_independent_iff`, and `sample_refusal_iff`
+    prove bidirectional agreement between `sampleCanonicalFlowPairs` and
+    `EndpointSpec.{Distinct,Samples,Batch,refusal}` under LeanGuard's concrete
+    `Xoshiro256` shuffle (`guardShuffleRel`) and Floyd pair draw (`guardDraw`).
+  - `structural_iff` and `structural_refused_iff` prove bidirectional agreement
+    between `structuralFlowPairs` and `GridSpec.{Structural,Refused}` on every
+    nonempty unique host attachment list.
+  - `checkFlowSets_iff` proves bidirectional agreement between
+    `checkFlowSets m = .ok ()` and canonical section ordering, empty random set
+    replay, sorted positive-count `SetKey` runs, `FlowSpec.Stream`, and
+    `RepresentsFlowDecl`. `checkFlowSets_implies_assembly` and
+    `assembly_passes_checkFlowSets` lift this directly to `FlowSpec.Assembly`.
+- **Recorded remainder.** `checkFlowSets` verifies canonical section placement
+  (`explicit ≤ set_member ≤ stage`) but does not check explicit flow key order
+  or explicit duplicate ordinals; manifests also omit count-0 structural flow
+  sets, so empty structural grid refusals are outside `checkFlowSets`.
+- **Evidence.** [GuardWitness.lean](GuardWitness.lean) proves both real CI
+  traces inside the kernel: the live `fattree_k4_tcp_cubic_f16_smoke.toml`
+  random shuffle (`seed = 2404`, `cubic_sample_matches`, `cubic_guard_pass`,
+  `cubic_replayed`, `cubic_perturbed_rejected`) and the committed CI fixture
+  `lean/fixtures/days/protocols/ecmp_fattree_tcp_loss_k4_compiled_executor_accept.manifest.csv`
+  (`seed = 51001`, `SwitchOffsetHalf`, `structural_spec_holds`,
+  `structural_pairs_ok`, `structural_guard_pass`, `structural_replayed`,
+  `structural_perturbed_rejected`). Run `./proofs/mutate-bridges.sh endpoints`
+  to verify that mutating LeanGuard's random stride or structural shift breaks
+  the bridge theorems.
+
 ## Known limits
 
 There are zero known counterexamples within these two theorem domains.

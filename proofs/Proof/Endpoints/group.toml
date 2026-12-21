@@ -1,10 +1,33 @@
 crate = "days"
-imports = ["Proof.Endpoints.FlowWitness"]
+imports = ["Proof.Endpoints.FlowWitness", "Proof.Endpoints.GuardWitness"]
 checks = [
   { test = "endpoint_witness", expect = ["PASS 16 CUBIC endpoints"] },
 ]
 
 results = [
+  "EndpointGuardWitness.cubic_sample_matches",
+  "EndpointGuardWitness.cubic_guard_pass",
+  "EndpointGuardWitness.cubic_replayed",
+  "EndpointGuardWitness.cubic_perturbed_rejected",
+  "EndpointGuardWitness.structural_spec_holds",
+  "EndpointGuardWitness.structural_pairs_ok",
+  "EndpointGuardWitness.structural_guard_pass",
+  "EndpointGuardWitness.structural_replayed",
+  "EndpointGuardWitness.structural_perturbed_rejected",
+  "EndpointGuard.assembly_passes_checkFlowSets",
+  "EndpointGuard.checkFlowSets_implies_assembly",
+  "EndpointGuard.checkFlowSets_iff",
+  "EndpointGuard.checkFlowSetRuns_iff",
+  "EndpointGuard.structural_refused_iff",
+  "EndpointGuard.structural_iff",
+  "EndpointGuard.gridOf_rect_iff",
+  "EndpointGuard.layoutOf_ranked",
+  "EndpointGuard.setKey_words_inj",
+  "EndpointGuard.sample_refusal_iff",
+  "EndpointGuard.sample_distinct_iff",
+  "EndpointGuard.sample_independent_iff",
+  "EndpointGuard.guardShuffle_perm",
+  "EndpointGuard.guardDraw_valid",
   "FlowWitness.applies",
   "FlowWitness.succeeds",
   "FlowWitness.captured_entries",

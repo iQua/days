@@ -170,15 +170,40 @@ are explicit.
    overwrites the new one. The nonzero trailing-zero operation has its
    standard bit-vector meaning. Allocation succeeds, and the total number
    of pending events, including a proposed insertion, fits `usize`.
-2. `PullAdapter` describes the unextracted storage wrapper. Taking the
-   buffers must reset the source bit and minimum, use the chosen time as
-   floor and hand the loop the exact detached input and an empty output
-   vector. Counting, reserving and selecting a destination below the source
-   (or none) must preserve contents. After the extracted call, truncation
-   and heapification install the prefix and order the current-time vector,
-   leaving the loop's other bins, caches, floor and timer map unchanged.
-   The capacity policy and these bindings remain reviewed. The final
-   sorted drain and constructor capacity choice remain modeled only.
+2. `PullAdapter` describes the unextracted storage wrapper
+   `RadixStorage::pull_next_bucket` (`executor/src/fel.rs` 640–691). It is
+   a concrete `impl` on `BinaryHeap` and `Vec`, so the generic Time
+   extraction does not reach it. Each field maps to a span:
+   - `Detached.cleared` and `floor`: lines 642–644 reset the bit and
+     minimum of bin `b` and set `last_time_ns`.
+   - `Detached.empty` and `src`: line 646 takes the heap's buffer, which
+     is empty by the `debug_assert` and the caller's guard. Line 647
+     detaches bin `b` intact.
+   - `Detached.bins` and `timers`: no other bin or the map is touched
+     before the call.
+   - `Detached.reuse`: either 64 (the small branch, lines 648–651, and the
+     large branch without a candidate) or a `keep_dst` drawn from
+     `counts[..b]` (lines 663–670).
+   - Contents unchanged: the counting loop and both `reserve_exact` calls
+     (lines 653–679) change capacity only.
+   - `Installed.bins`: `drained.clear()` (small) or `truncate(write)` and
+     an optional `shrink_to_fit` then a move to `keep_dst` (lines 682–687)
+     install exactly the loop's retained prefix. A large bin with no
+     candidate is dropped.
+   - `Installed.order` and `heap`: `BinaryHeap::from` at line 690 heapifies
+     the current-time vector.
+   - `Installed.cache_eq`, `floor` and `timers`: nothing after the call
+     writes them.
+   The capacity policy and these bindings remain reviewed.
+   `into_sorted_vec` (lines 245–259 small, 706–747 radix, 407–412
+   dispatch) is reduced to `DispatchProof.SortContract`. Its premise is
+   that the collected vector is a permutation of the heap's
+   `into_vec`, the map's `into_values` and the bins whose occupancy bit
+   is set, all moved by `mem::take`, `extend` and `reserve_exact`, which
+   preserve contents. It also requires `sort_unstable_by_key` to leave
+   keys nondecreasing. Strict order, membership and the absence of an
+   adjacent duplicate are proved (`DispatchProof.export_of_sort`).
+   The constructor capacity choice remains modeled only.
 3. The constructor calls, binding of the loader closures, caller's timer
    request, cursor reservation, stop and horizon check and ordering of
    effects in `scalar.rs` remain reviewed wiring. The conditional
