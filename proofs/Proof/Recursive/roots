@@ -1,12 +1,1 @@
 days-executor
-recursive::depth
-recursive::slots
-recursive::selected
-validate::recursive::policy
-validate::recursive::entry
-validate::recursive::complete
-validate::recursive::judge
-validate::recursive::row
-validate::recursive::join
-validate::recursive::bind
-validate::notify_duration_fits

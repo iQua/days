@@ -1,0 +1,12 @@
+scalar::sp_record
+--include=core::convert::num::ptr_try_from_impls::_::try_from
+scalar::sp::rank
+validate::sp::ordered
+validate::sp::mark
+validate::sp::ambiguous
+mechanism_trace::sp_scheduler_id
+mechanism_trace::sp_changed
+mechanism_trace::sp_physical
+mechanism_trace::sp_departure
+model::SchedulerKind::sp_priorities
+scalar::scheduler_serves_head
