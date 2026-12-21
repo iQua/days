@@ -163,6 +163,7 @@ def msgBytes (C : CollectiveSpec.Collective) (pos : CollectiveSpec.Position) : N
   match C.algorithm with
   | .allToAll => C.pairs[pos.rank * C.n + (pos.rank + pos.step) % C.n]!
   | .sendRecv => C.total
+  | .treeAllReduce => (CollectiveSpec.block C.total (treeProfile C).channels pos.channel).2
   | _ => (CollectiveSpec.ringStage C (C.algorithm.phases.length - 1) pos.channel pos.rank pos.step).bytes
 
 /-- The bytes of the message a key names, in plan `P`. -/
@@ -202,7 +203,13 @@ theorem recv_fn {P : Plan} {q : Group} {C : CollectiveSpec.Collective}
     split at hm
     · simp at hm; subst hm; simp only; rw [bo]; unfold msgBytes; rw [hs]
     · simp at hm
-  · next ha hs =>
+  · have ht : C.algorithm = .treeAllReduce := by assumption
+    simp only [treeReceivedAt, hr, ↓reduceIte] at hm
+    obtain ⟨_, _, he⟩ := List.mem_flatMap.mp hm
+    obtain ⟨e, _, rfl⟩ := List.mem_map.mp he
+    simp only [bo, msgBytes, ht]
+    rfl
+  · next ha hs ht =>
     obtain ⟨kk, -, rfl⟩ := List.mem_map.mp hm
     simp only; rw [bo]; unfold msgBytes
     split <;> simp_all
@@ -415,6 +422,11 @@ theorem sentAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
   · split at hk
     · simp at hk; subst hk; rfl
     · simp at hk
+  · unfold treeSentAt at hk
+    split at hk
+    · obtain ⟨_, _, h⟩ := List.mem_flatMap.mp hk
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp h; rfl
+    · simp at hk
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
 
 theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
@@ -426,6 +438,11 @@ theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
   · split at hm
     · simp at hm; subst hm; rfl
+    · simp at hm
+  · unfold treeReceivedAt at hm
+    split at hm
+    · obtain ⟨_, _, h⟩ := List.mem_flatMap.mp hm
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp h; rfl
     · simp at hm
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
 
@@ -465,6 +482,74 @@ theorem receipts_steps_nodup (P : List Nat) (n r : Nat) :
     split at ha <;> split at ha' <;> simp_all
     rw [← ha] at ha'; simp at ha'; exact ha'.2.1.symm
 
+/-- The cyclic step recovers the child once its parent is known. -/
+private theorem tree_step_target {p : TreeSpec.Profile} {r k x : Nat}
+    (hr : r < p.ranks) (hx : x ∈ TreeSpec.children p k r) :
+    ((TreeSpec.Edge.mk true k x).step p + r) % p.ranks = x := by
+  obtain ⟨hm, ht⟩ := List.mem_filter.mp hx
+  have hl := List.mem_range.mp hm
+  have hp : TreeSpec.parent p k x = r := by simpa using (Bool.and_eq_true_iff.mp ht).2
+  simp only [TreeSpec.Edge.step, TreeSpec.Edge.source, TreeSpec.Edge.target, hp, ↓reduceIte]
+  rw [Nat.mod_add_mod, Nat.sub_add_cancel (by omega), Nat.add_mod_right, Nat.mod_eq_of_lt hl]
+
+/-- Sibling broadcasts have distinct positions, and a reduction is in a
+different phase. Different channels cannot share a position. -/
+private theorem treeSent_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    (treeSentAt nm C r).Nodup := by
+  let p := treeProfile C
+  let key := fun e => DependencySpec.Key.stage nm (treePosition p e)
+  by_cases hr : r < C.n
+  · simp only [treeSentAt, hr, ↓reduceIte]
+    apply List.pairwise_flatMap.mpr
+    constructor
+    · intro k _
+      have hs : (((TreeSpec.children p k r).map (TreeSpec.Edge.mk true k)).map key).Nodup := by
+        rw [List.map_map]
+        apply List.Nodup.map_on _ (List.Nodup.filter _ List.nodup_range)
+        intro x hx y hy he
+        have eq := (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj he).2).2.2.2
+        rw [← tree_step_target hr hx, ← tree_step_target hr hy, eq]
+      change ((treeSentOn p k r).map key).Nodup
+      unfold treeSentOn
+      rw [List.map_append]
+      split
+      · exact hs
+      · simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.nodup_cons]
+        refine ⟨?_, hs⟩
+        simp [key, treePosition]
+    · have channel : ∀ k, ∀ e ∈ treeSentOn p k r, e.channel = k := by
+        intro k e hm
+        unfold treeSentOn at hm
+        split at hm <;> simp at hm
+        · obtain ⟨_, _, rfl⟩ := hm; rfl
+        · rcases hm with rfl | ⟨_, _, rfl⟩ <;> rfl
+      apply List.Pairwise.imp _ List.nodup_range
+      intro k l hkl x hx y hy he
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hx
+      obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hy
+      apply hkl
+      rw [← channel k a ha, ← channel l b hb]
+      exact (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj he).2).2.1
+  · simp [treeSentAt, hr]
+
+private theorem treeReceived_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
+    ((treeReceivedAt nm C r).map Prod.fst).Nodup := by
+  by_cases hr : r < C.n
+  · simp only [treeReceivedAt, hr, ↓reduceIte, List.map_flatMap, List.map_map, Function.comp_def]
+    apply List.pairwise_flatMap.mpr
+    constructor
+    · intro k _
+      unfold treeReceivedOn
+      split <;> simp
+    · apply List.Pairwise.imp _ List.nodup_range
+      intro k l hkl x hx y hy he
+      unfold treeReceivedOn at hx hy
+      split at hx <;> simp at hx
+      split at hy <;> simp at hy
+      rw [hx, hy] at he
+      exact hkl (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj he).2).2.1
+  · simp [treeReceivedAt, hr]
+
 theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     (sentAt nm C r).Nodup := by
   unfold sentAt
@@ -481,6 +566,7 @@ theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at ex
     exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
   · split <;> simp
+  · exact treeSent_nodup nm C r
   · apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
@@ -502,6 +588,7 @@ theorem receivedAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at ex
     exact Prod.ext ex.2.2.2.1 ex.2.2.2.2
   · split <;> simp
+  · exact treeReceived_nodup nm C r
   · rw [List.map_map]
     apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e

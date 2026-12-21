@@ -117,6 +117,36 @@ noncomputable def hostsOf (P : Plan) (nm : String) : List Nat :=
   | some q => q.hosts
   | none => []
 
+/-- A key of a group of the plan, of the group's kind, within the Rust words. -/
+def KeyOk (P : Plan) (k : DKey) : Prop :=
+  ∃ q ∈ P, keyGroup k = q.name ∧ Fits k ∧
+    (match k with
+     | .compute _ _ => q.isCompute = true
+     | .stage _ _ => q.isCompute = false)
+
+/-- Every key of the state is a key of the plan. -/
+def StOk (P : Plan) (st : St) : Prop := (∀ k ∈ st.1, KeyOk P k) ∧ (∀ k ∈ st.2.map Prod.fst, KeyOk P k)
+
+/-- The keys one collective inserts at a rank are keys of the plan. -/
+def OwnOk (P : Plan) (q : Group) (C : CollectiveSpec.Collective) (r : Nat) : Prop :=
+  (∀ k ∈ sentAt q.name C r, KeyOk P k) ∧ (∀ k ∈ (receivedAt q.name C r).map Prod.fst, KeyOk P k)
+
+/-- Interface to the tree refinement. The separate tree proof supplies the
+parent and channel bounds and the result of the actual completion function,
+including ordered deduplication and byte overflow. -/
+structure TreeCompletion (q : Group) (C : CollectiveSpec.Collective) (key : Key) : Prop where
+  channels_lt : (treeProfile C).channels < 2 ^ 32
+  parent_lt : ∀ k < (treeProfile C).channels, ∀ r < C.n,
+    TreeSpec.parent (treeProfile C) k r < C.n
+  run : ∀ {ordOf : String → U64} {P : Plan}, Inj ordOf (KeyOk P) →
+    ∀ rank : U32, rank.val < C.n → OwnOk P q C rank.val →
+    ∀ (d : Bool) (st : St) (w : Waits), Rel ordOf st w → StOk P st →
+    (foldL d st.1 (treeSentAt q.name C rank.val)).length + 1 < Usize.max →
+    (foldI d st.2 (treeReceivedAt q.name C rank.val)).length + 1 < Usize.max →
+    ∃ res, scenario.compile.trees.completion key (ordOf q.name) rank d w = ok res ∧
+      Out ordOf (foldL d st.1 (treeSentAt q.name C rank.val),
+        foldI d st.2 (treeReceivedAt q.name C rank.val)) res
+
 /-- What the boundary returns for a collective `q`: its key and layout, as admitted. -/
 structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout : Layout)
     (S : U64) : Prop where
@@ -127,6 +157,7 @@ structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout
   after : afterNamesOf key.after = q.after
   pairs : C.algorithm = .allToAll → AllToAllProof.vals (alloc.vec.Vec.deref layout.pair_bytes) = C.pairs
   square : C.algorithm = .allToAll → C.pairs.length = C.n * C.n
+  tree : C.algorithm = .treeAllReduce → TreeCompletion q C key
 
 /-- The groups boundary's contract: names and membership answer by value, the rank tables'
 hosts are the plan's, a name gives its group's ordinal in its table (distinct within a kind),
@@ -176,13 +207,6 @@ theorem find_mem {P : Plan} {nm : String} {q : Group} (h : find P nm = some q) :
   unfold find at h
   exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
 
-/-- A key of a group of the plan, of the group's kind, within the Rust words. -/
-def KeyOk (P : Plan) (k : DKey) : Prop :=
-  ∃ q ∈ P, keyGroup k = q.name ∧ Fits k ∧
-    (match k with
-     | .compute _ _ => q.isCompute = true
-     | .stage _ _ => q.isCompute = false)
-
 theorem keyOk_inj {P : Plan} {ordOf : String → U64}
     (ordInj : ∀ q ∈ P, ∀ q' ∈ P, q.isCompute = q'.isCompute → ordOf q.name = ordOf q'.name →
       q.name = q'.name) (hu : (P.map (·.name)).Nodup) : Inj ordOf (KeyOk P) := by
@@ -196,9 +220,6 @@ theorem keyOk_inj {P : Plan} {ordOf : String → U64}
   cases k1 <;> cases k2 <;> simp_all [toR]
 
 /-! ## One completion -/
-
-/-- Every key of the state is a key of the plan. -/
-def StOk (P : Plan) (st : St) : Prop := (∀ k ∈ st.1, KeyOk P k) ∧ (∀ k ∈ st.2.map Prod.fst, KeyOk P k)
 
 theorem out_ok {ordOf : String → U64} {st : St} {w : Waits} (h : Rel ordOf st w) :
     Out ordOf st (.Ok w) :=
@@ -258,14 +279,14 @@ theorem ringSent_zero (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
   unfold ringSent sentAt
   have : C.algorithm ≠ .allToAll ∧ C.algorithm ≠ .sendRecv := by
     constructor <;> intro e <;> rw [e] at h <;> simp [CollectiveSpec.Algorithm.phases] at h
-  cases ha : C.algorithm <;> simp_all [List.range_eq_range']
+  cases ha : C.algorithm <;> simp_all [List.range_eq_range', CollectiveSpec.Algorithm.phases]
 
 theorem ringRecv_zero (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     (h : C.algorithm.phases ≠ []) : ringRecv nm C r 0 = receivedAt nm C r := by
   unfold ringRecv receivedAt
   have : C.algorithm ≠ .allToAll ∧ C.algorithm ≠ .sendRecv := by
     constructor <;> intro e <;> rw [e] at h <;> simp [CollectiveSpec.Algorithm.phases] at h
-  cases ha : C.algorithm <;> simp_all [List.range_eq_range']
+  cases ha : C.algorithm <;> simp_all [List.range_eq_range', CollectiveSpec.Algorithm.phases]
 
 /-- **A ring's completion at a rank** is its final steps (local) and the final steps delivered
 to it (inbound), on every channel. -/
@@ -311,7 +332,7 @@ theorem ring_completion_spec {ordOf : String → U64} {P : Plan} (hinj : Inj ord
   have hstepv : step.val = (UScalar.cast .U32 key.flow_count).val - 1 := by simp at stepv; omega
   obtain ⟨res, hres, hok, herr⟩ := ring_loop_spec hinj q.name (ordOf q.name) rfl key layout S
     C.pairs C hspec hco.admitted.bytes (hspec ▸ hco.agrees) nfits hring (by rw [← hCn]; exact hn2)
-    (by have := hco.admitted.message; rw [hspec] at *; exact this (by omega))
+    (by have := hco.admitted.message (CollectiveSpec.Algorithm.standard_of_ring hring); rw [hspec] at *; exact this (by omega))
     (by
       rw [hspec]
       simp only [CollectiveSpec.Collective.c, CollectiveSpec.Collective.rings, specOf]
@@ -469,10 +490,6 @@ theorem collOk_c {q : Group} {C : CollectiveSpec.Collective} {key : Key} {layout
   have hn := hco.admitted.narrow
   by_cases hc : channelsOf key = [] <;> simp [hc] <;> omega
 
-/-- The keys one collective inserts at a rank are keys of the plan. -/
-def OwnOk (P : Plan) (q : Group) (C : CollectiveSpec.Collective) (r : Nat) : Prop :=
-  (∀ k ∈ sentAt q.name C r, KeyOk P k) ∧ (∀ k ∈ (receivedAt q.name C r).map Prod.fst, KeyOk P k)
-
 theorem foldL_ok {P : Plan} (d : Bool) : ∀ (K L : List DKey), (∀ k ∈ L, KeyOk P k) →
     (∀ k ∈ K, KeyOk P k) → ∀ k ∈ foldL d L K, KeyOk P k := by
   intro K L hL hK k hk
@@ -566,6 +583,11 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
       have tot : C.total = S.val := by rw [hco.spec]; rfl
       simp only [foldL, foldI]
       rw [tot]; exact hout
+  | TreeAllReduce =>
+    have ht : C.algorithm = .treeAllReduce := by rw [hCa, ha]; rfl
+    rw [notA (by rw [ht]; decide)] at roomL roomI ⊢
+    simp only [sentAt, receivedAt, ht] at roomL roomI ⊢
+    exact (hco.tree ht).run hinj rank hr hown d st w hrel hst (by omega) (by omega)
   | RingAllReduce | AllGather | ReduceScatter =>
     have hring : (algOf key.algorithm).phases ≠ [] := by
       rw [ha]; simp [algOf, CollectiveSpec.Algorithm.phases]
@@ -695,6 +717,18 @@ theorem stageOk {P : Plan} {q : Group} (hq : q ∈ P) (C : CollectiveSpec.Collec
     (h2 : pos.rank < 2 ^ 32) (h3 : pos.step < 2 ^ 32) : KeyOk P (.stage q.name pos) :=
   ⟨q, hq, rfl, ⟨h1, h2, h3⟩, by simp [Group.isCompute, hk]⟩
 
+private theorem treeStageOk {P : Plan} {q : Group} (hq : q ∈ P)
+    {C : CollectiveSpec.Collective} (hk : q.kind = .collective C) {key : Key}
+    (ht : TreeCompletion q C key) (hn : C.n ≤ 2 ^ 31) (e : TreeSpec.Edge)
+    (hch : e.channel < (treeProfile C).channels) (hc : e.child < C.n) :
+    KeyOk P (.stage q.name (treePosition (treeProfile C) e)) := by
+  apply stageOk hq C hk
+  · exact Nat.lt_trans hch ht.channels_lt
+  · have hp := ht.parent_lt e.channel hch e.child hc
+    simp only [treePosition, TreeSpec.Edge.source]
+    split <;> omega
+  · exact Nat.lt_trans (Nat.mod_lt _ (show 0 < C.n by omega)) (show C.n < 2 ^ 32 by omega)
+
 /-- A collective's own completion keys at a rank are keys of the plan. -/
 theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Collective}
     (hk : q.kind = .collective C) {key : Key} {layout : Layout} {S : U64}
@@ -711,6 +745,19 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
     · split at hm
       · simp at hm; subst hm; exact stageOk hq C hk _ (by simp) (by simp) (by simp)
       · simp at hm
+    · have ht := hco.tree (by assumption)
+      simp only [treeSentAt, hr, ↓reduceIte] at hm
+      obtain ⟨ch, hch, hmap⟩ := List.mem_flatMap.mp hm
+      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hmap
+      have hlt := List.mem_range.mp hch
+      unfold treeSentOn at he
+      rcases List.mem_append.mp he with hup | hdown
+      · split at hup
+        · simp at hup
+        · obtain rfl := List.mem_singleton.mp hup
+          exact treeStageOk hq hk ht hn _ hlt hr
+      · obtain ⟨child, hc, rfl⟩ := List.mem_map.mp hdown
+        exact treeStageOk hq hk ht hn _ hlt (List.mem_range.mp (List.mem_filter.mp hc).1)
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hm
       simp at hkk
       exact stageOk hq C hk _ (by simp; omega) (by simp; omega) (by simp; omega)
@@ -725,6 +772,15 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
     · split at hmm
       · simp at hmm; subst hmm; exact stageOk hq C hk _ (by simp) (by simp) (by simp)
       · simp at hmm
+    · have ht := hco.tree (by assumption)
+      simp only [treeReceivedAt, hr, ↓reduceIte] at hmm
+      obtain ⟨ch, hch, hmap⟩ := List.mem_flatMap.mp hmm
+      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hmap
+      unfold treeReceivedOn at he
+      split at he
+      · simp at he
+      · obtain rfl := List.mem_singleton.mp he
+        exact treeStageOk hq hk ht hn _ (List.mem_range.mp hch) hr
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hmm
       simp at hkk
       have hp : CollectiveSpec.prev (C.rings.getD kk []) C.n r < C.n :=

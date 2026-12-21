@@ -333,7 +333,7 @@ theorem groups_ok : GroupsOk table captured.groups (planOf captured) (ordinal ca
       simp [captured] at hm
       rcases hm with rfl | rfl | rfl | rfl | rfl <;>
         exact ⟨_, _, _, rfl, coll_ok_of _ rfl (by unfold admits orders; decide +kernel)
-          (by decide) (by decide) rfl rfl rfl rfl⟩
+          (by decide) (by decide) rfl rfl rfl rfl (by decide +kernel)⟩
 
 /-! ## The certificate consumed by the live check -/
 

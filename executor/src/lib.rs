@@ -73,6 +73,7 @@ mod tcp_ledger;
 mod tcp_ledger_ring;
 pub mod tcp_trace;
 pub mod time;
+pub mod trees;
 pub mod validate;
 
 /// Optional driver-thread observer. Workers and kernels never access the sink.

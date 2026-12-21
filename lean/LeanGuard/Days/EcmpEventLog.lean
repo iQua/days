@@ -296,7 +296,7 @@ private def parseKeyFields (kind fieldsStr : String) : Except String FlowKeyInpu
     match fieldsStr.splitOn ";" with
     | [fc, dup, ph, ch, rk, st] =>
       let phase ← parseU64Token ph
-      unless phase < 4 do throw "collective_stage phase must be < 4"
+      unless phase < 6 do throw "collective_stage phase must be < 6"
       pure (.collectiveStage (← parseU64Token fc) (← parseU64Token dup) phase
         (← parseU64Token ch) (← parseU64Token rk) (← parseU64Token st))
     | _ => throw s!"invalid collective_stage key_fields: '{fieldsStr}'"
