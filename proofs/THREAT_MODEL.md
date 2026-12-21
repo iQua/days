@@ -39,8 +39,9 @@ to satisfy its endpoint contract on every permitted draw stream.
 
 Complete-state comparisons test Scalar dispatch, CPU channels
 (`crossbeam`), device interfaces and the Metal and CUDA kernels. The
-F1–F5 scheduling theorems assume a transition relation. Refining it
-with the actual dispatcher, timers and child streams remains open.
+F1–F5 scheduling theorems assume a transition relation. The Scalar
+composition below uses a handler graph with explicit role and storage
+obligations. Full production dispatcher refinement remains open.
 CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
@@ -111,6 +112,12 @@ CPU-1 and CPU-16 exercise the same backend.
   equations under the detach, reservation, truncate and heapify contracts.
   The concrete storage adapters, final drain and caller wiring remain
   outside the live proof. D1 remains open.
+- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
+  finite hot-loop replay and the F1–F5 connections under the stated
+  role, inventory, timer, wire, channel and scheduling hypotheses.
+  The queue calls and ordered M3 emissions are extracted. The loop
+  skeleton, binding of all nine handler bodies, route lookup and
+  checkpoint and diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
