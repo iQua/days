@@ -2,7 +2,7 @@
 -- [days_executor]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 17fc9599ac6563e620411e3be7bf2975704b9d635ec9be608c36b4a06987457e
+-- SHA-256 before sharing types df3d5e2d4e62da48b3133fba99b7143ab64f7caa41791c249596ca833c739d37
 public import Proof.Time.RawTypes
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
@@ -23,7 +23,7 @@ set_option maxRecDepth 2048
 namespace RustBroadcast
 
 /-- [days_executor::image::CollectiveAlgorithm]
-    Source: 'executor/src/image.rs', lines 665:0-686:1
+    Source: 'executor/src/image.rs', lines 670:0-691:1
     Visibility: public -/
 abbrev image.CollectiveAlgorithm := RustTime.image.CollectiveAlgorithm
 namespace image.CollectiveAlgorithm
@@ -31,7 +31,7 @@ export RustTime.image.CollectiveAlgorithm (RingAllReduce AllGather ReduceScatter
 end image.CollectiveAlgorithm
 
 /-- [days_executor::image::CollectivePhase]
-    Source: 'executor/src/image.rs', lines 691:0-702:1
+    Source: 'executor/src/image.rs', lines 696:0-707:1
     Visibility: public -/
 abbrev image.CollectivePhase := RustTime.image.CollectivePhase
 namespace image.CollectivePhase
@@ -39,7 +39,7 @@ export RustTime.image.CollectivePhase (ReduceScatter AllGather AllToAll SendRecv
 end image.CollectivePhase
 
 /-- [days_executor::image::CollectiveChunkPolicy]
-    Source: 'executor/src/image.rs', lines 707:0-714:1
+    Source: 'executor/src/image.rs', lines 712:0-719:1
     Visibility: public -/
 abbrev image.CollectiveChunkPolicy := RustTime.image.CollectiveChunkPolicy
 namespace image.CollectiveChunkPolicy
@@ -47,7 +47,7 @@ export RustTime.image.CollectiveChunkPolicy (EqualRemainderLast UniformFloor See
 end image.CollectiveChunkPolicy
 
 /-- [days_executor::image::CollectiveChannelPolicy]
-    Source: 'executor/src/image.rs', lines 719:0-735:1
+    Source: 'executor/src/image.rs', lines 724:0-740:1
     Visibility: public -/
 abbrev image.CollectiveChannelPolicy := RustTime.image.CollectiveChannelPolicy
 namespace image.CollectiveChannelPolicy
@@ -55,7 +55,7 @@ export RustTime.image.CollectiveChannelPolicy (RingNext Channels AllPairs Pair T
 end image.CollectiveChannelPolicy
 
 /-- [days_executor::image::CollectiveStageIdentity]
-    Source: 'executor/src/image.rs', lines 844:0-860:1
+    Source: 'executor/src/image.rs', lines 849:0-865:1
     Visibility: public -/
 structure image.CollectiveStageIdentity where
   collective_id : Std.U64

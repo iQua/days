@@ -37,6 +37,7 @@ def recursive.selected
   | image.CollectiveAlgorithm.RecursiveReduceScatter => ok true
   | image.CollectiveAlgorithm.RecursiveAllGather => ok true
   | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
+  | image.CollectiveAlgorithm.Broadcast => ok false
 
 /-- [days_executor::recursive::depth]: loop 0:
     Source: 'executor/src/recursive.rs', lines 24:4-36:1
@@ -141,6 +142,7 @@ def validate.recursive.policy
       | image.CollectiveAlgorithm.RecursiveReduceScatter => ok true
       | image.CollectiveAlgorithm.RecursiveAllGather => ok false
       | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
+      | image.CollectiveAlgorithm.Broadcast => ok false
     | image.CollectivePhase.AllGather =>
       match s.algorithm with
       | image.CollectiveAlgorithm.RingAllReduce => ok false
@@ -153,6 +155,7 @@ def validate.recursive.policy
       | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
       | image.CollectiveAlgorithm.RecursiveAllGather => ok true
       | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
+      | image.CollectiveAlgorithm.Broadcast => ok false
     | image.CollectivePhase.AllToAll => ok false
     | image.CollectivePhase.SendRecv => ok false
     | image.CollectivePhase.Reduce => ok false
@@ -170,6 +173,7 @@ def validate.recursive.policy
         | image.CollectiveChannelPolicy.Tree => ok false
         | image.CollectiveChannelPolicy.Recursive => ok true
         | image.CollectiveChannelPolicy.Hierarchy => ok false
+        | image.CollectiveChannelPolicy.Broadcast => ok false
       if b
       then
         match s.chunk_policy with
@@ -208,6 +212,7 @@ def validate.recursive.entry
       | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
       | image.CollectiveAlgorithm.RecursiveAllGather => ok true
       | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
+      | image.CollectiveAlgorithm.Broadcast => ok false
   else ok false
 
 /-- [days_executor::validate::recursive::complete]:
@@ -289,6 +294,14 @@ def validate.recursive.complete
       | image.CollectivePhase.Reduce => ok false
       | image.CollectivePhase.Broadcast => ok false
     | image.CollectiveAlgorithm.HierarchicalAllReduce =>
+      match s.phase with
+      | image.CollectivePhase.ReduceScatter => ok false
+      | image.CollectivePhase.AllGather => ok true
+      | image.CollectivePhase.AllToAll => ok false
+      | image.CollectivePhase.SendRecv => ok false
+      | image.CollectivePhase.Reduce => ok false
+      | image.CollectivePhase.Broadcast => ok false
+    | image.CollectiveAlgorithm.Broadcast =>
       match s.phase with
       | image.CollectivePhase.ReduceScatter => ok false
       | image.CollectivePhase.AllGather => ok true
@@ -439,7 +452,7 @@ def validate.recursive.bind
   | some previous => ok (previous = host, slot)
 
 /-- [days_executor::validate::notify_duration_fits]:
-    Source: 'executor/src/validate.rs', lines 4223:0-4225:1 -/
+    Source: 'executor/src/validate.rs', lines 4239:0-4241:1 -/
 def validate.notify_duration_fits
   (lead : Std.U64) (lane : Std.U64) : Result Bool := do
   if lead != 0#u64
