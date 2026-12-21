@@ -184,7 +184,7 @@ private theorem coll_ok {q : Group} {p : Profile} {k : CollectiveProof.Key} {S :
   have ch : channelsOf k = [] := by simp [channelsOf, h.layout]
   have admitted := h.admitted hs (len.trans h.ranks) (by rw [n]; exact le_trans (by decide) usize_ge)
   refine ⟨admitted, spec, ?_, hosts, after, by simp [collective], by simp [collective],
-    by simp [collective], ?_⟩
+    by simp [collective], ?_, by simp [collective], by simp [collective]⟩
   · rw [spec]
     exact identity_agrees _ _ _ ch _ rfl rfl
   · intro op eq

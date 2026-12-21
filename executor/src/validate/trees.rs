@@ -170,7 +170,10 @@ fn receipt(
 }
 
 fn exit_weight(stage: &CollectiveStageIdentity) -> u64 {
-    if super::is_ring_algorithm(stage.algorithm) || crate::recursive::selected(stage.algorithm) {
+    if super::is_ring_algorithm(stage.algorithm)
+        || crate::recursive::selected(stage.algorithm)
+        || matches!(stage.algorithm, Algorithm::HierarchicalAllReduce)
+    {
         if is_completion_stage(*stage) { 2 } else { 0 }
     } else if matches!(stage.algorithm, Algorithm::TreeAllReduce)
         && matches!(stage.phase, Phase::Reduce)
@@ -200,8 +203,10 @@ fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
         | Algorithm::RecursiveAllGather => super::recursive::entry(stage),
         Algorithm::TreeAllReduce => false,
         Algorithm::AllToAll | Algorithm::SendRecv => true,
-        Algorithm::RingAllReduce => stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter),
-        Algorithm::ReduceScatter | Algorithm::AllGather => stage.step == 1,
+        Algorithm::RingAllReduce | Algorithm::HierarchicalAllReduce => {
+            stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter)
+        }
+        Algorithm::Broadcast | Algorithm::ReduceScatter | Algorithm::AllGather => stage.step == 1,
     }
 }
 
@@ -391,17 +396,22 @@ pub(super) fn exits(
                 Ok(())
             };
             let weight = exit_weight(&c);
+            // Broadcast has already bound every rank to a distinct host,
+            // including a terminal that has no sender row in this stripe.
+            // Only the counts are needed for its per-host exit check.
+            let path = c.algorithm == Algorithm::Broadcast;
             if weight != 0 {
-                add(host_index, c.rank, weight)?;
+                add(host_index, if path { 0 } else { c.rank }, weight)?;
             }
-            if let Some(rank) = pair_target(&c) {
+            if let Some(rank) = pair_target(&c).or(path.then_some(0)) {
                 let dst = flow(image, generator.flow)
                     .and_then(|f| super::node(image, f.target))
                     .ok_or_else(|| ValidationError::new("absent pair target"))?;
                 let slot = dst.state_slot as usize;
                 add(slot, rank, 1)?;
                 // Uniform all-to-all has a send at every participant.
-                if c.algorithm == Algorithm::SendRecv
+                if path
+                    || c.algorithm == Algorithm::SendRecv
                     || c.chunk_policy == crate::CollectiveChunkPolicy::Seeded
                 {
                     receivers
@@ -419,7 +429,11 @@ pub(super) fn exits(
         let mut seen = BTreeMap::<u64, u64>::new();
         for stage in host.stages.iter().flatten() {
             let to = operation(stage.role);
-            if !starts.entry(to).or_default().insert(host_index)
+            // The root alone imports group dependencies. Relays wait
+            // exclusively for the preceding delivery on their channel.
+            let relay = matches!(stage.role, StageRole::Collective(c) if c.algorithm == Algorithm::Broadcast && c.step != 1);
+            if !relay
+                && !starts.entry(to).or_default().insert(host_index)
                 && matches!(stage.role, StageRole::Compute(_))
             {
                 return Err(ValidationError::new("compute ranks share a host"));

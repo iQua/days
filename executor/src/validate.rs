@@ -1,8 +1,10 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod broadcast;
 mod control;
 mod credit;
 mod dcqcn;
+mod hierarchy;
 mod inventory;
 mod pacing;
 mod parked;
@@ -12,6 +14,7 @@ mod qp;
 mod recursive;
 mod source;
 mod sp;
+mod stages;
 pub mod swift;
 mod tcp;
 mod trees;
@@ -959,7 +962,9 @@ fn validate_backend_capabilities(
 
 const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u64 {
     match control {
-        crate::TcpCongestionControl::Reno(state) => state.mss_bytes,
+        crate::TcpCongestionControl::Reno(state) | crate::TcpCongestionControl::Dctcp(state, _) => {
+            state.mss_bytes
+        }
         crate::TcpCongestionControl::Cubic(state) => state.mss_bytes,
     }
 }
@@ -971,10 +976,12 @@ const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u
 /// why `HostState`'s `Debug` rendering, and with it every image and result fingerprint, prints the
 /// records inline and not the table.
 fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError> {
-    for (slot, state) in image.host_states.iter().enumerate() {
-        if state.stages_are_canonical() {
-            continue;
-        }
+    if let Some((slot, state)) = image
+        .host_states
+        .iter()
+        .enumerate()
+        .find(|(_, state)| !state.stages_are_canonical())
+    {
         return Err(ValidationError::new(
             if state.stages.len() == state.generators.len() {
                 format!(
@@ -1185,8 +1192,9 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
             )));
         }
         // Only a DCQCN or RoCE receiver sends feedback that may ride its own class (a CNP, a RoCE
-        // ACK or NACK); a TCP ACK rides the data class. The source walk runs only for such flows.
-        if flow.feedback_priority != flow.priority
+        // ACK or NACK). A TCP ACK rides the data class. DCTCP also needs a TCP source,
+        // including for imported images that contain a descriptor without a generator.
+        if (flow.feedback_priority != flow.priority || flow.dctcp)
             && !node(image, flow.source)
                 .filter(|source| source.kind == NodeKind::Host)
                 .and_then(|source| {
@@ -1197,6 +1205,10 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 })
                 .is_some_and(|(slot, state)| {
                     let feedback_transport = |generator: &crate::FlowGeneratorState| {
+                        if flow.dctcp {
+                            return flow.feedback_priority == flow.priority
+                                && matches!(generator.kind, FlowGeneratorKind::Tcp(_));
+                        }
                         matches!(
                             generator.kind,
                             FlowGeneratorKind::Dcqcn(_)
@@ -1216,6 +1228,12 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                     }
                 })
         {
+            if flow.dctcp {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} DCTCP echo requires a TCP generator and matching priorities",
+                    flow.id
+                )));
+            }
             return Err(ValidationError::new(format!(
                 "flow {:?} feedback priority {} differs from its priority {}, which only a DCQCN or RoCE flow may do",
                 flow.id, flow.feedback_priority, flow.priority
@@ -2953,6 +2971,12 @@ fn validate_generators(
                         flow.id
                     )));
                 }
+                if !tcp::dctcp(&tcp, flow.dctcp) {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} has mismatched DCTCP endpoints or an invalid DCTCP observation window",
+                        flow.id
+                    )));
+                }
                 let control_mss_bytes = congestion_control_mss_bytes(tcp.control);
                 if tcp.mss_bytes != control_mss_bytes {
                     return Err(ValidationError::new(format!(
@@ -3554,23 +3578,14 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
     let mut operations = BTreeSet::new();
     for state in &image.host_states {
         for stage in state.stages.iter().flatten() {
-            operations.insert(match stage.role {
-                crate::StageRole::Collective(identity) => {
-                    crate::StageOperation::Collective(identity.collective_id)
-                }
-                crate::StageRole::Compute(compute) => {
-                    crate::StageOperation::Compute(compute.compute_id)
-                }
-            });
+            operations.insert(stages::operation(stage.role));
         }
     }
-    if streams
-        .windows(2)
-        .any(|pair| pair[0].operation >= pair[1].operation)
-        || streams
-            .iter()
-            .any(|entry| entry.stream == 0 || !operations.contains(&entry.operation))
-    {
+    let mut entries = streams.iter();
+    if !stages::streams(|| {
+        let entry = *entries.next()?;
+        Some((entry, operations.contains(&entry.operation)))
+    }) {
         return Err(ValidationError::new(
             "stage streams must name existing stage groups, ascending, on streams other than 0"
                 .to_owned(),
@@ -3637,10 +3652,28 @@ fn validate_collective_partitions(
     }
 
     let mut check_group_exits = false;
+    let mut hierarchy_width = 0;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
             check_group_exits = true;
             trees::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::Broadcast {
+            check_group_exits = true;
+            broadcast::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
+            check_group_exits = true;
+            hierarchy_width = hierarchy::check(
+                image,
+                index,
+                positions,
+                *collective_id,
+                state,
+                hierarchy_width,
+            )?;
             continue;
         }
         if crate::recursive::selected(state.shape.algorithm) {
@@ -4040,6 +4073,8 @@ fn validate_collective_stage(
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
+        Algorithm::Broadcast => broadcast::policy(&collective),
+        Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
                 && collective.channel_policy == Channels::Tree
@@ -4070,9 +4105,19 @@ fn validate_collective_stage(
                     )
             }
             Channels::Channels => collective.chunk_policy == Chunk::UniformFloor,
-            Channels::AllPairs | Channels::Pair | Channels::Tree | Channels::Recursive => false,
+            Channels::AllPairs
+            | Channels::Pair
+            | Channels::Tree
+            | Channels::Recursive
+            | Channels::Hierarchy
+            | Channels::Broadcast => false,
         })
-        && (ring || collective.channel == 0 || collective.algorithm == Algorithm::TreeAllReduce);
+        && (ring
+            || collective.channel == 0
+            || matches!(
+                collective.algorithm,
+                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce | Algorithm::Broadcast
+            ));
     if !consistent {
         return Err(ValidationError::new(format!(
             "flow {:?} collective policy or phase is inconsistent with its algorithm",
@@ -4108,6 +4153,22 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::Broadcast {
+        return if broadcast::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the relay against the complete ordered path.
+            Ok(())
+        };
+    }
+    if collective.algorithm == Algorithm::HierarchicalAllReduce {
+        return if hierarchy::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // The prior ring and its source depend on the admitted dimensions.
+            Ok(())
+        };
+    }
     if crate::recursive::selected(collective.algorithm) {
         return if recursive::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4240,10 +4301,7 @@ fn validate_stage_dependencies<'a>(
     for predecessors in [dependencies.local, dependencies.inbound] {
         if let crate::StagePredecessors::Join { count, .. } = predecessors {
             let run = predecessors.join_run(&image.stage_joins);
-            if count < 2
-                || run.len() != count as usize
-                || run.windows(2).any(|pair| pair[0] >= pair[1])
-            {
+            if !stages::join(count, run.len(), run.is_sorted_by(|a, b| a < b)) {
                 return Err(ValidationError::new(format!(
                     "flow {:?} stage join is not a strictly ascending run of at least two stage_joins entries",
                     flow.id
@@ -4252,93 +4310,83 @@ fn validate_stage_dependencies<'a>(
         }
     }
     let mut inline = InlinePredecessors::default();
-    let mut local_finished = 0_u32;
-    for id in dependencies.local.iter(&image.stage_joins) {
-        let local = flow_index
-            .generator_for_flow(image, id)
-            .filter(|candidate| {
-                candidate.stage.is_some()
-                    && candidate.flow != flow.id
-                    && flow_source(image, candidate.flow) == Some(flow.source)
-            })
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} local predecessor {id:?} is not a stage on its host",
-                    flow.id
-                ))
-            })?;
-        if local.next_emission.status == GeneratorStatus::Finished {
-            local_finished += 1;
-        }
-        if dependencies.local.one().is_some() {
-            inline.local = Some(local);
-        }
-    }
-    if dependencies.local_completed != local_finished {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage local completion count {} disagrees with predecessor state ({} finished)",
-            flow.id, dependencies.local_completed, local_finished
-        )));
-    }
-    let mut required = 0_u64;
-    let mut frontiers = 0_u64;
-    for id in dependencies.inbound.iter(&image.stage_joins) {
-        let inbound = flow_index
-            .generator_for_flow(image, id)
-            .filter(|candidate| {
-                collective_identity(*candidate).is_some()
-                    && self::flow(image, candidate.flow)
-                        .is_some_and(|predecessor| predecessor.target == flow.source)
-            })
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} inbound predecessor {id:?} is not a collective stage delivering to its host",
-                    flow.id
-                ))
-            })?;
-        let total = delivered_total_bytes(inbound).ok_or_else(|| {
-            ValidationError::new(format!(
+    let invalid = |fault| {
+        use stages::Fault::*;
+        ValidationError::new(match fault {
+            Local(id) => format!(
+                "flow {:?} local predecessor {id:?} is not a stage on its host",
+                flow.id
+            ),
+            Completed(n) => format!(
+                "flow {:?} stage local completion count {} disagrees with predecessor state ({n} finished)",
+                flow.id, dependencies.local_completed
+            ),
+            Inbound(id) => format!(
+                "flow {:?} inbound predecessor {id:?} is not a collective stage delivering to its host",
+                flow.id
+            ),
+            Transport(id) => format!(
                 "flow {:?} inbound predecessor {id:?} is not a TCP, RoCE or stage-notify stage",
                 flow.id
-            ))
-        })?;
-        let frontier = inbound_frontier(image, state, inbound).ok_or_else(|| {
-            ValidationError::new(format!(
+            ),
+            Receiver(id) => format!(
                 "flow {:?} inbound predecessor {id:?} has no receiver on its host",
                 flow.id
-            ))
-        })?;
-        required = required.checked_add(total).ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} inbound byte requirement exceeds u64",
+            ),
+            RequirementOverflow => {
+                format!("flow {:?} inbound byte requirement exceeds u64", flow.id)
+            }
+            FrontierOverflow => format!("flow {:?} inbound byte count exceeds u64", flow.id),
+            Requirement(required) => format!(
+                "flow {:?} stage inbound requirement {} is not its predecessors' {required} bytes",
+                flow.id, dependencies.inbound_predecessor_bytes
+            ),
+            Frontier(frontiers) => format!(
+                "flow {:?} stage inbound bytes {} disagree with the in-order frontiers {frontiers} of its inbound predecessors",
+                flow.id, dependencies.inbound_bytes_received
+            ),
+            Release => format!(
+                "flow {:?} stage release flag disagrees with its prerequisites",
                 flow.id
-            ))
-        })?;
-        frontiers = frontiers.checked_add(frontier).ok_or_else(|| {
-            ValidationError::new(format!("flow {:?} inbound byte count exceeds u64", flow.id))
-        })?;
-        if dependencies.inbound.one().is_some() {
-            inline.inbound = Some(inbound);
+            ),
+        })
+    };
+    let mut local = dependencies.local.iter(&image.stage_joins);
+    stages::locals(flow.id, flow.source, dependencies.local_completed, || {
+        let id = local.next()?;
+        let candidate = flow_index.generator_for_flow(image, id);
+        if dependencies.local.one().is_some() {
+            inline.local = candidate;
         }
-    }
-    if dependencies.inbound_predecessor_bytes != required {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage inbound requirement {} is not its predecessors' {required} bytes",
-            flow.id, dependencies.inbound_predecessor_bytes
-        )));
-    }
-    if dependencies.inbound_bytes_received != frontiers {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage inbound bytes {} disagree with the in-order frontiers {frontiers} of its inbound predecessors",
-            flow.id, dependencies.inbound_bytes_received
-        )));
-    }
-    if stage.activated != dependencies.prerequisites_complete() {
-        return Err(ValidationError::new(format!(
-            "flow {:?} stage release flag disagrees with its prerequisites",
-            flow.id
-        )));
-    }
+        Some((
+            id,
+            candidate.map(|candidate| stages::Local {
+                flow: candidate.flow,
+                source: flow_source(image, candidate.flow),
+                stage: candidate.stage.is_some(),
+                finished: candidate.next_emission.status == GeneratorStatus::Finished,
+            }),
+        ))
+    })
+    .map_err(invalid)?;
+    let mut inbound = dependencies.inbound.iter(&image.stage_joins);
+    stages::inbound(flow.source, stage, || {
+        let id = inbound.next()?;
+        let candidate = flow_index.generator_for_flow(image, id);
+        if dependencies.inbound.one().is_some() {
+            inline.inbound = candidate;
+        }
+        Some((
+            id,
+            candidate.map(|p| stages::Inbound {
+                target: self::flow(image, p.flow).map(|f| f.target),
+                collective: collective_identity(p).is_some(),
+                total: delivered_total_bytes(p),
+                frontier: inbound_frontier(image, state, p),
+            }),
+        ))
+    })
+    .map_err(invalid)?;
     Ok(inline)
 }
 
@@ -4630,15 +4678,17 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// The final exchange of a ring or recursive group, any all-to-all pair, or a send/recv.
+/// The final exchange of a ring, hierarchy or recursive group, any broadcast hop, all-to-all pair or send/recv.
 /// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
+        crate::CollectiveAlgorithm::HierarchicalAllReduce => hierarchy::complete(&stage),
         crate::CollectiveAlgorithm::RecursiveAllReduce
         | crate::CollectiveAlgorithm::RecursiveReduceScatter
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
         crate::CollectiveAlgorithm::AllToAll
         | crate::CollectiveAlgorithm::SendRecv
+        | crate::CollectiveAlgorithm::Broadcast
         | crate::CollectiveAlgorithm::TreeAllReduce => true,
         crate::CollectiveAlgorithm::ReduceScatter => {
             matches!(stage.phase, crate::CollectivePhase::ReduceScatter)
@@ -4894,7 +4944,10 @@ fn validate_packets_and_derive_delays(
                 packet.id, packet.flow
             ))
         })?;
-        if packet.ecn_marked && !packet.kind.is_data() {
+        if packet.ecn_marked
+            && !packet.kind.is_data()
+            && !(flow.dctcp && matches!(packet.kind, PacketKind::TcpAck(_)))
+        {
             return Err(ValidationError::new(format!(
                 "packet {:?} has an ECN mark on non-data kind {:?}; control and feedback are NotECT",
                 packet.id, packet.kind
@@ -9512,6 +9565,7 @@ mod tests {
                 target: crate::NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![crate::LinkId(0)],
                 reverse_route: vec![crate::LinkId(1)],
             }],

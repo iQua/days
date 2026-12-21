@@ -206,6 +206,7 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![FORWARD],
             reverse_route: vec![REVERSE],
         }],
@@ -408,6 +409,7 @@ fn switched_tcp_image(
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![LinkId(0), LinkId(1)],
             reverse_route: vec![LinkId(2), LinkId(3)],
         }],
@@ -2608,6 +2610,138 @@ fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
 }
 
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+fn dctcp_device_result(image: &SimulationImage, cut: Option<u64>) -> RunResult {
+    let scalar = run_scalar_with_observations(image, cut, ObservationMode::Full).unwrap();
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let metal =
+            run_metal_with_observations(image, cut, MetalConfig::default(), ObservationMode::Full)
+                .unwrap();
+        assert_device_full_result_eq(&metal.result, &scalar, "DCTCP Metal checkpoint");
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let cuda =
+            run_cuda_with_observations(image, cut, CudaConfig::default(), ObservationMode::Full)
+                .unwrap();
+        assert_device_full_result_eq(&cuda.result, &scalar, "DCTCP CUDA checkpoint");
+    }
+    scalar
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn dctcp_device_cuts_preserve_ece_and_the_open_byte_window() {
+    let mut image = switched_tcp_image(TcpCongestionControl::dctcp(MSS), SchedulerKind::Fifo, 64);
+    image.flows[0].dctcp = true;
+    let FlowGeneratorKind::Tcp(ref mut tcp) = image.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.total_bytes = 2 * MSS + MSS / 2;
+    assert_eq!(
+        days_executor::RoundKernel::for_image(&image),
+        days_executor::RoundKernel::Mechanisms
+    );
+    // Mark both full segments. The half-MSS tail will close a partly marked window.
+    image.switch_states[0].queues[0].drop_mark = DropMarkPolicy::EcnRamp(EcnRampPolicy {
+        capacity_bytes: 65_536,
+        kmin_bytes: MSS,
+        kmax_bytes: MSS,
+        pmax_numerator: 1,
+        pmax_denominator: 1,
+    });
+    for cut in [Some(459), Some(870), None] {
+        let scalar = dctcp_device_result(&image, cut);
+        let FlowGeneratorKind::Tcp(tcp) = scalar.host_states[0].generators[0].kind else {
+            unreachable!()
+        };
+        let TcpCongestionControl::Dctcp(reno, window) = tcp.control else {
+            unreachable!()
+        };
+        match cut {
+            Some(459) => assert!(scalar.resident_packets.iter().any(|packet| {
+                matches!(packet.kind, PacketKind::TcpAck(_))
+                    && packet.ecn_marked
+                    && packet.ecn_codepoint() == EcnCodepoint::NotEct
+            })),
+            Some(_) => {
+                assert_eq!(tcp.highest_ack, 2 * MSS);
+                assert_eq!(window.window_end, tcp.highest_ack);
+                assert_eq!((window.bytes_acked, window.bytes_marked), (MSS, MSS));
+            }
+            None => {
+                // floor(65536 * 512 / 768) = 43690. The updated estimate is
+                // 65536 - 4096 + floor(43690 / 16), applied to 1024 pre-ACK bytes.
+                assert_eq!(window.alpha, 64_170);
+                assert_eq!((window.bytes_acked, window.bytes_marked), (0, 0));
+                assert_eq!((reno.cwnd_bytes, reno.ssthresh_bytes), (522, 522));
+            }
+        }
+        image = checkpoint_image(&image, &scalar);
+    }
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn dctcp_device_wide_products_and_loss_precedence() {
+    // Reuse the single outstanding segment and timer, shifted to the end of
+    // a large observation. Both the fraction and the reduction exceed 64 bits.
+    const END: u64 = 1 << 60;
+    const UNA: u64 = END - MSS;
+    for recover in [0, UNA] {
+        let mut image = cubic_wide_magnitude_checkpoint_image();
+        image.flows[0].dctcp = true;
+        let generator = &mut image.host_states[0].generators[0];
+        generator.bytes_emitted = END;
+        let FlowGeneratorKind::Tcp(ref mut tcp) = generator.kind else {
+            unreachable!()
+        };
+        tcp.total_bytes = END;
+        tcp.next_sequence = END;
+        tcp.highest_ack = UNA;
+        tcp.active_timer.as_mut().unwrap().sequence = UNA;
+        tcp.recovery_high_sequence = recover;
+        tcp.control = TcpCongestionControl::dctcp(MSS);
+        let TcpCongestionControl::Dctcp(reno, window) = &mut tcp.control else {
+            unreachable!()
+        };
+        reno.cwnd_bytes = u64::MAX;
+        reno.phase = TcpPhase::CongestionAvoidance;
+        reno.recovery_high_sequence = recover;
+        window.alpha = 15;
+        window.window_end = UNA;
+        window.bytes_acked = UNA;
+        window.bytes_marked = END / 2;
+        image.host_states[1].tcp_receivers[0].next_expected_sequence = END;
+        let PacketKind::TcpData(data) = &mut image.initial_packets[0].kind else {
+            unreachable!()
+        };
+        data.sequence = UNA;
+        let PacketKind::TcpAck(ack) = &mut image.initial_packets[1].kind else {
+            unreachable!()
+        };
+        ack.acknowledgment = END;
+        let result = dctcp_device_result(&image, None);
+        let TcpCongestionControl::Dctcp(reno, window) =
+            diagnostics(&result).tcp_transitions[0].after
+        else {
+            unreachable!()
+        };
+        // The reset below 16 leaves half the scale times the gain, so the
+        // factor is 63/64 unless loss already responded to this flight.
+        assert_eq!(window.alpha, 2048);
+        assert_eq!(window.window_end, END);
+        assert_eq!(reno.recovery_high_sequence, 0);
+        let expected = if recover == 0 {
+            63 * (1_u64 << 58) - 1
+        } else {
+            u64::MAX
+        };
+        assert_eq!(reno.cwnd_bytes, expected);
+    }
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn reachable_tcp_ack_ecn_image() -> SimulationImage {
     let mut image = switched_tcp_image(TcpCongestionControl::reno(MSS), SchedulerKind::Fifo, 64);
     let FlowGeneratorKind::Tcp(ref mut tcp) = image.host_states[0].generators[0].kind else {
@@ -3691,7 +3825,9 @@ fn three_duplicates_after_a_partial_ack_do_not_repeat_fast_retransmit() {
         // Eight segments in flight. Loss at offsets 0 and MSS produces two
         // trains of three duplicates separated by one partial ACK.
         match &mut control {
-            TcpCongestionControl::Reno(c) => c.cwnd_bytes = 8 * MSS,
+            TcpCongestionControl::Reno(c) | TcpCongestionControl::Dctcp(c, _) => {
+                c.cwnd_bytes = 8 * MSS
+            }
             TcpCongestionControl::Cubic(c) => c.cwnd_scaled = 8 * CUBIC_WINDOW_SCALE,
         }
         let image = tcp_ack_burst_image(control, 8 * MSS, &[0, 0, 0, MSS, MSS, MSS, MSS]);
@@ -4655,7 +4791,7 @@ fn fast_recovery_cannot_retransmit_beyond_the_sent_ledger() {
                 tcp.recovery_high_sequence = unsent_sequence;
             } else {
                 match &mut tcp.control {
-                    TcpCongestionControl::Reno(state) => {
+                    TcpCongestionControl::Reno(state) | TcpCongestionControl::Dctcp(state, _) => {
                         state.recovery_high_sequence = unsent_sequence;
                     }
                     TcpCongestionControl::Cubic(state) => {

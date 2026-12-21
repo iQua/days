@@ -24,6 +24,8 @@ inductive Algorithm
   | recursiveAllReduce
   | recursiveReduceScatter
   | recursiveAllGather
+  | hierarchicalAllReduce
+  | broadcast
   deriving DecidableEq, Repr
 
 inductive Phase
@@ -54,6 +56,8 @@ inductive ChannelPolicy
   | pair
   | tree
   | recursive
+  | hierarchy
+  | broadcast
   deriving DecidableEq, Repr
 
 /-- Whether an algorithm runs on rings. -/
@@ -65,24 +69,29 @@ def Algorithm.isRecursive : Algorithm → Bool
   | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather => true
   | _ => false
 
+/-- Each send after the first waits for exactly one exchange in each direction. -/
+def Algorithm.isExchange (a : Algorithm) : Bool :=
+  a.isRecursive || a == .hierarchicalAllReduce
+
 /-- The phase a collective's stages start in, and the one they end in. -/
 def Algorithm.firstPhase : Algorithm → Phase
-  | .ringAllReduce | .reduceScatter | .recursiveAllReduce | .recursiveReduceScatter => .reduceScatter
+  | .hierarchicalAllReduce | .ringAllReduce | .reduceScatter | .recursiveAllReduce | .recursiveReduceScatter => .reduceScatter
   | .allGather | .recursiveAllGather => .allGather
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
   | .treeAllReduce => .reduce
+  | .broadcast => .broadcast
 
 def Algorithm.lastPhase : Algorithm → Phase
-  | .ringAllReduce | .allGather | .recursiveAllReduce | .recursiveAllGather => .allGather
+  | .hierarchicalAllReduce | .ringAllReduce | .allGather | .recursiveAllReduce | .recursiveAllGather => .allGather
   | .reduceScatter | .recursiveReduceScatter => .reduceScatter
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
-  | .treeAllReduce => .broadcast
+  | .treeAllReduce | .broadcast => .broadcast
 
 /-- Number of ring or recursive exchange phases. -/
 def Algorithm.phases : Algorithm → Nat
-  | .ringAllReduce | .recursiveAllReduce => 2
+  | .ringAllReduce | .recursiveAllReduce | .hierarchicalAllReduce => 2
   | _ => 1
 
 inductive Cause
@@ -153,9 +162,11 @@ def legalPosition
     (if algorithm.isRecursive then step ≤ groupSize.log2 else step < groupSize) &&
     match algorithm with
     | .allGather | .recursiveAllGather => phase = .allGather
-    | .ringAllReduce | .recursiveAllReduce => phase = .reduceScatter || phase = .allGather
+    | .ringAllReduce | .recursiveAllReduce | .hierarchicalAllReduce =>
+        phase = .reduceScatter || phase = .allGather
     | .reduceScatter | .recursiveReduceScatter => phase = .reduceScatter
     | .allToAll => phase = .allToAll
+    | .broadcast => phase = .broadcast
     | .treeAllReduce => phase = .reduce || phase = .broadcast
     | .sendRecv => phase = .sendRecv && groupSize = 2 && rank = 0 && step = 1
 
@@ -176,7 +187,8 @@ def nonRootStagesPerRank (algorithm : Algorithm) (groupSize : Nat) : Nat :=
   | .ringAllReduce => 2 * groupSize - 3
   | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
       algorithm.phases * groupSize.log2 - 1
-  | .allToAll | .sendRecv | .treeAllReduce => 0
+  -- The hierarchy needs both dimensions and is counted separately in checkCoverage.
+  | .allToAll | .sendRecv | .treeAllReduce | .hierarchicalAllReduce | .broadcast => 0
 
 /-- A complete ring channel logs every non-root release and, when gated, the release of
 each of its `n` roots. -/
@@ -192,6 +204,7 @@ def expectedActivationCountOf (algorithm : Algorithm) (groupSize channels : Nat)
   | .sendRecv => if gated then 1 else 0
   | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
       if groupSize = 1 then 0 else expectedActivationCount algorithm groupSize gated
+  | .broadcast => channels * ((groupSize - 1) - (if gated then 0 else 1))
   -- Each non-root edge carries a reduction and a broadcast.
   | .treeAllReduce => 2 * (groupSize - 1) * channels
   | _ => channels * expectedActivationCount algorithm groupSize gated

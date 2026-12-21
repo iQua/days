@@ -70,7 +70,7 @@ impl ProducerWitnesses {
             packet.flow.0,
             packet_kind_name(packet.kind),
             packet.size_bytes,
-            bit(packet.ecn_marked)
+            bit(packet.ecn_marked && packet.kind.is_data())
         )
         .unwrap();
         // Variant-specific fields are named, with absent fields empty (zero is a valid value).
@@ -99,8 +99,11 @@ impl ProducerWitnesses {
             ),
             TcpAck(h) => writeln!(
                 csv,
-                ",,,{},{},{},,,,,",
-                h.acknowledgment, h.acknowledged_bytes, h.echoed_sent_time_ns
+                ",,,{},{},{},{},,,,",
+                h.acknowledgment,
+                h.acknowledged_bytes,
+                h.echoed_sent_time_ns,
+                if packet.ecn_marked { "1" } else { "" }
             ),
             RoceAck(h) | RoceNack(h) => writeln!(
                 csv,
@@ -327,7 +330,7 @@ impl<'a> Capture<'a> {
         } else {
             state
                 .observed_packet(event.payload)
-                .map(|p| u64::from(p.ecn_marked))
+                .map(|p| u64::from(p.ecn_marked && p.kind.is_data()))
         };
         let mut enqueued = Vec::new();
         let records = &state.capture_mechanisms()[self.mechanisms..];

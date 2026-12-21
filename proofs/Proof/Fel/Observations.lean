@@ -1,4 +1,4 @@
-import Proof.Fel.Layout
+import Proof.Fel.Prepare
 
 /-! # Observing the standard-library containers
 
@@ -23,9 +23,9 @@ structure Observes (actual model : Layout) : Prop where
 
 variable {actual model : Layout} {pending : List Event}
 
-theorem Observes.rep (ops : Observes actual model) (r : Rep model pending) :
-    Rep actual pending := by
-  refine ⟨⟨ops.popOrder, ops.keyOrder, ?_, ?_, ?_⟩, r.valid, ?_, r.fits, ?_⟩
+theorem Observes.shape (ops : Observes actual model) (r : Shape model) :
+    Shape actual := by
+  refine ⟨ops.popOrder, ops.keyOrder, ?_, ?_, ?_⟩
   · intro e he
     rw [AtFloor, Layout.base, ops.floor]
     exact r.current _ (ops.heap.subset he)
@@ -35,9 +35,28 @@ theorem Observes.rep (ops : Observes actual model) (r : Rep model pending) :
   · intro x hx
     simp only [InBucket, Layout.base, ops.floor]
     exact r.future _ (ops.buckets.subset hx)
-  · exact (ops.heap.append (ops.timers.append (ops.buckets.map Prod.snd))).trans r.perm
-  · rw [ops.floor, ops.heap.length_eq]
-    exact r.small
+
+theorem Observes.contents (ops : Observes actual model) :
+    actual.contents.Perm model.contents :=
+  ops.heap.append (ops.timers.append (ops.buckets.map Prod.snd))
+
+theorem Observes.ready (ops : Observes actual model) (r : Ready model) :
+    Ready actual := by
+  rcases r with heap | empty | ⟨a, tail, timers, first⟩
+  · exact Or.inl fun none => heap (List.Perm.eq_nil (none ▸ ops.heap.symm))
+  · exact Or.inr (Or.inl (List.Perm.eq_nil (empty ▸ ops.buckets)))
+  · have mem : a ∈ actual.timers := ops.timers.symm.subset (by simp [timers])
+    obtain ⟨b, rest, eq⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem mem)
+    have order := ops.keyOrder
+    rw [eq] at order mem
+    exact .inr (.inr ⟨b, rest, eq, fun x hx =>
+      Nat.lt_of_le_of_lt (time_le (order.first _ mem)) (first x (ops.buckets.subset hx))⟩)
+
+theorem Observes.rep (ops : Observes actual model) (r : Rep model pending) :
+    Rep actual pending := by
+  refine ⟨ops.shape r.toShape, r.valid, ops.contents.trans r.perm, r.fits, ?_⟩
+  rw [ops.floor, ops.heap.length_eq]
+  exact r.small
 
 /-- A consistent witness for every library contract at a shaped layout. -/
 theorem observes_self (s : Shape model) : Observes model model :=

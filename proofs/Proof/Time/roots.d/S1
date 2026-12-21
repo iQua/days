@@ -1,0 +1,11 @@
+scalar::stage::Timer::start
+scalar::stage::compute
+scalar::stage::notify
+scalar::stage::delivery
+scalar::stage::arrival
+scalar::collective_progress_record
+stage_index::releasable
+scalar::stage::complete
+scalar::stage::receive
+stage_index::first_blocked
+scalar::stage::opening

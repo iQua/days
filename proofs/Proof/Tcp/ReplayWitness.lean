@@ -40,7 +40,7 @@ theorem bound_applies (cc : Bool) (rest : List event.Event)
 
 def Replayed (cc : Bool) : Prop :=
   ∃ note g r stats,
-    scalar.tcp.feedback owner (arrival cc).key 0#u64 acknowledgement false (active cc) =
+    scalar.tcp.feedback false owner (arrival cc).key 0#u64 acknowledgement false (active cc) =
       ok (.Ok note,g) ∧ note.transition = some r ∧
     replayCanonicalRowsWithCoverage [observed r 1] {} =
       .ok (Guard.extend {} (observed r 1),stats)
@@ -48,6 +48,7 @@ def Replayed (cc : Bool) : Prop :=
 theorem replay_applies (cc : Bool) : Replayed cc := by
   obtain ⟨a,t,n,call,_,step,_⟩ := feedback owner (arrival cc).key 0#u64 acknowledgement false
     (active cc) (running cc) rfl (running_valid cc) (by exact (by decide : 0 < word))
+  rw [ordinary_mode] at call
   let note := report owner (arrival cc).key 0#u64 (running cc) t a false false
   have progresses : (onAck (running cc) acknowledgement (arrival cc).key.time_ns).isSome = true := by
     cases cc <;> rfl

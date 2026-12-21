@@ -61,7 +61,7 @@ switch hop, down to the target host.
 * The hash input is the flow's semantic identity, not its header. A zero
   priority, ring channel 0, random pairing and a disabled RoCE window add no
   words, so flows without these features keep their hashes. The TCP tags spell
-  `TPC_RENO` and `TPC_CUBI`, as every recorded seed and route uses them.
+  `TPC_RENO`, `TPC_CUBI` and `TPC_DCTC` (the per-flow DCTCP profile of RFC 8257 §4.1).
 * The feedback (ACKs, NACKs and CNPs) follows the reversed forward path. A real
   fabric would hash the reverse header independently.
 * A routed flow whose source or target host attaches to a switch other than an
@@ -288,6 +288,7 @@ inductive Kind where
   | constant
   | reno
   | cubic
+  | dctcp
   | dcqcn (d : Dcqcn)
   | roce (r : Roce)
 
@@ -307,6 +308,7 @@ def Traffic.words (t : Traffic) : List Nat :=
     | .constant => []
     | .reno => [tag "TPC_RENO"]
     | .cubic => [tag "TPC_CUBI"]
+    | .dctcp => [tag "TPC_DCTC"]
     | .dcqcn d => tag "DCQCN" :: d.words
     | .roce r => r.words)
 

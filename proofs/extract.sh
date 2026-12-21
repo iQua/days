@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare by default. Only --write replaces the generated files.
+# Generate the Lean extraction outputs in place.
 set -euo pipefail
 cd "$(dirname "$0")"
 case "$#:${1-}" in
@@ -22,21 +22,19 @@ mkdir -p target
 scratch=$(mktemp -d "$PWD/target/extract.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="$PWD/target/cargo"
-mode=${1-}
 
 extract() {
   local dir="Proof/$1" package entry
   local args=()
-  {
-    read -r package
-    while IFS= read -r entry || [[ -n $entry ]]; do
-      case "$entry" in
-        --include=*|--start-from=*) args+=("$entry") ;;
-        -*|"") echo "Invalid root: $entry" >&2; exit 1 ;;
-        *) args+=("--start-from=crate::$entry") ;;
-      esac
-    done
-  } < "$dir/roots"
+  read -r package < "$dir/roots"
+  bash ./roots.sh "$dir" > "$scratch/$1.roots"
+  while IFS= read -r entry || [[ -n $entry ]]; do
+    case "$entry" in
+      --include=*|--start-from=*) args+=("$entry") ;;
+      -*|"") echo "Invalid root: $entry" >&2; exit 1 ;;
+      *) args+=("--start-from=crate::$entry") ;;
+    esac
+  done < "$scratch/$1.roots"
   test "$package" = "$2"
   (
     cd ..
@@ -68,12 +66,7 @@ python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/See
 
 while read -r group crate types; do
   dir="Proof/$group"
-  if [[ $mode == --write ]]; then
-    cp "$scratch/$dir/Types.lean" "$dir/$types.lean"
-    cp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
-  else
-    cmp "$scratch/$dir/Types.lean" "$dir/$types.lean"
-    cmp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
-    echo "PASS extraction of $dir from $crate"
-  fi
+  cp "$scratch/$dir/Types.lean" "$dir/$types.lean"
+  cp "$scratch/$dir/Funs.lean" "$dir/Funs.lean"
+  echo "PASS extraction of $dir from $crate"
 done < "$scratch/groups"

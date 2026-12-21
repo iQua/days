@@ -116,6 +116,7 @@ fn rate_image(rate: RateGenerator, status: GeneratorStatus, stop_time_ns: u64) -
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![FORWARD],
             reverse_route: vec![REVERSE],
         }],

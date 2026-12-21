@@ -1,9 +1,9 @@
 ---
 title: Collectives
-description: Ring, double-tree, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
+description: Ring, double-tree, hierarchical, broadcast, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
 ---
 
-Days models collective traffic and dependency timing. It accepts nine collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
+Days models collective traffic and dependency timing. It accepts eleven collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
 
 ## Days collectives
 
@@ -71,13 +71,15 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `name` | A stage-group name that `after` fields can reference. Optional, except on a `stream` other than 0. Names must be unique across `[[collective]]` and `[[compute]]`. |
 | `after` | Optional. One stage-group name, or a list of names. Rank `r` of the collective waits, at its host, for each listed group that runs on that host, through that group's stage there; see [Host-matched `after`](#host-matched-after). At least one listed group must be a compute group. |
 | `stream` | Optional, default `0`. The issue stream the collective runs on at each rank (SimAI's queue). The image records a nonzero stream for device sizing; see [Internals](/docs/internals#device-planning-and-bounded-arenas). |
-| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, or `SendRecv`. |
+| `collective_type` | `RingAllReduce`, `TreeAllReduce`, `HierarchicalAllReduce`, `RecursiveAllReduce`, `RecursiveReduceScatter`, `RecursiveAllGather`, `AllGather`, `ReduceScatter`, `AllToAll`, `Broadcast`, or `SendRecv`. |
 | `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
 | `flow_count` | The rank count. At least 2 for `RingAllReduce` and `TreeAllReduce`, exactly 2 for `SendRecv`, a positive power of two for [recursive exchanges](#recursive-halving-and-doubling), at least 1 otherwise. |
-| `sources`, `sinks` | The ranks in order. A ring algorithm takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Trees, recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
+| `sources`, `sinks` | The ranks in order. A ring exchange takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). Broadcast, trees, hierarchical and recursive exchanges and all-to-all take `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
+| `root_rank` | Required only for [Ring broadcast](#ring-broadcast). A zero-based index into `sources`. |
+| `dimensions` | Required only for [Hierarchical AllReduce](#hierarchical-allreduce). Give the number of participating GPUs per server and the number of participating servers, in that order. |
 | `tree_channels` | `TreeAllReduce` only. A positive even stripe count, default `2`. See [Double-tree AllReduce](#double-tree-allreduce). |
-| `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Any `channels` list that emits stages, even a single ring, needs `chunk = "UniformFloor"`. |
-| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). Omit `chunk` for trees, recursive exchanges and `SendRecv`. See [Stages and messages](#stages-and-messages). |
+| `channels` | Ring exchanges and `Broadcast` take a list of orders of all the `sources`. Omit `sinks`. Ring exchanges with explicit channels and at least one stage need `chunk = "UniformFloor"`. Broadcast uses its own stripe rule. |
+| `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). Omit `chunk` for broadcast, trees, hierarchical and recursive exchanges and `SendRecv`. See [Stages and messages](#stages-and-messages). |
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
 | `priority` | Optional 802.1Q priority in `0..=7`; default `0`. |
@@ -87,7 +89,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts all nine algorithms with per-member `sources` and `sinks` lists (a tree, recursive, all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A tree member uses two stripes. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` accepts all eleven algorithms. Each member lowers like an individual `[[collective]]`. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. A broadcast set uses one `root_rank` for every member, with each member in source order. A tree member uses two stripes. All members of a hierarchical set share the same `dimensions`. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### `[[compute]]` fields
 
@@ -103,7 +105,7 @@ Lowering rejects an unknown or duplicate name and a cycle of `after` references.
 
 ### Host-matched `after`
 
-`after` is resolved host by host. For each host `h` where the dependent group starts, and for each listed group `G` that runs on `h`, the dependent's stage at `h` waits for `G`'s completion at `h`. A collective starts on all its ranks; a `SendRecv` starts at its sender only. When a listed group runs on exactly the dependent's hosts in the same order, rank `r` waits for rank `r`; otherwise the match is by host, and the two groups may have different sizes and orders.
+`after` is resolved host by host. For each host `h` where the dependent group starts, and for each listed group `G` that runs on `h`, the dependent's stage at `h` waits for `G`'s completion at `h`. A `Broadcast` starts at its root, a `SendRecv` at its sender. Other collectives start on all ranks. When a listed group runs on exactly the dependent's hosts in the same order, rank `r` waits for rank `r`; otherwise the match is by host, and the two groups may have different sizes and orders.
 
 Three rules bound the lists:
 
@@ -178,7 +180,7 @@ sinks = [1, 2, 3, 0]
 
 ### Endpoints
 
-For a ring algorithm with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out lower to the same image, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
+For an all-gather, reduce-scatter or all-reduce ring with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out lower to the same image, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
 
 With `channels`, the collective runs several rings over the same ranks at once, as SimAI's NCCL ring channels do. Each channel is a ring order of all the `sources`, and `sinks` is omitted:
 
@@ -195,6 +197,48 @@ chunk = "UniformFloor"
 ```
 
 An all-to-all's `sources` are its ranks; omitted, they are every configured host in ascending order. A `SendRecv`'s `sources` are `[sender, receiver]`.
+
+### Ring broadcast
+
+Choose `root_rank` by position in `sources`. In this example rank 2 is host 1.
+Each channel names the same hosts once, in the order in which the stripe
+travels. The root starts each path. The last receiver keeps the stripe.
+
+```toml
+[[collective]]
+name = "cast"
+collective_type = "Broadcast"
+flow_type = "TCP"
+flow_count = 5
+sources = [2, 3, 1, 5, 0]
+root_rank = 2
+channels = [[2, 3, 1, 5, 0], [5, 3, 1, 0, 2]]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 5003
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "out"
+hosts = [3]
+duration_ns = 1000
+after = "cast"
+```
+
+The first 2,501 bytes follow `1 → 5 → 0 → 2 → 3`. The other 2,502 bytes
+follow `1 → 0 → 2 → 5 → 3`. Host 3 starts `out` once both stripes arrive.
+A host can also be last on one channel and relay on another.
+
+Omit `channels` for a single path in source order. In this case you can
+omit `sources` to use every configured host in ascending order. Explicit
+channels require explicit sources. Omit `sinks`, `chunk`, `alltoall`,
+`dimensions` and `tree_channels`. Each stripe must carry at least one byte.
+With one rank there are no transfers, so a successor cannot name the group.
 
 ### Double-tree AllReduce
 
@@ -221,6 +265,51 @@ cc_algorithm = "TCPReno"
 The source order assigns ranks. Omit `sources` to use every configured host in ascending order. Each rank must name a distinct host. On a rail fabric, list the ranks on each server consecutively. The first rank connects to other servers and each later local rank connects to its predecessor. Same-server edges use the usual stage notify, including in a group on one server. Elsewhere each rank forms its own node.
 
 Days builds the first binary tree in node order. For the second, it reflects an even number of nodes or shifts an odd number forward by one. Even channels use the first tree and odd channels use the second. With `c` stripes, the first `c - 1` each carry `floor(S / c)` bytes and the last also carries the remainder. Require `S >= c` and at most `2^32 - 1` stages. Omit `sinks`, `channels`, `chunk` and `alltoall`.
+
+### Hierarchical AllReduce
+
+Use `HierarchicalAllReduce` on the [Spectrum-X fabric](/docs/configuration/topology#spectrum-x)
+to reduce within each server before sending data over the network. Set
+`dimensions = [g, s]` for `g` participating GPUs on each of `s` servers.
+`flow_count` must equal `g * s`. The full vector `size` must divide evenly
+into that many positive blocks.
+
+For example, with eight GPUs and two GPUs per server, this declaration
+sends 16 local notifications of 4,000 bytes and 48 routed messages of 1,000 bytes.
+
+```toml
+[[collective]]
+collective_type = "HierarchicalAllReduce"
+flow_type = "TCP"
+flow_count = 8
+dimensions = [2, 4]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+```
+
+Each server first reduces and scatters two 4,000-byte slices. Its first
+GPU joins a ring with the first GPU on the other three servers. Its second
+GPU joins the other ring. Each ring reduces and gathers its own slice in
+1,000-byte blocks. A final local gather returns both slices to each GPU.
+Every transfer has its own prerequisites, so a rank can start its next
+ring as soon as its local send and incoming delivery finish.
+
+To select a subset, list `sources` in increasing host order. Select the same
+rails on every participating server. For example, with four GPUs per server,
+`dimensions = [2, 2]` accepts `sources = [1, 3, 9, 11]`, which selects rails
+1 and 3 on servers 0 and 2. Omitting `sources` selects every GPU. A physical
+server can have at most 65,535 GPUs. The group must fit in 4,294,967,295 stages.
+
+A dimension of one contributes no messages. A one-server group retains
+its local notifications. A one-rank group emits nothing and cannot gate
+another group. Omit `sinks`, `channels`, `tree_channels`, `alltoall` and `chunk`.
 
 ### Recursive halving and doubling
 
@@ -258,6 +347,8 @@ Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`,
 | `AllGather` | `n (n - 1)` per channel: each rank sends one chunk per step over `n - 1` steps | see the chunk policy |
 | `ReduceScatter` | `n (n - 1)` per channel, the reduce-scatter phase alone | see the chunk policy |
 | `TreeAllReduce` | `2 (n - 1)` per stripe, one reduction and one broadcast per edge | the full stripe, totalling `2 (n - 1) S` across the group |
+| `Broadcast` | `c (n - 1)` hops across all stripes | `floor(S / c)` with the remainder on the last stripe, totalling `(n - 1) S` bytes |
+| `HierarchicalAllReduce` | `2 n ((g - 1) + (s - 1))` across both dimensions | `S / g` locally and `S / n` on the fabric, totalling `2 (s - 1) S` routed bytes across the group |
 | `RecursiveReduceScatter`, `RecursiveAllGather` | `n log₂(n)` in one phase | `S / 2^(d + 1)` per exchange, totalling `(n - 1) S` |
 | `RecursiveAllReduce` | `2 n log₂(n)` across both phases | the same exchange sizes, totalling `2 (n - 1) S` |
 | `RingAllReduce` | `2 n (n - 1)` per channel: a reduce-scatter phase, then an all-gather phase | see the chunk policy |
@@ -269,7 +360,7 @@ The two chunk policies differ in how `S` is divided:
 - `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the distinct chunks sum to exactly `S`. Each chunk crosses `n - 1` stages in a phase, so the messages of one phase carry `(n - 1) * S` bytes in total, before packet headers, ACKs and retransmissions. The three-rank `chain.toml` above, with `S = 9001`, sends 18,002 message bytes in each of its reduce-scatter and all-gather phases.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
-A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Because a message must carry at least one byte, `S` must be at least `n` except for trees and seeded all-to-all. A tree needs at least one byte per stripe. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. A `UniformFloor` ring needs `floor(floor(S / n) / c) >= 1`; otherwise lowering fails with "AllGather of 7 bytes over 4 ranks and 2 channels sends empty messages; every message must carry a byte".
+A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Every message needs at least one byte. For a tree or broadcast, that means one byte per stripe (`S ≥ c`). For `SendRecv`, a single byte suffices. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. An `EqualRemainderLast` ring and a uniform all-to-all require `S ≥ n`. A `UniformFloor` ring requires `floor(floor(S / n) / c) ≥ 1`. For example, lowering rejects a 7-byte `AllGather` over four ranks and two channels because the message size rounds down to zero.
 
 ### Seeded all-to-all
 
@@ -318,6 +409,10 @@ A stage keeps a count of its completed predecessors of each kind and starts at t
 
 For a tree stripe, a non-root rank sends up after its local release and all its child reductions arrive. The root broadcasts after the same conditions hold there. Each relay forwards the result when its parent’s broadcast arrives. Sibling sends can start together.
 
+In a broadcast, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight.
+
+A hierarchical step waits for the preceding send and receipt at its rank, including at each change of axis. The first step of the first nontrivial dimension uses the group’s entry waits.
+
 The first recursive exchange at a rank takes that host's entry waits. Each later exchange requires both the previous local send to finish and the previous peer's whole message to arrive. The first gather step of `RecursiveAllReduce` follows this rule using the final scatter exchange. Ranks proceed independently.
 
 For a ring step, the local predecessor is the same rank's previous step on the same channel (for the first all-gather step of `RingAllReduce`, the rank's last reduce-scatter step), and the inbound predecessor is the previous rank's previous step on the same channel. The first step of each channel has no predecessor in the collective: with `after`, it waits for the listed groups' stages at its host; without, it starts at the traffic's `initial_delay`.
@@ -328,7 +423,9 @@ Every stage of an all-to-all is a root: a rank's sends start together, at its re
 
 A group that lists a collective in its `after` waits, at each host, for the collective's completion there:
 
+- **Broadcast.** Wait for every local send to finish and every incoming stripe to arrive. The root only sends. The last rank of each path only receives on that channel.
 - **Trees.** Every local send must complete. On each stripe where the rank has a parent, its broadcast must also arrive. This includes leaves with no result to forward.
+- **Hierarchical AllReduce.** The last gather send must complete and the last gather message for this rank must arrive. These events are local to a server when `g > 1`. With one GPU per server they are the final two fabric events.
 - **Recursive exchanges.** The last local send must finish and the final peer's message must arrive. The last phase is scatter for `RecursiveReduceScatter` and gather for the other two operations.
 - **Rings.** At rank `r`'s host: the acknowledgement that completes `r`'s final stage on each channel (local), and the delivery of the final stage that targets the host on each channel (inbound). With `c` channels that is `c + c` predecessors.
 - **All-to-all.** The acknowledgement of every message the rank sends (local) and the delivery of every message that targets the host (inbound). A seeded rank that sends nothing completes at the all-to-all's release at its host (the groups the all-to-all's own `after` names there) and the delivery of its arrivals; a group listed both by the all-to-all and by the dependent counts once.
@@ -410,6 +507,10 @@ In the first example, every `forward` stage finishes at 5,000 ns, and each `back
 
 ### Traces
 
+Broadcast rows carry `broadcast` in the algorithm, phase and channel policy fields. The channel counts from 0. Step counts from 1 at the root through `n - 1` on the final transfer.
+
+Hierarchical rows use `hierarchical_allreduce` and channel policy `hierarchy`. The channel value is `65536 * gpus_per_server + g`. Steps run from 1 through `g + s - 2` in each phase. The first `g - 1` steps of `reduce_scatter` and the last `g - 1` of `allgather` are local. Offsets are relative to the start of the entire vector.
+
 Recursive rows use `recursive_allreduce`, `recursive_reduce_scatter` or `recursive_allgather`, channel policy `recursive`, channel 0 and phase `reduce_scatter` or `allgather`. `step` starts at 1 in each phase. `chunk_offset_bytes` indexes the bit-reversed exchange buffer. The image records `EqualRemainderLast` with a zero remainder.
 
 A tree row has algorithm `tree_allreduce`, channel policy `tree` and phase `reduce` or `broadcast`. Its `step` is the positive cyclic distance to the target, so the destination rank is `(rank + step) % n`.
@@ -435,10 +536,17 @@ Metal and CUDA run collectives, compute stages, counted joins and stage notifies
 The compiler and the validator name the rejected field or backend:
 
 ```text
-unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv
+unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast and SendRecv
 unsupported collective flow type `...`; collectives require a reliable transport, flow_type = "TCP" or "RoCE" (a RoCE queue pair is DCQCN with Go-back-N)
+Broadcast requires a zero-based root_rank
+Broadcast requires a valid root_rank, nonempty stripes and a stage count within u32
+each Broadcast channel must be a permutation of sources
 TreeAllReduce requires at least two ranks, paired nonempty tree_channels and a stage count within u32
 TreeAllReduce requires contiguous ranks on each server
+HierarchicalAllReduce requires dimensions = [local_ranks, servers]
+HierarchicalAllReduce requires a rail topology
+HierarchicalAllReduce requires a rectangular rank count, equal nonempty blocks and a stage count within u32
+HierarchicalAllReduce requires increasing servers, the same increasing rails on each and at most 65535 GPUs per server
 RecursiveAllReduce requires a power-of-two rank count, equal nonempty blocks and a stage count within u32
 SendRecv flow_count must be 2: sources = [sender, receiver]
 AllToAll takes `sources` only: no `sinks`

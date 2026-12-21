@@ -31,7 +31,7 @@ Every backend that accepts a scenario produces byte-identical complete state. A 
 - **Topologies:** fat-tree, torus, dragonfly, custom graphs, and the Spectrum-X rail fabric of SimAI, with delay-only NVLink inside a server and SimAI's Murmur3 ECMP.
 - **Transport:** deterministic packet-distribution sources, closed-loop TCP Reno and CUBIC, Mellanox-form DCQCN (the controller of HPCC's ns-3 model and SimAI) on unreliable flows, and RoCE queue pairs with Go-back-N reliability and ECN echo.
 - **Switches:** FIFO, strict-priority, DRR, and WRR scheduling on all four backends, plus exact-rational WFQ on Scalar and CPU. Switches support TailDrop admission, ECN marking on a Kmin/Kmax/Pmax ramp, and PFC.
-- **Collectives:** ring all-reduce, all-gather, reduce-scatter, all-to-all (uniform or seeded imbalanced), and send/receive over TCP or RoCE queue pairs, with delay-only compute stages and counted joins between them.
+- **Collectives:** all-reduce over a ring, two trees, a server and rail hierarchy or recursive exchanges, all-gather, reduce-scatter, ring broadcast, all-to-all (uniform or seeded imbalanced), and send/receive over TCP or RoCE queue pairs, with delay-only compute stages and counted joins between them.
 - **Workloads:** AICB/SimAI training traces, lowered onto the Spectrum-X fabric with the fabric parameters taken from `SimAI.conf`.
 
 DCQCN, RoCE queue pairs, PFC, the ECN ramp, collectives, compute stages, and stage notifies run on all four backends.

@@ -1,0 +1,48 @@
+# Three participating GPUs on one server skip the network dimension.
+seed = 26
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 6
+gpus_per_server = 3
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 400
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "begin"
+hosts = [0, 1, 2]
+duration_ns = 2000
+
+[[collective]]
+after = "begin"
+collective_type = "HierarchicalAllReduce"
+flow_type = "TCP"
+flow_count = 3
+sources = [0, 1, 2]
+dimensions = [3, 1]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 6000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

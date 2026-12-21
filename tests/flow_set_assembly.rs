@@ -13,6 +13,48 @@ fn lower(text: &str) -> (SimulationImage, LoweringWitnesses) {
 }
 
 #[test]
+fn tcp_modes_have_distinct_canonical_keys_and_matching_receivers() {
+    let (prefix, flow) = include_str!("../configs/dctcp.toml")
+        .split_once("[[flow]]")
+        .unwrap();
+    let dctcp = format!("[[flow]]{flow}");
+    let reno = dctcp.replace("DCTCP", "Reno");
+    let cubic = dctcp.replace("DCTCP", "CUBIC");
+    let (image, witness) = lower(&format!("{prefix}{dctcp}{cubic}{reno}"));
+    let traffic: Vec<_> = witness
+        .routing
+        .flows
+        .iter()
+        .map(|f| f.traffic.unwrap().kind)
+        .collect();
+    assert_eq!(
+        traffic,
+        [
+            EcmpTrafficKindInputs::TcpReno,
+            EcmpTrafficKindInputs::TcpCubic,
+            EcmpTrafficKindInputs::TcpDctcp,
+        ]
+    );
+    assert!(witness.routing.to_csv().contains("tcp_dctcp"));
+    assert_eq!(
+        image.flows.iter().map(|f| f.dctcp).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    let sender = image
+        .host_states
+        .iter()
+        .flat_map(|host| &host.generators)
+        .find(|g| g.flow == image.flows[2].id)
+        .unwrap();
+    // SplitMix64 over the explicit 0 → 1 flow with the eight-byte TPC_DCTC tag.
+    assert_eq!(sender.rng_state, 0x26a8_a16d_1ff0_8a75);
+    assert_eq!(
+        lower(&format!("{prefix}{reno}{cubic}{dctcp}\necn = true\n")),
+        (image, witness)
+    );
+}
+
+#[test]
 fn canonical_order_resolves_roce_keys_before_assigning_duplicate_and_member_ids() {
     let base = include_str!("../configs/roce/roce_ring_lossy.toml");
     let (_, fields) = base.split_once("[collective.traffic]").unwrap();

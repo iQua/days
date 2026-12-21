@@ -92,7 +92,7 @@ unknown field `lowx`, expected `low` or `high` in `arr_dist` (in `[flow.traffic]
 
 ```toml
 [flow.traffic.tcp]
-cc_algorithm = "TCPReno" # or "TCPCubic"
+cc_algorithm = "TCPReno" # or "TCPCubic" or "DCTCP"
 ```
 
 TCP requires this table. TCP packet size must be a positive fixed integral MSS. TCP does not use `arr_dist`. A CUBIC flow may restate its parameters, but only at these values:
@@ -104,13 +104,40 @@ c = 0.4
 fast_convergence = true
 ```
 
-Days supports byte-bounded Reno and CUBIC. It rejects BBR, duration-bounded TCP, TCP ECN (`ecn = true`), and non-default CUBIC parameters. Metal and CUDA execute the supported exact TCP state and warm-start checkpoints.
+Days supports byte-bounded Reno, CUBIC and DCTCP, including warm-start checkpoints. It rejects BBR, duration-bounded TCP, ECN on Reno or CUBIC, disabling ECN on DCTCP, and non-default CUBIC parameters.
+
+### DCTCP
+
+Set `cc_algorithm = "DCTCP"` for a flow, flow set or TCP collective. This selects ECN at both endpoints. There is no SYN negotiation. Configure a step at the switch to mark data at or above a waiting depth of K bytes. The depth includes the arriving packet and excludes the packet in service. For example, `configs/dctcp.toml` uses K = 1,000 and a 128,000-byte buffer.
+
+```toml
+[switch]
+port_rate = 1000000000
+capacity = 128
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 128000
+ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
+```
+
+The receiver sends one immediate cumulative ACK per arrival. It echoes that packet’s CE bit as ECE, including for out-of-order arrivals and retransmissions. Pure ACKs remain Not-ECT. A path without CE marks gives ordinary Reno growth.
+
+The sender counts only newly acknowledged bytes. An ACK strictly beyond the observation boundary closes the window and contributes all its new bytes. The next boundary is the next sequence to send, sampled before sending more data. The first boundary is zero. Following [RFC 8257 §§3–4](https://www.rfc-editor.org/rfc/rfc8257#section-3.3), the estimate starts at 65,536 (one), with gain 1/16. Each division rounds down.
+
+```text
+a = 0 if alpha < 16, otherwise alpha
+fraction = (65536 * marked_bytes) / acked_bytes
+alpha = min(65536, a - a / 16 + fraction / 16)
+cwnd = max(MSS, old_cwnd * (131072 - alpha) / 131072)
+```
+
+Apply the last line only at a close with marked bytes, outside loss recovery and its recovery-point guard. The reduced window also becomes the slow-start threshold. Congestion avoidance restarts with zero credit. Ordinary growth and loss recovery use the Reno rules below. Loss and timeout retain the estimate and open observation.
 
 ### Days TCP v1
 
-Days implements one TCP profile, named Days TCP v1 in its source (`executor/src/tcp.rs`). It follows RFC 5681 for slow start and congestion avoidance, RFC 6582 (NewReno) for fast recovery, RFC 6298 for the retransmission timer, and RFC 9438 for loss-based CUBIC. All arithmetic is integer: windows are bytes for Reno and fixed-point units of 10^9 per MSS for CUBIC, and each division truncates.
+Days implements one TCP profile, named Days TCP v1 in its source (`executor/src/tcp.rs`). It follows RFC 5681 for slow start and congestion avoidance, RFC 6582 (NewReno) for fast recovery, RFC 6298 for the retransmission timer, and RFC 9438 for loss-based CUBIC and RFC 8257 for DCTCP. Arithmetic uses integer windows in bytes for Reno and DCTCP and fixed-point units of 10^9 per MSS for CUBIC, and each division truncates.
 
-- **Start.** Reno starts with a window of two MSS and CUBIC with one, both with a 65,535-byte slow-start threshold. A sender is in congestion avoidance once its window reaches the threshold (equality counts). Each slow-start ACK adds at most `min(acknowledged bytes, MSS)`.
+- **Start.** Reno and DCTCP start with a window of two MSS and CUBIC with one, all with a 65,535-byte slow-start threshold. A sender is in congestion avoidance once its window reaches the threshold (equality counts). Each slow-start ACK adds at most `min(acknowledged bytes, MSS)`.
 - **Fast retransmit.** The third duplicate ACK outside recovery retransmits the first unacknowledged segment, sets the threshold and enters recovery, recording the exclusive end of the current flight as the recovery point. The first two duplicates grant no send credit; Limited Transmit is off.
 - **Recovery.** A partial ACK (one that advances but stays below the recovery point) stays in the same recovery episode: it retransmits the next missing segment, deflates the window by the bytes acknowledged and adds back one MSS if at least one MSS was acknowledged, with a floor of one MSS, and keeps the recovery point and threshold. The duplicate counter then counts duplicates of the new ACK value, but further duplicates in the episode only inflate the window by one MSS each; they do not retransmit again or reduce the threshold a second time. A full ACK (at or beyond the recovery point) ends recovery and sets the window to the threshold (RFC 6582 option 2). Only an ACK beyond the recovery point allows the next fast retransmit.
 - **Retransmission timer.** RTT samples update the RFC 6298 estimators with integer arithmetic. The timeout is `SRTT + max(4 RTTVAR, 1 ms)`, between 1 s and 60 s; each expiry doubles it, up to 60 s, retransmits the first unacknowledged segment and returns the window to one MSS. Every advancing ACK rearms the timer while data remains outstanding.

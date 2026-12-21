@@ -1,11 +1,13 @@
 mod admission;
 mod all_to_all;
+mod broadcast;
 mod credit;
 mod declare;
 mod descriptors;
 mod entries;
 mod flow_sets;
 mod groups;
+mod hierarchy;
 mod identities;
 mod notify;
 mod plan;
@@ -353,6 +355,11 @@ struct SourceCollective {
     stream: Option<u32>,
     /// Number of stripes in complementary pairs. Only TreeAllReduce takes this field.
     tree_channels: Option<std::num::NonZeroU32>,
+    /// Zero-based source rank. Stored plus one to keep omission in the same word.
+    #[serde(default, deserialize_with = "broadcast::rank")]
+    root_rank: Option<std::num::NonZeroU32>,
+    /// Selected rails per server and server count for HierarchicalAllReduce.
+    dimensions: Option<[u32; 2]>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
     channels: Option<Vec<Vec<u64>>>,
     /// Position in workload issue order. It precedes the key content when sorting flows and
@@ -371,7 +378,7 @@ struct SourceCollective {
     sources: Option<Vec<u64>>,
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -427,18 +434,32 @@ fn after_names(after: Option<&AfterGroups>) -> &[String] {
     }
 }
 
+/// Collective IDs are derived from stage keys. Keep the u64 type check at
+/// parsing time and report an unsupported explicit ID when lowering a member.
+fn explicit_flow_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    u64::deserialize(d).map(|_| true)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollectiveSet {
+    #[serde(default, deserialize_with = "broadcast::rank")]
+    root_rank: Option<std::num::NonZeroU32>,
+    dimensions: Option<[u32; 2]>,
     collective_type: String,
     collective_count: u64,
-    first_flow_id: Option<u64>,
+    #[serde(
+        default,
+        rename = "first_flow_id",
+        deserialize_with = "explicit_flow_id"
+    )]
+    has_flow_id: bool,
     flow_type: Option<String>,
     flow_count: u64,
     sources: Option<Vec<Vec<u64>>>,
     sinks: Option<Vec<Vec<u64>>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -568,8 +589,7 @@ struct SourceDcqcn {
 #[serde(deny_unknown_fields)]
 struct SourceTcp {
     cc_algorithm: String,
-    #[serde(default)]
-    ecn: bool,
+    ecn: Option<bool>,
     cubic: Option<Box<SourceCubic>>,
 }
 
@@ -720,6 +740,7 @@ struct DcqcnTrafficKey {
 enum TcpAlgorithm {
     Reno,
     Cubic,
+    Dctcp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -813,6 +834,8 @@ pub enum FatTreeEcmpTransport {
     TcpReno,
     /// TCP CUBIC.
     TcpCubic,
+    /// Data Center TCP.
+    TcpDctcp,
 }
 
 /// Traffic identity shared by the exact compiler and legacy fat-tree ECMP selection.
@@ -846,6 +869,7 @@ impl From<FatTreeEcmpTrafficKey> for TrafficKey {
                 FatTreeEcmpTransport::Constant => TrafficKind::Constant,
                 FatTreeEcmpTransport::TcpReno => TrafficKind::Tcp(TcpAlgorithm::Reno),
                 FatTreeEcmpTransport::TcpCubic => TrafficKind::Tcp(TcpAlgorithm::Cubic),
+                FatTreeEcmpTransport::TcpDctcp => TrafficKind::Tcp(TcpAlgorithm::Dctcp),
             },
         }
     }
@@ -936,7 +960,7 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Only explicit rings, seeded sizes, trees and recursive exchanges allocate a shape.
+    /// Only explicit rings, seeded sizes, trees, recursive exchanges, broadcasts and hierarchies allocate a shape.
     /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
@@ -949,6 +973,7 @@ struct CollectiveKey {
 enum CollectiveShapeKey {
     Rings(Vec<Vec<u32>>),
     Seeded(SeededAllToAll),
+    Hierarchy(hierarchy::Grid),
     Recursive {
         depth: u32,
         slots: Vec<u32>,
@@ -956,6 +981,10 @@ enum CollectiveShapeKey {
     Trees {
         channels: u32,
         branches: Vec<days_executor::trees::Branch>,
+    },
+    Broadcast {
+        root: u32,
+        lanes: Vec<broadcast::Channel>,
     },
 }
 
@@ -2289,7 +2318,7 @@ fn validate_flow_type(flow_type: &str) -> Result<SourceFlowKind, CompileError> {
         "DCQCN" => Ok(SourceFlowKind::Dcqcn),
         "RoCE" => Ok(SourceFlowKind::Roce),
         _ => Err(CompileError::Unsupported(format!(
-            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC, exact DCQCN, and RoCE queue-pair traffic"
+            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC/DCTCP, exact DCQCN, and RoCE queue-pair traffic"
         ))),
     }
 }
@@ -2415,12 +2444,14 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
         "RecursiveAllReduce" => Ok(CollectiveAlgorithm::RecursiveAllReduce),
         "RecursiveReduceScatter" => Ok(CollectiveAlgorithm::RecursiveReduceScatter),
         "RecursiveAllGather" => Ok(CollectiveAlgorithm::RecursiveAllGather),
+        "HierarchicalAllReduce" => Ok(CollectiveAlgorithm::HierarchicalAllReduce),
         "AllGather" => Ok(CollectiveAlgorithm::AllGather),
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
+        "Broadcast" => Ok(CollectiveAlgorithm::Broadcast),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast and SendRecv"
         ))),
     }
 }
@@ -2449,8 +2480,8 @@ fn collective_key(
     sources: Option<Vec<u64>>,
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
-    first_flow_id: Option<u64>,
-    routing: Option<&toml::Value>,
+    has_flow_id: bool,
+    routing: Option<&serde::de::IgnoredAny>,
     paths: Option<&[Vec<u64>]>,
     graph: Option<&[(u64, u64)]>,
     traffic: SourceTraffic,
@@ -2460,7 +2491,7 @@ fn collective_key(
 ) -> Result<CollectiveKey, CompileError> {
     let algorithm = collective_algorithm(collective_type)?;
     let flow_kind = validate_collective_transport(flow_type)?;
-    if first_flow_id.is_some() {
+    if has_flow_id {
         return Err(CompileError::Unsupported(
             "unsupported explicit collective flow IDs; scenario-local flow identity is derived from the collective stage key"
                 .to_owned(),
@@ -2750,7 +2781,7 @@ fn validate_collective(
         source.sources,
         source.sinks,
         source.priority,
-        source.first_flow_id,
+        source.first_flow_id.is_some(),
         source.routing.as_ref(),
         source.paths.as_deref(),
         source.graph.as_deref(),
@@ -2765,7 +2796,44 @@ fn validate_collective(
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
-    if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+    if source.root_rank.is_some() && key.algorithm != CollectiveAlgorithm::Broadcast {
+        return Err(CompileError::Invalid("root_rank requires Broadcast".into()));
+    }
+    if key.algorithm == CollectiveAlgorithm::Broadcast {
+        if chunk.is_some()
+            || seeded.is_some()
+            || source.tree_channels.is_some()
+            || source.dimensions.is_some()
+        {
+            return Err(CompileError::Invalid(
+                "Broadcast takes root_rank and optional channels, with no chunk, alltoall, dimensions or tree_channels".into(),
+            ));
+        }
+        // The witness stores only the list of names. Use those same names
+        // for tie-breaking and duplicate ordinals, independent of TOML syntax.
+        key.after = match key.after {
+            Some(AfterGroups::Many(names)) if names.len() <= 1 => {
+                names.into_vec().pop().map(AfterGroups::One)
+            }
+            other => other,
+        };
+        broadcast::shape(&mut key, source.root_rank, channels)?;
+    } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+        if channels.is_some()
+            || chunk.is_some()
+            || seeded.is_some()
+            || source.tree_channels.is_some()
+        {
+            return Err(CompileError::Invalid(
+                "HierarchicalAllReduce takes dimensions and no channels, tree_channels, chunk or alltoall".into(),
+            ));
+        }
+        hierarchy::shape(&mut key, source.dimensions)?;
+    } else if source.dimensions.is_some() {
+        return Err(CompileError::Invalid(
+            "dimensions requires HierarchicalAllReduce".into(),
+        ));
+    } else if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
         if channels.is_some() || chunk.is_some() || seeded.is_some() {
             return Err(CompileError::Invalid(
                 "TreeAllReduce takes tree_channels and no channels, chunk or alltoall".into(),
@@ -2931,7 +2999,7 @@ impl declare::Declare<CompileError> for Operations<'_, '_> {
             Some(hosts),
             sinks,
             Some(transport.priority),
-            None,
+            false,
             None,
             None,
             None,
@@ -2966,7 +3034,18 @@ fn expand_collective_set(
     roce_keys: &mut Vec<RoceTrafficKey>,
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
-    collective_algorithm(&source.collective_type)?;
+    let algorithm = collective_algorithm(&source.collective_type)?;
+    if source.root_rank.is_some() != (algorithm == CollectiveAlgorithm::Broadcast) {
+        return Err(CompileError::Invalid(
+            "root_rank is required for Broadcast and only for Broadcast".into(),
+        ));
+    }
+    if source.dimensions.is_some() != (algorithm == CollectiveAlgorithm::HierarchicalAllReduce) {
+        return Err(CompileError::Invalid(
+            "dimensions is required for HierarchicalAllReduce and only for HierarchicalAllReduce"
+                .into(),
+        ));
+    }
     let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
@@ -2978,6 +3057,15 @@ fn expand_collective_set(
         )));
     }
     if count == 0 {
+        // With no member, the broadcast shape check cannot validate the root.
+        if source
+            .root_rank
+            .is_some_and(|r| u64::from(r.get()) > source.flow_count)
+        {
+            return Err(CompileError::Invalid(
+                "Broadcast root_rank must be less than flow_count".into(),
+            ));
+        }
         // No member will check the traffic. Do not intern a key for absent work.
         validate_traffic(
             source.traffic,
@@ -3025,7 +3113,7 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
             sources,
             sinks,
             source.priority,
-            source.first_flow_id,
+            source.has_flow_id,
             source.routing.as_ref(),
             None,
             None,
@@ -3039,6 +3127,10 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
         // EqualRemainderLast), which a set cannot declare.
         if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::shape(&mut key, 2)?;
+        } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::shape(&mut key, source.dimensions)?;
+        } else if key.algorithm == CollectiveAlgorithm::Broadcast {
+            broadcast::shape(&mut key, source.root_rank, None)?;
         } else if days_executor::recursive::selected(key.algorithm) {
             recursive::shape(&mut key)?;
         } else {
@@ -3539,11 +3631,6 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            if tcp.ecn {
-                return Err(CompileError::Unsupported(
-                    "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
-                ));
-            }
             let algorithm = match tcp.cc_algorithm.as_str() {
                 "TCPReno" | "RENO" | "Reno" | "reno" => {
                     if tcp.cubic.is_some() {
@@ -3557,12 +3644,33 @@ fn validate_traffic(
                     validate_cubic_profile(tcp.cubic.as_deref(), scenario_text)?;
                     TcpAlgorithm::Cubic
                 }
+                "DCTCP" | "Dctcp" | "dctcp" => {
+                    if tcp.cubic.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported CUBIC parameters on a DCTCP flow".to_owned(),
+                        ));
+                    }
+                    TcpAlgorithm::Dctcp
+                }
                 unsupported => {
+                    // Legacy scenario lowering pins this diagnostic and the loss-only ECN refusal.
                     return Err(CompileError::Unsupported(format!(
                         "unsupported TCP congestion control `{unsupported}`; Days executor supports exact Reno and CUBIC"
                     )));
                 }
             };
+            // There is no SYN exchange. The selected profile configures both endpoints.
+            match (algorithm, tcp.ecn) {
+                (TcpAlgorithm::Dctcp, Some(false)) => {
+                    return Err(CompileError::Unsupported("DCTCP requires ECN".to_owned()));
+                }
+                (TcpAlgorithm::Reno | TcpAlgorithm::Cubic, Some(true)) => {
+                    return Err(CompileError::Unsupported(
+                        "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
+                    ));
+                }
+                _ => {}
+            }
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated TCP traffic; the executor requires an exact byte `size`"
@@ -5654,6 +5762,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     TcpAlgorithm::Cubic => {
                                         TcpCongestionControl::cubic(flow.traffic.packet_size_bytes)
                                     }
+                                    TcpAlgorithm::Dctcp => {
+                                        TcpCongestionControl::dctcp(flow.traffic.packet_size_bytes)
+                                    }
                                 };
                                 FlowGeneratorKind::Tcp(TcpGenerator::new(
                                     total_bytes,
@@ -6396,6 +6507,7 @@ fn build_routing_inputs(
             TrafficKind::Constant => EcmpTrafficKindInputs::Constant,
             TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
             TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
+            TrafficKind::Tcp(TcpAlgorithm::Dctcp) => EcmpTrafficKindInputs::TcpDctcp,
             TrafficKind::Dcqcn(dcqcn) => EcmpTrafficKindInputs::Dcqcn {
                 dcqcn: dcqcn_inputs(dcqcn),
             },
@@ -6806,6 +6918,11 @@ fn canonical_flows<const CAPTURE: bool>(
         if semantic.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::place(semantic, profile)?;
             needs_matrix_certificates = true;
+        } else if semantic.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::place(semantic, profile)?;
+            needs_matrix_certificates |= semantic.flow_count > 1;
+        } else if semantic.algorithm == CollectiveAlgorithm::Broadcast {
+            needs_matrix_certificates |= semantic.flow_count > 1;
         } else if days_executor::recursive::selected(semantic.algorithm) {
             recursive::place(semantic);
             needs_matrix_certificates |= semantic.flow_count > 1;
@@ -7082,7 +7199,7 @@ impl plan::Plan for GroupPlan<'_> {
 
     fn hosts(&self, group: usize) -> &[u64] {
         match self.group(group) {
-            StageGroup::Collective(collective) => &collective.sources,
+            StageGroup::Collective(collective) => plan::entry_hosts(collective),
             StageGroup::Compute(compute) => &compute.hosts,
         }
     }
@@ -7635,6 +7752,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Constant => state,
         TrafficKind::Tcp(TcpAlgorithm::Reno) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
         TrafficKind::Tcp(TcpAlgorithm::Cubic) => mix_seed(state ^ 0x5450_435f_4355_4249),
+        TrafficKind::Tcp(TcpAlgorithm::Dctcp) => mix_seed(state ^ 0x5450_435f_4443_5443),
         TrafficKind::Dcqcn(dcqcn) => {
             state = mix_seed(state ^ 0x4443_5143_4e00_0000);
             mix_words(state, &dcqcn.seed_words())
@@ -7726,6 +7844,29 @@ mod tests {
             super::Backend::Scalar,
         )
         .map(|scenario| scenario.image.into_image())
+    }
+
+    #[test]
+    fn tcp_ecn_requires_dctcp_at_both_endpoints() {
+        let dctcp = include_str!("../../configs/dctcp.toml");
+        for (config, reason) in [
+            (format!("{dctcp}\necn = false"), "DCTCP requires ECN"),
+            (format!("{dctcp}\ncubic = {{}}"), "CUBIC parameters"),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "Reno")),
+                "unsupported TCP ECN",
+            ),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "CUBIC")),
+                "unsupported TCP ECN",
+            ),
+        ] {
+            let error = lower(&config).unwrap_err();
+            assert!(
+                matches!(error, super::CompileError::Unsupported(ref s) if s.contains(reason)),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -9058,6 +9199,16 @@ hosts = [0]
             collective <= 144 && compute <= 96,
             "stage sidecars grew to {collective} B and {compute} B: keep predecessors as stage keys"
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn collective_declaration_budget() {
+        let bytes = std::mem::size_of::<super::SourceCollective>();
+        let set = std::mem::size_of::<super::SourceCollectiveSet>();
+        eprintln!("collective declaration {bytes} B, collective set {set} B");
+        assert!(bytes <= 864, "collective declaration widened to {bytes} B");
+        assert!(set <= 688, "collective set widened to {set} B");
     }
 
     #[cfg(target_pointer_width = "64")]

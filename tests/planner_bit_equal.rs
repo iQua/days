@@ -51,6 +51,10 @@ const FIXTURES: &[&str] = &[
     "tests/fixtures/tree_rail.toml",
     "tests/fixtures/recursive_witness.toml",
     "tests/fixtures/recursive_rail.toml",
+    "tests/fixtures/broadcast_witness.toml",
+    "tests/fixtures/hierarchy_rail.toml",
+    "tests/fixtures/hierarchy_witness.toml",
+    "tests/fixtures/hierarchy_witness_singleton.toml",
 ];
 
 const TEST_CAPS: DeviceCapacityCaps = DeviceCapacityCaps {
@@ -178,6 +182,7 @@ fn rate_image() -> SimulationImage {
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![forward_id],
             reverse_route: vec![reverse_id],
         }],

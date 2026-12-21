@@ -778,6 +778,7 @@ pub(crate) mod tests {
                 target: NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![LinkId(0)],
                 reverse_route: vec![],
             });

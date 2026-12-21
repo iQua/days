@@ -928,7 +928,7 @@ theorem expand_refines {T1 : Type} (EntriesInst : scenario.compile.stages.Entrie
       simpa [specOf] using small
     simp only [Expands, small, ↓reduceIte]
     cases ha : semantic.algorithm with
-    | TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather => have := hR.standard; simp [ha, algOf, Algorithm.standard] at this
+    | TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce | Broadcast => have := hR.standard; simp [ha, algOf, Algorithm.standard] at this
     | AllToAll =>
       obtain ⟨hPv, hlen⟩ := hP ha
       have hst : stages (specOf semantic S.val pairs) =

@@ -127,6 +127,8 @@ pub(super) fn collective_stage_count(semantic: &CollectiveKey, layout: &Collecti
             all_to_all::count(&layout.pair_bytes, n as u32)
         }
         CollectiveAlgorithm::SendRecv => 1,
+        CollectiveAlgorithm::Broadcast => super::broadcast::count(semantic),
+        CollectiveAlgorithm::HierarchicalAllReduce => super::hierarchy::count(semantic),
         CollectiveAlgorithm::RecursiveAllReduce
         | CollectiveAlgorithm::RecursiveReduceScatter
         | CollectiveAlgorithm::RecursiveAllGather => super::recursive::count(semantic),
@@ -339,6 +341,8 @@ pub(super) fn stage(
         | CollectiveAlgorithm::RecursiveReduceScatter
         | CollectiveAlgorithm::RecursiveAllGather => CollectiveChannelPolicy::Recursive,
         CollectiveAlgorithm::TreeAllReduce => CollectiveChannelPolicy::Tree,
+        CollectiveAlgorithm::Broadcast => CollectiveChannelPolicy::Broadcast,
+        CollectiveAlgorithm::HierarchicalAllReduce => CollectiveChannelPolicy::Hierarchy,
         _ if semantic.channels().is_empty() => CollectiveChannelPolicy::RingNext,
         _ => CollectiveChannelPolicy::Channels,
     };
@@ -587,6 +591,10 @@ pub(super) fn expand<E>(
         | CollectiveAlgorithm::RecursiveAllGather => {
             super::recursive::expand(flows, semantic, stamp, entries)
         }
+        CollectiveAlgorithm::HierarchicalAllReduce => {
+            super::hierarchy::expand(flows, semantic, stamp, entries)
+        }
+        CollectiveAlgorithm::Broadcast => super::broadcast::expand(flows, semantic, stamp, entries),
         CollectiveAlgorithm::TreeAllReduce => super::trees::expand(flows, semantic, stamp, entries),
         _ => ring(flows, plan, entries),
     }

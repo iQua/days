@@ -48,6 +48,8 @@ pub mod collective_csv {
     };
 }
 
+pub mod broadcast;
+pub mod hierarchy;
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
@@ -234,7 +236,7 @@ pub use swift::{
     SWIFT_RETRANSMIT_TIMEOUT_SCALAR, SWIFT_SCALE_TABLE_LEN, SwiftFeedbackKind, SwiftRefusal,
     SwiftScaleTable, SwiftTransitionKind, SwiftTransitionRecord,
 };
-pub use tcp::{CUBIC_WINDOW_SCALE, TcpCongestionControl, TcpPhase};
+pub use tcp::{CUBIC_WINDOW_SCALE, DCTCP_SCALE, DctcpWindow, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
 pub use validate::{

@@ -25,8 +25,8 @@ private theorem input : Forecast.Reads items flows groups locations () () () mot
 
 private def scan (xs : List PacketDescriptor) (left total : U64) (on : Bool) :=
   reachable_loop items locations ingress.xoff_threshold_bytes (flags on) flowA.id flowA.source
-    flowA.target flowA.priority flowA.feedback_priority flowA.route flowA.reverse_route true
-    xs () 1#usize left total
+    flowA.target flowA.priority flowA.feedback_priority flowA.dctcp flowA.route flowA.reverse_route
+    true xs () 1#usize left total
 
 private theorem third : core.convert.num.FromUsizeU8.from flowA.priority = 3#usize := by
   simp [UScalar.eq_equiv, flowA]

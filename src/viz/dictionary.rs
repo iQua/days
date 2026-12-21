@@ -428,6 +428,11 @@ mod tests {
                 "tests/fixtures/tree_witness.toml",
                 vec![((5, 4), 20), ((5, 5), 20)],
             ),
+            ("tests/fixtures/broadcast_witness.toml", vec![((10, 5), 8)]),
+            (
+                "tests/fixtures/hierarchy_rail.toml",
+                vec![((9, 0), 32), ((9, 1), 32)],
+            ),
             (
                 "tests/fixtures/recursive_witness.toml",
                 vec![((6, 0), 24), ((6, 1), 24), ((7, 0), 24), ((8, 1), 24)],

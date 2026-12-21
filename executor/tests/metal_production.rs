@@ -174,6 +174,7 @@ fn generator_image(termination: GeneratorTermination) -> SimulationImage {
             target: GENERATOR_SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![GENERATOR_FORWARD],
             reverse_route: vec![GENERATOR_REVERSE],
         }],
@@ -307,6 +308,7 @@ fn converging_generators_image() -> SimulationImage {
         target: GENERATOR_SINK,
         priority: 0,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![GENERATOR_FORWARD],
         reverse_route: vec![GENERATOR_REVERSE],
     });
@@ -525,6 +527,7 @@ fn reverse_switch_feedback_image() -> SimulationImage {
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![LinkId(0), LinkId(1)],
             reverse_route: vec![LinkId(2), LinkId(3)],
         }],
@@ -668,6 +671,7 @@ fn fifo_taildrop_image() -> SimulationImage {
                 target: FIFO_SINK,
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![FIFO_SOURCE_LINK, FIFO_SWITCH_LINK],
                 reverse_route: vec![],
             })
@@ -843,6 +847,7 @@ fn backlog_drain_image() -> SimulationImage {
             target: GENERATOR_SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![forward.id],
             reverse_route: vec![],
         }],
@@ -986,6 +991,7 @@ fn uneven_multi_lp_backlog_image() -> SimulationImage {
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![forward.id],
             reverse_route: vec![],
         });
@@ -1142,6 +1148,7 @@ fn long_flight_backlog_image() -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![INGRESS, LONG_EGRESS],
             reverse_route: vec![],
         }],
@@ -1788,6 +1795,7 @@ fn metal_channel_retry_grows_only_the_faulting_stream() {
         target: GENERATOR_SOURCE,
         priority: 0,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![GENERATOR_REVERSE],
         reverse_route: vec![GENERATOR_FORWARD],
     });

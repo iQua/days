@@ -163,6 +163,10 @@ def msgBytes (C : CollectiveSpec.Collective) (pos : CollectiveSpec.Position) : N
   match C.algorithm with
   | .allToAll => C.pairs[pos.rank * C.n + (pos.rank + pos.step) % C.n]!
   | .sendRecv => C.total
+  | .broadcast => (BroadcastSpec.stripe C.total (broadcastProfile C).rings.length pos.channel).2
+  | .hierarchy =>
+    let e : HierarchySpec.Edge := ⟨pos.phase == .allGather, pos.rank, pos.step⟩
+    (e.chunk (hierarchyProfile C)).2
   | .recursive op =>
     let e : RecursiveSpec.Edge := ⟨pos.phase == .allGather, pos.rank, pos.step⟩
     (e.chunk ⟨op, C.n, C.total⟩).2
@@ -222,7 +226,21 @@ theorem recv_fn {P : Plan} {q : Group} {C : CollectiveSpec.Collective}
       cases b with
       | mk g _ _ => cases g <;> rfl
     · simp at hm
-  · next ha hs ht hrec =>
+  · rename_i h
+    unfold hierarchyReceivedAt at hm
+    split at hm
+    · rename_i a b _
+      simp at hm
+      subst m
+      simp only [bo, msgBytes, h, hierarchyPosition]
+      cases b with
+      | mk g _ _ => cases g <;> rfl
+    · simp at hm
+  · rename_i h
+    obtain ⟨e, -, rfl⟩ := List.mem_map.mp hm
+    simp only [bo, msgBytes, h, broadcastPosition]
+    rfl
+  · next ha hs ht hrec hhi hb =>
     obtain ⟨kk, -, rfl⟩ := List.mem_map.mp hm
     simp only; rw [bo]; unfold msgBytes
     split <;> simp_all
@@ -444,6 +462,11 @@ theorem sentAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
     split at hk
     · simp at hk; subst hk; rfl
     · simp at hk
+  · unfold hierarchySentAt at hk
+    split at hk
+    · simp at hk; subst hk; rfl
+    · simp at hk
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hk; rfl
 
 theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
@@ -465,6 +488,11 @@ theorem receivedAt_group (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
     split at hm
     · simp at hm; subst hm; rfl
     · simp at hm
+  · unfold hierarchyReceivedAt at hm
+    split at hm
+    · simp at hm; subst hm; rfl
+    · simp at hm
+  · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
   · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hm; rfl
 
 theorem sends_steps_nodup (P : List Nat) (n r : Nat) :
@@ -589,6 +617,14 @@ theorem sentAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat) :
   · split <;> simp
   · exact treeSent_nodup nm C r
   · unfold recursiveSentAt; split <;> simp
+  · unfold hierarchySentAt; split <;> simp
+  · unfold broadcastSentAt BroadcastSpec.sends
+    rw [List.map_filterMap]
+    apply List.Nodup.filterMap _ List.nodup_range
+    intro a b x ha hb
+    simp only [BroadcastSpec.sent] at ha hb
+    split at ha <;> split at hb <;> simp_all [broadcastPosition]
+    exact (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj (ha.trans hb.symm)).2).2.1
   · apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e
     simp only [DependencySpec.Key.stage.injEq, CollectiveSpec.Position.mk.injEq] at e
@@ -612,6 +648,14 @@ theorem receivedAt_nodup (nm : String) (C : CollectiveSpec.Collective) (r : Nat)
   · split <;> simp
   · exact treeReceived_nodup nm C r
   · unfold recursiveReceivedAt; split <;> simp
+  · unfold hierarchyReceivedAt; split <;> simp
+  · unfold broadcastReceivedAt BroadcastSpec.receipts
+    rw [List.map_map, List.map_filterMap]
+    apply List.Nodup.filterMap _ List.nodup_range
+    intro a b x ha hb
+    simp only [BroadcastSpec.received] at ha hb
+    split at ha <;> split at hb <;> simp_all [broadcastPosition]
+    exact (CollectiveSpec.Position.mk.inj (DependencySpec.Key.stage.inj (ha.trans hb.symm)).2).2.1
   · rw [List.map_map]
     apply List.Nodup.map_on _ List.nodup_range
     intro x _ y _ e

@@ -1,6 +1,7 @@
 import DaysExecutor.Event
 import LeanGuard.Days.Collective.Tree
-import LeanGuard.Days.Collective.Recursive
+import LeanGuard.Days.Collective.Hierarchy
+import LeanGuard.Days.Collective.Broadcast
 import LeanGuard.Days.Collective.SeededMatrix
 import LeanGuard.Shared.Check
 import LeanGuard.Shared.Csv
@@ -20,6 +21,8 @@ def parseAlgorithm : String → Except String Collective.Algorithm
   | "recursive_allreduce" => pure .recursiveAllReduce
   | "recursive_reduce_scatter" => pure .recursiveReduceScatter
   | "recursive_allgather" => pure .recursiveAllGather
+  | "hierarchical_allreduce" => pure .hierarchicalAllReduce
+  | "broadcast" => pure .broadcast
   | other => throw s!"invalid collective algorithm: '{other}'"
 
 def parsePhase : String → Except String Collective.Phase
@@ -44,6 +47,8 @@ def parseChannelPolicy : String → Except String Collective.ChannelPolicy
   | "pair" => pure .pair
   | "tree" => pure .tree
   | "recursive" => pure .recursive
+  | "hierarchy" => pure .hierarchy
+  | "broadcast" => pure .broadcast
   | other => throw s!"invalid channel policy: '{other}'"
 
 def parseCarrier : String → Except String Collective.Carrier
@@ -201,6 +206,10 @@ structure Row where
   srcLine : Nat
   deriving DecidableEq, Repr
 
+/-- The channel carries the physical stride and selected width. -/
+def Row.hierarchy (row : Row) : Collective.Hierarchy.Layout :=
+  Collective.Hierarchy.decode row.channel row.groupSize row.declaredTotalBytes
+
 /-- The stage's one local predecessor, unless it has none or several. -/
 def Row.localOne (row : Row) : Option Nat :=
   match row.localPredecessors with
@@ -350,7 +359,8 @@ def isCompletion (row : Row) : Bool :=
   | some algorithm, some phase =>
       row.stageKind.isTransport &&
         (match algorithm with
-          | .allToAll | .sendRecv | .treeAllReduce => true
+          | .allToAll | .sendRecv | .treeAllReduce | .broadcast => true
+          | .hierarchicalAllReduce => phase == .allGather && row.step == row.hierarchy.steps
           | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
               phase == algorithm.lastPhase && row.step == row.groupSize.log2
           | _ => phase = algorithm.lastPhase && row.step + 1 = row.groupSize)
@@ -368,6 +378,8 @@ def targetRank (row : Row) : Option Nat :=
   match row.algorithm, row.channelPolicy with
   | some .allToAll, _ | some .treeAllReduce, _ => some ((row.rank + row.step) % row.groupSize)
   | some .sendRecv, _ => some 1
+  | some _, some .hierarchy =>
+      row.collectivePhase.map fun ph => row.hierarchy.target ⟨ph, row.rank, row.step⟩
   | some _, some .recursive =>
       row.collectivePhase.map fun ph =>
         (Collective.Recursive.Edge.mk ph row.rank row.step).peer row.groupSize
@@ -473,7 +485,9 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
       match algorithm with
       | .allToAll =>
           sends = .allPairs && row.channel = 0 && (chunk = .uniformFloor || chunk = .seeded)
+      | .broadcast => sends = .broadcast && chunk = .equalRemainderLast
       | .treeAllReduce => sends = .tree && chunk = .equalRemainderLast
+      | .hierarchicalAllReduce => sends = .hierarchy && chunk = .equalRemainderLast
       | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
           sends = .recursive && row.channel = 0 && chunk = .equalRemainderLast
       | .sendRecv => sends = .pair && row.channel = 0 && chunk = .equalRemainderLast
@@ -485,18 +499,13 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
           | _ => false
   | _, _ => false
 
-/-- TCP, RoCE and stage notifies share partition, predecessor, event phase and progress
-rules. Their transport columns and release effects differ. A stage notify records its
-chunk in `packet_size_bytes`, sender lead in `interval_ns` and full NVLink delay (lead
-plus lane latency) in `duration_ns`. This check takes the delay as given and requires
-the release to arm the lead timer. -/
-def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
+private def checkCarrier (row : Row) (algorithm : Collective.Algorithm) :
     Except String Unit := do
   let tcp := row.stageKind = .tcp
   let notify := row.stageKind = .notify
   require row.srcLine (row.declaredTotalBytes > 0)
     "declared collective total must be positive"
-  if row.chunkPolicy != some .seeded && algorithm != .treeAllReduce then
+  if row.chunkPolicy != some .seeded && algorithm != .treeAllReduce && algorithm != .broadcast then
     require row.srcLine (row.groupSize ≤ row.declaredTotalBytes)
       (if tcp then "TCP collective declared total must cover every rank"
         else "RoCE collective declared total must cover every rank")
@@ -513,8 +522,9 @@ def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase :
     require row.srcLine
       (row.packetSizeBytes > 0 && row.intervalNs > 0 && row.durationNs = 0)
       "RoCE collective stage requires a positive MTU and pacing interval and no duration"
-  require row.srcLine (policiesAgree row algorithm)
-    "collective chunk or channel policy is inconsistent with its algorithm"
+
+private def checkPartition (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
+    Except String Unit := do
   require row.srcLine ((row.chunkPolicy = some .seeded) = row.seededMatrix.isSome)
     "seeded matrix parameters name exactly the seeded all-to-all rows"
   if let some params := row.seededMatrix then
@@ -538,7 +548,8 @@ def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase :
       -- A channel's message size and owner rotation depend on the channel count and ring order,
       -- checked per collective by `checkCoverage` and `checkChannelRings`.
       pure ()
-  | false, _, some .recursive => pure () -- checked by recursiveRow
+  | false, _, some .recursive | false, _, some .hierarchy | false, _, some .broadcast =>
+    pure () -- checked by schedule
   | false, _, _ =>
       -- A seeded pair's bytes come from a routing matrix this checker does not re-derive.
       require row.srcLine
@@ -556,17 +567,18 @@ def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase :
               row.chunkOffsetBytes = 0 && row.chunkBytes = row.declaredTotalBytes
           | _, _ => row.chunkOffsetBytes = 0 && row.chunkBytes > 0)
         "collective chunk does not match its chunk policy"
-  if algorithm.isRecursive then
-    pure () -- recursiveRow uses the prior exchange's bytes and predecessor IDs
+  if algorithm.isExchange || algorithm == .broadcast then
+    pure () -- predecessor shape and bytes checked in checkTransportRow
   else if algorithm == .treeAllReduce then
     -- Fan-in and external waits are derived together in checkExchanges.
     require row.srcLine (row.inboundPredecessors.isEmpty = decide (row.inboundPredecessorBytes = 0))
       "tree inbound predecessors and byte count disagree"
   else if isRoot row then
-    -- A root follows its collective's groups: at least one gate, and the completions of any
-    -- collective it also follows (a join).
-    require row.srcLine (!row.localPredecessors.isEmpty)
-      "a root stage is logged only when a compute stage gates it"
+    -- The compute gate may cover another rank. A terminal of a broadcast
+    -- has only receipts. Verify that evidence in checkEntryPredecessors.
+    require row.srcLine (!row.localPredecessors.isEmpty ||
+      ((algorithm.isRing || algorithm == .allToAll) && !row.inboundPredecessors.isEmpty))
+      "a root stage requires a local gate or a broadcast delivery"
     require row.srcLine
       (row.inboundPredecessors.isEmpty = decide (row.inboundPredecessorBytes = 0))
       "root inbound predecessors and byte count disagree"
@@ -581,16 +593,28 @@ def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase :
   require row.srcLine
     (row.key.phase = if row.cause = .localCompletion && row.timerCause then 1 else 0)
     "collective progress event phase disagrees with its cause"
+
+/-- TCP, RoCE and stage notifies share partition, predecessor, event phase and progress
+rules. Their transport columns and release effects differ. A stage notify records its
+chunk in `packet_size_bytes`, sender lead in `interval_ns` and full NVLink delay (lead
+plus lane latency) in `duration_ns`. This check takes the delay as given and requires
+the release to arm the lead timer. -/
+def checkTransportFields (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
+    Except String Unit := do
+  checkCarrier row algorithm
+  require row.srcLine (policiesAgree row algorithm)
+    "collective chunk or channel policy is inconsistent with its algorithm"
+  checkPartition row algorithm phase
   checkProgress row
   if row.activated then
-    if notify then
+    if row.stageKind = .notify then
       require row.srcLine (row.afterPacketsEmitted = 0 && row.afterBytesEmitted = 0)
         "stage notify release has emitted counters"
       let expected := Collective.computeTimerAfter row.key.timeNs row.intervalNs row.stopTimeNs
       require row.srcLine
         (row.afterStatus = expected.1 && row.afterNextTimeNs = expected.2)
         "stage notify release does not arm its lead's timer"
-    else if tcp then
+    else if row.stageKind = .tcp then
       require row.srcLine
         (Collective.tcpFirstWindow
           row.packetSizeBytes row.chunkBytes row.afterPacketsEmitted row.afterBytesEmitted)
@@ -619,11 +643,45 @@ def recursiveRow (row : Row) (a : Collective.Algorithm) (phase : Collective.Phas
     e.matchesLog a n total row.flowId
       (row.localPredecessors, row.inboundPredecessors, row.inboundPredecessorBytes)
 
+/-- The channel binds the physical width and selected width. The phase and
+step decide whether the send traverses the fabric or uses a local timer. -/
+def hierarchyRow (row : Row) (phase : Collective.Phase) : Bool :=
+  let e : Collective.Recursive.Edge := ⟨phase, row.rank, row.step⟩
+  let p := row.hierarchy
+  p.fits row.groupSize && (phase == .reduceScatter || phase == .allGather) &&
+    row.rank < p.ranks && 0 < row.step && row.step ≤ p.steps &&
+    row.groupStages == p.count && (row.stageKind == .notify) != p.rail e &&
+    (row.chunkOffsetBytes, row.chunkBytes) == p.chunk e &&
+    p.matchesLog e row.flowId
+      (row.localPredecessors, row.inboundPredecessors, row.inboundPredecessorBytes)
+
+/-- The channel count follows from n-1 sends per channel. A logged root has
+a compute gate. A relay has just one inbound dependency, never a local ACK. -/
+def broadcastRow (row : Row) (phase : Collective.Phase) : Bool :=
+  let n := row.groupSize
+  let c := row.groupStages / (n - 1)
+  let total := row.declaredTotalBytes
+  Collective.legalPosition .broadcast phase n row.rank row.step &&
+    n < 2^32 && row.channel < c && c ≤ total && total < 2^64 &&
+    row.groupStages == c * (n - 1) && row.groupStages < 2^32 &&
+    (row.chunkOffsetBytes, row.chunkBytes) == Collective.chunkBounds total c row.channel &&
+    if row.step == 1 then
+      !row.localPredecessors.isEmpty &&
+        row.inboundPredecessors.isEmpty == (row.inboundPredecessorBytes == 0)
+    else row.localPredecessors.isEmpty && row.inboundPredecessors.length == 1 &&
+      row.inboundPredecessorBytes == row.chunkBytes
+
 def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
     Except String Unit := do
   if algorithm.isRecursive then
     require row.srcLine (recursiveRow row algorithm phase)
       "invalid recursive exchange position, interval or predecessors"
+  else if algorithm == .hierarchicalAllReduce then
+    require row.srcLine (hierarchyRow row phase)
+      "invalid hierarchy dimensions, position, carrier, interval or predecessors"
+  else if algorithm == .broadcast then
+    require row.srcLine (broadcastRow row phase)
+      "invalid broadcast position, stripe or predecessors"
   else
     require row.srcLine
       (Collective.legalPosition algorithm phase row.groupSize row.rank row.step)
@@ -717,6 +775,7 @@ def sameGroupConfig (first second : Row) : Bool :=
     first.chunkPolicy = second.chunkPolicy &&
     first.channelPolicy = second.channelPolicy &&
     first.groupStages = second.groupStages &&
+    (first.algorithm != some .hierarchicalAllReduce || first.channel == second.channel) &&
     first.seededMatrix = second.seededMatrix
 
 def sameStage (first second : Row) : Bool :=
@@ -736,6 +795,8 @@ def predecessorPhaseStep (row : Row) (phase : Collective.Phase) : Collective.Pha
     (phase, row.step - 1)
   else if row.channelPolicy == some .recursive then
     (.reduceScatter, row.groupSize.log2)
+  else if row.channelPolicy == some .hierarchy then
+    (.reduceScatter, row.hierarchy.steps)
   else
     (.reduceScatter, row.groupSize - 1)
 
@@ -743,12 +804,13 @@ def localPredecessorPosition (row : Row) (phase : Collective.Phase) : Position :
   let predecessor := predecessorPhaseStep row phase
   { phase := predecessor.1, channel := row.channel, rank := row.rank, step := predecessor.2 }
 
-/-- A recursive predecessor used the previous exchange's stride. On a
-single ring the previous rank is constant. -/
+/-- Use the preceding stride or dimension, including across phase changes. -/
 def inboundPredecessorPosition (row : Row) (phase : Collective.Phase) : Position :=
   let predecessor := predecessorPhaseStep row phase
   let previousRank := if row.channelPolicy == some .recursive then
       (Collective.Recursive.Edge.mk predecessor.1 row.rank predecessor.2).peer row.groupSize
+    else if row.channelPolicy == some .hierarchy then
+      (row.hierarchy.incoming ⟨predecessor.1, row.rank, predecessor.2⟩).rank
     else if row.rank = 0 then row.groupSize - 1 else row.rank - 1
   { phase := predecessor.1, channel := row.channel, rank := previousRank, step := predecessor.2 }
 
@@ -927,6 +989,13 @@ def LookupIndex.entryLookups (index : LookupIndex) : EntryLookups :=
     completionsAt := fun key => index.completionsAt.getD key 0
     completionsInto := fun key => index.completionsInto.getD key 0 }
 
+/-- Only a logged broadcast can justify the absence of local waits
+at a ring or all-to-all entry. The group checks enforce complete exits. -/
+def terminalEntry (lookups : EntryLookups) (row : Row) : Bool :=
+  row.inboundPredecessors.any fun id =>
+    (lookups.flow? id).any fun src =>
+      src.algorithm == some .broadcast && src.targetNode == row.nodeId
+
 /-- A compute stage or collective root follows whole groups matched by host. Their ranks
 may differ. Local predecessors complete on the stage's host, and inbound predecessors
 deliver there. For each group with a logged predecessor, the stage must name all its
@@ -934,6 +1003,8 @@ completions there. These include a compute stage, both directions of every ring 
 all pairs from and to the rank in an all-to-all, or the send at the sender and delivery
 at the receiver in a send/recv. Check groups in order of first logged predecessor. -/
 def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String Unit := do
+  if row.localPredecessors.isEmpty && row.algorithm.any (fun a => a.isRing || a == .allToAll) then
+    require row.srcLine (terminalEntry lookups row) "entry has no logged broadcast delivery"
   let compute := row.stageKind = .compute
   let mut localCounts : Std.HashMap GroupId Nat := ∅
   let mut inboundCounts : Std.HashMap GroupId Nat := ∅
@@ -997,6 +1068,10 @@ def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String 
 
 def checkTransportPredecessors (index : LookupIndex) (row : Row) (phase : Collective.Phase) :
     Except String Unit := do
+  if row.algorithm == some .broadcast && !isRoot row then
+    requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
+      "broadcast predecessor stage did not activate earlier"
+    return
   if row.algorithm == some .treeAllReduce then
     requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
       "tree predecessor stage did not activate earlier"
@@ -1271,9 +1346,10 @@ def replayOf (fabricMtu : Option Nat) (source : Nat → Option Row)
     let packet := (source row.causeFlowId).map (·.packetSizeBytes)
     let inferred := entryMtu row.causeFlowId
     let entry :=
-      if row.algorithm.any (·.isRecursive) then
-        if isRoot row then inferred else fabricMtu <|> inferred
-      else if row.algorithm == some .treeAllReduce then inferred else none
+      if isRoot row || row.algorithm == some .treeAllReduce then inferred
+      else if row.algorithm.any (·.isExchange) || row.algorithm == some .broadcast then
+        fabricMtu <|> inferred
+      else none
     .goBackN ((packet <|> entry).getD fallback)
   | _ => .tcp
 
@@ -1353,7 +1429,7 @@ def localPredecessorTotal (row : Row) : Option Nat :=
   | .tcp, some algorithm, some phase | .roce, some algorithm, some phase
   | .notify, some algorithm, some phase =>
       if isRoot row || algorithm == .treeAllReduce then some row.causeTotalBytes
-      else if algorithm.isRecursive then some row.inboundPredecessorBytes
+      else if algorithm.isExchange then some row.inboundPredecessorBytes
       else if row.chunkPolicy = some .equalRemainderLast then
         let position := localPredecessorPosition row phase
         let owner :=
@@ -1676,6 +1752,8 @@ def checkCoverage (rows : List Row) : Except String Unit := do
           -- checkExchanges identifies the ungated leaves absent from a complete log.
           else if algorithm == .treeAllReduce then tally.stages
           -- A sparse predecessor can leave only some of the first exchanges ungated.
+          else if algorithm == .hierarchicalAllReduce then
+            row.hierarchy.count - row.groupSize + tally.roots
           else if algorithm.isRecursive then
             Collective.Recursive.count algorithm row.groupSize - row.groupSize + tally.roots
           else Collective.expectedActivationCountOf algorithm row.groupSize tally.channels
@@ -1685,6 +1763,7 @@ def checkCoverage (rows : List Row) : Except String Unit := do
       match row.stageKind, row.algorithm with
       | .tcp, some algorithm | .roce, some algorithm | .notify, some algorithm =>
           if seeded then pairs
+          else if algorithm == .hierarchicalAllReduce then row.hierarchy.count
           else Collective.expectedActivationCountOf algorithm row.groupSize tally.channels true
       | _, _ => row.groupSize
     require row.srcLine (row.groupStages = imageStages)
@@ -1891,29 +1970,142 @@ private def checkTreeGroup (index : LookupIndex) (sample : Row) (members : List 
   require sample.srcLine (logged == members.length) "unexpected tree stage"
   return exits
 
+/-- Rebuild each broadcast chain from hop numbers. An ungated root has no
+row but its ID is the second hop's input. Two source ranks are then missing
+per channel: root and terminal. Intersect the candidates across channels
+and check the canonical ID with the terminal omitted. Only adjacent missing
+ranks can remain indistinguishable without the declaration. -/
+private def checkBroadcastGroup (index : LookupIndex) (localHosts : Std.HashMap Nat Nat)
+    (sample : Row) (members : List Row) (exits : ExchangeExits) : Except String ExchangeExits := do
+  let n := sample.groupSize
+  let c := sample.groupStages / (n - 1)
+  let gated := members.any isRoot
+  require sample.srcLine (members.length + (if gated then 0 else c) == sample.groupStages)
+    "incomplete broadcast"
+  let mut base := Collective.maxU64 + 1
+  let mut hops : Std.HashMap (Nat × Nat) Row := ∅
+  let mut senders : Std.HashSet (Nat × Nat) := ∅
+  let mut hosts : Std.HashMap Nat Nat := ∅
+  let mut ranks : Std.HashMap Nat Nat := ∅
+  for row in members do
+    require row.srcLine (!hops.contains (row.channel, row.step) &&
+      !senders.contains (row.channel, row.rank)) "repeated broadcast hop or sender"
+    hops := hops.insert (row.channel, row.step) row
+    senders := senders.insert (row.channel, row.rank)
+    hosts := hosts.insert row.rank row.nodeId
+    ranks := ranks.insert row.nodeId row.rank
+    base := min base row.flowId
+    if row.step == 2 then base := min base (row.inboundOne.getD row.flowId)
+  let stop := base + sample.groupStages
+  require sample.srcLine (stop ≤ Collective.maxU64 + 1) "broadcast flow range overflows"
+  let mut roots := ((hops.get? (0, 1)).map (·.rank)).toList
+  let mut absent : Array (List Nat) := #[]
+  let mut rootHost := (hops.get? (0, 1)).map (·.nodeId)
+  for k in [0:c] do
+    let missing := (List.range n).filter fun r => !senders.contains (k, r)
+    absent := absent.push missing
+    if !gated then
+      let some second := hops.get? (k, 2) | throw "missing broadcast relay"
+      let some flow := second.inboundOne | throw "missing broadcast root ID"
+      if k == 0 then roots := missing
+      roots := roots.filter fun r =>
+        let t := (missing.find? (· != r)).getD n
+        missing.contains r && flow == base + Collective.Broadcast.ordinal n t k r
+      rootHost := rootHost <|> localHosts.get? flow
+  let root :: _ := roots | throw "inconsistent broadcast root"
+  if let some host := rootHost then
+    require sample.srcLine (ranks.getD host root == root) "broadcast root shares a host"
+    ranks := ranks.insert host root
+  let mut network : Option Collective.Carrier := none
+  let mut exits := exits
+  let gate := fun row : Row =>
+    (row.localPredecessors, row.inboundPredecessors, row.inboundPredecessorBytes)
+  for k in [0:c] do
+    let some terminal := absent[k]!.find? (· != root) | throw "missing broadcast terminal"
+    let mut previous := none
+    for j in [1:n] do
+      let atHop := hops.get? (k, j)
+      let rank := (atHop.map (·.rank)).getD root
+      let flow := base + Collective.Broadcast.ordinal n terminal k rank
+      let src := (atHop.map (·.nodeId)) <|> rootHost
+      let dst ← if j + 1 == n then do
+          let some last := atHop | throw "missing broadcast terminal send"
+          let h := last.targetNode
+          require last.srcLine (hosts.getD terminal h == h && ranks.getD h terminal == terminal)
+            "inconsistent broadcast terminal host"
+          pure h
+        else do
+          let some next := hops.get? (k, j + 1) | throw "missing broadcast hop"
+          pure next.nodeId
+      if j + 1 == n then
+        hosts := hosts.insert terminal dst
+        ranks := ranks.insert dst terminal
+      let mut carrier := Collective.Carrier.tcp
+      if let some row := atHop then
+        require row.srcLine (flow == row.flowId && row.targetNode == dst)
+          "broadcast flow ID or target disagrees with its channel"
+        require row.srcLine (Collective.Broadcast.matchesLog root rank base sample.groupStages
+          row.chunkBytes ((hops.get? (0, 1)).map gate) previous (gate row))
+          "broadcast gate or relay disagrees with its channel"
+        if j == 1 then
+          for prev in row.inboundPredecessors do
+            if !index.byFlow.contains prev && index.causeKinds.get? prev == some .roce then
+              exits := { exits with silent := exits.silent.insert prev }
+        carrier := row.stageKind.carrier
+      else
+        require sample.srcLine (j == 1 && !gated && !index.byFlow.contains flow)
+          "missing or overlapping broadcast send"
+        let cause ← requireSome sample.srcLine "broadcast root delivery" (index.delivered.get? flow)
+        require cause.srcLine (cause.causeKind != .compute &&
+          (cause.causeKind != .notify || cause.causeCollectiveId == some sample.collectiveId))
+          "invalid broadcast root carrier"
+        carrier := cause.causeKind
+        if carrier == .roce then exits := { exits with silent := exits.silent.insert flow }
+      if carrier != .notify then
+        require sample.srcLine (network.all (· == carrier)) "broadcast group mixes transports"
+        network := some carrier
+      previous := some flow
+      require sample.srcLine (!exits.roles.contains flow) "overlapping broadcast groups"
+      let group := sample.collectiveId
+      let mut counts := exits.counts
+      for h in dst :: src.toList do
+        counts := counts.insert (group, h) (counts.getD (group, h) 0 + 1)
+      exits := { exits with roles := exits.roles.insert flow (group, src, some dst), counts }
+  return exits
+
 /-- Every noninitial exchange logs its release. Even with absent first sends
 there are at least as many logged stages as ranks, except for a single round
 on two ranks. In that case one row already identifies both endpoints. -/
-private def checkRecursiveGroup (index : LookupIndex) (sample : Row) (members : List Row)
+private def checkExchangeGroup (index : LookupIndex) (sample : Row) (members : List Row)
     (exits : ExchangeExits) : Except String ExchangeExits := do
-  let some a := sample.algorithm | throw "missing recursive algorithm"
-  let some ph := sample.collectivePhase | throw "missing recursive phase"
+  let some a := sample.algorithm | throw "missing exchange algorithm"
+  let some ph := sample.collectivePhase | throw "missing exchange phase"
   let n := sample.groupSize
-  let base := sample.flowId - (Collective.Recursive.Edge.mk ph sample.rank sample.step).ordinal a n
+  let hierarchy := a == .hierarchicalAllReduce
+  let p := sample.hierarchy
+  let order := if hierarchy then p.stages else Collective.Recursive.stages a n
+  let ordinal := if hierarchy then p.ordinal else fun e => e.ordinal a n
+  let lastStep := if hierarchy then p.steps else n.log2
+  let base := sample.flowId - ordinal ⟨ph, sample.rank, sample.step⟩
   let host := fun rank => index.rankNode.getD (groupId sample, rank) sample.targetNode
+  if hierarchy then
+    -- Rail GPU hosts occupy node IDs 0 .. gpus-1. At least the last gather
+    -- logs a send from every rank, even with missing first sends.
+    let hosts := (Array.range n).map host
+    require sample.srcLine (p.placement hosts) "invalid hierarchical rail placement"
   let mut network : Option Collective.Carrier := none
   let mut exits := exits
   let mut logged := 0
-  for e in Collective.Recursive.stages a n do
-    let flow := base + e.ordinal a n
+  for e in order do
+    let flow := base + ordinal e
     let src := host e.rank
-    let dst := host (e.peer n)
-    let last := e.phase == a.lastPhase && e.step == n.log2
+    let dst := host (if hierarchy then p.target e else e.peer n)
+    let last := e.phase == a.lastPhase && e.step == lastStep
     let mut carrier := none
     if let some row := index.byFlow.get? flow then
       require row.srcLine (sameGroup sample row && row.collectivePhase == some e.phase &&
         row.rank == e.rank && row.step == e.step && row.targetNode == dst)
-        "recursive exchange disagrees with its canonical position"
+        "exchange disagrees with its canonical position"
       logged := logged + 1
       carrier := some row.stageKind.carrier
       if isRoot row then
@@ -1921,26 +2113,27 @@ private def checkRecursiveGroup (index : LookupIndex) (sample : Row) (members : 
           if !index.byFlow.contains prev && index.causeKinds.get? prev == some .roce then
             exits := { exits with silent := exits.silent.insert prev }
     else
-      require sample.srcLine ((e.previous a n).isNone) "missing gated recursive exchange"
+      require sample.srcLine (e.phase == a.firstPhase && e.step == 1) "missing gated exchange"
       -- An unlogged first send is still a cause of the following round.
       if !last then
-        let delivered ← requireSome sample.srcLine "recursive delivery" (index.delivered.get? flow)
+        let delivered ← requireSome sample.srcLine "exchange delivery" (index.delivered.get? flow)
         require delivered.srcLine (delivered.causeKind != .compute &&
+          (!hierarchy || (delivered.causeKind == .notify) != p.rail e) &&
           (delivered.causeKind != .notify || delivered.causeCollectiveId == some sample.collectiveId))
-          "invalid recursive predecessor carrier"
+          "invalid exchange predecessor carrier"
         carrier := some delivered.causeKind
         if delivered.causeKind == .roce then
           exits := { exits with silent := exits.silent.insert flow }
     if let some kind := carrier then
       if kind != .notify then
-        require sample.srcLine (network.all (· == kind)) "recursive group mixes transports"
+        require sample.srcLine (network.all (· == kind)) "exchange group mixes transports"
         network := some kind
     require sample.srcLine (!exits.roles.contains flow) "overlapping exchange groups"
     let roles := if last then (some src, some dst) else (none, none)
     exits := { exits with roles := exits.roles.insert flow (sample.collectiveId, roles) }
     if last then
       exits := { exits with counts := exits.counts.insert (sample.collectiveId, src) 2 }
-  require sample.srcLine (logged == members.length) "unexpected recursive exchange"
+  require sample.srcLine (logged == members.length) "unexpected exchange"
   return exits
 
 /-- Reconstruct each exchange group once from its distinct logged sends. For a successor,
@@ -1949,19 +2142,31 @@ its host, including ACKs of unlogged sends. Return the unlogged external
 RoCE senders whose MTU must come from their inbound packets. -/
 def checkExchanges (index : LookupIndex) : Except String (Std.HashSet Nat) := do
   let mut groups : Std.HashMap Nat (List Row) := ∅
+  let mut broadcast := false
   for (_, row) in index.byFlow do
-    if row.algorithm == some .treeAllReduce || row.algorithm.any (·.isRecursive) then
+    if row.algorithm == some .broadcast then broadcast := true
+    if row.algorithm == some .treeAllReduce || row.algorithm == some .broadcast ||
+        row.algorithm.any (·.isExchange) then
       groups := groups.insert row.collectiveId (row :: groups.getD row.collectiveId [])
   if groups.isEmpty then return ∅
+  -- A successor may be the only row that identifies an ungated root's host.
+  let mut localHosts : Std.HashMap Nat Nat := ∅
+  if broadcast then
+    for (_, row) in index.byFlow do
+      for id in row.localPredecessors do
+        if !index.byFlow.contains id then localHosts := localHosts.insert id row.nodeId
   let mut exits : ExchangeExits := {}
-  let mut hasRecursive := false
+  let mut hasExchange := false
   for (_, members) in groups do
     let sample :: _ := members | continue
     if sample.algorithm == some .treeAllReduce then
       exits ← checkTreeGroup index sample members exits
+    else if sample.algorithm == some .broadcast then
+      hasExchange := true
+      exits ← checkBroadcastGroup index localHosts sample members exits
     else
-      hasRecursive := true
-      exits ← checkRecursiveGroup index sample members exits
+      hasExchange := true
+      exits ← checkExchangeGroup index sample members exits
   for (_, row) in index.byFlow do
     let mut counts : Std.HashMap Nat Nat := ∅
     for (inbound, ids) in [(false, row.localPredecessors), (true, row.inboundPredecessors)] do
@@ -1969,12 +2174,12 @@ def checkExchanges (index : LookupIndex) : Except String (Std.HashSet Nat) := do
         let some (group, src, dst) := exits.roles.get? flow | continue
         if !row.isCompute && row.collectiveId == group then continue
         require row.srcLine ((if inbound then dst else src) == some row.nodeId)
-          (if hasRecursive then "exchange exit wait has the wrong role or host"
+          (if hasExchange then "exchange exit wait has the wrong role or host"
             else "tree exit wait has the wrong role or host")
         counts := counts.insert group (counts.getD group 0 + 1)
     for (group, count) in counts do
       require row.srcLine (count == exits.counts.getD (group, row.nodeId) 0)
-        (if hasRecursive then "incomplete exchange exit waits" else "incomplete tree exit waits")
+        (if hasExchange then "incomplete exchange exit waits" else "incomplete tree exit waits")
   return exits.silent
 
 def checkRows (rows : List Row) : Except String Unit := do

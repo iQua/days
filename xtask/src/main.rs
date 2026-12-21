@@ -390,6 +390,7 @@ const STAGE_HELPERS: &[&str] = &["complete_local_successors", "record_inbound_pr
 const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_packet_arrival",
     "activate_ready_collectives",
+    "ready", // Activation::ready selects the next stage through the counted view.
     "activate_wrapped_stage",
     "start_compute_stage",
     "host_compute_timer",

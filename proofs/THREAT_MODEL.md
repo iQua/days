@@ -41,8 +41,9 @@ to satisfy its endpoint contract on every permitted draw stream.
 
 Complete-state comparisons test Scalar dispatch, CPU channels
 (`crossbeam`), device interfaces and the Metal and CUDA kernels. The
-F1–F5 scheduling theorems assume a transition relation. Refining it
-with the actual dispatcher, timers and child streams remains open.
+F1–F5 scheduling theorems assume a transition relation. The Scalar
+composition below uses a handler graph with explicit role and storage
+obligations. Full production dispatcher refinement remains open.
 CPU-1 and CPU-16 exercise the same backend.
 
 ## Rows and assumptions
@@ -106,12 +107,20 @@ CPU-1 and CPU-16 exercise the same backend.
   sequences, and the scheduler rows of other disciplines belong to their
   rows. The handler wiring is reviewed.
 - [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
-  counterexamples to the extracted heap ordering, promotion threshold,
-  radix index and timer predicates. The queue model refines canonical
-  pending events, including delayed duplicate diagnostics and cancellation.
-  Three connections remain open, covering the collection contracts and
-  adapters, the concrete FEL loops and the Scalar caller wiring. D1 remains
-  open.
+  counterexamples to the extracted loader, insertion, promotion, bucket
+  updates, peek, minimum pop and cancellation refinements. The proofs
+  require the heap, map, iterator, allocation and bit-scan contracts.
+  The extracted radix scatter loop establishes the partition and cache
+  equations under the detach, reservation, truncate and heapify contracts.
+  The concrete storage adapters, final drain and caller wiring remain
+  outside the live proof. D1 remains open.
+- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
+  finite hot-loop replay and the F1–F5 connections under the stated
+  role, inventory, timer, wire, channel and scheduling hypotheses.
+  It connects the extracted queue, M3, selected queue and transport
+  paths, and Full record writes. The loop skeleton, binding of all
+  nine handler bodies, route lookup and checkpoint and diagnostic
+  projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
@@ -136,7 +145,7 @@ CPU-1 and CPU-16 exercise the same backend.
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
 - [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for
-  Reno, NewReno and CUBIC, RTO estimation, canonical receive merge,
+  Reno, NewReno, CUBIC and DCTCP, RTO estimation, canonical receive merge,
   ledger import and updates, admission, sender and receiver actions,
   retries, ordered bursts, timer replacement and retirement, or the
   per-flow attempt and installation bounds. The proofs require the
@@ -149,7 +158,15 @@ CPU-1 and CPU-16 exercise the same backend.
   An unreleased TCP stage cannot have a pending imported ACK at its
   sender. Release and a credited ACK could otherwise install two
   timers against one instant. No producer has sent data for that stage.
-  LeanGuard's `TcpEventLog` agrees on typed controller records with
+  DCTCP additionally requires the validated observation interval and
+  matching sender and receiver profile. The host binds the immutable
+  profile to the corresponding data and ACK handlers. The proof covers
+  the endpoint check and its route error. It checks that admission
+  selects the sender's mode, the ACK step preserves
+  it, and the recorded input carries ECE only on a DCTCP advance. It covers
+  the fixed-point response including imported cuts. The 40-column log
+  lacks the DCTCP fields.
+  LeanGuard's `TcpEventLog` agrees on typed Reno and CUBIC records with
   positive times and canonical keys in a continuous fresh history.
   The outer bindings, CSV and the separate packet checker lie outside
   this replay claim.
@@ -197,12 +214,14 @@ CPU-1 and CPU-16 exercise the same backend.
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
 - [Stage release and timers](Proof/Stage/ASSUMPTIONS.md) have zero known
-  counterexamples for bounded single-successor updates, the minimum of a
-  current ordered index, timer release, expiry, delivery requests and
-  Full record construction under their stated premises. The caller binds
-  the stage, generator, cause and timer origin. The validator, the outer
-  activation loop and child concatenation remain tested. One edited
-  notification exceeds the Full record's duration premise.
+  counterexamples for stage table and stream admission, dependency
+  counters, ordered release batches, timer operations, the first RoCE
+  tick and Full records. These results use faithful index and iterator
+  reads, bounded frontiers, the matching generator and cause, and local
+  storage and emission contracts. Successful batches preserve other
+  slots, spend one cause per release and concatenate children in order.
+  Dispatch and physical delivery are separate. The notification validator
+  rejects an edited lead and lane whose sum would overflow a Full record.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
@@ -252,6 +271,27 @@ CPU-1 and CPU-16 exercise the same backend.
   Progress alone omits ungated roots. The declaration and message checks
   bind the intended parents. Map traversal, CSV decoding, transport event
   generation and GPU execution remain outside the schedule proofs.
+- [Hierarchical AllReduce](Proof/Hierarchy/ASSUMPTIONS.md) covers the
+  two-dimensional result, ordered compiler output, physical locality,
+  exact payload, resolved joins, release at consistent cuts and the
+  indexed import and checker decisions. The source wrapper supplies the
+  physical rail width and copies the checked fields. Import checks the
+  encoded width against the dense host IDs and the total number of
+  hosts. It requires a common physical width across groups. It cannot
+  recover a separate topology declaration. The host, generator,
+  predecessor and position indexes must refer to the same image. Parsing,
+  index construction, transport event generation and GPU code remain
+  outside the proof.
+- [Ring broadcast](Proof/Broadcast/ASSUMPTIONS.md) covers each stripe's
+  symbolic source, ordered sends, relay and terminal waits, keyed
+  records, gate counters and the indexed import and checker decisions.
+  The input wrapper supplies the configured hosts, maps host IDs to
+  ranks, normalizes the parent list and stores each checked inverse.
+  The importer supplies the shared partition, lookup tables and
+  transport checks. It can recover the order starting at the root.
+  An image alone cannot reconstruct the original spelling of a cyclic
+  order or the list of named parents. Parsing, building the indexes,
+  transport events and device execution remain outside this proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

@@ -12,7 +12,7 @@ def stop := 200000#u64
 def nodes := 8#u64
 
 def flow : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 1#u64, 3#u8, 3#u8,
+  ⟨0#u64, 0#u64, 1#u64, 3#u8, 3#u8, false,
     alloc.vec.Vec.from [0#u64, 3#u64, 5#u64, 6#u64] (by scalar_tac),
     alloc.vec.Vec.from [1#u64, 7#u64, 4#u64, 2#u64] (by scalar_tac)⟩
 

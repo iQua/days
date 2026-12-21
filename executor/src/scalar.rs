@@ -76,6 +76,13 @@ pub enum TcpTransitionInput {
         flight_size_bytes: u64,
         recovery_high_sequence: u64,
     },
+    DctcpAck {
+        acknowledged_bytes: u64,
+        rtt_sample_ns: u64,
+        flight_size_bytes: u64,
+        acknowledgment: u64,
+        ece: bool,
+    },
 }
 
 /// One scalar congestion-state transition, keyed by the event that caused it.
@@ -546,19 +553,10 @@ impl PendingCauses {
             self.sorted = true;
         }
         let start = self.by_flow.partition_point(|(key, _)| *key < flow);
-        let mut examined = 1_usize;
-        for &(key, position) in &self.by_flow[start..] {
-            if key != flow {
-                break;
-            }
-            if let Some(cause) = self.causes[position].take() {
-                probe.note(examined);
-                return Some(cause);
-            }
-            examined += 1;
-        }
+        let mut suffix = self.by_flow[start..].iter().copied();
+        let (cause, examined) = stage::take(&mut self.causes, flow, || suffix.next());
         probe.note(examined);
-        None
+        cause
     }
 
     fn into_remaining(
@@ -1392,6 +1390,37 @@ impl SupersededTimer {
     }
 }
 
+/// Ordered map access for eager cancellation. The caller supplies both inclusive bounds
+/// and the carrier predicate. A match does not modify the map.
+pub(crate) trait TimerSearch {
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey>;
+    fn remove_key(&mut self, key: EventKey) -> Option<Event>;
+}
+
+impl TimerSearch for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey> {
+        self.range(lower..=upper)
+            .find(|(_, event)| predicate(**event))
+            .map(|(key, _)| *key)
+    }
+
+    #[inline]
+    fn remove_key(&mut self, key: EventKey) -> Option<Event> {
+        self.remove(&key)
+    }
+}
+
 /// Removes the event carrying a superseded timer identity from one ordered future-event map: the
 /// retransmission-timeout map of a `FutureEvents`, or a Scalar-rounds LP's whole map.
 ///
@@ -1399,21 +1428,19 @@ impl SupersededTimer {
 /// also the event the lazy recognition would have consumed first. Removal is therefore exact even
 /// when a legacy image supplied indistinguishable duplicates.
 pub(crate) fn remove_superseded_timer(
-    events: &mut BTreeMap<EventKey, Event>,
+    events: &mut impl TimerSearch,
     timer: SupersededTimer,
 ) -> Result<Event, ExecutionError> {
     let (lower, upper) = timer.key_bounds();
     let key = events
-        .range(lower..=upper)
-        .find(|(_, event)| timer.matches(**event))
-        .map(|(key, _)| *key)
+        .first_matching(lower, upper, |candidate| timer.matches(candidate))
         .ok_or(ExecutionError::SupersededTimerMissing {
             node: timer.target,
             payload: timer.payload,
             deadline_ns: timer.deadline_ns,
         })?;
     Ok(events
-        .remove(&key)
+        .remove_key(key)
         .expect("range search established the key"))
 }
 
@@ -3227,13 +3254,26 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
     let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
-    for event in image.initial_events.iter().copied() {
-        if !keys.insert(event.key) {
+    let mut source = image.initial_events.iter().copied();
+    load_events(|| source.next(), |key| keys.insert(key), &mut |event| {
+        events.insert(event)
+    })?;
+    Ok(events)
+}
+
+#[inline]
+fn load_events(
+    mut next: impl FnMut() -> Option<Event>,
+    mut fresh: impl FnMut(EventKey) -> bool,
+    insert: &mut impl FnMut(Event) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    while let Some(event) = next() {
+        if !fresh(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
-        events.insert(event)?;
+        insert(event)?;
     }
-    Ok(events)
+    Ok(())
 }
 
 fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option<PayloadId> {
@@ -3563,6 +3603,27 @@ fn apply_generator_feedback(
 mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
+
+    #[test]
+    fn tcp_arrival_checks_all_endpoint_bits_in_both_profiles() {
+        use crate::{ExecutionError, FlowId, NodeId};
+
+        let flow = FlowId(17);
+        let node = NodeId(9);
+        for dctcp in [false, true] {
+            assert_eq!(
+                super::tcp::arrival_profile(node, node, flow, dctcp),
+                Ok(dctcp)
+            );
+            for bit in 0..64 {
+                let other = NodeId(node.0 ^ (1 << bit));
+                assert_eq!(
+                    super::tcp::arrival_profile(node, other, flow, dctcp),
+                    Err(ExecutionError::FlowRouteMiss { flow, node })
+                );
+            }
+        }
+    }
 
     /// The merge before the ordered pass: sort, join touching ranges, absorb at the frontier.
     fn sorting_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u64) {
@@ -3901,6 +3962,7 @@ mod tests {
                     target: h1,
                     priority: 3,
                     feedback_priority: 0,
+                    dctcp: false,
                     route: vec![l01],
                     reverse_route: vec![l10],
                 }],

@@ -123,13 +123,14 @@ def PosIs (pos : scenario.compile.CollectiveStagePosition) (q : Position) : Prop
 def KeyIs (stamp : Stamp) (key : scenario.compile.StageKey) (q : Position) : Prop :=
   ∃ pos, key = .Collective stamp.collective stamp.duplicate_ordinal pos ∧ PosIs pos q
 
-/-- The waits `w` that spec stage `st` resolves to: its rank's entry, or its two predecessors. -/
+/-- The waits `w` that spec stage `st` resolves to: its rank's entry, a send and receipt, or just a receipt. -/
 def WaitsAre {E : Type} (stamp : Stamp) (ent : Nat → core.result.Result Waits E) (st : Stage)
     (w : Waits) : Prop :=
   match st.waits with
   | .entry => ent st.pos.rank = .Ok w
   | .previous own inb b => ∃ k1 k2, w.1 = .One k1 ∧ w.2.1 = .One k2 ∧ KeyIs stamp k1 own ∧
       KeyIs stamp k2 inb ∧ w.2.2.val = b
+  | .receipt inb b => ∃ k, w.1 = .None ∧ w.2.1 = .One k ∧ KeyIs stamp k inb ∧ w.2.2.val = b
 
 /-- The image's channel policy of a message pattern. -/
 def policyOf : Pattern → days_executor.image.CollectiveChannelPolicy
@@ -139,6 +140,8 @@ def policyOf : Pattern → days_executor.image.CollectiveChannelPolicy
   | .pair => .Pair
   | .tree => .Tree
   | .recursive => .Recursive
+  | .hierarchy => .Hierarchy
+  | .broadcast => .Broadcast
 
 /-- Flow `f` is spec stage `st` of the key's collective `C`, declaring `S` bytes and waiting for
 `w`: its key, endpoints, class, traffic and every stage field. -/

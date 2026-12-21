@@ -50,7 +50,6 @@ use crate::device_sizing::{
 use crate::planner_capacity::{
     PlannerCapacityContext, PlannerCapacityMode, StreamLayout, StreamState, TcpMinimumPacketSize,
 };
-use crate::tcp::{TcpCubic, TcpReno};
 use crate::{
     ArrivalDisposition, Backend, CapacityRetryRecord, CapacityWarmStart, DeviceCapacityCaps,
     DeviceCapacityFloors, Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus,
@@ -723,37 +722,12 @@ fn decode_tcp_phase(value: u64) -> Result<TcpPhase, CudaError> {
 }
 
 fn decode_control(words: &[u64]) -> Result<TcpCongestionControl, CudaError> {
-    match words[0] {
-        0 => Ok(TcpCongestionControl::Reno(TcpReno {
-            mss_bytes: words[1],
-            cwnd_bytes: words[2],
-            ssthresh_bytes: words[3],
-            phase: decode_tcp_phase(words[4])?,
-            duplicate_acks: words[5],
-            recovery_high_sequence: words[6],
-            ca_credit: words[7],
-        })),
-        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
-            Ok(TcpCongestionControl::Cubic(TcpCubic {
-                mss_bytes: words[1],
-                cwnd_scaled: words[2],
-                ssthresh_scaled: words[3],
-                phase: decode_tcp_phase(words[4])?,
-                duplicate_acks: words[5],
-                recovery_high_sequence: words[6],
-                w_max_scaled: words[7],
-                w_last_max_scaled: words[8],
-                w_est_scaled: tag - 1,
-                epoch_start_ns: words[9],
-                srtt_ns: words[10],
-                k_ns: words[11],
-            }))
-        }
-        _ => Err(CudaError::DeviceExecution {
+    crate::device_mechanism::decode_tcp_control(words, decode_tcp_phase(words[4])?).ok_or(
+        CudaError::DeviceExecution {
             code: 97,
             node: None,
-        }),
-    }
+        },
+    )
 }
 
 fn decode_disposition(value: u64) -> Result<ArrivalDisposition, CudaError> {
@@ -2552,38 +2526,6 @@ struct TcpLayout {
     swift_region: Option<crate::device_mechanism::SwiftRegionLayout>,
 }
 
-fn encode_control(control: TcpCongestionControl, words: &mut [u64]) {
-    words.fill(0);
-    match control {
-        TcpCongestionControl::Reno(state) => {
-            words[0] = 0;
-            words[1] = state.mss_bytes;
-            words[2] = state.cwnd_bytes;
-            words[3] = state.ssthresh_bytes;
-            words[4] = state.phase as u64;
-            words[5] = state.duplicate_acks;
-            words[6] = state.recovery_high_sequence;
-            words[7] = state.ca_credit;
-        }
-        TcpCongestionControl::Cubic(state) => {
-            // Zero identifies Reno. The bounded CUBIC estimate plus one
-            // retains the 12-word controller and 43-word generator stride.
-            words[0] = state.w_est_scaled + 1;
-            words[1] = state.mss_bytes;
-            words[2] = state.cwnd_scaled;
-            words[3] = state.ssthresh_scaled;
-            words[4] = state.phase as u64;
-            words[5] = state.duplicate_acks;
-            words[6] = state.recovery_high_sequence;
-            words[7] = state.w_max_scaled;
-            words[8] = state.w_last_max_scaled;
-            words[9] = state.epoch_start_ns;
-            words[10] = state.srtt_ns;
-            words[11] = state.k_ns;
-        }
-    }
-}
-
 fn seed_tcp_ledger(
     image: &SimulationImage,
 ) -> Result<crate::tcp_ledger::TcpSegmentLedger, CudaError> {
@@ -2644,7 +2586,11 @@ fn prepare_tcp_state(
             let row = receiver_offset + local * TCP_RECEIVER_WORDS;
             let range_offset = next;
             next += capacity * TCP_RANGE_WORDS;
-            state[row] = 1;
+            state[row] = if image.flows[flow].dctcp {
+                crate::device_mechanism::DCTCP_RECEIVER_MARKER
+            } else {
+                1
+            };
             state[row + 1] = owner;
             state[row + 2] = receiver.ack_size_bytes;
             state[row + 3] = receiver.next_expected_sequence;
@@ -3539,7 +3485,7 @@ impl CudaPlan {
                                 generators[offset + 28] = tcp.srtt_ns;
                                 generators[offset + 29] = tcp.rtt_var_ns;
                                 generators[offset + 30] = tcp.rto_ns;
-                                encode_control(
+                                crate::device_mechanism::encode_tcp_control(
                                     tcp.control,
                                     &mut generators[offset + 31..offset + 43],
                                 );

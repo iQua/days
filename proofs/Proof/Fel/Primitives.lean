@@ -48,7 +48,7 @@ private theorem leading (t f : U64) (ht : f.val < t.val) :
 /-- The checked subtraction succeeds even at the extremes, the cast is
     lossless on both pointer widths, and the array index is in bounds. -/
 theorem bucket_index (t f : U64) (ht : f.val < t.val) :
-    ∃ b, fel.RadixFutureEvents.bucket_index t f = ok b ∧
+    ∃ b, fel.bucket_index t f = ok b ∧
       b.val = bucket f.val t.val ∧ b.val < 64 := by
   have ran := bucket_range ht (show t.val < 2^64 from t.bv.isLt)
   have lz := leading t f ht
@@ -57,7 +57,7 @@ theorem bucket_index (t f : U64) (ht : f.val < t.val) :
   have v : i.val = bucket f.val t.val := by rw [val, lz, show (63#u32).val = 63 from rfl]; omega
   have cast := UScalar.cast_val_mod_pow_of_inBounds_eq .Usize i (by scalar_tac)
   have check : massert (t > f) = ok () := (massert_ok _).mpr ((UScalar.lt_equiv ..).mpr ht)
-  exact ⟨_, by simp only [fel.RadixFutureEvents.bucket_index, check, lift, bind_ok, sub],
+  exact ⟨_, by simp only [fel.bucket_index, check, lift, bind_ok, sub],
     cast.trans v, (cast.trans v).symm ▸ ran⟩
 
 /-- The extracted scalar range query and the extracted identity predicate

@@ -127,6 +127,7 @@ pub fn tcp_service_continuation_image() -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![FORWARD],
             reverse_route: vec![REVERSE],
         }],

@@ -21,7 +21,7 @@ def phase : TcpSpec.Phase → LeanGuard.Days.TcpEventLog.Phase
   | .recovery => .fastRecovery
 
 def row (r : Row) : Input → Row
-  | .progress bytes sample flight ack =>
+  | .progress bytes sample flight ack _ =>
     { r with
       kind := .newAck, ackedBytes := some bytes, rttNs := some sample,
       flightBytes := flight, acknowledgment := some ack, recoveryHighInput := none }
@@ -45,8 +45,8 @@ structure Columns (r : Row) : Prop where
   mss : r.mssBytes ≤ word
 
 theorem ack_domain {r : Row} (hr : Columns r) (hp : r.eventPhase = 0)
-    {una nxt ack echo : ℕ} (hn : nxt ≤ word) {i : Input}
-    (h : feedback una nxt ack r.timeNs echo = some i) :
+    {una nxt ack echo : ℕ} {ece : Bool} (hn : nxt ≤ word) {i : Input}
+    (h : feedback una nxt ack r.timeNs echo ece = some i) :
     checkRowDomain (row r i) = .ok () := by
   obtain ⟨pos, t, u, o, k, f, m⟩ := hr
   simp only [feedback] at h
@@ -129,10 +129,10 @@ theorem cubic_initial {m : ℕ} (hm : m ≤ word) :
     show bytesToScaled 65535 m = toSeg 65535 m by rfl, show scale = seg by rfl, b]
   rfl
 
-theorem reno_new (s : Reno) (r : Row) (a sample flight ack : ℕ)
+theorem reno_new (s : Reno) (r : Row) (a sample flight ack : ℕ) (ece : Bool)
     (h : s.phase = .recovery → s.smss ≤ s.ssthresh) :
     renoExpected (row { r with mssBytes := s.smss, before := reno s }
-      (.progress a sample flight ack)) = .ok (reno (s.newAck a ack)) := by
+      (.progress a sample flight ack ece)) = .ok (reno (s.newAck a ack)) := by
   have c : ∀ l b, saturatingAdd l b = sat (l + b) := fun _ _ => rfl
   cases hp : s.phase
   · simp only [row, renoExpected, requireSome, pure_bind, reno, onProgress, Reno.newAck, hp,

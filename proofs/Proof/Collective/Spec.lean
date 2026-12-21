@@ -1,5 +1,7 @@
 import Proof.Seeded.Spec
 import Proof.Recursive.Spec
+import Proof.Hierarchy.Spec
+import Proof.Broadcast.Spec
 
 /-!
 # The stages of one collective, as Days lowers it
@@ -82,13 +84,15 @@ inductive Algorithm
   | sendRecv
   | treeAllReduce
   | recursive (op : RecursiveSpec.Op)
+  | hierarchy
+  | broadcast
   deriving DecidableEq, Repr
 
 /-- The algorithms whose stages are specified in this file. The other schedules
-and their admission rules are specified in `Proof.Trees.Spec` and `Proof.Recursive.Spec`. -/
+and their admission rules are specified in `Proof.Trees.Spec`, `Proof.Recursive.Spec`, `Proof.Hierarchy.Spec` and `Proof.Broadcast.Spec`. -/
 def Algorithm.standard : Algorithm → Bool
   | .allGather | .reduceScatter | .allReduce | .allToAll | .sendRecv => true
-  | .treeAllReduce | .recursive _ => false
+  | .treeAllReduce | .recursive _ | .hierarchy | .broadcast => false
 
 inductive Phase
   | reduceScatter
@@ -107,7 +111,7 @@ inductive Chunk
   deriving DecidableEq, Repr
 
 /-- Which messages a collective sends: one ring in rank order, explicit channel rings, every
-ordered pair, one pair, a pair of trees or a recursive exchange. -/
+ordered pair, one pair, a pair of trees, a recursive exchange or a two-dimensional ring. -/
 inductive Pattern
   | ringNext
   | channels
@@ -115,6 +119,8 @@ inductive Pattern
   | pair
   | tree
   | recursive
+  | hierarchy
+  | broadcast
   deriving DecidableEq, Repr
 
 /-- The ring phases, in order. -/
@@ -122,7 +128,7 @@ def Algorithm.phases : Algorithm → List Phase
   | .allReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
   | .allGather => [.allGather]
-  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ => []
+  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ | .hierarchy | .broadcast => []
 
 def Algorithm.ring (a : Algorithm) : Bool := !a.phases.isEmpty
 
@@ -140,7 +146,9 @@ def steps (a : Algorithm) (n : Nat) : Nat :=
 /-- One collective, as lowering sees it after admission. `channels` lists explicit rings as rank
 orders; `[]` is one ring in declared rank order. `pairs` holds an all-to-all's row-major bytes
 per ordered pair. For a tree it holds the channel count followed by the node heads,
-as decoded by `DependencySpec.treeProfile`. -/
+as decoded by `DependencySpec.treeProfile`. For a hierarchy it holds the two
+dimensions followed by the physical server width. Broadcast uses the root
+followed by the normalized channel orders in row-major order. -/
 structure Collective where
   algorithm : Algorithm
   n : Nat
@@ -164,6 +172,8 @@ def Collective.pattern (C : Collective) : Pattern :=
   | .sendRecv => .pair
   | .treeAllReduce => .tree
   | .recursive _ => .recursive
+  | .hierarchy => .hierarchy
+  | .broadcast => .broadcast
   | _ => if C.channels = [] then .ringNext else .channels
 
 /-! ## Rings -/
@@ -236,10 +246,12 @@ structure Position where
 
 /-- What a stage waits for inside its collective. `entry` stands for the groups the collective
 follows, at the stage's rank. `previous` names the local stage (the rank's own earlier send)
-and the inbound stage (the message it forwards), with the inbound message's size. -/
+and the inbound stage (the message it forwards), with the inbound message's size.
+`receipt` requires only the delivery on that channel, as in a broadcast relay. -/
 inductive Waits
   | entry
   | previous (own inbound : Position) (bytes : Nat)
+  | receipt (inbound : Position) (bytes : Nat)
   deriving DecidableEq, Repr
 
 /-- One message: its position, the receiving rank, its offset and size, and what it waits for. -/

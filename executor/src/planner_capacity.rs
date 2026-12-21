@@ -1646,6 +1646,7 @@ mod tests {
                 target: NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![link.id],
                 reverse_route: vec![],
             }],

@@ -59,7 +59,8 @@ position under any appended stage suffix.
   machine words use Aeneas models. Positions and host IDs use `usize`,
   declaration counts and published ordinals use `u64`, priorities use
   `u8`. The [order](OrderSpec.lean) compares exact unsigned field values
-  using LeanGuard’s traffic words. It does not model transport dynamics.
+  using LeanGuard’s traffic words. TCP modes sort in Reno, CUBIC, DCTCP
+  order. Transport dynamics are outside this comparison.
 - **Library contracts.** [Tables](FlowTables.lean) sorts permutations
   using the extracted comparators and sorts host IDs numerically. Its
   membership search is exact on strictly increasing IDs. A reservation

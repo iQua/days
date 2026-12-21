@@ -88,6 +88,7 @@ fn scalar_fifo_taildrop_matches_the_hand_checked_golden() {
             target: SWITCH,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![LINK],
             reverse_route: vec![],
         }],

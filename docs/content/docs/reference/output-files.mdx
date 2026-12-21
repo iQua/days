@@ -82,7 +82,7 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | `size_bytes` | Size of this packet in bytes. |
 | `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
 | `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |
-| `ecn_marked` | Congestion mark on the retained descriptor, 1 if marked and 0 otherwise. Use `aqm.csv` to locate each marking decision. |
+| `ecn_marked` | The CE bit on data and the echoed ECE bit on a DCTCP ACK. All other feedback carries zero. Use `aqm.csv` to locate each marking decision. |
 
 The CLI derives link and node IDs by following each payload's route in observation order. Local timers, delay-only notifications and out-of-band flow control do not create wire packet rows.
 
@@ -141,7 +141,7 @@ A scaled window uses 1,000,000,000 units per maximum segment size (MSS).
 
 | Columns | Meaning |
 | --- | --- |
-| `kind`, `algorithm` | Input event (`new_ack`, `duplicate_ack` or `timeout`) and controller (`Reno` or `CUBIC`). |
+| `kind`, `algorithm` | Input event (`new_ack`, `duplicate_ack` or `timeout`) and controller (`Reno`, `CUBIC` or `DCTCP`). |
 | `mss_bytes`, `flight_bytes` | MSS and bytes in flight at the input. |
 | `acked_bytes`, `rtt_ns`, `acknowledgment` | Newly acknowledged bytes, round-trip sample and cumulative acknowledgment on a new ACK. |
 | `recovery_high_input` | Next send sequence supplied on a duplicate ACK or timeout. |
@@ -155,6 +155,8 @@ A scaled window uses 1,000,000,000 units per maximum segment size (MSS).
 | `before_epoch_ns`, `after_epoch_ns` | Start of the active CUBIC epoch, blank outside an epoch. |
 | `before_srtt_ns`, `after_srtt_ns`, `before_k_ns`, `after_k_ns` | CUBIC's smoothed round-trip time and time from epoch start to the cubic curve's inflection point. |
 
+If a trace contains DCTCP events, it appends nine columns. `ece` records the echo on advancing DCTCP ACKs. The `before_` and `after_` columns for `alpha`, `window_end`, `bytes_acked` and `bytes_marked` give the fixed-point estimate (65,536 means one), byte boundary and two byte counters. These columns are blank on other algorithms. LeanGuard’s 40-column TCP checker accepts only Reno and CUBIC. The DCTCP proof uses the typed host events and a separate replay of the two test transfers.
+
 ### ECN marking and admission
 
 `aqm.csv` has one row per ECN ramp decision. Only data packets can acquire
@@ -164,7 +166,7 @@ a congestion mark.
 | --- | --- |
 | `packet_kind` | Packet type. Data types are `data`, `tcp_data` and `roce_data`. Other labels are `feedback`, `tcp_ack`, `pfc`, `dcqcn_cnp`, `roce_ack`, `roce_nack`, `roce_pacing_timer`, `stage_notify` and `credit_return`. |
 | `queued_bytes_before`, `packet_size_bytes` | Waiting bytes before admission and size of the arriving packet. |
-| `ecn_before`, `ecn_after` | Packet's congestion mark before and after this decision. |
+| `ecn_before`, `ecn_after` | Data CE before and after this decision. On a DCTCP ACK both fields preserve the incoming ECE bit. ACKs remain Not-ECT. |
 | `seed` | Scenario seed used for the marking draw. |
 | `capacity_bytes`, `kmin_bytes`, `kmax_bytes` | Buffer limit and lower and upper marking thresholds. |
 | `pmax_numerator`, `pmax_denominator` | Numerator and denominator of the maximum marking probability. |

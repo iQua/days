@@ -43,7 +43,7 @@ private def declarations (net : Network) (csv : String) :
     let expected := match decl.traffic.map (·.kind) with
       | none => if f.source == f.target then "compute" else "notify"
       | some .constant => "constant"
-      | some .tcpReno | some .tcpCubic => "tcp"
+      | some .tcpReno | some .tcpCubic | some .tcpDctcp => "tcp"
       | some (.roceDcqcn ..) | some (.roceLineRate ..) => "roce"
       | some (.roceSwift ..) => "swift"
       | some (.dcqcn _) => if feedback.isEmpty then "rate" else "dcqcn"
@@ -51,7 +51,11 @@ private def declarations (net : Network) (csv : String) :
     if kind == "tcp" then
       let some t := decl.traffic | throw "missing TCP traffic declaration"
       let .bytes limit := t.termination | throw "TCP source must be byte-terminated"
-      let expAlg := match t.kind with | .tcpReno => "Reno" | .tcpCubic => "CUBIC" | _ => ""
+      let expAlg := match t.kind with
+        | .tcpReno => "Reno"
+        | .tcpCubic => "CUBIC"
+        | .tcpDctcp => "DCTCP"
+        | _ => ""
       let first ← n "first_ns"
       let size ← n "packet_size_bytes"
       let lim ← n "limit"

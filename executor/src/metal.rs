@@ -44,7 +44,6 @@ use crate::device_sizing::{
 use crate::planner_capacity::{
     PlannerCapacityContext, PlannerCapacityMode, StreamLayout, StreamState, TcpMinimumPacketSize,
 };
-use crate::tcp::{TcpCubic, TcpReno};
 use crate::{
     ArrivalDisposition, Backend, CapacityRetryRecord, CapacityWarmStart, DeviceCapacityCaps,
     DeviceCapacityFloors, Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus,
@@ -3721,39 +3720,7 @@ fn encode_tcp_generator(tcp: crate::TcpGenerator, row: &mut [u64]) {
     row[28] = tcp.srtt_ns;
     row[29] = tcp.rtt_var_ns;
     row[30] = tcp.rto_ns;
-    encode_tcp_control(tcp.control, &mut row[31..43]);
-}
-
-fn encode_tcp_control(control: TcpCongestionControl, words: &mut [u64]) {
-    words.fill(0);
-    match control {
-        TcpCongestionControl::Reno(state) => {
-            words[0] = 0;
-            words[1] = state.mss_bytes;
-            words[2] = state.cwnd_bytes;
-            words[3] = state.ssthresh_bytes;
-            words[4] = state.phase as u64;
-            words[5] = state.duplicate_acks;
-            words[6] = state.recovery_high_sequence;
-            words[7] = state.ca_credit;
-        }
-        TcpCongestionControl::Cubic(state) => {
-            // Zero identifies Reno. The bounded CUBIC estimate plus one
-            // retains the 12-word controller and 43-word generator stride.
-            words[0] = state.w_est_scaled + 1;
-            words[1] = state.mss_bytes;
-            words[2] = state.cwnd_scaled;
-            words[3] = state.ssthresh_scaled;
-            words[4] = state.phase as u64;
-            words[5] = state.duplicate_acks;
-            words[6] = state.recovery_high_sequence;
-            words[7] = state.w_max_scaled;
-            words[8] = state.w_last_max_scaled;
-            words[9] = state.epoch_start_ns;
-            words[10] = state.srtt_ns;
-            words[11] = state.k_ns;
-        }
-    }
+    crate::device_mechanism::encode_tcp_control(tcp.control, &mut row[31..43]);
 }
 
 #[allow(clippy::too_many_arguments)] // One prepare-time boundary owns the TCP-state sizing inputs.
@@ -3782,7 +3749,11 @@ fn prepare_tcp_state(
             let range_offset = next;
             next += capacity * TCP_RANGE_WORDS;
             let base = receiver_offset + flow * TCP_RECEIVER_WORDS;
-            words[base] = 1;
+            words[base] = if image.flows[flow].dctcp {
+                crate::device_mechanism::DCTCP_RECEIVER_MARKER
+            } else {
+                1
+            };
             words[base + 1] = owner.0;
             words[base + 2] = receiver.ack_size_bytes;
             words[base + 3] = receiver.next_expected_sequence;
@@ -5691,37 +5662,12 @@ fn decode_tcp_phase(value: u64) -> Result<TcpPhase, MetalError> {
 }
 
 fn decode_tcp_control(words: &[u64]) -> Result<TcpCongestionControl, MetalError> {
-    match words[0] {
-        0 => Ok(TcpCongestionControl::Reno(TcpReno {
-            mss_bytes: words[1],
-            cwnd_bytes: words[2],
-            ssthresh_bytes: words[3],
-            phase: decode_tcp_phase(words[4])?,
-            duplicate_acks: words[5],
-            recovery_high_sequence: words[6],
-            ca_credit: words[7],
-        })),
-        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
-            Ok(TcpCongestionControl::Cubic(TcpCubic {
-                mss_bytes: words[1],
-                cwnd_scaled: words[2],
-                ssthresh_scaled: words[3],
-                phase: decode_tcp_phase(words[4])?,
-                duplicate_acks: words[5],
-                recovery_high_sequence: words[6],
-                w_max_scaled: words[7],
-                w_last_max_scaled: words[8],
-                w_est_scaled: tag - 1,
-                epoch_start_ns: words[9],
-                srtt_ns: words[10],
-                k_ns: words[11],
-            }))
-        }
-        _ => Err(MetalError::DeviceExecution {
+    crate::device_mechanism::decode_tcp_control(words, decode_tcp_phase(words[4])?).ok_or(
+        MetalError::DeviceExecution {
             code: 98,
             node: None,
-        }),
-    }
+        },
+    )
 }
 
 fn decode_tcp_generator(row: &[u64]) -> Result<crate::TcpGenerator, MetalError> {

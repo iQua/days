@@ -150,6 +150,7 @@ pub enum EcmpTrafficKindInputs {
     Constant,
     TcpReno,
     TcpCubic,
+    TcpDctcp,
     Dcqcn {
         dcqcn: EcmpDcqcnInputs,
     },
@@ -348,6 +349,7 @@ fn format_traffic_inputs(traffic: EcmpTrafficInputs) -> String {
         EcmpTrafficKindInputs::Constant => out.push_str("constant"),
         EcmpTrafficKindInputs::TcpReno => out.push_str("tcp_reno"),
         EcmpTrafficKindInputs::TcpCubic => out.push_str("tcp_cubic"),
+        EcmpTrafficKindInputs::TcpDctcp => out.push_str("tcp_dctcp"),
         EcmpTrafficKindInputs::Dcqcn { dcqcn } => {
             out.push_str("dcqcn");
             write_dcqcn_named_fields(dcqcn, &mut out);
