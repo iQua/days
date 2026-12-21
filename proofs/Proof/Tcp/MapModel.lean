@@ -78,6 +78,7 @@ theorem insertKey_sorted (k : U64) (d : D) {l : List (U64 × D)} (s : Sorted l) 
       · exact s.1 y hy
 
 def ops : tcp_ledger.Segments Model where
+  is_empty m := ok m.1.isEmpty
   split_off m k :=
     ok (⟨m.1.filter (fun e => decide (k.val ≤ e.1.val)), List.Pairwise.filter _ m.2⟩,
         ⟨m.1.filter (fun e => decide (e.1.val < k.val)), List.Pairwise.filter _ m.2⟩)
@@ -101,6 +102,7 @@ theorem find_view (l : List (U64 × D)) (p : ℕ × D → Bool) :
 
 /-- The sorted-list model meets the ordered-map contract the ledger proofs assume. -/
 theorem contract : MapContract ops view where
+  is_empty m := by simp [ops, view]
   sorted m := by
     unfold view; rw [List.pairwise_map]; exact m.2
   fits m e he := by

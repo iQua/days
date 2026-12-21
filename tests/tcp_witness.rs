@@ -7,6 +7,9 @@
 //! is checked by `CheckTcp.lean`: every state lies in the proofs' admitted domain, and the
 //! extracted Rust controller reproduces each recorded transition.
 
+#[path = "tcp_witness/host.rs"]
+mod host;
+
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -151,4 +154,5 @@ fn tcp_controller_transitions() {
         "{stdout}"
     );
     print!("{stdout}");
+    host::check(RENO_LOSS, cubic_path.to_str().unwrap());
 }
