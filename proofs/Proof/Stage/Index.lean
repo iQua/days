@@ -101,4 +101,60 @@ theorem first_blocked_refines {S : Type} (read : Reader S) (table : Table) (stat
   obtain ⟨out, n, run, eq, num⟩ := scan read table state positions 0#usize feed valid fits
   exact ⟨out, n, run, eq.symm ▸ minimum positions (blocked table) order, by simpa using num⟩
 
+/-- Membership after the ordered set's insert/remove at one slot. The
+postcondition describes the whole index, including every untouched slot. -/
+def indexed (contains : Nat → Prop) (stages : Nat → Option CollectiveStage) : Prop :=
+  ∀ i, contains i ↔ stage_index.releasable (stages i) = ok true
+
+theorem refresh_index (contains : Nat → Prop) (stages : Nat → Option CollectiveStage)
+    (before : indexed contains stages) (i : Nat) (s : Option CollectiveStage)
+    (insert : Bool) (test : stage_index.releasable s = ok insert) :
+    indexed (fun j => if j = i then insert = true else contains j)
+      (fun j => if j = i then s else stages j) := by
+  intro j
+  by_cases h : j = i
+  · simp [h, test]
+  · simpa only [ite_eq_right h] using before j
+
+/-- With a current ordered index, the extracted search returns the minimum
+among all blocked, unreleased, satisfied stages in the host table. -/
+theorem first_ready {S : Type} (read : Reader S) (table : Table) (state : S)
+    (positions : List Nat) (feed : Enumerates read state positions)
+    (stages : Nat → Option CollectiveStage)
+    (aligned : ∀ i, table.val.length ≤ i → stages i = none)
+    (view : indexed (· ∈ positions) stages) (order : positions.Pairwise (· < ·)) :
+    ∃ out n, stage_index.first_blocked read table state = ok (out, n) ∧
+      StageSpec.First (fun i => blocked table i ∧ ∃ s, stages i = some s ∧
+        s.activated = false ∧ required s.dependencies = current s.dependencies)
+        (out.map UScalar.val) ∧
+      n.val = visits (blocked table) positions := by
+  have valid : ∀ i ∈ positions, i < table.val.length := by
+    intro i h
+    by_contra bad
+    have hit := (view i).mp h
+    rw [aligned i (Nat.le_of_not_gt bad)] at hit
+    rw [releasable_refines, ok.injEq] at hit
+    simp at hit
+  obtain ⟨out, n, run, first, num⟩ := first_blocked_refines read table state positions feed valid order
+  refine ⟨out, n, run, ?_, num⟩
+  have eq : (fun i => i ∈ positions ∧ blocked table i = true) =
+      (fun i => blocked table i = true ∧ ∃ s, stages i = some s ∧
+        s.activated = false ∧ required s.dependencies = current s.dependencies) := by
+    funext i
+    have at_i : i ∈ positions ↔ stage_index.releasable (stages i) = ok true := view i
+    rw [at_i, releasable_refines, ok.injEq, and_comm]
+    cases stages i with
+    | none => simp
+    | some s =>
+      simp only [Option.any_some, StageSpec.member, Bool.and_eq_true, Bool.not_eq_true',
+        StageSpec.ready, decide_eq_true_eq, Option.some.injEq]
+      apply propext
+      constructor
+      · rintro ⟨h, off, full⟩
+        exact ⟨h, s, rfl, off, full.symm⟩
+      · rintro ⟨h, _, rfl, off, full⟩
+        exact ⟨h, off, full.symm⟩
+  rw [← eq]
+  exact first
+
 end StageProof

@@ -1,4 +1,4 @@
-imports = ["Proof.Stage.Witness"]
+imports = ["Proof.Stage.Witness", "Proof.Stage.Transport", "Proof.Stage.Children"]
 checks = [
   { test = "stage_timers", expect = ["PASS 6 stage releases and 7 progress rows"] },
 ]
@@ -33,6 +33,15 @@ results = [
   "StageProof.roce_record",
   "StageProof.notify_record",
   "StageProof.compiled_notify_record",
+  "StageProof.refresh_index",
+  "StageProof.first_ready",
+  "StageProof.roce_progress",
+  "StageProof.roce_completion",
+  "StageProof.tcp_release",
+  "StageProof.Replay.transport_step",
+  "StageProof.Replay.timer_sender",
+  "StageProof.Replay.timer_child",
+  "StageProof.Replay.delivery_child",
   "StageWitness.applies",
   "StageWitness.notification",
 ]
