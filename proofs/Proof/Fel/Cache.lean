@@ -62,7 +62,7 @@ theorem Cached.push (h : Cached c xs) (hb : b < 64) (e : Event) (fit : e.key.tim
         simp [times, bin, Ne.symm eq]
       simp [Cache.push, eq, h.minimum, cachedMin, same]
 
-private theorem bin_clear (xs : Entries) (b i : Nat) :
+theorem bin_clear (xs : Entries) (b i : Nat) :
     bin (otherBins xs b) i = if i = b then [] else bin xs i := by
   simp only [bin, otherBins, List.filter_filter]
   by_cases eq : i = b
