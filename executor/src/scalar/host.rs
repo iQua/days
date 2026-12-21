@@ -603,8 +603,9 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let image = self.image;
+        let has_selective = self.has_selective_roce;
         let (state, _) = self.host_parts_mut(node)?;
-        if self.has_selective_roce && state.roce_selective.is_some() {
+        if has_selective && state.roce_selective.is_some() {
             return self.host_pfc_remote_arrival_selective(node, event, header, children);
         }
         let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
