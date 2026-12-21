@@ -115,9 +115,10 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
   finite hot-loop replay and the F1–F5 connections under the stated
   role, inventory, timer, wire, channel and scheduling hypotheses.
-  The queue calls and ordered M3 emissions are extracted. The loop
-  skeleton, binding of all nine handler bodies, route lookup and
-  checkpoint and diagnostic projections remain open.
+  It connects the extracted queue, M3, selected queue and transport
+  paths, and Full record writes. The loop skeleton, binding of all
+  nine handler bodies, route lookup and checkpoint and diagnostic
+  projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

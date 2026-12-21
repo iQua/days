@@ -1,5 +1,5 @@
 import Lean
-import Proof.Dispatch.Capture
+import Proof.Dispatch.Projection
 
 open Lean DispatchProof.Tcp
 
@@ -12,6 +12,8 @@ def main (args : List String) : IO Unit := do
   if h : actual = capture then
     have _completion := h ▸ completion
     have _service := h ▸ service_pair
+    have _channel := h ▸ channel_created
+    have _prefix := h ▸ tcp_projection
     IO.println s!"PASS 2 Scalar cuts with {actual.after.trace.length} TCP departures and 1 FIFO service pair"
   else
     throw (IO.userError s!"Scalar dispatch capture mismatch {repr actual}")

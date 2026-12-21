@@ -99,6 +99,19 @@ theorem iteration (laws : Laws image body) (initial : Represents c image s befor
   cases drain.unique inserted
   exact ⟨step, model⟩
 
+private theorem cons {next : MachineState S} (once : Step image (graph body) cut before f next)
+    (tail : Run image (graph body) cut next frames after) :
+    Run image (graph body) cut before (f :: frames) after := by
+  obtain ⟨⟨steps, done⟩, valid, calls, edges, trace⟩ := tail
+  obtain ⟨first, _, frame, _, _, _, _, emitted, observed⟩ := once
+  refine ⟨⟨.step first steps, done⟩, valid, ?_, ?_, ?_⟩
+  · intro g mem
+    rcases List.mem_cons.mp mem with rfl | hit
+    · exact frame
+    · exact calls g hit
+  · rw [edges, emitted, List.flatMap_cons, List.append_assoc]
+  · rw [trace, observed, List.foldl_cons]
+
 theorem run (laws : Laws image body) (initial : Represents c image s before)
     (loop : Loop c image body cut s before frames last after) :
     Run image (graph body) cut before frames after ∧ Represents c image last after := by
@@ -108,15 +121,40 @@ theorem run (laws : Laws image body) (initial : Represents c image s before)
     exact ⟨⟨⟨.refl _, endOfCut⟩, initial.machine, by simp, by simp, rfl⟩, initial⟩
   | @next s before a popped b f mid out frames last after tick remove insert _ ih =>
     obtain ⟨once, next⟩ := iteration laws initial tick remove insert
-    obtain ⟨⟨⟨steps, done⟩, valid, calls, edges, trace⟩, final⟩ := ih next
-    obtain ⟨first, _, frame, _, _, _, _, emitted, observed⟩ := once
-    refine ⟨⟨⟨.step first steps, done⟩, valid, ?_, ?_, ?_⟩, final⟩
-    · intro g mem
-      rcases List.mem_cons.mp mem with rfl | hit
-      · exact frame
-      · exact calls g hit
-    · rw [edges, emitted, List.flatMap_cons, List.append_assoc]
-    · rw [trace, observed, List.foldl_cons]
+    obtain ⟨tail, final⟩ := ih next
+    exact ⟨cons once tail, final⟩
+
+/-- Resume at a later exclusive cut or at the inclusive stop. The restarted
+    queue may have a different layout, implementation and allocation history.
+    Both runs use the same logical machine at the boundary. -/
+theorem resume {H' M' A' : Type} {c' : Containers H' M' A'} {reset finish : Queue H' M'}
+    {saved : MachineState S} {first rest : List (Frame S)} {limit : Nat}
+    (later : ∀ t ∈ cut, limit ≤ t) (laws : Laws image body)
+    (initial : Represents c image s before)
+    (left : Loop c image body (some limit) s before first last saved)
+    (restored : Represents c' image reset saved)
+    (right : Loop c' image body cut reset saved rest finish after) :
+    Run image (graph body) cut before (first ++ rest) after ∧ Represents c' image finish after := by
+  induction left with
+  | stop => exact run laws restored right
+  | @next q m a popped b f mid out fs last endState tick removed inserted _ ih =>
+    have check : Check c q image.stopTimeNs cut true := by
+      obtain ⟨time, read, ok⟩ := tick.check
+      refine ⟨time, read, ?_⟩
+      cases time with
+      | none => contradiction
+      | some t =>
+        simp [within] at ok
+        cases cut with
+        | none => simpa [within] using ok.1
+        | some h =>
+          simp only [Option.any_some, within, Option.all_some, Bool.and_eq_true, decide_eq_true_eq]
+          exact ⟨ok.1, Nat.lt_of_lt_of_le ok.2 (later h rfl)⟩
+    have wide : Dispatch c image body cut q m a popped b f :=
+      ⟨check, tick.setup, tick.pop, tick.call, tick.effects, tick.room⟩
+    obtain ⟨once, next⟩ := iteration laws initial wide removed inserted
+    obtain ⟨tail, final⟩ := ih next restored right
+    exact ⟨cons once tail, final⟩
 
 /-- Specialize to the inclusive stop without changing the event order. -/
 theorem through_stop (laws : Laws image body) (initial : Represents c image s before)
@@ -129,6 +167,44 @@ theorem through_stop (laws : Laws image body) (initial : Represents c image s be
   rw [eq] at done
   exact done
 
+/-- The extracted loader accepts any ordering of the saved pending
+    events, including a layout that changes across a restart. This result
+    requires a faithful projection of the saved events and CE marks. -/
+theorem reload {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (seen : F) (q : Q)
+    (view : c.store.view c.marks (l.queue q) (empty (l.source it).length))
+    (blank : l.seen seen = []) (size : (l.source it).length ≤ Usize.max)
+    (input : ((l.source it).map (project c.marks)).Perm before.pending)
+    (wf : MachineWellFormed image before) :
+    ∃ out, scalar.load_events l.next l.fresh l.put it seen q = ok (.Ok (), out) ∧
+      Represents c image (l.queue out) before := by
+  let xs := (l.source it).map (project c.marks)
+  have unique : UniqueEventKeys xs := (input.map Event.key).nodup_iff.mpr (keys_nodup wf.1)
+  have fit : ∀ e ∈ xs, e.key.timeNs < 2^64 := by
+    intro e mem
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp mem
+    exact Live.fits c.marks x
+  have success : FelSpec.load xs = .ok before.pending := by
+    obtain ⟨layout, loaded, rep⟩ := load_image xs fit unique
+    have corr := load_refines xs fit
+    rw [loaded] at corr
+    cases h : FelSpec.load xs with
+    | error => rw [h] at corr; contradiction
+    | ok ps =>
+      rw [h] at corr
+      have other : Rep layout ps := corr
+      have perm : (canonicalizeEvents xs).Perm xs :=
+        by simpa [canonicalizeEvents] using insertEvents_perm_append xs []
+      rw [canonicalPending_eq_of_perm other.valid wf.1
+        ((other.perm.symm.trans rep.perm).trans (perm.trans input))]
+  obtain ⟨result, out, call, done⟩ :=
+    load_events c.store c.marks l it seen q view blank size
+  unfold xs at success
+  rw [success] at done
+  obtain ⟨rfl, layout, obs, valid, _⟩ := done
+  refine ⟨out, call, wf, ⟨layout, obs, valid⟩, ?_⟩
+  rw [← input.length_eq, List.length_map]
+  exact size
+
 /-- A successful checked image loader supplies the starting queue.
     Image order need not be key order. -/
 theorem load {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (seen : F) (q : Q)
@@ -138,32 +214,8 @@ theorem load {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (see
     (initial : InitialMachine image before) :
     ∃ out, scalar.load_events l.next l.fresh l.put it seen q = ok (.Ok (), out) ∧
       Represents c image (l.queue out) before := by
-  obtain ⟨pending, _, _, _, _, _, allocated, _, _, wf⟩ := initial
-  have unique : UniqueEventKeys image.initialEvents := by
-    unfold UniqueEventKeys
-    rw [← allocated]
-    exact wf.2.1
-  have fit : ∀ e ∈ image.initialEvents, e.key.timeNs < 2^64 := by
-    rw [← input]
-    intro e mem
-    obtain ⟨x, _, rfl⟩ := List.mem_map.mp mem
-    exact Live.fits c.marks x
-  have success : FelSpec.load image.initialEvents = .ok before.pending := by
-    obtain ⟨layout, loaded, rep⟩ := load_image image.initialEvents fit unique
-    have corr := load_refines image.initialEvents fit
-    rw [loaded] at corr
-    cases h : FelSpec.load image.initialEvents with
-    | error => rw [h] at corr; contradiction
-    | ok ps =>
-      rw [h] at corr
-      have other : Rep layout ps := corr
-      rw [pending, canonicalPending_eq_of_perm other.valid rep.valid (other.perm.symm.trans rep.perm)]
-  obtain ⟨result, out, call, done⟩ :=
-    load_events c.store c.marks l it seen q view blank size
-  rw [input, success] at done
-  obtain ⟨rfl, layout, obs, valid, _⟩ := done
-  refine ⟨out, call, wf, ⟨layout, obs, valid⟩, ?_⟩
-  rw [pending, canonicalizeEvents, (insertEvents_perm_append ..).length_eq, ← input]
-  simpa using size
+  apply reload l it seen q view blank size _ initial.2.2.2.2.2.2.2.2.2
+  rw [input, initial.1]
+  simpa [canonicalizeEvents] using (insertEvents_perm_append image.initialEvents []).symm
 
 end DispatchProof

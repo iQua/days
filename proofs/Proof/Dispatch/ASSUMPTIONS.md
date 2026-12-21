@@ -23,6 +23,33 @@ nine branches of the production dispatcher.
   channel, payload size, delivery lane and any preceding certified
   control emission. It gives the ordered batch, serialization,
   propagation and the channel supporting both coverage and delay.
+  The completion and arrival have the same selected CE snapshot. M3
+  supplies their times and raw events, including the unmarked local
+  completion in the time certificate.
+- [Inventory.lean](Inventory.lean) transfers the PS results for the
+  shipped store to successful Scalar starts and finishes. These count
+  physical transmitters. They do not count the proof's queue, wire and
+  pending-event ownership tags. The host ready theorem uses the actual
+  selected head and the byte count returned by the store. A wake may
+  name a different packet. [Switch.lean](Switch.lean) treats the
+  ordinary nonempty head-service branch. It relates the selected
+  descriptor to the queue, byte debit, in-service slot, store start,
+  publication without control and service decision test. Both require
+  a successful lookup of the link and descriptor, word bounds, a
+  nonzero link rate and size, and the supplied target. The switch
+  also needs the scheduler's check to accept the selected packet.
+- [Requests.lean](Requests.lean) uses the TCP, Stage and Credit
+  results on actual emission paths. TCP issue on an empty vector
+  emits an optional later timeout then an optional same-time wake
+  (phase below two). A firing notification timer advances its generator
+  and emits its token at the supplied lane delay before any further
+  successor activation. Credit publication issues the return first,
+  then the completion and arrival. These theorems need clock and buffer
+  room. Notification needs a matching schedule and positive lane.
+  Credit needs a valid plan index, positive delay, successful insertion,
+  and the actual arrival calculation and departure subtraction. These
+  results identify the vectors consumed by dispatch. The caller must
+  still connect generator lookup, arbitration and any remaining requests.
 - [State.lean](State.lean) proves that committing the returned cursor
   gives exactly `materializeScalarResult`. The model's owner/store
   preservation proof supplies held releases, coherent source and
@@ -42,7 +69,21 @@ nine branches of the production dispatcher.
   the last failed guard to prove absence of eligible events. It
   retains the pending suffix, callback edge order and the four
   accumulated observation fields. `through_stop` removes only the
-  optional cut.
+  optional cut. `resume` joins two successful logs at increasing cuts,
+  allowing the second queue to use a different representation.
+  `reload` proves the extracted event loader restores the queue from
+  any permutation of the saved marked events. The remaining machine
+  must be the same at the boundary.
+- [Records.lean](Records.lean) and [Trace.lean](Trace.lean) relate
+  Full-mode `record::sourced`, `departure` and `arrival` to the twelve
+  summary fields, payload lookup with CE merging, and ordered keyed
+  traces. `observed` transports this relation through the loop,
+  including multiple records within one activation. It requires the
+  Q sink contract and initial agreement, a packet-kind projection,
+  correspondence of raw calls to returned records, and unchanged
+  observation fields between those calls. `provenance` derives the
+  event-key premise from such calls on every branch. Sorting and
+  normalized agreement are conclusions.
 - [Agreement.lean](Agreement.lean) proves uniqueness for completed
   canonical executions on the declared nodes. This identifies the
   scheduler's existential serial witness with this very loop, even
@@ -70,7 +111,7 @@ nine branches of the production dispatcher.
    oracle, generated-event target support and coherent descriptor
    effects. No step, leastness, freshness, successor invariant or whole
    run is assumed. Route and hop selection, the full protocol graph,
-   multi-request batches, stage wiring and the credit-return model
+   arbitrary mixed batches, stage wiring and the credit-return model
    remain open.
 3. F1 needs an accepted model, a post-exchange start, valid bounds and
    a successful sequential drain. F2 needs a successful round at the
@@ -83,7 +124,7 @@ nine branches of the production dispatcher.
    LP stores and the six projected fields.
 4. The control skeleton matches `run_scalar_event_loop::<true>` by
    review. The Rust loop, callback, role arenas, ordered drain,
-   checkpoint reconstruction, trace encodings and diagnostic planes
+   checkpoint reconstruction, companion trace encodings and diagnostic planes
    are not extracted end to end. CPU workers and device backends remain
    under complete-state comparisons. No extra axiom is introduced.
 
@@ -100,5 +141,12 @@ does not establish the general RoCE handler.
 compare Full Scalar at 117 and 118 ns on `tcp_loss_k4.toml`. They
 check the complete pending keys and data, departures, host 0's FIFO,
 counters, cursor and link. The previous completed payload is 0 and
-the next selected payload is 96. The response to a reversed scatter
-destination test is checked by `./proofs/mutate-fel.sh scatter`.
+the next selected payload is 96. [Projection.lean](Projection.lean)
+keeps host 0, its service link and one receiving LP. It runs two
+dispatches through the guard at 118 ns, retains the timer and both
+remote holds, and checks the recorded departure, ownership transfer,
+actual channel and the three parent-child edges. The projection
+renumbers the peer's arena slot, starts the observation totals at zero
+and abstracts away all other LPs. It gives no independence proof for
+the omitted same-time work. `./proofs/mutate-fel.sh scatter` checks the
+response to a reversed scatter destination test.

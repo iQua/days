@@ -181,8 +181,10 @@ are explicit.
    sorted drain and constructor capacity choice remain modeled only.
 3. The constructor calls, binding of the loader closures, caller's timer
    request, cursor reservation, stop and horizon check and ordering of
-   effects in `scalar.rs` remain reviewed wiring. Dispatch, trace and
-   checkpoint construction and whole-run composition remain open. CPU
+   effects in `scalar.rs` remain reviewed wiring. The conditional
+   [dispatch proof](../Dispatch/ASSUMPTIONS.md) covers successful call
+   sequences, including traces and cuts. Its binding to all the real
+   handler branches and checkpoint construction remain open. CPU
    scheduling and the device queues are covered by identity tests.
 
 There are zero known counterexamples to the stated refinements. Immediate

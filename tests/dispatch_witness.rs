@@ -2,7 +2,9 @@
 use std::process::Command;
 
 use days::scenario::compile_config;
-use days_executor::{NodeKind, ObservationMode, RunResult, run_scalar_with_observations};
+use days_executor::{
+    EventKind, NodeKind, ObservationMode, PacketKind, RunResult, run_scalar_with_observations,
+};
 use serde_json::json;
 
 #[test]
@@ -47,9 +49,25 @@ fn tcp_completion_cut() {
         .iter()
         .find(|packet| packet.id == host.queue[0])
         .unwrap();
+    let channel = image
+        .channels
+        .iter()
+        .find(|c| c.link == link.id && c.target == after.pending_events[32].target)
+        .unwrap();
+    assert_eq!(channel.event_kind, EventKind::RemoteArrival);
+    let peer = image.nodes.iter().find(|n| n.id == channel.target).unwrap();
+    assert_eq!(peer.kind, NodeKind::Switch);
+    let descriptor = |id| {
+        let p = before.resident_packets.iter().find(|p| p.id == id).unwrap();
+        assert!(matches!(p.kind, PacketKind::TcpData(_)));
+        assert!(!p.ecn_marked);
+        [p.id.0, p.flow.0, p.size_bytes]
+    };
     let capture = json!({
         "link": [link.id.0, link.source.0, link.target.0, link.rate_bps, link.propagation_ns],
         "size": packet.size_bytes,
+        "channel": [channel.source.0, channel.target.0, channel.link.0, channel.min_delay_ns],
+        "descriptors": [descriptor(host.in_service.unwrap()), descriptor(packet.id)],
         "target": node.id.0, "slot": node.state_slot,
         "before": snapshot(&before), "after": snapshot(&after),
     });

@@ -33,6 +33,8 @@ structure Capture where
   slot : Nat
   link : List Nat
   size : Nat
+  channel : List Nat
+  descriptors : List (List Nat)
   before : Snapshot
   after : Snapshot
   deriving DecidableEq, Repr
@@ -51,7 +53,8 @@ def following := (List.range 16).map nextTx ++ (List.range 16).map remote ++
 
 def capture : Capture :=
   ⟨0, 0, [line.id.val, line.source.val, line.target.val, line.rate_bps.val, line.propagation_ns.val],
-   send.bytes.val, ⟨some 0, [96], false, 5, 0, 0, 0, [], pending.map fields⟩,
+   send.bytes.val, [0, 19, 0, 1001], [[0, 0, 1460], [96, 0, 1460]],
+   ⟨some 0, [96], false, 5, 0, 0, 0, [], pending.map fields⟩,
    ⟨some 96, [], false, 8, 1, 16, 23360, (List.range 16).map fun i => [i, 117],
     following.map fields⟩⟩
 
@@ -68,7 +71,8 @@ theorem completion :
     scalar.pfc.host.complete ops OrderedSet.ops read flows parent waiting (some parent.payload)
       false 0#u64 none [] [] = ok (.Ok true, none, true, 1#u64) ∧
     ∃ out, scalar.pfc.host.Completion.issue true parent (.Ok ()) 5#u64 blank =
-      ok (.Ok (), 6#u64, out) ∧ out.val = [ready] := by
+      ok (.Ok (), 6#u64, out) ∧ out.val = [ready] ∧
+      Batch parent 5#u64 blank [Host.wake parent 5#u64] 6#u64 out := by
   obtain ⟨selected, next, reserve, reserved, count, last, out, spec, call, req, total,
       issued, batch⟩ := DispatchProof.Host.complete OrderedSet.ops read flows
     waiting parent false 0#u64 5#u64 blank [] [] [⟨96, 1460, false, false⟩]
@@ -83,7 +87,7 @@ theorem completion :
   obtain ⟨_, cursor, rows⟩ := batch_result batch
   have seq : last = 6#u64 := (UScalar.eq_equiv ..).mpr cursor
   subst count reserved last
-  exact ⟨rfl, rfl, rfl, selected, call, out, issued, rows⟩
+  exact ⟨rfl, rfl, rfl, selected, call, out, issued, rows, batch⟩
 
 /-- At ready, the FIFO head is selected again. The outgoing pair
     occupies exactly the two observed positions in the post-cut list. -/
@@ -93,6 +97,8 @@ theorem service_pair :
         waiting none true none [] [] = ok (.Ok (some (line.id, send.payload)),
           rest, some send.payload, false, none) ∧ rest.val = []) ∧
     ∃ out, Sent send blank 234#u64 1234#u64 7#u64 8#u64 out ∧
+      scalar.pfc.egress.Suffix.emit (.Service send.payload 234#u64 1234#u64 (.Ok send.target))
+        ready 6#u64 blank = ok (.Ok (), 8#u64, out) ∧
       capture.after.busy = some send.payload.val ∧ capture.after.cursor = 8 ∧
       (out.val.map (fun a => fields (wire a false))) =
         [capture.after.pending[0]!, capture.after.pending[32]!] := by
@@ -111,7 +117,7 @@ theorem service_pair :
   have cursor : n = 7#u64 := (UScalar.eq_equiv ..).mpr successor
   have finalSeq : last = 8#u64 := (UScalar.eq_equiv ..).mpr spent
   subst a n last
-  refine ⟨out, sent, rfl, rfl, ?_⟩
+  refine ⟨out, sent, service_suffix sent, rfl, rfl, ?_⟩
   rw [rows]
   rfl
 
