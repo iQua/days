@@ -80,8 +80,16 @@ Named and anonymous dependents share the same entry model.
 
 ## Resolved IDs, import and restart
 
-[Keys](Keys.lean) uses an injective assignment over the keys in scope,
-their lengths and the stated upper bound on the entry list sizes.
+[Keys](Keys.lean) assumes an injective assignment of the keys in scope
+to IDs, consistent ID lookups and the correct byte totals for current
+and external inbound flows. Let `L` bound the combined number of local and
+inbound entry keys at each rank. Before recording a stage, the join prefix
+length plus `max(1,L)` must fit `usize`. The one accounts for a relay's
+single receipt. If that sum fits `u32`, `Resolved.fits` proves success.
+Above this sufficient bound `Resolved` also covers refusal at the first
+overfull run. Metal and CUDA separately reject stages with more than
+65,535 local predecessors.
+
 [Records](Records.lean) and [Recheck](Recheck.lean) apply the actual
 `record` call to each emitted input. The common resolver checks the
 IDs, appends local then inbound words and reports a refused join with
@@ -93,11 +101,15 @@ also reconstructs the relay lookup from the same schedule and discharges
 the row checks with a fresh channel tag. The ID table, final ordering
 and group lookup functions are inputs to these theorems.
 
-[Cut](Cut.lean) fixes the first-hop release to the latest required
-completion at the root in the host's event order. A relay has zero
-local credits, one inbound ID and precisely that receiver frontier.
-A later group starting at the terminal host has the final incoming key
-exactly once, including when it lists other parents. The shared
+[Cut](Cut.lean) takes local completion and delivery ordinals consistent
+with the cut. Each first hop passes its prerequisite check exactly when
+the root has reached the last required completion or delivery in host
+event order. Empty waits already pass at the initial cut. The transport
+determines when a packet issues. A relay has zero local credits, one
+inbound ID and precisely that receiver frontier. A direct successor
+listing the broadcast and starting at the terminal host has the final
+incoming key for that channel exactly once, including when it lists
+other parents. The shared
 [release invariant](../Trees/Release.lean) counts completed local IDs
 and sums bounded, in-order receiver frontiers. Its update rules assume
 one fresh completion per local ID and each positive advance within
@@ -105,7 +117,9 @@ the remaining bytes. Tied events use their executor order.
 
 [Cover](Cover.lean) proves the indexed import decisions accept exactly
 schedules over the supplied table. The recovered root and order from
-the root are unique. An equivalent written rotation is unobservable.
+the root are unique for the indexed group. Rotating the written order
+preserves its path. The original order remains visible in `groups.csv`
+and can affect the canonical ordering of groups.
 The position index supplies contiguous columns, totals, stage bounds
 and metadata. Host, generator, role and single-inbound lookup refer to
 the same image. [Scan](Scan.lean) and [Layout](Layout.lean) check the
@@ -139,9 +153,11 @@ leave no record of that delivery. The witness checker recovers it from
 the manifests. At an entry with an unlogged RoCE sender, standalone
 replay uses the sender's segment size when it identifies the silent
 predecessor and observes sequence zero. `entry_mtu` assumes that
-lookup succeeded. The standalone exporter cannot encode a single
-compute join across TCP and RoCE. The witness checker
-accepts both transports there.
+lookup succeeded. The standalone exporter stores one inbound fabric
+`(MTU, pacing interval)` per compute stage. It ignores local notifications
+and uses `(0, 0)` for TCP. It refuses a mix of TCP and RoCE on one join
+or two RoCE transfers with different pairs. The witness checker accepts
+the mixed TCP and RoCE case.
 
 [Witness](Witness.lean) discharges the compiler and table premises for
 [the captured scenario](../../../tests/fixtures/broadcast_witness.toml).
