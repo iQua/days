@@ -2112,9 +2112,9 @@ impl<'image> TransitionState<'image> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if image_has_swift(self.image) {
-            self.dispatch_inner::<true>(event, children)
+            self.dispatch_swift(event, children)
         } else {
-            self.dispatch_inner::<false>(event, children)
+            self.dispatch_plain(event, children)
         }
     }
 
@@ -2127,7 +2127,23 @@ impl<'image> TransitionState<'image> {
         )
     }
 
+    #[inline(always)]
     pub(crate) fn dispatch_inner<const HAS_SWIFT: bool>(
+        &mut self,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        if HAS_SWIFT {
+            self.dispatch_swift(event, children)
+        } else {
+            self.dispatch_plain(event, children)
+        }
+    }
+
+    /// Non-Swift transition dispatch: preserves `main`'s exact single-caller inlining across
+    /// every host/switch handler (`host_tx_complete`, `host_pfc_remote_arrival`, `pfc::host::first`,
+    /// `pfc::scan_slice`) with zero Swift branches or calls.
+    pub(crate) fn dispatch_plain(
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
@@ -2143,25 +2159,124 @@ impl<'image> TransitionState<'image> {
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
-            TransitionHandler::HostTxReady => {
-                self.host_tx_ready::<HAS_SWIFT>(node, event, children)
-            }
+            TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
             TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival::<HAS_SWIFT>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
                 self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.host_retransmission_timeout::<HAS_SWIFT>(node, event, children)
+                self.host_retransmission_timeout(node, event, children)
             }
-            TransitionHandler::HostPacingTimer => {
-                self.host_pacing_timer::<HAS_SWIFT>(node, event, children)
+            TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
+        }
+    }
+
+    /// Swift-enabled host dispatch: handles Swift transitions out of line and delegates every
+    /// shared transition to `dispatch_plain` without duplicating shared handlers.
+    #[inline(never)]
+    pub(crate) fn dispatch_swift(
+        &mut self,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let node = self.node(event.target)?;
+        if node.kind == NodeKind::Host {
+            match event.kind {
+                EventKind::TxReady => {
+                    let start = children.len();
+                    self.dispatch_plain(event, children)?;
+                    if let Some(first) = children.get(start) {
+                        self.stamp_swift_tx_ready(node.id, first.payload, event.key.time_ns)?;
+                    }
+                    return Ok(());
+                }
+                EventKind::RemoteArrival => {
+                    let packet = self.packet(event.payload)?;
+                    match packet.kind {
+                        PacketKind::SwiftData(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self
+                                .host_swift_data_arrival(node, event, packet, header, children);
+                        }
+                        PacketKind::SwiftAck(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::Ack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::SwiftNack(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::Nack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::SwiftResourceNack(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_feedback_arrival(
+                                node,
+                                event,
+                                packet,
+                                crate::SwiftFeedbackKind::ResourceNack,
+                                header,
+                                children,
+                            );
+                        }
+                        PacketKind::Pfc(header) => {
+                            let was_paused = self.host_pfc_class_paused(node, header.priority)?;
+                            self.dispatch_plain(event, children)?;
+                            if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                                self.host_swift_resume_pfc(node, event, header.priority, children)?;
+                            }
+                            return Ok(());
+                        }
+                        PacketKind::CreditReturn(_) => {
+                            self.dispatch_plain(event, children)?;
+                            return self.host_swift_resume_credit(node, event, children);
+                        }
+                        _ => {}
+                    }
+                }
+                EventKind::PacingTimer => {
+                    let packet = self.packet(event.payload)?;
+                    match packet.kind {
+                        PacketKind::SwiftPacingTimer => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_pacing_timer(node, event, packet, children);
+                        }
+                        PacketKind::SwiftDrainTimer => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_swift_drain_timer(node, event, packet, children);
+                        }
+                        _ => {}
+                    }
+                }
+                EventKind::RetransmissionTimeout
+                    if self.packets.get(&event.payload).is_some_and(|resident| {
+                        matches!(resident.descriptor.kind, PacketKind::SwiftPacingTimer)
+                    }) =>
+                {
+                    self.stage_probe.note_dispatch();
+                    return self.host_swift_timeout(node, event, children);
+                }
+                _ => {}
             }
         }
+        self.dispatch_plain(event, children)
     }
 
     fn insert_child(
@@ -4149,15 +4264,69 @@ impl TransitionState<'_> {
             match node.kind {
                 NodeKind::Host => {
                     if image_has_swift(self.image) {
-                        self.host_remote_arrival::<true>(node, event, children, tap)
+                        self.host_swift_remote_arrival_observed(node, event, children, tap)
                     } else {
-                        self.host_remote_arrival::<false>(node, event, children, tap)
+                        self.host_remote_arrival(node, event, children, tap)
                     }
                 }
                 NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
             }
         } else {
             self.dispatch(event, children)
+        }
+    }
+
+    #[inline(never)]
+    fn host_swift_remote_arrival_observed(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        let packet = self.packet(event.payload)?;
+        match packet.kind {
+            PacketKind::SwiftData(header) => {
+                self.host_swift_data_arrival(node, event, packet, header, children)
+            }
+            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Ack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Nack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::ResourceNack,
+                header,
+                children,
+            ),
+            PacketKind::Pfc(header) => {
+                tap.pfc_received();
+                let was_paused = self.host_pfc_class_paused(node, header.priority)?;
+                self.host_pfc_remote_arrival(node, event, header, children)?;
+                if was_paused && !self.host_pfc_class_paused(node, header.priority)? {
+                    self.host_swift_resume_pfc(node, event, header.priority, children)?;
+                }
+                Ok(())
+            }
+            PacketKind::CreditReturn(header) => {
+                self.host_credit_return_arrival(node, event, header, children)?;
+                self.host_swift_resume_credit(node, event, children)
+            }
+            _ => self.host_remote_arrival(node, event, children, tap),
         }
     }
 }

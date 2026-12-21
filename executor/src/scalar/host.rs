@@ -489,7 +489,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_tx_ready<const HAS_SWIFT: bool>(
+    pub(super) fn host_tx_ready(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -522,10 +522,6 @@ impl TransitionState<'_> {
                 expected_source: node.id,
                 actual_source: link.source,
             });
-        }
-
-        if HAS_SWIFT {
-            self.stamp_swift_tx_ready(node.id, payload, event.key.time_ns)?;
         }
 
         let packet = self.start_transmission(node.id, payload)?;
@@ -592,13 +588,13 @@ impl TransitionState<'_> {
     /// `resume` sender row, in generator (`FlowId`) order.
     // Out of line: only host-link PFC images reach it.
     #[inline(never)]
-    fn host_pfc_remote_arrival(
+    pub(super) fn host_pfc_remote_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         header: crate::PfcHeader,
         children: &mut Vec<Event>,
-    ) -> Result<bool, ExecutionError> {
+    ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
         let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
@@ -621,15 +617,13 @@ impl TransitionState<'_> {
             |id| image_flow(image, id),
             children,
         );
-        let drained = step.drained;
         step.store(
             &mut pause.paused_by_controller,
             &mut pause.pause_parked,
             state.tx_ready_pending,
             state.next_origin_seq,
         )
-        .finish(self)?;
-        Ok(drained)
+        .finish(self)
     }
 
     /// Hop-by-hop credit return arriving at a host's egress. Reuses the host-link PFC
@@ -637,7 +631,7 @@ impl TransitionState<'_> {
     /// eligible, and restarts credit-parked RoCE queue pairs in canonical `FlowId` order.
     #[cold]
     #[inline(never)]
-    fn host_credit_return_arrival(
+    pub(super) fn host_credit_return_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -704,7 +698,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_remote_arrival<const HAS_SWIFT: bool>(
+    pub(super) fn host_remote_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -712,61 +706,20 @@ impl TransitionState<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        let (flow_id, flow_source, flow_target, flow_dctcp) = {
-            let flow = self.flow(packet.flow)?;
-            (flow.id, flow.source, flow.target, flow.dctcp)
-        };
-        // The closed-loop kinds own their arrival transitions; the arms are disjoint.
-        if HAS_SWIFT {
-            match packet.kind {
-                PacketKind::SwiftData(header) => {
-                    return self.host_swift_data_arrival(node, event, packet, header, children);
-                }
-                PacketKind::SwiftAck(header) => {
-                    return self.host_swift_feedback_arrival(
-                        node,
-                        event,
-                        packet,
-                        crate::SwiftFeedbackKind::Ack,
-                        header,
-                        children,
-                    );
-                }
-                PacketKind::SwiftNack(header) => {
-                    return self.host_swift_feedback_arrival(
-                        node,
-                        event,
-                        packet,
-                        crate::SwiftFeedbackKind::Nack,
-                        header,
-                        children,
-                    );
-                }
-                PacketKind::SwiftResourceNack(header) => {
-                    return self.host_swift_feedback_arrival(
-                        node,
-                        event,
-                        packet,
-                        crate::SwiftFeedbackKind::ResourceNack,
-                        header,
-                        children,
-                    );
-                }
-                _ => {}
-            }
-        }
+        let flow = self.flow(packet.flow)?;
+        let (flow_id, flow_source, flow_target) = (flow.id, flow.source, flow.target);
         // Select the TCP handler as part of the existing endpoint check.
         // Both directions reuse this flow lookup, including on mixed hosts.
         match packet.kind {
             PacketKind::TcpData(header) => {
-                return if tcp::arrival_profile(node.id, flow_target, flow_id, flow_dctcp)? {
+                return if tcp::arrival_profile(node.id, flow_target, flow_id, flow.dctcp)? {
                     self.host_tcp_data_arrival::<true>(node, event, packet, header, children)
                 } else {
                     self.host_tcp_data_arrival::<false>(node, event, packet, header, children)
                 };
             }
             PacketKind::TcpAck(header) => {
-                return if tcp::arrival_profile(node.id, flow_source, flow_id, flow_dctcp)? {
+                return if tcp::arrival_profile(node.id, flow_source, flow_id, flow.dctcp)? {
                     self.host_tcp_ack_arrival::<true>(node, event, packet, header, children)
                 } else {
                     self.host_tcp_ack_arrival::<false>(node, event, packet, header, children)
@@ -791,18 +744,10 @@ impl TransitionState<'_> {
             PacketKind::Pfc(header) => {
                 #[cfg(feature = "viz")]
                 tap.pfc_received();
-                let drained = self.host_pfc_remote_arrival(node, event, header, children)?;
-                if HAS_SWIFT && drained {
-                    self.host_swift_resume_pfc(node, event, header.priority, children)?;
-                }
-                return Ok(());
+                return self.host_pfc_remote_arrival(node, event, header, children);
             }
             PacketKind::CreditReturn(header) => {
-                self.host_credit_return_arrival(node, event, header, children)?;
-                if HAS_SWIFT {
-                    self.host_swift_resume_credit(node, event, children)?;
-                }
-                return Ok(());
+                return self.host_credit_return_arrival(node, event, header, children);
             }
             PacketKind::StageNotify => {
                 return self.host_notify_arrival(node, event, packet, children);
@@ -1139,22 +1084,19 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_retransmission_timeout<const HAS_SWIFT: bool>(
+    pub(super) fn host_retransmission_timeout(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let timed_out = tcp::expire(&mut self.host_state_mut(node)?.generators, node.id, event);
-        if timed_out.is_none() {
-            if let Some(resident) = self.packets.get(&event.payload) {
-                if matches!(resident.descriptor.kind, PacketKind::RocePacingTimer) {
-                    return self.host_roce_timeout(node, event, children);
-                }
-                if HAS_SWIFT && matches!(resident.descriptor.kind, PacketKind::SwiftPacingTimer) {
-                    return self.host_swift_timeout(node, event, children);
-                }
-            }
+        if timed_out.is_none()
+            && self.packets.get(&event.payload).is_some_and(|resident| {
+                matches!(resident.descriptor.kind, PacketKind::RocePacingTimer)
+            })
+        {
+            return self.host_roce_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
             // Eager removal leaves only imported timer identities eligible for lazy retirement.
@@ -1182,21 +1124,13 @@ impl TransitionState<'_> {
         self.install_tcp_attempts(node, event, plan, children)
     }
 
-    pub(super) fn host_pacing_timer<const HAS_SWIFT: bool>(
+    pub(super) fn host_pacing_timer(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        if HAS_SWIFT {
-            if matches!(packet.kind, PacketKind::SwiftPacingTimer) {
-                return self.host_swift_pacing_timer(node, event, packet, children);
-            }
-            if matches!(packet.kind, PacketKind::SwiftDrainTimer) {
-                return self.host_swift_drain_timer(node, event, packet, children);
-            }
-        }
         // A queue pair's pacing token names its own transition: no generator scan is needed.
         if matches!(packet.kind, PacketKind::RocePacingTimer) {
             return self.host_roce_pacing_timer(node, event, packet, children);
@@ -1994,7 +1928,7 @@ impl TransitionState<'_> {
     /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet at host `TxReady` and mirrors
     /// the stamped descriptor into `observed_packets` in Full mode so Scalar and CPU match.
     #[inline(never)]
-    fn stamp_swift_tx_ready(
+    pub(super) fn stamp_swift_tx_ready(
         &mut self,
         node: NodeId,
         payload: PayloadId,
@@ -2026,7 +1960,22 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_pacing_timer(
+    pub(super) fn host_pfc_class_paused(
+        &self,
+        node: NodeDescriptor,
+        priority: u8,
+    ) -> Result<bool, ExecutionError> {
+        let Some(pfc) = self.host_state(node)?.pfc.as_deref() else {
+            return Ok(false);
+        };
+        Ok(pfc
+            .paused_by_controller
+            .get(usize::from(priority))
+            .is_some_and(|controllers| !controllers.is_empty()))
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_pacing_timer(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2114,7 +2063,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_feedback_arrival(
+    pub(super) fn host_swift_feedback_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2209,7 +2158,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_timeout(
+    pub(super) fn host_swift_timeout(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2272,7 +2221,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_data_arrival(
+    pub(super) fn host_swift_data_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2367,7 +2316,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_drain_timer(
+    pub(super) fn host_swift_drain_timer(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2419,7 +2368,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_resume_pfc(
+    pub(super) fn host_swift_resume_pfc(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -2509,7 +2458,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    fn host_swift_resume_credit(
+    pub(super) fn host_swift_resume_credit(
         &mut self,
         node: NodeDescriptor,
         event: Event,

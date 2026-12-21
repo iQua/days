@@ -2540,6 +2540,8 @@ fn seed_tcp_ledger(
     })
 }
 
+type PreparedTcpState = (Vec<u64>, TcpLayout, BTreeMap<usize, u64>);
+
 fn prepare_tcp_state(
     image: &SimulationImage,
     flow_rows: FlowRows<'_>,
@@ -2547,7 +2549,7 @@ fn prepare_tcp_state(
     capacity_context: &PlannerCapacityContext,
     storage: crate::planner_capacity::TcpStorage,
     tcp_capacity_floors: &crate::device_capacity::TcpCapacityFloors,
-) -> Result<(Vec<u64>, TcpLayout, BTreeMap<usize, u64>), CudaError> {
+) -> Result<PreparedTcpState, CudaError> {
     let minimum_rows = usize::from(!flow_rows.is_partitioned());
     let receiver_offset = 0;
     let ledger_meta_offset = flow_rows.target_count().max(minimum_rows) * TCP_RECEIVER_WORDS;
