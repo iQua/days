@@ -296,12 +296,16 @@ Endpoints roots.
   between `endpoints` and `key`; each refusal's wording; refusal order is
   tested, not proved.
 - The pre-fold capture (`folded`, witness builds only).
-- Around the partition check: `validate_collective_partitions`' loop over the image's staged
-  generators (one map entry per collective, its metadata from the first stage), the seeded-table
-  check and each message. That the specification's own stages (`CollectiveSpec.stages`) meet
-  `Partition`, so that the check never refuses a lowered image, is tested by the identity corpus,
-  not proved. The executor's per-stage collective validators belong to the role proofs
-  (decision 1013).
+- The traversal in `validate_collective_partitions` reads the canonical
+  host stage tables in generator order. The validator has already
+  checked their lengths, ownership and the unique position of every
+  collective stage. It can skip this traversal only when both the
+  position map and the seeded table are empty. Stream checks still
+  run. The traversal takes metadata from the first stage of each
+  collective. It checks the seeded table and individual messages.
+  The identity corpus tests that `CollectiveSpec.stages` satisfies
+  `Partition` for lowered images. The executor's per-stage validators
+  belong to the role proofs (decision 1013).
 - `simai_ring_channels` builds the AICB producer's rings. Admission checks
   every channel independently, so the theorems hold for any producer
   (decision 1044); it stays with workload generation.
