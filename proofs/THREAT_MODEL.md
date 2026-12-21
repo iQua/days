@@ -217,8 +217,13 @@ CPU-1 and CPU-16 exercise the same backend.
 Counts are lower bounds. They count distinct examples or classes of edits,
 not all possible inputs.
 
-- **One known accepted import.** An imported stage notification can
-  overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
+- **One known accepted import.** Full progress requires the notification
+  lead plus its lane delay to fit in `u64`. An edited blocked notification
+  with both at `2^63` ns passes validation and Summary but overflows in
+  Full. Lowering takes the lead from a representable delay minus the
+  lane, including when a serving floor lowers that lane. An unedited
+  checkpoint preserves both constants. This limitation concerns only
+  externally constructed images. The [PFC regression cases](../executor/tests/pfc_semantics)
   cover six earlier gaps in imported states. Validation now accounts
   for TCP retransmissions, late ACKs and split-priority feedback, and
   refuses unsafe pending control order, service events on control frames
