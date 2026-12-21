@@ -242,7 +242,7 @@ fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clon
                 + state.generators.len() * size_of::<crate::FlowGeneratorState>()
                 + state.stages.len() * size_of::<Option<crate::CollectiveStage>>()
                 + state.tcp_receivers.len() * size_of::<crate::TcpReceiverState>()
-                + state.dcqcn_receivers_slice().len() * size_of::<crate::DcqcnReceiverState>()
+                + std::mem::size_of_val(state.dcqcn_receivers_slice())
                 + state
                     .roce_receivers
                     .as_ref()
