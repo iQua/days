@@ -51,3 +51,5 @@ leanguard_corpus/**
 /proofs/Proof/Trees/Types.lean
 /proofs/Proof/Broadcast/Funs.lean
 /proofs/Proof/Broadcast/Types.lean
+/proofs/Proof/Nvls/Funs.lean
+/proofs/Proof/Nvls/Types.lean

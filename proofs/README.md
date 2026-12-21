@@ -430,12 +430,34 @@ records. The [ledger](Proof/Broadcast/ASSUMPTIONS.md) describes the
 interfaces. Run `./proofs/mutate-broadcast.sh` separately to test the
 effect of hard-coding the stop rank to zero.
 
+## Single-domain NVLS AllReduce
+
+[The schedule](Proof/Nvls/Spec.lean) uses MPI 4.1 §6.9.6 for the
+result and NCCL 2.30.7-1 for the single-node phases and head slots.
+[The data proof](Proof/Nvls/Data.lean) tracks every contributor for
+each byte. [Expansion](Proof/Nvls/Conformance.lean) and
+[resolution](Proof/Nvls/Recheck.lean) cover the ordered notifications,
+singleton reduction timers and typed joins.
+[Service](Proof/Nvls/Carrier.lean) connects each message to the NVLink
+delay model. [Import](Proof/Nvls/Physical.lean) recovers a common
+reduction charge and a packet size that explains the observed delays.
+Every entry at a rank must allow the same [external release
+time](Proof/Nvls/Frontier.lean), even when a transport wait has lost
+its timestamp.
+
+[The live capture](Proof/Nvls/Witness.lean) checks two heads and a short
+last stripe, including 24 notifications, 12 compute stages, 36 join
+words, 64 progress records and 32 activations. The
+[assumptions](Proof/Nvls/ASSUMPTIONS.md) describe the interfaces. Run
+`./proofs/mutate-nvls.sh` separately to force every stripe to the
+first head.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree, recursive and hierarchical exchanges and
-broadcast use the same names, host matching, IDs and join representation
-with the schedules above.
+specification. Double-tree, recursive, hierarchical and NVLS exchanges
+and ring broadcast use the same names, host matching, IDs and join
+representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of

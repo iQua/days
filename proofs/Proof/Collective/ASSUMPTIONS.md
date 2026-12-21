@@ -3,11 +3,12 @@
 The five original schedules satisfy `Algorithm.standard`.
 [Double-tree](../Trees/ASSUMPTIONS.md), [recursive
 exchanges](../Recursive/ASSUMPTIONS.md), [hierarchical
-AllReduce](../Hierarchy/ASSUMPTIONS.md) and [ring
-broadcast](../Broadcast/ASSUMPTIONS.md) have separate schedule proofs.
+AllReduce](../Hierarchy/ASSUMPTIONS.md), [ring
+broadcast](../Broadcast/ASSUMPTIONS.md) and [single-domain
+NVLS](../Nvls/ASSUMPTIONS.md) have separate schedule proofs.
 They share the [source-only checks](Sources.lean), `GroupsOk`, the entry
 walk, key ordering and join storage. `CollOk.tree`, `CollOk.recursive`,
-`CollOk.hierarchy` and `CollOk.broadcast` supply the respective completion
+`CollOk.hierarchy`, `CollOk.broadcast` and `CollOk.nvls` supply completion
 theorems to the mixed entry walk. A broadcast starts only at its root.
 `Group.entryHosts` restricts its external waits to that host. The full
 rank list remains available to a successor, including a rank with

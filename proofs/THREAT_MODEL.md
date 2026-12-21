@@ -288,6 +288,17 @@ CPU-1 and CPU-16 exercise the same backend.
   An image alone cannot reconstruct the original spelling of a cyclic
   order or the list of named parents. Parsing, building the indexes,
   transport events and device execution remain outside this proof.
+- [Single-domain NVLS](Proof/Nvls/ASSUMPTIONS.md) covers symbolic
+  AllReduce of every byte, head assignment, all-input gates, a single
+  sender charge, recipient service, the indexed schedule and restart
+  checks. The importer observes the active head cycle, the first
+  stripe and the direct GPU links. Rounding can hide the configured
+  packet size. Missing transport timestamps must permit one common
+  release of the external waits per rank. The wrapper supplies the
+  link and table lookups, timed parent maxima and the sequence of
+  activated rows. Reachability of an arbitrary imported history, tensor
+  arithmetic, hardware multicast contention and device execution are
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

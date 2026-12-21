@@ -36,7 +36,7 @@ theorem collective_ok (h : Setup p key grid stride stamp S) (ad : Admitted key S
     CollOk q (specOf key S.val (dimensions p stride.val)) key layout S := by
   have ha : (specOf key S.val (dimensions p stride.val)).algorithm = .hierarchy := h.alg
   have ch : channelsOf key = [] := by simp [channelsOf,h.layout]
-  refine ⟨ad, rfl, identity_agrees _ _ _ ch _ rings positions,hosts,after,?_,?_,?_,?_,?_,by rw [ha]; simp⟩
+  refine ⟨ad, rfl, identity_agrees _ _ _ ch _ rings positions,hosts,after,?_,?_,?_,?_,?_,by rw [ha]; simp,by rw [ha]; simp⟩
   · rw [ha]; simp
   · rw [ha]; simp
   · rw [ha]; simp

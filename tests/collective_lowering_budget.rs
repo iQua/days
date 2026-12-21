@@ -523,3 +523,26 @@ fn broadcast_heap_scales_with_channel_hops() {
         assert!(b <= 14 * a, "broadcast {label} {a} -> {b}");
     }
 }
+
+/// Eight times as many stripes on the same switch. The one reduction
+/// and six notifications per stripe must not copy a stripe table.
+#[test]
+fn nvls_heap_grows_with_nonempty_stripes() {
+    let heap = |k| {
+        let path = ring_all_reduce_scenario("nvls-heap", k);
+        let text = include_str!("fixtures/nvls_witness.toml")
+            .replace("size = 151073", &format!("size = {}", 65536 * k));
+        fs::write(&path, text).unwrap();
+        stage_heap_use(4, path, 7 * k + 8)
+    };
+    let small = heap(32);
+    let large = heap(256);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("nvls {label} {a} -> {b}");
+        assert!(b <= 10 * a, "nvls {label} {a} -> {b}");
+    }
+}

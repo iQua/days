@@ -58,6 +58,7 @@ mod merge_audit;
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 pub mod metal;
 pub mod model;
+pub mod nvls;
 mod packet_store;
 pub mod partition;
 pub mod phase_marks;

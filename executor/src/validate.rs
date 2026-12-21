@@ -6,6 +6,7 @@ mod credit;
 mod dcqcn;
 mod hierarchy;
 mod inventory;
+mod nvls;
 mod pacing;
 mod parked;
 mod partitions;
@@ -3334,7 +3335,7 @@ fn validate_generators(
             }
         }
     }
-    validate_collective_partitions(image, flow_index, &collective_positions)?;
+    validate_collective_partitions(image, flow_index, &collective_positions, &compute_positions)?;
     validate_stage_streams(image)?;
     for (receiver_flow, receiver_owner) in receiver_owners {
         match owners.get(&receiver_flow) {
@@ -3592,6 +3593,7 @@ fn validate_collective_partitions(
     image: &SimulationImage,
     index: &FlowIndex,
     positions: &BTreeMap<CollectivePosition, crate::FlowId>,
+    computes: &BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     use crate::CollectiveChunkPolicy as Chunk;
     let mut collectives = BTreeMap::<u64, CollectivePartitionState>::new();
@@ -3640,6 +3642,7 @@ fn validate_collective_partitions(
 
     let mut check_group_exits = false;
     let mut hierarchy_width = 0;
+    let mut nvls_domain = None;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
             check_group_exits = true;
@@ -3649,6 +3652,27 @@ fn validate_collective_partitions(
         if state.shape.algorithm == crate::CollectiveAlgorithm::Broadcast {
             check_group_exits = true;
             broadcast::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::NvlsAllReduce {
+            check_group_exits = true;
+            let domain = match nvls_domain {
+                Some(domain) => domain,
+                None => {
+                    let domain = nvls::domain(image, index, &collectives, computes)?;
+                    nvls_domain = Some(domain);
+                    domain
+                }
+            };
+            hierarchy_width = nvls::check(
+                image,
+                index,
+                positions,
+                computes,
+                *collective_id,
+                state,
+                (hierarchy_width, domain),
+            )?;
             continue;
         }
         if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
@@ -4059,6 +4083,7 @@ fn validate_collective_stage(
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
         Algorithm::Broadcast => broadcast::policy(&collective),
+        Algorithm::NvlsAllReduce => nvls::policy(&collective),
         Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
@@ -4095,13 +4120,17 @@ fn validate_collective_stage(
             | Channels::Tree
             | Channels::Recursive
             | Channels::Hierarchy
+            | Channels::Nvls
             | Channels::Broadcast => false,
         })
         && (ring
             || collective.channel == 0
             || matches!(
                 collective.algorithm,
-                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce | Algorithm::Broadcast
+                Algorithm::TreeAllReduce
+                    | Algorithm::HierarchicalAllReduce
+                    | Algorithm::Broadcast
+                    | Algorithm::NvlsAllReduce
             ));
     if !consistent {
         return Err(ValidationError::new(format!(
@@ -4138,6 +4167,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::NvlsAllReduce {
+        return if collective.phase == Phase::Reduce {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the private timer with the rest of the head's stripe.
+            Ok(())
+        };
+    }
     if collective.algorithm == Algorithm::Broadcast {
         return if broadcast::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4676,6 +4713,9 @@ fn validate_compute_stage(
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
         crate::CollectiveAlgorithm::HierarchicalAllReduce => hierarchy::complete(&stage),
+        crate::CollectiveAlgorithm::NvlsAllReduce => {
+            matches!(stage.phase, crate::CollectivePhase::Broadcast)
+        }
         crate::CollectiveAlgorithm::RecursiveAllReduce
         | crate::CollectiveAlgorithm::RecursiveReduceScatter
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
@@ -4750,7 +4790,18 @@ fn validate_entry_predecessors(
         let Some(crate::StageRole::Collective(inbound)) = role_of(inline.inbound, id) else {
             return Err(shape_error());
         };
-        if !is_completion_stage(inbound) || inbound.phase == crate::CollectivePhase::Reduce {
+        if inbound.phase == crate::CollectivePhase::Reduce {
+            // The only reduction input at an entry is a contribution to
+            // this group's private timer. Check its slot at partition time.
+            if inbound.algorithm == crate::CollectiveAlgorithm::NvlsAllReduce
+                && matches!(role_of(None,flow.id), Some(crate::StageRole::Compute(c))
+                    if nvls::owner(c.compute_id)==Some(inbound.collective_id))
+            {
+                continue;
+            }
+            return Err(shape_error());
+        }
+        if !is_completion_stage(inbound) {
             return Err(shape_error());
         }
         // A send/recv's receiver waits for the send alone, and an all-to-all rank that sends

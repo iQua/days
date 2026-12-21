@@ -12,6 +12,7 @@ target ensureExtracted pkg : Unit := do
     "Broadcast/Funs", "Broadcast/Types",
     "Endpoints/Funs", "Endpoints/Types",
     "Hierarchy/Funs", "Hierarchy/Types",
+    "Nvls/Funs", "Nvls/Types",
     "Rail/Funs", "Rail/Types",
     "Recursive/Funs", "Recursive/Types",
     "Seeded/Funs", "Seeded/Types",

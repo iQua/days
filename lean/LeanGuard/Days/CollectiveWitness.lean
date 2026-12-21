@@ -74,6 +74,7 @@ private structure GroupDecl where
   tree : Tree.Layout
   hierarchy : Hierarchy.Layout
   broadcast : Broadcast.Layout
+  nvls : Nvls.Layout
 deriving Inhabited
 
 private inductive StagePos where
@@ -88,6 +89,14 @@ private def treePos (g : GroupDecl) (e : Tree.Edge) : StagePos :=
 
 private def broadcastPos (g : GroupDecl) (e : Broadcast.Edge) : StagePos :=
   .collective g.id .broadcast e.channel e.rank e.step
+
+private def nvlsPos (g : GroupDecl) (e : Nvls.Stage) : StagePos :=
+  let h := g.nvls.head e.stripe
+  let ch := g.nvls.width + e.stripe
+  match e with
+  | .gather _ r => .collective g.id .reduce ch r (Nvls.step h r)
+  | .timer j => .compute (Nvls.timerId g.id j) 0
+  | .multicast _ r => .collective g.id .broadcast ch h (Nvls.step h r)
 
 private def recursivePos (g : GroupDecl) (e : Recursive.Edge) : StagePos :=
   .collective g.id e.phase 0 e.rank e.step
@@ -273,6 +282,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
     let mut tree : Tree.Layout := {}
     let mut hierarchy : Hierarchy.Layout := default
     let mut broadcast : Broadcast.Layout := default
+    let mut nvls : Nvls.Layout := default
     match kind with
     | .compute =>
       require line (name.isSome && sinks.isEmpty && chRaw.isEmpty && alg.isNone && chunk.isNone &&
@@ -287,6 +297,17 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
       if a == .sendRecv then
         require line (n == 2 && sinks.isEmpty && chRaw.isEmpty && cp == .equalRemainderLast)
           "invalid send_recv group"
+      else if a == .nvlsAllReduce then
+        let some r := rail | throw "NVLS requires rail.csv"
+        let some p := Nvls.decode n totalBytes r.gpusPerServer chRaw
+          | throw "NVLS needs heads, chunk width and reduction duration"
+        require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
+          gid < 2^30 && stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && p.fits && p.count ≤ flowCount &&
+          p.placed hosts && hostToLp.size % r.gpusPerServer == 0)
+          "invalid NVLS declaration or single-server placement"
+        nvls := p
+        channels := (chRaw.map List.toArray).toArray
       else if a == .broadcast then
         let some p := Broadcast.decode n totalBytes chRaw | throw "broadcast needs a root rank"
         require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
@@ -377,7 +398,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
         require line (!isLocalRing && durationNs == 0)
           "unfolded single-server ring or nonzero collective duration"
     return GroupDecl.mk line kind gid name after hosts hostRank sinks channels positions
-      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes tree hierarchy broadcast
+      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes tree hierarchy broadcast nvls
   for g in raw do
     match g.kind with
     | .collective =>
@@ -475,6 +496,16 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
               is := is.insert delivery
               ib := delivery :: ib
               b := b + bytes
+        | .nvlsAllReduce =>
+          for stage in pred.nvls.sends r do
+            let pos := nvlsPos pred stage
+            if !ls.contains pos then ls := ls.insert pos; l := pos :: l
+          for stage in pred.nvls.receipts r do
+            let pos := nvlsPos pred stage
+            if !is.contains pos then
+              is := is.insert pos
+              ib := pos :: ib
+              b := b + (pred.nvls.bounds stage.stripe).2
         | .broadcast =>
           for edge in pred.broadcast.sends r do
             let pos := broadcastPos pred edge
@@ -583,6 +614,32 @@ private def broadcastStages (g : GroupDecl) (carrierFor : Nat → Nat → String
       off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
   return stages
 
+/-- The head uses a private timer in its gather slot. Its external entry
+and all incoming contributions must be ready before the timer can start. -/
+private def nvlsStages (g : GroupDecl) (rate : Nat)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let p := g.nvls
+  let mut stages := prior
+  for e in p.stages do
+    let src := g.hosts[p.source e]!
+    let dst := g.hosts[p.target e]!
+    let entry ← if e.entry then lookup src else pure ([], [], 0)
+    let (acks, incoming, need) := p.gate e (nvlsPos g) entry
+    require g.line (acks.length ≤ Collective.maxU32 && incoming.length ≤ Collective.maxU32 &&
+      need ≤ Collective.maxU64) "NVLS dependency counter overflow"
+    match e with
+    | .timer j =>
+      let delay := p.duration rate j
+      require g.line (delay ≤ Collective.maxU64) "NVLS sender timer overflow"
+      stages := stages.push ⟨nvlsPos g e, src, dst, "compute", 0, 0, delay, 0,
+        0, 0, 0, acks, incoming, need⟩
+    | _ =>
+      let (off, bytes) := p.bounds e.stripe
+      stages := stages.push ⟨nvlsPos g e, src, dst, "notify", off, bytes, 0, 0,
+        g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
+  return stages
+
 private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
     (rail : Option Rail) :
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
@@ -607,6 +664,10 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
       let carrierFor := fun src dst =>
         if (rail.map (sameServer · src dst)).getD false then "notify" else g.transport
       match alg with
+      | .nvlsAllReduce =>
+        let some r := rail | throw "NVLS requires rail.csv"
+        stages ← nvlsStages g r.nvlinkRateBps
+          (fun src => collectDeps groups named g.after src fuel) stages
       | .broadcast =>
         stages ← broadcastStages g carrierFor
           (fun src => collectDeps groups named g.after src fuel) stages
@@ -733,15 +794,23 @@ private def algOrd : Algorithm → Nat
   | .recursiveAllGather => 8
   | .hierarchicalAllReduce => 9
   | .broadcast => 10
+  | .nvlsAllReduce => 11
 
 private def chunkOrd : ChunkPolicy → Nat
   | .equalRemainderLast => 0
   | .uniformFloor => 1
   | .seeded => 2
 
-private def posOrdKey : StagePos → List Nat
+private def posOrdKey (groups : Array GroupDecl) : StagePos → List Nat
   | .collective gid ph ch rank step => [0, gid, phaseOrd ph, ch, rank, step]
-  | .compute gid rank => [1, gid, 0, 0, rank, 0]
+  | .compute gid rank =>
+    -- A head's timer sorts between the gathers at lower and higher ranks.
+    match Nvls.timerGroup gid with
+    | none => [1, gid, 0, 0, rank, 0]
+    | some parent =>
+      let p := (groups.getD parent default).nvls
+      let j := gid % 2^32
+      [0, parent, phaseOrd .reduce, p.width + j, p.head j, 1]
 
 private def seededOrdKey (p : SeededMatrix.Params) : List Nat :=
   [p.seed, p.matrix, p.group, if p.transpose then 1 else 0, p.experts, p.topk,
@@ -789,8 +858,8 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
       step (cmpOpt g1.name g2.name) fun _ =>
       let afterCmp : Option Ordering :=
         if g1.after == g2.after then some .eq
-        -- Broadcast keys normalize the optional value to None, One or Many.
-        else if g1.algorithm == some .broadcast then
+        -- Broadcast and NVLS keys normalize the optional value to None, One or Many.
+        else if g1.algorithm == some .broadcast || g1.algorithm == some .nvlsAllReduce then
           some (match compare (min 2 g1.after.length) (min 2 g2.after.length) with
             | .eq => cmpList g1.after g2.after
             | o => o)
@@ -824,7 +893,7 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
   | _, _ => none
 
 private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedStage)
-    (totalFlows : Nat) :
+    (totalFlows : Nat) (groups : Array GroupDecl) :
     Except String (Std.HashMap StagePos Nat × Std.HashMap Nat DerivedStage) := do
   let header := "flow_id,group_kind,group_id,rank,phase,channel,step,src,dst,carrier,offset_bytes,chunk_bytes,lead_ns,lane_ns"
   let entries ← rows csv header fun line get => do
@@ -852,7 +921,7 @@ private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedS
     require line (flow == expectedFlow)
       s!"messages.csv flow_id {flow} disagrees with canonical suffix position {expectedFlow}"
     expectedFlow := expectedFlow + 1
-    let key := posOrdKey pos
+    let key := posOrdKey groups pos
     require line (prevPosKey.all (fun p => cmpList p key == .lt))
       s!"messages.csv stage order disagrees with canonical FlowKey order at flow {flow}"
     prevPosKey := some key
@@ -1105,7 +1174,7 @@ def check (t : Trace) (routingCsv flowsCsv linksCsv groupsCsv messagesCsv railCs
   let (derived, lanes) ← deriveStages groups named rail
   unless derived.size ≤ manifestFlows.size do
     throw s!"derived stages {derived.size} exceed routing manifest flows {manifestFlows.size}"
-  let (posToFlow, flowToStage) ← bindMessages messagesCsv derived manifestFlows.size
+  let (posToFlow, flowToStage) ← bindMessages messagesCsv derived manifestFlows.size groups
   -- Verify collective groups are sorted in canonical CollectiveKey order (leading with `issue`)
   -- and derive per-group duplicate ordinals for routing.csv `collective_stage` keys.
   let mut groupPrio : Std.HashMap Nat Nat := ∅
