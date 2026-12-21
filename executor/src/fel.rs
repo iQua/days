@@ -23,13 +23,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::event::{Event, EventKey, EventKind};
-use crate::scalar::{ExecutionError, SupersededTimer, remove_superseded_timer};
+use crate::scalar::{ExecutionError, SupersededTimer, TimerSearch, remove_superseded_timer};
 
 /// A pending event ordered by its key, reversed, so that `BinaryHeap`'s maximum is the minimum
 /// key. Same size and alignment as `Event`, so draining the heap reuses its buffer.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-struct Pending(Event);
+pub(crate) struct Pending(Event);
 
 impl PartialEq for Pending {
     #[inline]
@@ -54,15 +54,108 @@ impl Ord for Pending {
     }
 }
 
+/// Container operations used by the two Scalar layouts. See Proof/Fel/ASSUMPTIONS.md.
+/// The heap is a max-heap on Pending, hence a min-heap on EventKey.
+pub(crate) trait PendingHeap {
+    fn len(&self) -> usize;
+    fn into_vec(self) -> Vec<Pending>;
+    fn push(&mut self, pending: Pending);
+    fn first_key(&self) -> Option<EventKey>;
+    fn pop(&mut self) -> Option<Pending>;
+}
+
+impl PendingHeap for BinaryHeap<Pending> {
+    #[inline]
+    fn len(&self) -> usize {
+        BinaryHeap::len(self)
+    }
+    #[inline]
+    fn into_vec(self) -> Vec<Pending> {
+        BinaryHeap::into_vec(self)
+    }
+    #[inline]
+    fn push(&mut self, pending: Pending) {
+        BinaryHeap::push(self, pending)
+    }
+    #[inline]
+    fn first_key(&self) -> Option<EventKey> {
+        self.peek().map(|pending| pending.0.key)
+    }
+    #[inline]
+    fn pop(&mut self) -> Option<Pending> {
+        BinaryHeap::pop(self)
+    }
+}
+
+pub(crate) trait TimerMap {
+    fn insert(&mut self, key: EventKey, value: Event) -> Option<Event>;
+    fn first_key(&self) -> Option<EventKey>;
+    fn take_first(&mut self) -> Option<Event>;
+}
+
+impl TimerMap for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn insert(&mut self, key: EventKey, value: Event) -> Option<Event> {
+        BTreeMap::insert(self, key, value)
+    }
+    #[inline]
+    fn first_key(&self) -> Option<EventKey> {
+        if self.is_empty() {
+            return None;
+        }
+        self.first_key_value().map(|(key, _)| *key)
+    }
+    #[inline]
+    fn take_first(&mut self) -> Option<Event> {
+        self.pop_first().map(|(_, event)| event)
+    }
+}
+
+/// Break equal keys toward the heap. The duplicate check below then detects the other copy.
+#[inline(always)]
+fn take_min(heap: &mut impl PendingHeap, timers: &mut impl TimerMap) -> Option<Event> {
+    if let Some(timer) = timers.first_key() {
+        match heap.first_key() {
+            None => return timers.take_first(),
+            Some(queued) if timer < queued => return timers.take_first(),
+            _ => {}
+        }
+    }
+    heap.pop().map(|pending| pending.0)
+}
+
+/// In radix mode any remaining duplicate has the same timestamp as the popped event,
+/// so it cannot be in a future bucket.
+#[inline(always)]
+fn pop_heads(
+    heap: &mut impl PendingHeap,
+    timers: &mut impl TimerMap,
+) -> Result<Option<Event>, ExecutionError> {
+    let Some(item) = take_min(heap, timers) else {
+        return Ok(None);
+    };
+    if let Some(next) = heap.first_key() {
+        if next == item.key {
+            return Err(ExecutionError::DuplicateEventKey(item.key));
+        }
+    }
+    if let Some(next) = timers.first_key() {
+        if next == item.key {
+            return Err(ExecutionError::DuplicateEventKey(item.key));
+        }
+    }
+    Ok(Some(item))
+}
+
 /// The pending events of one CPU LP, popped in ascending `EventKey` order.
 ///
 /// Holds no iteration API: events leave in key order through `pop` and `into_sorted_vec`.
 #[derive(Default)]
-pub(crate) struct FutureEvents {
+pub(crate) struct FutureEvents<H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     /// Every pending event but the retransmission timeouts.
-    heap: BinaryHeap<Pending>,
+    heap: H,
     /// The pending retransmission timeouts, which a superseding transition removes by identity.
-    timers: BTreeMap<EventKey, Event>,
+    timers: M,
 }
 
 impl FutureEvents {
@@ -77,17 +170,25 @@ impl FutureEvents {
             timers: BTreeMap::new(),
         }
     }
+}
+
+impl<H: PendingHeap, M: TimerMap> FutureEvents<H, M> {
+    #[inline]
+    fn needs_promotion(&self, item: Event) -> bool {
+        item.kind != EventKind::RetransmissionTimeout
+            && self.heap.len() >= RADIX_PROMOTION_THRESHOLD
+    }
 
     /// Adds one pending event. Only a retransmission timeout's duplicate is seen here; any other
     /// duplicate is reported when it is popped or drained.
     #[inline]
-    pub(crate) fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
-        if event.kind == EventKind::RetransmissionTimeout {
-            if self.timers.insert(event.key, event).is_some() {
-                return Err(ExecutionError::DuplicateEventKey(event.key));
+    pub(crate) fn insert(&mut self, item: Event) -> Result<(), ExecutionError> {
+        if item.kind == EventKind::RetransmissionTimeout {
+            if self.timers.insert(item.key, item).is_some() {
+                return Err(ExecutionError::DuplicateEventKey(item.key));
             }
         } else {
-            self.heap.push(Pending(event));
+            self.heap.push(Pending(item));
         }
         Ok(())
     }
@@ -95,14 +196,10 @@ impl FutureEvents {
     /// The minimum pending key.
     #[inline]
     pub(crate) fn peek_key(&self) -> Option<EventKey> {
-        let queued = self.heap.peek().map(|pending| pending.0.key);
-        if self.timers.is_empty() {
-            return queued;
-        }
-        let timer = self.timers.first_key_value().map(|(key, _)| *key);
-        match (queued, timer) {
-            (Some(queued), Some(timer)) => Some(queued.min(timer)),
-            (queued, timer) => queued.or(timer),
+        match (self.heap.first_key(), self.timers.first_key()) {
+            (Some(queued), Some(timer)) => Some(if timer < queued { timer } else { queued }),
+            (Some(queued), None) => Some(queued),
+            (None, timer) => timer,
         }
     }
 
@@ -116,24 +213,11 @@ impl FutureEvents {
     /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
     #[inline(always)]
     pub(crate) fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
-        let from_timers = self.timers.first_key_value().is_some_and(|(timer, _)| {
-            self.heap
-                .peek()
-                .is_none_or(|pending| *timer < pending.0.key)
-        });
-        let event = if from_timers {
-            self.timers.pop_first().map(|(_, event)| event)
-        } else {
-            self.heap.pop().map(|pending| pending.0)
-        };
-        if let Some(event) = event {
-            if self.peek_key() == Some(event.key) {
-                return Err(ExecutionError::DuplicateEventKey(event.key));
-            }
-        }
-        Ok(event)
+        pop_heads(&mut self.heap, &mut self.timers)
     }
+}
 
+impl<H, M: TimerSearch> FutureEvents<H, M> {
     /// Removes the pending event that carries a superseded timer identity.
     pub(crate) fn remove_superseded_timer(
         &mut self,
@@ -141,7 +225,9 @@ impl FutureEvents {
     ) -> Result<Event, ExecutionError> {
         remove_superseded_timer(&mut self.timers, timer)
     }
+}
 
+impl FutureEvents {
     /// The pending events whose time is below `exclusive_horizon_ns`: an exact, order-free count.
     pub(crate) fn count_below(&self, exclusive_horizon_ns: u128) -> usize {
         let below = |key: &EventKey| u128::from(key.time_ns) < exclusive_horizon_ns;
@@ -194,9 +280,9 @@ const MAX_RETAINED_BUCKET_CAPACITY: usize = 16_384;
 /// [`FutureEvents`] binary heap. Once pending non-timer events exceed `RADIX_PROMOTION_THRESHOLD`
 /// (or when constructed with `with_capacity` above it), the queue promotes once to a 64-bucket
 /// monotone radix heap (`RadixFutureEvents`).
-pub(crate) enum ScalarFutureEvents {
-    Small(FutureEvents),
-    Radix(Box<RadixFutureEvents>),
+pub(crate) enum ScalarFutureEvents<H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
+    Small(FutureEvents<H, M>),
+    Radix(Box<RadixFutureEvents<H, M>>),
 }
 
 impl ScalarFutureEvents {
@@ -215,21 +301,35 @@ impl ScalarFutureEvents {
         Self::with_capacity(0)
     }
 
+    /// Allocate the empty replacement and the destination only on promotion.
+    #[inline]
+    pub(crate) fn insert(&mut self, item: Event) -> Result<(), ExecutionError> {
+        self.insert_with(item, || {
+            (FutureEvents::new(), Box::new(RadixFutureEvents::new()))
+        })
+    }
+}
+
+impl<H: PendingHeap, M: TimerMap> ScalarFutureEvents<H, M> {
     /// Promotes a `Small` queue once into a `Radix` queue at floor `0` (so every pending event and
     /// any remaining same-time children of the active dispatch satisfy `time_ns >= last_time_ns`),
-    /// then inserts `event`.
+    /// then inserts `item`.
     #[cold]
     #[inline(never)]
-    fn promote_and_insert(&mut self, event: Event) -> Result<(), ExecutionError> {
-        let Self::Small(small) = std::mem::replace(self, Self::Small(FutureEvents::new())) else {
+    fn promote_and_insert(
+        &mut self,
+        item: Event,
+        allocate: impl FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+    ) -> Result<(), ExecutionError> {
+        let (empty, mut radix) = allocate();
+        let Self::Small(small) = std::mem::replace(self, Self::Small(empty)) else {
             unreachable!("promote_and_insert is only called on Small");
         };
-        let mut radix = Box::new(RadixFutureEvents::new());
         radix.timers = small.timers;
         for pending in small.heap.into_vec() {
             radix.insert(pending.0)?;
         }
-        radix.insert(event)?;
+        radix.insert(item)?;
         *self = Self::Radix(radix);
         Ok(())
     }
@@ -237,36 +337,33 @@ impl ScalarFutureEvents {
     /// Adds one pending event. Only a retransmission timeout's duplicate is seen here; any other
     /// duplicate is reported when popped or drained.
     #[inline]
-    pub(crate) fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+    fn insert_with(
+        &mut self,
+        item: Event,
+        allocate: impl FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+    ) -> Result<(), ExecutionError> {
         match self {
             Self::Small(small) => {
-                if event.kind != EventKind::RetransmissionTimeout
-                    && small.heap.len() >= RADIX_PROMOTION_THRESHOLD
-                {
-                    return self.promote_and_insert(event);
+                if small.needs_promotion(item) {
+                    return self.promote_and_insert(item, allocate);
                 }
-                small.insert(event)
+                small.insert(item)
             }
-            Self::Radix(radix) => radix.insert(event),
+            Self::Radix(radix) => radix.insert(item),
         }
     }
+}
 
+impl<H: PendingHeap, M: TimerMap> ScalarFutureEvents<H, M>
+where
+    RadixFutureEvents<H, M>: RadixStorage,
+{
     /// The minimum pending timestamp, in O(1) without pulling any bucket.
     #[inline]
     pub(crate) fn peek_min_time_ns(&self) -> Option<u64> {
         match self {
             Self::Small(small) => small.peek_key().map(|key| key.time_ns),
             Self::Radix(radix) => radix.peek_min_time_ns(),
-        }
-    }
-
-    /// Removes and returns the minimum pending event. A pending event with the same key, which is
-    /// then the minimum, is a duplicate.
-    #[inline]
-    pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
-        match self {
-            Self::Small(small) => small.pop(),
-            Self::Radix(radix) => radix.pop(),
         }
     }
 
@@ -278,7 +375,9 @@ impl ScalarFutureEvents {
             Self::Radix(radix) => radix.pop_hot(),
         }
     }
+}
 
+impl<H, M: TimerSearch> ScalarFutureEvents<H, M> {
     /// Removes the pending event that carries a superseded timer identity.
     pub(crate) fn remove_superseded_timer(
         &mut self,
@@ -287,6 +386,18 @@ impl ScalarFutureEvents {
         match self {
             Self::Small(small) => small.remove_superseded_timer(timer),
             Self::Radix(radix) => radix.remove_superseded_timer(timer),
+        }
+    }
+}
+
+impl ScalarFutureEvents {
+    /// Removes and returns the minimum pending event. A pending event with the same key, which is
+    /// then the minimum, is a duplicate.
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        match self {
+            Self::Small(small) => small.pop(),
+            Self::Radix(radix) => radix.pop(),
         }
     }
 
@@ -316,13 +427,13 @@ impl ScalarFutureEvents {
 ///   strictly lower buckets `0..b`, so each event moves strictly downward at most 64 times.
 /// - `timers`: retransmission timeouts stay in a `BTreeMap` so `remove_superseded_timer` is
 ///   unchanged; `last_time_ns` never advances past the earliest pending timer.
-pub(crate) struct RadixFutureEvents {
+pub(crate) struct RadixFutureEvents<H = BinaryHeap<Pending>, M = BTreeMap<EventKey, Event>> {
     /// Current monotone timestamp floor. Every event in `current` has `key.time_ns == last_time_ns`;
     /// every event in `buckets[b]` has `key.time_ns > last_time_ns` with highest differing bit
     /// `b = 63 - (time_ns ^ last_time_ns).leading_zeros()`.
     last_time_ns: u64,
     /// Pending non-timer events at `last_time_ns`, ordered as a min-heap by `EventKey`.
-    current: BinaryHeap<Pending>,
+    current: H,
     /// Future non-timer events (`time_ns > last_time_ns`), indexed by highest differing bit `0..64`.
     buckets: [Vec<Event>; 64],
     /// Minimum `time_ns` currently in each bucket (`u64::MAX` when empty).
@@ -330,7 +441,7 @@ pub(crate) struct RadixFutureEvents {
     /// Bit `b` is set iff `!buckets[b].is_empty()`.
     non_empty: u64,
     /// Pending retransmission timeouts, removed by identity on `remove_superseded_timer`.
-    timers: BTreeMap<EventKey, Event>,
+    timers: M,
 }
 
 impl RadixFutureEvents {
@@ -344,19 +455,21 @@ impl RadixFutureEvents {
             timers: BTreeMap::new(),
         }
     }
+}
 
-    /// Bucket index in `0..64` for `time_ns > last_time_ns`.
-    #[inline(always)]
-    fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
-        debug_assert!(time_ns > last_time_ns);
-        (63 - (time_ns ^ last_time_ns).leading_zeros()) as usize
-    }
+/// Bucket index in `0..64` for `time_ns > last_time_ns`.
+#[inline(always)]
+fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
+    debug_assert!(time_ns > last_time_ns);
+    (63 - (time_ns ^ last_time_ns).leading_zeros()) as usize
+}
 
+impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M> {
     #[inline(always)]
-    fn push_bucket(&mut self, b: usize, event: Event) {
-        self.buckets[b].push(event);
-        if event.key.time_ns < self.bucket_min[b] {
-            self.bucket_min[b] = event.key.time_ns;
+    fn push_bucket(&mut self, b: usize, item: Event) {
+        self.buckets[b].push(item);
+        if item.key.time_ns < self.bucket_min[b] {
+            self.bucket_min[b] = item.key.time_ns;
         }
         self.non_empty |= 1_u64 << b;
     }
@@ -364,52 +477,96 @@ impl RadixFutureEvents {
     /// Adds one pending event whose `time_ns >= last_time_ns`. Only a retransmission timeout's
     /// duplicate is seen here; any other duplicate is reported when popped or drained.
     #[inline]
-    fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+    fn insert(&mut self, item: Event) -> Result<(), ExecutionError> {
         debug_assert!(
-            event.key.time_ns >= self.last_time_ns,
+            item.key.time_ns >= self.last_time_ns,
             "Scalar future-event list requires monotone timestamps: {:?} < floor {} ns",
-            event.key,
+            item.key,
             self.last_time_ns
         );
-        if event.key.time_ns < self.last_time_ns {
+        if item.key.time_ns < self.last_time_ns {
             return Err(ExecutionError::NonMonotoneEventTime {
                 floor_ns: self.last_time_ns,
-                key: event.key,
+                key: item.key,
             });
         }
-        if event.kind == EventKind::RetransmissionTimeout {
-            if self.timers.insert(event.key, event).is_some() {
-                return Err(ExecutionError::DuplicateEventKey(event.key));
+        if item.kind == EventKind::RetransmissionTimeout {
+            if self.timers.insert(item.key, item).is_some() {
+                return Err(ExecutionError::DuplicateEventKey(item.key));
             }
             return Ok(());
         }
-        if event.key.time_ns > self.last_time_ns {
-            let b = Self::bucket_index(event.key.time_ns, self.last_time_ns);
-            self.push_bucket(b, event);
+        if item.key.time_ns > self.last_time_ns {
+            let b = bucket_index(item.key.time_ns, self.last_time_ns);
+            self.push_bucket(b, item);
         } else {
-            self.current.push(Pending(event));
+            self.current.push(Pending(item));
         }
         Ok(())
     }
+}
 
-    /// The minimum pending timestamp, in O(1) without pulling any bucket.
-    #[inline]
-    fn peek_min_time_ns(&self) -> Option<u64> {
-        let non_timer = if !self.current.is_empty() {
-            Some(self.last_time_ns)
-        } else if self.non_empty != 0 {
-            Some(self.bucket_min[self.non_empty.trailing_zeros() as usize])
+/// Storage primitives for a radix read. Only the queue decides whether to pull a bin,
+/// which bin to pull, and how far to advance the floor.
+pub(crate) trait RadixStorage {
+    fn trailing_zeros(bits: u64) -> u32;
+    fn pull_next_bucket(&mut self, b: usize, new_last: u64);
+}
+
+impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M>
+where
+    Self: RadixStorage,
+{
+    /// Lowest occupied bin, only when the current heap is empty. The bit scan is called
+    /// only for a nonzero word.
+    #[inline(always)]
+    fn next_bucket(&self) -> Option<(usize, u64)> {
+        if self.current.len() == 0 && self.non_empty != 0 {
+            let b = Self::trailing_zeros(self.non_empty) as usize;
+            Some((b, self.bucket_min[b]))
         } else {
             None
+        }
+    }
+
+    #[inline(always)]
+    fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
+        if let Some((b, min_t)) = self.next_bucket() {
+            // Never advance the floor past an earlier pending timer.
+            let earlier = match self.timers.first_key() {
+                Some(timer) => timer.time_ns < min_t,
+                None => false,
+            };
+            if !earlier {
+                self.pull_next_bucket(b, min_t);
+            }
+        }
+        pop_heads(&mut self.current, &mut self.timers)
+    }
+
+    #[inline]
+    fn peek_min_time_ns(&self) -> Option<u64> {
+        let non_timer = if self.current.len() != 0 {
+            Some(self.last_time_ns)
+        } else {
+            self.next_bucket().map(|(_, time)| time)
         };
-        if self.timers.is_empty() {
-            return non_timer;
+        match (non_timer, self.timers.first_key()) {
+            (Some(queued), Some(timer)) => Some(if timer.time_ns < queued {
+                timer.time_ns
+            } else {
+                queued
+            }),
+            (None, Some(timer)) => Some(timer.time_ns),
+            (queued, None) => queued,
         }
-        let timer = self.timers.first_key_value().map(|(key, _)| key.time_ns);
-        match (non_timer, timer) {
-            (Some(queued), Some(timer)) => Some(queued.min(timer)),
-            (queued, timer) => queued.or(timer),
-        }
+    }
+}
+
+impl RadixStorage for RadixFutureEvents {
+    #[inline(always)]
+    fn trailing_zeros(bits: u64) -> u32 {
+        bits.trailing_zeros()
     }
 
     /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
@@ -435,7 +592,7 @@ impl RadixFutureEvents {
                 if time_ns == new_last {
                     current.push(Pending(event));
                 } else {
-                    let dst = Self::bucket_index(time_ns, new_last);
+                    let dst = bucket_index(time_ns, new_last);
                     self.push_bucket(dst, event);
                 }
             }
@@ -448,7 +605,7 @@ impl RadixFutureEvents {
                 if time_ns == new_last {
                     current_count += 1;
                 } else {
-                    counts[Self::bucket_index(time_ns, new_last)] += 1;
+                    counts[bucket_index(time_ns, new_last)] += 1;
                 }
             }
             let mut keep_dst = None;
@@ -475,7 +632,7 @@ impl RadixFutureEvents {
                 if time_ns == new_last {
                     current.push(Pending(event));
                 } else {
-                    let dst = Self::bucket_index(time_ns, new_last);
+                    let dst = bucket_index(time_ns, new_last);
                     if Some(dst) == keep_dst {
                         drained[write] = event;
                         write += 1;
@@ -498,66 +655,24 @@ impl RadixFutureEvents {
         }
         self.current = BinaryHeap::from(current);
     }
-
+}
+impl RadixFutureEvents {
     /// Removes and returns the minimum pending event. A pending event with the same key, which is
     /// then the minimum, is a duplicate.
     #[inline]
     fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
         self.pop_hot()
     }
+}
 
-    /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
-    #[inline(always)]
-    fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
-        if self.current.is_empty() && self.non_empty != 0 {
-            let b = self.non_empty.trailing_zeros() as usize;
-            let min_t = self.bucket_min[b];
-            // Never advance `last_time_ns` past an earlier pending timer.
-            let timer_strictly_earlier = !self.timers.is_empty()
-                && self
-                    .timers
-                    .first_key_value()
-                    .is_some_and(|(timer, _)| timer.time_ns < min_t);
-            if !timer_strictly_earlier {
-                self.pull_next_bucket(b, min_t);
-            }
-        }
-
-        let from_timers = !self.timers.is_empty()
-            && self.timers.first_key_value().is_some_and(|(timer, _)| {
-                self.current
-                    .peek()
-                    .is_none_or(|pending| *timer < pending.0.key)
-            });
-        let event = if from_timers {
-            self.timers.pop_first().map(|(_, event)| event)
-        } else {
-            self.current.pop().map(|pending| pending.0)
-        };
-        let Some(event) = event else {
-            return Ok(None);
-        };
-        // Any pending duplicate shares `event.key.time_ns`, so it cannot sit in `buckets[0..64]`.
-        let duplicate = self
-            .current
-            .peek()
-            .is_some_and(|next| next.0.key == event.key)
-            || (!self.timers.is_empty()
-                && self
-                    .timers
-                    .first_key_value()
-                    .is_some_and(|(next, _)| *next == event.key));
-        if duplicate {
-            return Err(ExecutionError::DuplicateEventKey(event.key));
-        }
-        Ok(Some(event))
-    }
-
+impl<H, M: TimerSearch> RadixFutureEvents<H, M> {
     /// Removes the pending event that carries a superseded timer identity.
     fn remove_superseded_timer(&mut self, timer: SupersededTimer) -> Result<Event, ExecutionError> {
         remove_superseded_timer(&mut self.timers, timer)
     }
+}
 
+impl RadixFutureEvents {
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     ///
     /// Reuses the largest bucket's buffer and drops each other bucket as it drains so the drain

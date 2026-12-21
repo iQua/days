@@ -16,8 +16,8 @@ def peekKey (q : Layout) : Option EventKey :=
   | [], t :: _ => some t.key
   | a :: _, t :: _ => some (if t.key < a.key then t.key else a.key)
 
-/-- The small heap checks one minimum. The radix heap checks the two heads
-    separately. Its buckets cannot contain any event at the selected time. -/
+/-- The small-queue model checks one minimum. The shared Rust merge checks
+    both heads. The two tests agree after a minimum removal. -/
 def duplicate (q : Layout) (k : EventKey) : Bool :=
   if q.floor = none then decide (peekKey q = some k)
   else sameHead k q.heap || sameHead k q.timers
@@ -58,15 +58,19 @@ private theorem peekKey_iff (c : Choice q e next) :
         · exact same.symm.trans eq
         · exact EventKey.le_antisymm (eq ▸ EventKey.lt_implies_le lt) ha
 
+theorem duplicate_heads (c : Choice q e next) :
+    duplicate next e.key = (sameHead e.key next.heap || sameHead e.key next.timers) := by
+  apply Bool.eq_iff_iff.mpr
+  rw [Bool.or_eq_true]
+  unfold duplicate
+  split
+  · rw [decide_eq_true_eq, peekKey_iff c]
+  · rw [Bool.or_eq_true]
+
 theorem duplicate_iff (c : Choice q e next) :
     duplicate next e.key = true ↔ e.key ∈ next.contents.map Event.key := by
-  have heads : duplicate next e.key = true ↔
-      sameHead e.key next.heap ∨ sameHead e.key next.timers := by
-    unfold duplicate
-    split
-    · rw [decide_eq_true_eq, peekKey_iff c]
-    · rw [Bool.or_eq_true]
-  rw [heads, sameHead_iff _ _ c.shape.heap c.heap, sameHead_iff _ _ c.shape.timers c.timers]
+  rw [duplicate_heads c, Bool.or_eq_true, sameHead_iff _ _ c.shape.heap c.heap,
+    sameHead_iff _ _ c.shape.timers c.timers]
   simp only [Layout.contents, List.map_append, List.mem_append, List.mem_map]
   constructor
   · exact Or.imp_right Or.inl

@@ -104,12 +104,12 @@ CPU-1 and CPU-16 exercise the same backend.
   sequences, and the scheduler rows of other disciplines belong to their
   rows. The handler wiring is reviewed.
 - [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
-  counterexamples to the extracted heap ordering, promotion threshold,
-  radix index and timer predicates. The queue model refines canonical
-  pending events, including delayed duplicate diagnostics and cancellation.
-  Three connections remain open, covering the collection contracts and
-  adapters, the concrete FEL loops and the Scalar caller wiring. D1 remains
-  open.
+  counterexamples to the extracted loader, insertion, promotion, bucket
+  updates, peek, minimum pop and cancellation refinements. The proofs
+  require the heap, map, iterator, allocation and bit-scan contracts.
+  The radix pull still needs a buffer partition and cache contract.
+  Concrete adapters, the pull loop, final drain and caller wiring remain
+  outside the live proof. D1 remains open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

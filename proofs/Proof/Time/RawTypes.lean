@@ -313,9 +313,40 @@ structure event.Event where
 def event.is_same_time_tx_ready_continuation.closure := event.EventKey
 
 /-- [days_executor::fel::Pending]
-    Source: 'executor/src/fel.rs', lines 32:0-32:22 -/
+    Source: 'executor/src/fel.rs', lines 32:0-32:33 -/
 @[reducible]
 def fel.Pending := event.Event
+
+/-- Trait declaration: [days_executor::fel::PendingHeap]
+    Source: 'executor/src/fel.rs', lines 59:0-65:1 -/
+structure fel.PendingHeap (Self : Type _) where
+  len : Self → Result Std.Usize
+  into_vec : Self → Result (alloc.vec.Vec fel.Pending)
+  push : Self → fel.Pending → Result Self
+  first_key : Self → Result (Option event.EventKey)
+  pop : Self → Result ((Option fel.Pending) × Self)
+
+/-- Trait declaration: [days_executor::fel::TimerMap]
+    Source: 'executor/src/fel.rs', lines 90:0-94:1 -/
+structure fel.TimerMap (Self : Type _) where
+  insert : Self → event.EventKey → event.Event → Result ((Option
+    event.Event) × Self)
+  first_key : Self → Result (Option event.EventKey)
+  take_first : Self → Result ((Option event.Event) × Self)
+
+/-- [days_executor::fel::take_min::{closure}]
+    Source: 'executor/src/fel.rs', lines 124:19-124:38 -/
+@[reducible]
+def fel.take_min.closure (T0 : Type _) (T1 : Type _) := Unit
+
+/-- [days_executor::time::TimeError]
+    Source: 'executor/src/time.rs', lines 11:0-18:1
+    Visibility: public -/
+@[discriminant isize]
+inductive time.TimeError where
+| ZeroRate : time.TimeError
+| SerializationOverflow : time.TimeError
+| ArrivalOverflow : time.TimeError
 
 /-- [days_executor::model::NodeKind]
     Source: 'executor/src/model.rs', lines 13:0-16:1
@@ -324,6 +355,176 @@ def fel.Pending := event.Event
 inductive model.NodeKind where
 | Host : model.NodeKind
 | Switch : model.NodeKind
+
+/-- [days_executor::scalar::ExecutionError]
+    Source: 'executor/src/scalar.rs', lines 190:0-322:1
+    Visibility: public -/
+@[discriminant isize]
+inductive scalar.ExecutionError where
+| DuplicateEventKey : event.EventKey → scalar.ExecutionError
+| UnknownNode : event.NodeId → scalar.ExecutionError
+| InvalidStateSlot :
+  event.NodeId →
+  model.NodeKind →
+  Std.U32 →
+  scalar.ExecutionError
+| UnsupportedTransition :
+  event.NodeId →
+  model.NodeKind →
+  event.EventKind →
+  scalar.ExecutionError
+| UnknownLink : event.LinkId → scalar.ExecutionError
+| LinkSourceMismatch :
+  event.LinkId →
+  event.NodeId →
+  event.NodeId →
+  scalar.ExecutionError
+| UnknownPacket : event.PayloadId → scalar.ExecutionError
+| DuplicatePayload : event.PayloadId → scalar.ExecutionError
+| UnknownFlow : event.FlowId → scalar.ExecutionError
+| UnknownGenerator : event.NodeId → event.FlowId → scalar.ExecutionError
+| TimeoutOwnerMismatch :
+  event.PayloadId →
+  event.FlowId →
+  event.NodeId →
+  event.NodeId →
+  scalar.ExecutionError
+| UnexpectedGeneratorEmission :
+  event.NodeId →
+  event.FlowId →
+  event.PayloadId →
+  scalar.ExecutionError
+| MissingTcpSegment : event.FlowId → Std.U64 → scalar.ExecutionError
+| InconsistentTcpSegment :
+  event.FlowId →
+  Std.U64 →
+  Std.U64 →
+  Std.U64 →
+  scalar.ExecutionError
+| PayloadSequenceOverflow : event.NodeId → scalar.ExecutionError
+| GeneratorTimeOverflow : event.FlowId → scalar.ExecutionError
+| FlowRouteMiss : event.FlowId → event.NodeId → scalar.ExecutionError
+| MissingSwitchQueue :
+  event.NodeId →
+  Option event.LinkId →
+  scalar.ExecutionError
+| InvalidSchedulerState : event.NodeId → scalar.ExecutionError
+| MissingWfqFinishTag :
+  event.NodeId →
+  event.PayloadId →
+  scalar.ExecutionError
+| NonMonotoneWfqTime :
+  event.NodeId →
+  Std.U64 →
+  Std.U64 →
+  scalar.ExecutionError
+| HostAlreadyTransmitting : event.NodeId → scalar.ExecutionError
+| SwitchAlreadyTransmitting :
+  event.NodeId →
+  event.LinkId →
+  scalar.ExecutionError
+| UnexpectedTxComplete :
+  event.NodeId →
+  Option event.PayloadId →
+  event.PayloadId →
+  scalar.ExecutionError
+| CounterOverflow : event.NodeId → scalar.ExecutionError
+| OriginSequenceOverflow : event.NodeId → scalar.ExecutionError
+| NonPositiveLookahead : scalar.ExecutionError
+| RemoteEventBeforeHorizon :
+  event.EventKey →
+  Std.U128 →
+  scalar.ExecutionError
+| EventBelowHorizonAfterDrain :
+  event.EventKey →
+  Std.U128 →
+  scalar.ExecutionError
+| InvalidCpuConfig : Str → scalar.ExecutionError
+| WorkerFailed : Std.Usize → Std.U64 → scalar.ExecutionError
+| WorkerPanicked : Std.Usize → scalar.ExecutionError
+| WorkerChannelDisconnected : scalar.ExecutionError
+| OutboxCapacityExceeded : event.NodeId → Std.Usize → scalar.ExecutionError
+| NonMonotoneChild :
+  event.EventKey →
+  event.EventKey →
+  scalar.ExecutionError
+| NonMonotoneEventTime : Std.U64 → event.EventKey → scalar.ExecutionError
+| SupersededTimerMissing :
+  event.NodeId →
+  event.PayloadId →
+  Std.U64 →
+  scalar.ExecutionError
+| InconsistentRocePacket :
+  event.FlowId →
+  event.PayloadId →
+  scalar.ExecutionError
+| InvalidPartition : Str → scalar.ExecutionError
+| InvalidFrame : Str → scalar.ExecutionError
+| Time : time.TimeError → scalar.ExecutionError
+
+/-- [days_executor::fel::FutureEvents]
+    Source: 'executor/src/fel.rs', lines 154:0-159:1 -/
+structure fel.FutureEvents (H : Type _) (M : Type _) where
+  heap : H
+  timers : M
+
+/-- Trait declaration: [days_executor::scalar::TimerSearch]
+    Source: 'executor/src/scalar.rs', lines 1257:0-1265:1 -/
+structure scalar.TimerSearch (Self : Type _) where
+  first_matching : forall {T1 : Type} (coreopsfunctionFnPTupleEventBoolInst :
+    core.ops.function.Fn T1 event.Event Bool), Self → event.EventKey →
+    event.EventKey → T1 → Result (Option event.EventKey)
+  remove_key : Self → event.EventKey → Result ((Option event.Event) ×
+    Self)
+
+/-- [days_executor::scalar::SupersededTimer]
+    Source: 'executor/src/scalar.rs', lines 1225:0-1229:1 -/
+structure scalar.SupersededTimer where
+  target : event.NodeId
+  payload : event.PayloadId
+  deadline_ns : Std.U64
+
+/-- [days_executor::scalar::remove_superseded_timer::{closure}]
+    Source: 'executor/src/scalar.rs', lines 1298:38-1298:74 -/
+@[reducible]
+def scalar.remove_superseded_timer.closure (T0 : Type _) :=
+  scalar.SupersededTimer
+
+/-- [days_executor::fel::RadixFutureEvents]
+    Source: 'executor/src/fel.rs', lines 430:0-445:1 -/
+structure fel.RadixFutureEvents (H : Type _) (M : Type _) where
+  last_time_ns : Std.U64
+  current : H
+  buckets : Array (alloc.vec.Vec event.Event) 64#usize
+  bucket_min : Array Std.U64 64#usize
+  non_empty : Std.U64
+  timers : M
+
+/-- [days_executor::fel::ScalarFutureEvents]
+    Source: 'executor/src/fel.rs', lines 283:0-286:1 -/
+@[discriminant isize]
+inductive fel.ScalarFutureEvents (H : Type _) (M : Type _) where
+| Small : fel.FutureEvents H M → fel.ScalarFutureEvents H M
+| Radix : fel.RadixFutureEvents H M → fel.ScalarFutureEvents H M
+
+/-- Trait declaration: [days_executor::fel::RadixStorage]
+    Source: 'executor/src/fel.rs', lines 511:0-514:1 -/
+structure fel.RadixStorage (Self : Type _) where
+  trailing_zeros : Std.U64 → Result Std.U32
+  pull_next_bucket : Self → Std.Usize → Std.U64 → Result Self
+
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}]
+    Source: 'executor/src/fel.rs', lines 552:35-552:51 -/
+@[reducible]
+def fel.RadixFutureEvents.peek_min_time_ns.closure (H : Type _) (M : Type _) :=
+Unit
+
+/-- [days_executor::fel::{days_executor::fel::ScalarFutureEvents<H, M>}::peek_min_time_ns::{closure}]
+    Source: 'executor/src/fel.rs', lines 365:55-365:72 -/
+@[reducible]
+def fel.ScalarFutureEvents.peek_min_time_ns.closure (H : Type _) (M : Type _)
+  :=
+Unit
 
 /-- [days_executor::image::NodeDescriptor]
     Source: 'executor/src/image.rs', lines 19:0-24:1
@@ -775,15 +976,6 @@ def time.link_arrival_time_ns.closure := Std.U64
     Source: 'executor/src/time.rs', lines 50:35-50:71 -/
 @[reducible]
 def time.serialization_time_ns.closure := Unit
-
-/-- [days_executor::time::TimeError]
-    Source: 'executor/src/time.rs', lines 11:0-18:1
-    Visibility: public -/
-@[discriminant isize]
-inductive time.TimeError where
-| ZeroRate : time.TimeError
-| SerializationOverflow : time.TimeError
-| ArrivalOverflow : time.TimeError
 
 /-- [days_executor::image::RemoteChannel]
     Source: 'executor/src/image.rs', lines 1457:0-1465:1
@@ -1419,112 +1611,6 @@ def roce.RoceReceiverView.of.closure_1 := Unit
 @[reducible]
 def roce.RoceReceiverView.of.closure := Unit
 
-/-- [days_executor::scalar::ExecutionError]
-    Source: 'executor/src/scalar.rs', lines 190:0-322:1
-    Visibility: public -/
-@[discriminant isize]
-inductive scalar.ExecutionError where
-| DuplicateEventKey : event.EventKey → scalar.ExecutionError
-| UnknownNode : event.NodeId → scalar.ExecutionError
-| InvalidStateSlot :
-  event.NodeId →
-  model.NodeKind →
-  Std.U32 →
-  scalar.ExecutionError
-| UnsupportedTransition :
-  event.NodeId →
-  model.NodeKind →
-  event.EventKind →
-  scalar.ExecutionError
-| UnknownLink : event.LinkId → scalar.ExecutionError
-| LinkSourceMismatch :
-  event.LinkId →
-  event.NodeId →
-  event.NodeId →
-  scalar.ExecutionError
-| UnknownPacket : event.PayloadId → scalar.ExecutionError
-| DuplicatePayload : event.PayloadId → scalar.ExecutionError
-| UnknownFlow : event.FlowId → scalar.ExecutionError
-| UnknownGenerator : event.NodeId → event.FlowId → scalar.ExecutionError
-| TimeoutOwnerMismatch :
-  event.PayloadId →
-  event.FlowId →
-  event.NodeId →
-  event.NodeId →
-  scalar.ExecutionError
-| UnexpectedGeneratorEmission :
-  event.NodeId →
-  event.FlowId →
-  event.PayloadId →
-  scalar.ExecutionError
-| MissingTcpSegment : event.FlowId → Std.U64 → scalar.ExecutionError
-| InconsistentTcpSegment :
-  event.FlowId →
-  Std.U64 →
-  Std.U64 →
-  Std.U64 →
-  scalar.ExecutionError
-| PayloadSequenceOverflow : event.NodeId → scalar.ExecutionError
-| GeneratorTimeOverflow : event.FlowId → scalar.ExecutionError
-| FlowRouteMiss : event.FlowId → event.NodeId → scalar.ExecutionError
-| MissingSwitchQueue :
-  event.NodeId →
-  Option event.LinkId →
-  scalar.ExecutionError
-| InvalidSchedulerState : event.NodeId → scalar.ExecutionError
-| MissingWfqFinishTag :
-  event.NodeId →
-  event.PayloadId →
-  scalar.ExecutionError
-| NonMonotoneWfqTime :
-  event.NodeId →
-  Std.U64 →
-  Std.U64 →
-  scalar.ExecutionError
-| HostAlreadyTransmitting : event.NodeId → scalar.ExecutionError
-| SwitchAlreadyTransmitting :
-  event.NodeId →
-  event.LinkId →
-  scalar.ExecutionError
-| UnexpectedTxComplete :
-  event.NodeId →
-  Option event.PayloadId →
-  event.PayloadId →
-  scalar.ExecutionError
-| CounterOverflow : event.NodeId → scalar.ExecutionError
-| OriginSequenceOverflow : event.NodeId → scalar.ExecutionError
-| NonPositiveLookahead : scalar.ExecutionError
-| RemoteEventBeforeHorizon :
-  event.EventKey →
-  Std.U128 →
-  scalar.ExecutionError
-| EventBelowHorizonAfterDrain :
-  event.EventKey →
-  Std.U128 →
-  scalar.ExecutionError
-| InvalidCpuConfig : Str → scalar.ExecutionError
-| WorkerFailed : Std.Usize → Std.U64 → scalar.ExecutionError
-| WorkerPanicked : Std.Usize → scalar.ExecutionError
-| WorkerChannelDisconnected : scalar.ExecutionError
-| OutboxCapacityExceeded : event.NodeId → Std.Usize → scalar.ExecutionError
-| NonMonotoneChild :
-  event.EventKey →
-  event.EventKey →
-  scalar.ExecutionError
-| NonMonotoneEventTime : Std.U64 → event.EventKey → scalar.ExecutionError
-| SupersededTimerMissing :
-  event.NodeId →
-  event.PayloadId →
-  Std.U64 →
-  scalar.ExecutionError
-| InconsistentRocePacket :
-  event.FlowId →
-  event.PayloadId →
-  scalar.ExecutionError
-| InvalidPartition : Str → scalar.ExecutionError
-| InvalidFrame : Str → scalar.ExecutionError
-| Time : time.TimeError → scalar.ExecutionError
-
 /-- Trait declaration: [days_executor::scalar::pfc::reception::Parked]
     Source: 'executor/src/scalar/pfc/reception.rs', lines 42:0-46:1 -/
 structure scalar.pfc.reception.Parked (Self : Type _) where
@@ -1548,7 +1634,7 @@ structure scalar.credit.Admission where
   wake : scalar.credit.Wake
 
 /-- [days_executor::scalar::QueueAdmissionAction]
-    Source: 'executor/src/scalar.rs', lines 2889:0-2893:1 -/
+    Source: 'executor/src/scalar.rs', lines 2918:0-2922:1 -/
 @[discriminant isize]
 inductive scalar.QueueAdmissionAction where
 | Enqueue : scalar.QueueAdmissionAction
@@ -1556,7 +1642,7 @@ inductive scalar.QueueAdmissionAction where
 | Drop : scalar.QueueAdmissionAction
 
 /-- [days_executor::scalar::CreditReturnPlan]
-    Source: 'executor/src/scalar.rs', lines 1330:0-1334:1 -/
+    Source: 'executor/src/scalar.rs', lines 1359:0-1363:1 -/
 structure scalar.CreditReturnPlan where
   channel_index : Std.U32
   flow : event.FlowId
@@ -1571,7 +1657,7 @@ structure scalar.pfc.host.Queue (Self : Type _) where
   remove : Self → Std.Usize → Result ((Option event.PayloadId) × Self)
 
 /-- [days_executor::scalar::ChildEmission]
-    Source: 'executor/src/scalar.rs', lines 1315:0-1320:1 -/
+    Source: 'executor/src/scalar.rs', lines 1344:0-1349:1 -/
 structure scalar.ChildEmission where
   target : event.NodeId
   kind : event.EventKind
@@ -1599,7 +1685,7 @@ structure scalar.dcqcn.Tick where
   terminal : Bool
 
 /-- [days_executor::scalar::paced_packet_cost::{closure}]
-    Source: 'executor/src/scalar.rs', lines 2858:18-2858:48 -/
+    Source: 'executor/src/scalar.rs', lines 2887:18-2887:48 -/
 @[reducible]
 def scalar.paced_packet_cost.closure := Std.U128
 
@@ -1616,7 +1702,7 @@ structure scalar.source.Successor where
   terminal : Bool
 
 /-- [days_executor::scalar::dcqcn_tick_status::{closure}]
-    Source: 'executor/src/scalar.rs', lines 2829:21-2829:44 -/
+    Source: 'executor/src/scalar.rs', lines 2858:21-2858:44 -/
 @[reducible]
 def scalar.dcqcn_tick_status.closure := Std.U128
 
@@ -1641,7 +1727,7 @@ structure scalar.pfc.egress.PortState (C : Type _) where
   busy : Option event.PayloadId
 
 /-- [days_executor::scalar::PfcFramePlan]
-    Source: 'executor/src/scalar.rs', lines 1323:0-1327:1 -/
+    Source: 'executor/src/scalar.rs', lines 1352:0-1356:1 -/
 structure scalar.PfcFramePlan where
   channel_index : Std.U32
   flow : event.FlowId
@@ -1684,7 +1770,7 @@ structure scalar.pfc.order.Lane (Self : Type _) where
   slices : Self → Result ((Slice Std.U64) × (Slice Std.U64))
 
 /-- [days_executor::scalar::PfcSelection]
-    Source: 'executor/src/scalar.rs', lines 1363:0-1368:1 -/
+    Source: 'executor/src/scalar.rs', lines 1392:0-1397:1 -/
 structure scalar.PfcSelection where
   position : Std.Usize
   packet : image.PacketDescriptor
@@ -1767,12 +1853,12 @@ def scalar.pfc.Response.finish.closure :=
   image.FlowGeneratorState × Std.U8 × image.RoceGenerator
 
 /-- [days_executor::scalar::roce_sender_record::{closure#1}]
-    Source: 'executor/src/scalar.rs', lines 3357:37-3357:60 -/
+    Source: 'executor/src/scalar.rs', lines 3399:37-3399:60 -/
 @[reducible]
 def scalar.roce_sender_record.closure_1 := Unit
 
 /-- [days_executor::scalar::roce_sender_record::{closure}]
-    Source: 'executor/src/scalar.rs', lines 3356:44-3356:74 -/
+    Source: 'executor/src/scalar.rs', lines 3398:44-3398:74 -/
 @[reducible]
 def scalar.roce_sender_record.closure := Unit
 
@@ -1997,7 +2083,7 @@ structure scalar.queue.Waiting (Self : Type _) where
   put : Self → Std.Usize → event.PayloadId → Result Self
 
 /-- [days_executor::scalar::ecn_ramp_action::{closure}]
-    Source: 'executor/src/scalar.rs', lines 2966:8-2966:69 -/
+    Source: 'executor/src/scalar.rs', lines 2995:8-2995:69 -/
 def scalar.ecn_ramp_action.closure := Std.U64 × Std.U64 × Std.U64 × Std.U64
 
 /-- [days_executor::scalar::queue::arrive::{closure}]
@@ -2022,7 +2108,7 @@ structure scalar.AqmTransitionRecord where
   action : scalar.AqmTransitionAction
 
 /-- [days_executor::scalar::ResidentPacket]
-    Source: 'executor/src/scalar.rs', lines 1281:0-1286:1 -/
+    Source: 'executor/src/scalar.rs', lines 1310:0-1315:1 -/
 structure scalar.ResidentPacket where
   descriptor : image.PacketDescriptor
   source_time_ns : Option Std.U64
@@ -2182,7 +2268,7 @@ structure scalar.PendingCollectiveProgress where
   completion : scalar.CompletionSignal
 
 /-- [days_executor::scalar::TcpSendPlan]
-    Source: 'executor/src/scalar.rs', lines 1521:0-1524:1 -/
+    Source: 'executor/src/scalar.rs', lines 1550:0-1553:1 -/
 structure scalar.TcpSendPlan where
   packets : alloc.vec.Vec image.PacketDescriptor
   timer : Option image.TcpTimerState
@@ -2303,13 +2389,6 @@ structure tcp_ledger.Flows (Self : Type _) (Self_Queue : Type _) where
   queue_or_default : Self → event.FlowId → Result (Self_Queue ×
     (Self_Queue → Self))
   remove_flow : Self → event.FlowId → Result Self
-
-/-- [days_executor::scalar::SupersededTimer]
-    Source: 'executor/src/scalar.rs', lines 1225:0-1229:1 -/
-structure scalar.SupersededTimer where
-  target : event.NodeId
-  payload : event.PayloadId
-  deadline_ns : Std.U64
 
 /-- [days_executor::scalar::tcp::Source]
     Source: 'executor/src/scalar/tcp.rs', lines 383:0-388:1 -/
