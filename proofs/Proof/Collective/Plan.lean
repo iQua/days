@@ -251,8 +251,8 @@ def Describes (Q : List Group) (named : Nat → Bool) (count : Nat) (nm : Nat �
     (af : Nat → Slice String) : Prop :=
   Q.length = count ∧ ∀ g < count, ∃ q, Q[g]? = some q ∧
     nm g = (if named g then some q.name else none) ∧
-    ulist (hs g).val = q.hosts ∧ (af g).val = q.after ∧ (al g).isSome = !q.isCompute ∧
-    q.starts = q.hosts.take (startCount (al g) (hs g).val.length)
+    ulist (hs g).val = q.entryHosts ∧ (af g).val = q.after ∧ (al g).isSome = !q.isCompute ∧
+    q.starts = q.entryHosts.take (startCount (al g) (hs g).val.length)
 
 /-- The specification plan: the named groups, in order. Only they can be listed. -/
 def namedOf (Q : List Group) (named : Nat → Bool) : Plan :=

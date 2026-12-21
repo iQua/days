@@ -2,7 +2,7 @@
 -- [days_executor]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 1b2cd9556bb5745847891cbd0edbf4fe399c0b5242cd7a46f57df4754f29c206
+-- SHA-256 before sharing types 64f4ce846dca5551a8d03516c892d99e88caf4f40e8d7be62d75e8a330355f29
 public import Proof.Time.RawTypes
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
@@ -35,15 +35,15 @@ def event.NodeId := Std.U64
 def event.FlowId := Std.U64
 
 /-- [days_executor::image::CollectiveAlgorithm]
-    Source: 'executor/src/image.rs', lines 670:0-689:1
+    Source: 'executor/src/image.rs', lines 670:0-691:1
     Visibility: public -/
 abbrev image.CollectiveAlgorithm := RustTime.image.CollectiveAlgorithm
 namespace image.CollectiveAlgorithm
-export RustTime.image.CollectiveAlgorithm (RingAllReduce AllGather ReduceScatter AllToAll SendRecv TreeAllReduce RecursiveAllReduce RecursiveReduceScatter RecursiveAllGather HierarchicalAllReduce)
+export RustTime.image.CollectiveAlgorithm (RingAllReduce AllGather ReduceScatter AllToAll SendRecv TreeAllReduce RecursiveAllReduce RecursiveReduceScatter RecursiveAllGather HierarchicalAllReduce Broadcast)
 end image.CollectiveAlgorithm
 
 /-- [days_executor::image::CollectivePhase]
-    Source: 'executor/src/image.rs', lines 694:0-705:1
+    Source: 'executor/src/image.rs', lines 696:0-707:1
     Visibility: public -/
 abbrev image.CollectivePhase := RustTime.image.CollectivePhase
 namespace image.CollectivePhase
@@ -51,7 +51,7 @@ export RustTime.image.CollectivePhase (ReduceScatter AllGather AllToAll SendRecv
 end image.CollectivePhase
 
 /-- [days_executor::image::CollectiveChunkPolicy]
-    Source: 'executor/src/image.rs', lines 710:0-717:1
+    Source: 'executor/src/image.rs', lines 712:0-719:1
     Visibility: public -/
 abbrev image.CollectiveChunkPolicy := RustTime.image.CollectiveChunkPolicy
 namespace image.CollectiveChunkPolicy
@@ -59,15 +59,15 @@ export RustTime.image.CollectiveChunkPolicy (EqualRemainderLast UniformFloor See
 end image.CollectiveChunkPolicy
 
 /-- [days_executor::image::CollectiveChannelPolicy]
-    Source: 'executor/src/image.rs', lines 722:0-736:1
+    Source: 'executor/src/image.rs', lines 724:0-740:1
     Visibility: public -/
 abbrev image.CollectiveChannelPolicy := RustTime.image.CollectiveChannelPolicy
 namespace image.CollectiveChannelPolicy
-export RustTime.image.CollectiveChannelPolicy (RingNext Channels AllPairs Pair Tree Recursive Hierarchy)
+export RustTime.image.CollectiveChannelPolicy (RingNext Channels AllPairs Pair Tree Recursive Hierarchy Broadcast)
 end image.CollectiveChannelPolicy
 
 /-- [days_executor::image::StagePredecessors]
-    Source: 'executor/src/image.rs', lines 747:0-755:1
+    Source: 'executor/src/image.rs', lines 751:0-759:1
     Visibility: public -/
 abbrev image.StagePredecessors := RustTime.image.StagePredecessors
 namespace image.StagePredecessors
@@ -75,7 +75,7 @@ export RustTime.image.StagePredecessors (None One Join)
 end image.StagePredecessors
 
 /-- [days_executor::image::StageDependencies]
-    Source: 'executor/src/image.rs', lines 810:0-820:1
+    Source: 'executor/src/image.rs', lines 814:0-824:1
     Visibility: public -/
 structure image.StageDependencies where
   «local» : image.StagePredecessors
@@ -85,7 +85,7 @@ structure image.StageDependencies where
   local_completed : Std.U32
 
 /-- [days_executor::image::CollectiveStageIdentity]
-    Source: 'executor/src/image.rs', lines 845:0-861:1
+    Source: 'executor/src/image.rs', lines 849:0-865:1
     Visibility: public -/
 structure image.CollectiveStageIdentity where
   collective_id : Std.U64

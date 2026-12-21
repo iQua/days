@@ -177,7 +177,7 @@ mutate_case "root-gate-phase" "$chain" \
 # A root with nothing to wait for, logged with its local prerequisite complete from the start.
 mutate_case "ungated-root" "$chain" \
   'NR == 2 { $column["local_predecessors"] = ""; $column["local_required"] = 0; $column["before_local_complete"] = 1 }' \
-  'REJECT: line 2: a root stage is logged only when a compute stage gates it'
+  'REJECT: line 2: a root stage requires a local gate or a broadcast delivery'
 # The gate is flow 6, a 1,000-byte stage of the root's own collective, completed by its ACK.
 mutate_case "root-gate-inside-collective" "$chain" \
   'NR == 2 { $column["local_predecessors"] = 6; $column["cause_flow_id"] = 6; $column["cause_total_bytes"] = 1000; $column["cause_kind"] = "tcp"; $column["cause_target_node"] = 1; $column["event_phase"] = 0 }' \

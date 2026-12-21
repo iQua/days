@@ -699,6 +699,7 @@ pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static 
         crate::CollectiveChannelPolicy::Tree => "tree",
         crate::CollectiveChannelPolicy::Recursive => "recursive",
         crate::CollectiveChannelPolicy::Hierarchy => "hierarchy",
+        crate::CollectiveChannelPolicy::Broadcast => "broadcast",
     }
 }
 
@@ -730,6 +731,7 @@ pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static st
         CollectiveAlgorithm::RecursiveReduceScatter => "recursive_reduce_scatter",
         CollectiveAlgorithm::RecursiveAllGather => "recursive_allgather",
         CollectiveAlgorithm::HierarchicalAllReduce => "hierarchical_allreduce",
+        CollectiveAlgorithm::Broadcast => "broadcast",
     }
 }
 
