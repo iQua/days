@@ -1,9 +1,7 @@
 imports = [
   "Proof.Dispatch.Witness",
-  "Proof.Dispatch.Projection",
-  "Proof.Dispatch.Switch",
+  "Proof.Dispatch.RecordedCut",
   "Proof.Dispatch.Requests",
-  "Proof.Dispatch.Trace",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -58,6 +56,16 @@ results = [
   "DispatchProof.Host.ready",
   "DispatchProof.service_decision",
   "DispatchProof.switch_head",
+  "DispatchProof.Egress.started",
+  "DispatchProof.Egress.finished",
+  "DispatchProof.Plain.ServiceCalls.sent",
+  "DispatchProof.Plain.returned",
+  "DispatchProof.Plain.effects",
+  "DispatchProof.Plain.laws",
+  "DispatchProof.Plain.observations",
+  "DispatchProof.Plain.tick",
+  "DispatchProof.Plain.idle",
+  "DispatchProof.Plain.invoke",
   "DispatchProof.exact_batch",
   "DispatchProof.tcp_issue",
   "DispatchProof.stage_notify",
@@ -79,7 +87,9 @@ results = [
   "DispatchProof.Tcp.service_pair",
   "DispatchProof.Tcp.channel_created",
   "DispatchProof.Tcp.laws",
+  "DispatchProof.Tcp.route",
   "DispatchProof.Tcp.initial_rep",
   "DispatchProof.Tcp.two_calls",
   "DispatchProof.Tcp.tcp_projection",
+  "DispatchProof.Tcp.recorded_cut",
 ]

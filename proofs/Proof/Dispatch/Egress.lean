@@ -1,0 +1,173 @@
+import Proof.Dispatch.Switch
+import Proof.Dispatch.Records
+
+/-! # Ownership and mark changes of a plain FIFO port
+
+A ready event releases its own hold and the selected queue hold. It
+commits the selected packet irrespective of the wake payload. A later
+completion releases its own hold and the committed hold. The caller
+supplies the private protocol updates and the flat FIFO projection.
+-/
+
+namespace DispatchProof.Egress
+
+open DaysExecutor DispatchSpec EventProof ServiceProof
+open Aeneas.Std (U64)
+open Aeneas.Std.Result
+
+variable {S : StateFamily} (image : SimulationImage S) (n : NodeDescriptor)
+
+private theorem distinct (p q : Nat) :
+    ownedQueueReference image n.id p ≠ ownedInServiceReference image n.id q := by
+  intro same
+  cases congrArg OwnedPacketReference.owner same
+
+private theorem queued (q : List Nat) (unique : q.Nodup) :
+    (q.map (ownedQueueReference image n.id)).Nodup := by
+  apply unique.map
+  intro a b h
+  cases congrArg OwnedPacketReference.owner h
+  rfl
+
+private theorem exchange (xs : List OwnedPacketReference) (a b : OwnedPacketReference)
+    (different : a ≠ b) :
+    [a].Perm (listBagDifference (a :: xs) (xs ++ [b])) ∧
+    [b].Perm (listBagDifference (xs ++ [b]) (a :: xs)) := by
+  constructor <;> rw [List.perm_iff_count] <;> intro x <;>
+    rw [count_listBagDifference] <;>
+    simp only [List.count_cons, List.count_append, List.count_nil, beq_iff_eq]
+  all_goals split <;> split <;> first | omega | grind
+
+private theorem no_timer (e : Event) (input : RoleState S n.kind) (r : TransitionResult S n.kind)
+    (plain : e.kind ≠ .remoteArrival) (none : r.supersededTimer = Option.none)
+    (pending : List Event) : TimerUpdateValid image n e input r pending := by
+  simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
+
+def startFrame (old new : S n.kind) (rest marks : List Nat) (s : Service) (d a next : U64) :
+    Frame S :=
+  let e := wire s.parent false
+  let p := s.payload.val
+  ⟨n, e, ⟨old, p :: rest, [], marks⟩,
+    { nextState := ⟨new, rest, [p], marks⟩
+      children := (servicePair s d a next).map Recorded.wire
+      packetReferenceIncrements := [ownedInServiceReference image n.id p]
+      packetReferenceConsumptions := [ownedEventReference image e, ownedQueueReference image n.id p]
+      summaryDelta := RunSummary.zero
+      observedPackets := [], arrivals := [], departures := []
+      decisions := [⟨n.id, e.key, p, true⟩] }⟩
+
+/-- Discharge the six effect obligations for an idle port starting its
+    head. The only channel needed is the delivery's service lane. -/
+theorem started (old new : S n.kind) (rest marks : List Nat) (s : Service)
+    {before out : Children} {d a next last minimum : U64} {channel : RustTime.image.RemoteChannel}
+    (sent : Sent s before d a next last out)
+    (ready : s.parent.kind = .TxReady) (owner : n.id = s.parent.target.val)
+    (unique : rest.Nodup)
+    (valid : LocalMarksValid image (⟨old, s.payload.val :: rest, [], marks⟩ : RoleState S n.kind))
+    (snapshot : marks.contains s.payload.val = s.marked)
+    (create : RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum =
+      ok (.Ok channel))
+    (declared : TimeProof.link s.link ∈ image.links)
+    (source : s.link.source = s.parent.target)
+    (bytes : image.payloadBytes s.payload.val = s.bytes.val)
+    (lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service)
+    (present : TimeProof.serviceChannel channel ∈ image.channels)
+    (size : minimum.val ≤ s.bytes.val) (machine : MachineState S) :
+    let f := startFrame image n old new rest marks s d a next
+    Effects image machine f ∧ ServiceDecisionChildrenMatch image f.result := by
+  intro f
+  have parent : f.parent.kind = .txReady := congrArg kind ready
+  obtain ⟨remove, add⟩ := exchange (rest.map (ownedQueueReference image n.id)) _ _
+    (distinct image n s.payload.val s.payload.val)
+  have updated : LocalMarksValid image f.result.nextState := by
+    refine ⟨valid.1, fun p hp => ⟨?_, (valid.2 p hp).2⟩⟩
+    have mem := (valid.2 p hp).1
+    simpa [f, startFrame, RoleState.wireCopies, or_comm] using mem
+  refine ⟨⟨?_, ?_, ?_, no_timer image n f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩,
+    (service_decision s d a next image lane f.result rfl).mpr rfl⟩
+  · rw [eventPacketReferences, parent]
+    simpa [f, startFrame, stateReferenceConsumptions, ownedRoleStateReferences] using
+      remove.cons (ownedEventReference image f.parent)
+  · simpa [ReferenceIncrementsValid, f, startFrame, stateReferenceIncrements,
+      ownedRoleStateReferences] using add
+  · simp only [f, startFrame, ownedRoleStateReferences, List.map_singleton]
+    refine List.nodup_append.mpr ⟨queued image n rest unique, by simp, ?_⟩
+    intro r hr t ht
+    obtain ⟨p, _, rfl⟩ := List.mem_map.mp hr
+    obtain rfl := List.mem_singleton.mp ht
+    exact distinct image n p s.payload.val
+  · refine ⟨by intro h; contradiction, by simp [parent], valid, updated,
+      ?_, ?_, service_marks f.input s d a next snapshot, by simp [f, startFrame]⟩
+    · intro p _ h
+      simpa [f, startFrame, incomingMark, wire] using h
+    · intro p hp
+      exact .inl (by simp [f, startFrame, incomingMark, wire, show p ∈ marks from hp])
+  · exact (service_batch sent none (.nil ..) create image false declared source bytes lane
+      present size n owner f.result rfl (by simp)).2.2.2.2
+
+def finishFrame (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
+    (seq : U64) (reserve mark : Bool) : Frame S :=
+  let e := wire a mark
+  let p := a.payload.val
+  let packet := image.packetIdentity p
+  ⟨n, e, ⟨old, rest, [p], marks⟩,
+    { nextState := ⟨new, rest, [], marks.filter (· != p)⟩
+      children := if reserve then [(Host.wake a seq).wire] else []
+      packetReferenceIncrements := []
+      packetReferenceConsumptions := [ownedEventReference image e, ownedInServiceReference image n.id p]
+      summaryDelta := Trace.departed packet.sizeBytes
+      observedPackets := [packet.toDescriptor mark]
+      departures := [⟨e.key, p, e.key.timeNs⟩], arrivals := [], decisions := [] }⟩
+
+/-- Completing the committed packet clears just its local CE bit. Its
+    departure retains that bit. A same-time wake has no CE or remote lane. -/
+theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
+    (seq : U64) (reserve mark : Bool)
+    (done : a.kind = .TxComplete) (owner : n.id = a.target.val)
+    (unique : rest.Nodup) (absent : a.payload.val ∉ rest)
+    (valid : LocalMarksValid image (⟨old, rest, [a.payload.val], marks⟩ : RoleState S n.kind))
+    (snapshot : marks.contains a.payload.val = mark)
+    (id : (image.packetIdentity a.payload.val).id = a.payload.val)
+    (machine : MachineState S) :
+    Effects image machine (finishFrame image n old new rest marks a seq reserve mark) := by
+  let f := finishFrame image n old new rest marks a seq reserve mark
+  have parent : f.parent.kind = .txComplete := congrArg kind done
+  have updated : LocalMarksValid image f.result.nextState := by
+    refine ⟨valid.1.filter _, ?_⟩
+    intro p hp
+    obtain ⟨mem, ne⟩ := List.mem_filter.mp hp
+    have seen := (valid.2 p mem).1
+    refine ⟨?_, (valid.2 p mem).2⟩
+    simpa [f, finishFrame, RoleState.wireCopies, show p ≠ a.payload.val from bne_iff_ne.mp ne] using seen
+  change Effects image machine f
+  refine ⟨?_, ?_, ?_, no_timer image n f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
+  · rw [eventPacketReferences, parent]
+    simp only [f, finishFrame, stateReferenceConsumptions, ownedRoleStateReferences, List.map_nil,
+      List.map_singleton, List.append_nil, List.perm_iff_count]
+    intro r
+    simp [count_listBagDifference, List.count_cons]
+  · simp only [f, finishFrame, ReferenceIncrementsValid, stateReferenceIncrements,
+      ownedRoleStateReferences, List.map_nil, List.map_singleton, List.append_nil,
+      List.perm_iff_count]
+    intro r
+    simp [count_listBagDifference, List.count_cons]
+  · simpa [f, finishFrame, ownedRoleStateReferences] using queued image n rest unique
+  · refine ⟨?_, fun _ => snapshot.symm, valid, updated, ?_, ?_, ?_, ?_⟩
+    · intro hm
+      have seen : a.payload.val ∈ marks := List.contains_iff_mem.mp (snapshot.trans hm)
+      exact ⟨(valid.2 _ seen).2, .inr (.inr parent)⟩
+    · intro p hp h
+      have diff : p ≠ a.payload.val := fun eq => absent (eq ▸
+        (show p ∈ rest by simpa [f, finishFrame, RoleState.wireCopies] using hp))
+      simp [f, finishFrame, incomingMark, wire, Ne.symm diff] at h
+      simp [f, finishFrame, h, diff]
+    · intro p hp
+      have seen : p ∈ marks := (List.mem_filter.mp hp).1
+      exact .inl (by simp [f, finishFrame, incomingMark, seen])
+    · cases reserve <;> simp [f, finishFrame, Host.wake, Recorded.wire, wire, emittedMark, kind]
+    · simp [f, finishFrame, PacketIdentity.toDescriptor, observedMark, incomingMark, wire, id]
+      exact fun h => snapshot.symm.trans (List.contains_iff_mem.mpr h)
+  · cases reserve <;>
+      simp [RemoteChildrenCertified, f, finishFrame, Host.wake, Recorded.wire, wire, owner]
+
+end DispatchProof.Egress

@@ -38,6 +38,27 @@ nine branches of the production dispatcher.
   a successful lookup of the link and descriptor, word bounds, a
   nonzero link rate and size, and the supplied target. The switch
   also needs the scheduler's check to accept the selected packet.
+- [Egress.lean](Egress.lean) checks the release of the pending event
+  and queue hold at selection, acquisition of the in-service hold,
+  release on completion and the local CE updates. Completion removes
+  its mark locally while retaining it in the observed descriptor.
+  These use a distinct remaining queue, a legal mark list, a local
+  snapshot and, on completion, absence of the departing ID from the
+  queue. [Plain.lean](Plain.lean) binds a projected host to the
+  extracted FIFO ready, completion and emission calls for a contiguous
+  view of the deque. It covers an empty wake, a newly selected head
+  and completion with or without a wake. `invoke` constructs the
+  dispatch, insertion and resulting representation from the checked
+  queue calls, raw port operation, cursor, marks and space. For this
+  projection `effects`, `laws` and `observations` establish the six
+  effect obligations, descriptor and child-target correctness, and
+  observation keys. The image still supplies unique node IDs and the
+  payload oracle. The handler supplies the actual link, declared next
+  LP and service channel. Valid timing, positive packet size, available
+  sequence numbers and successful departure are required. Its private
+  state is just the wake flag and departure count. The cursor and
+  routing choices come from the caller. This partial relation alone
+  does not give determinism or reachable progress for F1–F5.
 - [Requests.lean](Requests.lean) uses the TCP, Stage and Credit
   results on actual emission paths. TCP issue on an empty vector
   emits an optional later timeout then an optional same-time wake
@@ -124,8 +145,11 @@ nine branches of the production dispatcher.
    LP stores and the six projected fields.
 4. The control skeleton matches `run_scalar_event_loop::<true>` by
    review. The Rust loop, callback, role arenas, ordered drain,
-   checkpoint reconstruction, companion trace encodings and diagnostic planes
-   are not extracted end to end. CPU workers and device backends remain
+   checkpoint reconstruction, companion trace encodings and diagnostic
+   planes are not extracted end to end. The pinned translator rejects
+   the early return in `packet_hop_at`, nested borrows in
+   `packet_incoming_link_at` and the lifetime of the lookup fallback's
+   `Iterator::find`. CPU workers and device backends remain
    under complete-state comparisons. No extra axiom is introduced.
 
 ## Executable checks
@@ -147,6 +171,9 @@ dispatches through the guard at 118 ns, retains the timer and both
 remote holds, and checks the recorded departure, ownership transfer,
 actual channel and the three parent-child edges. The projection
 renumbers the peer's arena slot, starts the observation totals at zero
-and abstracts away all other LPs. It gives no independence proof for
-the omitted same-time work. `./proofs/mutate-fel.sh scatter` checks the
+and abstracts away all other LPs. [RecordedCut.lean](RecordedCut.lean)
+applies the Full log theorem to the same two frames. It uses Q's
+contract model of the record sink for any TCP data header with the
+captured identity, size and CE bit. The projection gives no independence
+proof for the omitted same-time work. `./proofs/mutate-fel.sh scatter` checks the
 response to a reversed scatter destination test.

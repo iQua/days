@@ -1,5 +1,5 @@
 import Proof.Dispatch.Capture
-import Proof.Dispatch.Run
+import Proof.Dispatch.Plain
 
 /-! # Two consecutive dispatches in the TCP cut's host-0 projection
 
@@ -15,11 +15,9 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof ServiceProof
 open DispatchSpec FelProof FelProof.Live Lists FelProof.Witness
 open PfcControl PhysicalQueue Reception
 
-abbrev Ports : StateFamily := fun _ => Bool × Nat
+open Plain (Ports port)
 def source : NodeDescriptor := ⟨0, .host, 0⟩
 def peer : NodeDescriptor := ⟨19, .switch, 0⟩
-def port {k : NodeKind} (q busy : List Nat) (wake : Bool) (departed : Nat) : RoleState Ports k :=
-  ⟨(wake, departed), q, busy, []⟩
 def packet (p : Nat) : PacketIdentity := ⟨p, 0, 1460, .data⟩
 def old := FelProof.Witness.timeout 0
 def initial := [tx 0, remote 0, old]
@@ -47,50 +45,17 @@ def firstState : MachineState Ports :=
     nextOriginSeq := network.initialNextOriginSeq
     allocatedKeys := initial.map Event.key, emissions := [] }
 
-def completed : TransitionResult Ports .host :=
-  { nextState := port [96] [] true 1, children := [wire ready false]
-    packetReferenceIncrements := []
-    packetReferenceConsumptions :=
-      [ownedEventReference network (tx 0), ownedInServiceReference network 0 0]
-    summaryDelta := { RunSummary.zero with departedPackets := 1, departedBytes := 1460 }
-    observedPackets := [(packet 0).toDescriptor false], arrivals := []
-    departures := [⟨(tx 0).key, 0, 117⟩], decisions := [] }
-
-def served : TransitionResult Ports .host :=
-  { nextState := port [] [96] false 1, children := [nextTx 0, nextArrival 0]
-    packetReferenceIncrements := [ownedInServiceReference network 0 96]
-    packetReferenceConsumptions :=
-      [ownedEventReference network (wire ready false), ownedQueueReference network 0 96]
-    summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := []
-    decisions := [⟨0, (wire ready false).key, 96, true⟩] }
+def completionFrame : Frame Ports :=
+  Egress.finishFrame network source (false, 0) (true, 1) [96] [] parent 5#u64 true false
+def serviceFrame : Frame Ports :=
+  Egress.startFrame network source (true, 1) (false, 1) [] [] send 234#u64 1234#u64 7#u64
+def completed : TransitionResult Ports .host := completionFrame.result
+def served : TransitionResult Ports .host := serviceFrame.result
 
 def secondState := materializeScalarResult network source (tx 0) completed firstState
 def finalState := materializeScalarResult network source (wire ready false) served secondState
-def completionFrame : Frame Ports := ⟨source, tx 0, port [96] [0] false 0, completed⟩
-def serviceFrame : Frame Ports := ⟨source, wire ready false, port [96] [] true 1, served⟩
 
-/-- The two observed role calls. The sequence, service payload, timer
-    request and successful emission are part of each body. -/
-inductive Fired : model.TransitionHandler → (n : NodeDescriptor) → Raw → Bool →
-    RoleState Ports n.kind → U64 → List Recorded → Option scalar.SupersededTimer →
-    TransitionResult Ports n.kind → Prop
-  | complete {out}
-      (reserve : scalar.pfc.host.complete ops OrderedSet.ops read flows parent waiting
-        (some parent.payload) false 0#u64 none [] [] = ok (.Ok true, none, true, 1#u64))
-      (send : scalar.pfc.host.Completion.issue true parent (.Ok ()) 5#u64 blank =
-        ok (.Ok (), 6#u64, out)) :
-      Fired .HostTxComplete source parent false (port [96] [0] false 0) 5#u64
-        [Host.wake parent 5#u64] none completed
-  | serve {rest out}
-      (head : scalar.pfc.host.ready ops OrderedSet.ops read flows ready.target line.id
-        waiting none true none [] [] = ok (.Ok (some (line.id, send.payload)),
-          rest, some send.payload, false, none))
-      (dequeued : rest.val = [])
-      (time : Sent send blank 234#u64 1234#u64 7#u64 8#u64 out)
-      (emit : scalar.pfc.egress.Suffix.emit (.Service send.payload 234#u64 1234#u64 (.Ok send.target))
-        ready 6#u64 blank = ok (.Ok (), 8#u64, out)) :
-      Fired .HostTxReady source ready false (port [96] [] true 1) 6#u64
-        (send.pair 234#u64 1234#u64 7#u64) none served
+abbrev Fired := Plain.Fired network
 
 private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports k e) := by
   cases k <;> cases e <;> unfold roleSupports <;> infer_instance
@@ -117,22 +82,12 @@ theorem channel_created :
   exact ⟨rfl, created line send.target 1#u64 1001#u64 (by decide)
     (by change 1 ≤ U64.max; scalar_tac) (by change 1001 ≤ U64.max; scalar_tac) (by decide)⟩
 
-theorem laws : Laws network Fired := by
-  refine ⟨by unfold UniqueNodeIds; decide, fun _ => ⟨rfl, rfl⟩, ?_, ?_⟩
-  · rintro n e s r ⟨a, mark, b, rfl, h⟩
-    have called := h.called
-    generalize b.handler = handler at called
-    generalize b.start = seq at called
-    generalize b.records = rows at called
-    generalize b.request = req at called
-    cases called <;> decide
-  · rintro n e s r ⟨a, mark, b, rfl, h⟩
-    have called := h.called
-    generalize b.handler = handler at called
-    generalize b.start = seq at called
-    generalize b.records = rows at called
-    generalize b.request = req at called
-    cases called <;> decide
+theorem laws : Laws network Fired :=
+  Plain.laws (by unfold UniqueNodeIds; decide) (fun _ => ⟨rfl, rfl⟩)
+
+theorem route : Plain.Route network send :=
+  ⟨rfl, List.mem_cons_self, ⟨peer, by decide, rfl⟩, rfl, rfl,
+    1#u64, channel, channel_created.2, List.mem_cons_self, by decide⟩
 
 def api : Containers L L Unit :=
   ⟨store, fun _ => false, storage (fun _ _ _ => fail .panic), bit_scan _, search,
@@ -200,33 +155,43 @@ private theorem first_tick :
     ∃ out, Dispatch api network Fired (some 118) (queue parent) firstState parent residual
       (firstReply out) completionFrame ∧ out.val = [ready] := by
   obtain ⟨_, _, _, selected, reserve, out, issue, written, batch⟩ := completion
-  refine ⟨out, ⟨guard initial_rep rfl, trivial, remove _ (by decide) (by decide) (by decide), ?_, ?_, ?_⟩, written⟩
+  refine ⟨out, Plain.tick laws.oracle (guard initial_rep rfl) trivial
+    (remove _ (by decide) (by decide) (by decide)) ?_ ?_, written⟩
   · refine ⟨by decide, rfl, rfl, rfl, ?_, ?_⟩
-    · exact ⟨rfl, selected, .complete reserve issue, rfl, batch, rfl, trivial⟩
+    · refine ⟨rfl, selected, ?_, rfl, batch, rfl, trivial⟩
+      exact Plain.Fired.complete (n := source) (a := parent) (q := waiting)
+        (pending := false) (reserve := true) (flag := true) (mark := false)
+        (departed := 0#u64) (count := 1#u64) (marks := [])
+        List.mem_cons_self rfl rfl rfl (by decide) (by decide) (by simp [LocalMarksValid, port])
+        rfl rfl rfl (by change 5 < U64.max; scalar_tac) reserve issue
     · intro row mem
       obtain rfl := List.mem_singleton.mp mem
       rfl
-  · exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
   · change 2 + out.val.length ≤ Usize.max
     rw [written]; change 2 + 1 ≤ Usize.max; scalar_tac
 
 private theorem second_tick (rep : Represents api network (queue ready) secondState) :
     ∃ out, Dispatch api network Fired (some 118) (queue ready) secondState ready residual
       (secondReply out) serviceFrame := by
-  obtain ⟨selected, ⟨rest, head, waiting⟩, out, sent, emit, _⟩ := service_pair
-  obtain ⟨_, _, _, _, remote⟩ :=
-    service_batch sent none (.nil ..) channel_created.2 network false
-      (by exact List.mem_cons_self) rfl rfl rfl (by exact List.mem_cons_self)
-      (by decide) source rfl served rfl (by simp)
-  refine ⟨out, guard rep rfl, trivial, remove _ (by decide) (by decide) (by decide), ?_, ?_, ?_⟩
+  obtain ⟨selected, ⟨rest, head, popped⟩, out, sent, emit, _⟩ := service_pair
+  refine ⟨out, Plain.tick laws.oracle (guard rep rfl) trivial
+    (remove _ (by decide) (by decide) (by decide)) ?_ ?_⟩
   · refine ⟨by decide, rfl, rfl, rfl, ?_, ?_⟩
-    · exact ⟨rfl, selected, .serve head waiting sent emit, rfl, sent.2.2, rfl, trivial⟩
+    · refine ⟨rfl, selected, ?_, rfl, sent.2.2, rfl, trivial⟩
+      have op := Plain.Fired.serve (image := network) (n := source) (s := send)
+        (q := waiting) (rest := rest) (pending := true) (departed := 1) (marks := [])
+        List.mem_cons_self rfl rfl rfl (by rw [popped]; rfl)
+        (by simp [Plain.contentsOf, popped]) (by simp [LocalMarksValid, port]) rfl
+        route head (show Plain.ServiceCalls send blank 234#u64 1234#u64 7#u64 8#u64 out from
+          ⟨rfl, by decide, by change 6 + 2 ≤ U64.max; scalar_tac,
+            rfl, rfl, sent.1, sent.2.1, emit⟩)
+      rw [show Plain.contentsOf rest = [] by simp [Plain.contentsOf, popped]] at op
+      exact op
     · intro row mem
       rcases List.mem_cons.mp mem with rfl | mem
       · rfl
       · obtain rfl := List.mem_singleton.mp mem
         rfl
-  · exact ⟨by decide, by decide, by decide, by decide, by decide, remote⟩
   · change 2 + out.val.length ≤ Usize.max
     rw [(sent_result sent).2.2.2.2]
     change 2 + 2 ≤ Usize.max
