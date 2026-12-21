@@ -203,7 +203,7 @@ pub(super) struct TickOutcome {
     pub timer_ns: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pace_emit(
     generator: &mut FlowGeneratorState,
     sender: &mut HpccGenerator,

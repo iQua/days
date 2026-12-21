@@ -16,11 +16,11 @@ Four backends run the same image:
 | Metal | Apple GPUs (not the M1 family) |
 | CUDA | NVIDIA GPUs (built for sm_86, sm_89 and sm_121) |
 
-Modeled mechanisms: closed-loop TCP Reno and CUBIC, Mellanox-form DCQCN, RoCE
+Modeled mechanisms: closed-loop TCP Reno, CUBIC and DCTCP, Mellanox-form DCQCN, RoCE
 queue pairs with Go-back-N, PFC, ECN marking on a Kmin/Kmax/Pmax ramp,
 and strict-priority, DRR, WRR and exact-rational WFQ scheduling.
 Collectives include ring, double-tree, hierarchical and recursive all-reduce,
-all-gather, reduce-scatter, all-to-all and send/receive over TCP or RoCE
+all-gather, reduce-scatter, ring broadcast, all-to-all and send/receive over TCP or RoCE
 queue pairs, with delay-only compute stages. Days supports fat-tree, torus,
 dragonfly and Spectrum-X rail topologies and AICB/SimAI training traces.
 WFQ runs only on Scalar and CPU. Metal and CUDA reject WFQ at validation.

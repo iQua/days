@@ -9,7 +9,7 @@ Refines `hpcc::stamp_dequeue`, `hpcc::reconstruct_samples`, `hpcc::is_stale_vect
 
 namespace HpccProof
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 
 /-! ### Helper lemmas for `Vec`, `Slice`, and `Clone` -/
 

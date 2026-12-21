@@ -32,6 +32,7 @@ const FIXTURES: &[&str] = &[
     "tests/fixtures/tree_rail.toml",
     "tests/fixtures/recursive_witness.toml",
     "tests/fixtures/recursive_rail.toml",
+    "tests/fixtures/broadcast_witness.toml",
     "tests/fixtures/hierarchy_rail.toml",
     "tests/fixtures/hierarchy_witness.toml",
     "tests/fixtures/hierarchy_witness_singleton.toml",

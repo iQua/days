@@ -14,7 +14,7 @@ case "$#:$1" in
 esac
 
 # shellcheck source=compiler-mutation.sh
-source "$(dirname "$0")/compiler-mutation.sh" Hpcc Hpcc
+source "$(dirname "$0")/compiler-mutation.sh" Time Hpcc
 
 case "$1" in
   qmin)

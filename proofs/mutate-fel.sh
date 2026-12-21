@@ -2,8 +2,8 @@
 # Each mutation must reach Lean and break the indicated refinement.
 set -euo pipefail
 case "$#:${1-}" in
-  0:|1:heap|1:timer|1:bucket) ;;
-  *) echo "usage: $0 [heap|timer|bucket]" >&2; exit 2 ;;
+  0:|1:heap|1:timer|1:bucket|1:scatter) ;;
+  *) echo "usage: $0 [heap|timer|bucket|scatter]" >&2; exit 2 ;;
 esac
 selected=${1-all}
 # shellcheck source=compiler-mutation.sh
@@ -22,4 +22,9 @@ if [[ $selected == all || $selected == bucket ]]; then
   mutate wrong-bit executor/src/fel.rs Primitives.bucket_index \
     '(63 - (time_ns ^ last_time_ns).leading_zeros()) as usize' \
     '(62 - (time_ns ^ last_time_ns).leading_zeros()) as usize' ''
+fi
+
+if [[ $selected == all || $selected == scatter ]]; then
+  mutate wrong-destination executor/src/fel.rs Scatter.scatter_item \
+    'if dst == keep_dst {' 'if dst != keep_dst {' ''
 fi

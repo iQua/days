@@ -137,7 +137,11 @@ fn hpcc_controller_witness() {
             break;
         }
         let before = cut(&image, t_ack);
-        let Some(pkt) = before.resident_packets.iter().find(|p| p.id.0 == payload_id) else {
+        let Some(pkt) = before
+            .resident_packets
+            .iter()
+            .find(|p| p.id.0 == payload_id)
+        else {
             continue;
         };
         let PacketKind::HpccAck(hdr) = pkt.kind else {
@@ -177,9 +181,7 @@ fn hpcc_controller_witness() {
         let is_full_inc = !bhist_empty
             && hdr.acknowledgment > bgen.last_update_seq
             && agen.window_bytes > bgen.window_bytes;
-        let is_cut = !bhist_empty
-            && agen.window_bytes < bgen.window_bytes
-            && agen.inc_stage == 0;
+        let is_cut = !bhist_empty && agen.window_bytes < bgen.window_bytes && agen.inc_stage == 0;
         let is_stage_gt0 = !bhist_empty && agen.inc_stage > bgen.inc_stage;
         let is_late_b2 = !bhist_empty && t_ack >= 220_000 && agen.window_bytes != bgen.window_bytes;
 

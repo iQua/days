@@ -16,7 +16,7 @@ def input : Input :=
     [], Nat.zero_le _, false⟩
 
 def flow : FlowDescriptor :=
-  ⟨0#u64, 1#u64, 0#u64, 3#u8, 0#u8,
+  ⟨0#u64, 1#u64, 0#u64, 3#u8, 0#u8, false,
     Vec.from [1#u64, 7#u64, 4#u64] (by simp; scalar_tac),
     Vec.from [0#u64, 5#u64, 6#u64] (by simp; scalar_tac)⟩
 

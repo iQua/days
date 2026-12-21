@@ -26,10 +26,10 @@ fn cuda_source() -> String {
     format!("{CUDA}\n{}", cuda_round_body())
 }
 
-/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, HPCC INT and
+/// Helpers for DCTCP, DCQCN, PFC, link credits, RoCE queue pairs and pacing, HPCC INT and
 /// controller transitions, collective and compute stages, and stage notifications. Only
 /// calls from outside this set need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 70] = [
+const MECHANISM_FUNCTIONS: [&str; 71] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -51,6 +51,7 @@ const MECHANISM_FUNCTIONS: [&str; 70] = [
     "dcqcn_on_feedback",
     "dcqcn_pacing_timer",
     "dcqcn_settle",
+    "dctcp_observe",
     "emit_pfc_frame",
     "flow_route_mechanisms",
     "hpcc_clamp_window_u128",
@@ -103,10 +104,12 @@ const MECHANISM_FUNCTIONS: [&str; 70] = [
     "stage_unreleased",
 ];
 
-/// The shared PFC or link-credit offset, DCQCN receiver marker and stage offset.
-const MECHANISM_READS: [&str; 3] = [
+/// Optional link-control, receiver, sender and stage state.
+const MECHANISM_READS: [&str; 5] = [
     "params[P_PFC_OFFSET]",
     "DCQCN_RECEIVER_NO_CNP",
+    "DCTCP_RECEIVER_MARKER",
+    "CTL_DCTCP_ALPHA",
     "params[P_STAGE_OFFSET]",
 ];
 

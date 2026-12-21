@@ -76,6 +76,13 @@ pub enum TcpTransitionInput {
         flight_size_bytes: u64,
         recovery_high_sequence: u64,
     },
+    DctcpAck {
+        acknowledged_bytes: u64,
+        rtt_sample_ns: u64,
+        flight_size_bytes: u64,
+        acknowledgment: u64,
+        ece: bool,
+    },
 }
 
 /// One scalar congestion-state transition, keyed by the event that caused it.
@@ -3533,6 +3540,27 @@ mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
 
+    #[test]
+    fn tcp_arrival_checks_all_endpoint_bits_in_both_profiles() {
+        use crate::{ExecutionError, FlowId, NodeId};
+
+        let flow = FlowId(17);
+        let node = NodeId(9);
+        for dctcp in [false, true] {
+            assert_eq!(
+                super::tcp::arrival_profile(node, node, flow, dctcp),
+                Ok(dctcp)
+            );
+            for bit in 0..64 {
+                let other = NodeId(node.0 ^ (1 << bit));
+                assert_eq!(
+                    super::tcp::arrival_profile(node, other, flow, dctcp),
+                    Err(ExecutionError::FlowRouteMiss { flow, node })
+                );
+            }
+        }
+    }
+
     /// The merge before the ordered pass: sort, join touching ranges, absorb at the frontier.
     fn sorting_receive_range(receiver: &mut crate::TcpReceiverState, start: u64, end: u64) {
         use crate::TcpReceiveRange;
@@ -3868,6 +3896,7 @@ mod tests {
                     target: h1,
                     priority: 3,
                     feedback_priority: 0,
+                    dctcp: false,
                     route: vec![l01],
                     reverse_route: vec![l10],
                 }],

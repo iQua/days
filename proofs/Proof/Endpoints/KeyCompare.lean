@@ -34,7 +34,7 @@ theorem kind_cmp (canon : Canonical rs) {a b : TrafficKind} {ka kb : TrafficKind
   case Dcqcn.Dcqcn a b =>
     simp only [trafficKind, Option.some.injEq] at left right
     subst ka kb
-    change Compares _ (3 :: (dcqcn a).seedWords) (3 :: (dcqcn b).seedWords)
+    change Compares _ (4 :: (dcqcn a).seedWords) (4 :: (dcqcn b).seedWords)
     simpa [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, List.compare_cons_cons] using dcqcn_cmp a b
   all_goals repeat' cases_type TcpAlgorithm
   all_goals

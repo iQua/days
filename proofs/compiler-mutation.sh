@@ -7,6 +7,7 @@ proof_dir=${2:-$group}
 source "$(dirname "${BASH_SOURCE[0]}")/snapshot.sh"
 echo "snapshot base $(git -C "$root" rev-parse HEAD), group $group"
 generated=proofs/Proof/$group/Funs.lean
+./proofs/extract.sh
 cp "$generated" "$work/original.lean"
 
 mutate() {

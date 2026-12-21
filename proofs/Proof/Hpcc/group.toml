@@ -1,4 +1,3 @@
-crate = "days-executor"
 imports = [
   "Proof.Hpcc.Spec",
   "Proof.Hpcc.Arith",

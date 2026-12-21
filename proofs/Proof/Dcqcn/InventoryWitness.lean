@@ -122,7 +122,7 @@ private theorem inc : 0#usize + 1#usize = ok 1#usize := by
   rw [eq, show x = 1#usize from UScalar.eq_of_val_eq val]
 
 private def route : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 1#u64, 0#u8, 0#u8,
+  ⟨0#u64, 0#u64, 1#u64, 0#u8, 0#u8, false,
     alloc.vec.Vec.from [0#u64, 3#u64, 4#u64] (by scalar_tac),
     alloc.vec.Vec.from [1#u64, 5#u64, 2#u64] (by scalar_tac)⟩
 

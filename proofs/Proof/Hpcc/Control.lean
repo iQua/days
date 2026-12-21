@@ -9,7 +9,7 @@ Refines `hpcc::initial_control_state`, `hpcc::valid_control_state`, and
 
 namespace HpccProof
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 
 /-! ### `initial_control_state` and `valid_control_state` -/
 

@@ -13,7 +13,7 @@ Refines all runtime step functions in `days_executor::scalar::hpcc`:
 
 namespace HpccProof
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 
 attribute [local simp]
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual

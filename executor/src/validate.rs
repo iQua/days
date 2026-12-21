@@ -1,5 +1,6 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod broadcast;
 mod control;
 mod credit;
 mod dcqcn;
@@ -962,7 +963,9 @@ fn validate_backend_capabilities(
 
 const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u64 {
     match control {
-        crate::TcpCongestionControl::Reno(state) => state.mss_bytes,
+        crate::TcpCongestionControl::Reno(state) | crate::TcpCongestionControl::Dctcp(state, _) => {
+            state.mss_bytes
+        }
         crate::TcpCongestionControl::Cubic(state) => state.mss_bytes,
     }
 }
@@ -1190,8 +1193,9 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
             )));
         }
         // Only a DCQCN or RoCE receiver sends feedback that may ride its own class (a CNP, a RoCE
-        // ACK or NACK); a TCP ACK rides the data class. The source walk runs only for such flows.
-        if flow.feedback_priority != flow.priority
+        // ACK or NACK). A TCP ACK rides the data class. DCTCP also needs a TCP source,
+        // including for imported images that contain a descriptor without a generator.
+        if (flow.feedback_priority != flow.priority || flow.dctcp)
             && !node(image, flow.source)
                 .filter(|source| source.kind == NodeKind::Host)
                 .and_then(|source| {
@@ -1202,6 +1206,10 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                 })
                 .is_some_and(|(slot, state)| {
                     let feedback_transport = |generator: &crate::FlowGeneratorState| {
+                        if flow.dctcp {
+                            return flow.feedback_priority == flow.priority
+                                && matches!(generator.kind, FlowGeneratorKind::Tcp(_));
+                        }
                         matches!(
                             generator.kind,
                             FlowGeneratorKind::Dcqcn(_)
@@ -1221,6 +1229,12 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                     }
                 })
         {
+            if flow.dctcp {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} DCTCP echo requires a TCP generator and matching priorities",
+                    flow.id
+                )));
+            }
             return Err(ValidationError::new(format!(
                 "flow {:?} feedback priority {} differs from its priority {}, which only a DCQCN or RoCE flow may do",
                 flow.id, flow.feedback_priority, flow.priority
@@ -2781,6 +2795,12 @@ fn validate_generators(
                         flow.id
                     )));
                 }
+                if !tcp::dctcp(&tcp, flow.dctcp) {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} has mismatched DCTCP endpoints or an invalid DCTCP observation window",
+                        flow.id
+                    )));
+                }
                 let control_mss_bytes = congestion_control_mss_bytes(tcp.control);
                 if tcp.mss_bytes != control_mss_bytes {
                     return Err(ValidationError::new(format!(
@@ -3455,6 +3475,11 @@ fn validate_collective_partitions(
             trees::check(image, index, positions, *collective_id, state)?;
             continue;
         }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::Broadcast {
+            check_group_exits = true;
+            broadcast::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
         if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
             check_group_exits = true;
             hierarchy_width = hierarchy::check(
@@ -3863,6 +3888,7 @@ fn validate_collective_stage(
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
+        Algorithm::Broadcast => broadcast::policy(&collective),
         Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
@@ -3898,13 +3924,14 @@ fn validate_collective_stage(
             | Channels::Pair
             | Channels::Tree
             | Channels::Recursive
-            | Channels::Hierarchy => false,
+            | Channels::Hierarchy
+            | Channels::Broadcast => false,
         })
         && (ring
             || collective.channel == 0
             || matches!(
                 collective.algorithm,
-                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce
+                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce | Algorithm::Broadcast
             ));
     if !consistent {
         return Err(ValidationError::new(format!(
@@ -3941,6 +3968,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::Broadcast {
+        return if broadcast::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // Check the relay against the complete ordered path.
+            Ok(())
+        };
+    }
     if collective.algorithm == Algorithm::HierarchicalAllReduce {
         return if hierarchy::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4459,7 +4494,7 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// The final exchange of a ring, hierarchy or recursive group, any all-to-all pair, or a send/recv.
+/// The final exchange of a ring, hierarchy or recursive group, any broadcast hop, all-to-all pair or send/recv.
 /// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
@@ -4469,6 +4504,7 @@ const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
         crate::CollectiveAlgorithm::AllToAll
         | crate::CollectiveAlgorithm::SendRecv
+        | crate::CollectiveAlgorithm::Broadcast
         | crate::CollectiveAlgorithm::TreeAllReduce => true,
         crate::CollectiveAlgorithm::ReduceScatter => {
             matches!(stage.phase, crate::CollectivePhase::ReduceScatter)
@@ -4724,7 +4760,10 @@ fn validate_packets_and_derive_delays(
                 packet.id, packet.flow
             ))
         })?;
-        if packet.ecn_marked && !packet.kind.is_data() {
+        if packet.ecn_marked
+            && !packet.kind.is_data()
+            && !(flow.dctcp && matches!(packet.kind, PacketKind::TcpAck(_)))
+        {
             return Err(ValidationError::new(format!(
                 "packet {:?} has an ECN mark on non-data kind {:?}; control and feedback are NotECT",
                 packet.id, packet.kind
@@ -9778,6 +9817,7 @@ mod tests {
                 target: crate::NodeId(1),
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![crate::LinkId(0)],
                 reverse_route: vec![crate::LinkId(1)],
             }],

@@ -1,3 +1,4 @@
+import Proof.Hierarchy.Check
 import Proof.Hierarchy.Chain
 import Proof.Hierarchy.Timers
 import Proof.Hierarchy.TimerRoles

@@ -1,5 +1,5 @@
 import Proof.Hpcc.Spec
-import Proof.Hpcc.Funs
+import Proof.Time.Funs
 import Proof.Words
 
 /-!
@@ -12,7 +12,7 @@ in `days_executor::hpcc` against `HpccSpec`.
 
 namespace HpccProof
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 
 /-! ### Abstraction maps from extracted Rust values to `HpccSpec` -/
 

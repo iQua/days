@@ -111,7 +111,7 @@ fn uncovered(lookup: &impl Lookup, others: &[Vec<u64>], starts: &[u64]) -> Optio
 
 /// Checks the `after` list `names` of a dependent that runs on `hosts`: a collective of
 /// `algorithm`, or a compute group (`None`). A send/recv starts at its sender alone, every other
-/// group at all its hosts.
+/// group at all supplied hosts (only the root is supplied for a broadcast).
 pub(super) fn check(
     lookup: &impl Lookup,
     hosts: &[u64],

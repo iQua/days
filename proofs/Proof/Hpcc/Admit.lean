@@ -10,7 +10,7 @@ Refines all six pure validation functions in `days_executor::validate::hpcc`:
 
 namespace HpccProof
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 
 private theorem bne_false_eq {α : Type} [BEq α] [LawfulBEq α] {a b : α}
     (h : ¬((a != b) = true)) : a = b := by

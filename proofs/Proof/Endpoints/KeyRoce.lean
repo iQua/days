@@ -50,9 +50,9 @@ theorem hpcc_cmp (a b : HpccTrafficKey) :
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
 private def controlWords : RoceControlKey → List Nat
-  | .Dcqcn d => 4 :: (dcqcn d).seedWords
-  | .LineRate p => [5, p.val]
-  | .Hpcc h => 6 :: (hpcc h).ordWords
+  | .Dcqcn d => 5 :: (dcqcn d).seedWords
+  | .LineRate p => [6, p.val]
+  | .Hpcc h => 7 :: (hpcc h).ordWords
 
 private def qpWords (r : RoceTrafficKey) : List Nat :=
   [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,

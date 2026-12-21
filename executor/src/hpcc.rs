@@ -410,6 +410,7 @@ pub fn mul_div_floor_q32(bytes: u64, denom_a: u64, denom_b: u64) -> Option<u64> 
 }
 
 /// Single-link normalized inflight utilization `u_i` in Q32.32 (Li et al., Eq. 2).
+#[allow(clippy::question_mark)]
 pub fn link_util_q32(
     base_rtt_ns: u64,
     prev: HpccIntHop,
@@ -464,6 +465,7 @@ pub fn compute_wind(config: HpccConfig, wc: u64, inc_stage: u32, u_next: u64) ->
 }
 
 /// Switch egress dequeue accounting and optional HPCC INT stamping.
+#[allow(clippy::question_mark)]
 pub fn stamp_dequeue(
     stamps: bool,
     is_hpcc_data: bool,
@@ -534,6 +536,7 @@ pub fn is_stale_vector(history: &[HpccHistoryEntry], incoming: &[HpccLinkSample]
 ///
 /// Updates `history` only when returning `Some`; returns `None` on empty input or checked
 /// utilization overflow.
+#[allow(clippy::question_mark)]
 pub fn on_ack(
     config: HpccConfig,
     state: HpccControlState,

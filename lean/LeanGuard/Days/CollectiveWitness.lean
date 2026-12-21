@@ -73,6 +73,7 @@ private structure GroupDecl where
   pairBytes : Array Nat
   tree : Tree.Layout
   hierarchy : Hierarchy.Layout
+  broadcast : Broadcast.Layout
 deriving Inhabited
 
 private inductive StagePos where
@@ -84,6 +85,9 @@ instance : Inhabited StagePos := ⟨.compute 0 0⟩
 
 private def treePos (g : GroupDecl) (e : Tree.Edge) : StagePos :=
   .collective g.id e.phase e.channel e.source (e.step g.hosts.size)
+
+private def broadcastPos (g : GroupDecl) (e : Broadcast.Edge) : StagePos :=
+  .collective g.id .broadcast e.channel e.rank e.step
 
 private def recursivePos (g : GroupDecl) (e : Recursive.Edge) : StagePos :=
   .collective g.id e.phase 0 e.rank e.step
@@ -268,6 +272,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
     let mut pairBytes : Array Nat := #[]
     let mut tree : Tree.Layout := {}
     let mut hierarchy : Hierarchy.Layout := default
+    let mut broadcast : Broadcast.Layout := default
     match kind with
     | .compute =>
       require line (name.isSome && sinks.isEmpty && chRaw.isEmpty && alg.isNone && chunk.isNone &&
@@ -282,6 +287,14 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
       if a == .sendRecv then
         require line (n == 2 && sinks.isEmpty && chRaw.isEmpty && cp == .equalRemainderLast)
           "invalid send_recv group"
+      else if a == .broadcast then
+        let some p := Broadcast.decode n totalBytes chRaw | throw "broadcast needs a root rank"
+        require line (kind == .collective && sinks.isEmpty && cp == .equalRemainderLast &&
+          stream ≤ Collective.maxU32 && (stream == 0 || name.isSome) &&
+          issue.all (· < Collective.maxU32) && p.fits && p.count ≤ flowCount)
+          "invalid broadcast root, channels or group"
+        broadcast := p
+        if !chRaw.tail.isEmpty then channels := p.rings.map (·.order)
       else if a == .hierarchicalAllReduce then
         let some r := rail | throw "hierarchical group requires rail.csv"
         let [[g, s]] := chRaw | throw "hierarchical group needs two dimensions"
@@ -364,7 +377,7 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
         require line (!isLocalRing && durationNs == 0)
           "unfolded single-server ring or nonzero collective duration"
     return GroupDecl.mk line kind gid name after hosts hostRank sinks channels positions
-      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes tree hierarchy
+      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes tree hierarchy broadcast
   for g in raw do
     match g.kind with
     | .collective =>
@@ -379,7 +392,9 @@ private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : 
     groups := groups.push g
   -- Validate `after` references, host-matching, compute-gate rule, and DAG acyclicity.
   for g in groups do
-    let starts := if g.algorithm == some .sendRecv then #[g.hosts[0]!] else g.hosts
+    let starts := if g.algorithm == some .sendRecv then #[g.hosts[0]!]
+      else if g.algorithm == some .broadcast then #[g.hosts[g.broadcast.root]!]
+      else g.hosts
     let mut seenAfter : Std.HashSet String := ∅
     let mut followsCompute := false
     let mut predGroups : Array GroupDecl := #[]
@@ -460,6 +475,16 @@ private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String N
               is := is.insert delivery
               ib := delivery :: ib
               b := b + bytes
+        | .broadcast =>
+          for edge in pred.broadcast.sends r do
+            let pos := broadcastPos pred edge
+            if !ls.contains pos then ls := ls.insert pos; l := pos :: l
+          for edge in pred.broadcast.receipts r do
+            let pos := broadcastPos pred edge
+            if !is.contains pos then
+              is := is.insert pos
+              ib := pos :: ib
+              b := b + (pred.broadcast.chunk edge).2
         | .treeAllReduce =>
           for ch in [0:pred.tree.channels] do
             for edge in pred.tree.sends ch r do
@@ -543,6 +568,21 @@ private def hierarchyStages (g : GroupDecl) (carrierFor : Nat → Nat → String
       off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
   return stages
 
+private def broadcastStages (g : GroupDecl) (carrierFor : Nat → Nat → String)
+    (lookup : Nat → Except String (Recursive.Waits StagePos)) (prior : Array DerivedStage) :
+    Except String (Array DerivedStage) := do
+  let p := g.broadcast
+  let mut stages := prior
+  for e in p.stages do
+    let src := g.hosts[e.rank]!
+    let dst := g.hosts[p.target e]!
+    let (off, bytes) := p.chunk e
+    let entry ← if e.rank == p.root then lookup src else pure ([], [], 0)
+    let (acks, incoming, need) := p.gate e (broadcastPos g) entry
+    stages := stages.push ⟨broadcastPos g e, src, dst, carrierFor src dst,
+      off, bytes, 0, 0, g.startNs, g.totalBytes, g.mtu, acks, incoming, need⟩
+  return stages
+
 private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
     (rail : Option Rail) :
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
@@ -567,6 +607,9 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
       let carrierFor := fun src dst =>
         if (rail.map (sameServer · src dst)).getD false then "notify" else g.transport
       match alg with
+      | .broadcast =>
+        stages ← broadcastStages g carrierFor
+          (fun src => collectDeps groups named g.after src fuel) stages
       | .hierarchicalAllReduce =>
         stages ← hierarchyStages g carrierFor
           (fun src => collectDeps groups named g.after src fuel) stages
@@ -689,6 +732,7 @@ private def algOrd : Algorithm → Nat
   | .recursiveReduceScatter => 7
   | .recursiveAllGather => 8
   | .hierarchicalAllReduce => 9
+  | .broadcast => 10
 
 private def chunkOrd : ChunkPolicy → Nat
   | .equalRemainderLast => 0
@@ -745,6 +789,11 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
       step (cmpOpt g1.name g2.name) fun _ =>
       let afterCmp : Option Ordering :=
         if g1.after == g2.after then some .eq
+        -- Broadcast keys normalize the optional value to None, One or Many.
+        else if g1.algorithm == some .broadcast then
+          some (match compare (min 2 g1.after.length) (min 2 g2.after.length) with
+            | .eq => cmpList g1.after g2.after
+            | o => o)
         else if g1.after.length != 1 && g2.after.length != 1 then
           some (if g1.after.isEmpty then .lt
                 else if g2.after.isEmpty then .gt
@@ -754,8 +803,10 @@ private def cmpCollectiveKey (g1 g2 : GroupDecl)
       | none => none
       | some o =>
         step o fun _ =>
-        let hasShape (g : GroupDecl) := !g.channels.isEmpty || g.seeded.isSome || g.tree.channels > 0
+        let hasShape (g : GroupDecl) :=
+          !g.channels.isEmpty || g.seeded.isSome || g.tree.channels > 0 || g.algorithm == some .broadcast
         step (compare (if hasShape g1 then 1 else 0) (if hasShape g2 then 1 else 0)) fun _ =>
+        step (compare g1.broadcast.root g2.broadcast.root) fun _ =>
         let chCmp :=
           let c1 := g1.channels.toList.map Array.toList
           let c2 := g2.channels.toList.map Array.toList

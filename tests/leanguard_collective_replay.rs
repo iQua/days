@@ -1120,15 +1120,34 @@ fn collective_progress(path: impl AsRef<Path>) -> String {
     collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image).unwrap()
 }
 
+fn two_roce_groups_with_different_mtu() -> String {
+    let source = include_str!("fixtures/tree_witness.toml");
+    let roce = &source[source.find("[collective.traffic.dcqcn]").unwrap()..];
+    source
+        .replace("flow_type = \"TCP\"", "flow_type = \"RoCE\"")
+        .replace("[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"", roce)
+        .replacen("low = 500, high = 500", "low = 250, high = 250", 1)
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn broadcast_ungated_roce_uses_its_own_mtu_at_a_ring_entry() {
+    let text = two_roce_groups_with_different_mtu()
+        .replace("after = \"start\"\n", "")
+        .replacen("TreeAllReduce", "Broadcast", 1)
+        .replace("tree_channels = 2", "root_rank = 0")
+        .replace("TreeAllReduce", "AllGather")
+        .replace("tree_channels = 4", "sinks = [1, 2, 0, 3]");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), text).unwrap();
+    accept(capture_path(file.path(), None).path());
+    check_standalone(&collective_progress(file.path()), 0);
+}
+
 #[test]
 #[ignore = "requires lake build days_collective_check"]
 fn tree_entry_replays_roce_at_the_predecessors_mtu() {
-    let source = include_str!("fixtures/tree_witness.toml");
-    let roce = &source[source.find("[collective.traffic.dcqcn]").unwrap()..];
-    let toml = source
-        .replace("flow_type = \"TCP\"", "flow_type = \"RoCE\"")
-        .replace("[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"", roce)
-        .replacen("low = 500, high = 500", "low = 250, high = 250", 1);
+    let toml = two_roce_groups_with_different_mtu();
     let file = tempfile::NamedTempFile::new().unwrap();
     fs::write(file.path(), &toml).unwrap();
     accept(capture_path(file.path(), None).path());
@@ -1400,4 +1419,182 @@ fn hierarchy_checks_unlogged_first_sends_and_nonconsecutive_rails() {
             .count(),
         1
     );
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn broadcast_relays_only_after_delivery_and_keeps_the_terminal_receipts() {
+    let path = "tests/fixtures/broadcast_witness.toml";
+    for cut in [0, 2001, 5123] {
+        accept(capture_path(path, Some(cut)).path());
+    }
+    let dir = capture_path(path, None);
+    accept(dir.path());
+    let csv = collective_progress(path);
+    check_standalone(&csv, 0);
+    for (old, new) in [
+        (
+            ",equal_remainder_last,broadcast,",
+            ",equal_remainder_last,tree,",
+        ),
+        (",broadcast,2,0,2501,", ",broadcast,2,1,2501,"),
+        (",broadcast,,1,0,", ",broadcast,,5,0,"),
+        (",broadcast,8,,1,", ",broadcast,9,,1,"),
+    ] {
+        let changed = csv.replace(old, new);
+        assert_ne!(csv, changed);
+        check_standalone(&changed, 1);
+    }
+    for bad in [
+        "",
+        "5",
+        "1;2",
+        "2|0;1;2;3;4|3;1;2;4;4",
+        "2|0;2;1;3;4|3;1;2;4;0",
+    ] {
+        mutate_and_reject(dir.path(), "groups", |s| {
+            s.replace("2|0;1;2;3;4|3;1;2;4;0", bad)
+        });
+    }
+    // Keep both IDs but swap one receipt for a local completion.
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replace(",,0;6,5003,", ",0,6,2502,")
+    });
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn broadcast_silent_roots_and_partial_senders() {
+    let text = include_str!("fixtures/broadcast_witness.toml");
+    let ungated = text
+        .replace("after = \"begin\"\n", "")
+        .replace("[5, 3, 1, 0, 2]", "[5, 3, 0, 1, 2]")
+        .replace("hosts = [3]", "hosts = [0, 1, 3]");
+    // Host 3 is the terminal in one channel and a sender in the other.
+    // The root at host 1 has no progress row, but both ACKs are still required.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), &ungated).unwrap();
+    accept(capture_path(file.path(), None).path());
+    let csv = collective_progress(file.path());
+    check_standalone(&csv, 0);
+    let renamed = csv
+        .replace(",inbound_arrival,1,", ",inbound_arrival,100,")
+        .replace(",local_completion,1,", ",local_completion,100,")
+        .replace(",broadcast,,1,", ",broadcast,,100,")
+        .replace(",1;6,,", ",6;100,,");
+    assert_ne!(renamed, csv);
+    check_standalone(&renamed, 1);
+
+    // Omission gives a single stripe. Its size can be smaller than the group.
+    let small = text
+        .replace("channels = [[2, 3, 1, 5, 0], [5, 3, 1, 0, 2]]", "")
+        .replace("size = 5003", "size = 1");
+    fs::write(file.path(), &small).unwrap();
+    accept(capture_path(file.path(), None).path());
+    check_standalone(&collective_progress(file.path()), 0);
+
+    let identity = small
+        .split_once("[[compute]]\nname = \"out\"")
+        .unwrap()
+        .0
+        .replace("flow_count = 5", "flow_count = 1")
+        .replace("[2, 3, 1, 5, 0]", "[1]")
+        .replace("root_rank = 2", "root_rank = 0");
+    let one = capture_toml(&identity, None);
+    accept(one.path());
+    assert_eq!(
+        fs::read_to_string(one.path().join("messages.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        2, // header and initial timer only
+    );
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn broadcast_terminal_gates_a_ring_without_a_local_send() {
+    let mut text = include_str!("fixtures/broadcast_witness.toml").to_owned();
+    text.push_str(
+        r#"
+[[collective]]
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 2
+sources = [1, 3]
+sinks = [3, 1]
+after = ["begin", "cast"]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#,
+    );
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), &text).unwrap();
+    // Only host 1 runs the entry compute. Host 3 waits on the two
+    // terminal receipts and has no broadcast send to acknowledge.
+    for cut in [None, Some(15_000)] {
+        accept(capture_path(file.path(), cut).path());
+    }
+    let csv = collective_progress(file.path());
+    check_standalone(&csv, 0);
+    for (old, new) in [
+        (",ring_next,,2;8,", ",ring_next,,2;9,"), // different sender
+        (",2502,8,,tcp,,3,5", ",2502,8,,tcp,,2,5"), // wrong destination
+        (",2000,500,0,10000000,5003,", ",2000,500,0,10000000,5002,"),
+    ] {
+        let changed = csv.replace(old, new);
+        assert_ne!(csv, changed);
+        check_standalone(&changed, 1);
+    }
+    let dropped = csv
+        .lines()
+        .filter(|line| !line.contains(",broadcast,4,2501,2502,"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(dropped, csv.trim_end());
+    check_standalone(&dropped, 1);
+
+    // A silent two-rank predecessor leaves no broadcast row. The manifest
+    // identifies the terminal. Standalone progress lacks that evidence.
+    let silent = text
+        .replace("after = \"begin\"\n", "")
+        .replace("flow_count = 5", "flow_count = 2")
+        .replace("sources = [2, 3, 1, 5, 0]", "sources = [1, 3]")
+        .replace("root_rank = 2", "root_rank = 0")
+        .replace("channels = [[2, 3, 1, 5, 0], [5, 3, 1, 0, 2]]\n", "");
+    fs::write(file.path(), silent).unwrap();
+    for cut in [None, Some(2_020)] {
+        accept(capture_path(file.path(), cut).path());
+    }
+    check_standalone(&collective_progress(file.path()), 1);
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn broadcast_equivalent_after_forms_share_duplicate_ordinals() {
+    let base = include_str!("fixtures/broadcast_witness.toml");
+    let (lead, groups) = base.split_once("[[collective]]").unwrap();
+    let cast = groups
+        .split_once("[[compute]]")
+        .unwrap()
+        .0
+        .replace("name = \"cast\"\n", "");
+    for (first, second) in [
+        ("after = \"begin\"", "after = [\"begin\"]"),
+        ("", "after = []"),
+    ] {
+        let group = |entry: &str| cast.replace("after = \"begin\"", entry);
+        let text = format!(
+            "{lead}[[collective]]{}\n[[collective]]{}",
+            group(first),
+            group(second)
+        );
+        accept(capture_toml(&text, None).path());
+    }
 }

@@ -272,6 +272,7 @@ fn no_channel_compute_chain_image(blocked_count: usize) -> SimulationImage {
             target: NodeId(0),
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: Vec::new(),
             reverse_route: Vec::new(),
         });
@@ -633,6 +634,7 @@ fn periodic_generator_u64_max_stop_image() -> SimulationImage {
             target: sink,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![forward_id],
             reverse_route: vec![reverse_id],
         }],

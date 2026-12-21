@@ -2,11 +2,16 @@
 
 The five original schedules satisfy `Algorithm.standard`.
 [Double-tree](../Trees/ASSUMPTIONS.md), [recursive
-exchanges](../Recursive/ASSUMPTIONS.md) and [hierarchical
-AllReduce](../Hierarchy/ASSUMPTIONS.md) have separate schedule proofs.
+exchanges](../Recursive/ASSUMPTIONS.md), [hierarchical
+AllReduce](../Hierarchy/ASSUMPTIONS.md) and [ring
+broadcast](../Broadcast/ASSUMPTIONS.md) have separate schedule proofs.
 They share the [source-only checks](Sources.lean), `GroupsOk`, the entry
-walk, key ordering and join storage. `CollOk.tree`, `CollOk.recursive`
-and `CollOk.hierarchy` supply the respective completion theorems to the mixed entry walk.
+walk, key ordering and join storage. `CollOk.tree`, `CollOk.recursive`,
+`CollOk.hierarchy` and `CollOk.broadcast` supply the respective completion
+theorems to the mixed entry walk. A broadcast starts only at its root.
+`Group.entryHosts` restricts its external waits to that host. The full
+rank list remains available to a successor, including a rank with
+only a final inbound delivery.
 The common square bound remains a platform constraint.
 
 [The specification](Spec.lean) defines, from MPI's collective operations, the
@@ -93,6 +98,8 @@ Endpoints roots.
   hosts' nodes, its priority and the spec's feedback class (a DCQCN flow's
   CNP class, a queue pair's ACK and NACK class, otherwise its priority; the
   priority for a flow that does not cross the fabric), and no route.
+  It also proves that `descriptors` sets the receiver's CE echo flag
+  exactly for routed flows whose traffic selects [DCTCP](../Tcp/Dctcp.lean).
   `set_route_spec` shows that `set_route`, through which ShortestPath and
   both ECMP policies write every route (`routes::Routed::set`), changes only
   one flow's route and feedback route.

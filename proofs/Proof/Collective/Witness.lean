@@ -74,6 +74,7 @@ def encode (st : Stage) : List Nat :=
     st.bytes] ++
   match st.waits with
   | .entry => [0]
+  | .receipt inb b => [2, phaseCode inb.phase, inb.channel, inb.rank, inb.step, b]
   | .previous own inb b =>
     [1, phaseCode own.phase, own.rank, own.step, phaseCode inb.phase, inb.rank, inb.step, b]
 

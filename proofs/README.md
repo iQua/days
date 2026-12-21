@@ -411,11 +411,31 @@ The test checks the actual images and 205 progress records. See the
 [ledger](Proof/Hierarchy/ASSUMPTIONS.md) for the boundaries. Run
 `./proofs/mutate-hierarchy.sh` separately to test a changed server peer.
 
+## Ring broadcast
+
+[The independent schedule](Proof/Broadcast/Spec.lean) uses MPI 4.1 §6.4
+for the result and NCCL `runRing` at 73cf1122 for each channel's order.
+[Data](Proof/Broadcast/Data.lean) follows the root's bytes to the last
+receiver. [The compiler proof](Proof/Broadcast/Conformance.lean) covers
+the inverse tables, phase and hop fields, emission order, dependency
+walk and stored IDs. [The import proof](Proof/Broadcast/Cover.lean)
+recovers the root and transmission order from the checked rows.
+[The cut proof](Proof/Broadcast/Cut.lean) covers the root's external
+gate, a relay's inbound frontier and the last receipt in a later join.
+
+[The witness](Proof/Broadcast/Witness.lean) uses root 2, two differently
+ordered channels and a timer on the host receiving both final stripes.
+It checks eight transfers, two timers, two join words and 40 progress
+records. The [ledger](Proof/Broadcast/ASSUMPTIONS.md) describes the
+interfaces. Run `./proofs/mutate-broadcast.sh` separately to test the
+effect of hard-coding the stop rank to zero.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree, recursive and hierarchical exchanges use the same names,
-host matching, IDs and join representation with the schedules above.
+specification. Double-tree, recursive and hierarchical exchanges and
+broadcast use the same names, host matching, IDs and join representation
+with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
 stages of one collective from MPI's operations, the ring algorithms of
@@ -503,11 +523,12 @@ dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 ## TCP congestion control and host actions
 
 The [controller proofs](Proof/Tcp/Control.lean) connect the
-[shipped Reno, NewReno and CUBIC controller](../executor/src/tcp.rs) to the
+[shipped Reno, NewReno, CUBIC and DCTCP controller](../executor/src/tcp.rs) to the
 [independent specification](Proof/Tcp/Spec.lean), written from RFC 5681,
-RFC 6582, RFC 9438 and RFC 6298. For every admitted controller state and
+RFC 6582, RFC 9438 and RFC 6298, and the [RFC 8257 specification](Proof/Tcp/Dctcp.lean).
+For every admitted controller state and
 every input word, a new ACK, a duplicate ACK followed by the recovery-point
-write on fast retransmit, a timeout followed by that write, and both
+write on fast retransmit, a timeout followed by that write, and all three
 constructors compute the specification's state exactly. `update_rto_ns`
 computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
 the exact radicand.
@@ -532,7 +553,14 @@ of publication and cancellation. [Runtime bounds](Proof/Tcp/Prefix.lean)
 charge attempts and timer installations against the validator's checked
 counts, including simultaneous arrivals and one stage opening.
 [LeanGuard replay](Proof/Tcp/Trace.lean) agrees with the controller
-states of a canonical fresh log, including interleaved flows.
+states of a canonical fresh Reno and CUBIC log, including interleaved flows.
+The v1 checker excludes DCTCP because it lacks the ECN echo and observation
+state. [DCTCP host refinement](Proof/Tcp/DctcpHost.lean) relates those
+fields to the TCP handlers. [Feedback](Proof/Tcp/Feedback.lean) proves the
+handler selected by each admitted flow retains that mode and records the
+corresponding ACK input. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
+and changes one ECE bit to test sensitivity. Run `./proofs/mutate-dctcp.sh`
+to change the shipped window boundary and check rejection by the proof.
 
 CI checks [21 transition classes](../tests/tcp_witness.rs) and
 [two real sender launches and ACKs](../tests/tcp_witness/host.rs) from
@@ -717,9 +745,9 @@ for the semantic mutations.
 The [HPCC specification](Proof/Hpcc/Spec.lean) models Li et al. (ACM
 SIGCOMM 2019, §§3.1–3.2, Eqs. 1–4, Algorithm 1 aggregate-window variant)
 with exact Q32.32 integer arithmetic and documented Days differences.
-The [Hpcc extraction group](Proof/Hpcc/roots) extracts `days_executor::hpcc`,
-`days_executor::scalar::hpcc`, and `days_executor::validate::hpcc`
-independently of `Time`.
+The HPCC roots in [Proof/Time/roots.d/R30](Proof/Time/roots.d/R30) extract
+`days_executor::hpcc`, `days_executor::scalar::hpcc`, and
+`days_executor::validate::hpcc` in the shared `Time` extraction group.
 
 - [Arith](Proof/Hpcc/Arith.lean) refines every pure arithmetic helper,
   including the 32-step restoring-division loop in `mul_div_floor_q32`,
@@ -763,8 +791,10 @@ results = [
 - For a new extraction, add `roots` with the same crate on line one and
   one entry per subsequent line. Plain paths start at `crate::`. See
   [Endpoints](Proof/Endpoints/roots) for explicit Charon selectors.
-  Run `./proofs/extract.sh --write` and review and commit `Types.lean`
-  and `Funs.lean`. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
+  Add row-specific entries in `roots.d/<row>`; fragments are read in
+  sorted filename order after `roots`, with duplicate entries removed.
+  Run `./proofs/extract.sh` to generate the Lean files. Generated files
+  are never committed. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
   because its handwritten `Types.lean` wraps the generated file.
   If an existing extraction supplies the types and functions, omit both
   `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
@@ -782,7 +812,8 @@ results = [
 in manifest order. It regenerates the ignored `Proof/Result.lean` imports
 and `Audit.lean` from the manifests and [audit template](Audit.lean.in)
 before scanning and building. For interactive Lean work, run
-`(cd proofs && python3 -I groups.py generate)` to refresh those two files.
+`./proofs/extract.sh` and `(cd proofs && python3 -I groups.py generate)`
+before building to generate the extraction and registration files.
 Run `python3 -I proofs/test_groups.py` to test registration in isolation.
 
 ## Reproduce
@@ -853,10 +884,9 @@ collective enums with Time. For the release predicate it also shares
 and its `FlowId` payload definition, including source spans. Each linked
 file records the SHA-256 of its own raw Aeneas output.
 
-CI compares the resulting type files and the unmodified function files
-byte for byte, including source locations. When Rust changes, run
-`./proofs/extract.sh --write`, inspect the diffs and rerun the check.
-Never edit generated Lean by hand.
+The check extracts fresh Lean before building. When Rust changes, run
+`./proofs/extract.sh` to refresh the generated files and rerun the check.
+Generated files are never committed or edited by hand.
 
 The translation assumes the pinned tools and Aeneas’s Lean library.
 [Types.lean](Proof/Time/Types.lean) gives the name `TryFromIntError` to the

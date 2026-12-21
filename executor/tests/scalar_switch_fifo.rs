@@ -118,6 +118,7 @@ fn image() -> SimulationImage {
             target: SINK,
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![SOURCE_LINK, SWITCH_LINK],
             reverse_route: vec![],
         }],

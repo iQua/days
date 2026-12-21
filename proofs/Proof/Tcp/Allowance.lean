@@ -14,10 +14,12 @@ set_option maxHeartbeats 700000
 def cubic : Control → Bool
   | .reno _ => false
   | .cubic _ => true
+  | .dctcp _ => false
 
 def window : Control → ℕ
   | .reno r => r.cwnd
   | .cubic c => TcpSpec.sat (c.cwnd * c.smss / TcpSpec.seg)
+  | .dctcp s => s.reno.cwnd
 
 def recovery (s : Sender) : Bool := decide ((controlOf s.control).phase = .recovery)
 
@@ -60,6 +62,7 @@ theorem cwnd (s : Sender) (v : Valid s) :
   have m := v.control.2.1
   cases e : s.control with
   | Reno r => exact ⟨_, rfl, rfl⟩
+  | Dctcp r _ => exact ⟨_, rfl, rfl⟩
   | Cubic c =>
     rw [e] at m
     have pos : 0 < c.mss_bytes.val := by
@@ -69,8 +72,8 @@ theorem cwnd (s : Sender) (v : Valid s) :
 
 theorem is_cubic (c : Controller) :
     (match c with
-     | .Reno _ => ok false
-     | .Cubic _ => ok true) = ok (cubic (controlOf c)) := by cases c <;> rfl
+     | .Cubic _ => ok true
+     | _ => ok false) = ok (cubic (controlOf c)) := by cases c <;> rfl
 
 theorem allowance (s : Sender) (v : Valid s) :
     ∃ n, scalar.tcp.allowance s = ok n ∧ n.val = nextSize s := by

@@ -19,7 +19,7 @@ and the Lean specification (`HpccSpec`).
 
 namespace HpccProof.Witness
 
-open Aeneas Aeneas.Std Result RustHpcc
+open Aeneas Aeneas.Std Result RustTime
 open HpccProof
 
 structure ConfigRow where
