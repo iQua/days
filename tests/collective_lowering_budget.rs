@@ -458,3 +458,33 @@ fn recursive_lowering_heap_scales_with_exchange_count() {
         assert!(b <= 20 * a, "recursive {label} {a} -> {b}");
     }
 }
+
+/// Four lanes on 8 and 64 servers. Limit heap growth per transfer in
+/// particular to catch any clone of a rank list in the inner loop.
+#[test]
+fn hierarchical_lowering_heap_scales_with_transfer_count() {
+    let heap = |n| {
+        let path = ring_all_reduce_scenario("hierarchical-heap", n);
+        let servers = n / 4;
+        let text = include_str!("fixtures/hierarchy_rail.toml")
+            .replace("gpus = 8", &format!("gpus = {n}"))
+            .replace("gpus_per_server = 2", "gpus_per_server = 4")
+            .replace("nics_per_asw = 2", "nics_per_asw = 8")
+            .replace("flow_count = 8", &format!("flow_count = {n}"))
+            .replace("size = 8000", &format!("size = {}", n * 1000))
+            .replace("[2, 4]", &format!("[4, {servers}]"));
+        fs::write(&path, text).unwrap();
+        stage_heap_use(n, path, 2 * n * (3 + servers - 1))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("hierarchical {label} {a} -> {b}");
+        // 52.8 times as many stages. Allow 25% extra per stage.
+        assert!(b <= 66 * a, "hierarchical {label} {a} -> {b}");
+    }
+}

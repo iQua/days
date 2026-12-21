@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import LeanGuard.Days.CollectiveEventLog
 import Proof.Roce.Check
 import Proof.Stage.OrderSpec
@@ -76,27 +77,31 @@ theorem compute (r : Row) (active : r.activated = true)
     Bool.and_eq_true, decide_eq_true_eq] at h
   refine ⟨of_timer _ _ ?_ ?_ ?_ ?_ ?_, ?_⟩ <;> (try simp only [StageSpec.Timer.waitNs]) <;> grind
 
-set_option maxHeartbeats 1500000 in
+/-- Whatever schedule-specific checks precede the common fields, success
+of the whole row entails success of the shared transport check. -/
+private theorem transport_fields (r : Row) (a : Collective.Algorithm) (p : Collective.Phase)
+    (h : checkTransportRow r a p = .ok ()) : checkTransportFields r a p = .ok () := by
+  unfold checkTransportRow at h
+  grind [bind_unit]
+
+open private checkCarrier from LeanGuard.Days.CollectiveEventLog
+
+private theorem notify_lead (r : Row) (a : Collective.Algorithm)
+    (kind : r.stageKind = .notify) (h : checkCarrier r a = .ok ()) :
+    r.intervalNs ≤ r.durationNs := by
+  simp only [checkCarrier, kind, reduceCtorEq, ite_true, ite_false] at h
+  grind [bind_unit, RoceProof.require_last_iff]
+
 theorem notify (r : Row) (a : Collective.Algorithm) (p : Collective.Phase)
     (kind : r.stageKind = .notify) (active : r.activated = true)
     (h : checkTransportRow r a p = .ok ()) :
     Released r (.notify r.intervalNs (r.durationNs - r.intervalNs) r.chunkBytes) ∧
       r.intervalNs ≤ r.durationNs := by
-  rw [checkTransportRow] at h
-  split at h <;> rename_i recursive
-  all_goals
-    simp only [checkTransportFields, recursive, kind, active, ite_true, ite_false,
-      reduceCtorEq, bind_unit, RoceProof.require_last_iff, Bool.and_eq_true, decide_eq_true_eq] at h
-    split at h <;> simp only [bind_unit, RoceProof.require_last_iff, Bool.and_eq_true,
-      decide_eq_true_eq] at h
-  all_goals
-    first | replace h := And.intro h.2.2.2.1.2 h.2.2.2.2.2.2
-          | replace h := And.intro h.2.2.1.2 h.2.2.2.2.2
-    repeat' first | (split at h; all_goals try simp only [bind_unit, RoceProof.require_last_iff,
-      Bool.and_eq_true, decide_eq_true_eq] at h)
-    all_goals
-      refine ⟨of_timer _ _ ?_ ?_ ?_ ?_ ?_, ?_⟩ <;>
-        (try simp only [StageSpec.Timer.waitNs]) <;> grind
+  have fields := transport_fields r a p h
+  simp only [checkTransportFields, kind, active, ite_true, bind_unit, RoceProof.require_last_iff,
+    Bool.and_eq_true, decide_eq_true_eq] at fields
+  refine ⟨of_timer _ _ ?_ ?_ ?_ ?_ ?_, notify_lead r a kind ?_⟩ <;>
+    (try simp only [StageSpec.Timer.waitNs]) <;> grind
 
 theorem local_timer (idx : LookupIndex) (r : Row) (cause : r.cause = .localCompletion)
     (isTimer : causeIsTimer r = true) (h : checkLocalSignal idx r = .ok ()) :
@@ -107,10 +112,11 @@ theorem local_timer (idx : LookupIndex) (r : Row) (cause : r.cause = .localCompl
          (q.stageKind = .notify ∧ r.causeDelayNs = q.intervalNs)) := by
   simp only [checkLocalSignal, cause, isTimer, ite_true, bind_unit, RoceProof.require_last_iff,
     Bool.and_eq_true, decide_eq_true_eq] at h
-  refine ⟨h.1.1.1, h.1.1.2, h.1.2, ?_⟩
+  refine ⟨by grind, by grind, by grind, ?_⟩
   intro q hq
-  simpa only [hq, RoceProof.require_last_iff, Bool.and_eq_true, Bool.or_eq_true,
-    decide_eq_true_eq] using h.2
+  simp only [hq, RoceProof.require_last_iff, Bool.and_eq_true, Bool.or_eq_true,
+    decide_eq_true_eq] at h
+  grind
 
 theorem delivery (idx : LookupIndex) (r q : Row) (cause : r.cause = .inboundArrival)
     (kind : r.causeKind = .notify) (logged : idx.activatedByFlow.get? r.causeFlowId = some q)

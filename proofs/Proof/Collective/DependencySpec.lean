@@ -194,6 +194,27 @@ def recursiveReceivedAt (name : String) (p : RecursiveSpec.Profile) (r : Nat) : 
   | some (_, e) => [(.stage name (recursivePosition e), (e.chunk p).2)]
   | none => []
 
+/-- The final ring of a hierarchy is local unless there is just one lane. -/
+def hierarchyProfile (C : Collective) : HierarchySpec.Profile :=
+  ⟨C.pairs[0]?.getD 0, C.pairs[1]?.getD 0, C.total⟩
+
+def hierarchyStride (C : Collective) : Nat := C.pairs[2]?.getD 0
+
+def hierarchyPosition (p : HierarchySpec.Profile) (stride : Nat) (e : HierarchySpec.Edge) :
+    Position :=
+  ⟨if e.gather then .allGather else .reduceScatter, p.channel stride, e.rank, e.step⟩
+
+def hierarchySentAt (name : String) (p : HierarchySpec.Profile) (stride r : Nat) : List Key :=
+  match HierarchySpec.last p r with
+  | some (e, _) => [.stage name (hierarchyPosition p stride e)]
+  | none => []
+
+def hierarchyReceivedAt (name : String) (p : HierarchySpec.Profile) (stride r : Nat) :
+    List (Key × Nat) :=
+  match HierarchySpec.last p r with
+  | some (_, e) => [(.stage name (hierarchyPosition p stride e), (e.chunk p).2)]
+  | none => []
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
@@ -202,6 +223,7 @@ def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   | .sendRecv => if r = 0 then [.stage name ⟨.sendRecv, 0, 0, 1⟩] else []
   | .treeAllReduce => treeSentAt name C r
   | .recursive op => recursiveSentAt name ⟨op, C.n, C.total⟩ r
+  | .hierarchy => hierarchySentAt name (hierarchyProfile C) (hierarchyStride C) r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -213,6 +235,7 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
   | .sendRecv => if r = 1 then [(.stage name ⟨.sendRecv, 0, 0, 1⟩, C.total)] else []
   | .treeAllReduce => treeReceivedAt name C r
   | .recursive op => recursiveReceivedAt name ⟨op, C.n, C.total⟩ r
+  | .hierarchy => hierarchyReceivedAt name (hierarchyProfile C) (hierarchyStride C) r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

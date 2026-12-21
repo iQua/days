@@ -115,8 +115,9 @@ fn collective_stages() {
             CollectiveAlgorithm::RecursiveAllReduce
             | CollectiveAlgorithm::RecursiveReduceScatter
             | CollectiveAlgorithm::RecursiveAllGather
+            | CollectiveAlgorithm::HierarchicalAllReduce
             | CollectiveAlgorithm::TreeAllReduce => {
-                unreachable!("no tree or recursive exchange in this fixture")
+                unreachable!("no tree, hierarchy or recursive exchange in this fixture")
             }
         };
         assert_eq!(code, *algorithm);
