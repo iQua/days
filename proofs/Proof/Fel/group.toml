@@ -1,4 +1,4 @@
-imports = ["Proof.Fel.Primitives", "Proof.Fel.Pop"]
+imports = ["Proof.Fel.Cancel", "Proof.Fel.Pop"]
 checks = []
 results = [
   "FelProof.pending_order",
@@ -39,4 +39,11 @@ results = [
   "FelProof.Choice.refines",
   "FelProof.pop_refines",
   "FelProof.step_refines",
+  "FelProof.timers_eq",
+  "FelProof.lookup_eq",
+  "FelProof.lookup_least",
+  "FelProof.remove_rep",
+  "FelProof.cancel_refines",
+  "FelProof.scan_refines",
+  "FelProof.scan_cancelledTimer",
 ]
