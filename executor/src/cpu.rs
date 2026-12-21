@@ -4082,9 +4082,16 @@ fn place_static_ownership<'image>(
         .collect::<Vec<Vec<CpuLp<'image>>>>();
 
     match config.static_partition {
-        // The sole worker already owns every LP. Keep the input vector and skip
-        // ranking. The frontier breaks time ties by unique node ID before slot.
-        _ if workers == 1 && !foreign_owner => owned[0] = lps,
+        // Reuse the sole worker's vector. Result assembly consumes LPs in this
+        // order, which affects peak memory even when there is only one owner.
+        _ if workers == 1 && !foreign_owner => {
+            let mut lps = lps;
+            if config.static_partition == StaticPartitionPolicy::RouteLoad {
+                let load = route_offered_load(image);
+                lps.sort_unstable_by_key(|lp| (std::cmp::Reverse(load[lp.lp_slot]), lp.node.id));
+            }
+            owned[0] = lps;
+        }
         StaticPartitionPolicy::Modulo => {
             for lp in lps {
                 owned[lp.lp_slot % workers].push(lp);
@@ -4177,10 +4184,19 @@ fn place_static_ownership<'image>(
 /// Image-only packet-rate estimate. Topology structure never enters this calculation: a flow
 /// contributes its generator rate to every LP that owns an egress link on its declared route.
 pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
-    const RATE_SCALE: u128 = 1_u128 << 64;
-
-    let mut flow_rates = vec![0_u128; image.flows.len()];
+    // Validation gives each flow at most one generator. Charge its route
+    // directly and skip timer-only flows with no egress link.
+    let mut offered_load = vec![0_u128; image.nodes.len()];
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
+        let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
+            continue;
+        };
+        let Some(flow) = image.flows.get(flow_slot) else {
+            continue;
+        };
+        if flow.id != generator.flow || flow.route.is_empty() {
+            continue;
+        }
         let interval_ns = match generator.kind {
             FlowGeneratorKind::Constant(constant) => constant.interval_ns,
             FlowGeneratorKind::Tcp(tcp) => {
@@ -4191,29 +4207,12 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
             FlowGeneratorKind::Roce(roce) => roce.pacer.pacing_interval_ns,
         };
-        let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
-            continue;
-        };
-        let Some(rate) = flow_rates.get_mut(flow_slot) else {
-            continue;
-        };
-        if image
-            .flows
-            .get(flow_slot)
-            .is_none_or(|flow| flow.id != generator.flow)
-            || interval_ns == 0
-        {
+        if interval_ns == 0 {
             continue;
         }
-        *rate = rate.saturating_add(RATE_SCALE.div_ceil(u128::from(interval_ns)));
-    }
-
-    let mut offered_load = vec![0_u128; image.nodes.len()];
-    for flow in &image.flows {
-        let Ok(flow_slot) = usize::try_from(flow.id.0) else {
-            continue;
-        };
-        let rate = flow_rates.get(flow_slot).copied().unwrap_or(0);
+        // ceil(2^64 / d) = floor((2^64 - 1) / d) + 1. Widen before
+        // adding one so that the 1 ns rate is representable.
+        let rate = u128::from(u64::MAX / interval_ns) + 1;
         for link_id in &flow.route {
             let Ok(link_slot) = usize::try_from(link_id.0) else {
                 continue;
@@ -5377,7 +5376,7 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
 #[test]
 fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     let mut image = target_interleaved_outbox_image();
-    let intervals = [1_u64, 4, 1];
+    let intervals = [1_u64, 3, 1];
     image.host_states[0].generators = intervals
         .into_iter()
         .enumerate()
@@ -5407,11 +5406,23 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
 
     let loads = route_offered_load(&image);
     let scale = 1_u128 << 64;
-    assert_eq!(loads[NodeId(0).0 as usize], 2 * scale + scale / 4);
-    assert_eq!(loads[NodeId(1).0 as usize], scale / 4);
+    let third = scale.div_ceil(3);
+    assert_eq!(loads[NodeId(0).0 as usize], 2 * scale + third);
+    assert_eq!(loads[NodeId(1).0 as usize], third);
     assert_eq!(loads[NodeId(2).0 as usize], 2 * scale);
     assert_eq!(loads[NodeId(3).0 as usize], 0);
     assert_eq!(loads[NodeId(4).0 as usize], 0);
+
+    // Result assembly consumes LPs in owner order. Even a single owner must
+    // retain descending load and break ties by node ID.
+    let lps = build_lps(&image, ObservationMode::Summary).unwrap();
+    let config = CpuConfig {
+        workers: 1,
+        static_partition: StaticPartitionPolicy::RouteLoad,
+        ..CpuConfig::default()
+    };
+    let (_, placement) = partition_static_ownership(lps, &image, config).unwrap();
+    assert_eq!(placement.owner_slots, [0, 2, 1, 3, 4]);
 }
 
 /// The coordinator copies a reply on every worker wake, so its size matters on every round.
