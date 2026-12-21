@@ -54,21 +54,27 @@ CPU-1 and CPU-16 exercise the same backend.
   with LeanGuard's replayed steps. The handlers' lookups and the order of
   their effects, and the lowering loop's construction of the fresh state,
   are reviewed wiring. An imported rate credit within two ticks of
-  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
-  the DCQCN row at the Rust big-integer boundary.
+  `u128::MAX` is a documented limit. The DCQCN group proves the rate
+  forecasts at the big-integer interface below.
 - [DCQCN at the hosts](Proof/Dcqcn/ASSUMPTIONS.md) has zero known
   counterexamples within the stated domain. Sender admission implies
   the host premises for pending deadlines through the stop and for
   frozen senders. Each successful tick and CNP preserves them.
   The proofs relate notifications, feedback, the pacer, controller
   records, continuity, the CNP join and transport step checks to
-  the specification. The handler lookups, CSV path and outer witness
-  tables are reviewed wiring. Two links remain open. The resident
-  image scan must supply the inventory and counts used in the CNP
-  reservation proof. The three `BigUint` callers must implement the
-  proved natural-number formulas. No external arithmetic templates
-  are trusted. The origin-sequence bound at the configured minimum
-  rate and edited pending timers beyond stop are documented LOW limits.
+  the specification. They also cover the executable resident scan,
+  route and queue eligibility, dense counts, checked receiver sum and
+  payload reservation. They assume faithful indexed lookups, distinct
+  delivery from the cut or later sends, and separate budgets for
+  unrelated allocations. The handler lookups, collection adapters,
+  CSV path and outer witness tables are reviewed wiring.
+  The three extracted pacing bounds interpret the individual
+  `num-bigint` operations and conversions as natural-number arithmetic.
+  The concrete library and its thin adapter are trusted. The proofs
+  check subtraction, division, narrowing and the maximum-rate choice.
+  No external arithmetic templates are trusted. The origin-sequence
+  bound at the configured minimum rate and edited pending timers
+  beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps
@@ -97,6 +103,13 @@ CPU-1 and CPU-16 exercise the same backend.
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
   rows. The handler wiring is reviewed.
+- [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
+  counterexamples to the extracted heap ordering, promotion threshold,
+  radix index and timer predicates. The queue model refines canonical
+  pending events, including delayed duplicate diagnostics and cancellation.
+  Three connections remain open, covering the collection contracts and
+  adapters, the concrete FEL loops and the Scalar caller wiring. D1 remains
+  open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

@@ -1254,10 +1254,10 @@ impl SupersededTimer {
     }
 
     /// Returns whether `event` is a candidate carrier of this timer identity.
-    fn matches(self, event: Event) -> bool {
-        event.kind == EventKind::RetransmissionTimeout
-            && event.target == self.target
-            && event.payload == self.payload
+    fn matches(self, candidate: Event) -> bool {
+        candidate.kind == EventKind::RetransmissionTimeout
+            && candidate.target == self.target
+            && candidate.payload == self.payload
     }
 }
 

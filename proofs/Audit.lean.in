@@ -4,8 +4,8 @@ import Lean.Util.Path
 
 open Lean
 
--- Elaborating the array literal visits every name in the combined manifests.
-set_option maxRecDepth 16384 in
+set_option maxRecDepth 16384
+
 /-- Published protocol results. A missing or renamed theorem fails the check. -/
 private def results : Array Name := #[
 @RESULTS@
