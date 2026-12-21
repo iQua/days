@@ -1,0 +1,31 @@
+# Mark full segments at K, leave the short tail unmarked.
+seed = 41
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.01
+log_path = "logs/dctcp"
+model_host_attachment = true
+
+[switch]
+port_rate = 1000000000
+capacity = 128
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 128000
+ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
+
+[link]
+propagation_ns = 1000
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 8500
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "DCTCP"

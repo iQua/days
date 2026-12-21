@@ -21,6 +21,7 @@ fn class_reads_both_resident_descriptors_and_retains_lookup_errors() {
         target: NodeId(4),
         priority: 6,
         feedback_priority: 2,
+        dctcp: false,
         route: vec![],
         reverse_route: vec![],
     };

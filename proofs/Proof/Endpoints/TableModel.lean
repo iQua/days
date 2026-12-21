@@ -19,8 +19,9 @@ private def kind : TrafficKind → List Nat
   | .Constant => [0]
   | .Tcp .Reno => [1]
   | .Tcp .Cubic => [2]
-  | .Dcqcn d => 3 :: (dcqcn d).seedWords
-  | .Roce i => [4, i.val]
+  | .Tcp .Dctcp => [3]
+  | .Dcqcn d => 4 :: (dcqcn d).seedWords
+  | .Roce i => [5, i.val]
 
 private theorem compare_kind (a b : TrafficKind) :
     Compares (TrafficKind.Insts.CoreCmpOrd.cmp a b) (kind a) (kind b) := by

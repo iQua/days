@@ -90,19 +90,19 @@ theorem finish_epoch (z : Cubic) (r : Row) (msg : String)
   rewrite [start z r hk, pure_bind]
   exact confirm ha
 
-theorem cubic_new (s : Cubic) (r : Row) (bytes sample flight ack : ℕ)
+theorem cubic_new (s : Cubic) (r : Row) (bytes sample flight ack : ℕ) (ece : Bool)
     (b : r.before = cubic s) (m : r.mssBytes = s.smss)
     (a : r.after = cubic (s.newAck bytes r.timeNs sample ack))
     (ab : 0 < bytes) (sp : 0 < sample) (sb : sample ≤ word)
     (st : s.srtt ≤ word) (ht : r.timeNs ≤ word)
     (hw : seg ≤ s.cwnd ∧ s.cwnd ≤ maxWindow) (hx : s.wmax ≤ maxWindow)
     (hr : s.phase = .recovery → seg ≤ s.ssthresh ∧ s.ssthresh ≤ maxWindow) :
-    checkCubic (row r (.progress bytes sample flight ack)) = .ok () := by
+    checkCubic (row r (.progress bytes sample flight ack ece)) = .ok () := by
   have req : require r.srcLine (bytes > 0 && sample > 0)
       "new ACK requires positive byte and RTT inputs" = pure () := by simp [require, ab, sp]
   simp only [row, checkCubic, requireSome, pure_bind, req, m, b,
     progress_view s sample ack st sb, conversion]
-  let l := row {r with before := cubic s, mssBytes := s.smss} (.progress bytes sample flight ack)
+  let l := row {r with before := cubic s, mssBytes := s.smss} (.progress bytes sample flight ack ece)
   cases hp : s.phase
   · simp only [phase, show scale = seg by rfl, show maxCubicWindow = maxWindow by rfl,
       min_comm seg (toSeg bytes s.smss)]

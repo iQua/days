@@ -1,5 +1,5 @@
-//! Check both device ledger kernels without requiring a GPU. Normalize the language differences
-//! in the five Metal and CUDA ledger functions and require character-for-character equality.
+//! Check both device TCP kernels without requiring a GPU. Normalize language differences
+//! in the ledger and DCTCP functions and require character-for-character equality.
 //!
 //! The source checks also rule out linear scans and compaction, even behind a guard.
 
@@ -85,6 +85,15 @@ fn the_metal_and_cuda_ledger_kernels_are_transliterations_of_each_other() {
              spelling is erased; the Apple suite is the only backend that executes it locally"
         );
     }
+}
+
+#[test]
+fn dctcp_observation_and_reduction_match_in_both_kernels() {
+    let name = "dctcp_observe";
+    let metal = normalize(&extract(METAL, &["inline bool "], name));
+    let cuda = normalize(&extract(CUDA, &["__device__ __forceinline__ bool "], name))
+        .replace("__umul64hi(", "mulhi(");
+    assert_eq!(metal, cuda);
 }
 
 #[test]

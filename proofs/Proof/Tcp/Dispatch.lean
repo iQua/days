@@ -28,7 +28,8 @@ theorem ack_arrival {L S : Type} {ops : tcp_ledger.Flows L S} {view : S → Queu
     (space : rs.length < Usize.max) :
     ∃ a t n l' cs' rs',
       let note := report node key g.flow s t a (Admit.scheduled g.next_emission.status) stage
-      scalar.tcp.feedback node key g.flow h stage g = ok (.Ok note, stored (arrived g n) t) ∧
+      scalar.tcp.feedback (mode s.control) node key g.flow h stage g =
+        ok (.Ok note, stored (arrived g n) t) ∧
       scalar.tcp.commit ops l cs rs node g.flow full note = ok (.Ok (),l',cs',rs') ∧
       n.val = g.feedback.arrivals.val + 1 ∧ ActionResult s t a key.time_ns.val (onAck s h key.time_ns) ∧
       Timed t ∧ Admit.Balanced t (stored (arrived g n) t).feedback ∧
