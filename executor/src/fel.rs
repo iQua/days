@@ -465,7 +465,7 @@ fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
 }
 
 impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M> {
-    /// Place one event, returning the length of the reused prefix.
+    #[expect(clippy::ptr_arg)] // Keep the extracted loop and its write on the same Vec.
     #[inline(always)]
     fn scatter_item(
         &mut self,
