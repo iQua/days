@@ -112,13 +112,14 @@ CPU-1 and CPU-16 exercise the same backend.
   equations under the detach, reservation, truncate and heapify contracts.
   The concrete storage adapters, final drain and caller wiring remain
   outside the live proof. D1 remains open.
-- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) proves preservation,
-  finite hot-loop replay and the F1–F5 connections under the stated
-  role, inventory, timer, wire, channel and scheduling hypotheses.
-  It connects the extracted queue, M3, selected queue and transport
-  paths, and Full record writes. The loop skeleton, binding of all
-  nine handler bodies, route lookup and checkpoint and diagnostic
-  projections remain open.
+- [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) recovers the actual
+  callback sequence from a successful return of the extracted driver.
+  It proves the canonical run from an admitted prepared image under
+  the handler, storage and library contracts. Both pop paths, node
+  lookup, role selection and ordered timer and child loops are covered.
+  The F1–F5 results have explicit protocol and scheduling premises.
+  Full binding of the transition state, all nine handler bodies, route
+  lookup, checkpoint reconstruction and diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

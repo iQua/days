@@ -31,11 +31,17 @@ private abbrev eventIn := DaysExecutor.TimerProbe.ack
 private theorem validStart : PostExchangeStart probeImage DaysExecutor.TimerProbe.start :=
   DaysExecutor.TimerProbe.start_valid
 
-private def parent : Raw := ⟨⟨544048#u64, 0#u16, 9#u64, 2#u64⟩, 2#u64, .RemoteArrival, 1#u64⟩
-private def old : Raw := ⟨⟨1507000#u64, 1#u16, 2#u64, 1#u64⟩, 2#u64, .RetransmissionTimeout, 0#u64⟩
+private def parent : Raw :=
+  { key := { time_ns := 544048#u64, phase := 0#u16, origin_node := 9#u64, origin_seq := 2#u64 },
+    target := 2#u64, kind := .RemoteArrival, payload := 1#u64 }
+private def old : Raw :=
+  { key := { time_ns := 1507000#u64, phase := 1#u16, origin_node := 2#u64, origin_seq := 1#u64 },
+    target := 2#u64, kind := .RetransmissionTimeout, payload := 0#u64 }
 private def child : Recorded :=
-  ⟨⟨⟨1544048#u64, 1#u16, 2#u64, 2#u64⟩, 2#u64, .RetransmissionTimeout, 0#u64⟩, none, false⟩
-private def request : scalar.SupersededTimer := ⟨2#u64, 0#u64, 1507000#u64⟩
+  { event := {old with key := { old.key with time_ns := 1544048#u64, origin_seq := 2#u64 }},
+    hop := none, marked := false }
+private def request : scalar.SupersededTimer :=
+  { target := 2#u64, payload := 0#u64, deadline_ns := 1507000#u64 }
 private def frame : Frame DaysExecutor.TimerProbe.Sender :=
   ⟨sender, eventIn, source.localState sender, DaysExecutor.TimerProbe.response⟩
 private def blank : Children := alloc.vec.Vec.from [] (by simp)
@@ -48,8 +54,8 @@ private def body : Body DaysExecutor.TimerProbe.Sender := fun h n a mark input _
 private def api : Containers L L Unit :=
   ⟨store, fun _ => false, storage (fun _ _ _ => fail .panic), bit_scan _, search,
     allocate, (), allocates _⟩
-private def first : Queue L L := .Small ⟨[parent], [old]⟩
-private def tail : Queue L L := .Small ⟨[], [old]⟩
+private def first : Queue L L := .Small {heap := [parent], timers := [old]}
+private def tail : Queue L L := .Small {heap := [], timers := [old]}
 
 private theorem emitted : ∃ last out, Batch parent 2#u64 blank [child] last out := by
   apply (batch_iff ..).mpr
@@ -70,7 +76,7 @@ private theorem graph_eq : graph body = DaysExecutor.TimerProbe.transition := by
       ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, batch, rfl, ⟨rfl, rfl, rfl⟩⟩
 
 private theorem start_rep : Represents api probeImage first source := by
-  have sh : Shape (store.small api.marks ⟨[parent], [old]⟩) := by
+  have sh : Shape (store.small api.marks {heap := [parent], timers := [old]}) := by
     refine ⟨by unfold Ordered; decide, by unfold Ordered; decide, ?_, ?_, ?_⟩
     · intro a ha
       obtain rfl := List.mem_singleton.mp ha

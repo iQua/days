@@ -1,5 +1,6 @@
 import Lean
 import Proof.Dispatch.RecordedCut
+import Proof.Dispatch.PortRun
 
 open Lean DispatchProof.Tcp
 
@@ -15,6 +16,8 @@ def main (args : List String) : IO Unit := do
     have _channel := h ▸ channel_created
     have _prefix := h ▸ tcp_projection
     have _record := h ▸ recorded_cut
+    have _hot := h ▸ port_cut true
+    have _ordinary := h ▸ port_cut false
     IO.println s!"PASS 2 Scalar cuts with {actual.after.trace.length} TCP departures and 1 FIFO service pair"
   else
     throw (IO.userError s!"Scalar dispatch capture mismatch {repr actual}")
