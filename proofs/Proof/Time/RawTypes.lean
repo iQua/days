@@ -2283,7 +2283,7 @@ structure validate.control.Timeline (Self : Type _) where
   completion : Self → event.NodeId → Result (Option Std.U64)
 
 /-- [days_executor::validate::ControlWork]
-    Source: 'executor/src/validate.rs', lines 7519:0-7523:1 -/
+    Source: 'executor/src/validate.rs', lines 7353:0-7357:1 -/
 structure validate.ControlWork where
   frames : Std.U64
   active : Array Bool 8#usize
@@ -2311,7 +2311,7 @@ inductive validate.control.ImportError where
 | Disabled : Std.U32 → validate.control.ImportError
 
 /-- [days_executor::validate::PendingControls]
-    Source: 'executor/src/validate.rs', lines 1464:0-1467:1 -/
+    Source: 'executor/src/validate.rs', lines 1462:0-1465:1 -/
 structure validate.PendingControls where
   assignments : alloc.vec.Vec Bool
   last_ns : Std.U64
@@ -2342,7 +2342,7 @@ inductive validate.credit.LaneError where
 | Minimum : Std.U64 → Std.U64 → validate.credit.LaneError
 
 /-- [days_executor::validate::PhysicalLocation]
-    Source: 'executor/src/validate.rs', lines 1358:0-1361:1 -/
+    Source: 'executor/src/validate.rs', lines 1360:0-1363:1 -/
 @[discriminant isize]
 inductive validate.PhysicalLocation where
 | Host : event.NodeId → validate.PhysicalLocation
@@ -2378,14 +2378,14 @@ inductive validate.credit.BalanceError where
 | Mismatch : Std.U128 → validate.credit.BalanceError
 
 /-- [days_executor::validate::CountError]
-    Source: 'executor/src/validate.rs', lines 7997:0-8000:1 -/
+    Source: 'executor/src/validate.rs', lines 7807:0-7810:1 -/
 @[discriminant isize]
 inductive validate.CountError where
 | Packets : validate.CountError
 | Frames : validate.CountError
 
 /-- [days_executor::validate::PacketPosition]
-    Source: 'executor/src/validate.rs', lines 5362:0-5365:1 -/
+    Source: 'executor/src/validate.rs', lines 5325:0-5328:1 -/
 structure validate.PacketPosition where
   first_crossing : Std.Usize
   first_selection : Std.Usize
@@ -2410,6 +2410,100 @@ inductive validate.dcqcn.DcqcnRefusal where
 | TickStatus : validate.dcqcn.DcqcnRefusal
 | OffGrid : validate.dcqcn.DcqcnRefusal
 | StoppedEarly : validate.dcqcn.DcqcnRefusal
+
+/-- Trait declaration: [days_executor::validate::inventory::Image]
+    Source: 'executor/src/validate/inventory.rs', lines 30:0-37:1 -/
+structure validate.inventory.Image (Self : Type _) (Self_Queue : Type _) where
+  flow : Self → event.FlowId → Result (Option image.FlowDescriptor)
+  generator : Self → event.NodeId → event.FlowId → Result (Option
+    image.FlowGeneratorState)
+  queues : Self → event.LinkId → Result (Option (Slice Self_Queue))
+  policy : Self_Queue → Result ((Option event.LinkId) ×
+    model.DropMarkPolicy)
+  first_selection : Self → event.PayloadId → Result Std.Usize
+
+/-- Trait declaration: [days_executor::validate::pacing::Natural]
+    Source: 'executor/src/validate/pacing.rs', lines 8:0-20:1 -/
+structure validate.pacing.Natural (Self : Type _) where
+  word : Std.U64 → Result Self
+  wide : Std.U128 → Result Self
+  narrow : Self → Result (Option Std.U64)
+  less : Self → Self → Result Bool
+  equal : Self → Self → Result Bool
+  smaller : Self → Self → Result Self
+  larger : Self → Self → Result Self
+  plus : Self → Self → Result Self
+  minus : Self → Self → Result Self
+  times : Self → Self → Result Self
+  over : Self → Self → Result Self
+
+/-- [days_executor::validate::source::rate_remaining::{closure}]
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
+@[reducible]
+def validate.source.rate_remaining.closure := Std.U64
+
+/-- [days_executor::validate::source::SourceRefusal]
+    Source: 'executor/src/validate/source.rs', lines 13:0-56:1 -/
+@[discriminant isize]
+inductive validate.source.SourceRefusal where
+| ZeroInterval : validate.source.SourceRefusal
+| ZeroPacketSize : validate.source.SourceRefusal
+| DurationEnd : validate.source.SourceRefusal
+| ScheduledAfterEnd : validate.source.SourceRefusal
+| FinishedEarly : Std.U64 → validate.source.SourceRefusal
+| BlockedAfterEnd : validate.source.SourceRefusal
+| StoppedAfterEnd : validate.source.SourceRefusal
+| UnknownPacket : event.PayloadId → validate.source.SourceRefusal
+| ForeignPacket :
+  event.PayloadId →
+  event.FlowId →
+  validate.source.SourceRefusal
+| NotData :
+  event.PayloadId →
+  image.PacketKind →
+  validate.source.SourceRefusal
+| WrongSize :
+  event.PayloadId →
+  Std.U64 →
+  Std.U64 →
+  validate.source.SourceRefusal
+| DepartureOverflow : validate.source.SourceRefusal
+| OffRecurrence : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| Arrivals : Std.Usize → validate.source.SourceRefusal
+| StoppedOffRecurrence : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| StoppedEarly : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| ByteTotal : validate.source.SourceRefusal
+| ByteBookkeeping : validate.source.SourceRefusal
+| Bookkeeping : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| EmittedTooMany : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| RateShape : validate.source.SourceRefusal
+| RateNotCanonical : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| RateBytesExceed : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| RateScale : validate.source.SourceRefusal
+| RateTick : validate.source.SourceRefusal
+| RateCost : validate.source.SourceRefusal
+| RateTickExceedsCost : Std.U128 → Std.U128 → validate.source.SourceRefusal
+| RateCreditRoom : validate.source.SourceRefusal
+| RateStatus :
+  image.GeneratorStatus →
+  Std.U64 →
+  validate.source.SourceRefusal
+| RateFinishedEarly : Std.U64 → validate.source.SourceRefusal
+| RateUnknownToken : event.PayloadId → validate.source.SourceRefusal
+| RateMarkedToken : validate.source.SourceRefusal
+| RateToken : event.PayloadId → validate.source.SourceRefusal
+| RateNextCost : validate.source.SourceRefusal
+| RateNextCredit : validate.source.SourceRefusal
+| RateTickStatus :
+  image.GeneratorStatus →
+  image.GeneratorStatus →
+  validate.source.SourceRefusal
+| RateOffGrid : Std.U64 → validate.source.SourceRefusal
+| RateTicks : Std.Usize → validate.source.SourceRefusal
+| RateStoppedEarly : Std.U64 → Std.U64 → validate.source.SourceRefusal
+| RateBytesState : Std.U64 → validate.source.SourceRefusal
+| RateBookkeepingWidth : validate.source.SourceRefusal
+| RateBookkeeping : Std.U64 → Std.U128 → validate.source.SourceRefusal
 
 /-- [days_executor::validate::parked::visit_parked::{closure}]
     Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
@@ -2560,7 +2654,7 @@ inductive validate.pfc.IngressError where
 | Headroom : Std.Usize → Std.U128 → validate.pfc.IngressError
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{closure}]
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2179:18-2179:76 -/
 @[reducible]
 def validate.pfc_required_headroom_bytes.closure := Std.U64
 
@@ -2622,69 +2716,6 @@ inductive validate.qp.PacketRefusal where
 | Inconsistent : validate.qp.PacketRefusal
 | ReplySize : Std.U64 → validate.qp.PacketRefusal
 
-/-- [days_executor::validate::source::SourceRefusal]
-    Source: 'executor/src/validate/source.rs', lines 13:0-56:1 -/
-@[discriminant isize]
-inductive validate.source.SourceRefusal where
-| ZeroInterval : validate.source.SourceRefusal
-| ZeroPacketSize : validate.source.SourceRefusal
-| DurationEnd : validate.source.SourceRefusal
-| ScheduledAfterEnd : validate.source.SourceRefusal
-| FinishedEarly : Std.U64 → validate.source.SourceRefusal
-| BlockedAfterEnd : validate.source.SourceRefusal
-| StoppedAfterEnd : validate.source.SourceRefusal
-| UnknownPacket : event.PayloadId → validate.source.SourceRefusal
-| ForeignPacket :
-  event.PayloadId →
-  event.FlowId →
-  validate.source.SourceRefusal
-| NotData :
-  event.PayloadId →
-  image.PacketKind →
-  validate.source.SourceRefusal
-| WrongSize :
-  event.PayloadId →
-  Std.U64 →
-  Std.U64 →
-  validate.source.SourceRefusal
-| DepartureOverflow : validate.source.SourceRefusal
-| OffRecurrence : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| Arrivals : Std.Usize → validate.source.SourceRefusal
-| StoppedOffRecurrence : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| StoppedEarly : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| ByteTotal : validate.source.SourceRefusal
-| ByteBookkeeping : validate.source.SourceRefusal
-| Bookkeeping : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| EmittedTooMany : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| RateShape : validate.source.SourceRefusal
-| RateNotCanonical : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| RateBytesExceed : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| RateScale : validate.source.SourceRefusal
-| RateTick : validate.source.SourceRefusal
-| RateCost : validate.source.SourceRefusal
-| RateTickExceedsCost : Std.U128 → Std.U128 → validate.source.SourceRefusal
-| RateCreditRoom : validate.source.SourceRefusal
-| RateStatus :
-  image.GeneratorStatus →
-  Std.U64 →
-  validate.source.SourceRefusal
-| RateFinishedEarly : Std.U64 → validate.source.SourceRefusal
-| RateUnknownToken : event.PayloadId → validate.source.SourceRefusal
-| RateMarkedToken : validate.source.SourceRefusal
-| RateToken : event.PayloadId → validate.source.SourceRefusal
-| RateNextCost : validate.source.SourceRefusal
-| RateNextCredit : validate.source.SourceRefusal
-| RateTickStatus :
-  image.GeneratorStatus →
-  image.GeneratorStatus →
-  validate.source.SourceRefusal
-| RateOffGrid : Std.U64 → validate.source.SourceRefusal
-| RateTicks : Std.Usize → validate.source.SourceRefusal
-| RateStoppedEarly : Std.U64 → Std.U64 → validate.source.SourceRefusal
-| RateBytesState : Std.U64 → validate.source.SourceRefusal
-| RateBookkeepingWidth : validate.source.SourceRefusal
-| RateBookkeeping : Std.U64 → Std.U128 → validate.source.SourceRefusal
-
 /-- [days_executor::validate::source::recurrence::{closure}]
     Source: 'executor/src/validate/source.rs', lines 328:18-328:74 -/
 @[reducible]
@@ -2695,11 +2726,6 @@ def validate.source.recurrence.closure := Std.U64
 structure validate.source.Credit where
   scale : Std.U128
   tick : Std.U128
-
-/-- [days_executor::validate::source::rate_remaining::{closure}]
-    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
-@[reducible]
-def validate.source.rate_remaining.closure := Std.U64
 
 /-- [days_executor::validate::sp::OrderError]
     Source: 'executor/src/validate/sp.rs', lines 5:0-8:1 -/
@@ -2738,7 +2764,7 @@ def validate.tcp.attempt_bound.closure_1 := Std.U64
 def validate.tcp.attempt_bound.closure := Unit
 
 /-- [days_executor::validate::PreloadedTcpAcks]
-    Source: 'executor/src/validate.rs', lines 148:0-156:1 -/
+    Source: 'executor/src/validate.rs', lines 150:0-158:1 -/
 structure validate.PreloadedTcpAcks where
   total : Std.U64
   within_stop_time : Std.U64

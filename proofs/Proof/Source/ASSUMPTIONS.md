@@ -131,13 +131,12 @@ checkpoints and image-API generators.
   or a tick credit (`rate · interval`) within a factor of the remaining
   ticks of `u128::MAX`.
 - Lowering never builds a `Rate` generator.
-- **Open, in the DCQCN row.** The remaining pacing-tick and
-  executable-packet bounds (`remaining_rate_pacing_ticks`,
-  `rate_packets_within_ticks`, `rate_payload_allocations`, in
-  `num-bigint`) against `SourceSpec.Rate.RemainingTicks`; lowered DCQCN
-  flows are their only TOML-reachable callers. They size device capacity
-  and the payload sequence space; the proved steps return `Err` on a
-  payload sequence or counter overflow instead of taking a wrong step.
+- [DCQCN's rate forecasts](../Dcqcn/R2.lean) prove the extracted
+  remaining ticks, packets within a prefix and successor allocations
+  for positive size, rate, denominator and interval. See the
+  [DCQCN ledger](../Dcqcn/ASSUMPTIONS.md) for the arithmetic boundary
+  and the separate origin-sequence limitation. Lowered DCQCN flows
+  are the only TOML-reachable callers of these rate forecasts.
 
 ## Checks
 

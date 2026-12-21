@@ -604,20 +604,28 @@ standard are listed in the file.
   [Transport](Proof/Dcqcn/Transport.lean) and
   [Dispatch](Proof/Dcqcn/Dispatch.lean) relate the witness checks to the
   host specification, including the converse on a matching dispatch.
-- [Reservation](Proof/Dcqcn/Reservation.lean) bounds CNP payload use for
-  a supplied packet inventory. [Bounds](Proof/Dcqcn/Bounds.lean) proves
-  the remaining work formulas in natural numbers.
-  [Capacity](Proof/Dcqcn/Capacity.lean) bounds sends at changing rates
-  by the maximum-rate forecast. Connecting the image scans and the
-  three `BigUint` callers to these results remains open.
+- [ImageScan](Proof/Dcqcn/ImageScan.lean) proves which resident
+  occurrences count. [LiveFlows](Proof/Dcqcn/LiveFlows.lean) relates
+  the extracted marking scan to the reverse frame forecast.
+  [ReserveCut](Proof/Dcqcn/ReserveCut.lean) connects the dense counts
+  and the checked receiver sum to a fresh payload ID, including for
+  data in flight after the sender freezes.
+- [R2](Proof/Dcqcn/R2.lean) proves the extracted remaining ticks,
+  packet prefix and successor allocations against the rational bucket.
+  [Bounds](Proof/Dcqcn/Bounds.lean) proves the formulas and
+  [Capacity](Proof/Dcqcn/Capacity.lean) bounds adaptive sends by the
+  maximum-rate forecast. The library boundary is the individual
+  operations on `BigUint`.
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
   [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
   [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the joint log and
   forecast. It proves that the extracted validator accepts the initial
   generator and a frozen sender at extreme credit.
+  [InventoryWitness](Proof/Dcqcn/InventoryWitness.lean) checks the
+  extracted forecasts and two revalidated cuts of the same run.
   Run `./proofs/mutate-dcqcn.sh` for the semantic mutations.
   The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
-  the precise domains, live gaps and reviewed wiring.
+  the precise domains, documented limits and reviewed wiring.
 
 ## Credit flow control
 

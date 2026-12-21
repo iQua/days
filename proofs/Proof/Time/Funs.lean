@@ -1613,6 +1613,25 @@ def image.PacketKind.is_roce_control
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok false
 
+/-- [days_executor::image::{days_executor::image::PacketKind}::is_timer_token]:
+    Source: 'executor/src/image.rs', lines 1384:4-1386:5
+    Visibility: public -/
+def image.PacketKind.is_timer_token
+  (self : image.PacketKind) : Result Bool := do
+  match self with
+  | image.PacketKind.Data => ok false
+  | image.PacketKind.Feedback => ok false
+  | image.PacketKind.TcpData _ => ok false
+  | image.PacketKind.TcpAck _ => ok false
+  | image.PacketKind.Pfc _ => ok false
+  | image.PacketKind.DcqcnCnp _ => ok false
+  | image.PacketKind.RoceData _ => ok false
+  | image.PacketKind.RoceAck _ => ok false
+  | image.PacketKind.RoceNack _ => ok false
+  | image.PacketKind.RocePacingTimer => ok true
+  | image.PacketKind.StageNotify => ok false
+  | image.PacketKind.CreditReturn _ => ok false
+
 /-- [days_executor::image::{days_executor::image::PacketDescriptor}::ecn_codepoint]:
     Source: 'executor/src/image.rs', lines 1407:4-1415:5
     Visibility: public -/
@@ -19336,7 +19355,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47
+    Source: 'executor/src/validate.rs', lines 1359:38-1359:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -19360,7 +19379,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47 -/
+    Source: 'executor/src/validate.rs', lines 1359:38-1359:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -19884,7 +19903,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8011:0-8014:1 -/
+    Source: 'executor/src/validate.rs', lines 7821:0-7824:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -19902,7 +19921,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5377:4-5380:5 -/
+    Source: 'executor/src/validate.rs', lines 5340:4-5343:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -20942,6 +20961,739 @@ def validate.dcqcn.sender
   | core.result.Result.Err dae =>
     ok (core.result.Result.Err (validate.dcqcn.DcqcnRefusal.Config dae))
 
+/-- [days_executor::validate::inventory::executable_resident_packets]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 17:4-27:5 -/
+@[rust_loop]
+def validate.inventory.executable_resident_packets_loop
+  {T0 : Type _} {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnT0TuplePayloadIdBoolInst : core.ops.function.Fn T0
+  event.PayloadId Bool) (coreopsfunctionFnT1TuplePayloadIdBoolInst :
+  core.ops.function.Fn T1 event.PayloadId Bool)
+  (coreopsfunctionFnMutT2TupleUsizeTupleInst : core.ops.function.FnMut T2
+  Std.Usize Unit) (initial : Slice image.PacketDescriptor) (scheduled : T0)
+  (live : T1) (visit : T2) (i : Std.Usize) :
+  Result T2
+  := do
+  let i1 := Slice.len initial
+  if i < i1
+  then
+    let packet ← Slice.index_usize initial i
+    let b ← image.PacketKind.is_control_frame packet.kind
+    let visit1 ←
+      if b
+      then ok visit
+      else
+        do
+        let b1 ← image.PacketKind.is_timer_token packet.kind
+        if b1
+        then ok visit
+        else
+          let b2 ←
+            coreopsfunctionFnT0TuplePayloadIdBoolInst.call scheduled packet.id
+          if b2
+          then ok visit
+          else
+            let b3 ←
+              match packet.kind with
+              | image.PacketKind.Data => ok false
+              | image.PacketKind.Feedback => ok false
+              | image.PacketKind.TcpData _ => ok true
+              | image.PacketKind.TcpAck _ => ok false
+              | image.PacketKind.Pfc _ => ok false
+              | image.PacketKind.DcqcnCnp _ => ok false
+              | image.PacketKind.RoceData _ => ok false
+              | image.PacketKind.RoceAck _ => ok false
+              | image.PacketKind.RoceNack _ => ok false
+              | image.PacketKind.RocePacingTimer => ok false
+              | image.PacketKind.StageNotify => ok false
+              | image.PacketKind.CreditReturn _ => ok false
+            if b3
+            then
+              let b4 ←
+                coreopsfunctionFnT1TuplePayloadIdBoolInst.call live packet.id
+              if b4
+              then
+                let (_, visit2) ←
+                  coreopsfunctionFnMutT2TupleUsizeTupleInst.call_mut visit i
+                ok visit2
+              else ok visit
+            else
+              let (_, visit2) ←
+                coreopsfunctionFnMutT2TupleUsizeTupleInst.call_mut visit i
+              ok visit2
+    let i2 ← i + 1#usize
+    validate.inventory.executable_resident_packets_loop
+      coreopsfunctionFnT0TuplePayloadIdBoolInst
+      coreopsfunctionFnT1TuplePayloadIdBoolInst
+      coreopsfunctionFnMutT2TupleUsizeTupleInst initial scheduled live visit1
+      i2
+  else ok visit
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::executable_resident_packets]:
+    Source: 'executor/src/validate/inventory.rs', lines 10:0-28:1 -/
+@[reducible]
+def validate.inventory.executable_resident_packets
+  {T0 : Type _} {T1 : Type _} {T2 : Type _}
+  (coreopsfunctionFnT0TuplePayloadIdBoolInst : core.ops.function.Fn T0
+  event.PayloadId Bool) (coreopsfunctionFnT1TuplePayloadIdBoolInst :
+  core.ops.function.Fn T1 event.PayloadId Bool)
+  (coreopsfunctionFnMutT2TupleUsizeTupleInst : core.ops.function.FnMut T2
+  Std.Usize Unit) (initial : Slice image.PacketDescriptor) (scheduled : T0)
+  (live : T1) (visit : T2) :
+  Result T2
+  := do
+  validate.inventory.executable_resident_packets_loop
+    coreopsfunctionFnT0TuplePayloadIdBoolInst
+    coreopsfunctionFnT1TuplePayloadIdBoolInst
+    coreopsfunctionFnMutT2TupleUsizeTupleInst initial scheduled live visit
+    0#usize
+
+/-- [days_executor::validate::inventory::can_mark]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 44:4-52:1 -/
+@[rust_loop]
+def validate.inventory.can_mark_loop
+  {I : Type _} {Clause0_Queue : Type _} (ImageInst : validate.inventory.Image I
+  Clause0_Queue) (link : event.LinkId) (queues : Slice Clause0_Queue)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len queues
+  if i < i1
+  then
+    let t ← Slice.index_usize queues i
+    let (egress, policy) ← ImageInst.policy t
+    let b ←
+      match egress with
+      | none => ok false
+      | some id =>
+        do
+        let b1 ← event.LinkId.Insts.CoreCmpPartialEqLinkId.eq id link
+        if b1
+        then ok true
+        else ok false
+    if b
+    then
+      let b1 ←
+        match policy with
+        | model.DropMarkPolicy.TailDrop => ok true
+        | model.DropMarkPolicy.EcnRamp _ => ok false
+      if b1
+      then
+        let i2 ← i + 1#usize
+        validate.inventory.can_mark_loop ImageInst link queues i2
+      else ok true
+    else
+      let i2 ← i + 1#usize
+      validate.inventory.can_mark_loop ImageInst link queues i2
+  else ok false
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::can_mark]:
+    Source: 'executor/src/validate/inventory.rs', lines 39:0-52:1 -/
+def validate.inventory.can_mark
+  {I : Type _} {Clause0_Queue : Type _} (ImageInst : validate.inventory.Image I
+  Clause0_Queue) (view : I) (link : event.LinkId) :
+  Result Bool
+  := do
+  let o ← ImageInst.queues view link
+  match o with
+  | none => ok false
+  | some queues =>
+    validate.inventory.can_mark_loop ImageInst link queues 0#usize
+
+/-- [days_executor::validate::inventory::dcqcn_data_can_still_emit_cnp]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 73:4-80:1 -/
+@[rust_loop]
+def validate.inventory.dcqcn_data_can_still_emit_cnp_loop
+  {T0 : Type _} {Clause0_Queue : Type _} (ImageInst : validate.inventory.Image
+  T0 Clause0_Queue) (view : T0) (pi : event.PayloadId)
+  (v : alloc.vec.Vec event.LinkId) (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := alloc.vec.Vec.len v
+  if i < i1
+  then
+    let li ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice event.LinkId)
+        v i
+    let b ← validate.inventory.can_mark ImageInst view li
+    if b
+    then
+      let i2 ← ImageInst.first_selection view pi
+      if i2 <= i
+      then ok true
+      else
+        let i3 ← i + 1#usize
+        validate.inventory.dcqcn_data_can_still_emit_cnp_loop ImageInst view pi
+          v i3
+    else
+      let i2 ← i + 1#usize
+      validate.inventory.dcqcn_data_can_still_emit_cnp_loop ImageInst view pi v
+        i2
+  else ok false
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::dcqcn_data_can_still_emit_cnp]:
+    Source: 'executor/src/validate/inventory.rs', lines 54:0-80:1 -/
+def validate.inventory.dcqcn_data_can_still_emit_cnp
+  {T0 : Type _} {Clause0_Queue : Type _} (ImageInst : validate.inventory.Image
+  T0 Clause0_Queue) (view : T0) (packet : image.PacketDescriptor) :
+  Result Bool
+  := do
+  let b ←
+    match packet.kind with
+    | image.PacketKind.Data => ok true
+    | image.PacketKind.Feedback => ok false
+    | image.PacketKind.TcpData _ => ok false
+    | image.PacketKind.TcpAck _ => ok false
+    | image.PacketKind.Pfc _ => ok false
+    | image.PacketKind.DcqcnCnp _ => ok false
+    | image.PacketKind.RoceData _ => ok false
+    | image.PacketKind.RoceAck _ => ok false
+    | image.PacketKind.RoceNack _ => ok false
+    | image.PacketKind.RocePacingTimer => ok false
+    | image.PacketKind.StageNotify => ok false
+    | image.PacketKind.CreditReturn _ => ok false
+  if b
+  then
+    let o ← ImageInst.flow view packet.flow
+    match o with
+    | none => ok false
+    | some flow =>
+      let o1 ← ImageInst.generator view flow.source flow.id
+      match o1 with
+      | none => ok false
+      | some sender =>
+        let b1 ←
+          match sender.kind with
+          | image.FlowGeneratorKind.Constant _ => ok false
+          | image.FlowGeneratorKind.Tcp _ => ok false
+          | image.FlowGeneratorKind.Rate _ => ok false
+          | image.FlowGeneratorKind.Dcqcn _ => ok true
+          | image.FlowGeneratorKind.Roce _ => ok false
+        if b1
+        then
+          if packet.ecn_marked
+          then ok true
+          else
+            validate.inventory.dcqcn_data_can_still_emit_cnp_loop ImageInst
+              view packet.id flow.route 0#usize
+        else ok false
+  else ok false
+
+/-- [days_executor::validate::inventory::live_dcqcn_cnp_flows]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 89:4-95:5 -/
+@[rust_loop]
+def validate.inventory.live_dcqcn_cnp_flows_loop
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {Clause0_Queue : Type _} (ImageInst
+  : validate.inventory.Image T1 Clause0_Queue)
+  (coreopsfunctionFnT2TupleUsizeSharedPacketDescriptorInst :
+  core.ops.function.Fn T2 Std.Usize image.PacketDescriptor)
+  (coreopsfunctionFnMutT3TupleFlowIdTupleInst : core.ops.function.FnMut T3
+  event.FlowId Unit) (view : T1) (count : Std.Usize) (get : T2) (insert : T3)
+  (i : Std.Usize) :
+  Result T3
+  := do
+  if i < count
+  then
+    let packet ←
+      coreopsfunctionFnT2TupleUsizeSharedPacketDescriptorInst.call get i
+    let b ←
+      validate.inventory.dcqcn_data_can_still_emit_cnp ImageInst view packet
+    let insert1 ←
+      if b
+      then
+        do
+        let (_, insert2) ←
+          coreopsfunctionFnMutT3TupleFlowIdTupleInst.call_mut insert
+            packet.flow
+        ok insert2
+      else ok insert
+    let i1 ← i + 1#usize
+    validate.inventory.live_dcqcn_cnp_flows_loop ImageInst
+      coreopsfunctionFnT2TupleUsizeSharedPacketDescriptorInst
+      coreopsfunctionFnMutT3TupleFlowIdTupleInst view count get insert1 i1
+  else ok insert
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::live_dcqcn_cnp_flows]:
+    Source: 'executor/src/validate/inventory.rs', lines 82:0-96:1 -/
+@[reducible]
+def validate.inventory.live_dcqcn_cnp_flows
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {Clause0_Queue : Type _} (ImageInst
+  : validate.inventory.Image T1 Clause0_Queue)
+  (coreopsfunctionFnT2TupleUsizeSharedAPacketDescriptorInst :
+  core.ops.function.Fn T2 Std.Usize image.PacketDescriptor)
+  (coreopsfunctionFnMutT3TupleFlowIdTupleInst : core.ops.function.FnMut T3
+  event.FlowId Unit) (view : T1) (count : Std.Usize) (get : T2) (insert : T3) :
+  Result T3
+  := do
+  validate.inventory.live_dcqcn_cnp_flows_loop ImageInst
+    coreopsfunctionFnT2TupleUsizeSharedAPacketDescriptorInst
+    coreopsfunctionFnMutT3TupleFlowIdTupleInst view count get insert 0#usize
+
+/-- [days_executor::validate::inventory::resident_counts]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 105:4-116:1 -/
+@[rust_loop]
+def validate.inventory.resident_counts_loop
+  {T1 : Type _} (coreopsfunctionFnT1TupleUsizeSharedPacketDescriptorInst :
+  core.ops.function.Fn T1 Std.Usize image.PacketDescriptor) (count : Std.Usize)
+  (get : T1) (data : Slice Std.U64) (feedback : Slice Std.U64) (i : Std.Usize)
+  :
+  Result ((core.result.Result Unit validate.CountError) × (Slice Std.U64) ×
+    (Slice Std.U64))
+  := do
+  if i < count
+  then
+    let packet ←
+      coreopsfunctionFnT1TupleUsizeSharedPacketDescriptorInst.call get i
+    let i1 := packet.flow
+    let slot ← lift (UScalar.cast .Usize i1)
+    let b ← image.PacketKind.is_data packet.kind
+    if b
+    then
+      let (i2, index_mut_back) ← Slice.index_mut_usize data slot
+      let (r, i3) ← validate.add_packet_count i2 1#u64
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let i4 ← i + 1#usize
+        let s := index_mut_back i3
+        validate.inventory.resident_counts_loop
+          coreopsfunctionFnT1TupleUsizeSharedPacketDescriptorInst count get s
+          feedback i4
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame validate.CountError) residual
+        let data1 := index_mut_back i3
+        ok (r1, data1, feedback)
+    else
+      let (i2, index_mut_back) ← Slice.index_mut_usize feedback slot
+      let (r, i3) ← validate.add_packet_count i2 1#u64
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let i4 ← i + 1#usize
+        let s := index_mut_back i3
+        validate.inventory.resident_counts_loop
+          coreopsfunctionFnT1TupleUsizeSharedPacketDescriptorInst count get
+          data s i4
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame validate.CountError) residual
+        let feedback1 := index_mut_back i3
+        ok (r1, data, feedback1)
+  else ok (core.result.Result.Ok (), data, feedback)
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::resident_counts]:
+    Source: 'executor/src/validate/inventory.rs', lines 98:0-116:1 -/
+@[reducible]
+def validate.inventory.resident_counts
+  {T1 : Type _} (coreopsfunctionFnT1TupleUsizeSharedAPacketDescriptorInst :
+  core.ops.function.Fn T1 Std.Usize image.PacketDescriptor) (count : Std.Usize)
+  (get : T1) (data : Slice Std.U64) (feedback : Slice Std.U64) :
+  Result ((core.result.Result Unit validate.CountError) × (Slice Std.U64) ×
+    (Slice Std.U64))
+  := do
+  validate.inventory.resident_counts_loop
+    coreopsfunctionFnT1TupleUsizeSharedAPacketDescriptorInst count get data
+    feedback 0#usize
+
+/-- [days_executor::validate::inventory::replies]:
+    Source: 'executor/src/validate/inventory.rs', lines 119:0-128:1 -/
+def validate.inventory.replies
+  (flow : event.FlowId) (generated : Std.U64) (data : Slice Std.U64)
+  (feedback : Slice Std.U64) :
+  Result ((core.result.Result Unit validate.CountError) × (Slice Std.U64) ×
+    (Slice Std.U64))
+  := do
+  let slot ← lift (UScalar.cast .Usize flow)
+  let (i, index_mut_back) ← Slice.index_mut_usize data slot
+  let (r, i1) ← validate.add_packet_count i generated
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let (i2, index_mut_back1) ← Slice.index_mut_usize feedback slot
+    let data1 := index_mut_back i1
+    let i3 ← Slice.index_usize data1 slot
+    let (r1, i4) ← validate.add_packet_count i2 i3
+    let feedback1 := index_mut_back1 i4
+    ok (r1, data1, feedback1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame validate.CountError) residual
+    let data1 := index_mut_back i1
+    ok (r1, data1, feedback)
+
+/-- [days_executor::validate::inventory::cnp_allocations]: loop 0:
+    Source: 'executor/src/validate/inventory.rs', lines 138:4-146:1 -/
+@[rust_loop]
+def validate.inventory.cnp_allocations_loop
+  (allocations : Std.U64) (receivers : Slice image.DcqcnReceiverState)
+  (data : Slice Std.U64) (i : Std.Usize) :
+  Result (Option Std.U64)
+  := do
+  let i1 := Slice.len receivers
+  if i < i1
+  then
+    let drs ← Slice.index_usize receivers i
+    let i2 := drs.flow
+    let i3 ← lift (UScalar.cast .Usize i2)
+    let i4 ← Slice.index_usize data i3
+    let o ← lift (U64.checked_add allocations i4)
+    match o with
+    | none => ok none
+    | some sum =>
+      let i5 ← i + 1#usize
+      validate.inventory.cnp_allocations_loop sum receivers data i5
+  else ok (some allocations)
+partial_fixpoint
+
+/-- [days_executor::validate::inventory::cnp_allocations]:
+    Source: 'executor/src/validate/inventory.rs', lines 132:0-146:1 -/
+@[reducible]
+def validate.inventory.cnp_allocations
+  (allocations : Std.U64) (receivers : Slice image.DcqcnReceiverState)
+  (data : Slice Std.U64) :
+  Result (Option Std.U64)
+  := do
+  validate.inventory.cnp_allocations_loop allocations receivers data 0#usize
+
+/-- [days_executor::validate::pacing::fastest]:
+    Source: 'executor/src/validate/pacing.rs', lines 58:0-63:1 -/
+def validate.pacing.fastest
+  (sender : image.DcqcnGenerator) : Result image.RateGenerator := do
+  ok
+    {
+      sender.rate
+        with
+        rate_numerator_bits_per_second :=
+          sender.controller.config.maximum_rate_bps
+    }
+
+/-- [days_executor::validate::pacing::tick_credit]:
+    Source: 'executor/src/validate/pacing.rs', lines 65:0-67:1 -/
+def validate.pacing.tick_credit
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (rate : image.RateGenerator) :
+  Result N
+  := do
+  let t ← NaturalInst.word rate.rate_numerator_bits_per_second
+  let t1 ← NaturalInst.word rate.pacing_interval_ns
+  NaturalInst.times t t1
+
+/-- [days_executor::validate::pacing::cost]:
+    Source: 'executor/src/validate/pacing.rs', lines 69:0-72:1 -/
+def validate.pacing.cost
+  {N : Type _} (NaturalInst : validate.pacing.Natural N) (bytes : Std.U64)
+  (rate : image.RateGenerator) :
+  Result N
+  := do
+  let t ← NaturalInst.word rate.rate_denominator
+  let t1 ← NaturalInst.word 1000000000#u64
+  let scale ← NaturalInst.times t t1
+  let t2 ← NaturalInst.word bytes
+  let t3 ← NaturalInst.word 8#u64
+  let t4 ← NaturalInst.times t2 t3
+  NaturalInst.times t4 scale
+
+/-- [days_executor::validate::pacing::wait]:
+    Source: 'executor/src/validate/pacing.rs', lines 75:0-81:1 -/
+def validate.pacing.wait
+  {N : Type _} (NaturalInst : validate.pacing.Natural N) (price : N)
+  (credit : N) (tick : N) :
+  Result N
+  := do
+  let b ← NaturalInst.less credit price
+  if b
+  then
+    let t ← NaturalInst.minus price credit
+    let t1 ← NaturalInst.plus t tick
+    let t2 ← NaturalInst.word 1#u64
+    let t3 ← NaturalInst.minus t1 t2
+    NaturalInst.over t3 tick
+  else NaturalInst.word 0#u64
+
+/-- [days_executor::validate::pacing::remaining_rate_pacing_ticks]:
+    Source: 'executor/src/validate/pacing.rs', lines 83:0-103:1 -/
+def validate.pacing.remaining_rate_pacing_ticks
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator) :
+  Result N
+  := do
+  let bytes ← rate.total_bytes - generator.bytes_emitted
+  let full ← bytes / rate.packet_size_bytes
+  let tail ← bytes % rate.packet_size_bytes
+  let tick ← validate.pacing.tick_credit NaturalInst rate
+  let credit ← NaturalInst.wide rate.credit_quanta
+  let ticks ← NaturalInst.word 0#u64
+  let (credit1, ticks1) ←
+    if full != 0#u64
+    then
+      do
+      let t ← NaturalInst.word full
+      let t1 ← validate.pacing.cost NaturalInst rate.packet_size_bytes rate
+      let required ← NaturalInst.times t t1
+      let t2 ← validate.pacing.wait NaturalInst required credit tick
+      let ticks2 ← NaturalInst.larger t t2
+      let t3 ← NaturalInst.times ticks2 tick
+      let t4 ← NaturalInst.plus credit t3
+      let credit2 ← NaturalInst.minus t4 required
+      ok (credit2, ticks2)
+    else ok (credit, ticks)
+  if tail != 0#u64
+  then
+    let t ← validate.pacing.cost NaturalInst tail rate
+    let extra ← validate.pacing.wait NaturalInst t credit1 tick
+    let t1 ← NaturalInst.word 1#u64
+    let t2 ← NaturalInst.larger extra t1
+    NaturalInst.plus ticks1 t2
+  else ok ticks1
+
+/-- [days_executor::validate::ticks_from]:
+    Source: 'executor/src/validate.rs', lines 6642:0-6647:1 -/
+def validate.ticks_from
+  (start : Std.U64) (stop : Std.U64) (interval : Std.U64) :
+  Result Std.U128
+  := do
+  if start > stop
+  then ok 0#u128
+  else
+    if interval = 0#u64
+    then ok 0#u128
+    else
+      let i ← stop - start
+      let i1 ← i / interval
+      let i2 ← lift (core.convert.num.FromU128U64.from i1)
+      i2 + 1#u128
+
+/-- [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}::call_once]:
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
+def
+  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
+  (c : validate.source.rate_remaining.closure) (tupled_args : Std.U128) :
+  Result Std.U128
+  := do
+  let i ← lift (core.convert.num.FromU128U64.from c)
+  ok (core.cmp.impls.OrdU128.min tupled_args i)
+
+/-- Trait implementation: [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}]
+    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
+@[reducible]
+def
+  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
+  : core.ops.function.FnOnce validate.source.rate_remaining.closure Std.U128
+  Std.U128 := {
+  call_once :=
+    validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
+}
+
+/-- [days_executor::validate::source::rate_remaining]:
+    Source: 'executor/src/validate/source.rs', lines 494:0-512:1 -/
+def validate.source.rate_remaining
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator) :
+  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
+  := do
+  if generator.bytes_emitted > rate.total_bytes
+  then
+    ok (core.result.Result.Err (validate.source.SourceRefusal.RateBytesState
+      rate.total_bytes))
+  else
+    let i ←
+      lift (core.convert.num.FromU128U64.from generator.packets_emitted)
+    let i1 ← lift (core.convert.num.FromU128U64.from rate.packet_size_bytes)
+    let o ← lift (U128.checked_mul i i1)
+    let o1 ←
+      core.option.Option.map
+        validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
+        o rate.total_bytes
+    let r ←
+      core.option.Option.ok_or o1
+        validate.source.SourceRefusal.RateBookkeepingWidth
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i2 ←
+        lift (core.convert.num.FromU128U64.from generator.bytes_emitted)
+      if i2 != val
+      then
+        ok (core.result.Result.Err
+          (validate.source.SourceRefusal.RateBookkeeping
+          generator.bytes_emitted val))
+      else
+        let i3 ← rate.total_bytes - generator.bytes_emitted
+        let i4 ← core.num.U64.div_ceil i3 rate.packet_size_bytes
+        ok (core.result.Result.Ok i4)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
+
+/-- [days_executor::validate::pacing::executable_rate_pacing_ticks]:
+    Source: 'executor/src/validate/pacing.rs', lines 105:0-124:1 -/
+def validate.pacing.executable_rate_pacing_ticks
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (stop : Std.U64) (compute : Bool) :
+  Result (core.result.Result N validate.source.SourceRefusal)
+  := do
+  let b ←
+    match generator.next_emission.status with
+    | image.GeneratorStatus.Scheduled => ok true
+    | image.GeneratorStatus.Blocked => ok true
+    | image.GeneratorStatus.Finished => ok false
+    | image.GeneratorStatus.Stopped => ok false
+  if b
+  then
+    if generator.next_emission.departure_time_ns > stop
+    then let t ← NaturalInst.word 0#u64
+         ok (core.result.Result.Ok t)
+    else
+      if compute
+      then
+        let available ←
+          validate.ticks_from generator.next_emission.departure_time_ns stop
+            rate.pacing_interval_ns
+        let t ←
+          validate.pacing.remaining_rate_pacing_ticks NaturalInst generator
+            rate
+        let t1 ← NaturalInst.wide available
+        let t2 ← NaturalInst.smaller t t1
+        ok (core.result.Result.Ok t2)
+      else
+        let r ← validate.source.rate_remaining generator rate
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let available ←
+            validate.ticks_from generator.next_emission.departure_time_ns stop
+              rate.pacing_interval_ns
+          let t ←
+            validate.pacing.remaining_rate_pacing_ticks NaturalInst generator
+              rate
+          let t1 ← NaturalInst.wide available
+          let t2 ← NaturalInst.smaller t t1
+          ok (core.result.Result.Ok t2)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            N (core.convert.FromSame validate.source.SourceRefusal) residual
+  else let t ← NaturalInst.word 0#u64
+       ok (core.result.Result.Ok t)
+
+/-- [days_executor::validate::pacing::rate_packets_within_ticks]:
+    Source: 'executor/src/validate/pacing.rs', lines 128:0-151:1 -/
+def validate.pacing.rate_packets_within_ticks
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (compute : Bool) (ticks : N) :
+  Result (core.result.Result (Option Std.U64) validate.source.SourceRefusal)
+  := do
+  if compute
+  then ok (core.result.Result.Ok (some 0#u64))
+  else
+    let r ← validate.source.rate_remaining generator rate
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      if val = 0#u64
+      then ok (core.result.Result.Ok (some 0#u64))
+      else
+        let t ← NaturalInst.word 0#u64
+        let b ← NaturalInst.equal ticks t
+        if b
+        then ok (core.result.Result.Ok (some 0#u64))
+        else
+          let bytes ← rate.total_bytes - generator.bytes_emitted
+          let i ← bytes / rate.packet_size_bytes
+          let full ← NaturalInst.word i
+          let tail ← bytes % rate.packet_size_bytes
+          let t1 ← NaturalInst.wide rate.credit_quanta
+          let t2 ← validate.pacing.tick_credit NaturalInst rate
+          let t3 ← NaturalInst.times ticks t2
+          let credit ← NaturalInst.plus t1 t3
+          let t4 ←
+            validate.pacing.cost NaturalInst rate.packet_size_bytes rate
+          let limit ← NaturalInst.over credit t4
+          let t5 ← NaturalInst.smaller limit ticks
+          let packets ← NaturalInst.smaller t5 full
+          let all ← NaturalInst.equal packets full
+          let o ← NaturalInst.narrow packets
+          match o with
+          | none => ok (core.result.Result.Ok none)
+          | some count =>
+            if tail != 0#u64
+            then
+              if all
+              then
+                let t6 ←
+                  validate.pacing.remaining_rate_pacing_ticks NaturalInst
+                    generator rate
+                let b1 ← NaturalInst.less ticks t6
+                if b1
+                then ok (core.result.Result.Ok o)
+                else
+                  let o1 ← lift (U64.checked_add count 1#u64)
+                  ok (core.result.Result.Ok o1)
+              else ok (core.result.Result.Ok o)
+            else ok (core.result.Result.Ok o)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (Option Std.U64) (core.convert.FromSame validate.source.SourceRefusal)
+        residual
+
+/-- [days_executor::validate::pacing::executable_rate_packets]:
+    Source: 'executor/src/validate/pacing.rs', lines 153:0-161:1 -/
+def validate.pacing.executable_rate_packets
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (stop : Std.U64) (compute : Bool) :
+  Result (core.result.Result (Option Std.U64) validate.source.SourceRefusal)
+  := do
+  let r ←
+    validate.pacing.executable_rate_pacing_ticks NaturalInst generator rate
+      stop compute
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    validate.pacing.rate_packets_within_ticks NaturalInst generator rate
+      compute val
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (Option Std.U64) (core.convert.FromSame validate.source.SourceRefusal)
+      residual
+
+/-- [days_executor::validate::pacing::rate_payload_allocations]:
+    Source: 'executor/src/validate/pacing.rs', lines 163:0-174:1 -/
+def validate.pacing.rate_payload_allocations
+  {N : Type _} (NaturalInst : validate.pacing.Natural N)
+  (generator : image.FlowGeneratorState) (rate : image.RateGenerator)
+  (stop : Std.U64) (compute : Bool) :
+  Result (core.result.Result (Option Std.U64) validate.source.SourceRefusal)
+  := do
+  let r ←
+    validate.pacing.executable_rate_pacing_ticks NaturalInst generator rate
+      stop compute
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let t ← NaturalInst.word 0#u64
+    let b ← NaturalInst.equal val t
+    if b
+    then ok (core.result.Result.Ok (some 0#u64))
+    else
+      let t1 ← NaturalInst.word 1#u64
+      let t2 ← NaturalInst.minus val t1
+      validate.pacing.rate_packets_within_ticks NaturalInst generator rate
+        compute t2
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (Option Std.U64) (core.convert.FromSame validate.source.SourceRefusal)
+      residual
+
 /-- [days_executor::validate::parked::visit_parked::{impl core::ops::function::FnOnce<(days_executor::image::CollectiveStage,), bool> for days_executor::validate::parked::visit_parked::{closure}<'_0, '_1, '_2, '_3, '_4, T0, T1, T2>}::call_once]:
     Source: 'executor/src/validate/parked.rs', lines 49:63-49:87 -/
 def
@@ -21730,7 +22482,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 6929:0-6933:1 -/
+    Source: 'executor/src/validate.rs', lines 6763:0-6767:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -21835,7 +22587,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 8551:0-8563:1 -/
+    Source: 'executor/src/validate.rs', lines 8382:0-8394:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -21858,7 +22610,7 @@ def validate.packet_route
     ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5368:4-5373:5
+    Source: 'executor/src/validate.rs', lines 5331:4-5336:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -23340,7 +24092,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2152:0-2167:1
+    Source: 'executor/src/validate.rs', lines 2150:0-2165:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -23460,7 +24212,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2179:18-2179:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -23470,7 +24222,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2179:18-2179:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -23481,7 +24233,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2172:0-2183:1
+    Source: 'executor/src/validate.rs', lines 2170:0-2181:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -24211,7 +24963,7 @@ def validate.qp.remaining
       ok (core.result.Result.Ok i5)
 
 /-- [days_executor::validate::roce_boundary]:
-    Source: 'executor/src/validate.rs', lines 2222:0-2224:1 -/
+    Source: 'executor/src/validate.rs', lines 2220:0-2222:1 -/
 def validate.roce_boundary
   (psn : Std.U64) (mtu_bytes : Std.U64) (total_bytes : Std.U64) :
   Result Bool
@@ -24724,25 +25476,8 @@ def validate.qp.stopped
         else ok (core.result.Result.Ok ())
       else ok (core.result.Result.Ok ())
 
-/-- [days_executor::validate::ticks_from]:
-    Source: 'executor/src/validate.rs', lines 6808:0-6813:1 -/
-def validate.ticks_from
-  (start : Std.U64) (stop : Std.U64) (interval : Std.U64) :
-  Result Std.U128
-  := do
-  if start > stop
-  then ok 0#u128
-  else
-    if interval = 0#u64
-    then ok 0#u128
-    else
-      let i ← stop - start
-      let i1 ← i / interval
-      let i2 ← lift (core.convert.num.FromU128U64.from i1)
-      i2 + 1#u128
-
 /-- [days_executor::validate::roce_grid_ticks]:
-    Source: 'executor/src/validate.rs', lines 6792:0-6805:1 -/
+    Source: 'executor/src/validate.rs', lines 6626:0-6639:1 -/
 def validate.roce_grid_ticks
   (stop : Std.U64) (generator : image.FlowGeneratorState)
   (roce : image.RoceGenerator) :
@@ -26072,67 +26807,6 @@ def validate.source.rate
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       Bool (core.convert.FromSame validate.source.SourceRefusal) residual
 
-/-- [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
-def
-  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
-  (c : validate.source.rate_remaining.closure) (tupled_args : Std.U128) :
-  Result Std.U128
-  := do
-  let i ← lift (core.convert.num.FromU128U64.from c)
-  ok (core.cmp.impls.OrdU128.min tupled_args i)
-
-/-- Trait implementation: [days_executor::validate::source::rate_remaining::{impl core::ops::function::FnOnce<(u128,), u128> for days_executor::validate::source::rate_remaining::{closure}<'_0, '_1>}]
-    Source: 'executor/src/validate/source.rs', lines 503:13-503:60 -/
-@[reducible]
-def
-  validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
-  : core.ops.function.FnOnce validate.source.rate_remaining.closure Std.U128
-  Std.U128 := {
-  call_once :=
-    validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128.call_once
-}
-
-/-- [days_executor::validate::source::rate_remaining]:
-    Source: 'executor/src/validate/source.rs', lines 494:0-512:1 -/
-def validate.source.rate_remaining
-  (generator : image.FlowGeneratorState) (rate : image.RateGenerator) :
-  Result (core.result.Result Std.U64 validate.source.SourceRefusal)
-  := do
-  if generator.bytes_emitted > rate.total_bytes
-  then
-    ok (core.result.Result.Err (validate.source.SourceRefusal.RateBytesState
-      rate.total_bytes))
-  else
-    let i ←
-      lift (core.convert.num.FromU128U64.from generator.packets_emitted)
-    let i1 ← lift (core.convert.num.FromU128U64.from rate.packet_size_bytes)
-    let o ← lift (U128.checked_mul i i1)
-    let o1 ←
-      core.option.Option.map
-        validate.source.rate_remaining.closure.Insts.CoreOpsFunctionFnOnceTupleU128U128
-        o rate.total_bytes
-    let r ←
-      core.option.Option.ok_or o1
-        validate.source.SourceRefusal.RateBookkeepingWidth
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue val =>
-      let i2 ←
-        lift (core.convert.num.FromU128U64.from generator.bytes_emitted)
-      if i2 != val
-      then
-        ok (core.result.Result.Err
-          (validate.source.SourceRefusal.RateBookkeeping
-          generator.bytes_emitted val))
-      else
-        let i3 ← rate.total_bytes - generator.bytes_emitted
-        let i4 ← core.num.U64.div_ceil i3 rate.packet_size_bytes
-        ok (core.result.Result.Ok i4)
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Std.U64 (core.convert.FromSame validate.source.SourceRefusal) residual
-
 /-- [days_executor::validate::sp::ordered]: loop 0:
     Source: 'executor/src/validate/sp.rs', lines 20:4-31:5 -/
 @[rust_loop]
@@ -26575,7 +27249,7 @@ def validate.tcp.serialized
         else ok false
 
 /-- [days_executor::validate::{days_executor::validate::PreloadedTcpAcks}::extra_triggers]:
-    Source: 'executor/src/validate.rs', lines 171:4-178:5 -/
+    Source: 'executor/src/validate.rs', lines 173:4-180:5 -/
 def validate.PreloadedTcpAcks.extra_triggers
   (self : validate.PreloadedTcpAcks) (status : image.GeneratorStatus) :
   Result Std.U64
@@ -27152,7 +27826,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::{days_executor::validate::PreloadedTcpAcks}::observe]:
-    Source: 'executor/src/validate.rs', lines 160:4-169:5 -/
+    Source: 'executor/src/validate.rs', lines 162:4-171:5 -/
 def validate.PreloadedTcpAcks.observe
   {T0 : Type _} (coreopsfunctionFnOnceT0TupleBoolInst :
   core.ops.function.FnOnce T0 Unit Bool) (self : validate.PreloadedTcpAcks)
@@ -27195,8 +27869,36 @@ def validate.PreloadedTcpAcks.observe
       else ok { self with total := i, within_stop_time := i1 }
   else ok { self with total := i }
 
+/-- [days_executor::validate::pending_emission_payload]:
+    Source: 'executor/src/validate.rs', lines 5239:0-5248:1 -/
+def validate.pending_emission_payload
+  (generator : image.FlowGeneratorState) :
+  Result (Option event.PayloadId)
+  := do
+  let b ←
+    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+      generator.next_emission.status image.GeneratorStatus.Scheduled
+  let b1 ←
+    if b
+    then ok true
+    else
+      do
+      let b2 ←
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+          generator.next_emission.status image.GeneratorStatus.Blocked
+      if b2
+      then
+        match generator.kind with
+        | image.FlowGeneratorKind.Constant _ => ok false
+        | image.FlowGeneratorKind.Tcp _ => ok false
+        | image.FlowGeneratorKind.Rate _ => ok true
+        | image.FlowGeneratorKind.Dcqcn _ => ok true
+        | image.FlowGeneratorKind.Roce _ => ok false
+      else ok false
+  core.bool.Bool.then_some b1 generator.next_emission.payload
+
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5493:4-5502:5 -/
+    Source: 'executor/src/validate.rs', lines 5456:4-5465:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -27284,7 +27986,7 @@ def validate.tcp_ledger_limit_loop
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5484:0-5504:1 -/
+    Source: 'executor/src/validate.rs', lines 5447:0-5467:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
@@ -27307,7 +28009,7 @@ def validate.tcp_ledger_limit
       tcp.next_sequence tcp.highest_ack packets maximum
 
 /-- [days_executor::validate::roce_restart_ticks]:
-    Source: 'executor/src/validate.rs', lines 6843:0-6855:1 -/
+    Source: 'executor/src/validate.rs', lines 6677:0-6689:1 -/
 def validate.roce_restart_ticks
   (roce : image.RoceGenerator) (grid_ticks : Std.U64) : Result Std.U64 := do
   if roce.window_bytes = 0#u64
@@ -27325,7 +28027,7 @@ def validate.roce_restart_ticks
       ok (core.num.U64.saturating_add i2 i3)
 
 /-- [days_executor::validate::roce_timer_installations]:
-    Source: 'executor/src/validate.rs', lines 6863:0-6892:1 -/
+    Source: 'executor/src/validate.rs', lines 6697:0-6726:1 -/
 def validate.roce_timer_installations
   (stop : Std.U64) (first : Option Std.U64) (rto_ns : Std.U64)
   (armed_deadline : Option Std.U64) (pacing_ticks : Std.U64)
@@ -27384,7 +28086,7 @@ def validate.roce_timer_installations
              ok (some i4)
 
 /-- [days_executor::validate::roce_future_data_min_bytes]:
-    Source: 'executor/src/validate.rs', lines 6936:0-6943:1 -/
+    Source: 'executor/src/validate.rs', lines 6770:0-6777:1 -/
 def validate.roce_future_data_min_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ← lift (core.cmp.impls.OrdU64.max roce.pacer.mtu_bytes 1#u64)
