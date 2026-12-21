@@ -1027,3 +1027,123 @@ after = "dispatch"
         s.replacen(",25,load", ",25,bogus", 1)
     });
 }
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn tree_stripes_and_typed_joins_are_reconstructed_from_the_declarations() {
+    for fixture in [
+        "tests/fixtures/tree_silent.toml",
+        "tests/fixtures/tree_sparse.toml",
+    ] {
+        accept(capture_path(fixture, None).path());
+    }
+    let path = "tests/fixtures/tree_witness.toml";
+    for cut in [Some(0), Some(10_000)] {
+        accept(capture_path(path, cut).path());
+    }
+    let dir = capture_path(path, None);
+    accept(dir.path());
+    mutate_and_refuse(
+        dir.path(),
+        "groups",
+        |s| s.replacen(",2,tree_allreduce,", ",3,tree_allreduce,", 1),
+        "invalid tree group or stripe count",
+    );
+    // Dropping the named tree from the unnamed tree's entry must change the waits.
+    mutate_and_refuse(
+        dir.path(),
+        "groups",
+        |s| s.replacen("0x66696e697368;0x6f6464", "0x66696e697368", 1),
+        "initial stages.csv disagrees with derived DAG",
+    );
+    mutate_and_refuse(
+        dir.path(),
+        "messages",
+        |s| s.replacen(",tcp,1000,1001,", ",tcp,1001,1000,", 1),
+        "messages.csv disagrees with derived stage",
+    );
+    // Rank 2's reduction on the first tree waits for both children, ranks 1 and 3.
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replacen(",0;2,2000,", ",2,1000,", 1)
+    });
+    // Rank 2 exits through four ACKs and two parent deliveries, even though
+    // its compute successor declares the hosts in reverse order.
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replacen(",1;5;9;10,11;15,2001,", ",1;5;10,11;15,2001,", 1)
+    });
+    mutate_and_reject(dir.path(), "stages", |s| {
+        s.replacen(",1;5;9;10,11;15,2001,", ",1;5;9;10,15,1001,", 1)
+    });
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn tree_rails_and_ungated_leaf_sends_have_exact_coverage() {
+    let path = "tests/fixtures/tree_rail.toml";
+    let dir = capture_path(path, None);
+    accept(dir.path());
+    mutate_and_refuse(
+        dir.path(),
+        "groups",
+        |s| s.replacen("1;0;4;5;3;2", "1;4;0;5;3;2", 1),
+        "tree server ranks are not contiguous",
+    );
+    // One server still emits both directions on each stripe. A stripe can be
+    // smaller than the group size, provided every channel carries a byte.
+    let local = include_str!("fixtures/tree_rail.toml")
+        .replace("gpus_per_server = 2", "gpus_per_server = 4")
+        .replace("flow_count = 6", "flow_count = 3")
+        .replace("sources = [1, 0, 4, 5, 3, 2]", "sources = [1, 0, 3]")
+        .replace("size = 5003", "size = 2");
+    accept(capture_toml(&local, None).path());
+    for fixture in [path, "tests/fixtures/tree_witness.toml"] {
+        let csv = tree_progress(fixture);
+        check_standalone(&csv, 0);
+        let corrupt = csv.replace(",broadcast,", ",reduce,");
+        assert_ne!(csv, corrupt);
+        check_standalone(&corrupt, 1);
+        if fixture == path {
+            // The leaf has no release row. Rename it in every cause and every
+            // wait, preserving sorted lists and totals but breaking edge order.
+            let renamed = csv
+                .replace(",inbound_arrival,0,", ",inbound_arrival,1000,")
+                .replace(",tree,,0;3,", ",tree,,3;1000,");
+            assert_ne!(csv, renamed);
+            check_standalone(&renamed, 1);
+        }
+    }
+}
+
+fn tree_progress(path: impl AsRef<Path>) -> String {
+    let (image, _) = compile_config_with_witnesses(path).unwrap();
+    let (result, _) = run_scalar_with_witnesses(&image, None).unwrap();
+    collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image).unwrap()
+}
+
+#[test]
+#[ignore = "requires lake build days_collective_check"]
+fn tree_entry_replays_roce_at_the_predecessors_mtu() {
+    let source = include_str!("fixtures/tree_witness.toml");
+    let roce = &source[source.find("[collective.traffic.dcqcn]").unwrap()..];
+    let toml = source
+        .replace("flow_type = \"TCP\"", "flow_type = \"RoCE\"")
+        .replace("[collective.traffic.tcp]\ncc_algorithm = \"TCPReno\"", roce)
+        .replacen("low = 500, high = 500", "low = 250, high = 250", 1);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), &toml).unwrap();
+    accept(capture_path(file.path(), None).path());
+    check_standalone(&tree_progress(file.path()), 0);
+
+    // An ungated send/recv has no release row. Its receiver gates the tree
+    // with the same 250-byte packets, while the tree itself still sends 500.
+    let unlogged = toml
+        .replace("after = \"start\"\n", "")
+        .replace("after = \"odd\"", "after = [\"start\", \"odd\"]")
+        .replacen("TreeAllReduce", "SendRecv", 1)
+        .replace("flow_count = 5", "flow_count = 2")
+        .replace("sources = [0, 1, 2, 3, 4]", "sources = [0, 1]")
+        .replace("tree_channels = 2\n", "");
+    fs::write(file.path(), unlogged).unwrap();
+    accept(capture_path(file.path(), None).path());
+    check_standalone(&tree_progress(file.path()), 0);
+}

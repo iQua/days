@@ -226,6 +226,10 @@ fn lowering_heap_use(ranks: u64) -> HeapUse {
 }
 
 fn lowering_heap_use_of(ranks: u64, path: PathBuf) -> HeapUse {
+    stage_heap_use(ranks, path, stages(ranks))
+}
+
+fn stage_heap_use(ranks: u64, path: PathBuf, expected: u64) -> HeapUse {
     let baseline = LIVE_BYTES.with(Cell::get);
     PEAK_BYTES.with(|peak| peak.set(baseline));
     let allocated_before = ALLOCATED_BYTES.with(Cell::get);
@@ -241,7 +245,7 @@ fn lowering_heap_use_of(ranks: u64, path: PathBuf) -> HeapUse {
         .flat_map(|state| &state.stages)
         .flatten()
         .count() as u64;
-    assert_eq!(generators, stages(ranks), "{ranks} ranks: stage count");
+    assert_eq!(generators, expected, "{ranks} ranks: stage count");
     drop(image);
     HeapUse {
         allocations,
@@ -403,5 +407,30 @@ fn serial_route_lowering_is_the_compile_config_image() {
             production == measured,
             "{ranks} ranks: the serial-route image differs from compile_config's"
         );
+    }
+}
+
+/// Two complementary trees cost four messages per non-root rank. Eight times as many
+/// ranks must stay well below the quadratic cost of copying a rank order per stage.
+#[test]
+fn tree_lowering_heap_scales_linearly_in_ranks() {
+    let heap = |n| {
+        let path = ring_all_reduce_scenario("tree-heap", n);
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("RingAllReduce", "TreeAllReduce");
+        let lines: Vec<_> = text.lines().filter(|l| !l.starts_with("sinks =")).collect();
+        fs::write(&path, lines.join("\n")).unwrap();
+        stage_heap_use(n, path, 4 * (n - 1))
+    };
+    let small = heap(SMALL_RANKS);
+    let large = heap(LARGE_RANKS);
+    for (label, a, b) in [
+        ("allocations", small.allocations, large.allocations),
+        ("bytes", small.allocated_bytes, large.allocated_bytes),
+        ("peak", small.peak_bytes, large.peak_bytes),
+    ] {
+        eprintln!("tree {label} {a} -> {b}");
+        assert!(b <= 16 * a, "tree {label} {a} -> {b}");
     }
 }

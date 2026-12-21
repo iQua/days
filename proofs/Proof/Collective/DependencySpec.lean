@@ -1,4 +1,4 @@
-import Proof.Collective.Spec
+import Proof.Trees.Spec
 
 /-!
 # Stage groups: the `after` rules, and what each stage waits for
@@ -149,12 +149,44 @@ def rankOf (q : Group) (h : Nat) : Nat := q.hosts.idxOf h
 def lastPhase (C : Collective) : Phase := C.algorithm.phases.getD (C.algorithm.phases.length - 1)
   .allGather
 
+/-- For trees the schedule-specific payload is the channel count followed
+by the ranks at the heads of the nodes, in declared order. -/
+def treeProfile (C : Collective) : TreeSpec.Profile :=
+  ⟨C.n, C.pairs.drop 1, C.pairs.headD 0, C.total⟩
+
+def treePosition (p : TreeSpec.Profile) (e : TreeSpec.Edge) : Position :=
+  ⟨if e.down then .broadcast else .reduce, e.channel, e.source p, e.step p⟩
+
+/-- Per stripe, a non-root sends to its parent. Every rank sends to all its
+children. Only a non-root waits to receive the result. -/
+def treeSentOn (p : TreeSpec.Profile) (k r : Nat) : List TreeSpec.Edge :=
+  (if TreeSpec.parent p k r = r then [] else [⟨false, k, r⟩]) ++
+    (TreeSpec.children p k r).map (TreeSpec.Edge.mk true k)
+
+def treeReceivedOn (p : TreeSpec.Profile) (k r : Nat) : List TreeSpec.Edge :=
+  if TreeSpec.parent p k r = r then [] else [⟨true, k, r⟩]
+
+def treeSentAt (name : String) (C : Collective) (r : Nat) : List Key :=
+  let p := treeProfile C
+  if r < C.n then
+    (List.range p.channels).flatMap fun k =>
+      (treeSentOn p k r).map fun e => .stage name (treePosition p e)
+  else []
+
+def treeReceivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
+  let p := treeProfile C
+  if r < C.n then
+    (List.range p.channels).flatMap fun k =>
+      (treeReceivedOn p k r).map fun e => (.stage name (treePosition p e), (e.stripe p).2)
+  else []
+
 /-- The stages a collective's rank `r` must have sent, acknowledged, to complete. -/
 def sentAt (name : String) (C : Collective) (r : Nat) : List Key :=
   match C.algorithm with
   | .allToAll => (SeededSpec.sends C.pairs C.n r).map fun (r, s, _, _) =>
       .stage name ⟨.allToAll, 0, r, s⟩
   | .sendRecv => if r = 0 then [.stage name ⟨.sendRecv, 0, 0, 1⟩] else []
+  | .treeAllReduce => treeSentAt name C r
   | _ => (List.range C.c).map fun k => .stage name ⟨lastPhase C, k, r, C.n - 1⟩
 
 /-- The stages a collective's rank `r` must have received, delivered, to complete, with their
@@ -164,6 +196,7 @@ def receivedAt (name : String) (C : Collective) (r : Nat) : List (Key × Nat) :=
   | .allToAll => (SeededSpec.receipts C.pairs C.n r).map fun (src, s, _, b) =>
       (.stage name ⟨.allToAll, 0, src, s⟩, b)
   | .sendRecv => if r = 1 then [(.stage name ⟨.sendRecv, 0, 0, 1⟩, C.total)] else []
+  | .treeAllReduce => treeReceivedAt name C r
   | _ => (List.range C.c).map fun k =>
       let before := prev (C.rings.getD k []) C.n r
       (.stage name ⟨lastPhase C, k, before, C.n - 1⟩,

@@ -59,6 +59,8 @@ def phaseCode : Phase → Nat
   | .allGather => 1
   | .allToAll => 2
   | .sendRecv => 3
+  | .reduce => 4
+  | .broadcast => 5
 
 /-- The spec collective a declaration describes. -/
 def specOf (g : Group) : Collective :=
@@ -285,7 +287,7 @@ def keyOf (g : Group) : Key where
   «name» := none
   after := none
   shape := if g.channels = [] then none else
-    some { channels := vec (g.channels.map fun ring => vec (ring.map w32)), seeded := none }
+    some (.Rings (vec (g.channels.map fun ring => vec (ring.map w32))))
   chunk := if g.algorithm = 3 ∨ g.uniform then .UniformFloor else .EqualRemainderLast
 
 /-- A captured all-to-all's uniform pair table; no pairs otherwise. -/

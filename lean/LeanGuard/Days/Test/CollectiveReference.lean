@@ -62,10 +62,14 @@ def entryLookupsReference (rows : List Row) : EntryLookups :=
         groupId candidate = group && isCompletion candidate && candidate.nodeId = node)
     completionsInto := fun (group, node) =>
       distinctStages (rows.filter fun candidate =>
-        groupId candidate = group && isCompletion candidate && candidate.targetNode = node) }
+        groupId candidate = group && isInboundCompletion candidate && candidate.targetNode = node) }
 
 def checkTransportPredecessorsReference (rows : List Row) (row : Row) (phase : Collective.Phase) :
     Except String Unit := do
+  if row.algorithm == some .treeAllReduce then
+    requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
+      "tree predecessor stage did not activate earlier"
+    return
   if isRoot row then
     -- A root's gate is a compute stage, never a stage of its own collective.
     require row.srcLine
@@ -221,18 +225,24 @@ def frontierOfReference (segments : List (Nat × Nat)) : Nat :=
 /-- Each inbound predecessor's frontier at the receiving stage is replayed from its earlier
 segments (Go-back-N for RoCE packets, TCP's merging frontier otherwise); the stage's byte counts
 are the sum of its predecessors' frontiers. -/
-def checkInboundReplayReference (rows : List Row) (row : Row) : Except String Unit := do
+def checkInboundReplayReference (silent : Std.HashSet Nat) (rows : List Row) (row : Row) :
+    Except String Unit := do
   if row.cause = .inboundArrival then
     let prior := rows.filter fun candidate =>
       candidate.flowId = row.flowId && candidate.cause = .inboundArrival &&
         compositeLT candidate row
     let fabricMtu := (rows.find? fun candidate =>
       sameGroup candidate row && candidate.stageKind = .roce).map (·.packetSizeBytes)
+    let entryMtu := fun cause =>
+      if silent.contains cause then
+        (rows.find? fun r => r.cause == .inboundArrival && r.causeFlowId == cause &&
+          r.segmentSequence == 0).map (·.segmentBytes)
+      else none
     -- Each cause's frontier, replayed by that cause's own replay (a row's replay depends on its
     -- cause's carrier, which every row of one cause shares).
     let frontierOf (cause : Nat) (extra : List Row) : Nat :=
       let segments := prior.filter (·.causeFlowId = cause) ++ extra
-      match segments.head?.map (replayOf fabricMtu) with
+      match segments.head?.map (replayOf fabricMtu (findFlowReference rows) entryMtu) with
       | some (.goBackN _) =>
           segments.foldl (fun frontier candidate =>
             Collective.goBackNFrontier frontier candidate.segmentSequence
@@ -241,7 +251,7 @@ def checkInboundReplayReference (rows : List Row) (row : Row) : Except String Un
       | _ => frontierOfReference (segments.map segmentOf)
     let sum := ((prior.map (·.causeFlowId)).eraseDups.map (frontierOf · [])).foldl (· + ·) 0
     let before := frontierOf row.causeFlowId []
-    match replayOf fabricMtu row with
+    match replayOf fabricMtu (findFlowReference rows) entryMtu row with
     | .whole =>
         require row.srcLine
           (row.segmentSequence = 0 && row.segmentBytes = row.causeTotalBytes &&
@@ -440,12 +450,13 @@ def checkRowsReference (rows : List Row) : Except String Unit := do
   checkContinuityReference canonical
   for row in canonical do checkRow row
   checkCoverage canonical
+  let silent ← checkTrees (lookupIndex canonical)
   checkChannelRingsReference canonical
   for row in canonical do checkTargetNodesReference canonical row
   for row in canonical do checkCauseTargetReference canonical row
   for row in canonical do checkInboundDeliveryHostsReference canonical row
   for row in canonical do checkPredecessorsReference canonical row
-  for row in canonical do checkInboundReplayReference canonical row
+  for row in canonical do checkInboundReplayReference silent canonical row
   for row in canonical do
     checkLocalSignalReference canonical row
     checkNotifyDeliveryReference canonical row

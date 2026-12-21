@@ -1,5 +1,11 @@
 # Collective stage assumptions
 
+The five original schedules satisfy `Algorithm.standard`. The tree schedule
+has [its own specification](../Trees/Spec.lean) and [ledger](../Trees/ASSUMPTIONS.md).
+Trees share `GroupsOk`, the entry walk, key ordering and join storage.
+`CollOk.tree` supplies the completion theorem for any tree in that walk.
+The common square bound remains a platform constraint.
+
 [The specification](Spec.lean) defines, from MPI's collective operations, the
 ring algorithms of Thakur et al. and Patarasuk and Yuan, and SimAI's
 `MockNcclGroup`, which point-to-point stages one collective has: ring blocks
@@ -253,6 +259,9 @@ Endpoints roots.
   canonical order's and joins' boundaries. `resolve_spec` takes the keys a
   stage names to be lowered flows' keys (`binary_search_by` expects them)
   and a `Many` list to be nonempty, as `entries::insert` builds it.
+  The `IdsOk` append law applies when both lengths together fit `usize`.
+  `record_spec` passes that bound to each list, using `stored_length` to
+  account for deduplication and inline storage of the first one.
 
 - `Tally` (`TallyOk`) and `Summary` (`SumOk`) are the partition check's boundaries over the
   validator's `BTreeMap`s and `BTreeSet`: the record stands for the aggregate of the stages

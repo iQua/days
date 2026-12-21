@@ -10,10 +10,12 @@ cannot establish that it came from a particular simulation.
 
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
-- The [shared-type check](share-types.py) that identifies the compiler's
+- The [shared-type check](share-types.py) identifies the compiler's
   four collective enums, `RoutingSkew`, `RoceCongestionControl`,
   `GeneratorStatus` and `EventKind` with the executor's after
-  comparing both extractions.
+  comparing both extractions. The independent validator extraction
+  also uses the four executor enums. Sharing `StagePredecessors` requires
+  matching both same-crate declarations and the `FlowId` payload type.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
@@ -200,6 +202,17 @@ CPU-1 and CPU-16 exercise the same backend.
   the key, and the ordinal table must return the last count written. The
   next-hop order is SimAI's measured descending order. Descriptor fields
   other than the routes and the serving table handoff are outside it.
+- [Double-tree AllReduce](Proof/Trees/ASSUMPTIONS.md) covers the topology
+  tables, ordered transfers, resolved gates and indexed row and join checks.
+  The host, name, ID and partition readers describe one consistent image.
+  Release uses the actual counter predicate with one local completion per
+  finished predecessor and bounded in-order receiver frontiers. The map
+  traversal, transport updates and GPU programs are outside these theorems.
+  The LeanGuard bridge covers scheduling and waits from a decoded
+  declaration and reconstructs the indexed layout from the corresponding
+  broadcast rows. The original group names and the ranks
+  of a seeded group with no messages cannot be recovered from a checkpoint
+  alone. The compiler retains the matrix certificate even in this case.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

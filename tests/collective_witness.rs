@@ -18,6 +18,9 @@ fn phase(phase: CollectivePhase) -> u64 {
         CollectivePhase::AllGather => 1,
         CollectivePhase::AllToAll => 2,
         CollectivePhase::SendRecv => 3,
+        CollectivePhase::Reduce | CollectivePhase::Broadcast => {
+            unreachable!("no tree in this fixture")
+        }
     }
 }
 
@@ -109,6 +112,7 @@ fn collective_stages() {
             CollectiveAlgorithm::RingAllReduce => 2,
             CollectiveAlgorithm::AllToAll => 3,
             CollectiveAlgorithm::SendRecv => 4,
+            CollectiveAlgorithm::TreeAllReduce => unreachable!("no tree in this fixture"),
         };
         assert_eq!(code, *algorithm);
         assert_eq!(

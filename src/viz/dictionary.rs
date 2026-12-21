@@ -418,6 +418,36 @@ mod tests {
     }
 
     #[test]
+    fn tree_stage_labels_round_trip_through_the_wire_dictionary() {
+        use crate::viz::{
+            Backend, Source,
+            wire::{Body, Decoder},
+        };
+        let bytes = Source::Offline(Backend::Scalar)
+            .record(
+                "tests/fixtures/tree_witness.toml".as_ref(),
+                Some(1),
+                None,
+                1,
+            )
+            .unwrap();
+        let mut decoder = Decoder::default();
+        let mut phases = [0; 2];
+        decoder
+            .push(&bytes, |record| {
+                if let Body::Dict(d) = record.body {
+                    for s in d.stages.iter().filter(|s| s.role == 0) {
+                        assert_eq!(s.algorithm, 5);
+                        phases[(s.phase - 4) as usize] += 1;
+                    }
+                }
+            })
+            .unwrap();
+        decoder.finish().unwrap();
+        assert_eq!(phases, [20, 20]);
+    }
+
+    #[test]
     fn rail_notifies_have_stages_but_no_physical_link_rows() {
         let text = include_str!("../../configs/rail/rail_mini_roce.toml");
         let image = compile(text);

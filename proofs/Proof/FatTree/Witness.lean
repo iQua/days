@@ -411,6 +411,8 @@ def rPhase : Nat → RustEndpoints.days_executor.image.CollectivePhase
   | 0 => .ReduceScatter
   | 1 => .AllGather
   | 2 => .AllToAll
+  | 4 => .Reduce
+  | 5 => .Broadcast
   | _ => .SendRecv
 
 def rPairing : Nat → RustEndpoints.topos.build.PairingPolicy

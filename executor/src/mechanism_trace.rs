@@ -696,6 +696,7 @@ pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static 
         crate::CollectiveChannelPolicy::Channels => "channels",
         crate::CollectiveChannelPolicy::AllPairs => "all_pairs",
         crate::CollectiveChannelPolicy::Pair => "pair",
+        crate::CollectiveChannelPolicy::Tree => "tree",
     }
 }
 
@@ -722,6 +723,7 @@ pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static st
         CollectiveAlgorithm::ReduceScatter => "reduce_scatter",
         CollectiveAlgorithm::AllToAll => "all_to_all",
         CollectiveAlgorithm::SendRecv => "send_recv",
+        CollectiveAlgorithm::TreeAllReduce => "tree_allreduce",
     }
 }
 
@@ -731,6 +733,8 @@ pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
         CollectivePhase::AllGather => "allgather",
         CollectivePhase::AllToAll => "all_to_all",
         CollectivePhase::SendRecv => "send_recv",
+        CollectivePhase::Reduce => "reduce",
+        CollectivePhase::Broadcast => "broadcast",
     }
 }
 

@@ -20,12 +20,15 @@ def algP : image.CollectiveAlgorithm → CollectiveSpec.Algorithm
   | .ReduceScatter => .reduceScatter
   | .AllToAll => .allToAll
   | .SendRecv => .sendRecv
+  | .TreeAllReduce => .treeAllReduce
 
 def phaseP : image.CollectivePhase → CollectiveSpec.Phase
   | .ReduceScatter => .reduceScatter
   | .AllGather => .allGather
   | .AllToAll => .allToAll
   | .SendRecv => .sendRecv
+  | .Reduce => .reduce
+  | .Broadcast => .broadcast
 
 def chunkP : image.CollectiveChunkPolicy → CollectiveSpec.Chunk
   | .EqualRemainderLast => .equalRemainderLast
@@ -484,12 +487,13 @@ theorem ring_of_facts {s : PartitionSpec.Shape} {g : Agg} (hk : Kept s g) (hn : 
   have := (h.1 0).mpr (by omega)
   simp_all
 
-/-- **The judge.** For a collective of `2 ≤ n ≤ 2^31` ranks (stage validation's bound and the
+/-- **The judge.** Tree groups bypass this judge. For a standard collective of `2 ≤ n ≤ 2^31` ranks (stage validation's bound and the
 documented limit) whose record answers for the aggregate `g` that `observe` keeps, `judge`
 accepts exactly when `g` is the partition `PartitionSpec.Partition` prescribes. -/
 theorem judge_spec {T : Type} (SI : validate.partitions.Summary T) (s : T) {g : Agg}
     (hS : SumOk SI s g) (shape : validate.partitions.Shape) (hn : 2 ≤ shape.group_size.val)
-    (hn' : shape.group_size.val ≤ 2 ^ 31) (hk : Kept (shapeOf shape) g) :
+    (hn' : shape.group_size.val ≤ 2 ^ 31) (hk : Kept (shapeOf shape) g)
+    (hstd : (algP shape.algorithm).standard = true) :
     ∃ r, validate.partitions.judge SI shape s = ok r ∧
       (r = .Ok () ↔ Partition (shapeOf shape) g) := by
   unfold validate.partitions.judge
@@ -501,6 +505,7 @@ theorem judge_spec {T : Type} (SI : validate.partitions.Summary T) (s : T) {g : 
   have h2' : n.val ≤ 2 ^ 31 := by omega
   have hlt : ∀ x ∈ g.owned, x.1 < n.val := fun x hx => by rw [nv]; exact hk.below x hx
   cases hal : shape.algorithm
+  case TreeAllReduce => simp [hal, algP, CollectiveSpec.Algorithm.standard] at hstd
   case AllToAll =>
     simp only [bind_ok, uncurry_apply_pair]
     obtain ⟨r, hr, rv⟩ := all_to_all_spec SI s hS shape n shape.declared_total_bytes h2 h2'

@@ -19,6 +19,8 @@ inductive Algorithm
   | allToAll
   /-- One message from rank 0 to rank 1. -/
   | sendRecv
+  /-- Paired complementary trees, one disjoint stripe per channel. -/
+  | treeAllReduce
   deriving DecidableEq, Repr
 
 inductive Phase
@@ -27,6 +29,8 @@ inductive Phase
   /-- An all-to-all's one phase; `step` is the offset `k` of the destination `rank + k`. -/
   | allToAll
   | sendRecv
+  | reduce
+  | broadcast
   deriving DecidableEq, Repr, Hashable
 
 /-- How a collective divides its declared total into messages. -/
@@ -45,12 +49,13 @@ inductive ChannelPolicy
   | channels
   | allPairs
   | pair
+  | tree
   deriving DecidableEq, Repr
 
 /-- Whether an algorithm runs on rings. -/
 def Algorithm.isRing : Algorithm → Bool
   | .allGather | .ringAllReduce | .reduceScatter => true
-  | .allToAll | .sendRecv => false
+  | .allToAll | .sendRecv | .treeAllReduce => false
 
 /-- The phase a collective's stages start in, and the one they end in. -/
 def Algorithm.firstPhase : Algorithm → Phase
@@ -58,12 +63,14 @@ def Algorithm.firstPhase : Algorithm → Phase
   | .allGather => .allGather
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
+  | .treeAllReduce => .reduce
 
 def Algorithm.lastPhase : Algorithm → Phase
   | .ringAllReduce | .allGather => .allGather
   | .reduceScatter => .reduceScatter
   | .allToAll => .allToAll
   | .sendRecv => .sendRecv
+  | .treeAllReduce => .broadcast
 
 /-- Ring phases per channel. -/
 def Algorithm.phases : Algorithm → Nat
@@ -140,6 +147,7 @@ def legalPosition
     | .ringAllReduce => phase = .reduceScatter || phase = .allGather
     | .reduceScatter => phase = .reduceScatter
     | .allToAll => phase = .allToAll
+    | .treeAllReduce => phase = .reduce || phase = .broadcast
     | .sendRecv => phase = .sendRecv && groupSize = 2 && rank = 0 && step = 1
 
 /-- A ring starts at step one of its first phase. Every all-to-all or send/recv message
@@ -147,6 +155,8 @@ is a root because it has no predecessor in its own collective. -/
 def rootPosition (algorithm : Algorithm) (phase : Phase) (step : Nat) : Bool :=
   match algorithm with
   | .allToAll | .sendRecv => true
+  -- A tree leaf can only be identified from the whole channel.
+  | .treeAllReduce => false
   | _ => step = 1 && phase = algorithm.firstPhase
 
 /-- Each rank has `2n - 3` non-root stages per ring all-reduce channel and `n - 2`
@@ -155,7 +165,7 @@ def nonRootStagesPerRank (algorithm : Algorithm) (groupSize : Nat) : Nat :=
   match algorithm with
   | .allGather | .reduceScatter => groupSize - 2
   | .ringAllReduce => 2 * groupSize - 3
-  | .allToAll | .sendRecv => 0
+  | .allToAll | .sendRecv | .treeAllReduce => 0
 
 /-- A complete ring channel logs every non-root release and, when gated, the release of
 each of its `n` roots. -/
@@ -169,6 +179,8 @@ def expectedActivationCountOf (algorithm : Algorithm) (groupSize channels : Nat)
   match algorithm with
   | .allToAll => if gated then groupSize * (groupSize - 1) else 0
   | .sendRecv => if gated then 1 else 0
+  -- Each non-root edge carries a reduction and a broadcast.
+  | .treeAllReduce => 2 * (groupSize - 1) * channels
   | _ => channels * expectedActivationCount algorithm groupSize gated
 
 /-- Under `UniformFloor`, each message has `floor(floor(S / n) / c)` bytes on a ring

@@ -671,6 +671,8 @@ pub enum CollectiveAlgorithm {
     AllToAll = 3,
     /// One message from the group's rank 0 to its rank 1.
     SendRecv = 4,
+    /// Paired reduction and broadcast trees, one stripe per channel.
+    TreeAllReduce = 5,
 }
 
 /// Resolved phase tag for one collective stage.
@@ -683,6 +685,10 @@ pub enum CollectivePhase {
     AllToAll = 2,
     /// A send/recv's one phase.
     SendRecv = 3,
+    /// Toward the tree root. The step is the cyclic distance to the parent.
+    Reduce = 4,
+    /// From the root. A different distance identifies each child.
+    Broadcast = 5,
 }
 
 /// Chunk partition policy retained explicitly in every stage image.
@@ -708,6 +714,8 @@ pub enum CollectiveChannelPolicy {
     AllPairs = 2,
     /// The one pair rank 0 to rank 1 (a send/recv).
     Pair = 3,
+    /// Even and odd channels use complementary trees of the same nodes.
+    Tree = 4,
 }
 
 /// The predecessors of one kind (local or inbound) of a dependency-gated stage.
@@ -1493,7 +1501,9 @@ pub struct SimulationImage {
     pub stage_joins: Vec<FlowId>,
     /// Seeded all-to-all parameters in ascending collective ID order. The stages carry the
     /// matrix byte counts, and LeanGuard recomputes each pair's count from the parameters in
-    /// the progress certificate. Empty without allocation if there is no seeded all-to-all.
+    /// the progress certificate. Tree images retain matrices with only self copies,
+    /// which can propagate waits without emitting a stage. Empty without allocation
+    /// if there is no seeded all-to-all.
     pub seeded_all_to_alls: Vec<SeededCollective>,
     /// Nonzero issue streams by stage group, in ascending operation order. At each host,
     /// sizing counts the widest operation on each stream once. The table stays empty without

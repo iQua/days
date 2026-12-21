@@ -19,6 +19,9 @@ fn phase(phase: CollectivePhase) -> u64 {
         CollectivePhase::AllGather => 1,
         CollectivePhase::AllToAll => 2,
         CollectivePhase::SendRecv => 3,
+        CollectivePhase::Reduce | CollectivePhase::Broadcast => {
+            unreachable!("no tree in this fixture")
+        }
     }
 }
 
