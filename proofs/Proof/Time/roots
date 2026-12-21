@@ -251,3 +251,15 @@ scalar::qp::feedback
 scalar::qp::live_timeout
 scalar::qp::timeout
 scalar::qp::Tick::record
+validate::pacing::fastest
+validate::pacing::remaining_rate_pacing_ticks
+validate::pacing::rate_packets_within_ticks
+validate::pacing::executable_rate_packets
+validate::pacing::rate_payload_allocations
+validate::inventory::executable_resident_packets
+validate::inventory::dcqcn_data_can_still_emit_cnp
+validate::inventory::live_dcqcn_cnp_flows
+validate::inventory::resident_counts
+validate::inventory::replies
+validate::inventory::cnp_allocations
+validate::pending_emission_payload
