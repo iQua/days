@@ -242,7 +242,7 @@ fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clon
                 + state.generators.len() * size_of::<crate::FlowGeneratorState>()
                 + state.stages.len() * size_of::<Option<crate::CollectiveStage>>()
                 + state.tcp_receivers.len() * size_of::<crate::TcpReceiverState>()
-                + state.dcqcn_receivers.len() * size_of::<crate::DcqcnReceiverState>()
+                + state.dcqcn_receivers_slice().len() * size_of::<crate::DcqcnReceiverState>()
                 + state
                     .roce_receivers
                     .as_ref()
@@ -656,6 +656,18 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 credits: metadata[1],
             }))
         }
+        13 => crate::device_mechanism::roce_selective_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveAck)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveNack)
+            .ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -1309,7 +1321,7 @@ impl CudaExecutor {
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
         let held = self
             .direct
-            .hold_round_module(build, false)
+            .hold_round_module(build, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let module = &held.module.handle;
         KERNEL_NAMES
@@ -1344,11 +1356,11 @@ impl CudaExecutor {
         };
         let held = self
             .direct
-            .hold_round_module(build, false)
+            .hold_round_module(build, false, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let own = &held.module;
         // Declared after `held`, so it is dropped (unloaded) first, while the guard is held.
-        let other = RoundModule::load(&self.direct, other_build, false)
+        let other = RoundModule::load(&self.direct, other_build, false, false)
             .unwrap_or_else(|error| panic!("{other_build:?} round module: {error}"));
         let functions: [&CudaFunction; KERNEL_NAMES.len()] = std::array::from_fn(|index| {
             if borrowed.contains(&index) {
@@ -1378,7 +1390,9 @@ impl CudaExecutor {
         }
         // The plain round module, held with the execution guard for the whole hook, as a run holds
         // its module.
-        let held = self.direct.hold_round_module(RoundKernel::Plain, false)?;
+        let held = self
+            .direct
+            .hold_round_module(RoundKernel::Plain, false, false)?;
         let supported = [2_usize, 3]
             .into_iter()
             .map(|index| {
@@ -1572,7 +1586,7 @@ impl CudaExecutor {
         let image = run_image.image();
         validate_config(config)?;
         let direct = self.direct_for(config.device_index)?;
-        let (round_kernel, credit) = selected_round_kernel(image, config);
+        let (round_kernel, credit, selective) = selected_round_kernel(image, config);
 
         let retry_budget = config.max_capacity_retries;
         let mut attempt_config = config;
@@ -1590,7 +1604,7 @@ impl CudaExecutor {
         // Load the module under the execution guard before planning so the temporary fatbin
         // copy is gone when the planner allocates its planes. Hold the module and guard
         // across retries. On return or unwinding, unload the module before releasing the guard.
-        let held = direct.hold_round_module(round_kernel, credit)?;
+        let held = direct.hold_round_module(round_kernel, credit, selective)?;
         loop {
             let attempt = (|| {
                 let image = run_image.image();
@@ -1891,6 +1905,7 @@ pub fn mechanism_plane_words_cuda_for_testing(
         },
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
+                || marker == crate::device_mechanism::ROCE_SELECTIVE_RECEIVER_MARKER
         }),
         pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
             let start = offset + image.nodes.len();
@@ -2158,8 +2173,8 @@ fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
     Ok(())
 }
 
-/// Select the kernel and its credit specialization in a single pass, before planning.
-fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, bool) {
+/// Select the kernel and its credit / selective specializations in a single pass, before planning.
+fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, bool, bool) {
     let flags = crate::device_mechanism::mechanism_flags(image);
     let kernel = RoundKernel::from_flags(flags);
     #[cfg(feature = "cuda-test-hooks")]
@@ -2168,6 +2183,7 @@ fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundK
     (
         kernel,
         flags & crate::device_mechanism::MECHANISM_CREDIT != 0,
+        flags & crate::device_mechanism::MECHANISM_ROCE_SELECTIVE != 0,
     )
 }
 
@@ -2575,7 +2591,7 @@ fn prepare_tcp_state(
     for receiver in image
         .host_states
         .iter()
-        .flat_map(|host| &host.dcqcn_receivers)
+        .flat_map(|host| host.dcqcn_receivers_slice())
     {
         let Some(local) = flow_rows.target(receiver.flow.0 as usize) else {
             continue;
@@ -3899,9 +3915,10 @@ fn add_flow_route_capacities(
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RoceData(_) => (flow.route.as_slice(), flow.target),
-        PacketKind::RoceAck(_) | PacketKind::RoceNack(_) => {
-            (flow.reverse_route.as_slice(), flow.source)
-        }
+        PacketKind::RoceAck(_)
+        | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RocePacingTimer => {
             unreachable!("the zero-byte RoCE pacing token is never routed")
         }
@@ -4790,10 +4807,17 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             header.sent_time_ns,
             u64::from(header.retransmission),
         ],
-        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+        PacketKind::RoceAck(header)
+        | PacketKind::RoceNack(header)
+        | PacketKind::RoceSelectiveNack(header) => [
             header.acknowledgment,
             header.echoed_sent_time_ns,
             crate::device_mechanism::roce_ack_size_echo_word(header),
+        ],
+        PacketKind::RoceSelectiveAck(header) => [
+            header.acknowledgment,
+            header.sack_bitmap,
+            crate::device_mechanism::roce_selective_ack_meta2(header),
         ],
         PacketKind::RocePacingTimer | PacketKind::StageNotify => [0; 3],
     }
@@ -5788,6 +5812,24 @@ impl CudaBuffers {
                     node: None,
                 })?,
         };
+        // Decode RoCE receivers and selective state before restoring generators and rebuilding
+        // the parked sets so selective senders see their restored state and off-grid anchors.
+        if let Some(region) = &roce_region {
+            let decoded = if flow_rows.is_partitioned() {
+                let receivers = host_states
+                    .iter_mut()
+                    .filter_map(|host| host.roce_receivers.as_deref_mut())
+                    .flatten()
+                    .filter(|receiver| flow_rows.target(receiver.flow.0 as usize).is_some());
+                crate::device_mechanism::decode_roce_receiver_rows(region, receivers)
+            } else {
+                crate::device_mechanism::decode_roce_receivers(region, &mut host_states)
+            };
+            decoded.map_err(|_| CudaError::DeviceExecution {
+                code: 96,
+                node: None,
+            })?;
+        }
         let mut resident = BTreeMap::new();
         let mut ready = crate::scalar::TcpReadyTokens::default();
         let mut ledger = BTreeMap::new();
@@ -5900,13 +5942,20 @@ impl CudaBuffers {
                                 })?;
                             }
                             FlowGeneratorKind::Roce(roce) => {
+                                let is_selective =
+                                    state.roce_selective.as_deref().is_some_and(|sel| {
+                                        sel.senders
+                                            .binary_search_by_key(&generator.flow, |s| s.flow)
+                                            .is_ok()
+                                    });
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    released
-                                        .get(generator.flow.0 as usize)
-                                        .copied()
-                                        .unwrap_or(false),
+                                    is_selective
+                                        || released
+                                            .get(generator.flow.0 as usize)
+                                            .copied()
+                                            .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     CudaError::DeviceExecution {
@@ -5937,7 +5986,7 @@ impl CudaBuffers {
                             })
                             .collect();
                     }
-                    for receiver in &mut state.dcqcn_receivers {
+                    for receiver in state.dcqcn_receivers_slice_mut() {
                         let row = flow_rows
                             .target(receiver.flow.0 as usize)
                             .expect("receiver belongs to its host")
@@ -6011,22 +6060,6 @@ impl CudaBuffers {
                     state.departed_packets = node_state[base + 9];
                 }
             }
-        }
-        if let Some(region) = &roce_region {
-            let decoded = if flow_rows.is_partitioned() {
-                let receivers = host_states
-                    .iter_mut()
-                    .filter_map(|host| host.roce_receivers.as_deref_mut())
-                    .flatten()
-                    .filter(|receiver| flow_rows.target(receiver.flow.0 as usize).is_some());
-                crate::device_mechanism::decode_roce_receiver_rows(region, receivers)
-            } else {
-                crate::device_mechanism::decode_roce_receivers(region, &mut host_states)
-            };
-            decoded.map_err(|_| CudaError::DeviceExecution {
-                code: 96,
-                node: None,
-            })?;
         }
 
         let mut pending_events = Vec::new();
@@ -6402,11 +6435,19 @@ struct HeldRoundModule<'device> {
 
 impl RoundModule {
     /// The embedded fatbin of `build`'s module, for sm_121, sm_89 and sm_86.
-    fn fatbin(build: RoundKernel, credit: bool) -> &'static [u8] {
+    fn fatbin(build: RoundKernel, credit: bool, selective: bool) -> &'static [u8] {
         match build {
             RoundKernel::Plain => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels.fatbin"))
             }
+            RoundKernel::Mechanisms if selective && credit => include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/days_cuda_kernels_selective_credit.fatbin"
+            )),
+            RoundKernel::Mechanisms if selective => include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/days_cuda_kernels_selective.fatbin"
+            )),
             RoundKernel::Mechanisms if credit => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_credit.fatbin"))
             }
@@ -6422,8 +6463,13 @@ impl RoundModule {
     /// kernel can be launched from the module.
     ///
     /// The caller holds the device's execution guard.
-    fn load(direct: &DirectCuda, build: RoundKernel, credit: bool) -> Result<Self, CudaError> {
-        Self::load_from(direct, build, Self::fatbin(build, credit))
+    fn load(
+        direct: &DirectCuda,
+        build: RoundKernel,
+        credit: bool,
+        selective: bool,
+    ) -> Result<Self, CudaError> {
+        Self::load_from(direct, build, Self::fatbin(build, credit, selective))
     }
 
     /// Loads the supplied fatbin and resolves the round entry point for `build`.
@@ -6560,10 +6606,11 @@ impl DirectCuda {
         &self,
         build: RoundKernel,
         credit: bool,
+        selective: bool,
     ) -> Result<HeldRoundModule<'_>, CudaError> {
         let execution_guard = self.execution_guard();
         let load_started = Instant::now();
-        let module = RoundModule::load(self, build, credit)?;
+        let module = RoundModule::load(self, build, credit, selective)?;
         Ok(HeldRoundModule {
             module,
             load_ns: duration_ns(load_started.elapsed()),
@@ -7657,8 +7704,8 @@ mod tests {
 
     #[test]
     fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
-        if super::RoundModule::fatbin(super::RoundKernel::Plain, false).is_empty()
-            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms, false).is_empty()
+        if super::RoundModule::fatbin(super::RoundKernel::Plain, false, false).is_empty()
+            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms, false, false).is_empty()
         {
             // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
             // tests can compile and run without nvcc or a CUDA device.
@@ -7674,9 +7721,11 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..super::CudaConfig::default()
             };
-            let (round_kernel, credit) = super::selected_round_kernel(image, config);
+            let (round_kernel, credit, selective) = super::selected_round_kernel(image, config);
             let direct = executor.direct_for(config.device_index).unwrap();
-            let held = direct.hold_round_module(round_kernel, credit).unwrap();
+            let held = direct
+                .hold_round_module(round_kernel, credit, selective)
+                .unwrap();
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::CudaPlan::new_with_entity_capacity_floors(
@@ -7779,18 +7828,18 @@ mod tests {
         let mut image = crate::device_credit::tests::sample_credit_image();
         assert_eq!(
             super::selected_round_kernel(&image, config),
-            (super::RoundKernel::Mechanisms, true)
+            (super::RoundKernel::Mechanisms, true, false)
         );
         image.host_states[0].pfc = Some(Box::default());
         image.switch_states[0].queues[0].pfc = None;
         assert_eq!(
             super::selected_round_kernel(&image, config),
-            (super::RoundKernel::Mechanisms, false)
+            (super::RoundKernel::Mechanisms, false, false)
         );
         let plain = crate::stage_sizing::tests::routed_tcp_image();
         assert_eq!(
             super::selected_round_kernel(&plain, config),
-            (super::RoundKernel::Plain, false)
+            (super::RoundKernel::Plain, false, false)
         );
     }
 

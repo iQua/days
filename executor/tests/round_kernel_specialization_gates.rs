@@ -97,25 +97,55 @@ const MECHANISM_READS: [&str; 3] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-/// Elide the unselected arms of the flat DAYS_CREDIT guards. A branch
-/// header and its body can be on opposite sides of an #endif. Keep line
-/// numbers intact so the guard checks below report the original source.
-fn link_control(source: &str, credit: bool) -> String {
-    let mut active = None;
+/// Elide the unselected arms of the DAYS_CREDIT and DAYS_SELECTIVE preprocessor guards
+/// (supporting nested guards). Keep line numbers intact so diagnostics match original lines.
+fn preprocess_flags(source: &str, credit: bool, selective: bool) -> String {
+    let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
     for line in source.lines() {
-        match line.trim() {
-            "#if DAYS_CREDIT" => active = Some(credit),
-            "#if !DAYS_CREDIT" => active = Some(!credit),
-            "#else" if active.is_some() => active = active.map(|arm| !arm),
-            "#endif" if active.is_some() => active = None,
-            _ if active != Some(false) => result.push_str(line),
-            _ => {}
+        let trimmed = line.trim();
+        let handled = match trimmed {
+            "#if DAYS_CREDIT" => {
+                stack.push(Some(credit));
+                true
+            }
+            "#if !DAYS_CREDIT" => {
+                stack.push(Some(!credit));
+                true
+            }
+            "#if DAYS_SELECTIVE" => {
+                stack.push(Some(selective));
+                true
+            }
+            "#if !DAYS_SELECTIVE" => {
+                stack.push(Some(!selective));
+                true
+            }
+            _ if trimmed.starts_with("#if") => {
+                stack.push(None);
+                false
+            }
+            "#else" => match stack.last_mut() {
+                Some(Some(arm)) => {
+                    *arm = !*arm;
+                    true
+                }
+                _ => false,
+            },
+            "#endif" => matches!(stack.pop(), Some(Some(_))),
+            _ => false,
+        };
+        if !handled && stack.iter().all(|entry| *entry != Some(false)) {
+            result.push_str(line);
         }
         result.push('\n');
     }
-    assert!(active.is_none(), "unterminated DAYS_CREDIT guard");
+    assert!(stack.is_empty(), "unterminated preprocessor guard");
     result
+}
+
+fn link_control(source: &str, credit: bool) -> String {
+    preprocess_flags(source, credit, false)
 }
 
 fn kernels() -> [(&'static str, String, &'static str); 4] {
@@ -322,6 +352,28 @@ fn non_credit_builds_exclude_link_credit_code() {
     }
 }
 
+/// Non-selective builds must see zero selective-recovery symbols so existing Plain,
+/// Mechanisms, Partitioned, and Credit modules pay zero instructions, registers, or spills.
+#[test]
+fn non_selective_builds_exclude_selective_recovery_code() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for credit in [false, true] {
+            let filtered = preprocess_flags(&source, credit, false);
+            for (index, line) in filtered.lines().enumerate() {
+                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    assert!(
+                        !["ROCE_SELECTIVE_", "SRX_", "STX_", "roce_selective_", "sel_",]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix)),
+                        "{backend}:{}: {token} visible without DAYS_SELECTIVE (credit={credit})",
+                        index + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Include the same body directly in both CUDA round kernels after declaring
 /// `constexpr bool MECHANISMS`. A forwarding function can prevent the compiler
 /// from hoisting loads of launch-constant `params`.
@@ -364,12 +416,18 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // Both the partitioned and credit modules use the mechanisms entry point.
+    // Mechanisms, partitioned, credit, selective, and selective+credit all use `days_round_mechanisms`.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 3\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5\n#error"
     ));
-    assert!(CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3)"));
+    assert!(
+        CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)")
+    );
+    assert!(
+        CUDA.contains("#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)")
+    );
     assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
+    assert!(METAL.contains("#ifndef DAYS_SELECTIVE\n#define DAYS_SELECTIVE 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
         .expect("the plain module's branch");
@@ -398,8 +456,13 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
         ("2", "days_cuda_kernels_partitioned.fatbin"),
         ("3", "days_cuda_kernels_credit.fatbin"),
+        ("4", "days_cuda_kernels_selective.fatbin"),
+        ("5", "days_cuda_kernels_selective_credit.fatbin"),
     ] {
-        assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
+        assert!(
+            build.contains(&format!("\"{module}\"")) && build.contains(fatbin),
+            "missing module {module} / {fatbin} in build.rs"
+        );
     }
     assert!(build.contains("-DDAYS_ROUND_MODULE={module}"));
     let cuda_host = include_str!("../src/cuda.rs");
@@ -407,6 +470,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         "\"/days_cuda_kernels.fatbin\"",
         "\"/days_cuda_kernels_mechanisms.fatbin\"",
         "\"/days_cuda_kernels_credit.fatbin\"",
+        "\"/days_cuda_kernels_selective.fatbin\"",
+        "\"/days_cuda_kernels_selective_credit.fatbin\"",
     ] {
         assert_eq!(
             cuda_host.matches(fatbin).count(),

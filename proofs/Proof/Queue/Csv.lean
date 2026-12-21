@@ -30,6 +30,8 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.DcqcnCnp ⟨0#u64⟩, rfl⟩
   · exact ⟨.RoceAck ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RoceNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.RoceSelectiveAck ⟨0#u64, 0#u64, 0#i32, 0#u16, false⟩, rfl⟩
+  · exact ⟨.RoceSelectiveNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.RocePacingTimer, rfl⟩
   · exact ⟨.StageNotify, rfl⟩
   · contradiction

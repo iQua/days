@@ -12,14 +12,18 @@ def dcqcn (d : DcqcnTrafficKey) : DcqcnInputs :=
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
     d.clamp_target_rate.toNat, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
 
+def recovery : RoceRecoveryKey → RoceRecoveryInputs
+  | .GoBackN => .goBackN
+  | .Selective reorder retry => .selective reorder.val retry.val
+
 def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   match r.control with
   | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
-      r.variable_window.toNat
+      r.variable_window.toNat (recovery r.recovery)
   | .LineRate p => .roceLineRate p.val r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
-      r.variable_window.toNat
+      r.variable_window.toNat (recovery r.recovery)
 
 def roceWords (r : RoceTrafficKey) : List Nat := FlowSpec.kindWords (roce r)
 

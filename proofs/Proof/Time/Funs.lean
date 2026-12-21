@@ -104,7 +104,7 @@ def core.option.Option.and_then
   | some x => opsfunctionFnOnceFTupleTOptionInst.call_once f x
 
 /-- [days_executor::aqm_trace::packet_kind]:
-    Source: 'executor/src/aqm_trace.rs', lines 98:0-113:1
+    Source: 'executor/src/aqm_trace.rs', lines 98:0-115:1
     Visibility: public -/
 def aqm_trace.packet_kind (kind : image.PacketKind) : Result Str := do
   match kind with
@@ -120,16 +120,18 @@ def aqm_trace.packet_kind (kind : image.PacketKind) : Result Str := do
   | image.PacketKind.RocePacingTimer => ok (toStr "roce_pacing_timer")
   | image.PacketKind.StageNotify => ok (toStr "stage_notify")
   | image.PacketKind.CreditReturn _ => ok (toStr "credit_return")
+  | image.PacketKind.RoceSelectiveAck _ => ok (toStr "roce_selective_ack")
+  | image.PacketKind.RoceSelectiveNack _ => ok (toStr "roce_selective_nack")
 
 /-- [days_executor::aqm_trace::bit]:
-    Source: 'executor/src/aqm_trace.rs', lines 115:0-117:1 -/
+    Source: 'executor/src/aqm_trace.rs', lines 117:0-119:1 -/
 def aqm_trace.bit (value : Bool) : Result Std.U8 := do
   if value
   then ok 1#u8
   else ok 0#u8
 
 /-- [days_executor::aqm_trace::action]:
-    Source: 'executor/src/aqm_trace.rs', lines 119:0-125:1 -/
+    Source: 'executor/src/aqm_trace.rs', lines 121:0-127:1 -/
 def aqm_trace.action (action : scalar.AqmTransitionAction) : Result Str := do
   match action with
   | scalar.AqmTransitionAction.Enqueue => ok (toStr "enqueue")
@@ -137,7 +139,7 @@ def aqm_trace.action (action : scalar.AqmTransitionAction) : Result Str := do
   | scalar.AqmTransitionAction.Drop => ok (toStr "drop")
 
 /-- [days_executor::certificate_capture::witnesses::event_kind]:
-    Source: 'executor/src/certificate_capture/witnesses.rs', lines 213:0-222:1 -/
+    Source: 'executor/src/certificate_capture/witnesses.rs', lines 221:0-230:1 -/
 def certificate_capture.witnesses.event_kind
   (kind : event.EventKind) : Result Str := do
   match kind with
@@ -1344,13 +1346,13 @@ def event.is_same_time_tx_ready_continuation
   else ok false
 
 /-- [days_executor::image::CREDIT_RETURN_FRAME_BYTES]
-    Source: 'executor/src/image.rs', lines 359:0-359:46
+    Source: 'executor/src/image.rs', lines 406:0-406:46
     Visibility: public -/
 @[global_simps, irreducible]
 def image.CREDIT_RETURN_FRAME_BYTES : Std.U64 := 64#u64
 
 /-- [days_executor::image::{days_executor::image::CreditEgressState}::new]:
-    Source: 'executor/src/image.rs', lines 375:4-381:5
+    Source: 'executor/src/image.rs', lines 422:4-428:5
     Visibility: public -/
 def image.CreditEgressState.new
   (initial_credits : Std.U64) (unit_bytes : Std.U64) :
@@ -1359,7 +1361,7 @@ def image.CreditEgressState.new
   ok { available_credits := initial_credits, initial_credits, unit_bytes }
 
 /-- [days_executor::image::{days_executor::image::CreditEgressState}::packet_units]:
-    Source: 'executor/src/image.rs', lines 385:4-391:5
+    Source: 'executor/src/image.rs', lines 432:4-438:5
     Visibility: public -/
 def image.CreditEgressState.packet_units
   (self : image.CreditEgressState) (size_bytes : Std.U64) :
@@ -1370,7 +1372,7 @@ def image.CreditEgressState.packet_units
   else core.num.U64.div_ceil size_bytes self.unit_bytes
 
 /-- [days_executor::image::{days_executor::image::CreditIngressState}::new]:
-    Source: 'executor/src/image.rs', lines 413:4-427:5
+    Source: 'executor/src/image.rs', lines 460:4-474:5
     Visibility: public -/
 def image.CreditIngressState.new
   (controlled_link : event.LinkId) (control_channel_index : Std.U32)
@@ -1388,7 +1390,7 @@ def image.CreditIngressState.new
     }
 
 /-- [days_executor::image::{days_executor::image::CreditIngressState}::packet_units]:
-    Source: 'executor/src/image.rs', lines 431:4-437:5
+    Source: 'executor/src/image.rs', lines 478:4-484:5
     Visibility: public -/
 def image.CreditIngressState.packet_units
   (self : image.CreditIngressState) (size_bytes : Std.U64) :
@@ -1399,7 +1401,7 @@ def image.CreditIngressState.packet_units
   else core.num.U64.div_ceil size_bytes self.unit_bytes
 
 /-- [days_executor::image::{days_executor::image::FlowDescriptor}::packet_priority]:
-    Source: 'executor/src/image.rs', lines 596:4-603:5
+    Source: 'executor/src/image.rs', lines 643:4-652:5
     Visibility: public -/
 def image.FlowDescriptor.packet_priority
   (self : image.FlowDescriptor) (kind : image.PacketKind) : Result Std.U8 := do
@@ -1416,9 +1418,11 @@ def image.FlowDescriptor.packet_priority
   | image.PacketKind.RocePacingTimer => ok self.priority
   | image.PacketKind.StageNotify => ok self.priority
   | image.PacketKind.CreditReturn _ => ok self.priority
+  | image.PacketKind.RoceSelectiveAck _ => ok self.feedback_priority
+  | image.PacketKind.RoceSelectiveNack _ => ok self.feedback_priority
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}::eq]:
-    Source: 'executor/src/image.rs', lines 608:33-608:42
+    Source: 'executor/src/image.rs', lines 657:33-657:42
     Visibility: public -/
 def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   (self : image.GeneratorStatus) (other : image.GeneratorStatus) :
@@ -1429,7 +1433,7 @@ def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::GeneratorStatus> for days_executor::image::GeneratorStatus}]
-    Source: 'executor/src/image.rs', lines 608:33-608:42 -/
+    Source: 'executor/src/image.rs', lines 657:33-657:42 -/
 @[reducible]
 impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
   core.cmp.PartialEq image.GeneratorStatus image.GeneratorStatus := {
@@ -1439,7 +1443,7 @@ impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
 }
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::RoceCongestionControl> for days_executor::image::RoceCongestionControl}::eq]:
-    Source: 'executor/src/image.rs', lines 949:42-949:51
+    Source: 'executor/src/image.rs', lines 998:42-998:51
     Visibility: public -/
 def image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
   (self : image.RoceCongestionControl) (other : image.RoceCongestionControl) :
@@ -1450,7 +1454,7 @@ def image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
   ok (self1 = other1)
 
 /-- [days_executor::image::{impl core::cmp::PartialEq<days_executor::image::EcnCodepoint> for days_executor::image::EcnCodepoint}::eq]:
-    Source: 'executor/src/image.rs', lines 1248:33-1248:42
+    Source: 'executor/src/image.rs', lines 1297:33-1297:42
     Visibility: public -/
 def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   (self : image.EcnCodepoint) (other : image.EcnCodepoint) : Result Bool := do
@@ -1459,7 +1463,7 @@ def image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq
   ok (self1 = other1)
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_data]:
-    Source: 'executor/src/image.rs', lines 1345:4-1347:5
+    Source: 'executor/src/image.rs', lines 1403:4-1405:5
     Visibility: public -/
 def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1475,9 +1479,11 @@ def image.PacketKind.is_data (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok false
+  | image.PacketKind.RoceSelectiveAck _ => ok false
+  | image.PacketKind.RoceSelectiveNack _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_control_frame]:
-    Source: 'executor/src/image.rs', lines 1352:4-1354:5
+    Source: 'executor/src/image.rs', lines 1410:4-1412:5
     Visibility: public -/
 def image.PacketKind.is_control_frame
   (self : image.PacketKind) : Result Bool := do
@@ -1494,9 +1500,11 @@ def image.PacketKind.is_control_frame
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok true
+  | image.PacketKind.RoceSelectiveAck _ => ok false
+  | image.PacketKind.RoceSelectiveNack _ => ok false
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_feedback]:
-    Source: 'executor/src/image.rs', lines 1357:4-1368:5
+    Source: 'executor/src/image.rs', lines 1415:4-1428:5
     Visibility: public -/
 def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   match self with
@@ -1512,9 +1520,11 @@ def image.PacketKind.is_feedback (self : image.PacketKind) : Result Bool := do
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok true
+  | image.PacketKind.RoceSelectiveAck _ => ok true
+  | image.PacketKind.RoceSelectiveNack _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketKind}::is_roce_control]:
-    Source: 'executor/src/image.rs', lines 1375:4-1380:5
+    Source: 'executor/src/image.rs', lines 1435:4-1444:5
     Visibility: public -/
 def image.PacketKind.is_roce_control
   (self : image.PacketKind) : Result Bool := do
@@ -1531,9 +1541,11 @@ def image.PacketKind.is_roce_control
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok false
+  | image.PacketKind.RoceSelectiveAck _ => ok true
+  | image.PacketKind.RoceSelectiveNack _ => ok true
 
 /-- [days_executor::image::{days_executor::image::PacketDescriptor}::ecn_codepoint]:
-    Source: 'executor/src/image.rs', lines 1407:4-1415:5
+    Source: 'executor/src/image.rs', lines 1473:4-1481:5
     Visibility: public -/
 def image.PacketDescriptor.ecn_codepoint
   (self : image.PacketDescriptor) : Result image.EcnCodepoint := do
@@ -1641,7 +1653,7 @@ def time.link_arrival_time_ns
       Std.U64 (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::delay_ns]:
-    Source: 'executor/src/image.rs', lines 1444:4-1446:5
+    Source: 'executor/src/image.rs', lines 1510:4-1512:5
     Visibility: public -/
 def image.LinkDescriptor.delay_ns
   (self : image.LinkDescriptor) (bytes : Std.U64) :
@@ -1650,7 +1662,7 @@ def image.LinkDescriptor.delay_ns
   time.link_arrival_time_ns 0#u64 bytes self.rate_bps self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::LinkDescriptor}::arrival_time_ns]:
-    Source: 'executor/src/image.rs', lines 1449:4-1451:5
+    Source: 'executor/src/image.rs', lines 1515:4-1517:5
     Visibility: public -/
 def image.LinkDescriptor.arrival_time_ns
   (self : image.LinkDescriptor) (start_time_ns : Std.U64) (bytes : Std.U64) :
@@ -1660,7 +1672,7 @@ def image.LinkDescriptor.arrival_time_ns
     self.propagation_ns
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link_to]:
-    Source: 'executor/src/image.rs', lines 1477:4-1489:5
+    Source: 'executor/src/image.rs', lines 1543:4-1555:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link_to
   (link : image.LinkDescriptor) (target : event.NodeId)
@@ -1684,7 +1696,7 @@ def image.RemoteChannel.for_packet_link_to
       image.RemoteChannel (core.convert.FromSame time.TimeError) residual
 
 /-- [days_executor::image::{days_executor::image::RemoteChannel}::for_packet_link]:
-    Source: 'executor/src/image.rs', lines 1469:4-1474:5
+    Source: 'executor/src/image.rs', lines 1535:4-1540:5
     Visibility: public -/
 def image.RemoteChannel.for_packet_link
   (link : image.LinkDescriptor) (min_packet_size_bytes : Std.U64) :
@@ -1693,7 +1705,7 @@ def image.RemoteChannel.for_packet_link
   image.RemoteChannel.for_packet_link_to link link.target min_packet_size_bytes
 
 /-- [days_executor::mechanism_trace::sp_scheduler_id]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2026:0-2028:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2204:0-2206:1 -/
 def mechanism_trace.sp_scheduler_id
   (node : event.NodeId) (slot : Std.U64) : Result Std.U128 := do
   let i ← lift (core.convert.num.FromU128U64.from node)
@@ -1702,7 +1714,7 @@ def mechanism_trace.sp_scheduler_id
   i1 + i2
 
 /-- [days_executor::mechanism_trace::sp_changed]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2030:0-2032:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2208:0-2210:1 -/
 def mechanism_trace.sp_changed
   (control : mechanism_trace.PfcControlTransitionRecord) : Result Bool := do
   let b ← alloc.vec.Vec.is_empty control.before_controllers
@@ -1710,7 +1722,7 @@ def mechanism_trace.sp_changed
   ok (b != b1)
 
 /-- [days_executor::mechanism_trace::sp_physical]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2041:4-2048:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2219:4-2226:1 -/
 @[rust_loop]
 def mechanism_trace.sp_physical_loop
   (i : Std.U8) (i1 : Std.U8) (v : alloc.vec.Vec event.LinkId)
@@ -1732,7 +1744,7 @@ def mechanism_trace.sp_physical_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_physical]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2036:0-2048:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2214:0-2226:1 -/
 def mechanism_trace.sp_physical
   (flow : image.FlowDescriptor) (link : event.LinkId) : Result Std.U8 := do
   if flow.feedback_priority = flow.priority
@@ -1742,7 +1754,7 @@ def mechanism_trace.sp_physical
       flow.reverse_route link 0#usize
 
 /-- [days_executor::mechanism_trace::sp_departure]: loop 0:
-    Source: 'executor/src/mechanism_trace.rs', lines 2052:4-2063:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2230:4-2241:1 -/
 @[rust_loop]
 def mechanism_trace.sp_departure_loop
   (events : Slice event.Event) (node : event.NodeId)
@@ -1782,7 +1794,7 @@ def mechanism_trace.sp_departure_loop
 partial_fixpoint
 
 /-- [days_executor::mechanism_trace::sp_departure]:
-    Source: 'executor/src/mechanism_trace.rs', lines 2050:0-2063:1 -/
+    Source: 'executor/src/mechanism_trace.rs', lines 2228:0-2241:1 -/
 @[reducible]
 def mechanism_trace.sp_departure
   (events : Slice event.Event) (node : event.NodeId)
@@ -3134,6 +3146,2543 @@ def roce.RoceReceiverView.of
       last_nack_time_ns := o1
     }
 
+/-- [days_executor::roce_selective::MAX_REORDER_PACKETS]
+    Source: 'executor/src/roce_selective.rs', lines 18:0-18:44
+    Visibility: public -/
+@[global_simps, irreducible]
+def roce_selective.MAX_REORDER_PACKETS : Std.U32 := 32640#u32
+
+/-- [days_executor::roce_selective::MIN_SELECTIVE_ACK_SIZE_BYTES]
+    Source: 'executor/src/roce_selective.rs', lines 21:0-21:49
+    Visibility: public -/
+@[global_simps, irreducible]
+def roce_selective.MIN_SELECTIVE_ACK_SIZE_BYTES : Std.U64 := 32#u64
+
+/-- [days_executor::roce_selective::bitmap_words]:
+    Source: 'executor/src/roce_selective.rs', lines 25:0-27:1
+    Visibility: public -/
+def roce_selective.bitmap_words
+  (reorder_packets : Std.U32) : Result Std.Usize := do
+  let i ← lift (UScalar.cast .Usize reorder_packets)
+  let i1 ← i + 63#usize
+  i1 / 64#usize
+
+/-- [days_executor::roce_selective::popcount64]:
+    Source: 'executor/src/roce_selective.rs', lines 32:0-41:1
+    Visibility: public -/
+def roce_selective.popcount64 (x : Std.U64) : Result Std.U32 := do
+  let i ← x >>> 1#i32
+  let i1 ← lift (i &&& 6148914691236517205#u64)
+  let x1 ← x - i1
+  let i2 ← lift (x1 &&& 3689348814741910323#u64)
+  let i3 ← x1 >>> 2#i32
+  let i4 ← lift (i3 &&& 3689348814741910323#u64)
+  let x2 ← i2 + i4
+  let i5 ← x2 >>> 4#i32
+  let i6 ← x2 + i5
+  let x3 ← lift (i6 &&& 1085102592571150095#u64)
+  let i7 ← x3 >>> 8#i32
+  let acc ← lift (core.num.U64.wrapping_add x3 i7)
+  let i8 ← acc >>> 16#i32
+  let acc1 ← lift (core.num.U64.wrapping_add acc i8)
+  let i9 ← acc1 >>> 32#i32
+  let acc2 ← lift (core.num.U64.wrapping_add acc1 i9)
+  let i10 ← lift (acc2 &&& 127#u64)
+  ok (UScalar.cast .U32 i10)
+
+/-- [days_executor::roce_selective::ctz64]:
+    Source: 'executor/src/roce_selective.rs', lines 46:0-53:1
+    Visibility: public -/
+def roce_selective.ctz64 (x : Std.U64) : Result Std.U32 := do
+  if x = 0#u64
+  then ok 64#u32
+  else
+    let i ← lift (core.num.U64.wrapping_sub 0#u64 x)
+    let low ← lift (x &&& i)
+    let i1 ← lift (core.num.U64.leading_zeros low)
+    63#u32 - i1
+
+/-- [days_executor::roce_selective::cto64]:
+    Source: 'executor/src/roce_selective.rs', lines 57:0-59:1
+    Visibility: public -/
+def roce_selective.cto64 (x : Std.U64) : Result Std.U32 := do
+  let i ← lift (~~~ x)
+  roce_selective.ctz64 i
+
+/-- [days_executor::roce_selective::total_packets]:
+    Source: 'executor/src/roce_selective.rs', lines 63:0-65:1
+    Visibility: public -/
+def roce_selective.total_packets
+  (mtu_bytes : Std.U64) (total_bytes : Std.U64) : Result Std.U64 := do
+  core.num.U64.div_ceil total_bytes mtu_bytes
+
+/-- [days_executor::roce_selective::psn_of_ord]:
+    Source: 'executor/src/roce_selective.rs', lines 69:0-71:1
+    Visibility: public -/
+def roce_selective.psn_of_ord
+  (mtu_bytes : Std.U64) (ord : Std.U64) : Result Std.U64 := do
+  ord * mtu_bytes
+
+/-- [days_executor::roce_selective::size_of_ord]:
+    Source: 'executor/src/roce_selective.rs', lines 75:0-83:1
+    Visibility: public -/
+def roce_selective.size_of_ord
+  (mtu_bytes : Std.U64) (total_bytes : Std.U64) (ord : Std.U64) :
+  Result Std.U64
+  := do
+  let start ← ord * mtu_bytes
+  let remaining ← total_bytes - start
+  if mtu_bytes < remaining
+  then ok mtu_bytes
+  else ok remaining
+
+/-- [days_executor::roce_selective::frontier_bytes]:
+    Source: 'executor/src/roce_selective.rs', lines 87:0-94:1
+    Visibility: public -/
+def roce_selective.frontier_bytes
+  (mtu_bytes : Std.U64) (total_bytes : Std.U64) (ord : Std.U64) :
+  Result Std.U64
+  := do
+  let total_pkts ← roce_selective.total_packets mtu_bytes total_bytes
+  if ord >= total_pkts
+  then ok total_bytes
+  else ord * mtu_bytes
+
+/-- [days_executor::roce_selective::ord_of_frontier]:
+    Source: 'executor/src/roce_selective.rs', lines 98:0-104:1
+    Visibility: public -/
+def roce_selective.ord_of_frontier
+  (mtu_bytes : Std.U64) (total_bytes : Std.U64) (psn : Std.U64) :
+  Result Std.U64
+  := do
+  if psn = total_bytes
+  then roce_selective.total_packets mtu_bytes total_bytes
+  else psn / mtu_bytes
+
+/-- [days_executor::roce_selective::sack_anchor]:
+    Source: 'executor/src/roce_selective.rs', lines 108:0-111:1
+    Visibility: public -/
+def roce_selective.sack_anchor
+  (cack_ord : Std.U64) (trigger_ord : Std.U64) : Result Std.U64 := do
+  let floor ← lift (core.num.U64.saturating_sub trigger_ord 63#u64)
+  if cack_ord > floor
+  then ok cack_ord
+  else ok floor
+
+/-- [days_executor::roce_selective::valid_data_packet]:
+    Source: 'executor/src/roce_selective.rs', lines 115:0-120:1
+    Visibility: public -/
+def roce_selective.valid_data_packet
+  (mtu_bytes : Std.U64) (total_bytes : Std.U64) (psn : Std.U64)
+  (size_bytes : Std.U64) :
+  Result Bool
+  := do
+  if mtu_bytes = 0#u64
+  then ok false
+  else
+    if psn >= total_bytes
+    then ok false
+    else
+      let i ← psn % mtu_bytes
+      if i != 0#u64
+      then ok false
+      else
+        let i1 ← psn / mtu_bytes
+        let i2 ← roce_selective.size_of_ord mtu_bytes total_bytes i1
+        ok (size_bytes = i2)
+
+/-- [days_executor::roce_selective::legal_ack_anchor]:
+    Source: 'executor/src/roce_selective.rs', lines 124:0-146:1
+    Visibility: public -/
+def roce_selective.legal_ack_anchor
+  (cack_ord : Std.U64) (trigger_ord : Std.U64) (sack_base_ord : Std.U64)
+  (high_limit : Std.U64) (reorder_packets : Std.U32) :
+  Result Bool
+  := do
+  let w ← lift (UScalar.cast .U64 reorder_packets)
+  if cack_ord > high_limit
+  then ok false
+  else
+    if trigger_ord >= high_limit
+    then ok false
+    else
+      if sack_base_ord < cack_ord
+      then ok false
+      else
+        let i ← sack_base_ord - cack_ord
+        if i >= w
+        then ok false
+        else
+          if trigger_ord >= cack_ord
+          then let i1 ← trigger_ord - cack_ord
+               ok (i1 < w)
+          else let i1 ← cack_ord - trigger_ord
+               ok (i1 <= w)
+
+/-- [days_executor::roce_selective::decode_trigger_ord]:
+    Source: 'executor/src/roce_selective.rs', lines 150:0-169:1
+    Visibility: public -/
+def roce_selective.decode_trigger_ord
+  (cack_ord : Std.U64) (trigger_offset : Std.I32) (reorder_packets : Std.U32) :
+  Result (Option Std.U64)
+  := do
+  let w ← lift (UScalar.cast .U64 reorder_packets)
+  if trigger_offset >= 0#i32
+  then
+    let delta ← lift (IScalar.hcast .U64 trigger_offset)
+    if delta >= w
+    then ok none
+    else ok (U64.checked_add cack_ord delta)
+  else
+    let i ← lift (IScalar.cast .I64 trigger_offset)
+    let i1 ← -. i
+    let neg ← lift (IScalar.hcast .U64 i1)
+    if neg > w
+    then ok none
+    else
+      if neg > cack_ord
+      then ok none
+      else let i2 ← cack_ord - neg
+           ok (some i2)
+
+/-- [days_executor::roce_selective::encode_trigger_offset]:
+    Source: 'executor/src/roce_selective.rs', lines 173:0-179:1
+    Visibility: public -/
+def roce_selective.encode_trigger_offset
+  (cack_ord : Std.U64) (trigger_ord : Std.U64) : Result Std.I32 := do
+  if trigger_ord >= cack_ord
+  then let i ← trigger_ord - cack_ord
+       ok (UScalar.hcast .I32 i)
+  else
+    let i ← cack_ord - trigger_ord
+    let i1 ← lift (UScalar.hcast .I32 i)
+    -. i1
+
+/-- [days_executor::roce_selective::ring_test]:
+    Source: 'executor/src/roce_selective.rs', lines 188:0-193:1
+    Visibility: public -/
+def roce_selective.ring_test
+  (words : Slice Std.U64) (ord : Std.U64) : Result Bool := do
+  let i := Slice.len words
+  let count ← lift (UScalar.cast .U64 i)
+  let i1 ← ord >>> 6#i32
+  let i2 ← i1 % count
+  let w ← lift (UScalar.cast .Usize i2)
+  let i3 ← lift (ord &&& 63#u64)
+  let b ← lift (UScalar.cast .U32 i3)
+  let i4 ← Slice.index_usize words w
+  let i5 ← i4 >>> b
+  let i6 ← lift (i5 &&& 1#u64)
+  ok (i6 != 0#u64)
+
+/-- [days_executor::roce_selective::ring_set]:
+    Source: 'executor/src/roce_selective.rs', lines 197:0-205:1
+    Visibility: public -/
+def roce_selective.ring_set
+  (words : Slice Std.U64) (ord : Std.U64) :
+  Result (Bool × (Slice Std.U64))
+  := do
+  let i := Slice.len words
+  let count ← lift (UScalar.cast .U64 i)
+  let i1 ← ord >>> 6#i32
+  let i2 ← i1 % count
+  let w ← lift (UScalar.cast .Usize i2)
+  let i3 ← lift (ord &&& 63#u64)
+  let b ← lift (UScalar.cast .U32 i3)
+  let mask ← 1#u64 <<< b
+  let i4 ← Slice.index_usize words w
+  let i5 ← lift (i4 &&& mask)
+  let i6 ← lift (i4 ||| mask)
+  let words1 ← Slice.update words w i6
+  ok (i5 = 0#u64, words1)
+
+/-- [days_executor::roce_selective::ring_clear]:
+    Source: 'executor/src/roce_selective.rs', lines 209:0-217:1
+    Visibility: public -/
+def roce_selective.ring_clear
+  (words : Slice Std.U64) (ord : Std.U64) :
+  Result (Bool × (Slice Std.U64))
+  := do
+  let i := Slice.len words
+  let count ← lift (UScalar.cast .U64 i)
+  let i1 ← ord >>> 6#i32
+  let i2 ← i1 % count
+  let w ← lift (UScalar.cast .Usize i2)
+  let i3 ← lift (ord &&& 63#u64)
+  let b ← lift (UScalar.cast .U32 i3)
+  let mask ← 1#u64 <<< b
+  let i4 ← Slice.index_usize words w
+  let i5 ← lift (i4 &&& mask)
+  let i6 ← lift (~~~ mask)
+  let i7 ← lift (i4 &&& i6)
+  let words1 ← Slice.update words w i7
+  ok (i5 != 0#u64, words1)
+
+/-- [days_executor::roce_selective::ring_clear_range]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 231:8-235:9
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_clear_range_loop0
+  (words : Slice Std.U64) (cleared : Std.U32) (i : Std.Usize) :
+  Result (Std.U32 × (Slice Std.U64))
+  := do
+  let i1 := Slice.len words
+  if i < i1
+  then
+    let i2 ← Slice.index_usize words i
+    let i3 ← roce_selective.popcount64 i2
+    let cleared1 ← cleared + i3
+    let s ← Slice.update words i 0#u64
+    let i4 ← i + 1#usize
+    roce_selective.ring_clear_range_loop0 s cleared1 i4
+  else ok (cleared, words)
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_clear_range]: loop 1:
+    Source: 'executor/src/roce_selective.rs', lines 240:4-254:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_clear_range_loop1
+  (words : Slice Std.U64) (to_ord : Std.U64) (count : Std.U64)
+  (cleared : Std.U32) (cur : Std.U64) :
+  Result (Std.U32 × (Slice Std.U64))
+  := do
+  if cur < to_ord
+  then
+    let i ← lift (cur &&& 63#u64)
+    let bit ← lift (UScalar.cast .U32 i)
+    let rem ← to_ord - cur
+    let i1 ← lift (UScalar.cast .U64 bit)
+    let in_word ← 64#u64 - i1
+    let take ← if in_word < rem
+                 then ok in_word
+                 else ok rem
+    let mask ←
+      if take = 64#u64
+      then ok core.num.U64.MAX
+      else
+        do
+        let i2 ← lift (UScalar.cast .U32 take)
+        let i3 ← 1#u64 <<< i2
+        let i4 ← i3 - 1#u64
+        i4 <<< bit
+    let i2 ← cur >>> 6#i32
+    let i3 ← i2 % count
+    let w ← lift (UScalar.cast .Usize i3)
+    let i4 ← Slice.index_usize words w
+    let i5 ← lift (i4 &&& mask)
+    let i6 ← roce_selective.popcount64 i5
+    let cleared1 ← cleared + i6
+    let i7 ← lift (~~~ mask)
+    let i8 ← lift (i4 &&& i7)
+    let s ← Slice.update words w i8
+    let cur1 ← cur + take
+    roce_selective.ring_clear_range_loop1 s to_ord count cleared1 cur1
+  else ok (cleared, words)
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_clear_range]:
+    Source: 'executor/src/roce_selective.rs', lines 221:0-256:1
+    Visibility: public -/
+def roce_selective.ring_clear_range
+  (words : Slice Std.U64) (from_ord : Std.U64) (to_ord : Std.U64) :
+  Result (Std.U32 × (Slice Std.U64))
+  := do
+  if to_ord <= from_ord
+  then ok (0#u32, words)
+  else
+    let b ← core.slice.Slice.is_empty words
+    if b
+    then ok (0#u32, words)
+    else
+      let i := Slice.len words
+      let count ← lift (UScalar.cast .U64 i)
+      let ring_bits ← count * 64#u64
+      let span ← to_ord - from_ord
+      if span >= ring_bits
+      then roce_selective.ring_clear_range_loop0 words 0#u32 0#usize
+      else
+        roce_selective.ring_clear_range_loop1 words to_ord count 0#u32 from_ord
+
+/-- [days_executor::roce_selective::ring_close_prefix]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 267:4-290:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_close_prefix_loop
+  (words : Slice Std.U64) (limit_ord : Std.U64) (count : Std.U64)
+  (cur : Std.U64) (done1 : Bool) :
+  Result (Std.U64 × (Slice Std.U64))
+  := do
+  if done1
+  then ok (cur, words)
+  else
+    if cur < limit_ord
+    then
+      let i ← lift (cur &&& 63#u64)
+      let bit ← lift (UScalar.cast .U32 i)
+      let i1 ← cur >>> 6#i32
+      let i2 ← i1 % count
+      let w ← lift (UScalar.cast .Usize i2)
+      let i3 ← Slice.index_usize words w
+      let shifted ← i3 >>> bit
+      let avail ← limit_ord - cur
+      let i4 ← lift (UScalar.cast .U64 bit)
+      let in_word ← 64#u64 - i4
+      let cap ← if avail < in_word
+                  then ok avail
+                  else ok in_word
+      let i5 ← roce_selective.cto64 shifted
+      let run ← lift (UScalar.cast .U64 i5)
+      let adv ← if run < cap
+                  then ok run
+                  else ok cap
+      if adv = 0#u64
+      then roce_selective.ring_close_prefix_loop words limit_ord count cur true
+      else
+        let mask ←
+          if adv = 64#u64
+          then ok core.num.U64.MAX
+          else
+            do
+            let i6 ← lift (UScalar.cast .U32 adv)
+            let i7 ← 1#u64 <<< i6
+            let i8 ← i7 - 1#u64
+            i8 <<< bit
+        let i6 ← lift (~~~ mask)
+        let i7 ← lift (i3 &&& i6)
+        let (_, index_mut_back) ← Slice.index_mut_usize words w
+        let cur1 ← cur + adv
+        if adv < in_word
+        then
+          let s := index_mut_back i7
+          roce_selective.ring_close_prefix_loop s limit_ord count cur1 true
+        else
+          let s := index_mut_back i7
+          roce_selective.ring_close_prefix_loop s limit_ord count cur1 done1
+    else ok (cur, words)
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_close_prefix]:
+    Source: 'executor/src/roce_selective.rs', lines 260:0-292:1
+    Visibility: public -/
+def roce_selective.ring_close_prefix
+  (words : Slice Std.U64) (base_ord : Std.U64) (limit_ord : Std.U64) :
+  Result (Std.U64 × (Slice Std.U64))
+  := do
+  let b ← core.slice.Slice.is_empty words
+  if b
+  then ok (base_ord, words)
+  else
+    let i := Slice.len words
+    let count ← lift (UScalar.cast .U64 i)
+    roce_selective.ring_close_prefix_loop words limit_ord count base_ord false
+
+/-- [days_executor::roce_selective::ring_extract_sack]:
+    Source: 'executor/src/roce_selective.rs', lines 296:0-319:1
+    Visibility: public -/
+def roce_selective.ring_extract_sack
+  (words : Slice Std.U64) (sack_base_ord : Std.U64) (limit_ord : Std.U64) :
+  Result Std.U64
+  := do
+  let b ← core.slice.Slice.is_empty words
+  if b
+  then ok 0#u64
+  else
+    if sack_base_ord >= limit_ord
+    then ok 0#u64
+    else
+      let avail ← limit_ord - sack_base_ord
+      let take ← if avail < 64#u64
+                   then ok avail
+                   else ok 64#u64
+      let i := Slice.len words
+      let count ← lift (UScalar.cast .U64 i)
+      let i1 ← lift (sack_base_ord &&& 63#u64)
+      let bit ← lift (UScalar.cast .U32 i1)
+      let i2 ← sack_base_ord >>> 6#i32
+      let i3 ← i2 % count
+      let w0 ← lift (UScalar.cast .Usize i3)
+      let i4 ← Slice.index_usize words w0
+      let lo ← i4 >>> bit
+      let i5 ← lift (UScalar.cast .U64 bit)
+      let in_first ← 64#u64 - i5
+      let hi ←
+        if bit = 0#u32
+        then ok 0#u64
+        else
+          if take <= in_first
+          then ok 0#u64
+          else
+            do
+            let i6 ← w0 + 1#usize
+            let i7 := Slice.len words
+            let w1 ← if i6 = i7
+                       then ok 0#usize
+                       else ok i6
+            let i8 ← Slice.index_usize words w1
+            let i9 ← 64#u32 - bit
+            i8 <<< i9
+      let combined ← lift (lo ||| hi)
+      if take = 64#u64
+      then ok combined
+      else
+        let i6 ← lift (UScalar.cast .U32 take)
+        let i7 ← 1#u64 <<< i6
+        let i8 ← i7 - 1#u64
+        ok (combined &&& i8)
+
+/-- [days_executor::roce_selective::ring_or_sack]:
+    Source: 'executor/src/roce_selective.rs', lines 324:0-378:1
+    Visibility: public -/
+def roce_selective.ring_or_sack
+  (acked : Slice Std.U64) (repairs : Slice Std.U64) (repair_count : Std.U32)
+  (sack_base_ord : Std.U64) (sack_bitmap : Std.U64) (una_ord : Std.U64)
+  (high_ord : Std.U64) :
+  Result ((Slice Std.U64) × (Slice Std.U64) × Std.U32)
+  := do
+  let b ← core.slice.Slice.is_empty acked
+  if b
+  then ok (acked, repairs, repair_count)
+  else
+    let i := Slice.len acked
+    let i1 := Slice.len repairs
+    if i != i1
+    then ok (acked, repairs, repair_count)
+    else
+      if sack_bitmap = 0#u64
+      then ok (acked, repairs, repair_count)
+      else
+        if high_ord <= una_ord
+        then ok (acked, repairs, repair_count)
+        else
+          if sack_base_ord >= high_ord
+          then ok (acked, repairs, repair_count)
+          else
+            let skip_lo ←
+              if sack_base_ord < una_ord
+              then una_ord - sack_base_ord
+              else ok 0#u64
+            if skip_lo >= 64#u64
+            then ok (acked, repairs, repair_count)
+            else
+              let start ← sack_base_ord + skip_lo
+              let i2 ← lift (UScalar.cast .U32 skip_lo)
+              let shifted ← sack_bitmap >>> i2
+              let avail ← high_ord - start
+              let clipped ←
+                if avail >= 64#u64
+                then ok shifted
+                else
+                  do
+                  let i3 ← lift (UScalar.cast .U32 avail)
+                  let i4 ← 1#u64 <<< i3
+                  let i5 ← i4 - 1#u64
+                  ok (shifted &&& i5)
+              if clipped = 0#u64
+              then ok (acked, repairs, repair_count)
+              else
+                let i3 := Slice.len acked
+                let count ← lift (UScalar.cast .U64 i3)
+                let i4 ← lift (start &&& 63#u64)
+                let bit ← lift (UScalar.cast .U32 i4)
+                let i5 ← start >>> 6#i32
+                let i6 ← i5 % count
+                let w0 ← lift (UScalar.cast .Usize i6)
+                let lo_mask ← clipped <<< bit
+                let i7 ← Slice.index_usize acked w0
+                let i8 ← lift (i7 ||| lo_mask)
+                let (_, index_mut_back) ← Slice.index_mut_usize acked w0
+                let i9 ← Slice.index_usize repairs w0
+                let i10 ← lift (i9 &&& lo_mask)
+                let c0 ← roce_selective.popcount64 i10
+                let i11 ← lift (~~~ lo_mask)
+                let i12 ← lift (i9 &&& i11)
+                let (_, index_mut_back1) ← Slice.index_mut_usize repairs w0
+                let repair_count1 ← repair_count - c0
+                if bit > 0#u32
+                then
+                  let i13 ← 64#u32 - bit
+                  let hi_mask ← clipped >>> i13
+                  if hi_mask != 0#u64
+                  then
+                    let i14 ← w0 + 1#usize
+                    let acked1 := index_mut_back i8
+                    let i15 := Slice.len acked1
+                    let w1 ← if i14 = i15
+                               then ok 0#usize
+                               else ok i14
+                    let i16 ← Slice.index_usize acked1 w1
+                    let i17 ← lift (i16 ||| hi_mask)
+                    let acked2 ← Slice.update acked1 w1 i17
+                    let repairs1 := index_mut_back1 i12
+                    let i18 ← Slice.index_usize repairs1 w1
+                    let i19 ← lift (i18 &&& hi_mask)
+                    let c1 ← roce_selective.popcount64 i19
+                    let i20 ← lift (~~~ hi_mask)
+                    let i21 ← lift (i18 &&& i20)
+                    let repairs2 ← Slice.update repairs1 w1 i21
+                    let repair_count2 ← repair_count1 - c1
+                    ok (acked2, repairs2, repair_count2)
+                  else
+                    let acked1 := index_mut_back i8
+                    let repairs1 := index_mut_back1 i12
+                    ok (acked1, repairs1, repair_count1)
+                else
+                  let acked1 := index_mut_back i8
+                  let repairs1 := index_mut_back1 i12
+                  ok (acked1, repairs1, repair_count1)
+
+/-- [days_executor::roce_selective::ring_find_first_set]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 387:4-405:1
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_find_first_set_loop
+  (words : Slice Std.U64) (limit_ord : Std.U64) (count : Std.U64)
+  (cur : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  if cur < limit_ord
+  then
+    let i ← lift (cur &&& 63#u64)
+    let bit ← lift (UScalar.cast .U32 i)
+    let rem ← limit_ord - cur
+    let i1 ← lift (UScalar.cast .U64 bit)
+    let in_word ← 64#u64 - i1
+    let take ← if in_word < rem
+                 then ok in_word
+                 else ok rem
+    let i2 ← cur >>> 6#i32
+    let i3 ← i2 % count
+    let w ← lift (UScalar.cast .Usize i3)
+    let i4 ← Slice.index_usize words w
+    let shifted ← i4 >>> bit
+    let masked ←
+      if take = 64#u64
+      then ok shifted
+      else
+        do
+        let i5 ← lift (UScalar.cast .U32 take)
+        let i6 ← 1#u64 <<< i5
+        let i7 ← i6 - 1#u64
+        ok (shifted &&& i7)
+    if masked != 0#u64
+    then
+      let i5 ← roce_selective.ctz64 masked
+      let i6 ← lift (UScalar.cast .U64 i5)
+      let i7 ← cur + i6
+      ok (some i7)
+    else
+      let cur1 ← cur + take
+      roce_selective.ring_find_first_set_loop words limit_ord count cur1
+  else ok none
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_find_first_set]:
+    Source: 'executor/src/roce_selective.rs', lines 381:0-405:1
+    Visibility: public -/
+def roce_selective.ring_find_first_set
+  (words : Slice Std.U64) (start_ord : Std.U64) (limit_ord : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let b ← core.slice.Slice.is_empty words
+  if b
+  then ok none
+  else
+    if start_ord >= limit_ord
+    then ok none
+    else
+      let i := Slice.len words
+      let count ← lift (UScalar.cast .U64 i)
+      roce_selective.ring_find_first_set_loop words limit_ord count start_ord
+
+/-- [days_executor::roce_selective::ring_fill_unacked]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 411:4-414:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_fill_unacked_loop0
+  (repairs : Slice Std.U64) (i : Std.Usize) : Result (Slice Std.U64) := do
+  let i1 := Slice.len repairs
+  if i < i1
+  then
+    let s ← Slice.update repairs i 0#u64
+    let i2 ← i + 1#usize
+    roce_selective.ring_fill_unacked_loop0 s i2
+  else ok repairs
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_fill_unacked]: loop 1:
+    Source: 'executor/src/roce_selective.rs', lines 421:4-436:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_fill_unacked_loop1
+  (acked : Slice Std.U64) (repairs : Slice Std.U64) (high_ord : Std.U64)
+  (count : Std.U64) (total : Std.U32) (cur : Std.U64) :
+  Result (Std.U32 × (Slice Std.U64))
+  := do
+  if cur < high_ord
+  then
+    let i ← lift (cur &&& 63#u64)
+    let bit ← lift (UScalar.cast .U32 i)
+    let rem ← high_ord - cur
+    let i1 ← lift (UScalar.cast .U64 bit)
+    let in_word ← 64#u64 - i1
+    let take ← if in_word < rem
+                 then ok in_word
+                 else ok rem
+    let mask ←
+      if take = 64#u64
+      then ok core.num.U64.MAX
+      else
+        do
+        let i2 ← lift (UScalar.cast .U32 take)
+        let i3 ← 1#u64 <<< i2
+        let i4 ← i3 - 1#u64
+        i4 <<< bit
+    let i2 ← cur >>> 6#i32
+    let i3 ← i2 % count
+    let w ← lift (UScalar.cast .Usize i3)
+    let i4 ← Slice.index_usize acked w
+    let i5 ← lift (~~~ i4)
+    let bits ← lift (mask &&& i5)
+    let i6 ← Slice.index_usize repairs w
+    let i7 ← lift (i6 ||| bits)
+    let s ← Slice.update repairs w i7
+    let i8 ← roce_selective.popcount64 bits
+    let total1 ← total + i8
+    let cur1 ← cur + take
+    roce_selective.ring_fill_unacked_loop1 acked s high_ord count total1 cur1
+  else ok (total, repairs)
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_fill_unacked]:
+    Source: 'executor/src/roce_selective.rs', lines 409:0-438:1
+    Visibility: public -/
+def roce_selective.ring_fill_unacked
+  (acked : Slice Std.U64) (repairs : Slice Std.U64) (una_ord : Std.U64)
+  (high_ord : Std.U64) :
+  Result (Std.U32 × (Slice Std.U64))
+  := do
+  let repairs1 ← roce_selective.ring_fill_unacked_loop0 repairs 0#usize
+  let b ← core.slice.Slice.is_empty acked
+  if b
+  then ok (0#u32, repairs1)
+  else
+    let i := Slice.len acked
+    let i1 := Slice.len repairs1
+    if i != i1
+    then ok (0#u32, repairs1)
+    else
+      if high_ord <= una_ord
+      then ok (0#u32, repairs1)
+      else
+        let i2 := Slice.len acked
+        let count ← lift (UScalar.cast .U64 i2)
+        roce_selective.ring_fill_unacked_loop1 acked repairs1 high_ord count
+          0#u32 una_ord
+
+/-- [days_executor::roce_selective::bitmap_popcount]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 444:4-447:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.bitmap_popcount_loop
+  (words : Slice Std.U64) (total : Std.U32) (i : Std.Usize) :
+  Result Std.U32
+  := do
+  let i1 := Slice.len words
+  if i < i1
+  then
+    let i2 ← Slice.index_usize words i
+    let i3 ← roce_selective.popcount64 i2
+    let total1 ← total + i3
+    let i4 ← i + 1#usize
+    roce_selective.bitmap_popcount_loop words total1 i4
+  else ok total
+partial_fixpoint
+
+/-- [days_executor::roce_selective::bitmap_popcount]:
+    Source: 'executor/src/roce_selective.rs', lines 441:0-449:1
+    Visibility: public -/
+@[reducible]
+def roce_selective.bitmap_popcount
+  (words : Slice Std.U64) : Result Std.U32 := do
+  roce_selective.bitmap_popcount_loop words 0#u32 0#usize
+
+/-- [days_executor::roce_selective::ring_zero_outside]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 469:4-486:1
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.ring_zero_outside_loop
+  (words : Slice Std.U64) (count : Std.U64) (cur : Std.U64) («end» : Std.U64)
+  :
+  Result Bool
+  := do
+  if cur < «end»
+  then
+    let i ← lift (cur &&& 63#u64)
+    let bit ← lift (UScalar.cast .U32 i)
+    let rem ← «end» - cur
+    let i1 ← lift (UScalar.cast .U64 bit)
+    let in_word ← 64#u64 - i1
+    let take ← if in_word < rem
+                 then ok in_word
+                 else ok rem
+    let mask ←
+      if take = 64#u64
+      then ok core.num.U64.MAX
+      else
+        do
+        let i2 ← lift (UScalar.cast .U32 take)
+        let i3 ← 1#u64 <<< i2
+        let i4 ← i3 - 1#u64
+        i4 <<< bit
+    let i2 ← cur >>> 6#i32
+    let i3 ← i2 % count
+    let w ← lift (UScalar.cast .Usize i3)
+    let i4 ← Slice.index_usize words w
+    let i5 ← lift (i4 &&& mask)
+    if i5 != 0#u64
+    then ok false
+    else
+      let cur1 ← cur + take
+      roce_selective.ring_zero_outside_loop words count cur1 «end»
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::roce_selective::ring_zero_outside]:
+    Source: 'executor/src/roce_selective.rs', lines 453:0-486:1
+    Visibility: public -/
+def roce_selective.ring_zero_outside
+  (words : Slice Std.U64) (lo_ord : Std.U64) (hi_ord : Std.U64) :
+  Result Bool
+  := do
+  let b ← core.slice.Slice.is_empty words
+  if b
+  then ok false
+  else
+    let i := Slice.len words
+    let count ← lift (UScalar.cast .U64 i)
+    let total_bits ← count * 64#u64
+    if hi_ord < lo_ord
+    then ok false
+    else
+      let i1 ← hi_ord - lo_ord
+      if i1 > total_bits
+      then ok false
+      else
+        let outside_bits ← total_bits - i1
+        if outside_bits = 0#u64
+        then ok true
+        else
+          let «end» ← hi_ord + outside_bits
+          roce_selective.ring_zero_outside_loop words count hi_ord «end»
+
+/-- [days_executor::roce_selective::bitmaps_disjoint]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 494:4-501:1
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.bitmaps_disjoint_loop
+  (a : Slice Std.U64) (b : Slice Std.U64) (i : Std.Usize) : Result Bool := do
+  let i1 := Slice.len a
+  if i < i1
+  then
+    let i2 ← Slice.index_usize a i
+    let i3 ← Slice.index_usize b i
+    let i4 ← lift (i2 &&& i3)
+    if i4 != 0#u64
+    then ok false
+    else let i5 ← i + 1#usize
+         roce_selective.bitmaps_disjoint_loop a b i5
+  else ok true
+partial_fixpoint
+
+/-- [days_executor::roce_selective::bitmaps_disjoint]:
+    Source: 'executor/src/roce_selective.rs', lines 489:0-501:1
+    Visibility: public -/
+def roce_selective.bitmaps_disjoint
+  (a : Slice Std.U64) (b : Slice Std.U64) : Result Bool := do
+  let i := Slice.len a
+  let i1 := Slice.len b
+  if i != i1
+  then ok false
+  else roce_selective.bitmaps_disjoint_loop a b 0#usize
+
+/-- [days_executor::roce_selective::{days_executor::roce_selective::RoceSelectiveReceiverAction}::sends_ack]:
+    Source: 'executor/src/roce_selective.rs', lines 660:4-662:5
+    Visibility: public -/
+def roce_selective.RoceSelectiveReceiverAction.sends_ack
+  (self : roce_selective.RoceSelectiveReceiverAction) : Result Bool := do
+  match self with
+  | roce_selective.RoceSelectiveReceiverAction.Ack => ok true
+  | roce_selective.RoceSelectiveReceiverAction.OutOfOrderAck => ok true
+  | roce_selective.RoceSelectiveReceiverAction.DuplicateAck => ok true
+  | roce_selective.RoceSelectiveReceiverAction.OutOfWindowDrop => ok false
+  | roce_selective.RoceSelectiveReceiverAction.OldDuplicateDrop => ok false
+
+/-- [days_executor::roce_selective::receive_selective]:
+    Source: 'executor/src/roce_selective.rs', lines 677:0-779:1
+    Visibility: public -/
+def roce_selective.receive_selective
+  (receiver : roce_selective.RoceSelectiveReceiverState) (psn : Std.U64)
+  (size_bytes : Std.U64) (ce : Bool) :
+  Result ((Option roce_selective.SelectiveReceiveOutcome) ×
+    roce_selective.RoceSelectiveReceiverState)
+  := do
+  let b ←
+    roce_selective.valid_data_packet receiver.mtu_bytes receiver.total_bytes
+      psn size_bytes
+  if b
+  then
+    let ord ← psn / receiver.mtu_bytes
+    let w ← lift (core.convert.num.FromU64U32.from receiver.reorder_packets)
+    let total_pkts ←
+      roce_selective.total_packets receiver.mtu_bytes receiver.total_bytes
+    if ord >= receiver.expected_ord
+    then
+      let i ← ord - receiver.expected_ord
+      if i >= w
+      then
+        ok (some
+          {
+            action :=
+              roce_selective.RoceSelectiveReceiverAction.OutOfWindowDrop,
+            frontier_advance := 0#u64,
+            reply := none
+          }, receiver)
+      else
+        if ord < receiver.expected_ord
+        then
+          let i1 ← receiver.expected_ord - ord
+          if i1 > w
+          then
+            ok (some
+              {
+                action :=
+                  roce_selective.RoceSelectiveReceiverAction.OldDuplicateDrop,
+                frontier_advance := 0#u64,
+                reply := none
+              }, receiver)
+          else
+            if ord < receiver.expected_ord
+            then
+              let i2 ←
+                lift (core.num.U64.saturating_add receiver.expected_ord w)
+              let win_end ← lift (core.cmp.impls.OrdU64.min i2 total_pkts)
+              let sack_base ←
+                roce_selective.sack_anchor receiver.expected_ord ord
+              let sack_bitmap ←
+                roce_selective.ring_extract_sack receiver.received sack_base
+                  win_end
+              let i3 ←
+                roce_selective.encode_trigger_offset receiver.expected_ord ord
+              let i4 ← sack_base - receiver.expected_ord
+              let i5 ← lift (UScalar.cast .U16 i4)
+              ok (some
+                {
+                  action :=
+                    roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                  frontier_advance := 0#u64,
+                  reply :=
+                    (some
+                      {
+                        acknowledgment := receiver.expected_psn,
+                        sack_bitmap,
+                        trigger_offset := i3,
+                        sack_offset := i5,
+                        ce_echo := ce
+                      })
+                }, receiver)
+            else
+              let b1 ← roce_selective.ring_test receiver.received ord
+              if b1
+              then
+                let i2 ←
+                  lift (core.num.U64.saturating_add receiver.expected_ord w)
+                let win_end ← lift (core.cmp.impls.OrdU64.min i2 total_pkts)
+                let sack_base ←
+                  roce_selective.sack_anchor receiver.expected_ord ord
+                let sack_bitmap ←
+                  roce_selective.ring_extract_sack receiver.received sack_base
+                    win_end
+                let i3 ←
+                  roce_selective.encode_trigger_offset receiver.expected_ord
+                    ord
+                let i4 ← sack_base - receiver.expected_ord
+                let i5 ← lift (UScalar.cast .U16 i4)
+                ok (some
+                  {
+                    action :=
+                      roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                    frontier_advance := 0#u64,
+                    reply :=
+                      (some
+                        {
+                          acknowledgment := receiver.expected_psn,
+                          sack_bitmap,
+                          trigger_offset := i3,
+                          sack_offset := i5,
+                          ce_echo := ce
+                        })
+                  }, receiver)
+              else
+                let (_, s) ← roce_selective.ring_set receiver.received ord
+                let next_ord ← ord + 1#u64
+                let i2 ←
+                  if next_ord > receiver.high_ord
+                  then ok next_ord
+                  else ok receiver.high_ord
+                let (new_expected, i3, s1, action) ←
+                  if ord = receiver.expected_ord
+                  then
+                    do
+                    let (new_expected1, s2) ←
+                      roce_selective.ring_close_prefix s receiver.expected_ord
+                        i2
+                    let i4 ←
+                      roce_selective.frontier_bytes receiver.mtu_bytes
+                        receiver.total_bytes new_expected1
+                    ok (new_expected1, i4, s2,
+                      roce_selective.RoceSelectiveReceiverAction.Ack)
+                  else
+                    ok (receiver.expected_ord, receiver.expected_psn, s,
+                      roce_selective.RoceSelectiveReceiverAction.OutOfOrderAck)
+                let advance ← i3 - receiver.expected_psn
+                let i4 ← lift (core.num.U64.saturating_add new_expected w)
+                let win_end ← lift (core.cmp.impls.OrdU64.min i4 total_pkts)
+                let sack_base ← roce_selective.sack_anchor new_expected ord
+                let sack_bitmap ←
+                  roce_selective.ring_extract_sack s1 sack_base win_end
+                let i5 ←
+                  roce_selective.encode_trigger_offset new_expected ord
+                let i6 ← sack_base - new_expected
+                let i7 ← lift (UScalar.cast .U16 i6)
+                ok (some
+                  {
+                    action,
+                    frontier_advance := advance,
+                    reply :=
+                      (some
+                        {
+                          acknowledgment := i3,
+                          sack_bitmap,
+                          trigger_offset := i5,
+                          sack_offset := i7,
+                          ce_echo := ce
+                        })
+                  },
+                  {
+                    receiver
+                      with
+                      expected_ord := new_expected,
+                      expected_psn := i3,
+                      high_ord := i2,
+                      received := s1
+                  })
+        else
+          if ord < receiver.expected_ord
+          then
+            let i1 ←
+              lift (core.num.U64.saturating_add receiver.expected_ord w)
+            let win_end ← lift (core.cmp.impls.OrdU64.min i1 total_pkts)
+            let sack_base ←
+              roce_selective.sack_anchor receiver.expected_ord ord
+            let sack_bitmap ←
+              roce_selective.ring_extract_sack receiver.received sack_base
+                win_end
+            let i2 ←
+              roce_selective.encode_trigger_offset receiver.expected_ord ord
+            let i3 ← sack_base - receiver.expected_ord
+            let i4 ← lift (UScalar.cast .U16 i3)
+            ok (some
+              {
+                action :=
+                  roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                frontier_advance := 0#u64,
+                reply :=
+                  (some
+                    {
+                      acknowledgment := receiver.expected_psn,
+                      sack_bitmap,
+                      trigger_offset := i2,
+                      sack_offset := i4,
+                      ce_echo := ce
+                    })
+              }, receiver)
+          else
+            let b1 ← roce_selective.ring_test receiver.received ord
+            if b1
+            then
+              let i1 ←
+                lift (core.num.U64.saturating_add receiver.expected_ord w)
+              let win_end ← lift (core.cmp.impls.OrdU64.min i1 total_pkts)
+              let sack_base ←
+                roce_selective.sack_anchor receiver.expected_ord ord
+              let sack_bitmap ←
+                roce_selective.ring_extract_sack receiver.received sack_base
+                  win_end
+              let i2 ←
+                roce_selective.encode_trigger_offset receiver.expected_ord ord
+              let i3 ← sack_base - receiver.expected_ord
+              let i4 ← lift (UScalar.cast .U16 i3)
+              ok (some
+                {
+                  action :=
+                    roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                  frontier_advance := 0#u64,
+                  reply :=
+                    (some
+                      {
+                        acknowledgment := receiver.expected_psn,
+                        sack_bitmap,
+                        trigger_offset := i2,
+                        sack_offset := i4,
+                        ce_echo := ce
+                      })
+                }, receiver)
+            else
+              let (_, s) ← roce_selective.ring_set receiver.received ord
+              let next_ord ← ord + 1#u64
+              let i1 ←
+                if next_ord > receiver.high_ord
+                then ok next_ord
+                else ok receiver.high_ord
+              let (new_expected, i2, s1, action) ←
+                if ord = receiver.expected_ord
+                then
+                  do
+                  let (new_expected1, s2) ←
+                    roce_selective.ring_close_prefix s receiver.expected_ord i1
+                  let i3 ←
+                    roce_selective.frontier_bytes receiver.mtu_bytes
+                      receiver.total_bytes new_expected1
+                  ok (new_expected1, i3, s2,
+                    roce_selective.RoceSelectiveReceiverAction.Ack)
+                else
+                  ok (receiver.expected_ord, receiver.expected_psn, s,
+                    roce_selective.RoceSelectiveReceiverAction.OutOfOrderAck)
+              let advance ← i2 - receiver.expected_psn
+              let i3 ← lift (core.num.U64.saturating_add new_expected w)
+              let win_end ← lift (core.cmp.impls.OrdU64.min i3 total_pkts)
+              let sack_base ← roce_selective.sack_anchor new_expected ord
+              let sack_bitmap ←
+                roce_selective.ring_extract_sack s1 sack_base win_end
+              let i4 ← roce_selective.encode_trigger_offset new_expected ord
+              let i5 ← sack_base - new_expected
+              let i6 ← lift (UScalar.cast .U16 i5)
+              ok (some
+                {
+                  action,
+                  frontier_advance := advance,
+                  reply :=
+                    (some
+                      {
+                        acknowledgment := i2,
+                        sack_bitmap,
+                        trigger_offset := i4,
+                        sack_offset := i6,
+                        ce_echo := ce
+                      })
+                },
+                {
+                  receiver
+                    with
+                    expected_ord := new_expected,
+                    expected_psn := i2,
+                    high_ord := i1,
+                    received := s1
+                })
+    else
+      if ord < receiver.expected_ord
+      then
+        let i ← receiver.expected_ord - ord
+        if i > w
+        then
+          ok (some
+            {
+              action :=
+                roce_selective.RoceSelectiveReceiverAction.OldDuplicateDrop,
+              frontier_advance := 0#u64,
+              reply := none
+            }, receiver)
+        else
+          if ord < receiver.expected_ord
+          then
+            let i1 ←
+              lift (core.num.U64.saturating_add receiver.expected_ord w)
+            let win_end ← lift (core.cmp.impls.OrdU64.min i1 total_pkts)
+            let sack_base ←
+              roce_selective.sack_anchor receiver.expected_ord ord
+            let sack_bitmap ←
+              roce_selective.ring_extract_sack receiver.received sack_base
+                win_end
+            let i2 ←
+              roce_selective.encode_trigger_offset receiver.expected_ord ord
+            let i3 ← sack_base - receiver.expected_ord
+            let i4 ← lift (UScalar.cast .U16 i3)
+            ok (some
+              {
+                action :=
+                  roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                frontier_advance := 0#u64,
+                reply :=
+                  (some
+                    {
+                      acknowledgment := receiver.expected_psn,
+                      sack_bitmap,
+                      trigger_offset := i2,
+                      sack_offset := i4,
+                      ce_echo := ce
+                    })
+              }, receiver)
+          else
+            let b1 ← roce_selective.ring_test receiver.received ord
+            if b1
+            then
+              let i1 ←
+                lift (core.num.U64.saturating_add receiver.expected_ord w)
+              let win_end ← lift (core.cmp.impls.OrdU64.min i1 total_pkts)
+              let sack_base ←
+                roce_selective.sack_anchor receiver.expected_ord ord
+              let sack_bitmap ←
+                roce_selective.ring_extract_sack receiver.received sack_base
+                  win_end
+              let i2 ←
+                roce_selective.encode_trigger_offset receiver.expected_ord ord
+              let i3 ← sack_base - receiver.expected_ord
+              let i4 ← lift (UScalar.cast .U16 i3)
+              ok (some
+                {
+                  action :=
+                    roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                  frontier_advance := 0#u64,
+                  reply :=
+                    (some
+                      {
+                        acknowledgment := receiver.expected_psn,
+                        sack_bitmap,
+                        trigger_offset := i2,
+                        sack_offset := i4,
+                        ce_echo := ce
+                      })
+                }, receiver)
+            else
+              let (_, s) ← roce_selective.ring_set receiver.received ord
+              let next_ord ← ord + 1#u64
+              let i1 ←
+                if next_ord > receiver.high_ord
+                then ok next_ord
+                else ok receiver.high_ord
+              let (new_expected, i2, s1, action) ←
+                if ord = receiver.expected_ord
+                then
+                  do
+                  let (new_expected1, s2) ←
+                    roce_selective.ring_close_prefix s receiver.expected_ord i1
+                  let i3 ←
+                    roce_selective.frontier_bytes receiver.mtu_bytes
+                      receiver.total_bytes new_expected1
+                  ok (new_expected1, i3, s2,
+                    roce_selective.RoceSelectiveReceiverAction.Ack)
+                else
+                  ok (receiver.expected_ord, receiver.expected_psn, s,
+                    roce_selective.RoceSelectiveReceiverAction.OutOfOrderAck)
+              let advance ← i2 - receiver.expected_psn
+              let i3 ← lift (core.num.U64.saturating_add new_expected w)
+              let win_end ← lift (core.cmp.impls.OrdU64.min i3 total_pkts)
+              let sack_base ← roce_selective.sack_anchor new_expected ord
+              let sack_bitmap ←
+                roce_selective.ring_extract_sack s1 sack_base win_end
+              let i4 ← roce_selective.encode_trigger_offset new_expected ord
+              let i5 ← sack_base - new_expected
+              let i6 ← lift (UScalar.cast .U16 i5)
+              ok (some
+                {
+                  action,
+                  frontier_advance := advance,
+                  reply :=
+                    (some
+                      {
+                        acknowledgment := i2,
+                        sack_bitmap,
+                        trigger_offset := i4,
+                        sack_offset := i6,
+                        ce_echo := ce
+                      })
+                },
+                {
+                  receiver
+                    with
+                    expected_ord := new_expected,
+                    expected_psn := i2,
+                    high_ord := i1,
+                    received := s1
+                })
+      else
+        if ord < receiver.expected_ord
+        then
+          let i ← lift (core.num.U64.saturating_add receiver.expected_ord w)
+          let win_end ← lift (core.cmp.impls.OrdU64.min i total_pkts)
+          let sack_base ←
+            roce_selective.sack_anchor receiver.expected_ord ord
+          let sack_bitmap ←
+            roce_selective.ring_extract_sack receiver.received sack_base
+              win_end
+          let i1 ←
+            roce_selective.encode_trigger_offset receiver.expected_ord ord
+          let i2 ← sack_base - receiver.expected_ord
+          let i3 ← lift (UScalar.cast .U16 i2)
+          ok (some
+            {
+              action := roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+              frontier_advance := 0#u64,
+              reply :=
+                (some
+                  {
+                    acknowledgment := receiver.expected_psn,
+                    sack_bitmap,
+                    trigger_offset := i1,
+                    sack_offset := i3,
+                    ce_echo := ce
+                  })
+            }, receiver)
+        else
+          let b1 ← roce_selective.ring_test receiver.received ord
+          if b1
+          then
+            let i ←
+              lift (core.num.U64.saturating_add receiver.expected_ord w)
+            let win_end ← lift (core.cmp.impls.OrdU64.min i total_pkts)
+            let sack_base ←
+              roce_selective.sack_anchor receiver.expected_ord ord
+            let sack_bitmap ←
+              roce_selective.ring_extract_sack receiver.received sack_base
+                win_end
+            let i1 ←
+              roce_selective.encode_trigger_offset receiver.expected_ord ord
+            let i2 ← sack_base - receiver.expected_ord
+            let i3 ← lift (UScalar.cast .U16 i2)
+            ok (some
+              {
+                action :=
+                  roce_selective.RoceSelectiveReceiverAction.DuplicateAck,
+                frontier_advance := 0#u64,
+                reply :=
+                  (some
+                    {
+                      acknowledgment := receiver.expected_psn,
+                      sack_bitmap,
+                      trigger_offset := i1,
+                      sack_offset := i3,
+                      ce_echo := ce
+                    })
+              }, receiver)
+          else
+            let (_, s) ← roce_selective.ring_set receiver.received ord
+            let next_ord ← ord + 1#u64
+            let i ←
+              if next_ord > receiver.high_ord
+              then ok next_ord
+              else ok receiver.high_ord
+            let (new_expected, i1, s1, action) ←
+              if ord = receiver.expected_ord
+              then
+                do
+                let (new_expected1, s2) ←
+                  roce_selective.ring_close_prefix s receiver.expected_ord i
+                let i2 ←
+                  roce_selective.frontier_bytes receiver.mtu_bytes
+                    receiver.total_bytes new_expected1
+                ok (new_expected1, i2, s2,
+                  roce_selective.RoceSelectiveReceiverAction.Ack)
+              else
+                ok (receiver.expected_ord, receiver.expected_psn, s,
+                  roce_selective.RoceSelectiveReceiverAction.OutOfOrderAck)
+            let advance ← i1 - receiver.expected_psn
+            let i2 ← lift (core.num.U64.saturating_add new_expected w)
+            let win_end ← lift (core.cmp.impls.OrdU64.min i2 total_pkts)
+            let sack_base ← roce_selective.sack_anchor new_expected ord
+            let sack_bitmap ←
+              roce_selective.ring_extract_sack s1 sack_base win_end
+            let i3 ← roce_selective.encode_trigger_offset new_expected ord
+            let i4 ← sack_base - new_expected
+            let i5 ← lift (UScalar.cast .U16 i4)
+            ok (some
+              {
+                action,
+                frontier_advance := advance,
+                reply :=
+                  (some
+                    {
+                      acknowledgment := i1,
+                      sack_bitmap,
+                      trigger_offset := i3,
+                      sack_offset := i5,
+                      ce_echo := ce
+                    })
+              },
+              {
+                receiver
+                  with
+                  expected_ord := new_expected,
+                  expected_psn := i1,
+                  high_ord := i,
+                  received := s1
+              })
+  else ok (none, receiver)
+
+/-- [days_executor::roce_selective::is_complete]:
+    Source: 'executor/src/roce_selective.rs', lines 787:0-789:1
+    Visibility: public -/
+def roce_selective.is_complete
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result Bool
+  := do
+  let i ←
+    roce_selective.total_packets sender.pacer.mtu_bytes
+      sender.pacer.total_bytes
+  ok (selective.una_ord >= i)
+
+/-- [days_executor::roce_selective::has_send_work]:
+    Source: 'executor/src/roce_selective.rs', lines 793:0-799:1
+    Visibility: public -/
+def roce_selective.has_send_work
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result Bool
+  := do
+  if selective.exhausted
+  then ok false
+  else
+    let b ← roce_selective.is_complete sender selective
+    if b
+    then ok false
+    else
+      if selective.pending_repair_count > 0#u32
+      then ok true
+      else
+        let i ←
+          roce_selective.total_packets sender.pacer.mtu_bytes
+            sender.pacer.total_bytes
+        ok (selective.high_ord < i)
+
+/-- [days_executor::roce_selective::next_ordinal]:
+    Source: 'executor/src/roce_selective.rs', lines 802:0-829:1
+    Visibility: public -/
+def roce_selective.next_ordinal
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result (Option Std.U64)
+  := do
+  if selective.exhausted
+  then ok none
+  else
+    let b ← roce_selective.is_complete sender selective
+    if b
+    then ok none
+    else
+      if selective.pending_repair_count > 0#u32
+      then
+        let start ←
+          if selective.repair_cursor < selective.una_ord
+          then ok selective.una_ord
+          else ok selective.repair_cursor
+        let o ←
+          roce_selective.ring_find_first_set selective.pending_repairs start
+            selective.high_ord
+        match o with
+        | none =>
+          roce_selective.ring_find_first_set selective.pending_repairs
+            selective.una_ord selective.high_ord
+        | some _ => ok o
+      else
+        let total_pkts ←
+          roce_selective.total_packets sender.pacer.mtu_bytes
+            sender.pacer.total_bytes
+        if selective.high_ord < total_pkts
+        then ok (some selective.high_ord)
+        else ok none
+
+/-- [days_executor::roce_selective::fresh_window_bound]:
+    Source: 'executor/src/roce_selective.rs', lines 834:0-840:1
+    Visibility: public -/
+def roce_selective.fresh_window_bound
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result Bool
+  := do
+  let w ← lift (core.convert.num.FromU64U32.from selective.reorder_packets)
+  let i ← selective.high_ord - selective.una_ord
+  if i >= w
+  then ok true
+  else roce.window_bound sender
+
+/-- [days_executor::roce_selective::selective_window_bound]:
+    Source: 'executor/src/roce_selective.rs', lines 844:0-851:1
+    Visibility: public -/
+def roce_selective.selective_window_bound
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result Bool
+  := do
+  if selective.pending_repair_count = 0#u32
+  then
+    let i ←
+      roce_selective.total_packets sender.pacer.mtu_bytes
+        sender.pacer.total_bytes
+    if selective.high_ord < i
+    then roce_selective.fresh_window_bound sender selective
+    else ok false
+  else ok false
+
+/-- [days_executor::roce_selective::packet_cost]:
+    Source: 'executor/src/roce_selective.rs', lines 855:0-857:1 -/
+def roce_selective.packet_cost (size_bytes : Std.U64) : Result Std.U128 := do
+  let i ← lift (UScalar.cast .U128 size_bytes)
+  let i1 ← i * 8#u128
+  i1 * 1000000000#u128
+
+/-- [days_executor::roce_selective::selective_armed_status]:
+    Source: 'executor/src/roce_selective.rs', lines 860:0-882:1
+    Visibility: public -/
+def roce_selective.selective_armed_status
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result image.GeneratorStatus
+  := do
+  let o ← roce_selective.next_ordinal sender selective
+  match o with
+  | none => ok image.GeneratorStatus.Blocked
+  | some ord =>
+    let b ← roce_selective.selective_window_bound sender selective
+    if b
+    then ok image.GeneratorStatus.Blocked
+    else
+      let i ←
+        lift (core.convert.num.FromU128U64.from
+          sender.controller.current_rate_bps)
+      let i1 ←
+        lift (core.convert.num.FromU128U64.from
+          sender.pacer.pacing_interval_ns)
+      let tick ← i * i1
+      let size ←
+        roce_selective.size_of_ord sender.pacer.mtu_bytes
+          sender.pacer.total_bytes ord
+      let o1 ← lift (U128.checked_add sender.pacer.credit_quanta tick)
+      let covered ←
+        match o1 with
+        | none => ok false
+        | some credit =>
+          do
+          let i2 ← roce_selective.packet_cost size
+          ok (credit >= i2)
+      if covered
+      then ok image.GeneratorStatus.Scheduled
+      else ok image.GeneratorStatus.Blocked
+
+/-- [days_executor::roce_selective::settled_selective_status]:
+    Source: 'executor/src/roce_selective.rs', lines 886:0-900:1
+    Visibility: public -/
+def roce_selective.settled_selective_status
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (parked_status : image.GeneratorStatus) :
+  Result image.GeneratorStatus
+  := do
+  let b ← roce_selective.is_complete sender selective
+  if b
+  then ok image.GeneratorStatus.Finished
+  else
+    if sender.pacer_armed
+    then roce_selective.selective_armed_status sender selective
+    else
+      if selective.exhausted
+      then ok image.GeneratorStatus.Stopped
+      else ok parked_status
+
+/-- [days_executor::roce_selective::apply_selective_ack]:
+    Source: 'executor/src/roce_selective.rs', lines 916:0-1038:1
+    Visibility: public -/
+def roce_selective.apply_selective_ack
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (header : roce_selective.RoceSelectiveAckHeader) (now_ns : Std.U64) :
+  Result ((core.result.Result (Option roce_selective.SelectiveAckUpdate) Unit)
+    × image.RoceGenerator × roce_selective.RoceSelectiveSenderState)
+  := do
+  let total_pkts ←
+    roce_selective.total_packets sender.pacer.mtu_bytes
+      sender.pacer.total_bytes
+  if header.acknowledgment > sender.pacer.total_bytes
+  then ok (core.result.Result.Ok none, sender, selective)
+  else
+    if header.acknowledgment != sender.pacer.total_bytes
+    then
+      let i ← header.acknowledgment % sender.pacer.mtu_bytes
+      if i != 0#u64
+      then ok (core.result.Result.Ok none, sender, selective)
+      else
+        let cack_ord ←
+          roce_selective.ord_of_frontier sender.pacer.mtu_bytes
+            sender.pacer.total_bytes header.acknowledgment
+        if cack_ord > total_pkts
+        then ok (core.result.Result.Ok none, sender, selective)
+        else
+          let o ←
+            roce_selective.decode_trigger_ord cack_ord header.trigger_offset
+              selective.reorder_packets
+          match o with
+          | none => ok (core.result.Result.Ok none, sender, selective)
+          | some trigger_ord =>
+            let i1 ←
+              lift (core.convert.num.FromU64U16.from header.sack_offset)
+            let o1 ← lift (U64.checked_add cack_ord i1)
+            match o1 with
+            | none => ok (core.result.Result.Ok none, sender, selective)
+            | some sack_base_ord =>
+              let b ←
+                roce_selective.legal_ack_anchor cack_ord trigger_ord
+                  sack_base_ord selective.high_ord selective.reorder_packets
+              if b
+              then
+                if selective.exhausted
+                then
+                  ok (core.result.Result.Ok (some
+                    {
+                      old_una_ord := selective.una_ord,
+                      old_snd_una := sender.snd_una,
+                      trigger_ord,
+                      una_advanced := false,
+                      superseded_deadline_ns := none,
+                      armed_deadline_ns := none
+                    }), sender, selective)
+                else
+                  let (i2, s, s1, i3) ←
+                    if cack_ord > selective.una_ord
+                    then
+                      do
+                      let (_, s2) ←
+                        roce_selective.ring_clear_range selective.acked
+                          selective.una_ord cack_ord
+                      let (cleared_repairs, s3) ←
+                        roce_selective.ring_clear_range
+                          selective.pending_repairs selective.una_ord cack_ord
+                      let i4 ←
+                        selective.pending_repair_count - cleared_repairs
+                      ok (cack_ord, s2, s3, i4)
+                    else
+                      ok (selective.una_ord, selective.acked,
+                        selective.pending_repairs,
+                        selective.pending_repair_count)
+                  let (s2, s3, i4) ←
+                    if trigger_ord >= i2
+                    then
+                      if trigger_ord < selective.high_ord
+                      then
+                        do
+                        let (_, s4) ← roce_selective.ring_set s trigger_ord
+                        let (b1, s5) ←
+                          roce_selective.ring_clear s1 trigger_ord
+                        let i5 ← if b1
+                                   then i3 - 1#u32
+                                   else ok i3
+                        ok (s4, s5, i5)
+                      else ok (s, s1, i3)
+                    else ok (s, s1, i3)
+                  let (s4, s5, i5) ←
+                    roce_selective.ring_or_sack s2 s3 i4 sack_base_ord
+                      header.sack_bitmap i2 selective.high_ord
+                  let (new_una_ord, s6) ←
+                    roce_selective.ring_close_prefix s4 i2 selective.high_ord
+                  let (i6, s7, i7) ←
+                    if new_una_ord > i2
+                    then
+                      do
+                      let (cleared, s8) ←
+                        roce_selective.ring_clear_range s5 i2 new_una_ord
+                      let i8 ← i5 - cleared
+                      ok (new_una_ord, s8, i8)
+                    else ok (i2, s5, i5)
+                  let i8 ←
+                    roce_selective.frontier_bytes sender.pacer.mtu_bytes
+                      sender.pacer.total_bytes i6
+                  let i9 ←
+                    if i7 = 0#u32
+                    then ok i6
+                    else
+                      if selective.repair_cursor < i6
+                      then ok i6
+                      else ok selective.repair_cursor
+                  if i6 > selective.una_ord
+                  then
+                    let superseded_deadline_ns ←
+                      if selective.una_ord < selective.high_ord
+                      then ok (some sender.rto_deadline_ns)
+                      else ok none
+                    let o2 ←
+                      lift (U64.checked_add selective.timer_generation 1#u64)
+                    let r ← core.option.Option.ok_or o2 ()
+                    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                    match cf with
+                    | core.ops.control_flow.ControlFlow.Continue val =>
+                      if i6 < selective.high_ord
+                      then
+                        let o3 ← lift (U64.checked_add now_ns sender.rto_ns)
+                        let r1 ← core.option.Option.ok_or o3 ()
+                        let cf1 ←
+                          core.result.Result.Insts.CoreOpsTry.branch r1
+                        match cf1 with
+                        | core.ops.control_flow.ControlFlow.Continue val1 =>
+                          ok (core.result.Result.Ok (some
+                            {
+                              old_una_ord := selective.una_ord,
+                              old_snd_una := sender.snd_una,
+                              trigger_ord,
+                              una_advanced := (i6 > selective.una_ord),
+                              superseded_deadline_ns,
+                              armed_deadline_ns := (some val1)
+                            }),
+                            {
+                              sender
+                                with
+                                snd_una := i8, rto_deadline_ns := val1
+                            },
+                            {
+                              selective
+                                with
+                                una_ord := i6,
+                                acked := s6,
+                                pending_repairs := s7,
+                                pending_repair_count := i7,
+                                repair_cursor := i9,
+                                timer_generation := val,
+                                active_timer_generation := val,
+                                retry_count := 0#u32
+                            })
+                        | core.ops.control_flow.ControlFlow.Break residual =>
+                          let r2 ←
+                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                              (Option roce_selective.SelectiveAckUpdate)
+                              (core.convert.FromSame Unit) residual
+                          ok (r2, { sender with snd_una := i8 },
+                            {
+                              selective
+                                with
+                                una_ord := i6,
+                                acked := s6,
+                                pending_repairs := s7,
+                                pending_repair_count := i7,
+                                repair_cursor := i9,
+                                timer_generation := val,
+                                retry_count := 0#u32
+                            })
+                      else
+                        ok (core.result.Result.Ok (some
+                          {
+                            old_una_ord := selective.una_ord,
+                            old_snd_una := sender.snd_una,
+                            trigger_ord,
+                            una_advanced := (i6 > selective.una_ord),
+                            superseded_deadline_ns,
+                            armed_deadline_ns := none
+                          }),
+                          { sender with snd_una := i8, rto_deadline_ns := 0#u64
+                          },
+                          {
+                            selective
+                              with
+                              una_ord := i6,
+                              acked := s6,
+                              pending_repairs := s7,
+                              pending_repair_count := i7,
+                              repair_cursor := i9,
+                              timer_generation := val,
+                              active_timer_generation := 0#u64,
+                              retry_count := 0#u32
+                          })
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      let r1 ←
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          (Option roce_selective.SelectiveAckUpdate)
+                          (core.convert.FromSame Unit) residual
+                      ok (r1, { sender with snd_una := i8 },
+                        {
+                          selective
+                            with
+                            una_ord := i6,
+                            acked := s6,
+                            pending_repairs := s7,
+                            pending_repair_count := i7,
+                            repair_cursor := i9,
+                            retry_count := 0#u32
+                        })
+                  else
+                    ok (core.result.Result.Ok (some
+                      {
+                        old_una_ord := selective.una_ord,
+                        old_snd_una := sender.snd_una,
+                        trigger_ord,
+                        una_advanced := (i6 > selective.una_ord),
+                        superseded_deadline_ns := none,
+                        armed_deadline_ns := none
+                      }), { sender with snd_una := i8 },
+                      {
+                        selective
+                          with
+                          una_ord := i6,
+                          acked := s6,
+                          pending_repairs := s7,
+                          pending_repair_count := i7,
+                          repair_cursor := i9
+                      })
+              else ok (core.result.Result.Ok none, sender, selective)
+    else
+      let cack_ord ←
+        roce_selective.ord_of_frontier sender.pacer.mtu_bytes
+          sender.pacer.total_bytes header.acknowledgment
+      if cack_ord > total_pkts
+      then ok (core.result.Result.Ok none, sender, selective)
+      else
+        let o ←
+          roce_selective.decode_trigger_ord cack_ord header.trigger_offset
+            selective.reorder_packets
+        match o with
+        | none => ok (core.result.Result.Ok none, sender, selective)
+        | some trigger_ord =>
+          let i ← lift (core.convert.num.FromU64U16.from header.sack_offset)
+          let o1 ← lift (U64.checked_add cack_ord i)
+          match o1 with
+          | none => ok (core.result.Result.Ok none, sender, selective)
+          | some sack_base_ord =>
+            let b ←
+              roce_selective.legal_ack_anchor cack_ord trigger_ord
+                sack_base_ord selective.high_ord selective.reorder_packets
+            if b
+            then
+              if selective.exhausted
+              then
+                ok (core.result.Result.Ok (some
+                  {
+                    old_una_ord := selective.una_ord,
+                    old_snd_una := sender.snd_una,
+                    trigger_ord,
+                    una_advanced := false,
+                    superseded_deadline_ns := none,
+                    armed_deadline_ns := none
+                  }), sender, selective)
+              else
+                let (i1, s, s1, i2) ←
+                  if cack_ord > selective.una_ord
+                  then
+                    do
+                    let (_, s2) ←
+                      roce_selective.ring_clear_range selective.acked
+                        selective.una_ord cack_ord
+                    let (cleared_repairs, s3) ←
+                      roce_selective.ring_clear_range selective.pending_repairs
+                        selective.una_ord cack_ord
+                    let i3 ← selective.pending_repair_count - cleared_repairs
+                    ok (cack_ord, s2, s3, i3)
+                  else
+                    ok (selective.una_ord, selective.acked,
+                      selective.pending_repairs,
+                      selective.pending_repair_count)
+                let (s2, s3, i3) ←
+                  if trigger_ord >= i1
+                  then
+                    if trigger_ord < selective.high_ord
+                    then
+                      do
+                      let (_, s4) ← roce_selective.ring_set s trigger_ord
+                      let (b1, s5) ← roce_selective.ring_clear s1 trigger_ord
+                      let i4 ← if b1
+                                 then i2 - 1#u32
+                                 else ok i2
+                      ok (s4, s5, i4)
+                    else ok (s, s1, i2)
+                  else ok (s, s1, i2)
+                let (s4, s5, i4) ←
+                  roce_selective.ring_or_sack s2 s3 i3 sack_base_ord
+                    header.sack_bitmap i1 selective.high_ord
+                let (new_una_ord, s6) ←
+                  roce_selective.ring_close_prefix s4 i1 selective.high_ord
+                let (i5, s7, i6) ←
+                  if new_una_ord > i1
+                  then
+                    do
+                    let (cleared, s8) ←
+                      roce_selective.ring_clear_range s5 i1 new_una_ord
+                    let i7 ← i4 - cleared
+                    ok (new_una_ord, s8, i7)
+                  else ok (i1, s5, i4)
+                let i7 ←
+                  roce_selective.frontier_bytes sender.pacer.mtu_bytes
+                    sender.pacer.total_bytes i5
+                let i8 ←
+                  if i6 = 0#u32
+                  then ok i5
+                  else
+                    if selective.repair_cursor < i5
+                    then ok i5
+                    else ok selective.repair_cursor
+                if i5 > selective.una_ord
+                then
+                  let superseded_deadline_ns ←
+                    if selective.una_ord < selective.high_ord
+                    then ok (some sender.rto_deadline_ns)
+                    else ok none
+                  let o2 ←
+                    lift (U64.checked_add selective.timer_generation 1#u64)
+                  let r ← core.option.Option.ok_or o2 ()
+                  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                  match cf with
+                  | core.ops.control_flow.ControlFlow.Continue val =>
+                    if i5 < selective.high_ord
+                    then
+                      let o3 ← lift (U64.checked_add now_ns sender.rto_ns)
+                      let r1 ← core.option.Option.ok_or o3 ()
+                      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+                      match cf1 with
+                      | core.ops.control_flow.ControlFlow.Continue val1 =>
+                        ok (core.result.Result.Ok (some
+                          {
+                            old_una_ord := selective.una_ord,
+                            old_snd_una := sender.snd_una,
+                            trigger_ord,
+                            una_advanced := (i5 > selective.una_ord),
+                            superseded_deadline_ns,
+                            armed_deadline_ns := (some val1)
+                          }),
+                          { sender with snd_una := i7, rto_deadline_ns := val1
+                          },
+                          {
+                            selective
+                              with
+                              una_ord := i5,
+                              acked := s6,
+                              pending_repairs := s7,
+                              pending_repair_count := i6,
+                              repair_cursor := i8,
+                              timer_generation := val,
+                              active_timer_generation := val,
+                              retry_count := 0#u32
+                          })
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r2 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option roce_selective.SelectiveAckUpdate)
+                            (core.convert.FromSame Unit) residual
+                        ok (r2, { sender with snd_una := i7 },
+                          {
+                            selective
+                              with
+                              una_ord := i5,
+                              acked := s6,
+                              pending_repairs := s7,
+                              pending_repair_count := i6,
+                              repair_cursor := i8,
+                              timer_generation := val,
+                              retry_count := 0#u32
+                          })
+                    else
+                      ok (core.result.Result.Ok (some
+                        {
+                          old_una_ord := selective.una_ord,
+                          old_snd_una := sender.snd_una,
+                          trigger_ord,
+                          una_advanced := (i5 > selective.una_ord),
+                          superseded_deadline_ns,
+                          armed_deadline_ns := none
+                        }),
+                        { sender with snd_una := i7, rto_deadline_ns := 0#u64 },
+                        {
+                          selective
+                            with
+                            una_ord := i5,
+                            acked := s6,
+                            pending_repairs := s7,
+                            pending_repair_count := i6,
+                            repair_cursor := i8,
+                            timer_generation := val,
+                            active_timer_generation := 0#u64,
+                            retry_count := 0#u32
+                        })
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r1 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        (Option roce_selective.SelectiveAckUpdate)
+                        (core.convert.FromSame Unit) residual
+                    ok (r1, { sender with snd_una := i7 },
+                      {
+                        selective
+                          with
+                          una_ord := i5,
+                          acked := s6,
+                          pending_repairs := s7,
+                          pending_repair_count := i6,
+                          repair_cursor := i8,
+                          retry_count := 0#u32
+                      })
+                else
+                  ok (core.result.Result.Ok (some
+                    {
+                      old_una_ord := selective.una_ord,
+                      old_snd_una := sender.snd_una,
+                      trigger_ord,
+                      una_advanced := (i5 > selective.una_ord),
+                      superseded_deadline_ns := none,
+                      armed_deadline_ns := none
+                    }), { sender with snd_una := i7 },
+                    {
+                      selective
+                        with
+                        una_ord := i5,
+                        acked := s6,
+                        pending_repairs := s7,
+                        pending_repair_count := i6,
+                        repair_cursor := i8
+                    })
+            else ok (core.result.Result.Ok none, sender, selective)
+
+/-- [days_executor::roce_selective::exhaust_selective_sender]: loop 0:
+    Source: 'executor/src/roce_selective.rs', lines 1057:4-1060:5
+    Visibility: public -/
+@[rust_loop]
+def roce_selective.exhaust_selective_sender_loop
+  (selective : roce_selective.RoceSelectiveSenderState) (i : Std.Usize) :
+  Result (event.FlowId × Std.U32 × Std.U32 × Std.U64 × Std.U64 × (Slice
+    Std.U64) × (Slice Std.U64) × Std.U64 × Std.U64 × Std.U32 × Bool ×
+    (Option Std.U64))
+  := do
+  let i1 := Slice.len selective.pending_repairs
+  if i < i1
+  then
+    let s ← Slice.update selective.pending_repairs i 0#u64
+    let i2 ← i + 1#usize
+    roce_selective.exhaust_selective_sender_loop
+      { selective with pending_repairs := s } i2
+  else
+    ok (selective.flow, selective.reorder_packets, selective.retry_limit,
+      selective.una_ord, selective.high_ord, selective.acked,
+      selective.pending_repairs, selective.timer_generation,
+      selective.active_timer_generation, selective.retry_count,
+      selective.exhausted, selective.first_send_time_ns)
+partial_fixpoint
+
+/-- [days_executor::roce_selective::exhaust_selective_sender]:
+    Source: 'executor/src/roce_selective.rs', lines 1051:0-1074:1
+    Visibility: public -/
+def roce_selective.exhaust_selective_sender
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (cancel_active : Bool)
+  :
+  Result ((core.result.Result (Option Std.U64) Unit) × image.RoceGenerator ×
+    roce_selective.RoceSelectiveSenderState)
+  := do
+  let (fi, i, i1, i2, i3, s, s1, i4, i5, i6, b, o) ←
+    roce_selective.exhaust_selective_sender_loop selective 0#usize
+  let (sender1, superseded) ←
+    if cancel_active
+    then
+      if i5 != 0#u64
+      then ok (sender, some sender.rto_deadline_ns)
+      else ok (sender, none)
+    else ok (sender, none)
+  let o1 ← lift (U64.checked_add i4 1#u64)
+  let r ← core.option.Option.ok_or o1 ()
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok superseded,
+      { sender1 with rto_deadline_ns := 0#u64, window_parked := false },
+      {
+        flow := fi,
+        reorder_packets := i,
+        retry_limit := i1,
+        una_ord := i2,
+        high_ord := i3,
+        acked := s,
+        pending_repairs := s1,
+        pending_repair_count := 0#u32,
+        repair_cursor := i2,
+        timer_generation := val,
+        active_timer_generation := 0#u64,
+        retry_count := i6,
+        exhausted := true,
+        first_send_time_ns := o
+      })
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (Option Std.U64) (core.convert.FromSame Unit) residual
+    ok (r1, sender1,
+      {
+        flow := fi,
+        reorder_packets := i,
+        retry_limit := i1,
+        una_ord := i2,
+        high_ord := i3,
+        acked := s,
+        pending_repairs := s1,
+        pending_repair_count := 0#u32,
+        repair_cursor := i2,
+        timer_generation := i4,
+        active_timer_generation := i5,
+        retry_count := i6,
+        exhausted := b,
+        first_send_time_ns := o
+      })
+
+/-- [days_executor::roce_selective::apply_selective_nack]:
+    Source: 'executor/src/roce_selective.rs', lines 1079:0-1151:1
+    Visibility: public -/
+def roce_selective.apply_selective_nack
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (target_psn : Std.U64)
+  (now_ns : Std.U64) :
+  Result ((core.result.Result (Option roce_selective.SelectiveNackUpdate) Unit)
+    × image.RoceGenerator × roce_selective.RoceSelectiveSenderState)
+  := do
+  if target_psn >= sender.pacer.total_bytes
+  then ok (core.result.Result.Ok none, sender, selective)
+  else
+    let i ← target_psn % sender.pacer.mtu_bytes
+    if i != 0#u64
+    then ok (core.result.Result.Ok none, sender, selective)
+    else
+      let target_ord ← target_psn / sender.pacer.mtu_bytes
+      if target_ord >= selective.high_ord
+      then ok (core.result.Result.Ok none, sender, selective)
+      else
+        if selective.exhausted
+        then
+          ok (core.result.Result.Ok (some
+            {
+              target_ord,
+              scheduled_repair := false,
+              exhausted_now := false,
+              superseded_deadline_ns := none,
+              armed_deadline_ns := none
+            }), sender, selective)
+        else
+          let b ← roce_selective.is_complete sender selective
+          if b
+          then
+            ok (core.result.Result.Ok (some
+              {
+                target_ord,
+                scheduled_repair := false,
+                exhausted_now := false,
+                superseded_deadline_ns := none,
+                armed_deadline_ns := none
+              }), sender, selective)
+          else
+            if target_ord < selective.una_ord
+            then
+              ok (core.result.Result.Ok (some
+                {
+                  target_ord,
+                  scheduled_repair := false,
+                  exhausted_now := false,
+                  superseded_deadline_ns := none,
+                  armed_deadline_ns := none
+                }), sender, selective)
+            else
+              let b1 ← roce_selective.ring_test selective.acked target_ord
+              if b1
+              then
+                ok (core.result.Result.Ok (some
+                  {
+                    target_ord,
+                    scheduled_repair := false,
+                    exhausted_now := false,
+                    superseded_deadline_ns := none,
+                    armed_deadline_ns := none
+                  }), sender, selective)
+              else
+                let b2 ←
+                  roce_selective.ring_test selective.pending_repairs target_ord
+                if b2
+                then
+                  ok (core.result.Result.Ok (some
+                    {
+                      target_ord,
+                      scheduled_repair := false,
+                      exhausted_now := false,
+                      superseded_deadline_ns := none,
+                      armed_deadline_ns := none
+                    }), sender, selective)
+                else
+                  if target_ord = selective.una_ord
+                  then
+                    if selective.retry_count >= selective.retry_limit
+                    then
+                      let (r, sender1, selective1) ←
+                        roce_selective.exhaust_selective_sender sender
+                          selective true
+                      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                      match cf with
+                      | core.ops.control_flow.ControlFlow.Continue val =>
+                        ok (core.result.Result.Ok (some
+                          {
+                            target_ord,
+                            scheduled_repair := false,
+                            exhausted_now := true,
+                            superseded_deadline_ns := val,
+                            armed_deadline_ns := none
+                          }), sender1, selective1)
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r1 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option roce_selective.SelectiveNackUpdate)
+                            (core.convert.FromSame Unit) residual
+                        ok (r1, sender1, selective1)
+                    else
+                      let i1 ←
+                        if target_ord = selective.una_ord
+                        then selective.retry_count + 1#u32
+                        else ok selective.retry_count
+                      let (_, s) ←
+                        roce_selective.ring_set selective.pending_repairs
+                          target_ord
+                      let i2 ← selective.pending_repair_count + 1#u32
+                      let (s1, i3) ←
+                        if i2 = 1#u32
+                        then ok (s, target_ord)
+                        else
+                          do
+                          let i4 ←
+                            if target_ord < selective.repair_cursor
+                            then ok target_ord
+                            else ok selective.repair_cursor
+                          ok (s, i4)
+                      let superseded ←
+                        if selective.active_timer_generation != 0#u64
+                        then ok (some sender.rto_deadline_ns)
+                        else ok none
+                      let o ←
+                        lift (U64.checked_add selective.timer_generation 1#u64)
+                      let r ← core.option.Option.ok_or o ()
+                      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                      match cf with
+                      | core.ops.control_flow.ControlFlow.Continue val =>
+                        let o1 ← lift (U64.checked_add now_ns sender.rto_ns)
+                        let r1 ← core.option.Option.ok_or o1 ()
+                        let cf1 ←
+                          core.result.Result.Insts.CoreOpsTry.branch r1
+                        match cf1 with
+                        | core.ops.control_flow.ControlFlow.Continue val1 =>
+                          ok (core.result.Result.Ok (some
+                            {
+                              target_ord,
+                              scheduled_repair := true,
+                              exhausted_now := false,
+                              superseded_deadline_ns := superseded,
+                              armed_deadline_ns := (some val1)
+                            }), { sender with rto_deadline_ns := val1 },
+                            {
+                              selective
+                                with
+                                pending_repairs := s1,
+                                pending_repair_count := i2,
+                                repair_cursor := i3,
+                                timer_generation := val,
+                                active_timer_generation := val,
+                                retry_count := i1
+                            })
+                        | core.ops.control_flow.ControlFlow.Break residual =>
+                          let r2 ←
+                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                              (Option roce_selective.SelectiveNackUpdate)
+                              (core.convert.FromSame Unit) residual
+                          ok (r2, sender,
+                            {
+                              selective
+                                with
+                                pending_repairs := s1,
+                                pending_repair_count := i2,
+                                repair_cursor := i3,
+                                timer_generation := val,
+                                retry_count := i1
+                            })
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r1 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option roce_selective.SelectiveNackUpdate)
+                            (core.convert.FromSame Unit) residual
+                        ok (r1, sender,
+                          {
+                            selective
+                              with
+                              pending_repairs := s1,
+                              pending_repair_count := i2,
+                              repair_cursor := i3,
+                              retry_count := i1
+                          })
+                  else
+                    let i1 ←
+                      if target_ord = selective.una_ord
+                      then selective.retry_count + 1#u32
+                      else ok selective.retry_count
+                    let (_, s) ←
+                      roce_selective.ring_set selective.pending_repairs
+                        target_ord
+                    let i2 ← selective.pending_repair_count + 1#u32
+                    let (s1, i3) ←
+                      if i2 = 1#u32
+                      then ok (s, target_ord)
+                      else
+                        do
+                        let i4 ←
+                          if target_ord < selective.repair_cursor
+                          then ok target_ord
+                          else ok selective.repair_cursor
+                        ok (s, i4)
+                    let superseded ←
+                      if selective.active_timer_generation != 0#u64
+                      then ok (some sender.rto_deadline_ns)
+                      else ok none
+                    let o ←
+                      lift (U64.checked_add selective.timer_generation 1#u64)
+                    let r ← core.option.Option.ok_or o ()
+                    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                    match cf with
+                    | core.ops.control_flow.ControlFlow.Continue val =>
+                      let o1 ← lift (U64.checked_add now_ns sender.rto_ns)
+                      let r1 ← core.option.Option.ok_or o1 ()
+                      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+                      match cf1 with
+                      | core.ops.control_flow.ControlFlow.Continue val1 =>
+                        ok (core.result.Result.Ok (some
+                          {
+                            target_ord,
+                            scheduled_repair := true,
+                            exhausted_now := false,
+                            superseded_deadline_ns := superseded,
+                            armed_deadline_ns := (some val1)
+                          }), { sender with rto_deadline_ns := val1 },
+                          {
+                            selective
+                              with
+                              pending_repairs := s1,
+                              pending_repair_count := i2,
+                              repair_cursor := i3,
+                              timer_generation := val,
+                              active_timer_generation := val,
+                              retry_count := i1
+                          })
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r2 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            (Option roce_selective.SelectiveNackUpdate)
+                            (core.convert.FromSame Unit) residual
+                        ok (r2, sender,
+                          {
+                            selective
+                              with
+                              pending_repairs := s1,
+                              pending_repair_count := i2,
+                              repair_cursor := i3,
+                              timer_generation := val,
+                              retry_count := i1
+                          })
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      let r1 ←
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          (Option roce_selective.SelectiveNackUpdate)
+                          (core.convert.FromSame Unit) residual
+                      ok (r1, sender,
+                        {
+                          selective
+                            with
+                            pending_repairs := s1,
+                            pending_repair_count := i2,
+                            repair_cursor := i3,
+                            retry_count := i1
+                        })
+
+/-- [days_executor::roce_selective::live_selective_timeout]:
+    Source: 'executor/src/roce_selective.rs', lines 1155:0-1167:1
+    Visibility: public -/
+def roce_selective.live_selective_timeout
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (token : event.PayloadId) (now_ns : Std.U64) :
+  Result Bool
+  := do
+  if selective.exhausted
+  then ok false
+  else
+    if selective.una_ord < selective.high_ord
+    then
+      if selective.active_timer_generation != 0#u64
+      then
+        if selective.active_timer_generation = selective.timer_generation
+        then
+          if sender.rto_deadline_ns = now_ns
+          then let i := sender.pacing_timer_payload
+               ok (i = token)
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+
+/-- [days_executor::roce_selective::apply_selective_timeout]:
+    Source: 'executor/src/roce_selective.rs', lines 1179:0-1208:1
+    Visibility: public -/
+def roce_selective.apply_selective_timeout
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (now_ns : Std.U64) :
+  Result ((core.result.Result roce_selective.SelectiveTimeoutUpdate Unit) ×
+    image.RoceGenerator × roce_selective.RoceSelectiveSenderState)
+  := do
+  if selective.retry_count >= selective.retry_limit
+  then
+    let (r, sender1, selective1) ←
+      roce_selective.exhaust_selective_sender sender selective false
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      ok (core.result.Result.Ok
+        { exhausted_now := true, armed_deadline_ns := none }, sender1,
+        selective1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          roce_selective.SelectiveTimeoutUpdate (core.convert.FromSame Unit)
+          residual
+      ok (r1, sender1, selective1)
+  else
+    let i ← selective.retry_count + 1#u32
+    let (count, s) ←
+      roce_selective.ring_fill_unacked selective.acked
+        selective.pending_repairs selective.una_ord selective.high_ord
+    let o ← lift (U64.checked_add selective.timer_generation 1#u64)
+    let r ← core.option.Option.ok_or o ()
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let o1 ← lift (U64.checked_add now_ns sender.rto_ns)
+      let r1 ← core.option.Option.ok_or o1 ()
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        ok (core.result.Result.Ok
+          { exhausted_now := false, armed_deadline_ns := (some val1) },
+          { sender with rto_deadline_ns := val1 },
+          {
+            selective
+              with
+              pending_repairs := s,
+              pending_repair_count := count,
+              repair_cursor := selective.una_ord,
+              timer_generation := val,
+              active_timer_generation := val,
+              retry_count := i
+          })
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            roce_selective.SelectiveTimeoutUpdate (core.convert.FromSame Unit)
+            residual
+        ok (r2, sender,
+          {
+            selective
+              with
+              pending_repairs := s,
+              pending_repair_count := count,
+              repair_cursor := selective.una_ord,
+              timer_generation := val,
+              retry_count := i
+          })
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          roce_selective.SelectiveTimeoutUpdate (core.convert.FromSame Unit)
+          residual
+      ok (r1, sender,
+        {
+          selective
+            with
+            pending_repairs := s,
+            pending_repair_count := count,
+            repair_cursor := selective.una_ord,
+            retry_count := i
+        })
+
+/-- [days_executor::roce_selective::{days_executor::roce_selective::RoceSelectiveReceiverView}::of]:
+    Source: 'executor/src/roce_selective.rs', lines 1247:4-1254:5
+    Visibility: public -/
+def roce_selective.RoceSelectiveReceiverView.of
+  (receiver : roce_selective.RoceSelectiveReceiverState) :
+  Result roce_selective.RoceSelectiveReceiverView
+  := do
+  let i ← roce_selective.bitmap_popcount receiver.received
+  ok
+    {
+      expected_ord := receiver.expected_ord,
+      expected_psn := receiver.expected_psn,
+      high_ord := receiver.high_ord,
+      buffered_packets := i
+    }
+
+/-- [days_executor::roce_selective::{days_executor::roce_selective::RoceSelectiveSenderView}::of]:
+    Source: 'executor/src/roce_selective.rs', lines 1303:4-1336:5
+    Visibility: public -/
+def roce_selective.RoceSelectiveSenderView.of
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result roce_selective.RoceSelectiveSenderView
+  := do
+  let (generator1, selective1, pacer) ←
+    if sender.pacer_armed
+    then ok (generator, selective, roce.RocePacerState.Armed)
+    else
+      do
+      let (fgs, rps) ←
+        if selective.exhausted
+        then ok (generator, roce.RocePacerState.Parked)
+        else
+          do
+          let b ←
+            image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+              generator.next_emission.status image.GeneratorStatus.Stopped
+          let rps1 ←
+            if b
+            then ok roce.RocePacerState.Stopped
+            else ok roce.RocePacerState.Parked
+          ok (generator, rps1)
+      ok (fgs, selective, rps)
+  let i ← roce_selective.bitmap_popcount selective1.acked
+  let o ←
+    core.bool.Bool.then_some (selective1.active_timer_generation != 0#u64)
+      sender.rto_deadline_ns
+  let b ←
+    core.cmp.PartialEq.ne.trait_default
+      roce.RocePacerState.Insts.CoreCmpPartialEqRocePacerState pacer
+      roce.RocePacerState.Parked
+  let o1 ←
+    core.bool.Bool.then_some b generator1.next_emission.departure_time_ns
+  ok
+    {
+      una_ord := selective1.una_ord,
+      snd_una := sender.snd_una,
+      high_ord := selective1.high_ord,
+      bytes_emitted := generator1.bytes_emitted,
+      packets_emitted := generator1.packets_emitted,
+      acked_count := i,
+      pending_repair_count := selective1.pending_repair_count,
+      timer_generation := selective1.timer_generation,
+      active_timer_generation := selective1.active_timer_generation,
+      rto_deadline_ns := o,
+      retry_count := selective1.retry_count,
+      exhausted := selective1.exhausted,
+      credit_quanta := sender.pacer.credit_quanta,
+      pacer,
+      next_tick_ns := o1,
+      status := generator1.next_emission.status,
+      grid_anchor_ns := sender.pacer.first_pacing_time_ns
+    }
+
 /-- [days_executor::scalar::credit::refund]:
     Source: 'executor/src/scalar/credit.rs', lines 13:0-31:1 -/
 def scalar.credit.refund
@@ -3285,7 +5834,7 @@ def scalar.credit.take
   ok (position, sets1)
 
 /-- [days_executor::scalar::scheduler_serves_head]:
-    Source: 'executor/src/scalar.rs', lines 1551:0-1558:1 -/
+    Source: 'executor/src/scalar.rs', lines 1554:0-1561:1 -/
 def scalar.scheduler_serves_head
   {Fair : Type _} (scheduler : model.SchedulerKind Fair) : Result Bool := do
   match scheduler with
@@ -3982,7 +6531,7 @@ def scalar.credit.start
           waiting1, busy, depth, discipline)
 
 /-- [days_executor::scalar::{days_executor::scalar::TransitionState<'image>}::insert_child]:
-    Source: 'executor/src/scalar.rs', lines 2014:4-2027:5 -/
+    Source: 'executor/src/scalar.rs', lines 2017:4-2030:5 -/
 def scalar.TransitionState.insert_child
   (parent : event.Event) (child : event.Event)
   (children : alloc.vec.Vec event.Event) :
@@ -4181,7 +6730,7 @@ def scalar.credit.publish
         ok (r1, cursor, insert, children)
 
 /-- [days_executor::scalar::dcqcn_record]:
-    Source: 'executor/src/scalar.rs', lines 3126:0-3148:1 -/
+    Source: 'executor/src/scalar.rs', lines 3131:0-3153:1 -/
 def scalar.dcqcn_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : dcqcn.DcqcnTransitionKind) (bound_ns : Std.U64)
@@ -4192,7 +6741,7 @@ def scalar.dcqcn_record
   ok { key, node, flow, kind, bound_ns, advance, frozen, before, after }
 
 /-- [days_executor::scalar::dcqcn_materialize]:
-    Source: 'executor/src/scalar.rs', lines 3112:0-3122:1 -/
+    Source: 'executor/src/scalar.rs', lines 3117:0-3127:1 -/
 def scalar.dcqcn_materialize
   (controller : dcqcn.DcqcnController) (frozen : Bool) (bound : Std.U64) :
   Result ((Option (dcqcn.DcqcnController × dcqcn.DcqcnAdvance)) ×
@@ -4210,7 +6759,7 @@ def scalar.dcqcn_materialize
       ok (some (controller, da), controller1)
 
 /-- [days_executor::scalar::pacing_tick_credit]:
-    Source: 'executor/src/scalar.rs', lines 2888:0-2890:1 -/
+    Source: 'executor/src/scalar.rs', lines 2893:0-2895:1 -/
 def scalar.pacing_tick_credit
   (rate_bps : Std.U64) (pacing_interval_ns : Std.U64) :
   Result (Option Std.U128)
@@ -4220,14 +6769,14 @@ def scalar.pacing_tick_credit
   ok (U128.checked_mul i i1)
 
 /-- [days_executor::scalar::pacing_credit_scale]:
-    Source: 'executor/src/scalar.rs', lines 2882:0-2884:1 -/
+    Source: 'executor/src/scalar.rs', lines 2887:0-2889:1 -/
 def scalar.pacing_credit_scale
   (rate_denominator : Std.U64) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from rate_denominator)
   ok (U128.checked_mul i 1000000000#u128)
 
 /-- [days_executor::scalar::allocate_payload_id]:
-    Source: 'executor/src/scalar.rs', lines 3103:0-3105:1 -/
+    Source: 'executor/src/scalar.rs', lines 3108:0-3110:1 -/
 def scalar.allocate_payload_id
   (source : event.NodeId) (node_count : Std.U64) (sequence : Std.U64) :
   Result (Option event.PayloadId)
@@ -4235,7 +6784,7 @@ def scalar.allocate_payload_id
   event.PayloadId.from_node_sequence source node_count sequence
 
 /-- [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2897:18-2897:48 -/
+    Source: 'executor/src/scalar.rs', lines 2902:18-2902:48 -/
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : scalar.paced_packet_cost.closure) (tupled_args : Std.U128) :
@@ -4244,7 +6793,7 @@ def
   ok (U128.checked_mul tupled_args c)
 
 /-- Trait implementation: [days_executor::scalar::paced_packet_cost::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::scalar::paced_packet_cost::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 2897:18-2897:48 -/
+    Source: 'executor/src/scalar.rs', lines 2902:18-2902:48 -/
 @[reducible]
 def
   scalar.paced_packet_cost.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -4255,7 +6804,7 @@ def
 }
 
 /-- [days_executor::scalar::paced_packet_cost]:
-    Source: 'executor/src/scalar.rs', lines 2894:0-2898:1 -/
+    Source: 'executor/src/scalar.rs', lines 2899:0-2903:1 -/
 def scalar.paced_packet_cost
   (size_bytes : Std.U64) (scale : Std.U128) : Result (Option Std.U128) := do
   let i ← lift (core.convert.num.FromU128U64.from size_bytes)
@@ -5155,7 +7704,7 @@ def scalar.dcqcn.tick
       record)
 
 /-- [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 2868:21-2868:44 -/
+    Source: 'executor/src/scalar.rs', lines 2873:21-2873:44 -/
 def
   scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool.call_once
   (c : scalar.dcqcn_tick_status.closure) (tupled_args : Std.U128) :
@@ -5164,7 +7713,7 @@ def
   ok (tupled_args >= c)
 
 /-- Trait implementation: [days_executor::scalar::dcqcn_tick_status::{impl core::ops::function::FnOnce<(u128,), bool> for days_executor::scalar::dcqcn_tick_status::{closure}<'_0, '_1>}]
-    Source: 'executor/src/scalar.rs', lines 2868:21-2868:44 -/
+    Source: 'executor/src/scalar.rs', lines 2873:21-2873:44 -/
 @[reducible]
 def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
   core.ops.function.FnOnce scalar.dcqcn_tick_status.closure Std.U128 Bool := {
@@ -5173,7 +7722,7 @@ def scalar.dcqcn_tick_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool :
 }
 
 /-- [days_executor::scalar::dcqcn_tick_status]:
-    Source: 'executor/src/scalar.rs', lines 2861:0-2874:1 -/
+    Source: 'executor/src/scalar.rs', lines 2866:0-2879:1 -/
 def scalar.dcqcn_tick_status
   (rate : image.RateGenerator) (size_bytes : Std.U64) :
   Result image.GeneratorStatus
@@ -6997,7 +9546,7 @@ def scalar.pfc.park.Blocked.insert
     ok (index_mut_back t1)
 
 /-- [days_executor::scalar::settle_roce_sender]:
-    Source: 'executor/src/scalar.rs', lines 3151:0-3160:1 -/
+    Source: 'executor/src/scalar.rs', lines 3156:0-3165:1 -/
 def scalar.settle_roce_sender
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (parked_status : image.GeneratorStatus) :
@@ -7133,7 +9682,7 @@ def stage_index.ProbedTable.set
   ok ({ items := s1 }, fun self1 => self1)
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3396:37-3396:60 -/
+    Source: 'executor/src/scalar.rs', lines 3401:37-3401:60 -/
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool.call_once
   (c : scalar.roce_sender_record.closure_1) (tupled_args : image.RoceAckHeader)
@@ -7143,7 +9692,7 @@ def
   ok tupled_args.ce_echo
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), bool> for days_executor::scalar::roce_sender_record::{closure#1}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3396:37-3396:60 -/
+    Source: 'executor/src/scalar.rs', lines 3401:37-3401:60 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure_1.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderBool
@@ -7154,7 +9703,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3395:44-3395:74 -/
+    Source: 'executor/src/scalar.rs', lines 3400:44-3400:74 -/
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64.call_once
   (c : scalar.roce_sender_record.closure) (tupled_args : image.RoceAckHeader) :
@@ -7163,7 +9712,7 @@ def
   ok tupled_args.acknowledgment
 
 /-- Trait implementation: [days_executor::scalar::roce_sender_record::{impl core::ops::function::FnOnce<(days_executor::image::RoceAckHeader,), u64> for days_executor::scalar::roce_sender_record::{closure}<'_0>}]
-    Source: 'executor/src/scalar.rs', lines 3395:44-3395:74 -/
+    Source: 'executor/src/scalar.rs', lines 3400:44-3400:74 -/
 @[reducible]
 def
   scalar.roce_sender_record.closure.Insts.CoreOpsFunctionFnOnceTupleRoceAckHeaderU64
@@ -7174,7 +9723,7 @@ def
 }
 
 /-- [days_executor::scalar::roce_sender_record]:
-    Source: 'executor/src/scalar.rs', lines 3362:0-3403:1 -/
+    Source: 'executor/src/scalar.rs', lines 3367:0-3408:1 -/
 def scalar.roce_sender_record
   (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
   (kind : roce.RoceSenderKind) (park : Option roce.TickPark)
@@ -8500,7 +11049,7 @@ def scalar.pfc.resume.issue
       ok (r1, cursor1, children1)
 
 /-- [days_executor::scalar::restart_roce_pacer]:
-    Source: 'executor/src/scalar.rs', lines 3251:0-3305:1 -/
+    Source: 'executor/src/scalar.rs', lines 3256:0-3310:1 -/
 def scalar.restart_roce_pacer
   (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) (feedback : Bool) :
@@ -10950,7 +13499,7 @@ def scalar.qp.send
     ok (r1, generator, sender, next, sourced)
 
 /-- [days_executor::scalar::closing_send_should_park]:
-    Source: 'executor/src/scalar.rs', lines 3212:0-3218:1 -/
+    Source: 'executor/src/scalar.rs', lines 3217:0-3223:1 -/
 def scalar.closing_send_should_park
   (sender : image.RoceGenerator) (floor : Std.U64) : Result Bool := do
   let b ← roce.window_bound sender
@@ -12033,7 +14582,7 @@ def scalar.qp.acknowledge
           generator, roce)
 
 /-- [days_executor::scalar::recheck_window_park_due]:
-    Source: 'executor/src/scalar.rs', lines 3224:0-3240:1 -/
+    Source: 'executor/src/scalar.rs', lines 3229:0-3245:1 -/
 def scalar.recheck_window_park_due
   (generator : image.FlowGeneratorState) (roce : image.RoceGenerator)
   (now_ns : Std.U64) (stop_time_ns : Std.U64) :
@@ -12267,7 +14816,7 @@ def scalar.qp.timeout
     ok (r1, generator, { sender with next_psn := sender.snd_una })
 
 /-- [days_executor::scalar::taildrop_action]:
-    Source: 'executor/src/scalar.rs', lines 3015:0-3034:1 -/
+    Source: 'executor/src/scalar.rs', lines 3020:0-3039:1 -/
 def scalar.taildrop_action
   (capacity_packets : Std.U64) (queued_packets : Std.U64)
   (queued_bytes : Std.U64) (packet_size_bytes : Std.U64) (node : event.NodeId)
@@ -12297,7 +14846,7 @@ def scalar.taildrop_action
       residual
 
 /-- [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'executor/src/scalar.rs', lines 3005:8-3005:69 -/
+    Source: 'executor/src/scalar.rs', lines 3010:8-3010:69 -/
 def
   scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
   (c : scalar.ecn_ramp_action.closure) (_ : Unit) : Result Std.U64 := do
@@ -12306,7 +14855,7 @@ def
   ecn_ramp.ecn_draw i4 i3
 
 /-- Trait implementation: [days_executor::scalar::ecn_ramp_action::{impl core::ops::function::FnOnce<(), u64> for days_executor::scalar::ecn_ramp_action::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'executor/src/scalar.rs', lines 3005:8-3005:69 -/
+    Source: 'executor/src/scalar.rs', lines 3010:8-3010:69 -/
 @[reducible]
 def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
   core.ops.function.FnOnce scalar.ecn_ramp_action.closure Unit Std.U64 := {
@@ -12315,7 +14864,7 @@ def scalar.ecn_ramp_action.closure.Insts.CoreOpsFunctionFnOnceTupleU64 :
 }
 
 /-- [days_executor::scalar::ecn_ramp_action]:
-    Source: 'executor/src/scalar.rs', lines 2990:0-3011:1 -/
+    Source: 'executor/src/scalar.rs', lines 2995:0-3016:1 -/
 def scalar.ecn_ramp_action
   (policy : model.EcnRampPolicy) (queued_bytes : Std.U64)
   (packet : image.PacketDescriptor) (seed : Std.U64) (node : event.NodeId)
@@ -12895,7 +15444,7 @@ def scalar.record.decided
     scalar.record.arrival SinkInst sink node packet parent.key disposition
 
 /-- [days_executor::scalar::scheduler_packet]:
-    Source: 'executor/src/scalar.rs', lines 1491:0-1497:1 -/
+    Source: 'executor/src/scalar.rs', lines 1494:0-1500:1 -/
 def scalar.scheduler_packet
   (packet : image.PacketDescriptor) :
   Result mechanism_trace.SchedulerPacket
@@ -13097,13 +15646,13 @@ def scalar.residency.terminal
       ok (core.result.Result.Ok (), packets1)
 
 /-- [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}::payload]:
-    Source: 'executor/src/scalar.rs', lines 1329:4-1331:5 -/
+    Source: 'executor/src/scalar.rs', lines 1332:4-1334:5 -/
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident.payload
   (self : scalar.ResidentPacket) : Result event.PayloadId := do
   ok self.descriptor.id
 
 /-- Trait implementation: [days_executor::scalar::{impl days_executor::packet_store::Resident for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1327:0-1332:1 -/
+    Source: 'executor/src/scalar.rs', lines 1330:0-1335:1 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
   packet_store.Resident scalar.ResidentPacket := {
@@ -13112,14 +15661,14 @@ def scalar.ResidentPacket.Insts.Days_executorPacket_storeResident :
 }
 
 /-- [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}::clone]:
-    Source: 'executor/src/scalar.rs', lines 1319:9-1319:14
+    Source: 'executor/src/scalar.rs', lines 1322:9-1322:14
     Visibility: public -/
 def scalar.ResidentPacket.Insts.CoreCloneClone.clone
   (self : scalar.ResidentPacket) : Result scalar.ResidentPacket := do
   ok self
 
 /-- Trait implementation: [days_executor::scalar::{impl core::clone::Clone for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1319:9-1319:14 -/
+    Source: 'executor/src/scalar.rs', lines 1322:9-1322:14 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
   scalar.ResidentPacket := {
@@ -13127,7 +15676,7 @@ def scalar.ResidentPacket.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [days_executor::scalar::{impl core::marker::Copy for days_executor::scalar::ResidentPacket}]
-    Source: 'executor/src/scalar.rs', lines 1319:16-1319:20 -/
+    Source: 'executor/src/scalar.rs', lines 1322:16-1322:20 -/
 @[reducible]
 def scalar.ResidentPacket.Insts.CoreMarkerCopy : core.marker.Copy
   scalar.ResidentPacket := {
@@ -13235,7 +15784,7 @@ def scalar.round_robin.valid
     else scalar.round_robin.valid_loop shares 0#usize
 
 /-- [days_executor::scalar::scheduler_class]:
-    Source: 'executor/src/scalar.rs', lines 2900:0-2906:1 -/
+    Source: 'executor/src/scalar.rs', lines 2905:0-2911:1 -/
 def scalar.scheduler_class
   (flow : event.FlowId) (class_count : Std.Usize) :
   Result (Option Std.Usize)
@@ -13693,7 +16242,7 @@ def scalar.round_robin.record
         }))
 
 /-- [days_executor::scalar::scheduler_select_position]:
-    Source: 'executor/src/scalar.rs', lines 2908:0-2925:1 -/
+    Source: 'executor/src/scalar.rs', lines 2913:0-2930:1 -/
 def scalar.scheduler_select_position
   {Fair : Type _} (scheduler : model.SchedulerKind Fair)
   (packets : Slice image.PacketDescriptor) (node : event.NodeId) :
@@ -13813,6 +16362,3371 @@ def scalar.round_robin.serve
         (Option scalar.round_robin.Service) (core.convert.FromSame
         scalar.ExecutionError) residual
     ok (r1, scheduler1, buffer, queue, busy)
+
+/-- [days_executor::scalar::selective::allocate]:
+    Source: 'executor/src/scalar/selective.rs', lines 22:0-35:1 -/
+def scalar.selective.allocate
+  (node : event.NodeId) (count : Std.U64) (next : Std.U64) (sourced : Std.U64)
+  :
+  Result ((core.result.Result event.PayloadId scalar.ExecutionError) × Std.U64
+    × Std.U64)
+  := do
+  let o ← scalar.allocate_payload_id node count next
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.PayloadSequenceOverflow
+      node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U64.checked_add next 1#u64)
+    let r1 ←
+      core.option.Option.ok_or o1
+        (scalar.ExecutionError.PayloadSequenceOverflow node)
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o2 ← lift (U64.checked_add sourced 1#u64)
+      let r2 ←
+        core.option.Option.ok_or o2 (scalar.ExecutionError.CounterOverflow
+          node)
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        ok (core.result.Result.Ok val, val1, val2)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r3 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            event.PayloadId (core.convert.FromSame scalar.ExecutionError)
+            residual
+        ok (r3, val1, sourced)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          event.PayloadId (core.convert.FromSame scalar.ExecutionError)
+          residual
+      ok (r2, next, sourced)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        event.PayloadId (core.convert.FromSame scalar.ExecutionError) residual
+    ok (r1, next, sourced)
+
+/-- [days_executor::scalar::selective::settle_selective_sender]:
+    Source: 'executor/src/scalar/selective.rs', lines 69:0-79:1 -/
+def scalar.selective.settle_selective_sender
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (parked_status : image.GeneratorStatus) :
+  Result image.FlowGeneratorState
+  := do
+  let gs ←
+    roce_selective.settled_selective_status sender selective parked_status
+  let outstanding ← generator.bytes_emitted - sender.snd_una
+  ok
+    {
+      generator
+        with
+        next_emission := { generator.next_emission with status := gs },
+        feedback :=
+          {
+            generator.feedback
+              with
+              outstanding_bytes := outstanding,
+              unacknowledged_bytes := outstanding
+          }
+    }
+
+/-- [days_executor::scalar::selective::snapshot]:
+    Source: 'executor/src/scalar/selective.rs', lines 83:0-94:1 -/
+def scalar.selective.snapshot
+  (full : Bool) (generator : image.FlowGeneratorState)
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result (Option roce_selective.RoceSelectiveSenderView)
+  := do
+  if full
+  then
+    let rssv ←
+      roce_selective.RoceSelectiveSenderView.of generator sender selective
+    ok (some rssv)
+  else ok none
+
+/-- [days_executor::scalar::selective::sender_record]:
+    Source: 'executor/src/scalar/selective.rs', lines 97:0-145:1 -/
+def scalar.selective.sender_record
+  (key : event.EventKey) (node : event.NodeId) (flow : event.FlowId)
+  (kind : roce_selective.RoceSelectiveSenderKind) (class_paused : Bool)
+  (window_blocked : Bool) (data_class : Std.U8) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (rate_bps : Option Std.U64)
+  (input_ack : Option roce_selective.RoceSelectiveAckHeader)
+  (input_nack_psn : Option Std.U64) (input_ce_echo : Option Bool)
+  (emitted : Option roce.RoceEmission)
+  (before : roce_selective.RoceSelectiveSenderView)
+  (after : roce_selective.RoceSelectiveSenderView) :
+  Result mechanism_trace.MechanismTransitionRecord
+  := do
+  let i ← dcqcn.DcqcnController.due_ns sender.controller
+  ok (mechanism_trace.MechanismTransitionRecord.RoceSelective
+    (roce_selective.RoceSelectiveTransitionRecord.Sender
+    {
+      key,
+      node,
+      flow,
+      kind,
+      class_paused,
+      window_blocked,
+      data_class,
+      mtu_bytes := sender.pacer.mtu_bytes,
+      total_bytes := sender.pacer.total_bytes,
+      reorder_packets := selective.reorder_packets,
+      retry_limit := selective.retry_limit,
+      pacing_interval_ns := sender.pacer.pacing_interval_ns,
+      rto_ns := sender.rto_ns,
+      window_bytes := sender.window_bytes,
+      variable_window := sender.variable_window,
+      maximum_rate_bps := sender.controller.config.maximum_rate_bps,
+      initial_rate_bps := sender.controller.config.initial_rate_bps,
+      congestion_control := sender.congestion_control,
+      rate_bps,
+      input_ack,
+      input_nack_psn,
+      input_ce_echo,
+      emitted,
+      before,
+      after,
+      controller_due_ns := i
+    }))
+
+/-- [days_executor::scalar::selective::arrive]:
+    Source: 'executor/src/scalar/selective.rs', lines 157:0-171:1 -/
+def scalar.selective.arrive
+  (receiver : roce_selective.RoceSelectiveReceiverState)
+  (packet : image.PacketDescriptor) (header : image.RoceDataHeader) :
+  Result ((core.result.Result scalar.selective.SelectiveArrival
+    scalar.ExecutionError) × roce_selective.RoceSelectiveReceiverState)
+  := do
+  let before ← roce_selective.RoceSelectiveReceiverView.of receiver
+  let ec ← image.PacketDescriptor.ecn_codepoint packet
+  let ce ←
+    image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq ec
+      image.EcnCodepoint.Ce
+  let (o, receiver1) ←
+    roce_selective.receive_selective receiver header.psn packet.size_bytes ce
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.InconsistentRocePacket
+      packet.flow packet.id)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    ok (core.result.Result.Ok { before, outcome := val }, receiver1)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        scalar.selective.SelectiveArrival (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, receiver1)
+
+/-- [days_executor::scalar::selective::answer]:
+    Source: 'executor/src/scalar/selective.rs', lines 181:0-253:1 -/
+def scalar.selective.answer
+  (node : event.NodeId) (count : Std.U64) (key : event.EventKey)
+  (packet : image.PacketDescriptor) (header : image.RoceDataHeader)
+  (receiver : roce_selective.RoceSelectiveReceiverState)
+  (arrival : scalar.selective.SelectiveArrival) (received : Std.U64)
+  (next : Std.U64) (sourced : Std.U64) (idle : Bool) (pending : Bool)
+  (full : Bool) :
+  Result ((core.result.Result ((Option scalar.selective.SelectiveFeedback) ×
+    Bool × (Option mechanism_trace.MechanismTransitionRecord))
+    scalar.ExecutionError) × Std.U64 × Std.U64 × Std.U64 × Bool)
+  := do
+  let o ← lift (U64.checked_add received 1#u64)
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let ec ← image.PacketDescriptor.ecn_codepoint packet
+    let ce ←
+      image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq ec
+        image.EcnCodepoint.Ce
+    match arrival.outcome.reply with
+    | none =>
+      if full
+      then
+        let rsrv ← roce_selective.RoceSelectiveReceiverView.of receiver
+        ok (core.result.Result.Ok (none, false, some
+          (mechanism_trace.MechanismTransitionRecord.RoceSelective
+          (roce_selective.RoceSelectiveTransitionRecord.Receiver
+          {
+            key,
+            node,
+            flow := packet.flow,
+            total_bytes := receiver.total_bytes,
+            mtu_bytes := receiver.mtu_bytes,
+            reorder_packets := receiver.reorder_packets,
+            ack_size_bytes := receiver.ack_size_bytes,
+            packet_psn := header.psn,
+            packet_bytes := packet.size_bytes,
+            packet_sent_time_ns := header.sent_time_ns,
+            packet_retransmission := header.retransmission,
+            packet_ce := ce,
+            action := arrival.outcome.action,
+            frontier_advance := arrival.outcome.frontier_advance,
+            feedback_payload := none,
+            feedback_ack := none,
+            before := arrival.before,
+            after := rsrv
+          }))), val, next, sourced, pending)
+      else
+        ok (core.result.Result.Ok (none, false, none), val, next, sourced,
+          pending)
+    | some ack_header =>
+      let (r1, next1, sourced1) ←
+        scalar.selective.allocate node count next sourced
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let ready ← if idle
+                      then ok (¬ pending)
+                      else ok false
+        let pending1 ← if ready
+                         then ok true
+                         else ok pending
+        if full
+        then
+          let rsrv ← roce_selective.RoceSelectiveReceiverView.of receiver
+          ok (core.result.Result.Ok (some
+            {
+              payload := val1,
+              bytes := receiver.ack_size_bytes,
+              header := ack_header
+            }, ready, some
+            (mechanism_trace.MechanismTransitionRecord.RoceSelective
+            (roce_selective.RoceSelectiveTransitionRecord.Receiver
+            {
+              key,
+              node,
+              flow := packet.flow,
+              total_bytes := receiver.total_bytes,
+              mtu_bytes := receiver.mtu_bytes,
+              reorder_packets := receiver.reorder_packets,
+              ack_size_bytes := receiver.ack_size_bytes,
+              packet_psn := header.psn,
+              packet_bytes := packet.size_bytes,
+              packet_sent_time_ns := header.sent_time_ns,
+              packet_retransmission := header.retransmission,
+              packet_ce := ce,
+              action := arrival.outcome.action,
+              frontier_advance := arrival.outcome.frontier_advance,
+              feedback_payload := (some val1),
+              feedback_ack := arrival.outcome.reply,
+              before := arrival.before,
+              after := rsrv
+            }))), val, next1, sourced1, pending1)
+        else
+          ok (core.result.Result.Ok (some
+            {
+              payload := val1,
+              bytes := receiver.ack_size_bytes,
+              header := ack_header
+            }, ready, none), val, next1, sourced1, pending1)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            ((Option scalar.selective.SelectiveFeedback) × Bool × (Option
+            mechanism_trace.MechanismTransitionRecord)) (core.convert.FromSame
+            scalar.ExecutionError) residual
+        ok (r2, val, next1, sourced1, pending)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        ((Option scalar.selective.SelectiveFeedback) × Bool × (Option
+        mechanism_trace.MechanismTransitionRecord)) (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, received, next, sourced, pending)
+
+/-- [days_executor::scalar::selective::reply]:
+    Source: 'executor/src/scalar/selective.rs', lines 256:0-264:1 -/
+def scalar.selective.reply
+  (packet : image.PacketDescriptor)
+  (feedback : scalar.selective.SelectiveFeedback) :
+  Result image.PacketDescriptor
+  := do
+  ok
+    {
+      packet
+        with
+        id := feedback.payload,
+        size_bytes := feedback.bytes,
+        ecn_marked := false,
+        kind := (image.PacketKind.RoceSelectiveAck feedback.header)
+    }
+
+/-- [days_executor::scalar::selective::send]:
+    Source: 'executor/src/scalar/selective.rs', lines 344:0-421:1 -/
+def scalar.selective.send
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (next : Std.U64)
+  (sourced : Std.U64) (node : event.NodeId) (count : Std.U64) (now : Std.U64)
+  (flow : event.FlowId) :
+  Result ((core.result.Result ((Option roce.RoceEmission) × (Option Std.U64))
+    scalar.ExecutionError) × image.FlowGeneratorState × image.RoceGenerator
+    × roce_selective.RoceSelectiveSenderState × Std.U64 × Std.U64)
+  := do
+  let o ← scalar.pacing_credit_scale 1#u64
+  let r ←
+    core.option.Option.ok_or o (scalar.ExecutionError.CounterOverflow node)
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ←
+      scalar.pacing_tick_credit sender.controller.current_rate_bps
+        sender.pacer.pacing_interval_ns
+    let r1 ←
+      core.option.Option.ok_or o1 (scalar.ExecutionError.CounterOverflow node)
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o2 ← lift (U128.checked_add sender.pacer.credit_quanta val1)
+      let r2 ←
+        core.option.Option.ok_or o2 (scalar.ExecutionError.CounterOverflow
+          node)
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        let o3 ←
+          roce_selective.next_ordinal
+            { sender with pacer := { sender.pacer with credit_quanta := val2 }
+            } selective
+        match o3 with
+        | none =>
+          ok (core.result.Result.Ok (none, none), generator,
+            { sender with pacer := { sender.pacer with credit_quanta := val2 }
+            }, selective, next, sourced)
+        | some ord =>
+          let size ←
+            roce_selective.size_of_ord sender.pacer.mtu_bytes
+              sender.pacer.total_bytes ord
+          let o4 ← scalar.paced_packet_cost size val
+          let r3 ←
+            core.option.Option.ok_or o4 (scalar.ExecutionError.CounterOverflow
+              node)
+          let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+          match cf3 with
+          | core.ops.control_flow.ControlFlow.Continue val3 =>
+            if val2 < val3
+            then
+              ok (core.result.Result.Ok (none, none), generator,
+                {
+                  sender
+                    with
+                    pacer := { sender.pacer with credit_quanta := val2 }
+                }, selective, next, sourced)
+            else
+              let i ← val2 - val3
+              let (r4, next1, sourced1) ←
+                scalar.selective.allocate node count next sourced
+              let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+              match cf4 with
+              | core.ops.control_flow.ControlFlow.Continue val4 =>
+                if selective.pending_repair_count > 0#u32
+                then
+                  let (_, s) ←
+                    roce_selective.ring_clear selective.pending_repairs ord
+                  let i1 ← selective.pending_repair_count - 1#u32
+                  let i2 ←
+                    if i1 = 0#u32
+                    then ok selective.una_ord
+                    else ord + 1#u64
+                  let i3 ←
+                    roce_selective.psn_of_ord sender.pacer.mtu_bytes ord
+                  ok (core.result.Result.Ok (some
+                    {
+                      psn := i3,
+                      bytes := size,
+                      retransmission :=
+                        (selective.pending_repair_count > 0#u32),
+                      payload := val4
+                    }, none), generator,
+                    {
+                      sender
+                        with
+                        pacer := { sender.pacer with credit_quanta := i }
+                    },
+                    {
+                      selective
+                        with
+                        pending_repairs := s,
+                        pending_repair_count := i1,
+                        repair_cursor := i2
+                    }, next1, sourced1)
+                else
+                  let i1 ← selective.high_ord + 1#u64
+                  let new_bytes ←
+                    roce_selective.frontier_bytes sender.pacer.mtu_bytes
+                      sender.pacer.total_bytes i1
+                  let o5 ←
+                    lift (U64.checked_add generator.packets_emitted 1#u64)
+                  let r5 ←
+                    core.option.Option.ok_or o5
+                      (scalar.ExecutionError.CounterOverflow node)
+                  let cf5 ← core.result.Result.Insts.CoreOpsTry.branch r5
+                  match cf5 with
+                  | core.ops.control_flow.ControlFlow.Continue val5 =>
+                    let b :=
+                      core.option.Option.is_none selective.first_send_time_ns
+                    let o6 ←
+                      if b
+                      then ok (some now)
+                      else ok selective.first_send_time_ns
+                    if selective.una_ord < selective.high_ord
+                    then
+                      let i2 ←
+                        roce_selective.psn_of_ord sender.pacer.mtu_bytes ord
+                      ok (core.result.Result.Ok (some
+                        {
+                          psn := i2,
+                          bytes := size,
+                          retransmission :=
+                            (selective.pending_repair_count > 0#u32),
+                          payload := val4
+                        }, none),
+                        {
+                          generator
+                            with
+                            packets_emitted := val5, bytes_emitted := new_bytes
+                        },
+                        {
+                          sender
+                            with
+                            pacer := { sender.pacer with credit_quanta := i },
+                            next_psn := new_bytes
+                        },
+                        {
+                          selective
+                            with
+                            high_ord := i1, first_send_time_ns := o6
+                        }, next1, sourced1)
+                    else
+                      let o7 ←
+                        lift (U64.checked_add selective.timer_generation 1#u64)
+                      let r6 ←
+                        core.option.Option.ok_or o7
+                          (scalar.ExecutionError.GeneratorTimeOverflow flow)
+                      let cf6 ← core.result.Result.Insts.CoreOpsTry.branch r6
+                      match cf6 with
+                      | core.ops.control_flow.ControlFlow.Continue val6 =>
+                        let o8 ← lift (U64.checked_add now sender.rto_ns)
+                        let r7 ←
+                          core.option.Option.ok_or o8
+                            (scalar.ExecutionError.GeneratorTimeOverflow flow)
+                        let cf7 ←
+                          core.result.Result.Insts.CoreOpsTry.branch r7
+                        match cf7 with
+                        | core.ops.control_flow.ControlFlow.Continue val7 =>
+                          let i2 ←
+                            roce_selective.psn_of_ord sender.pacer.mtu_bytes
+                              ord
+                          ok (core.result.Result.Ok (some
+                            {
+                              psn := i2,
+                              bytes := size,
+                              retransmission :=
+                                (selective.pending_repair_count > 0#u32),
+                              payload := val4
+                            }, some val7),
+                            {
+                              generator
+                                with
+                                packets_emitted := val5,
+                                bytes_emitted := new_bytes
+                            },
+                            {
+                              sender
+                                with
+                                pacer :=
+                                  { sender.pacer with credit_quanta := i },
+                                next_psn := new_bytes,
+                                rto_deadline_ns := val7
+                            },
+                            {
+                              selective
+                                with
+                                high_ord := i1,
+                                timer_generation := val6,
+                                active_timer_generation := val6,
+                                first_send_time_ns := o6
+                            }, next1, sourced1)
+                        | core.ops.control_flow.ControlFlow.Break residual =>
+                          let r8 ←
+                            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                              ((Option roce.RoceEmission) × (Option Std.U64))
+                              (core.convert.FromSame scalar.ExecutionError)
+                              residual
+                          ok (r8,
+                            {
+                              generator
+                                with
+                                packets_emitted := val5,
+                                bytes_emitted := new_bytes
+                            },
+                            {
+                              sender
+                                with
+                                pacer :=
+                                  { sender.pacer with credit_quanta := i },
+                                next_psn := new_bytes
+                            },
+                            {
+                              selective
+                                with
+                                high_ord := i1,
+                                timer_generation := val6,
+                                first_send_time_ns := o6
+                            }, next1, sourced1)
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        let r7 ←
+                          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                            ((Option roce.RoceEmission) × (Option Std.U64))
+                            (core.convert.FromSame scalar.ExecutionError)
+                            residual
+                        ok (r7,
+                          {
+                            generator
+                              with
+                              packets_emitted := val5,
+                              bytes_emitted := new_bytes
+                          },
+                          {
+                            sender
+                              with
+                              pacer := { sender.pacer with credit_quanta := i },
+                              next_psn := new_bytes
+                          },
+                          {
+                            selective
+                              with
+                              high_ord := i1, first_send_time_ns := o6
+                          }, next1, sourced1)
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    let r6 ←
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        ((Option roce.RoceEmission) × (Option Std.U64))
+                        (core.convert.FromSame scalar.ExecutionError) residual
+                    ok (r6, { generator with bytes_emitted := new_bytes },
+                      {
+                        sender
+                          with
+                          pacer := { sender.pacer with credit_quanta := i },
+                          next_psn := new_bytes
+                      }, { selective with high_ord := i1 }, next1, sourced1)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r5 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    ((Option roce.RoceEmission) × (Option Std.U64))
+                    (core.convert.FromSame scalar.ExecutionError) residual
+                ok (r5, generator,
+                  {
+                    sender
+                      with
+                      pacer := { sender.pacer with credit_quanta := i }
+                  }, selective, next1, sourced1)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r4 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                ((Option roce.RoceEmission) × (Option Std.U64))
+                (core.convert.FromSame scalar.ExecutionError) residual
+            ok (r4, generator,
+              {
+                sender
+                  with
+                  pacer := { sender.pacer with credit_quanta := val2 }
+              }, selective, next, sourced)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r3 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            ((Option roce.RoceEmission) × (Option Std.U64))
+            (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r3, generator, sender, selective, next, sourced)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((Option roce.RoceEmission) × (Option Std.U64))
+          (core.convert.FromSame scalar.ExecutionError) residual
+      ok (r2, generator, sender, selective, next, sourced)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        ((Option roce.RoceEmission) × (Option Std.U64)) (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, generator, sender, selective, next, sourced)
+
+/-- [days_executor::scalar::selective::closing_send_should_park_selective]:
+    Source: 'executor/src/scalar/selective.rs', lines 424:0-432:1 -/
+def scalar.selective.closing_send_should_park_selective
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (floor : Std.U64) :
+  Result Bool
+  := do
+  let b ← roce_selective.selective_window_bound sender selective
+  if b
+  then
+    if sender.variable_window
+    then
+      let i ← dcqcn.DcqcnController.due_ns sender.controller
+      if i <= floor
+      then ok false
+      else
+        let b1 ←
+          if selective.active_timer_generation != 0#u64
+          then ok (sender.rto_deadline_ns = floor)
+          else ok false
+        ok (¬ b1)
+    else
+      let b1 ←
+        if selective.active_timer_generation != 0#u64
+        then ok (sender.rto_deadline_ns = floor)
+        else ok false
+      ok (¬ b1)
+  else ok false
+
+/-- [days_executor::scalar::selective::pace]:
+    Source: 'executor/src/scalar/selective.rs', lines 442:0-585:1 -/
+def scalar.selective.pace
+  {T0 : Type _} (coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst :
+  core.ops.function.FnOnce T0 Unit (core.result.Result Std.U8
+  scalar.ExecutionError)) (generator : image.FlowGeneratorState)
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (next : Std.U64)
+  (sourced : Std.U64) (node : event.NodeId) (count : Std.U64)
+  (parent : event.Event) (flow : event.FlowId) (stop : Std.U64)
+  (before : Option roce_selective.RoceSelectiveSenderView) (priority : T0) :
+  Result ((core.result.Result scalar.selective.SelectiveTick
+    scalar.ExecutionError) × image.FlowGeneratorState × image.RoceGenerator
+    × roce_selective.RoceSelectiveSenderState × Std.U64 × Std.U64)
+  := do
+  let b ← roce_selective.is_complete sender selective
+  if b
+  then
+    let parked_status ←
+      if selective.exhausted
+      then ok image.GeneratorStatus.Stopped
+      else ok image.GeneratorStatus.Blocked
+    let generator1 ←
+      scalar.selective.settle_selective_sender generator
+        { sender with window_parked := false } selective parked_status
+    match before with
+    | none =>
+      ok (core.result.Result.Ok
+        { emission := none, tick_ns := none, timer_ns := none, record := none },
+        {
+          generator1
+            with
+            kind :=
+              (image.FlowGeneratorKind.Roce
+                { sender with window_parked := false })
+        }, { sender with window_parked := false }, selective, next, sourced)
+    | some before1 =>
+      let r ←
+        coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst.call_once
+          priority ()
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let rssv ←
+          roce_selective.RoceSelectiveSenderView.of
+            {
+              generator1
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender with window_parked := false })
+            } { sender with window_parked := false } selective
+        let mtr ←
+          scalar.selective.sender_record parent.key node flow
+            roce_selective.RoceSelectiveSenderKind.Tick false false val
+            { sender with window_parked := false } selective none none none
+            none none before1 rssv
+        ok (core.result.Result.Ok
+          {
+            emission := none,
+            tick_ns := none,
+            timer_ns := none,
+            record := (some mtr)
+          },
+          {
+            generator1
+              with
+              kind :=
+                (image.FlowGeneratorKind.Roce
+                  { sender with window_parked := false })
+          }, { sender with window_parked := false }, selective, next, sourced)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            scalar.selective.SelectiveTick (core.convert.FromSame
+            scalar.ExecutionError) residual
+        ok (r1,
+          {
+            generator1
+              with
+              kind :=
+                (image.FlowGeneratorKind.Roce
+                  { sender with window_parked := false })
+          }, { sender with window_parked := false }, selective, next, sourced)
+  else
+    if selective.exhausted
+    then
+      let parked_status ←
+        if selective.exhausted
+        then ok image.GeneratorStatus.Stopped
+        else ok image.GeneratorStatus.Blocked
+      let generator1 ←
+        scalar.selective.settle_selective_sender generator
+          { sender with window_parked := false } selective parked_status
+      match before with
+      | none =>
+        ok (core.result.Result.Ok
+          { emission := none, tick_ns := none, timer_ns := none, record := none
+          },
+          {
+            generator1
+              with
+              kind :=
+                (image.FlowGeneratorKind.Roce
+                  { sender with window_parked := false })
+          }, { sender with window_parked := false }, selective, next, sourced)
+      | some before1 =>
+        let r ←
+          coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst.call_once
+            priority ()
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let rssv ←
+            roce_selective.RoceSelectiveSenderView.of
+              {
+                generator1
+                  with
+                  kind :=
+                    (image.FlowGeneratorKind.Roce
+                      { sender with window_parked := false })
+              } { sender with window_parked := false } selective
+          let mtr ←
+            scalar.selective.sender_record parent.key node flow
+              roce_selective.RoceSelectiveSenderKind.Tick false false val
+              { sender with window_parked := false } selective none none none
+              none none before1 rssv
+          ok (core.result.Result.Ok
+            {
+              emission := none,
+              tick_ns := none,
+              timer_ns := none,
+              record := (some mtr)
+            },
+            {
+              generator1
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender with window_parked := false })
+            }, { sender with window_parked := false }, selective, next,
+            sourced)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.selective.SelectiveTick (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r1,
+            {
+              generator1
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender with window_parked := false })
+            }, { sender with window_parked := false }, selective, next,
+            sourced)
+    else
+      let b1 ← roce_selective.selective_window_bound sender selective
+      if b1
+      then
+        let r ←
+          coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst.call_once
+            priority ()
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let generator1 ←
+            scalar.selective.settle_selective_sender generator
+              { sender with window_parked := true } selective
+              image.GeneratorStatus.Blocked
+          match before with
+          | none =>
+            ok (core.result.Result.Ok
+              {
+                emission := none,
+                tick_ns := none,
+                timer_ns := none,
+                record := none
+              },
+              {
+                generator1
+                  with
+                  kind :=
+                    (image.FlowGeneratorKind.Roce
+                      { sender with window_parked := true })
+              }, { sender with window_parked := true }, selective, next,
+              sourced)
+          | some before1 =>
+            let rssv ←
+              roce_selective.RoceSelectiveSenderView.of
+                {
+                  generator1
+                    with
+                    kind :=
+                      (image.FlowGeneratorKind.Roce
+                        { sender with window_parked := true })
+                } { sender with window_parked := true } selective
+            let mtr ←
+              scalar.selective.sender_record parent.key node flow
+                roce_selective.RoceSelectiveSenderKind.Tick false true val
+                { sender with window_parked := true } selective none none none
+                none none before1 rssv
+            ok (core.result.Result.Ok
+              {
+                emission := none,
+                tick_ns := none,
+                timer_ns := none,
+                record := (some mtr)
+              },
+              {
+                generator1
+                  with
+                  kind :=
+                    (image.FlowGeneratorKind.Roce
+                      { sender with window_parked := true })
+              }, { sender with window_parked := true }, selective, next,
+              sourced)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.selective.SelectiveTick (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r1, generator, { sender with window_parked := true }, selective,
+            next, sourced)
+      else
+        let (r, generator1, sender1, selective1, next1, sourced1) ←
+          scalar.selective.send generator sender selective next sourced node
+            count parent.key.time_ns flow
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (emission, timer_ns) := val
+          let b2 ← roce_selective.has_send_work sender1 selective1
+          if b2
+          then
+            let o ←
+              lift (U64.checked_add parent.key.time_ns
+                sender1.pacer.pacing_interval_ns)
+            let r1 ←
+              core.option.Option.ok_or o
+                (scalar.ExecutionError.GeneratorTimeOverflow flow)
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue val1 =>
+              let (b3, b4, next2, sourced2, parked_status, tick_ns) ←
+                if val1 > stop
+                then
+                  ok (sender1.pacer_armed, false, next1, sourced1,
+                    image.GeneratorStatus.Stopped, none)
+                else
+                  do
+                  let b5 := core.option.Option.is_some emission
+                  let (b6, b7, i, i1, o1) ←
+                    if b5
+                    then
+                      do
+                      let b8 ←
+                        scalar.selective.closing_send_should_park_selective
+                          sender1 selective1 val1
+                      let (b9, o2) ←
+                        if b8
+                        then ok (sender1.pacer_armed, none)
+                        else ok (true, some val1)
+                      ok (b9, b8, next1, sourced1, o2)
+                    else ok (true, false, next1, sourced1, some val1)
+                  ok (b6, b7, i, i1, image.GeneratorStatus.Blocked, o1)
+              let generator2 ←
+                scalar.selective.settle_selective_sender
+                  {
+                    generator1
+                      with
+                      next_emission :=
+                        {
+                          generator1.next_emission
+                            with
+                            departure_time_ns := val1
+                        }
+                  } { sender1 with pacer_armed := b3, window_parked := b4 }
+                  selective1 parked_status
+              match before with
+              | none =>
+                ok (core.result.Result.Ok
+                  { emission, tick_ns, timer_ns, record := none },
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          { sender1 with pacer_armed := b3, window_parked := b4
+                          })
+                  }, { sender1 with pacer_armed := b3, window_parked := b4 },
+                  selective1, next2, sourced2)
+              | some before1 =>
+                let r2 ←
+                  coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst.call_once
+                    priority ()
+                let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                | core.ops.control_flow.ControlFlow.Continue val2 =>
+                  let rssv ←
+                    roce_selective.RoceSelectiveSenderView.of
+                      {
+                        generator2
+                          with
+                          kind :=
+                            (image.FlowGeneratorKind.Roce
+                              {
+                                sender1
+                                  with
+                                  pacer_armed := b3, window_parked := b4
+                              })
+                      } { sender1 with pacer_armed := b3, window_parked := b4 }
+                      selective1
+                  let mtr ←
+                    scalar.selective.sender_record parent.key node flow
+                      roce_selective.RoceSelectiveSenderKind.Tick false false
+                      val2
+                      { sender1 with pacer_armed := b3, window_parked := b4 }
+                      selective1 (some sender.controller.current_rate_bps) none
+                      none none emission before1 rssv
+                  ok (core.result.Result.Ok
+                    { emission, tick_ns, timer_ns, record := (some mtr) },
+                    {
+                      generator2
+                        with
+                        kind :=
+                          (image.FlowGeneratorKind.Roce
+                            {
+                              sender1
+                                with
+                                pacer_armed := b3, window_parked := b4
+                            })
+                    }, { sender1 with pacer_armed := b3, window_parked := b4 },
+                    selective1, next2, sourced2)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r3 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      scalar.selective.SelectiveTick (core.convert.FromSame
+                      scalar.ExecutionError) residual
+                  ok (r3,
+                    {
+                      generator2
+                        with
+                        kind :=
+                          (image.FlowGeneratorKind.Roce
+                            {
+                              sender1
+                                with
+                                pacer_armed := b3, window_parked := b4
+                            })
+                    }, { sender1 with pacer_armed := b3, window_parked := b4 },
+                    selective1, next2, sourced2)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r2 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  scalar.selective.SelectiveTick (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r2, generator1, sender1, selective1, next1, sourced1)
+          else
+            let generator2 ←
+              scalar.selective.settle_selective_sender generator1
+                { sender1 with window_parked := false } selective1
+                image.GeneratorStatus.Blocked
+            match before with
+            | none =>
+              ok (core.result.Result.Ok
+                { emission, tick_ns := none, timer_ns, record := none },
+                {
+                  generator2
+                    with
+                    kind :=
+                      (image.FlowGeneratorKind.Roce
+                        { sender1 with window_parked := false })
+                }, { sender1 with window_parked := false }, selective1, next1,
+                sourced1)
+            | some before1 =>
+              let r1 ←
+                coreopsfunctionFnOnceT0TupleResultU8ExecutionErrorInst.call_once
+                  priority ()
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue val1 =>
+                let rssv ←
+                  roce_selective.RoceSelectiveSenderView.of
+                    {
+                      generator2
+                        with
+                        kind :=
+                          (image.FlowGeneratorKind.Roce
+                            { sender1 with window_parked := false })
+                    } { sender1 with window_parked := false } selective1
+                let mtr ←
+                  scalar.selective.sender_record parent.key node flow
+                    roce_selective.RoceSelectiveSenderKind.Tick false false
+                    val1 { sender1 with window_parked := false } selective1
+                    (some sender.controller.current_rate_bps) none none none
+                    emission before1 rssv
+                ok (core.result.Result.Ok
+                  { emission, tick_ns := none, timer_ns, record := (some mtr) },
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          { sender1 with window_parked := false })
+                  }, { sender1 with window_parked := false }, selective1,
+                  next1, sourced1)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r2 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    scalar.selective.SelectiveTick (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r2,
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          { sender1 with window_parked := false })
+                  }, { sender1 with window_parked := false }, selective1,
+                  next1, sourced1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r1 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              scalar.selective.SelectiveTick (core.convert.FromSame
+              scalar.ExecutionError) residual
+          ok (r1, generator1, sender1, selective1, next1, sourced1)
+
+/-- [days_executor::scalar::selective::restart_selective_pacer]:
+    Source: 'executor/src/scalar/selective.rs', lines 587:0-632:1 -/
+def scalar.selective.restart_selective_pacer
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (now_ns : Std.U64)
+  (stop_time_ns : Std.U64) (feedback : Bool) :
+  Result ((core.result.Result (Option Std.U64) scalar.ExecutionError) ×
+    image.FlowGeneratorState × image.RoceGenerator)
+  := do
+  if sender.pacer_armed
+  then
+    ok (core.result.Result.Ok none, generator,
+      { sender with window_parked := false })
+  else
+    let b ←
+      roce_selective.has_send_work { sender with window_parked := false }
+        selective
+    if b
+    then
+      if feedback
+      then
+        if sender.window_parked
+        then
+          if now_ns <= generator.next_emission.departure_time_ns
+          then
+            let b1 ←
+              roce_selective.selective_window_bound
+                { sender with window_parked := false } selective
+            if b1
+            then
+              if sender.variable_window
+              then
+                let i ← dcqcn.DcqcnController.due_ns sender.controller
+                if i <= generator.next_emission.departure_time_ns
+                then
+                  if generator.next_emission.departure_time_ns <= stop_time_ns
+                  then
+                    ok (core.result.Result.Ok (some
+                      generator.next_emission.departure_time_ns), generator,
+                      { sender with pacer_armed := true, window_parked := false
+                      })
+                  else
+                    ok (core.result.Result.Ok none,
+                      {
+                        generator
+                          with
+                          next_emission :=
+                            {
+                              generator.next_emission
+                                with
+                                status := image.GeneratorStatus.Stopped
+                            }
+                      }, { sender with window_parked := false })
+                else ok (core.result.Result.Ok none, generator, sender)
+              else ok (core.result.Result.Ok none, generator, sender)
+            else
+              if generator.next_emission.departure_time_ns <= stop_time_ns
+              then
+                ok (core.result.Result.Ok (some
+                  generator.next_emission.departure_time_ns), generator,
+                  { sender with pacer_armed := true, window_parked := false })
+              else
+                ok (core.result.Result.Ok none,
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        {
+                          generator.next_emission
+                            with
+                            status := image.GeneratorStatus.Stopped
+                        }
+                  }, { sender with window_parked := false })
+          else
+            if feedback
+            then
+              if sender.window_parked
+              then
+                if now_ns <= stop_time_ns
+                then
+                  ok (core.result.Result.Ok (some now_ns),
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              departure_time_ns := now_ns
+                          }
+                    },
+                    {
+                      sender
+                        with
+                        pacer :=
+                          { sender.pacer with first_pacing_time_ns := now_ns },
+                        pacer_armed := true,
+                        window_parked := false
+                    })
+                else
+                  ok (core.result.Result.Ok none,
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              status := image.GeneratorStatus.Stopped,
+                              departure_time_ns := now_ns
+                          }
+                    },
+                    {
+                      sender
+                        with
+                        pacer :=
+                          { sender.pacer with first_pacing_time_ns := now_ns },
+                        window_parked := false
+                    })
+              else
+                let o ← roce.restart_time_ns sender now_ns
+                let r ←
+                  core.option.Option.ok_or o
+                    (scalar.ExecutionError.GeneratorTimeOverflow
+                    generator.flow)
+                let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                match cf with
+                | core.ops.control_flow.ControlFlow.Continue val =>
+                  if val <= stop_time_ns
+                  then
+                    ok (core.result.Result.Ok (some val),
+                      {
+                        generator
+                          with
+                          next_emission :=
+                            {
+                              generator.next_emission
+                                with
+                                departure_time_ns := val
+                            }
+                      }, { sender with pacer_armed := true })
+                  else
+                    ok (core.result.Result.Ok none,
+                      {
+                        generator
+                          with
+                          next_emission :=
+                            {
+                              generator.next_emission
+                                with
+                                status := image.GeneratorStatus.Stopped,
+                                departure_time_ns := val
+                            }
+                      }, sender)
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  let r1 ←
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      (Option Std.U64) (core.convert.FromSame
+                      scalar.ExecutionError) residual
+                  ok (r1, generator, sender)
+            else
+              let o ←
+                roce.restart_time_ns { sender with window_parked := false }
+                  now_ns
+              let r ←
+                core.option.Option.ok_or o
+                  (scalar.ExecutionError.GeneratorTimeOverflow generator.flow)
+              let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+              match cf with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                if val <= stop_time_ns
+                then
+                  ok (core.result.Result.Ok (some val),
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              departure_time_ns := val
+                          }
+                    },
+                    { sender with pacer_armed := true, window_parked := false })
+                else
+                  ok (core.result.Result.Ok none,
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              status := image.GeneratorStatus.Stopped,
+                              departure_time_ns := val
+                          }
+                    }, { sender with window_parked := false })
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r1 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    (Option Std.U64) (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r1, generator, { sender with window_parked := false })
+        else
+          if feedback
+          then
+            if sender.window_parked
+            then
+              if now_ns <= stop_time_ns
+              then
+                ok (core.result.Result.Ok (some now_ns),
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        {
+                          generator.next_emission
+                            with
+                            departure_time_ns := now_ns
+                        }
+                  },
+                  {
+                    sender
+                      with
+                      pacer :=
+                        { sender.pacer with first_pacing_time_ns := now_ns },
+                      pacer_armed := true,
+                      window_parked := false
+                  })
+              else
+                ok (core.result.Result.Ok none,
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        {
+                          generator.next_emission
+                            with
+                            status := image.GeneratorStatus.Stopped,
+                            departure_time_ns := now_ns
+                        }
+                  },
+                  {
+                    sender
+                      with
+                      pacer :=
+                        { sender.pacer with first_pacing_time_ns := now_ns },
+                      window_parked := false
+                  })
+            else
+              let o ← roce.restart_time_ns sender now_ns
+              let r ←
+                core.option.Option.ok_or o
+                  (scalar.ExecutionError.GeneratorTimeOverflow generator.flow)
+              let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+              match cf with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                if val <= stop_time_ns
+                then
+                  ok (core.result.Result.Ok (some val),
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              departure_time_ns := val
+                          }
+                    }, { sender with pacer_armed := true })
+                else
+                  ok (core.result.Result.Ok none,
+                    {
+                      generator
+                        with
+                        next_emission :=
+                          {
+                            generator.next_emission
+                              with
+                              status := image.GeneratorStatus.Stopped,
+                              departure_time_ns := val
+                          }
+                    }, sender)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r1 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    (Option Std.U64) (core.convert.FromSame
+                    scalar.ExecutionError) residual
+                ok (r1, generator, sender)
+          else
+            let o ← roce.restart_time_ns sender now_ns
+            let r ←
+              core.option.Option.ok_or o
+                (scalar.ExecutionError.GeneratorTimeOverflow generator.flow)
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue val =>
+              if val <= stop_time_ns
+              then
+                ok (core.result.Result.Ok (some val),
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        { generator.next_emission with departure_time_ns := val
+                        }
+                  }, { sender with pacer_armed := true })
+              else
+                ok (core.result.Result.Ok none,
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        {
+                          generator.next_emission
+                            with
+                            status := image.GeneratorStatus.Stopped,
+                            departure_time_ns := val
+                        }
+                  }, sender)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r1 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  (Option Std.U64) (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r1, generator, sender)
+      else
+        if feedback
+        then
+          if sender.window_parked
+          then
+            if now_ns <= stop_time_ns
+            then
+              ok (core.result.Result.Ok (some now_ns),
+                {
+                  generator
+                    with
+                    next_emission :=
+                      {
+                        generator.next_emission
+                          with
+                          departure_time_ns := now_ns
+                      }
+                },
+                {
+                  sender
+                    with
+                    pacer :=
+                      { sender.pacer with first_pacing_time_ns := now_ns },
+                    pacer_armed := true,
+                    window_parked := false
+                })
+            else
+              ok (core.result.Result.Ok none,
+                {
+                  generator
+                    with
+                    next_emission :=
+                      {
+                        generator.next_emission
+                          with
+                          status := image.GeneratorStatus.Stopped,
+                          departure_time_ns := now_ns
+                      }
+                },
+                {
+                  sender
+                    with
+                    pacer :=
+                      { sender.pacer with first_pacing_time_ns := now_ns },
+                    window_parked := false
+                })
+          else
+            let o ← roce.restart_time_ns sender now_ns
+            let r ←
+              core.option.Option.ok_or o
+                (scalar.ExecutionError.GeneratorTimeOverflow generator.flow)
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue val =>
+              if val <= stop_time_ns
+              then
+                ok (core.result.Result.Ok (some val),
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        { generator.next_emission with departure_time_ns := val
+                        }
+                  }, { sender with pacer_armed := true })
+              else
+                ok (core.result.Result.Ok none,
+                  {
+                    generator
+                      with
+                      next_emission :=
+                        {
+                          generator.next_emission
+                            with
+                            status := image.GeneratorStatus.Stopped,
+                            departure_time_ns := val
+                        }
+                  }, sender)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r1 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  (Option Std.U64) (core.convert.FromSame
+                  scalar.ExecutionError) residual
+              ok (r1, generator, sender)
+        else
+          let o ←
+            roce.restart_time_ns { sender with window_parked := false } now_ns
+          let r ←
+            core.option.Option.ok_or o
+              (scalar.ExecutionError.GeneratorTimeOverflow generator.flow)
+          let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+          match cf with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            if val <= stop_time_ns
+            then
+              ok (core.result.Result.Ok (some val),
+                {
+                  generator
+                    with
+                    next_emission :=
+                      { generator.next_emission with departure_time_ns := val }
+                }, { sender with pacer_armed := true, window_parked := false })
+            else
+              ok (core.result.Result.Ok none,
+                {
+                  generator
+                    with
+                    next_emission :=
+                      {
+                        generator.next_emission
+                          with
+                          status := image.GeneratorStatus.Stopped,
+                          departure_time_ns := val
+                      }
+                }, { sender with window_parked := false })
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r1 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Option Std.U64) (core.convert.FromSame scalar.ExecutionError)
+                residual
+            ok (r1, generator, { sender with window_parked := false })
+    else
+      ok (core.result.Result.Ok none, generator,
+        { sender with window_parked := false })
+
+/-- [days_executor::scalar::selective::should_remove_pause_park]:
+    Source: 'executor/src/scalar/selective.rs', lines 635:0-643:1 -/
+def scalar.selective.should_remove_pause_park
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result Bool
+  := do
+  if sender.pacer_armed
+  then ok true
+  else
+    let b ←
+      match generator.next_emission.status with
+      | image.GeneratorStatus.Scheduled => ok false
+      | image.GeneratorStatus.Blocked => ok false
+      | image.GeneratorStatus.Finished => ok false
+      | image.GeneratorStatus.Stopped => ok true
+    if b
+    then ok true
+    else let b1 ← roce_selective.has_send_work sender selective
+         ok (¬ b1)
+
+/-- [days_executor::scalar::selective::feedback_ack]:
+    Source: 'executor/src/scalar/selective.rs', lines 655:0-791:1 -/
+def scalar.selective.feedback_ack
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (node : event.NodeId)
+  (parent : event.Event) (packet : image.PacketDescriptor)
+  (header : roce_selective.RoceSelectiveAckHeader) (data_class : Std.U8)
+  (stop_time_ns : Std.U64) (is_stage : Bool) (full : Bool) :
+  Result ((core.result.Result scalar.selective.SelectiveFeedbackResult
+    scalar.ExecutionError) × image.FlowGeneratorState × image.RoceGenerator
+    × roce_selective.RoceSelectiveSenderState)
+  := do
+  let (r, generator1) ← scalar.qp.note_feedback generator node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let before ← scalar.selective.snapshot full generator1 sender selective
+    let b ← roce_selective.is_complete sender selective
+    let (selective1, frozen_before) ←
+      if b
+      then ok (selective, true)
+      else ok (selective, selective.exhausted)
+    let (o, controller_before) ←
+      scalar.dcqcn_materialize sender.controller frozen_before
+        parent.key.time_ns
+    let advance ←
+      match o with
+      | none => dcqcn.DcqcnAdvance.Insts.CoreDefaultDefault.default
+      | some p => let (_, applied) := p
+                  ok applied
+    let (r1, sender1, selective2) ←
+      roce_selective.apply_selective_ack
+        { sender with controller := controller_before } selective1 header
+        parent.key.time_ns
+    match r1 with
+    | core.result.Result.Ok o1 =>
+      match o1 with
+      | none =>
+        ok (core.result.Result.Err
+          (scalar.ExecutionError.InconsistentRocePacket packet.flow packet.id),
+          generator1, sender1, selective2)
+      | some u =>
+        if u.una_advanced
+        then
+          if sender1.pacer_armed
+          then
+            let (selective3, froze) ←
+              if u.old_snd_una < sender.pacer.total_bytes
+              then
+                do
+                let b1 ←
+                  if sender1.snd_una >= sender.pacer.total_bytes
+                  then
+                    image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                      sender1.congestion_control
+                      image.RoceCongestionControl.Dcqcn
+                  else ok false
+                ok (selective2, b1)
+              else ok (selective2, false)
+            let (dc, advance1) ←
+              if froze
+              then
+                do
+                let (settled, dc1) ←
+                  dcqcn.DcqcnController.settle sender1.controller
+                    parent.key.time_ns
+                let i ← advance.alpha_ticks + settled.alpha_ticks
+                let i1 ← advance.increase_fires + settled.increase_fires
+                let i2 ← advance.decrease_cuts + settled.decrease_cuts
+                ok (dc1,
+                  ({
+                     alpha_ticks := i,
+                     increase_fires := i1,
+                     decrease_cuts := i2
+                   } : dcqcn.DcqcnAdvance))
+              else ok (sender1.controller, advance)
+            let (selective4, cc_feedback) ←
+              if header.ce_echo
+              then
+                do
+                let b1 ←
+                  roce_selective.is_complete { sender1 with controller := dc }
+                    selective3
+                if b1
+                then ok (selective3, false)
+                else
+                  let b2 ←
+                    if selective3.exhausted
+                    then ok false
+                    else
+                      image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                        sender1.congestion_control
+                        image.RoceCongestionControl.Dcqcn
+                  ok (selective3, b2)
+              else ok (selective3, false)
+            let (generator2, sender2, advance2, tick_ns) ←
+              if cc_feedback
+              then
+                do
+                let (fed, dc1) ←
+                  dcqcn.DcqcnController.on_feedback dc parent.key.time_ns
+                let i ← advance1.alpha_ticks + fed.alpha_ticks
+                let i1 ← advance1.increase_fires + fed.increase_fires
+                let i2 ← advance1.decrease_cuts + fed.decrease_cuts
+                let (fgs, rg, o2) ←
+                  if sender1.variable_window
+                  then
+                    if sender1.window_parked
+                    then
+                      do
+                      let (tick_ns1, generator3, sender3) ←
+                        scalar.recheck_window_park_due generator1
+                          { sender1 with controller := dc1 } parent.key.time_ns
+                          stop_time_ns
+                      ok (generator3, sender3, tick_ns1)
+                    else
+                      ok (generator1, { sender1 with controller := dc1 }, none)
+                  else
+                    ok (generator1, { sender1 with controller := dc1 }, none)
+                ok (fgs, rg,
+                  ({
+                     alpha_ticks := i,
+                     increase_fires := i1,
+                     decrease_cuts := i2
+                   } : dcqcn.DcqcnAdvance), o2)
+              else
+                ok (generator1, { sender1 with controller := dc }, advance1,
+                  none)
+            let (sender3, packet1, dcqcn_transition) ←
+              if full
+              then
+                if cc_feedback
+                then
+                  do
+                  let dtk ←
+                    if cc_feedback
+                    then ok dcqcn.DcqcnTransitionKind.Feedback
+                    else ok dcqcn.DcqcnTransitionKind.Advance
+                  let dtr ←
+                    scalar.dcqcn_record parent.key node packet.flow dtk
+                      parent.key.time_ns advance2 froze sender.controller
+                      sender2.controller
+                  ok (sender2, packet, some dtr)
+                else
+                  if froze
+                  then
+                    do
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance2 froze sender.controller
+                        sender2.controller
+                    ok (sender2, packet, some dtr)
+                  else
+                    do
+                    let b1 ← dcqcn.DcqcnAdvance.applied_rate_change advance2
+                    if b1
+                    then
+                      let dtk ←
+                        if cc_feedback
+                        then ok dcqcn.DcqcnTransitionKind.Feedback
+                        else ok dcqcn.DcqcnTransitionKind.Advance
+                      let dtr ←
+                        scalar.dcqcn_record parent.key node packet.flow dtk
+                          parent.key.time_ns advance2 froze sender.controller
+                          sender2.controller
+                      ok (sender2, packet, some dtr)
+                    else ok (sender2, packet, none)
+              else ok (sender2, packet, none)
+            let generator3 ←
+              scalar.selective.settle_selective_sender generator2 sender3
+                selective4 generator2.next_emission.status
+            let remove_pause_park ←
+              scalar.selective.should_remove_pause_park
+                {
+                  generator3
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender3)
+                } sender3 selective4
+            let (sender4, selective5, completed_stage) ←
+              if u.old_snd_una < sender.pacer.total_bytes
+              then
+                do
+                let (rp, rsss, o2) ←
+                  if sender3.snd_una >= sender.pacer.total_bytes
+                  then
+                    if is_stage
+                    then
+                      do
+                      let trigger_bytes ←
+                        roce_selective.size_of_ord sender3.pacer.mtu_bytes
+                          sender3.pacer.total_bytes u.trigger_ord
+                      let (o3, i) ←
+                        match selective4.first_send_time_ns with
+                        | none => ok (none, 0#u64)
+                        | some t => ok (selective4.first_send_time_ns, t)
+                      ok (sender3.pacer,
+                        { selective4 with first_send_time_ns := o3 }, some
+                        (sender3.snd_una, i, trigger_bytes))
+                    else ok (sender3.pacer, selective4, none)
+                  else ok (sender3.pacer, selective4, none)
+                ok ({ sender3 with pacer := rp }, rsss, o2)
+              else ok (sender3, selective4, none)
+            match before with
+            | none =>
+              ok (core.result.Result.Ok
+                {
+                  timers :=
+                    {
+                      superseded_ns := u.superseded_deadline_ns,
+                      timer_ns := u.armed_deadline_ns,
+                      tick_ns
+                    },
+                  dcqcn := dcqcn_transition,
+                  record := none,
+                  remove_pause_park,
+                  completed_stage
+                },
+                {
+                  generator3
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender3)
+                }, sender4, selective5)
+            | some before1 =>
+              let rssv ←
+                roce_selective.RoceSelectiveSenderView.of
+                  {
+                    generator3
+                      with
+                      kind := (image.FlowGeneratorKind.Roce sender3)
+                  } sender4 selective5
+              let mtr ←
+                scalar.selective.sender_record parent.key node packet1.flow
+                  roce_selective.RoceSelectiveSenderKind.Ack false false
+                  data_class sender4 selective5 none (some header) none (some
+                  header.ce_echo) none before1 rssv
+              ok (core.result.Result.Ok
+                {
+                  timers :=
+                    {
+                      superseded_ns := u.superseded_deadline_ns,
+                      timer_ns := u.armed_deadline_ns,
+                      tick_ns
+                    },
+                  dcqcn := dcqcn_transition,
+                  record := (some mtr),
+                  remove_pause_park,
+                  completed_stage
+                },
+                {
+                  generator3
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender3)
+                }, sender4, selective5)
+          else
+            let b1 ← roce_selective.has_send_work sender1 selective2
+            if b1
+            then
+              let (r2, generator2, sender2) ←
+                scalar.selective.restart_selective_pacer generator1 sender1
+                  selective2 parent.key.time_ns stop_time_ns true
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r2
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                let (generator3, sender3, froze) ←
+                  if u.old_snd_una < sender.pacer.total_bytes
+                  then
+                    do
+                    let b2 ←
+                      if sender2.snd_una >= sender.pacer.total_bytes
+                      then
+                        image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                          sender2.congestion_control
+                          image.RoceCongestionControl.Dcqcn
+                      else ok false
+                    ok (generator2, sender2, b2)
+                  else ok (generator2, sender2, false)
+                let (sender4, advance1) ←
+                  if froze
+                  then
+                    do
+                    let (settled, dc) ←
+                      dcqcn.DcqcnController.settle sender3.controller
+                        parent.key.time_ns
+                    let i ← advance.alpha_ticks + settled.alpha_ticks
+                    let i1 ← advance.increase_fires + settled.increase_fires
+                    let i2 ← advance.decrease_cuts + settled.decrease_cuts
+                    ok ({ sender3 with controller := dc },
+                      ({
+                         alpha_ticks := i,
+                         increase_fires := i1,
+                         decrease_cuts := i2
+                       } : dcqcn.DcqcnAdvance))
+                  else ok (sender3, advance)
+                let (sender5, selective3, cc_feedback) ←
+                  if header.ce_echo
+                  then
+                    do
+                    let b2 ← roce_selective.is_complete sender4 selective2
+                    if b2
+                    then ok (sender4, selective2, false)
+                    else
+                      let (rg, b3) ←
+                        if selective2.exhausted
+                        then ok (sender4, false)
+                        else
+                          do
+                          let cc_feedback1 ←
+                            image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                              sender4.congestion_control
+                              image.RoceCongestionControl.Dcqcn
+                          ok (sender4, cc_feedback1)
+                      ok (rg, selective2, b3)
+                  else ok (sender4, selective2, false)
+                let (generator4, sender6, advance2, tick_ns) ←
+                  if cc_feedback
+                  then
+                    do
+                    let (fed, dc) ←
+                      dcqcn.DcqcnController.on_feedback sender5.controller
+                        parent.key.time_ns
+                    let i ← advance1.alpha_ticks + fed.alpha_ticks
+                    let i1 ← advance1.increase_fires + fed.increase_fires
+                    let i2 ← advance1.decrease_cuts + fed.decrease_cuts
+                    let (fgs, rg, o2) ←
+                      if sender5.variable_window
+                      then
+                        if sender5.window_parked
+                        then
+                          match val with
+                          | none =>
+                            do
+                            let (tick_ns1, generator5, sender7) ←
+                              scalar.recheck_window_park_due generator3
+                                { sender5 with controller := dc }
+                                parent.key.time_ns stop_time_ns
+                            ok (generator5, sender7, tick_ns1)
+                          | some _ =>
+                            ok (generator3, { sender5 with controller := dc },
+                              val)
+                        else
+                          ok (generator3, { sender5 with controller := dc },
+                            val)
+                      else
+                        ok (generator3, { sender5 with controller := dc }, val)
+                    ok (fgs, rg,
+                      ({
+                         alpha_ticks := i,
+                         increase_fires := i1,
+                         decrease_cuts := i2
+                       } : dcqcn.DcqcnAdvance), o2)
+                  else ok (generator3, sender5, advance1, val)
+                let (sender7, packet1, dcqcn_transition) ←
+                  if full
+                  then
+                    if cc_feedback
+                    then
+                      do
+                      let dtk ←
+                        if cc_feedback
+                        then ok dcqcn.DcqcnTransitionKind.Feedback
+                        else ok dcqcn.DcqcnTransitionKind.Advance
+                      let dtr ←
+                        scalar.dcqcn_record parent.key node packet.flow dtk
+                          parent.key.time_ns advance2 froze sender.controller
+                          sender6.controller
+                      ok (sender6, packet, some dtr)
+                    else
+                      if froze
+                      then
+                        do
+                        let dtk ←
+                          if cc_feedback
+                          then ok dcqcn.DcqcnTransitionKind.Feedback
+                          else ok dcqcn.DcqcnTransitionKind.Advance
+                        let dtr ←
+                          scalar.dcqcn_record parent.key node packet.flow dtk
+                            parent.key.time_ns advance2 froze sender.controller
+                            sender6.controller
+                        ok (sender6, packet, some dtr)
+                      else
+                        do
+                        let b2 ←
+                          dcqcn.DcqcnAdvance.applied_rate_change advance2
+                        if b2
+                        then
+                          let dtk ←
+                            if cc_feedback
+                            then ok dcqcn.DcqcnTransitionKind.Feedback
+                            else ok dcqcn.DcqcnTransitionKind.Advance
+                          let dtr ←
+                            scalar.dcqcn_record parent.key node packet.flow dtk
+                              parent.key.time_ns advance2 froze
+                              sender.controller sender6.controller
+                          ok (sender6, packet, some dtr)
+                        else ok (sender6, packet, none)
+                  else ok (sender6, packet, none)
+                let generator5 ←
+                  scalar.selective.settle_selective_sender generator4 sender7
+                    selective3 generator4.next_emission.status
+                let remove_pause_park ←
+                  scalar.selective.should_remove_pause_park
+                    {
+                      generator5
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender7)
+                    } sender7 selective3
+                let (sender8, selective4, completed_stage) ←
+                  if u.old_snd_una < sender.pacer.total_bytes
+                  then
+                    do
+                    let (rp, rsss, o2) ←
+                      if sender7.snd_una >= sender.pacer.total_bytes
+                      then
+                        if is_stage
+                        then
+                          do
+                          let trigger_bytes ←
+                            roce_selective.size_of_ord sender7.pacer.mtu_bytes
+                              sender7.pacer.total_bytes u.trigger_ord
+                          let (o3, i) ←
+                            match selective3.first_send_time_ns with
+                            | none => ok (none, 0#u64)
+                            | some t => ok (selective3.first_send_time_ns, t)
+                          ok (sender7.pacer,
+                            { selective3 with first_send_time_ns := o3 }, some
+                            (sender7.snd_una, i, trigger_bytes))
+                        else ok (sender7.pacer, selective3, none)
+                      else ok (sender7.pacer, selective3, none)
+                    ok ({ sender7 with pacer := rp }, rsss, o2)
+                  else ok (sender7, selective3, none)
+                match before with
+                | none =>
+                  ok (core.result.Result.Ok
+                    {
+                      timers :=
+                        {
+                          superseded_ns := u.superseded_deadline_ns,
+                          timer_ns := u.armed_deadline_ns,
+                          tick_ns
+                        },
+                      dcqcn := dcqcn_transition,
+                      record := none,
+                      remove_pause_park,
+                      completed_stage
+                    },
+                    {
+                      generator5
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender7)
+                    }, sender8, selective4)
+                | some before1 =>
+                  let rssv ←
+                    roce_selective.RoceSelectiveSenderView.of
+                      {
+                        generator5
+                          with
+                          kind := (image.FlowGeneratorKind.Roce sender7)
+                      } sender8 selective4
+                  let mtr ←
+                    scalar.selective.sender_record parent.key node packet1.flow
+                      roce_selective.RoceSelectiveSenderKind.Ack false false
+                      data_class sender8 selective4 none (some header) none
+                      (some header.ce_echo) none before1 rssv
+                  ok (core.result.Result.Ok
+                    {
+                      timers :=
+                        {
+                          superseded_ns := u.superseded_deadline_ns,
+                          timer_ns := u.armed_deadline_ns,
+                          tick_ns
+                        },
+                      dcqcn := dcqcn_transition,
+                      record := (some mtr),
+                      remove_pause_park,
+                      completed_stage
+                    },
+                    {
+                      generator5
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender7)
+                    }, sender8, selective4)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r3 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    scalar.selective.SelectiveFeedbackResult
+                    (core.convert.FromSame scalar.ExecutionError) residual
+                ok (r3, generator2, sender2, selective2)
+            else
+              let froze ←
+                if u.old_snd_una < sender.pacer.total_bytes
+                then
+                  if sender1.snd_una >= sender.pacer.total_bytes
+                  then
+                    image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                      sender1.congestion_control
+                      image.RoceCongestionControl.Dcqcn
+                  else ok false
+                else ok false
+              let (dc, advance1) ←
+                if froze
+                then
+                  do
+                  let (settled, dc1) ←
+                    dcqcn.DcqcnController.settle sender1.controller
+                      parent.key.time_ns
+                  let i ← advance.alpha_ticks + settled.alpha_ticks
+                  let i1 ← advance.increase_fires + settled.increase_fires
+                  let i2 ← advance.decrease_cuts + settled.decrease_cuts
+                  ok (dc1,
+                    ({
+                       alpha_ticks := i,
+                       increase_fires := i1,
+                       decrease_cuts := i2
+                     } : dcqcn.DcqcnAdvance))
+                else ok (sender1.controller, advance)
+              let (selective3, cc_feedback) ←
+                if header.ce_echo
+                then
+                  do
+                  let b2 ←
+                    roce_selective.is_complete
+                      { sender1 with controller := dc, window_parked := false }
+                      selective2
+                  if b2
+                  then ok (selective2, false)
+                  else
+                    let b3 ←
+                      if selective2.exhausted
+                      then ok false
+                      else
+                        image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                          sender1.congestion_control
+                          image.RoceCongestionControl.Dcqcn
+                    ok (selective2, b3)
+                else ok (selective2, false)
+              let (dc1, advance2) ←
+                if cc_feedback
+                then
+                  do
+                  let (fed, dc2) ←
+                    dcqcn.DcqcnController.on_feedback dc parent.key.time_ns
+                  let i ← advance1.alpha_ticks + fed.alpha_ticks
+                  let i1 ← advance1.increase_fires + fed.increase_fires
+                  let i2 ← advance1.decrease_cuts + fed.decrease_cuts
+                  let dc3 ←
+                    if sender1.variable_window
+                    then ok dc2
+                    else ok dc2
+                  ok (dc3,
+                    ({
+                       alpha_ticks := i,
+                       increase_fires := i1,
+                       decrease_cuts := i2
+                     } : dcqcn.DcqcnAdvance))
+                else ok (dc, advance1)
+              let (packet1, dcqcn_transition) ←
+                if full
+                then
+                  if cc_feedback
+                  then
+                    do
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance2 froze sender.controller dc1
+                    ok (packet, some dtr)
+                  else
+                    if froze
+                    then
+                      do
+                      let dtk ←
+                        if cc_feedback
+                        then ok dcqcn.DcqcnTransitionKind.Feedback
+                        else ok dcqcn.DcqcnTransitionKind.Advance
+                      let dtr ←
+                        scalar.dcqcn_record parent.key node packet.flow dtk
+                          parent.key.time_ns advance2 froze sender.controller
+                          dc1
+                      ok (packet, some dtr)
+                    else
+                      do
+                      let b2 ←
+                        dcqcn.DcqcnAdvance.applied_rate_change advance2
+                      if b2
+                      then
+                        let dtk ←
+                          if cc_feedback
+                          then ok dcqcn.DcqcnTransitionKind.Feedback
+                          else ok dcqcn.DcqcnTransitionKind.Advance
+                        let dtr ←
+                          scalar.dcqcn_record parent.key node packet.flow dtk
+                            parent.key.time_ns advance2 froze sender.controller
+                            dc1
+                        ok (packet, some dtr)
+                      else ok (packet, none)
+                else ok (packet, none)
+              let generator2 ←
+                scalar.selective.settle_selective_sender generator1
+                  { sender1 with controller := dc1, window_parked := false }
+                  selective3 generator1.next_emission.status
+              let remove_pause_park ←
+                scalar.selective.should_remove_pause_park
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          {
+                            sender1
+                              with
+                              controller := dc1, window_parked := false
+                          })
+                  } { sender1 with controller := dc1, window_parked := false }
+                  selective3
+              let (rp, selective4, completed_stage) ←
+                if u.old_snd_una < sender.pacer.total_bytes
+                then
+                  if sender1.snd_una >= sender.pacer.total_bytes
+                  then
+                    if is_stage
+                    then
+                      do
+                      let trigger_bytes ←
+                        roce_selective.size_of_ord sender1.pacer.mtu_bytes
+                          sender1.pacer.total_bytes u.trigger_ord
+                      let (o2, i) ←
+                        match selective3.first_send_time_ns with
+                        | none => ok (none, 0#u64)
+                        | some t => ok (selective3.first_send_time_ns, t)
+                      ok (sender1.pacer,
+                        { selective3 with first_send_time_ns := o2 }, some
+                        (sender1.snd_una, i, trigger_bytes))
+                    else ok (sender1.pacer, selective3, none)
+                  else ok (sender1.pacer, selective3, none)
+                else ok (sender1.pacer, selective3, none)
+              match before with
+              | none =>
+                ok (core.result.Result.Ok
+                  {
+                    timers :=
+                      {
+                        superseded_ns := u.superseded_deadline_ns,
+                        timer_ns := u.armed_deadline_ns,
+                        tick_ns := none
+                      },
+                    dcqcn := dcqcn_transition,
+                    record := none,
+                    remove_pause_park,
+                    completed_stage
+                  },
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          {
+                            sender1
+                              with
+                              controller := dc1, window_parked := false
+                          })
+                  },
+                  {
+                    sender1
+                      with
+                      pacer := rp, controller := dc1, window_parked := false
+                  }, selective4)
+              | some before1 =>
+                let rssv ←
+                  roce_selective.RoceSelectiveSenderView.of
+                    {
+                      generator2
+                        with
+                        kind :=
+                          (image.FlowGeneratorKind.Roce
+                            {
+                              sender1
+                                with
+                                controller := dc1, window_parked := false
+                            })
+                    }
+                    {
+                      sender1
+                        with
+                        pacer := rp, controller := dc1, window_parked := false
+                    } selective4
+                let mtr ←
+                  scalar.selective.sender_record parent.key node packet1.flow
+                    roce_selective.RoceSelectiveSenderKind.Ack false false
+                    data_class
+                    {
+                      sender1
+                        with
+                        pacer := rp, controller := dc1, window_parked := false
+                    } selective4 none (some header) none (some header.ce_echo)
+                    none before1 rssv
+                ok (core.result.Result.Ok
+                  {
+                    timers :=
+                      {
+                        superseded_ns := u.superseded_deadline_ns,
+                        timer_ns := u.armed_deadline_ns,
+                        tick_ns := none
+                      },
+                    dcqcn := dcqcn_transition,
+                    record := (some mtr),
+                    remove_pause_park,
+                    completed_stage
+                  },
+                  {
+                    generator2
+                      with
+                      kind :=
+                        (image.FlowGeneratorKind.Roce
+                          {
+                            sender1
+                              with
+                              controller := dc1, window_parked := false
+                          })
+                  },
+                  {
+                    sender1
+                      with
+                      pacer := rp, controller := dc1, window_parked := false
+                  }, selective4)
+        else
+          let (sender2, selective3, froze) ←
+            if u.old_snd_una < sender.pacer.total_bytes
+            then
+              do
+              let b1 ←
+                if sender1.snd_una >= sender.pacer.total_bytes
+                then
+                  image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                    sender1.congestion_control
+                    image.RoceCongestionControl.Dcqcn
+                else ok false
+              ok (sender1, selective2, b1)
+            else ok (sender1, selective2, false)
+          let (sender3, advance1) ←
+            if froze
+            then
+              do
+              let (settled, dc) ←
+                dcqcn.DcqcnController.settle sender2.controller
+                  parent.key.time_ns
+              let i ← advance.alpha_ticks + settled.alpha_ticks
+              let i1 ← advance.increase_fires + settled.increase_fires
+              let i2 ← advance.decrease_cuts + settled.decrease_cuts
+              ok ({ sender2 with controller := dc },
+                ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2
+                 } : dcqcn.DcqcnAdvance))
+            else ok (sender2, advance)
+          let (sender4, selective4, cc_feedback) ←
+            if header.ce_echo
+            then
+              do
+              let b1 ← roce_selective.is_complete sender3 selective3
+              if b1
+              then ok (sender3, selective3, false)
+              else
+                let (rg, b2) ←
+                  if selective3.exhausted
+                  then ok (sender3, false)
+                  else
+                    do
+                    let cc_feedback1 ←
+                      image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                        sender3.congestion_control
+                        image.RoceCongestionControl.Dcqcn
+                    ok (sender3, cc_feedback1)
+                ok (rg, selective3, b2)
+            else ok (sender3, selective3, false)
+          let (generator2, sender5, advance2, tick_ns) ←
+            if cc_feedback
+            then
+              do
+              let (fed, dc) ←
+                dcqcn.DcqcnController.on_feedback sender4.controller
+                  parent.key.time_ns
+              let i ← advance1.alpha_ticks + fed.alpha_ticks
+              let i1 ← advance1.increase_fires + fed.increase_fires
+              let i2 ← advance1.decrease_cuts + fed.decrease_cuts
+              let (fgs, rg, o2) ←
+                if sender4.variable_window
+                then
+                  if sender4.window_parked
+                  then
+                    do
+                    let (tick_ns1, generator3, sender6) ←
+                      scalar.recheck_window_park_due generator1
+                        { sender4 with controller := dc } parent.key.time_ns
+                        stop_time_ns
+                    ok (generator3, sender6, tick_ns1)
+                  else ok (generator1, { sender4 with controller := dc }, none)
+                else ok (generator1, { sender4 with controller := dc }, none)
+              ok (fgs, rg,
+                ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2
+                 } : dcqcn.DcqcnAdvance), o2)
+            else ok (generator1, sender4, advance1, none)
+          let (sender6, packet1, dcqcn_transition) ←
+            if full
+            then
+              if cc_feedback
+              then
+                do
+                let dtk ←
+                  if cc_feedback
+                  then ok dcqcn.DcqcnTransitionKind.Feedback
+                  else ok dcqcn.DcqcnTransitionKind.Advance
+                let dtr ←
+                  scalar.dcqcn_record parent.key node packet.flow dtk
+                    parent.key.time_ns advance2 froze sender.controller
+                    sender5.controller
+                ok (sender5, packet, some dtr)
+              else
+                if froze
+                then
+                  do
+                  let dtk ←
+                    if cc_feedback
+                    then ok dcqcn.DcqcnTransitionKind.Feedback
+                    else ok dcqcn.DcqcnTransitionKind.Advance
+                  let dtr ←
+                    scalar.dcqcn_record parent.key node packet.flow dtk
+                      parent.key.time_ns advance2 froze sender.controller
+                      sender5.controller
+                  ok (sender5, packet, some dtr)
+                else
+                  do
+                  let b1 ← dcqcn.DcqcnAdvance.applied_rate_change advance2
+                  if b1
+                  then
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance2 froze sender.controller
+                        sender5.controller
+                    ok (sender5, packet, some dtr)
+                  else ok (sender5, packet, none)
+            else ok (sender5, packet, none)
+          let generator3 ←
+            scalar.selective.settle_selective_sender generator2 sender6
+              selective4 generator2.next_emission.status
+          let remove_pause_park ←
+            scalar.selective.should_remove_pause_park
+              { generator3 with kind := (image.FlowGeneratorKind.Roce sender6)
+              } sender6 selective4
+          let (sender7, selective5, completed_stage) ←
+            if u.old_snd_una < sender.pacer.total_bytes
+            then
+              do
+              let (rp, rsss, o2) ←
+                if sender6.snd_una >= sender.pacer.total_bytes
+                then
+                  if is_stage
+                  then
+                    do
+                    let trigger_bytes ←
+                      roce_selective.size_of_ord sender6.pacer.mtu_bytes
+                        sender6.pacer.total_bytes u.trigger_ord
+                    let (o3, i) ←
+                      match selective4.first_send_time_ns with
+                      | none => ok (none, 0#u64)
+                      | some t => ok (selective4.first_send_time_ns, t)
+                    ok (sender6.pacer,
+                      { selective4 with first_send_time_ns := o3 }, some
+                      (sender6.snd_una, i, trigger_bytes))
+                  else ok (sender6.pacer, selective4, none)
+                else ok (sender6.pacer, selective4, none)
+              ok ({ sender6 with pacer := rp }, rsss, o2)
+            else ok (sender6, selective4, none)
+          match before with
+          | none =>
+            ok (core.result.Result.Ok
+              {
+                timers :=
+                  {
+                    superseded_ns := u.superseded_deadline_ns,
+                    timer_ns := u.armed_deadline_ns,
+                    tick_ns
+                  },
+                dcqcn := dcqcn_transition,
+                record := none,
+                remove_pause_park,
+                completed_stage
+              },
+              { generator3 with kind := (image.FlowGeneratorKind.Roce sender6)
+              }, sender7, selective5)
+          | some before1 =>
+            let rssv ←
+              roce_selective.RoceSelectiveSenderView.of
+                {
+                  generator3
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender6)
+                } sender7 selective5
+            let mtr ←
+              scalar.selective.sender_record parent.key node packet1.flow
+                roce_selective.RoceSelectiveSenderKind.Ack false false
+                data_class sender7 selective5 none (some header) none (some
+                header.ce_echo) none before1 rssv
+            ok (core.result.Result.Ok
+              {
+                timers :=
+                  {
+                    superseded_ns := u.superseded_deadline_ns,
+                    timer_ns := u.armed_deadline_ns,
+                    tick_ns
+                  },
+                dcqcn := dcqcn_transition,
+                record := (some mtr),
+                remove_pause_park,
+                completed_stage
+              },
+              { generator3 with kind := (image.FlowGeneratorKind.Roce sender6)
+              }, sender7, selective5)
+    | core.result.Result.Err _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.GeneratorTimeOverflow
+        packet.flow), generator1, sender1, selective2)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        scalar.selective.SelectiveFeedbackResult (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, generator1, sender, selective)
+
+/-- [days_executor::scalar::selective::feedback_nack]:
+    Source: 'executor/src/scalar/selective.rs', lines 795:0-916:1 -/
+def scalar.selective.feedback_nack
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (node : event.NodeId)
+  (parent : event.Event) (packet : image.PacketDescriptor)
+  (header : image.RoceAckHeader) (data_class : Std.U8) (stop_time_ns : Std.U64)
+  (full : Bool) :
+  Result ((core.result.Result scalar.selective.SelectiveFeedbackResult
+    scalar.ExecutionError) × image.FlowGeneratorState × image.RoceGenerator
+    × roce_selective.RoceSelectiveSenderState)
+  := do
+  let (r, generator1) ← scalar.qp.note_feedback generator node
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let before ← scalar.selective.snapshot full generator1 sender selective
+    let b ← roce_selective.is_complete sender selective
+    let (selective1, frozen_before) ←
+      if b
+      then ok (selective, true)
+      else ok (selective, selective.exhausted)
+    let (o, controller_before) ←
+      scalar.dcqcn_materialize sender.controller frozen_before
+        parent.key.time_ns
+    let advance ←
+      match o with
+      | none => dcqcn.DcqcnAdvance.Insts.CoreDefaultDefault.default
+      | some p => let (_, applied) := p
+                  ok applied
+    let (r1, sender1, selective2) ←
+      roce_selective.apply_selective_nack
+        { sender with controller := controller_before } selective1
+        header.acknowledgment parent.key.time_ns
+    match r1 with
+    | core.result.Result.Ok o1 =>
+      match o1 with
+      | none =>
+        ok (core.result.Result.Err
+          (scalar.ExecutionError.InconsistentRocePacket packet.flow packet.id),
+          generator1, sender1, selective2)
+      | some u =>
+        if u.exhausted_now
+        then
+          let b1 ←
+            image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+              sender1.congestion_control image.RoceCongestionControl.Dcqcn
+          let (dc, advance1) ←
+            if b1
+            then
+              do
+              let (settled, dc1) ←
+                dcqcn.DcqcnController.settle sender1.controller
+                  parent.key.time_ns
+              let i ← advance.alpha_ticks + settled.alpha_ticks
+              let i1 ← advance.increase_fires + settled.increase_fires
+              let i2 ← advance.decrease_cuts + settled.decrease_cuts
+              ok (dc1,
+                ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2
+                 } : dcqcn.DcqcnAdvance))
+            else ok (sender1.controller, advance)
+          let (selective3, cc_feedback) ←
+            if header.ce_echo
+            then
+              do
+              let b2 ←
+                roce_selective.is_complete { sender1 with controller := dc }
+                  selective2
+              if b2
+              then ok (selective2, false)
+              else
+                let b3 ← if selective2.exhausted
+                           then ok false
+                           else ok b1
+                ok (selective2, b3)
+            else ok (selective2, false)
+          let (generator2, sender2, advance2, tick_ns) ←
+            if cc_feedback
+            then
+              do
+              let (fed, dc1) ←
+                dcqcn.DcqcnController.on_feedback dc parent.key.time_ns
+              let i ← advance1.alpha_ticks + fed.alpha_ticks
+              let i1 ← advance1.increase_fires + fed.increase_fires
+              let i2 ← advance1.decrease_cuts + fed.decrease_cuts
+              let (fgs, rg, o2) ←
+                if sender1.variable_window
+                then
+                  if sender1.window_parked
+                  then
+                    do
+                    let (tick_ns1, generator3, sender3) ←
+                      scalar.recheck_window_park_due generator1
+                        { sender1 with controller := dc1 } parent.key.time_ns
+                        stop_time_ns
+                    ok (generator3, sender3, tick_ns1)
+                  else
+                    ok (generator1, { sender1 with controller := dc1 }, none)
+                else ok (generator1, { sender1 with controller := dc1 }, none)
+              ok (fgs, rg,
+                ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2
+                 } : dcqcn.DcqcnAdvance), o2)
+            else
+              ok (generator1, { sender1 with controller := dc }, advance1,
+                none)
+          let (sender3, packet1, dcqcn_transition) ←
+            if full
+            then
+              if cc_feedback
+              then
+                do
+                let dtk ←
+                  if cc_feedback
+                  then ok dcqcn.DcqcnTransitionKind.Feedback
+                  else ok dcqcn.DcqcnTransitionKind.Advance
+                let dtr ←
+                  scalar.dcqcn_record parent.key node packet.flow dtk
+                    parent.key.time_ns advance2 b1 sender.controller
+                    sender2.controller
+                ok (sender2, packet, some dtr)
+              else
+                if b1
+                then
+                  do
+                  let dtk ←
+                    if cc_feedback
+                    then ok dcqcn.DcqcnTransitionKind.Feedback
+                    else ok dcqcn.DcqcnTransitionKind.Advance
+                  let dtr ←
+                    scalar.dcqcn_record parent.key node packet.flow dtk
+                      parent.key.time_ns advance2 b1 sender.controller
+                      sender2.controller
+                  ok (sender2, packet, some dtr)
+                else
+                  do
+                  let b2 ← dcqcn.DcqcnAdvance.applied_rate_change advance2
+                  if b2
+                  then
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance2 b1 sender.controller
+                        sender2.controller
+                    ok (sender2, packet, some dtr)
+                  else ok (sender2, packet, none)
+            else ok (sender2, packet, none)
+          let (generator3, parked_status) ←
+            if selective3.exhausted
+            then ok (generator2, image.GeneratorStatus.Stopped)
+            else ok (generator2, generator2.next_emission.status)
+          let generator4 ←
+            scalar.selective.settle_selective_sender generator3 sender3
+              selective3 parked_status
+          let remove_pause_park ←
+            scalar.selective.should_remove_pause_park
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              } sender3 selective3
+          match before with
+          | none =>
+            ok (core.result.Result.Ok
+              {
+                timers :=
+                  {
+                    superseded_ns := u.superseded_deadline_ns,
+                    timer_ns := u.armed_deadline_ns,
+                    tick_ns
+                  },
+                dcqcn := dcqcn_transition,
+                record := none,
+                remove_pause_park,
+                completed_stage := none
+              },
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              }, sender3, selective3)
+          | some before1 =>
+            let rssv ←
+              roce_selective.RoceSelectiveSenderView.of
+                {
+                  generator4
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender3)
+                } sender3 selective3
+            let mtr ←
+              scalar.selective.sender_record parent.key node packet1.flow
+                roce_selective.RoceSelectiveSenderKind.Nack false false
+                data_class sender3 selective3 none none (some
+                header.acknowledgment) (some header.ce_echo) none before1 rssv
+            ok (core.result.Result.Ok
+              {
+                timers :=
+                  {
+                    superseded_ns := u.superseded_deadline_ns,
+                    timer_ns := u.armed_deadline_ns,
+                    tick_ns
+                  },
+                dcqcn := dcqcn_transition,
+                record := (some mtr),
+                remove_pause_park,
+                completed_stage := none
+              },
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              }, sender3, selective3)
+        else
+          if u.scheduled_repair
+          then
+            if sender1.pacer_armed
+            then
+              let (selective3, cc_feedback) ←
+                if header.ce_echo
+                then
+                  do
+                  let b1 ← roce_selective.is_complete sender1 selective2
+                  if b1
+                  then ok (selective2, false)
+                  else
+                    let b2 ←
+                      if selective2.exhausted
+                      then ok false
+                      else
+                        image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                          sender1.congestion_control
+                          image.RoceCongestionControl.Dcqcn
+                    ok (selective2, b2)
+                else ok (selective2, false)
+              let (generator2, sender2, advance1, tick_ns) ←
+                if cc_feedback
+                then
+                  do
+                  let (fed, dc) ←
+                    dcqcn.DcqcnController.on_feedback sender1.controller
+                      parent.key.time_ns
+                  let i ← advance.alpha_ticks + fed.alpha_ticks
+                  let i1 ← advance.increase_fires + fed.increase_fires
+                  let i2 ← advance.decrease_cuts + fed.decrease_cuts
+                  let (fgs, rg, o2) ←
+                    if sender1.variable_window
+                    then
+                      if sender1.window_parked
+                      then
+                        do
+                        let (tick_ns1, generator3, sender3) ←
+                          scalar.recheck_window_park_due generator1
+                            { sender1 with controller := dc }
+                            parent.key.time_ns stop_time_ns
+                        ok (generator3, sender3, tick_ns1)
+                      else
+                        ok (generator1, { sender1 with controller := dc },
+                          none)
+                    else
+                      ok (generator1, { sender1 with controller := dc }, none)
+                  ok (fgs, rg,
+                    ({
+                       alpha_ticks := i,
+                       increase_fires := i1,
+                       decrease_cuts := i2
+                     } : dcqcn.DcqcnAdvance), o2)
+                else ok (generator1, sender1, advance, none)
+              let (sender3, packet1, dcqcn_transition) ←
+                if full
+                then
+                  if cc_feedback
+                  then
+                    do
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance1 false sender.controller
+                        sender2.controller
+                    ok (sender2, packet, some dtr)
+                  else
+                    do
+                    let b1 ← dcqcn.DcqcnAdvance.applied_rate_change advance1
+                    if b1
+                    then
+                      let dtk ←
+                        if cc_feedback
+                        then ok dcqcn.DcqcnTransitionKind.Feedback
+                        else ok dcqcn.DcqcnTransitionKind.Advance
+                      let dtr ←
+                        scalar.dcqcn_record parent.key node packet.flow dtk
+                          parent.key.time_ns advance1 false sender.controller
+                          sender2.controller
+                      ok (sender2, packet, some dtr)
+                    else ok (sender2, packet, none)
+                else ok (sender2, packet, none)
+              let (generator3, parked_status) ←
+                if selective3.exhausted
+                then ok (generator2, image.GeneratorStatus.Stopped)
+                else ok (generator2, generator2.next_emission.status)
+              let generator4 ←
+                scalar.selective.settle_selective_sender generator3 sender3
+                  selective3 parked_status
+              let remove_pause_park ←
+                scalar.selective.should_remove_pause_park
+                  {
+                    generator4
+                      with
+                      kind := (image.FlowGeneratorKind.Roce sender3)
+                  } sender3 selective3
+              match before with
+              | none =>
+                ok (core.result.Result.Ok
+                  {
+                    timers :=
+                      {
+                        superseded_ns := u.superseded_deadline_ns,
+                        timer_ns := u.armed_deadline_ns,
+                        tick_ns
+                      },
+                    dcqcn := dcqcn_transition,
+                    record := none,
+                    remove_pause_park,
+                    completed_stage := none
+                  },
+                  {
+                    generator4
+                      with
+                      kind := (image.FlowGeneratorKind.Roce sender3)
+                  }, sender3, selective3)
+              | some before1 =>
+                let rssv ←
+                  roce_selective.RoceSelectiveSenderView.of
+                    {
+                      generator4
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender3)
+                    } sender3 selective3
+                let mtr ←
+                  scalar.selective.sender_record parent.key node packet1.flow
+                    roce_selective.RoceSelectiveSenderKind.Nack false false
+                    data_class sender3 selective3 none none (some
+                    header.acknowledgment) (some header.ce_echo) none before1
+                    rssv
+                ok (core.result.Result.Ok
+                  {
+                    timers :=
+                      {
+                        superseded_ns := u.superseded_deadline_ns,
+                        timer_ns := u.armed_deadline_ns,
+                        tick_ns
+                      },
+                    dcqcn := dcqcn_transition,
+                    record := (some mtr),
+                    remove_pause_park,
+                    completed_stage := none
+                  },
+                  {
+                    generator4
+                      with
+                      kind := (image.FlowGeneratorKind.Roce sender3)
+                  }, sender3, selective3)
+            else
+              let (r2, generator2, sender2) ←
+                scalar.selective.restart_selective_pacer generator1 sender1
+                  selective2 parent.key.time_ns stop_time_ns true
+              let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r2
+              match cf1 with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                let (generator3, sender3, selective3, cc_feedback) ←
+                  if header.ce_echo
+                  then
+                    do
+                    let b1 ← roce_selective.is_complete sender2 selective2
+                    if b1
+                    then ok (generator2, sender2, selective2, false)
+                    else
+                      let (rg, b2) ←
+                        if selective2.exhausted
+                        then ok (sender2, false)
+                        else
+                          do
+                          let cc_feedback1 ←
+                            image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                              sender2.congestion_control
+                              image.RoceCongestionControl.Dcqcn
+                          ok (sender2, cc_feedback1)
+                      ok (generator2, rg, selective2, b2)
+                  else ok (generator2, sender2, selective2, false)
+                let (generator4, sender4, advance1, tick_ns) ←
+                  if cc_feedback
+                  then
+                    do
+                    let (fed, dc) ←
+                      dcqcn.DcqcnController.on_feedback sender3.controller
+                        parent.key.time_ns
+                    let i ← advance.alpha_ticks + fed.alpha_ticks
+                    let i1 ← advance.increase_fires + fed.increase_fires
+                    let i2 ← advance.decrease_cuts + fed.decrease_cuts
+                    let (fgs, rg, o2) ←
+                      if sender3.variable_window
+                      then
+                        if sender3.window_parked
+                        then
+                          match val with
+                          | none =>
+                            do
+                            let (tick_ns1, generator5, sender5) ←
+                              scalar.recheck_window_park_due generator3
+                                { sender3 with controller := dc }
+                                parent.key.time_ns stop_time_ns
+                            ok (generator5, sender5, tick_ns1)
+                          | some _ =>
+                            ok (generator3, { sender3 with controller := dc },
+                              val)
+                        else
+                          ok (generator3, { sender3 with controller := dc },
+                            val)
+                      else
+                        ok (generator3, { sender3 with controller := dc }, val)
+                    ok (fgs, rg,
+                      ({
+                         alpha_ticks := i,
+                         increase_fires := i1,
+                         decrease_cuts := i2
+                       } : dcqcn.DcqcnAdvance), o2)
+                  else ok (generator3, sender3, advance, val)
+                let (sender5, packet1, dcqcn_transition) ←
+                  if full
+                  then
+                    if cc_feedback
+                    then
+                      do
+                      let dtk ←
+                        if cc_feedback
+                        then ok dcqcn.DcqcnTransitionKind.Feedback
+                        else ok dcqcn.DcqcnTransitionKind.Advance
+                      let dtr ←
+                        scalar.dcqcn_record parent.key node packet.flow dtk
+                          parent.key.time_ns advance1 false sender.controller
+                          sender4.controller
+                      ok (sender4, packet, some dtr)
+                    else
+                      do
+                      let b1 ←
+                        dcqcn.DcqcnAdvance.applied_rate_change advance1
+                      if b1
+                      then
+                        let dtk ←
+                          if cc_feedback
+                          then ok dcqcn.DcqcnTransitionKind.Feedback
+                          else ok dcqcn.DcqcnTransitionKind.Advance
+                        let dtr ←
+                          scalar.dcqcn_record parent.key node packet.flow dtk
+                            parent.key.time_ns advance1 false sender.controller
+                            sender4.controller
+                        ok (sender4, packet, some dtr)
+                      else ok (sender4, packet, none)
+                  else ok (sender4, packet, none)
+                let (generator5, parked_status) ←
+                  if selective3.exhausted
+                  then ok (generator4, image.GeneratorStatus.Stopped)
+                  else ok (generator4, generator4.next_emission.status)
+                let generator6 ←
+                  scalar.selective.settle_selective_sender generator5 sender5
+                    selective3 parked_status
+                let remove_pause_park ←
+                  scalar.selective.should_remove_pause_park
+                    {
+                      generator6
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender5)
+                    } sender5 selective3
+                match before with
+                | none =>
+                  ok (core.result.Result.Ok
+                    {
+                      timers :=
+                        {
+                          superseded_ns := u.superseded_deadline_ns,
+                          timer_ns := u.armed_deadline_ns,
+                          tick_ns
+                        },
+                      dcqcn := dcqcn_transition,
+                      record := none,
+                      remove_pause_park,
+                      completed_stage := none
+                    },
+                    {
+                      generator6
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender5)
+                    }, sender5, selective3)
+                | some before1 =>
+                  let rssv ←
+                    roce_selective.RoceSelectiveSenderView.of
+                      {
+                        generator6
+                          with
+                          kind := (image.FlowGeneratorKind.Roce sender5)
+                      } sender5 selective3
+                  let mtr ←
+                    scalar.selective.sender_record parent.key node packet1.flow
+                      roce_selective.RoceSelectiveSenderKind.Nack false false
+                      data_class sender5 selective3 none none (some
+                      header.acknowledgment) (some header.ce_echo) none before1
+                      rssv
+                  ok (core.result.Result.Ok
+                    {
+                      timers :=
+                        {
+                          superseded_ns := u.superseded_deadline_ns,
+                          timer_ns := u.armed_deadline_ns,
+                          tick_ns
+                        },
+                      dcqcn := dcqcn_transition,
+                      record := (some mtr),
+                      remove_pause_park,
+                      completed_stage := none
+                    },
+                    {
+                      generator6
+                        with
+                        kind := (image.FlowGeneratorKind.Roce sender5)
+                    }, sender5, selective3)
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                let r3 ←
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    scalar.selective.SelectiveFeedbackResult
+                    (core.convert.FromSame scalar.ExecutionError) residual
+                ok (r3, generator2, sender2, selective2)
+          else
+            let (sender2, selective3, cc_feedback) ←
+              if header.ce_echo
+              then
+                do
+                let b1 ← roce_selective.is_complete sender1 selective2
+                if b1
+                then ok (sender1, selective2, false)
+                else
+                  let (rg, b2) ←
+                    if selective2.exhausted
+                    then ok (sender1, false)
+                    else
+                      do
+                      let cc_feedback1 ←
+                        image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+                          sender1.congestion_control
+                          image.RoceCongestionControl.Dcqcn
+                      ok (sender1, cc_feedback1)
+                  ok (rg, selective2, b2)
+              else ok (sender1, selective2, false)
+            let (generator2, sender3, advance1, tick_ns) ←
+              if cc_feedback
+              then
+                do
+                let (fed, dc) ←
+                  dcqcn.DcqcnController.on_feedback sender2.controller
+                    parent.key.time_ns
+                let i ← advance.alpha_ticks + fed.alpha_ticks
+                let i1 ← advance.increase_fires + fed.increase_fires
+                let i2 ← advance.decrease_cuts + fed.decrease_cuts
+                let (fgs, rg, o2) ←
+                  if sender2.variable_window
+                  then
+                    if sender2.window_parked
+                    then
+                      do
+                      let (tick_ns1, generator3, sender4) ←
+                        scalar.recheck_window_park_due generator1
+                          { sender2 with controller := dc } parent.key.time_ns
+                          stop_time_ns
+                      ok (generator3, sender4, tick_ns1)
+                    else
+                      ok (generator1, { sender2 with controller := dc }, none)
+                  else ok (generator1, { sender2 with controller := dc }, none)
+                ok (fgs, rg,
+                  ({
+                     alpha_ticks := i,
+                     increase_fires := i1,
+                     decrease_cuts := i2
+                   } : dcqcn.DcqcnAdvance), o2)
+              else ok (generator1, sender2, advance, none)
+            let (sender4, packet1, dcqcn_transition) ←
+              if full
+              then
+                if cc_feedback
+                then
+                  do
+                  let dtk ←
+                    if cc_feedback
+                    then ok dcqcn.DcqcnTransitionKind.Feedback
+                    else ok dcqcn.DcqcnTransitionKind.Advance
+                  let dtr ←
+                    scalar.dcqcn_record parent.key node packet.flow dtk
+                      parent.key.time_ns advance1 false sender.controller
+                      sender3.controller
+                  ok (sender3, packet, some dtr)
+                else
+                  do
+                  let b1 ← dcqcn.DcqcnAdvance.applied_rate_change advance1
+                  if b1
+                  then
+                    let dtk ←
+                      if cc_feedback
+                      then ok dcqcn.DcqcnTransitionKind.Feedback
+                      else ok dcqcn.DcqcnTransitionKind.Advance
+                    let dtr ←
+                      scalar.dcqcn_record parent.key node packet.flow dtk
+                        parent.key.time_ns advance1 false sender.controller
+                        sender3.controller
+                    ok (sender3, packet, some dtr)
+                  else ok (sender3, packet, none)
+              else ok (sender3, packet, none)
+            let (generator3, parked_status) ←
+              if selective3.exhausted
+              then ok (generator2, image.GeneratorStatus.Stopped)
+              else ok (generator2, generator2.next_emission.status)
+            let generator4 ←
+              scalar.selective.settle_selective_sender generator3 sender4
+                selective3 parked_status
+            let remove_pause_park ←
+              scalar.selective.should_remove_pause_park
+                {
+                  generator4
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender4)
+                } sender4 selective3
+            match before with
+            | none =>
+              ok (core.result.Result.Ok
+                {
+                  timers :=
+                    {
+                      superseded_ns := u.superseded_deadline_ns,
+                      timer_ns := u.armed_deadline_ns,
+                      tick_ns
+                    },
+                  dcqcn := dcqcn_transition,
+                  record := none,
+                  remove_pause_park,
+                  completed_stage := none
+                },
+                {
+                  generator4
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender4)
+                }, sender4, selective3)
+            | some before1 =>
+              let rssv ←
+                roce_selective.RoceSelectiveSenderView.of
+                  {
+                    generator4
+                      with
+                      kind := (image.FlowGeneratorKind.Roce sender4)
+                  } sender4 selective3
+              let mtr ←
+                scalar.selective.sender_record parent.key node packet1.flow
+                  roce_selective.RoceSelectiveSenderKind.Nack false false
+                  data_class sender4 selective3 none none (some
+                  header.acknowledgment) (some header.ce_echo) none before1
+                  rssv
+              ok (core.result.Result.Ok
+                {
+                  timers :=
+                    {
+                      superseded_ns := u.superseded_deadline_ns,
+                      timer_ns := u.armed_deadline_ns,
+                      tick_ns
+                    },
+                  dcqcn := dcqcn_transition,
+                  record := (some mtr),
+                  remove_pause_park,
+                  completed_stage := none
+                },
+                {
+                  generator4
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender4)
+                }, sender4, selective3)
+    | core.result.Result.Err _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.GeneratorTimeOverflow
+        packet.flow), generator1, sender1, selective2)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        scalar.selective.SelectiveFeedbackResult (core.convert.FromSame
+        scalar.ExecutionError) residual
+    ok (r1, generator1, sender, selective)
+
+/-- [days_executor::scalar::selective::timeout]:
+    Source: 'executor/src/scalar/selective.rs', lines 928:0-1018:1 -/
+def scalar.selective.timeout
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (node : event.NodeId)
+  (parent : event.Event) (flow : event.FlowId) (data_class : Std.U8)
+  (stop_time_ns : Std.U64) (full : Bool) :
+  Result ((core.result.Result (Option scalar.selective.SelectiveTimeoutResult)
+    scalar.ExecutionError) × image.FlowGeneratorState × image.RoceGenerator
+    × roce_selective.RoceSelectiveSenderState)
+  := do
+  let b ←
+    roce_selective.live_selective_timeout sender selective parent.payload
+      parent.key.time_ns
+  if b
+  then
+    let before ← scalar.selective.snapshot full generator sender selective
+    let bound ← lift (core.num.U64.saturating_add parent.key.time_ns 1#u64)
+    let (o, controller_before) ←
+      scalar.dcqcn_materialize sender.controller false bound
+    let advance ←
+      match o with
+      | none => dcqcn.DcqcnAdvance.Insts.CoreDefaultDefault.default
+      | some p => let (_, applied) := p
+                  ok applied
+    let (r, sender1, selective1) ←
+      roce_selective.apply_selective_timeout
+        { sender with controller := controller_before } selective
+        parent.key.time_ns
+    match r with
+    | core.result.Result.Ok u =>
+      if u.exhausted_now
+      then
+        let b1 ←
+          image.RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq
+            sender1.congestion_control image.RoceCongestionControl.Dcqcn
+        let (dc, advance1) ←
+          if b1
+          then
+            do
+            let (settled, dc1) ←
+              dcqcn.DcqcnController.settle sender1.controller
+                parent.key.time_ns
+            let i ← advance.alpha_ticks + settled.alpha_ticks
+            let i1 ← advance.increase_fires + settled.increase_fires
+            let i2 ← advance.decrease_cuts + settled.decrease_cuts
+            ok (dc1,
+              ({ alpha_ticks := i, increase_fires := i1, decrease_cuts := i2 }
+              : dcqcn.DcqcnAdvance))
+          else ok (sender1.controller, advance)
+        let dcqcn_transition ←
+          if full
+          then
+            if b1
+            then
+              do
+              let dtr ←
+                scalar.dcqcn_record parent.key node flow
+                  dcqcn.DcqcnTransitionKind.Advance bound advance1 b1
+                  sender.controller dc
+              ok (some dtr)
+            else
+              do
+              let b2 ← dcqcn.DcqcnAdvance.applied_rate_change advance1
+              if b2
+              then
+                let dtr ←
+                  scalar.dcqcn_record parent.key node flow
+                    dcqcn.DcqcnTransitionKind.Advance bound advance1 b1
+                    sender.controller dc
+                ok (some dtr)
+              else ok none
+          else ok none
+        let (generator1, parked_status) ←
+          if selective1.exhausted
+          then ok (generator, image.GeneratorStatus.Stopped)
+          else ok (generator, generator.next_emission.status)
+        let generator2 ←
+          scalar.selective.settle_selective_sender generator1
+            { sender1 with controller := dc } selective1 parked_status
+        let remove_pause_park ←
+          scalar.selective.should_remove_pause_park
+            {
+              generator2
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender1 with controller := dc })
+            } { sender1 with controller := dc } selective1
+        match before with
+        | none =>
+          ok (core.result.Result.Ok (some
+            {
+              timer_ns := u.armed_deadline_ns,
+              tick_ns := none,
+              dcqcn := dcqcn_transition,
+              record := none,
+              remove_pause_park
+            }),
+            {
+              generator2
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender1 with controller := dc })
+            }, { sender1 with controller := dc }, selective1)
+        | some before1 =>
+          let rssv ←
+            roce_selective.RoceSelectiveSenderView.of
+              {
+                generator2
+                  with
+                  kind :=
+                    (image.FlowGeneratorKind.Roce
+                      { sender1 with controller := dc })
+              } { sender1 with controller := dc } selective1
+          let mtr ←
+            scalar.selective.sender_record parent.key node flow
+              roce_selective.RoceSelectiveSenderKind.Timeout false false
+              data_class { sender1 with controller := dc } selective1 none none
+              none none none before1 rssv
+          ok (core.result.Result.Ok (some
+            {
+              timer_ns := u.armed_deadline_ns,
+              tick_ns := none,
+              dcqcn := dcqcn_transition,
+              record := (some mtr),
+              remove_pause_park
+            }),
+            {
+              generator2
+                with
+                kind :=
+                  (image.FlowGeneratorKind.Roce
+                    { sender1 with controller := dc })
+            }, { sender1 with controller := dc }, selective1)
+      else
+        let (r1, generator1, sender2) ←
+          scalar.selective.restart_selective_pacer generator sender1 selective1
+            parent.key.time_ns stop_time_ns false
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let (generator2, sender3, dcqcn_transition) ←
+            if full
+            then
+              do
+              let b1 ← dcqcn.DcqcnAdvance.applied_rate_change advance
+              let (rg, o1) ←
+                if b1
+                then
+                  do
+                  let dtr ←
+                    scalar.dcqcn_record parent.key node flow
+                      dcqcn.DcqcnTransitionKind.Advance bound advance false
+                      sender.controller sender2.controller
+                  ok (sender2, some dtr)
+                else ok (sender2, none)
+              ok (generator1, rg, o1)
+            else ok (generator1, sender2, none)
+          let (generator3, parked_status) ←
+            if selective1.exhausted
+            then ok (generator2, image.GeneratorStatus.Stopped)
+            else ok (generator2, generator2.next_emission.status)
+          let generator4 ←
+            scalar.selective.settle_selective_sender generator3 sender3
+              selective1 parked_status
+          let remove_pause_park ←
+            scalar.selective.should_remove_pause_park
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              } sender3 selective1
+          match before with
+          | none =>
+            ok (core.result.Result.Ok (some
+              {
+                timer_ns := u.armed_deadline_ns,
+                tick_ns := val,
+                dcqcn := dcqcn_transition,
+                record := none,
+                remove_pause_park
+              }),
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              }, sender3, selective1)
+          | some before1 =>
+            let rssv ←
+              roce_selective.RoceSelectiveSenderView.of
+                {
+                  generator4
+                    with
+                    kind := (image.FlowGeneratorKind.Roce sender3)
+                } sender3 selective1
+            let mtr ←
+              scalar.selective.sender_record parent.key node flow
+                roce_selective.RoceSelectiveSenderKind.Timeout false false
+                data_class sender3 selective1 none none none none none before1
+                rssv
+            ok (core.result.Result.Ok (some
+              {
+                timer_ns := u.armed_deadline_ns,
+                tick_ns := val,
+                dcqcn := dcqcn_transition,
+                record := (some mtr),
+                remove_pause_park
+              }),
+              { generator4 with kind := (image.FlowGeneratorKind.Roce sender3)
+              }, sender3, selective1)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r2 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (Option scalar.selective.SelectiveTimeoutResult)
+              (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r2, generator1, sender2, selective1)
+    | core.result.Result.Err _ =>
+      ok (core.result.Result.Err (scalar.ExecutionError.GeneratorTimeOverflow
+        flow), generator, sender1, selective1)
+  else ok (core.result.Result.Ok none, generator, sender, selective)
 
 /-- [days_executor::scalar::source::constant]:
     Source: 'executor/src/scalar/source.rs', lines 15:0-97:1 -/
@@ -15008,7 +20922,7 @@ def scalar.tcp.initial
       packet.id), generator, sourced)
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 0:
-    Source: 'executor/src/scalar.rs', lines 3049:4-3052:5 -/
+    Source: 'executor/src/scalar.rs', lines 3054:4-3057:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop0
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (start : Std.U64)
@@ -15031,7 +20945,7 @@ def scalar.tcp_receive_range_loop0
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 1:
-    Source: 'executor/src/scalar.rs', lines 3056:4-3060:5 -/
+    Source: 'executor/src/scalar.rs', lines 3061:4-3065:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop1
   (ranges : alloc.vec.Vec image.TcpReceiveRange) (index : Std.Usize)
@@ -15055,7 +20969,7 @@ def scalar.tcp_receive_range_loop1
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]: loop 2:
-    Source: 'executor/src/scalar.rs', lines 3070:4-3073:5 -/
+    Source: 'executor/src/scalar.rs', lines 3075:4-3078:5 -/
 @[rust_loop]
 def scalar.tcp_receive_range_loop2
   (ranges : alloc.vec.Vec image.TcpReceiveRange)
@@ -15075,7 +20989,7 @@ def scalar.tcp_receive_range_loop2
 partial_fixpoint
 
 /-- [days_executor::scalar::tcp_receive_range]:
-    Source: 'executor/src/scalar.rs', lines 3040:0-3076:1 -/
+    Source: 'executor/src/scalar.rs', lines 3045:0-3081:1 -/
 def scalar.tcp_receive_range
   (receiver : image.TcpReceiverState) (start : Std.U64) («end» : Std.U64) :
   Result image.TcpReceiverState
@@ -16047,7 +21961,7 @@ def scalar.tcp.acknowledge
         sender)
 
 /-- [days_executor::scalar::apply_generator_feedback]:
-    Source: 'executor/src/scalar.rs', lines 3407:0-3423:1 -/
+    Source: 'executor/src/scalar.rs', lines 3412:0-3428:1 -/
 def scalar.apply_generator_feedback
   (generator : image.FlowGeneratorState) (node : event.NodeId) :
   Result ((core.result.Result image.GeneratorFeedbackAction
@@ -16310,6 +22224,8 @@ def tcp_ledger.acknowledge
       | image.PacketKind.RocePacingTimer => fail panic
       | image.PacketKind.StageNotify => fail panic
       | image.PacketKind.CreditReturn _ => fail panic
+      | image.PacketKind.RoceSelectiveAck _ => fail panic
+      | image.PacketKind.RoceSelectiveNack _ => fail panic
     else ok (core.result.Result.Ok (), unacknowledged)
 
 /-- [days_executor::tcp_ledger::acknowledge_segments]:
@@ -17254,6 +23170,10 @@ def tcp_ledger.seed_segment
   | image.PacketKind.RocePacingTimer => ok (core.result.Result.Ok (), segments)
   | image.PacketKind.StageNotify => ok (core.result.Result.Ok (), segments)
   | image.PacketKind.CreditReturn _ => ok (core.result.Result.Ok (), segments)
+  | image.PacketKind.RoceSelectiveAck _ =>
+    ok (core.result.Result.Ok (), segments)
+  | image.PacketKind.RoceSelectiveNack _ =>
+    ok (core.result.Result.Ok (), segments)
 
 /-- [days_executor::scalar::tcp::record_attempts]: loop 0:
     Source: 'executor/src/scalar/tcp.rs', lines 545:4-550:1 -/
@@ -18469,7 +24389,7 @@ def scalar.wfq.record
       })
 
 /-- [days_executor::scalar::sp_packet]:
-    Source: 'executor/src/scalar.rs', lines 1500:0-1508:1 -/
+    Source: 'executor/src/scalar.rs', lines 1503:0-1511:1 -/
 def scalar.sp_packet
   (node : event.NodeId) (priorities : Slice Std.U64)
   (packet : image.PacketDescriptor) :
@@ -18494,7 +24414,7 @@ def scalar.sp_packet
       (core.convert.FromSame scalar.ExecutionError) residual
 
 /-- [days_executor::scalar::sp_record]:
-    Source: 'executor/src/scalar.rs', lines 1511:0-1534:1 -/
+    Source: 'executor/src/scalar.rs', lines 1514:0-1537:1 -/
 def scalar.sp_record
   (kind : mechanism_trace.SpTransitionKind) (key : event.EventKey)
   (node : event.NodeId) (queue_slot : Std.Usize) (priorities : Slice Std.U64)
@@ -19036,6 +24956,8 @@ def validate.control.frame
   | image.PacketKind.RocePacingTimer => ok (core.result.Result.Ok false)
   | image.PacketKind.StageNotify => ok (core.result.Result.Ok false)
   | image.PacketKind.CreditReturn _ => ok (core.result.Result.Ok false)
+  | image.PacketKind.RoceSelectiveAck _ => ok (core.result.Result.Ok false)
+  | image.PacketKind.RoceSelectiveNack _ => ok (core.result.Result.Ok false)
 
 /-- [days_executor::validate::control::record]:
     Source: 'executor/src/validate/control.rs', lines 302:0-319:1 -/
@@ -19216,7 +25138,7 @@ def validate.credit.valid
   else ok false
 
 /-- [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}::eq]:
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47
+    Source: 'executor/src/validate.rs', lines 1358:38-1358:47
     Visibility: public -/
 def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   (self : validate.PhysicalLocation) (other : validate.PhysicalLocation) :
@@ -19240,7 +25162,7 @@ def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation.eq
   else ok false
 
 /-- Trait implementation: [days_executor::validate::{impl core::cmp::PartialEq<days_executor::validate::PhysicalLocation> for days_executor::validate::PhysicalLocation}]
-    Source: 'executor/src/validate.rs', lines 1357:38-1357:47 -/
+    Source: 'executor/src/validate.rs', lines 1358:38-1358:47 -/
 @[reducible]
 impl_def validate.PhysicalLocation.Insts.CoreCmpPartialEqPhysicalLocation :
   core.cmp.PartialEq validate.PhysicalLocation validate.PhysicalLocation := {
@@ -19764,7 +25686,7 @@ def validate.credit.conservation
       Unit (core.convert.FromSame validate.credit.BalanceError) residual
 
 /-- [days_executor::validate::add_packet_count]:
-    Source: 'executor/src/validate.rs', lines 8011:0-8014:1 -/
+    Source: 'executor/src/validate.rs', lines 8237:0-8240:1 -/
 def validate.add_packet_count
   (total : Std.U64) (count : Std.U64) :
   Result ((core.result.Result Unit validate.CountError) × Std.U64)
@@ -19782,7 +25704,7 @@ def validate.add_packet_count
     ok (r1, total)
 
 /-- [days_executor::validate::{days_executor::validate::PacketPosition}::can_cross]:
-    Source: 'executor/src/validate.rs', lines 5377:4-5380:5 -/
+    Source: 'executor/src/validate.rs', lines 5585:4-5588:5 -/
 def validate.PacketPosition.can_cross
   (self : validate.PacketPosition) (index : Std.Usize) : Result Bool := do
   if self.first_crossing = core.num.Usize.MAX
@@ -20138,6 +26060,8 @@ def validate.source.plain_data (kind : image.PacketKind) : Result Bool := do
   | image.PacketKind.RocePacingTimer => ok false
   | image.PacketKind.StageNotify => ok false
   | image.PacketKind.CreditReturn _ => ok false
+  | image.PacketKind.RoceSelectiveAck _ => ok false
+  | image.PacketKind.RoceSelectiveNack _ => ok false
 
 /-- [days_executor::validate::dcqcn::sender]:
     Source: 'executor/src/validate/dcqcn.rs', lines 132:0-221:1 -/
@@ -21610,7 +27534,7 @@ def validate.pfc.forecast.include
     «class» 0#usize
 
 /-- [days_executor::validate::roce_future_data_max_bytes]:
-    Source: 'executor/src/validate.rs', lines 6929:0-6933:1 -/
+    Source: 'executor/src/validate.rs', lines 7155:0-7159:1 -/
 def validate.roce_future_data_max_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ←
@@ -21715,7 +27639,7 @@ def validate.pfc.forecast.sizes
         else ok (data, 0#u64)
 
 /-- [days_executor::validate::packet_route]:
-    Source: 'executor/src/validate.rs', lines 8551:0-8563:1 -/
+    Source: 'executor/src/validate.rs', lines 8836:0-8850:1 -/
 def validate.packet_route
   (flow : image.FlowDescriptor) (packet_kind : image.PacketKind) :
   Result (Slice event.LinkId)
@@ -21736,9 +27660,13 @@ def validate.packet_route
     ok (Array.to_slice (Std.Array.empty event.LinkId))
   | image.PacketKind.CreditReturn _ =>
     ok (alloc.vec.Vec.deref flow.reverse_route)
+  | image.PacketKind.RoceSelectiveAck _ =>
+    ok (alloc.vec.Vec.deref flow.reverse_route)
+  | image.PacketKind.RoceSelectiveNack _ =>
+    ok (alloc.vec.Vec.deref flow.reverse_route)
 
 /-- [days_executor::validate::{impl core::default::Default for days_executor::validate::PacketPosition}::default]:
-    Source: 'executor/src/validate.rs', lines 5368:4-5373:5
+    Source: 'executor/src/validate.rs', lines 5576:4-5581:5
     Visibility: public -/
 def validate.PacketPosition.Insts.CoreDefaultDefault.default
   : Result validate.PacketPosition := do
@@ -22985,6 +28913,14 @@ def validate.pfc.scope.first_loop
       validate.pfc.scope.first_loop
         coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
         coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RoceSelectiveAck _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
+    | image.PacketKind.RoceSelectiveNack _ =>
+      validate.pfc.scope.first_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst
+        coreopsfunctionFnT2TuplePayloadIdUsizeInst next1 position first
 partial_fixpoint
 
 /-- [days_executor::validate::pfc::scope::first]:
@@ -23220,7 +29156,7 @@ def validate.pfc.scope.strip
   ok (visited = vertices, ready1, degrees1)
 
 /-- [days_executor::validate::pfc_line_rate_bytes]:
-    Source: 'executor/src/validate.rs', lines 2152:0-2167:1
+    Source: 'executor/src/validate.rs', lines 2172:0-2187:1
     Visibility: public -/
 def validate.pfc_line_rate_bytes
   (controlled_rate_bps : Std.U64) (controlled_propagation_ns : Std.U64)
@@ -23340,7 +29276,7 @@ def validate.pfc.count_waiting
     ingress waiting packet bytes 0#usize
 
 /-- [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}::call_once]:
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2201:18-2201:76 -/
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128.call_once
   (c : validate.pfc_required_headroom_bytes.closure) (tupled_args : Std.U128) :
@@ -23350,7 +29286,7 @@ def
   ok (U128.checked_add tupled_args i)
 
 /-- Trait implementation: [days_executor::validate::pfc_required_headroom_bytes::{impl core::ops::function::FnOnce<(u128,), core::option::Option<u128>> for days_executor::validate::pfc_required_headroom_bytes::{closure}<'_0>}]
-    Source: 'executor/src/validate.rs', lines 2181:18-2181:76 -/
+    Source: 'executor/src/validate.rs', lines 2201:18-2201:76 -/
 @[reducible]
 def
   validate.pfc_required_headroom_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleU128OptionU128
@@ -23361,7 +29297,7 @@ def
 }
 
 /-- [days_executor::validate::pfc_required_headroom_bytes]:
-    Source: 'executor/src/validate.rs', lines 2172:0-2183:1
+    Source: 'executor/src/validate.rs', lines 2192:0-2203:1
     Visibility: public -/
 def validate.pfc_required_headroom_bytes
   (maximum_frame_bytes : Std.U64) (line_rate_bytes : Std.U128) :
@@ -24091,7 +30027,7 @@ def validate.qp.remaining
       ok (core.result.Result.Ok i5)
 
 /-- [days_executor::validate::roce_boundary]:
-    Source: 'executor/src/validate.rs', lines 2222:0-2224:1 -/
+    Source: 'executor/src/validate.rs', lines 2294:0-2296:1 -/
 def validate.roce_boundary
   (psn : Std.U64) (mtu_bytes : Std.U64) (total_bytes : Std.U64) :
   Result Bool
@@ -24322,6 +30258,8 @@ def validate.qp.token
         | image.PacketKind.RocePacingTimer => ok true
         | image.PacketKind.StageNotify => ok false
         | image.PacketKind.CreditReturn _ => ok false
+        | image.PacketKind.RoceSelectiveAck _ => ok false
+        | image.PacketKind.RoceSelectiveNack _ => ok false
       if b1
       then
         if packet.size_bytes != 0#u64
@@ -24605,7 +30543,7 @@ def validate.qp.stopped
       else ok (core.result.Result.Ok ())
 
 /-- [days_executor::validate::ticks_from]:
-    Source: 'executor/src/validate.rs', lines 6808:0-6813:1 -/
+    Source: 'executor/src/validate.rs', lines 7016:0-7021:1 -/
 def validate.ticks_from
   (start : Std.U64) (stop : Std.U64) (interval : Std.U64) :
   Result Std.U128
@@ -24622,7 +30560,7 @@ def validate.ticks_from
       i2 + 1#u128
 
 /-- [days_executor::validate::roce_grid_ticks]:
-    Source: 'executor/src/validate.rs', lines 6792:0-6805:1 -/
+    Source: 'executor/src/validate.rs', lines 7000:0-7013:1 -/
 def validate.roce_grid_ticks
   (stop : Std.U64) (generator : image.FlowGeneratorState)
   (roce : image.RoceGenerator) :
@@ -25290,6 +31228,1593 @@ def validate.qp.packet
     | image.PacketKind.RocePacingTimer => ok (core.result.Result.Ok ())
     | image.PacketKind.StageNotify => ok (core.result.Result.Ok ())
     | image.PacketKind.CreditReturn _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.RoceSelectiveAck _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.RoceSelectiveNack _ => ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::state_status]:
+    Source: 'executor/src/validate/selective.rs', lines 127:0-175:1 -/
+def validate.selective.state_status
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (total_pkts : Std.U64)
+  :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  let b ←
+    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+      generator.next_emission.status image.GeneratorStatus.Finished
+  if b != (selective.una_ord = total_pkts)
+  then ok (core.result.Result.Err validate.qp.SenderRefusal.Completion)
+  else
+    if selective.exhausted
+    then
+      if selective.pending_repair_count != 0#u32
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "exhausted selective sender has active repairs, timer, window park, or completed transfer")))
+      else
+        if selective.active_timer_generation != 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "exhausted selective sender has active repairs, timer, window park, or completed transfer")))
+        else
+          if sender.rto_deadline_ns != 0#u64
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "exhausted selective sender has active repairs, timer, window park, or completed transfer")))
+          else
+            if sender.window_parked
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "exhausted selective sender has active repairs, timer, window park, or completed transfer")))
+            else
+              if selective.una_ord >= total_pkts
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "exhausted selective sender has active repairs, timer, window park, or completed transfer")))
+              else
+                let expected_status ←
+                  if sender.pacer_armed
+                  then ok image.GeneratorStatus.Blocked
+                  else ok image.GeneratorStatus.Stopped
+                let b1 ←
+                  core.cmp.PartialEq.ne.trait_default
+                    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                    generator.next_emission.status expected_status
+                if b1
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "exhausted selective sender status disagrees with pacer state")))
+                else
+                  if sender.variable_window
+                  then
+                    if sender.window_bytes = 0#u64
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "has a variable window without a window")))
+                    else
+                      if sender.window_parked
+                      then
+                        if sender.pacer_armed
+                        then
+                          ok (core.result.Result.Err
+                            (validate.qp.SenderRefusal.Invalid (toStr
+                            "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                        else
+                          if selective.exhausted
+                          then
+                            ok (core.result.Result.Err
+                              (validate.qp.SenderRefusal.Invalid (toStr
+                              "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                          else
+                            let b2 ←
+                              core.cmp.PartialEq.ne.trait_default
+                                image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                                generator.next_emission.status
+                                image.GeneratorStatus.Blocked
+                            if b2
+                            then
+                              ok (core.result.Result.Err
+                                (validate.qp.SenderRefusal.Invalid (toStr
+                                "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                            else
+                              if selective.pending_repair_count != 0#u32
+                              then
+                                ok (core.result.Result.Err
+                                  (validate.qp.SenderRefusal.Invalid (toStr
+                                  "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                              else
+                                if selective.high_ord >= total_pkts
+                                then
+                                  ok (core.result.Result.Err
+                                    (validate.qp.SenderRefusal.Invalid (toStr
+                                    "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                                else
+                                  if selective.una_ord >= selective.high_ord
+                                  then
+                                    ok (core.result.Result.Err
+                                      (validate.qp.SenderRefusal.Invalid (toStr
+                                      "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                                  else ok (core.result.Result.Ok ())
+                      else ok (core.result.Result.Ok ())
+                  else
+                    if sender.window_parked
+                    then
+                      if sender.pacer_armed
+                      then
+                        ok (core.result.Result.Err
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                      else
+                        if selective.exhausted
+                        then
+                          ok (core.result.Result.Err
+                            (validate.qp.SenderRefusal.Invalid (toStr
+                            "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                        else
+                          let b2 ←
+                            core.cmp.PartialEq.ne.trait_default
+                              image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                              generator.next_emission.status
+                              image.GeneratorStatus.Blocked
+                          if b2
+                          then
+                            ok (core.result.Result.Err
+                              (validate.qp.SenderRefusal.Invalid (toStr
+                              "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                          else
+                            if selective.pending_repair_count != 0#u32
+                            then
+                              ok (core.result.Result.Err
+                                (validate.qp.SenderRefusal.Invalid (toStr
+                                "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                            else
+                              if selective.high_ord >= total_pkts
+                              then
+                                ok (core.result.Result.Err
+                                  (validate.qp.SenderRefusal.Invalid (toStr
+                                  "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                              else
+                                if selective.una_ord >= selective.high_ord
+                                then
+                                  ok (core.result.Result.Err
+                                    (validate.qp.SenderRefusal.Invalid (toStr
+                                    "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                                else ok (core.result.Result.Ok ())
+                    else ok (core.result.Result.Ok ())
+    else
+      if sender.variable_window
+      then
+        if sender.window_bytes = 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "has a variable window without a window")))
+        else
+          if sender.window_parked
+          then
+            if sender.pacer_armed
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+            else
+              if selective.exhausted
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+              else
+                let b1 ←
+                  core.cmp.PartialEq.ne.trait_default
+                    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                    generator.next_emission.status
+                    image.GeneratorStatus.Blocked
+                if b1
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                else
+                  if selective.pending_repair_count != 0#u32
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                  else
+                    if selective.high_ord >= total_pkts
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                    else
+                      if selective.una_ord >= selective.high_ord
+                      then
+                        ok (core.result.Result.Err
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                      else ok (core.result.Result.Ok ())
+          else ok (core.result.Result.Ok ())
+      else
+        if sender.window_parked
+        then
+          if sender.pacer_armed
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+          else
+            if selective.exhausted
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+            else
+              let b1 ←
+                core.cmp.PartialEq.ne.trait_default
+                  image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                  generator.next_emission.status image.GeneratorStatus.Blocked
+              if b1
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+              else
+                if selective.pending_repair_count != 0#u32
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                else
+                  if selective.high_ord >= total_pkts
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                  else
+                    if selective.una_ord >= selective.high_ord
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "selective sender is window-parked without a parked Blocked pacer or fresh in-flight work")))
+                    else ok (core.result.Result.Ok ())
+        else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::state]:
+    Source: 'executor/src/validate/selective.rs', lines 20:0-125:1 -/
+def validate.selective.state
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  if sender.pacer.pacing_interval_ns = 0#u64
+  then
+    ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+      "needs a positive pacing interval, MTU and total")))
+  else
+    if sender.pacer.mtu_bytes = 0#u64
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "needs a positive pacing interval, MTU and total")))
+    else
+      if sender.pacer.total_bytes = 0#u64
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "needs a positive pacing interval, MTU and total")))
+      else
+        let i ← lift (core.convert.num.FromU64U32.from core.num.U32.MAX)
+        if sender.pacer.mtu_bytes > i
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "needs an MTU of at most 4294967295 bytes")))
+        else
+          if sender.rto_ns = 0#u64
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "selective recovery requires a positive retransmit_timeout_ns")))
+          else
+            if selective.reorder_packets = 0#u32
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "selective recovery reorder_packets must be in 1..=32640")))
+            else
+              if selective.reorder_packets > roce_selective.MAX_REORDER_PACKETS
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "selective recovery reorder_packets must be in 1..=32640")))
+              else
+                if selective.retry_limit = 0#u32
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr "selective recovery retry_limit must be positive")))
+                else
+                  let words ←
+                    roce_selective.bitmap_words selective.reorder_packets
+                  let i1 := Slice.len selective.acked
+                  if i1 != words
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "selective recovery bitmap length disagrees with reorder_packets")))
+                  else
+                    let i2 := Slice.len selective.pending_repairs
+                    if i2 != words
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "selective recovery bitmap length disagrees with reorder_packets")))
+                    else
+                      let total_pkts ←
+                        roce_selective.total_packets sender.pacer.mtu_bytes
+                          sender.pacer.total_bytes
+                      if selective.una_ord > selective.high_ord
+                      then
+                        ok (core.result.Result.Err
+                          validate.qp.SenderRefusal.Sequence)
+                      else
+                        if selective.high_ord > total_pkts
+                        then
+                          ok (core.result.Result.Err
+                            validate.qp.SenderRefusal.Sequence)
+                        else
+                          let i3 ← selective.high_ord - selective.una_ord
+                          let i4 ←
+                            lift (core.convert.num.FromU64U32.from
+                              selective.reorder_packets)
+                          if i3 > i4
+                          then
+                            ok (core.result.Result.Err
+                              validate.qp.SenderRefusal.Sequence)
+                          else
+                            let expected_snd_una ←
+                              roce_selective.frontier_bytes
+                                sender.pacer.mtu_bytes sender.pacer.total_bytes
+                                selective.una_ord
+                            let expected_high ←
+                              roce_selective.frontier_bytes
+                                sender.pacer.mtu_bytes sender.pacer.total_bytes
+                                selective.high_ord
+                            if sender.snd_una != expected_snd_una
+                            then
+                              ok (core.result.Result.Err
+                                validate.qp.SenderRefusal.Sequence)
+                            else
+                              if sender.next_psn != expected_high
+                              then
+                                ok (core.result.Result.Err
+                                  validate.qp.SenderRefusal.Sequence)
+                              else
+                                if generator.bytes_emitted != expected_high
+                                then
+                                  ok (core.result.Result.Err
+                                    validate.qp.SenderRefusal.Sequence)
+                                else
+                                  if generator.packets_emitted !=
+                                    selective.high_ord
+                                  then
+                                    ok (core.result.Result.Err
+                                      validate.qp.SenderRefusal.Sequence)
+                                  else
+                                    let b :=
+                                      core.option.Option.is_some
+                                        selective.first_send_time_ns
+                                    if b != (selective.high_ord > 0#u64)
+                                    then
+                                      ok (core.result.Result.Err
+                                        (validate.qp.SenderRefusal.Invalid
+                                        (toStr
+                                        "selective recovery first_send_time_ns disagrees with high_ord")))
+                                    else
+                                      let outstanding ←
+                                        expected_high - expected_snd_una
+                                      if generator.feedback.outstanding_bytes
+                                        != outstanding
+                                      then
+                                        ok (core.result.Result.Err
+                                          (validate.qp.SenderRefusal.Invalid
+                                          (toStr
+                                          "feedback mirrors disagree with its outstanding bytes")))
+                                      else
+                                        if
+                                          generator.feedback.unacknowledged_bytes
+                                          != outstanding
+                                        then
+                                          ok (core.result.Result.Err
+                                            (validate.qp.SenderRefusal.Invalid
+                                            (toStr
+                                            "feedback mirrors disagree with its outstanding bytes")))
+                                        else
+                                          let acked_lo ←
+                                            if selective.una_ord <
+                                              selective.high_ord
+                                            then selective.una_ord + 1#u64
+                                            else ok selective.una_ord
+                                          let b1 ←
+                                            roce_selective.ring_zero_outside
+                                              selective.acked acked_lo
+                                              selective.high_ord
+                                          if b1
+                                          then
+                                            let b2 ←
+                                              roce_selective.ring_zero_outside
+                                                selective.pending_repairs
+                                                selective.una_ord
+                                                selective.high_ord
+                                            if b2
+                                            then
+                                              let b3 ←
+                                                roce_selective.bitmaps_disjoint
+                                                  selective.acked
+                                                  selective.pending_repairs
+                                              if b3
+                                              then
+                                                let i5 ←
+                                                  roce_selective.bitmap_popcount
+                                                    selective.pending_repairs
+                                                if i5 !=
+                                                  selective.pending_repair_count
+                                                then
+                                                  ok (core.result.Result.Err
+                                                    (validate.qp.SenderRefusal.Invalid
+                                                    (toStr
+                                                    "selective recovery pending_repair_count disagrees with bitmap popcount")))
+                                                else
+                                                  if selective.repair_cursor <
+                                                    selective.una_ord
+                                                  then
+                                                    ok (core.result.Result.Err
+                                                      (validate.qp.SenderRefusal.Invalid
+                                                      (toStr
+                                                      "selective recovery repair_cursor lies outside [una_ord, high_ord]")))
+                                                  else
+                                                    if selective.repair_cursor
+                                                      > selective.high_ord
+                                                    then
+                                                      ok
+                                                        (core.result.Result.Err
+                                                        (validate.qp.SenderRefusal.Invalid
+                                                        (toStr
+                                                        "selective recovery repair_cursor lies outside [una_ord, high_ord]")))
+                                                    else
+                                                      if
+                                                        selective.pending_repair_count
+                                                        = 0#u32
+                                                      then
+                                                        if
+                                                          selective.repair_cursor
+                                                          != selective.una_ord
+                                                        then
+                                                          ok
+                                                            (core.result.Result.Err
+                                                            (validate.qp.SenderRefusal.Invalid
+                                                            (toStr
+                                                            "selective recovery repair_cursor must equal una_ord when no repairs are queued")))
+                                                        else
+                                                          if
+                                                            selective.retry_count
+                                                            >
+                                                            selective.retry_limit
+                                                          then
+                                                            ok
+                                                              (core.result.Result.Err
+                                                              (validate.qp.SenderRefusal.Invalid
+                                                              (toStr
+                                                              "selective recovery retry_count exceeds retry_limit")))
+                                                          else
+                                                            validate.selective.state_status
+                                                              generator sender
+                                                              selective
+                                                              total_pkts
+                                                      else
+                                                        if
+                                                          selective.retry_count
+                                                          >
+                                                          selective.retry_limit
+                                                        then
+                                                          ok
+                                                            (core.result.Result.Err
+                                                            (validate.qp.SenderRefusal.Invalid
+                                                            (toStr
+                                                            "selective recovery retry_count exceeds retry_limit")))
+                                                        else
+                                                          validate.selective.state_status
+                                                            generator sender
+                                                            selective
+                                                            total_pkts
+                                              else
+                                                ok (core.result.Result.Err
+                                                  (validate.qp.SenderRefusal.Invalid
+                                                  (toStr
+                                                  "selective recovery acked and pending_repairs bitmaps overlap")))
+                                            else
+                                              ok (core.result.Result.Err
+                                                (validate.qp.SenderRefusal.Invalid
+                                                (toStr
+                                                "selective recovery pending_repairs bitmap has bits set outside [una_ord, high_ord)")))
+                                          else
+                                            ok (core.result.Result.Err
+                                              (validate.qp.SenderRefusal.Invalid
+                                              (toStr
+                                              "selective recovery acked bitmap has bits set outside (una_ord, high_ord)")))
+
+/-- [days_executor::validate::selective::token]:
+    Source: 'executor/src/validate/selective.rs', lines 177:0-196:1 -/
+def validate.selective.token
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (resident : Option image.PacketDescriptor) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  match resident with
+  | none =>
+    ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+      "names a missing timer token")))
+  | some packet =>
+    let b ←
+      core.cmp.PartialEq.ne.trait_default
+        event.FlowId.Insts.CoreCmpPartialEqFlowId packet.flow generator.flow
+    if b
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "timer token is inconsistent")))
+    else
+      let b1 ←
+        match packet.kind with
+        | image.PacketKind.Data => ok false
+        | image.PacketKind.Feedback => ok false
+        | image.PacketKind.TcpData _ => ok false
+        | image.PacketKind.TcpAck _ => ok false
+        | image.PacketKind.Pfc _ => ok false
+        | image.PacketKind.DcqcnCnp _ => ok false
+        | image.PacketKind.RoceData _ => ok false
+        | image.PacketKind.RoceAck _ => ok false
+        | image.PacketKind.RoceNack _ => ok false
+        | image.PacketKind.RocePacingTimer => ok true
+        | image.PacketKind.StageNotify => ok false
+        | image.PacketKind.CreditReturn _ => ok false
+        | image.PacketKind.RoceSelectiveAck _ => ok false
+        | image.PacketKind.RoceSelectiveNack _ => ok false
+      if b1
+      then
+        if packet.size_bytes != 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "timer token is inconsistent")))
+        else
+          if packet.ecn_marked
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr "timer token is inconsistent")))
+          else
+            let b2 ←
+              core.cmp.PartialEq.ne.trait_default
+                event.PayloadId.Insts.CoreCmpPartialEqPayloadId
+                generator.next_emission.payload sender.pacing_timer_payload
+            if b2
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr "pacing token is not its scheduled payload")))
+            else ok (core.result.Result.Ok ())
+      else
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "timer token is inconsistent")))
+
+/-- [days_executor::validate::selective::schedule]:
+    Source: 'executor/src/validate/selective.rs', lines 199:0-257:1 -/
+def validate.selective.schedule
+  {T0 : Type _} (coreopsfunctionFnOnceT0TupleBoolInst :
+  core.ops.function.FnOnce T0 Unit Bool) (generator : image.FlowGeneratorState)
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (gated : Bool)
+  (ticks : Std.Usize) (blocked : T0) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  let on_grid ←
+    if generator.next_emission.departure_time_ns >=
+      sender.pacer.first_pacing_time_ns
+    then
+      do
+      let i ←
+        generator.next_emission.departure_time_ns -
+          sender.pacer.first_pacing_time_ns
+      let i1 ← i % sender.pacer.pacing_interval_ns
+      ok (i1 = 0#u64)
+    else ok false
+  if sender.pacer_armed
+  then
+    if ticks != 1#usize
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "armed pacer has no pending on-grid tick")))
+    else
+      if on_grid
+      then
+        let b ←
+          image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+            generator.next_emission.status image.GeneratorStatus.Stopped
+        if b
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "armed pacer has a stopped status")))
+        else
+          let b1 ← roce_selective.is_complete sender selective
+          if b1
+          then ok (core.result.Result.Ok ())
+          else
+            let b2 ← roce_selective.has_send_work sender selective
+            if b2
+            then
+              let i ←
+                lift (core.convert.num.FromU128U64.from
+                  sender.controller.current_rate_bps)
+              let i1 ←
+                lift (core.convert.num.FromU128U64.from
+                  sender.pacer.pacing_interval_ns)
+              let tick ← i * i1
+              let o ← lift (U128.checked_add sender.pacer.credit_quanta tick)
+              let b3 := core.option.Option.is_none o
+              if b3
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr "pacing credit exceeds u128")))
+              else
+                let gs ←
+                  roce_selective.selective_armed_status sender selective
+                let b4 ←
+                  core.cmp.PartialEq.ne.trait_default
+                    image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                    generator.next_emission.status gs
+                if b4
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "selective pacer status disagrees with its next-tick credit")))
+                else ok (core.result.Result.Ok ())
+            else
+              let gs ← roce_selective.selective_armed_status sender selective
+              let b3 ←
+                core.cmp.PartialEq.ne.trait_default
+                  image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                  generator.next_emission.status gs
+              if b3
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "selective pacer status disagrees with its next-tick credit")))
+              else ok (core.result.Result.Ok ())
+      else
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "armed pacer has no pending on-grid tick")))
+  else
+    if ticks != 0#usize
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "parked pacer owns a pending tick")))
+    else
+      let b ←
+        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+          generator.next_emission.status image.GeneratorStatus.Scheduled
+      if b
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "parked pacer is Scheduled")))
+      else
+        if sender.window_parked
+        then
+          if on_grid
+          then
+            let b1 ←
+              image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+                generator.next_emission.status image.GeneratorStatus.Blocked
+            if b1
+            then
+              let b2 ← roce_selective.has_send_work sender selective
+              if b2
+              then
+                if gated
+                then ok (core.result.Result.Ok ())
+                else
+                  if sender.window_parked
+                  then ok (core.result.Result.Ok ())
+                  else
+                    let b3 ←
+                      coreopsfunctionFnOnceT0TupleBoolInst.call_once blocked ()
+                    if b3
+                    then ok (core.result.Result.Ok ())
+                    else
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "parked selective pacer has packets left to send")))
+              else ok (core.result.Result.Ok ())
+            else ok (core.result.Result.Ok ())
+          else
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "stopped or window-parked selective pacer departure is not on its pacing grid")))
+        else
+          if selective.exhausted
+          then
+            let b1 ←
+              image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+                generator.next_emission.status image.GeneratorStatus.Blocked
+            if b1
+            then
+              let b2 ← roce_selective.has_send_work sender selective
+              if b2
+              then
+                if gated
+                then ok (core.result.Result.Ok ())
+                else
+                  if sender.window_parked
+                  then ok (core.result.Result.Ok ())
+                  else
+                    let b3 ←
+                      coreopsfunctionFnOnceT0TupleBoolInst.call_once blocked ()
+                    if b3
+                    then ok (core.result.Result.Ok ())
+                    else
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "parked selective pacer has packets left to send")))
+              else ok (core.result.Result.Ok ())
+            else ok (core.result.Result.Ok ())
+          else
+            let b1 ←
+              image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+                generator.next_emission.status image.GeneratorStatus.Stopped
+            if b1
+            then
+              if on_grid
+              then
+                let b2 ←
+                  image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+                    generator.next_emission.status
+                    image.GeneratorStatus.Blocked
+                if b2
+                then
+                  let b3 ← roce_selective.has_send_work sender selective
+                  if b3
+                  then
+                    if gated
+                    then ok (core.result.Result.Ok ())
+                    else
+                      if sender.window_parked
+                      then ok (core.result.Result.Ok ())
+                      else
+                        let b4 ←
+                          coreopsfunctionFnOnceT0TupleBoolInst.call_once
+                            blocked ()
+                        if b4
+                        then ok (core.result.Result.Ok ())
+                        else
+                          ok (core.result.Result.Err
+                            (validate.qp.SenderRefusal.Invalid (toStr
+                            "parked selective pacer has packets left to send")))
+                  else ok (core.result.Result.Ok ())
+                else ok (core.result.Result.Ok ())
+              else
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "stopped or window-parked selective pacer departure is not on its pacing grid")))
+            else
+              let b2 ←
+                image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+                  generator.next_emission.status image.GeneratorStatus.Blocked
+              if b2
+              then
+                let b3 ← roce_selective.has_send_work sender selective
+                if b3
+                then
+                  if gated
+                  then ok (core.result.Result.Ok ())
+                  else
+                    if sender.window_parked
+                    then ok (core.result.Result.Ok ())
+                    else
+                      let b4 ←
+                        coreopsfunctionFnOnceT0TupleBoolInst.call_once blocked
+                          ()
+                      if b4
+                      then ok (core.result.Result.Ok ())
+                      else
+                        ok (core.result.Result.Err
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "parked selective pacer has packets left to send")))
+                else ok (core.result.Result.Ok ())
+              else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::stopped]:
+    Source: 'executor/src/validate/selective.rs', lines 259:0-284:1 -/
+def validate.selective.stopped
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (stop : Std.U64)
+  (first : Option Std.U64) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  if selective.exhausted
+  then ok (core.result.Result.Ok ())
+  else
+    let stopped ←
+      image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq
+        generator.next_emission.status image.GeneratorStatus.Stopped
+    if stopped
+    then
+      if generator.next_emission.departure_time_ns <= stop
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "is Stopped at or before the stop time")))
+      else
+        if stopped
+        then
+          if generator.next_emission.departure_time_ns > stop
+          then
+            match first with
+            | none => ok (core.result.Result.Ok ())
+            | some first1 =>
+              let o ← roce.restart_time_ns sender first1
+              let r ←
+                core.option.Option.ok_or o (validate.qp.SenderRefusal.Invalid
+                  (toStr "cannot represent its next pacing tick"))
+              let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+              match cf with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                if val <= stop
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "can be Stopped with a pacing tick still reachable")))
+                else ok (core.result.Result.Ok ())
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                  residual
+          else ok (core.result.Result.Ok ())
+        else
+          if sender.window_parked
+          then
+            if generator.next_emission.departure_time_ns > stop
+            then
+              match first with
+              | none => ok (core.result.Result.Ok ())
+              | some first1 =>
+                let o ← roce.restart_time_ns sender first1
+                let r ←
+                  core.option.Option.ok_or o (validate.qp.SenderRefusal.Invalid
+                    (toStr "cannot represent its next pacing tick"))
+                let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+                match cf with
+                | core.ops.control_flow.ControlFlow.Continue val =>
+                  if val <= stop
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "can be Stopped with a pacing tick still reachable")))
+                  else ok (core.result.Result.Ok ())
+                | core.ops.control_flow.ControlFlow.Break residual =>
+                  core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                    Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                    residual
+            else ok (core.result.Result.Ok ())
+          else ok (core.result.Result.Ok ())
+    else
+      if stopped
+      then
+        if generator.next_emission.departure_time_ns > stop
+        then
+          match first with
+          | none => ok (core.result.Result.Ok ())
+          | some first1 =>
+            let o ← roce.restart_time_ns sender first1
+            let r ←
+              core.option.Option.ok_or o (validate.qp.SenderRefusal.Invalid
+                (toStr "cannot represent its next pacing tick"))
+            let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+            match cf with
+            | core.ops.control_flow.ControlFlow.Continue val =>
+              if val <= stop
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr "can be Stopped with a pacing tick still reachable")))
+              else ok (core.result.Result.Ok ())
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+        else ok (core.result.Result.Ok ())
+      else
+        if sender.window_parked
+        then
+          if generator.next_emission.departure_time_ns > stop
+          then
+            match first with
+            | none => ok (core.result.Result.Ok ())
+            | some first1 =>
+              let o ← roce.restart_time_ns sender first1
+              let r ←
+                core.option.Option.ok_or o (validate.qp.SenderRefusal.Invalid
+                  (toStr "cannot represent its next pacing tick"))
+              let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+              match cf with
+              | core.ops.control_flow.ControlFlow.Continue val =>
+                if val <= stop
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "can be Stopped with a pacing tick still reachable")))
+                else ok (core.result.Result.Ok ())
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                  residual
+          else ok (core.result.Result.Ok ())
+        else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::credit_room]:
+    Source: 'executor/src/validate/selective.rs', lines 286:0-293:1 -/
+def validate.selective.credit_room
+  (sender : image.RoceGenerator) (ticks : Std.U64) : Result Bool := do
+  let i ←
+    lift (core.convert.num.FromU128U64.from
+      sender.controller.config.maximum_rate_bps)
+  let i1 ←
+    lift (core.convert.num.FromU128U64.from sender.pacer.pacing_interval_ns)
+  let tick ← i * i1
+  let i2 ← lift (core.convert.num.FromU128U64.from ticks)
+  let o ← lift (U128.checked_mul tick i2)
+  match o with
+  | none => ok false
+  | some total =>
+    let o1 ← lift (U128.checked_add total sender.pacer.credit_quanta)
+    ok (core.option.Option.is_some o1)
+
+/-- [days_executor::validate::selective::timeout]:
+    Source: 'executor/src/validate/selective.rs', lines 295:0-317:1 -/
+def validate.selective.timeout
+  {T0 : Type _} (coreopsfunctionFnOnceT0TupleU64Inst : core.ops.function.FnOnce
+  T0 Unit Std.U64) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (count : Std.U64)
+  (at_deadline : T0) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  if selective.exhausted
+  then
+    if count != 0#u64
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "selective sender owns a retransmission timer while none is armed")))
+    else
+      if sender.rto_deadline_ns != 0#u64
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "selective sender owns a retransmission timer while none is armed")))
+      else
+        if selective.active_timer_generation != 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "selective sender owns a retransmission timer while none is armed")))
+        else ok (core.result.Result.Ok ())
+  else
+    if selective.una_ord >= selective.high_ord
+    then
+      if count != 0#u64
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "selective sender owns a retransmission timer while none is armed")))
+      else
+        if sender.rto_deadline_ns != 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "selective sender owns a retransmission timer while none is armed")))
+        else
+          if selective.active_timer_generation != 0#u64
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "selective sender owns a retransmission timer while none is armed")))
+          else ok (core.result.Result.Ok ())
+    else
+      if selective.active_timer_generation = 0#u64
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "armed selective retransmission timer has no matching single generation-tagged event")))
+      else
+        if selective.active_timer_generation != selective.timer_generation
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "armed selective retransmission timer has no matching single generation-tagged event")))
+        else
+          if count != 1#u64
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "armed selective retransmission timer has no matching single generation-tagged event")))
+          else
+            let i ←
+              coreopsfunctionFnOnceT0TupleU64Inst.call_once at_deadline ()
+            if i != 1#u64
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "armed selective retransmission timer has no matching single generation-tagged event")))
+            else ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::unreleased]:
+    Source: 'executor/src/validate/selective.rs', lines 319:0-354:1 -/
+def validate.selective.unreleased
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  if generator.packets_emitted != 0#u64
+  then
+    ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+      "collective stage is dependency-blocked after its selective sending state changed")))
+  else
+    if generator.bytes_emitted != 0#u64
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "collective stage is dependency-blocked after its selective sending state changed")))
+    else
+      if generator.feedback.arrivals != 0#u64
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "collective stage is dependency-blocked after its selective sending state changed")))
+      else
+        if sender.next_psn != 0#u64
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "collective stage is dependency-blocked after its selective sending state changed")))
+        else
+          if sender.snd_una != 0#u64
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr
+              "collective stage is dependency-blocked after its selective sending state changed")))
+          else
+            if sender.rto_deadline_ns != 0#u64
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr
+                "collective stage is dependency-blocked after its selective sending state changed")))
+            else
+              if sender.pacer.credit_quanta != 0#u128
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "collective stage is dependency-blocked after its selective sending state changed")))
+              else
+                if sender.pacer_armed
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "collective stage is dependency-blocked after its selective sending state changed")))
+                else
+                  if sender.window_parked
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "collective stage is dependency-blocked after its selective sending state changed")))
+                  else
+                    let b ←
+                      core.cmp.PartialEq.ne.trait_default
+                        image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus
+                        generator.next_emission.status
+                        image.GeneratorStatus.Blocked
+                    if b
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "collective stage is dependency-blocked after its selective sending state changed")))
+                    else
+                      if generator.next_emission.departure_time_ns != 0#u64
+                      then
+                        ok (core.result.Result.Err
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "collective stage is dependency-blocked after its selective sending state changed")))
+                      else
+                        if sender.pacer.first_pacing_time_ns != 0#u64
+                        then
+                          ok (core.result.Result.Err
+                            (validate.qp.SenderRefusal.Invalid (toStr
+                            "collective stage is dependency-blocked after its selective sending state changed")))
+                        else
+                          let dc ←
+                            dcqcn.DcqcnController.pristine
+                              sender.controller.config
+                          let b1 ←
+                            core.cmp.PartialEq.ne.trait_default
+                              dcqcn.DcqcnController.Insts.CoreCmpPartialEqDcqcnController
+                              sender.controller dc
+                          if b1
+                          then
+                            ok (core.result.Result.Err
+                              (validate.qp.SenderRefusal.Invalid (toStr
+                              "collective stage is dependency-blocked after its selective sending state changed")))
+                          else
+                            if selective.una_ord != 0#u64
+                            then
+                              ok (core.result.Result.Err
+                                (validate.qp.SenderRefusal.Invalid (toStr
+                                "collective stage is dependency-blocked after its selective sending state changed")))
+                            else
+                              if selective.high_ord != 0#u64
+                              then
+                                ok (core.result.Result.Err
+                                  (validate.qp.SenderRefusal.Invalid (toStr
+                                  "collective stage is dependency-blocked after its selective sending state changed")))
+                              else
+                                if selective.pending_repair_count != 0#u32
+                                then
+                                  ok (core.result.Result.Err
+                                    (validate.qp.SenderRefusal.Invalid (toStr
+                                    "collective stage is dependency-blocked after its selective sending state changed")))
+                                else
+                                  if selective.repair_cursor != 0#u64
+                                  then
+                                    ok (core.result.Result.Err
+                                      (validate.qp.SenderRefusal.Invalid (toStr
+                                      "collective stage is dependency-blocked after its selective sending state changed")))
+                                  else
+                                    if selective.timer_generation != 0#u64
+                                    then
+                                      ok (core.result.Result.Err
+                                        (validate.qp.SenderRefusal.Invalid
+                                        (toStr
+                                        "collective stage is dependency-blocked after its selective sending state changed")))
+                                    else
+                                      if selective.active_timer_generation !=
+                                        0#u64
+                                      then
+                                        ok (core.result.Result.Err
+                                          (validate.qp.SenderRefusal.Invalid
+                                          (toStr
+                                          "collective stage is dependency-blocked after its selective sending state changed")))
+                                      else
+                                        if selective.retry_count != 0#u32
+                                        then
+                                          ok (core.result.Result.Err
+                                            (validate.qp.SenderRefusal.Invalid
+                                            (toStr
+                                            "collective stage is dependency-blocked after its selective sending state changed")))
+                                        else
+                                          if selective.exhausted
+                                          then
+                                            ok (core.result.Result.Err
+                                              (validate.qp.SenderRefusal.Invalid
+                                              (toStr
+                                              "collective stage is dependency-blocked after its selective sending state changed")))
+                                          else
+                                            let b2 :=
+                                              core.option.Option.is_some
+                                                selective.first_send_time_ns
+                                            if b2
+                                            then
+                                              ok (core.result.Result.Err
+                                                (validate.qp.SenderRefusal.Invalid
+                                                (toStr
+                                                "collective stage is dependency-blocked after its selective sending state changed")))
+                                            else
+                                              let i ←
+                                                roce_selective.bitmap_popcount
+                                                  selective.acked
+                                              if i != 0#u32
+                                              then
+                                                ok (core.result.Result.Err
+                                                  (validate.qp.SenderRefusal.Invalid
+                                                  (toStr
+                                                  "collective stage is dependency-blocked after its selective sending state changed")))
+                                              else
+                                                let i1 ←
+                                                  roce_selective.bitmap_popcount
+                                                    selective.pending_repairs
+                                                if i1 != 0#u32
+                                                then
+                                                  ok (core.result.Result.Err
+                                                    (validate.qp.SenderRefusal.Invalid
+                                                    (toStr
+                                                    "collective stage is dependency-blocked after its selective sending state changed")))
+                                                else
+                                                  ok (core.result.Result.Ok ())
+
+/-- [days_executor::validate::selective::receiver]:
+    Source: 'executor/src/validate/selective.rs', lines 356:0-395:1 -/
+def validate.selective.receiver
+  (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (peer : roce_selective.RoceSelectiveReceiverState) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  let total_pkts ←
+    roce_selective.total_packets sender.pacer.mtu_bytes
+      sender.pacer.total_bytes
+  if peer.total_bytes != sender.pacer.total_bytes
+  then
+    ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+      "selective receiver state disagrees with its sender")))
+  else
+    if peer.mtu_bytes != sender.pacer.mtu_bytes
+    then
+      ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+        "selective receiver state disagrees with its sender")))
+    else
+      if peer.reorder_packets != selective.reorder_packets
+      then
+        ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+          "selective receiver state disagrees with its sender")))
+      else
+        if peer.ack_size_bytes < roce_selective.MIN_SELECTIVE_ACK_SIZE_BYTES
+        then
+          ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid (toStr
+            "selective receiver state disagrees with its sender")))
+        else
+          let i := Slice.len peer.received
+          let i1 ← roce_selective.bitmap_words peer.reorder_packets
+          if i != i1
+          then
+            ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+              (toStr "selective receiver state disagrees with its sender")))
+          else
+            if peer.expected_ord > peer.high_ord
+            then
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr "selective receiver state disagrees with its sender")))
+            else
+              if peer.high_ord > total_pkts
+              then
+                ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                  (toStr
+                  "selective receiver state disagrees with its sender")))
+              else
+                let i2 ← peer.high_ord - peer.expected_ord
+                let i3 ←
+                  lift (core.convert.num.FromU64U32.from peer.reorder_packets)
+                if i2 > i3
+                then
+                  ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                    (toStr
+                    "selective receiver state disagrees with its sender")))
+                else
+                  let i4 ←
+                    roce_selective.frontier_bytes sender.pacer.mtu_bytes
+                      sender.pacer.total_bytes peer.expected_ord
+                  if peer.expected_psn != i4
+                  then
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "selective receiver state disagrees with its sender")))
+                  else
+                    if peer.expected_ord < selective.una_ord
+                    then
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "selective receiver state disagrees with its sender")))
+                    else
+                      if peer.high_ord > selective.high_ord
+                      then
+                        ok (core.result.Result.Err
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "selective receiver state disagrees with its sender")))
+                      else
+                        let recv_lo ←
+                          if peer.expected_ord < peer.high_ord
+                          then peer.expected_ord + 1#u64
+                          else ok peer.expected_ord
+                        let b ←
+                          roce_selective.ring_zero_outside peer.received
+                            recv_lo peer.high_ord
+                        if b
+                        then
+                          if peer.expected_ord < peer.high_ord
+                          then
+                            let i5 ← peer.high_ord - 1#u64
+                            let b1 ←
+                              roce_selective.ring_test peer.received i5
+                            if b1
+                            then ok (core.result.Result.Ok ())
+                            else
+                              ok (core.result.Result.Err
+                                (validate.qp.SenderRefusal.Invalid (toStr
+                                "selective receiver high_ord - 1 must be set when expected_ord < high_ord")))
+                          else ok (core.result.Result.Ok ())
+                        else
+                          ok (core.result.Result.Err
+                            (validate.qp.SenderRefusal.Invalid (toStr
+                            "selective receiver bitmap has bits set outside (expected_ord, high_ord)")))
+
+/-- [days_executor::validate::selective::validate_sender::{impl core::ops::function::FnOnce<(), u64> for days_executor::validate::selective::validate_sender::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, T1, T2, T3, T4>}::call_once]:
+    Source: 'executor/src/validate/selective.rs', lines 423:45-425:5 -/
+def
+  validate.selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnOnceT1TupleOptionU64UsizeInst : core.ops.function.FnOnce T1
+  (Option Std.U64) Std.Usize) (coreopsfunctionFnOnceT2TupleBoolInst :
+  core.ops.function.FnOnce T2 Unit Bool)
+  (coreopsfunctionFnT3TupleOptionU64U64Inst : core.ops.function.Fn T3 (Option
+  Std.U64) Std.U64)
+  (coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst :
+  core.ops.function.FnOnce T4 Unit (Option
+  roce_selective.RoceSelectiveReceiverState))
+  (c : validate.selective.validate_sender.closure T1 T2 T3 T4) (_ : Unit) :
+  Result Std.U64
+  := do
+  let (t, rg) := c
+  coreopsfunctionFnT3TupleOptionU64U64Inst.call t (some rg.rto_deadline_ns)
+
+/-- Trait implementation: [days_executor::validate::selective::validate_sender::{impl core::ops::function::FnOnce<(), u64> for days_executor::validate::selective::validate_sender::{closure}<'a, '_1, '_2, '_3, '_4, '_5, '_6, T1, T2, T3, T4>}]
+    Source: 'executor/src/validate/selective.rs', lines 423:45-425:5 -/
+@[reducible]
+def
+  validate.selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnOnceT1TupleOptionU64UsizeInst : core.ops.function.FnOnce T1
+  (Option Std.U64) Std.Usize) (coreopsfunctionFnOnceT2TupleBoolInst :
+  core.ops.function.FnOnce T2 Unit Bool)
+  (coreopsfunctionFnT3TupleOptionU64U64Inst : core.ops.function.Fn T3 (Option
+  Std.U64) Std.U64)
+  (coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst :
+  core.ops.function.FnOnce T4 Unit (Option
+  roce_selective.RoceSelectiveReceiverState)) : core.ops.function.FnOnce
+  (validate.selective.validate_sender.closure T1 T2 T3 T4) Unit Std.U64 := {
+  call_once :=
+    validate.selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64.call_once
+    coreopsfunctionFnOnceT1TupleOptionU64UsizeInst
+    coreopsfunctionFnOnceT2TupleBoolInst
+    coreopsfunctionFnT3TupleOptionU64U64Inst
+    coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst
+}
+
+/-- [days_executor::validate::selective::validate_sender]:
+    Source: 'executor/src/validate/selective.rs', lines 398:0-434:1 -/
+def validate.selective.validate_sender
+  {T1 : Type _} {T2 : Type _} {T3 : Type _} {T4 : Type _}
+  (coreopsfunctionFnOnceT1TupleOptionU64UsizeInst : core.ops.function.FnOnce T1
+  (Option Std.U64) Std.Usize) (coreopsfunctionFnOnceT2TupleBoolInst :
+  core.ops.function.FnOnce T2 Unit Bool)
+  (coreopsfunctionFnT3TupleOptionU64U64Inst : core.ops.function.Fn T3 (Option
+  Std.U64) Std.U64)
+  (coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst :
+  core.ops.function.FnOnce T4 Unit (Option
+  roce_selective.RoceSelectiveReceiverState))
+  (generator : image.FlowGeneratorState) (sender : image.RoceGenerator)
+  (selective : roce_selective.RoceSelectiveSenderState) (gated : Bool)
+  (stop : Std.U64) (first : Option Std.U64)
+  (resident : Option image.PacketDescriptor) (ticks : T1) (blocked : T2)
+  (timers : T3) (reverse : Bool) (peer : T4) :
+  Result (core.result.Result Unit validate.qp.SenderRefusal)
+  := do
+  let r ← validate.selective.state generator sender selective
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue _ =>
+    let r1 ← validate.selective.token generator sender resident
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      let departure ←
+        core.bool.Bool.then_some sender.pacer_armed
+          generator.next_emission.departure_time_ns
+      let i ←
+        coreopsfunctionFnOnceT1TupleOptionU64UsizeInst.call_once ticks
+          departure
+      let r2 ←
+        validate.selective.schedule coreopsfunctionFnOnceT2TupleBoolInst
+          generator sender selective gated i blocked
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue _ =>
+        let r3 ←
+          validate.selective.stopped generator sender selective stop first
+        let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+        match cf3 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let r4 ←
+            validate.qp.opportunities generator sender gated stop first
+          let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+          match cf4 with
+          | core.ops.control_flow.ControlFlow.Continue val =>
+            let b ← validate.selective.credit_room sender val
+            if b
+            then
+              let i1 ←
+                coreopsfunctionFnT3TupleOptionU64U64Inst.call timers none
+              let r5 ←
+                validate.selective.timeout
+                  (validate.selective.validate_sender.closure.Insts.CoreOpsFunctionFnOnceTupleU64
+                  coreopsfunctionFnOnceT1TupleOptionU64UsizeInst
+                  coreopsfunctionFnOnceT2TupleBoolInst
+                  coreopsfunctionFnT3TupleOptionU64U64Inst
+                  coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst)
+                  sender selective i1 (timers, sender)
+              let cf5 ← core.result.Result.Insts.CoreOpsTry.branch r5
+              match cf5 with
+              | core.ops.control_flow.ControlFlow.Continue _ =>
+                if gated
+                then
+                  let r6 ←
+                    validate.selective.unreleased generator sender selective
+                  let cf6 ← core.result.Result.Insts.CoreOpsTry.branch r6
+                  match cf6 with
+                  | core.ops.control_flow.ControlFlow.Continue _ =>
+                    if reverse
+                    then
+                      let o ←
+                        coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst.call_once
+                          peer ()
+                      let r7 ←
+                        core.option.Option.ok_or o
+                          (validate.qp.SenderRefusal.Invalid (toStr
+                          "has no selective receiver at its target"))
+                      let cf7 ← core.result.Result.Insts.CoreOpsTry.branch r7
+                      match cf7 with
+                      | core.ops.control_flow.ControlFlow.Continue val1 =>
+                        validate.selective.receiver sender selective val1
+                      | core.ops.control_flow.ControlFlow.Break residual =>
+                        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                          Unit (core.convert.FromSame
+                          validate.qp.SenderRefusal) residual
+                    else
+                      ok (core.result.Result.Err
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "requires a reverse feedback route")))
+                  | core.ops.control_flow.ControlFlow.Break residual =>
+                    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                      Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                      residual
+                else
+                  if reverse
+                  then
+                    let o ←
+                      coreopsfunctionFnOnceT4TupleOptionSharedARoceSelectiveReceiverStateInst.call_once
+                        peer ()
+                    let r6 ←
+                      core.option.Option.ok_or o
+                        (validate.qp.SenderRefusal.Invalid (toStr
+                        "has no selective receiver at its target"))
+                    let cf6 ← core.result.Result.Insts.CoreOpsTry.branch r6
+                    match cf6 with
+                    | core.ops.control_flow.ControlFlow.Continue val1 =>
+                      validate.selective.receiver sender selective val1
+                    | core.ops.control_flow.ControlFlow.Break residual =>
+                      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                        Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                        residual
+                  else
+                    ok (core.result.Result.Err
+                      (validate.qp.SenderRefusal.Invalid (toStr
+                      "requires a reverse feedback route")))
+              | core.ops.control_flow.ControlFlow.Break residual =>
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Unit (core.convert.FromSame validate.qp.SenderRefusal)
+                  residual
+            else
+              ok (core.result.Result.Err (validate.qp.SenderRefusal.Invalid
+                (toStr "pacing credit can exceed u128 before stop")))
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Unit (core.convert.FromSame validate.qp.SenderRefusal) residual
+
+/-- [days_executor::validate::selective::packet]:
+    Source: 'executor/src/validate/selective.rs', lines 437:0-501:1 -/
+def validate.selective.packet
+  (packet : image.PacketDescriptor) (generator : image.FlowGeneratorState)
+  (selective : roce_selective.RoceSelectiveSenderState)
+  (peer : roce_selective.RoceSelectiveReceiverState) :
+  Result (core.result.Result Unit validate.qp.PacketRefusal)
+  := do
+  match generator.kind with
+  | image.FlowGeneratorKind.Constant _ =>
+    ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+  | image.FlowGeneratorKind.Tcp _ =>
+    ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+  | image.FlowGeneratorKind.Rate _ =>
+    ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+  | image.FlowGeneratorKind.Dcqcn _ =>
+    ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+  | image.FlowGeneratorKind.Roce sender =>
+    match packet.kind with
+    | image.PacketKind.Data => ok (core.result.Result.Ok ())
+    | image.PacketKind.Feedback => ok (core.result.Result.Ok ())
+    | image.PacketKind.TcpData _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.TcpAck _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.Pfc _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.DcqcnCnp _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.RoceData header =>
+      let b ←
+        roce_selective.valid_data_packet sender.pacer.mtu_bytes
+          sender.pacer.total_bytes header.psn packet.size_bytes
+      if b
+      then
+        let i ← header.psn / sender.pacer.mtu_bytes
+        if i >= selective.high_ord
+        then ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+        else ok (core.result.Result.Ok ())
+      else ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+    | image.PacketKind.RoceAck _ =>
+      ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+    | image.PacketKind.RoceNack _ =>
+      ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+    | image.PacketKind.RocePacingTimer => ok (core.result.Result.Ok ())
+    | image.PacketKind.StageNotify => ok (core.result.Result.Ok ())
+    | image.PacketKind.CreditReturn _ => ok (core.result.Result.Ok ())
+    | image.PacketKind.RoceSelectiveAck header =>
+      if packet.size_bytes != peer.ack_size_bytes
+      then
+        ok (core.result.Result.Err (validate.qp.PacketRefusal.ReplySize
+          peer.ack_size_bytes))
+      else
+        let b ←
+          validate.roce_boundary header.acknowledgment sender.pacer.mtu_bytes
+            sender.pacer.total_bytes
+        if b
+        then
+          if header.acknowledgment > peer.expected_psn
+          then
+            ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+          else
+            let cack_ord ←
+              roce_selective.ord_of_frontier sender.pacer.mtu_bytes
+                sender.pacer.total_bytes header.acknowledgment
+            let o ←
+              roce_selective.decode_trigger_ord cack_ord header.trigger_offset
+                selective.reorder_packets
+            match o with
+            | none =>
+              ok (core.result.Result.Err
+                validate.qp.PacketRefusal.Inconsistent)
+            | some trigger_ord =>
+              let i ←
+                lift (core.convert.num.FromU64U16.from header.sack_offset)
+              let o1 ← lift (U64.checked_add cack_ord i)
+              match o1 with
+              | none =>
+                ok (core.result.Result.Err
+                  validate.qp.PacketRefusal.Inconsistent)
+              | some sack_base_ord =>
+                let b1 ←
+                  roce_selective.legal_ack_anchor cack_ord trigger_ord
+                    sack_base_ord selective.high_ord selective.reorder_packets
+                if b1
+                then ok (core.result.Result.Ok ())
+                else
+                  ok (core.result.Result.Err
+                    validate.qp.PacketRefusal.Inconsistent)
+        else ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+    | image.PacketKind.RoceSelectiveNack header =>
+      if packet.size_bytes != peer.ack_size_bytes
+      then
+        ok (core.result.Result.Err (validate.qp.PacketRefusal.ReplySize
+          peer.ack_size_bytes))
+      else
+        if header.acknowledgment >= sender.pacer.total_bytes
+        then ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+        else
+          let i ← header.acknowledgment % sender.pacer.mtu_bytes
+          if i != 0#u64
+          then
+            ok (core.result.Result.Err validate.qp.PacketRefusal.Inconsistent)
+          else
+            let i1 ← header.acknowledgment / sender.pacer.mtu_bytes
+            if i1 >= selective.high_ord
+            then
+              ok (core.result.Result.Err
+                validate.qp.PacketRefusal.Inconsistent)
+            else ok (core.result.Result.Ok ())
 
 /-- [days_executor::validate::source::constant_shape]:
     Source: 'executor/src/validate/source.rs', lines 183:0-197:1 -/
@@ -26455,7 +33980,7 @@ def validate.tcp.serialized
         else ok false
 
 /-- [days_executor::validate::{days_executor::validate::PreloadedTcpAcks}::extra_triggers]:
-    Source: 'executor/src/validate.rs', lines 171:4-178:5 -/
+    Source: 'executor/src/validate.rs', lines 172:4-179:5 -/
 def validate.PreloadedTcpAcks.extra_triggers
   (self : validate.PreloadedTcpAcks) (status : image.GeneratorStatus) :
   Result Std.U64
@@ -26658,6 +34183,14 @@ def validate.tcp.sequences_loop
         coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst tcp
         emission packets1
     | image.PacketKind.CreditReturn _ =>
+      validate.tcp.sequences_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst tcp
+        emission packets1
+    | image.PacketKind.RoceSelectiveAck _ =>
+      validate.tcp.sequences_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst tcp
+        emission packets1
+    | image.PacketKind.RoceSelectiveNack _ =>
       validate.tcp.sequences_loop
         coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst tcp
         emission packets1
@@ -27032,7 +34565,7 @@ def validate.wfq.route
   else ok masks
 
 /-- [days_executor::validate::{days_executor::validate::PreloadedTcpAcks}::observe]:
-    Source: 'executor/src/validate.rs', lines 160:4-169:5 -/
+    Source: 'executor/src/validate.rs', lines 161:4-170:5 -/
 def validate.PreloadedTcpAcks.observe
   {T0 : Type _} (coreopsfunctionFnOnceT0TupleBoolInst :
   core.ops.function.FnOnce T0 Unit Bool) (self : validate.PreloadedTcpAcks)
@@ -27076,7 +34609,7 @@ def validate.PreloadedTcpAcks.observe
   else ok { self with total := i }
 
 /-- [days_executor::validate::tcp_ledger_limit]: loop 0:
-    Source: 'executor/src/validate.rs', lines 5493:4-5502:5 -/
+    Source: 'executor/src/validate.rs', lines 5701:4-5710:5 -/
 @[rust_loop]
 def validate.tcp_ledger_limit_loop
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst :
@@ -27161,10 +34694,18 @@ def validate.tcp_ledger_limit_loop
       validate.tcp_ledger_limit_loop
         coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst i i1
         packets1 maximum
+    | image.PacketKind.RoceSelectiveAck _ =>
+      validate.tcp_ledger_limit_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst i i1
+        packets1 maximum
+    | image.PacketKind.RoceSelectiveNack _ =>
+      validate.tcp_ledger_limit_loop
+        coreopsfunctionFnMutT1TupleOptionSharedPacketDescriptorInst i i1
+        packets1 maximum
 partial_fixpoint
 
 /-- [days_executor::validate::tcp_ledger_limit]:
-    Source: 'executor/src/validate.rs', lines 5484:0-5504:1 -/
+    Source: 'executor/src/validate.rs', lines 5692:0-5712:1 -/
 def validate.tcp_ledger_limit
   {T1 : Type _} (coreopsfunctionFnMutT1TupleOptionSharedAPacketDescriptorInst :
   core.ops.function.FnMut T1 Unit (Option image.PacketDescriptor))
@@ -27187,7 +34728,7 @@ def validate.tcp_ledger_limit
       tcp.next_sequence tcp.highest_ack packets maximum
 
 /-- [days_executor::validate::roce_restart_ticks]:
-    Source: 'executor/src/validate.rs', lines 6843:0-6855:1 -/
+    Source: 'executor/src/validate.rs', lines 7051:0-7063:1 -/
 def validate.roce_restart_ticks
   (roce : image.RoceGenerator) (grid_ticks : Std.U64) : Result Std.U64 := do
   if roce.window_bytes = 0#u64
@@ -27205,7 +34746,7 @@ def validate.roce_restart_ticks
       ok (core.num.U64.saturating_add i2 i3)
 
 /-- [days_executor::validate::roce_timer_installations]:
-    Source: 'executor/src/validate.rs', lines 6863:0-6892:1 -/
+    Source: 'executor/src/validate.rs', lines 7071:0-7100:1 -/
 def validate.roce_timer_installations
   (stop : Std.U64) (first : Option Std.U64) (rto_ns : Std.U64)
   (armed_deadline : Option Std.U64) (pacing_ticks : Std.U64)
@@ -27264,7 +34805,7 @@ def validate.roce_timer_installations
              ok (some i4)
 
 /-- [days_executor::validate::roce_future_data_min_bytes]:
-    Source: 'executor/src/validate.rs', lines 6936:0-6943:1 -/
+    Source: 'executor/src/validate.rs', lines 7162:0-7169:1 -/
 def validate.roce_future_data_min_bytes
   (roce : image.RoceGenerator) : Result Std.U64 := do
   let i ← lift (core.cmp.impls.OrdU64.max roce.pacer.mtu_bytes 1#u64)

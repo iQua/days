@@ -9,6 +9,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod selective;
 mod source;
 mod sp;
 mod switch;
@@ -502,6 +503,8 @@ struct HostView<'a> {
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// Target-owned RoCE queue-pair receivers, read by binary search on the flow (never scanned).
     roce_receivers: &'a mut Option<Box<[crate::RoceReceiverState]>>,
+    /// Owner-local selective-recovery RoCE state, read by binary search on the flow.
+    roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -2079,6 +2082,7 @@ impl<'image> TransitionState<'image> {
             received_packets,
             pfc,
             roce_receivers,
+            roce_selective,
             ..
         } = state;
         let view = HostView {
@@ -2097,6 +2101,7 @@ impl<'image> TransitionState<'image> {
             egress_link: *egress_link,
             pfc,
             roce_receivers,
+            roce_selective,
         };
         Ok((view, index))
     }
@@ -3718,8 +3723,9 @@ mod tests {
                         }],
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: None,
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 1,
                         next_payload_seq: 1,
@@ -3735,7 +3741,7 @@ mod tests {
                         generators: Vec::new(),
                         stages: Vec::new(),
                         tcp_receivers: Vec::new(),
-                        dcqcn_receivers: Vec::new(),
+                        dcqcn_receivers: None,
                         roce_receivers: Some(Box::new([crate::RoceReceiverState {
                             flow,
                             total_bytes,
@@ -3747,6 +3753,7 @@ mod tests {
                             last_nack: None,
                             duplicate_ack: false,
                         }])),
+                        roce_selective: None,
                         pfc: None,
                         next_origin_seq: 0,
                         next_payload_seq: 0,

@@ -170,8 +170,9 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
                 }],
                 stages: Vec::new(),
                 tcp_receivers: vec![],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 pfc: None,
                 next_origin_seq: 1,
                 next_payload_seq: 1,
@@ -187,8 +188,9 @@ fn tcp_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: vec![TcpReceiverState::new(FLOW, ACK_BYTES)],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -335,8 +337,9 @@ fn switched_tcp_image(
                 }],
                 stages: Vec::new(),
                 tcp_receivers: vec![],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 pfc: None,
                 next_origin_seq: 1,
                 next_payload_seq: 1,
@@ -352,8 +355,9 @@ fn switched_tcp_image(
                 generators: vec![],
                 stages: Vec::new(),
                 tcp_receivers: vec![TcpReceiverState::new(FLOW, ACK_BYTES)],
-                dcqcn_receivers: vec![],
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -2564,14 +2568,12 @@ fn dcqcn_cnp_and_non_data_ecn_state_cannot_hide_in_a_tcp_checkpoint() {
     }
 
     let mut orphan_receiver = image.clone();
-    orphan_receiver.host_states[1]
-        .dcqcn_receivers
-        .push(DcqcnReceiverState {
-            flow: FLOW,
-            cnp_interval_ns: 1,
-            cnp_size_bytes: 64,
-            last_cnp_time_ns: None,
-        });
+    orphan_receiver.host_states[1].dcqcn_receivers = Some(Box::new([DcqcnReceiverState {
+        flow: FLOW,
+        cnp_interval_ns: 1,
+        cnp_size_bytes: 64,
+        last_cnp_time_ns: None,
+    }]));
     for backend in [
         Backend::Scalar,
         Backend::Cpu { workers: 2 },

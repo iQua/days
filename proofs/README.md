@@ -684,6 +684,46 @@ replacement and a short final packet. The [ledger](Proof/Roce/ASSUMPTIONS.md)
 lists the event, table and word conditions. Run `./proofs/mutate-roce.sh`
 for the semantic mutations.
 
+## RoCE selective recovery
+
+[The specification](Proof/Selective/Spec.lean) follows Ultra Ethernet 1.0.2
+RUD reliability (§§3.5.7.1, 3.5.10.6, 3.5.11.4.5–7, 3.5.11.13–14,
+3.5.12.3.1, 3.5.12.5–7, 3.5.15.1–3 and 3.5.20.3) for Days queue pairs with
+`roce.recovery = "selective"`. It lists the differences from UET (no UET
+session machinery, byte PSNs mapped to 0-based ordinals, contiguous S1
+byte-frontier publication, fixed reorder window and fixed RTO).
+
+- [Ring](Proof/Selective/Ring.lean) proves `popcount64`, `ctz64`, `cto64`,
+  circular bitmap projection to canonical finite ordinal sets, wrap safety
+  without aliasing (`no_alias_after_wrap`), and every circular bitmap
+  primitive (`ring_test`, `ring_set`, `ring_clear`, `ring_clear_range`,
+  `ring_close_prefix`, `ring_extract_sack`, `ring_or_sack`,
+  `ring_find_first_set`, `ring_fill_unacked`, `bitmap_popcount`,
+  `ring_zero_outside`, `bitmaps_disjoint`).
+- [Receiver](Proof/Selective/Receiver.lean) proves `receive_selective`
+  refines `SelectiveSpec.onData`, preserves invariants across wrap, emits
+  legal trigger-relative SACK anchors, and credits the contiguous byte
+  frontier exactly once (including short tails and `0, 2, 2, 1`).
+- [Sender](Proof/Selective/Sender.lean) proves OR-only positive SACK
+  updates, repair cancellation, targeted single-ordinal NACK without
+  rewinding `high_ord`, stale timer suppression, increasing-order timeout
+  enumeration, retry exhaustion, window bypass for repairs, and status
+  settlement.
+- [Admit](Proof/Selective/Admit.lean) covers checkpoint admission and cut
+  preservation for selective senders, receivers and packets.
+- [Guard](Proof/Selective/Guard.lean) proves step-for-step agreement
+  between LeanGuard's `LeanGuard.Days.RoceSelective` checker and
+  `SelectiveSpec`.
+
+CI checks real Scalar runs through [the witness](Proof/Selective/Witness.lean)
+and `tests/selective_roce_witness.rs`, covering `0, 2, 2, 1` with a short
+tail, dropped last ACK via RTO and `DuplicateAck`, circular wrap across a
+checkpoint cut, and negative corrupted captures. Targeted NACK cancellation
+and retry exhaustion are proved in [Sender](Proof/Selective/Sender.lean),
+tested end-to-end across backends in `tests/roce_selective.rs`, and mutated
+in `./proofs/mutate-selective.sh`. The [ledger](Proof/Selective/ASSUMPTIONS.md)
+lists caller bindings and boundaries.
+
 ## Register a proof group
 
 Create `proofs/Proof/<Group>/` with the Lean modules, assumption ledger

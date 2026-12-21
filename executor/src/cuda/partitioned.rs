@@ -617,6 +617,14 @@ pub(crate) fn run_device_partitions(
     turn: DeviceTurn,
 ) -> Result<DeviceEnd, Vec<(usize, RunnerError)>> {
     let first = task.partitions[0];
+    if task.image.has_selective_roce() {
+        return Err(vec![(
+            first,
+            RunnerError::Validation(
+                "partitioned CUDA execution does not yet support selective RoCE recovery".into(),
+            ),
+        )]);
+    }
     let fail_all = |links: &[PeerLinks], exchange: u64, error: PartitionError, rank: u64| {
         for link in links {
             link.broadcast_failure(exchange);

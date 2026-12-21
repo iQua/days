@@ -104,7 +104,7 @@ fn source_steps() {
         ..dcqcn.rate
     });
     generator.next_emission.status = GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers.clear();
+    image.host_states[1].dcqcn_receivers = None;
     let route = image.flows[0].route.clone();
     image
         .channels
