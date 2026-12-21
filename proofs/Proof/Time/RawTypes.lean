@@ -508,13 +508,13 @@ inductive fel.ScalarFutureEvents (H : Type _) (M : Type _) where
 | Radix : fel.RadixFutureEvents H M → fel.ScalarFutureEvents H M
 
 /-- Trait declaration: [days_executor::fel::RadixStorage]
-    Source: 'executor/src/fel.rs', lines 511:0-514:1 -/
+    Source: 'executor/src/fel.rs', lines 561:0-564:1 -/
 structure fel.RadixStorage (Self : Type _) where
   trailing_zeros : Std.U64 → Result Std.U32
   pull_next_bucket : Self → Std.Usize → Std.U64 → Result Self
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}]
-    Source: 'executor/src/fel.rs', lines 552:35-552:51 -/
+    Source: 'executor/src/fel.rs', lines 602:35-602:51 -/
 @[reducible]
 def fel.RadixFutureEvents.peek_min_time_ns.closure (H : Type _) (M : Type _) :=
 Unit

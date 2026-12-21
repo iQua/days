@@ -302,3 +302,4 @@ scalar::stage::activate
 scalar::stage::finish_progress
 scalar::stage::start_roce
 scalar::stage::append_progress
+fel::RadixFutureEvents::scatter_bucket

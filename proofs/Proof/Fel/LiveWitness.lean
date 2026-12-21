@@ -1,6 +1,6 @@
 import Proof.Fel.Instances
 import Proof.Fel.Diagnose
-import Proof.Fel.Redistribute
+import Proof.Fel.Pull
 import Proof.Fel.Witness
 
 /-! # Instantiating the live calls on the checked TCP cut -/
@@ -76,7 +76,10 @@ theorem cut_loader :
     It is never installed as an unconditional redistribution contract. -/
 def oneBin (r : Radix L L) (b : Usize) (time : U64) : Result (Radix L L) := do
   let v ← Array.index_usize r.buckets b
-  ok { zero with last_time_ns := time, current := v.val, timers := r.timers }
+  let cleared := { zero with last_time_ns := time, timers := r.timers }
+  let (_, queue, now, _) ← fel.RadixFutureEvents.scatter_bucket heap timers cleared
+    (alloc.vec.Vec.from [] (by simp)) v time 64#usize
+  ok { queue with current := now.val }
 
 theorem cut_pop :
     ∃ a out, fel.ScalarFutureEvents.pop_hot heap timers (storage oneBin) (.Small small) =
@@ -160,7 +163,7 @@ theorem cut_radix :
     exact put_rep (empty_rep _) (by simp) (Nat.zero_le _) (fits _ _)
       (by simp [needsPromotion, empty])
   have move : Move store unmarked (storage oneBin) r [(idx,a)] := by
-    apply move_of_buffers good valid.toShape
+    apply move_of_adapter store unmarked (storage oneBin) good valid.toShape size
     intro b t _ low _
     have coords : idx = b.val ∧ a.key.timeNs = t.val := by
       simpa [lowest, cachedMin, times, bin] using low
@@ -171,31 +174,44 @@ theorem cut_radix :
     have single : v.val.map (project unmarked) = [a] := by
       rw [veq]
       simpa [bin, coords.1] using good.bins b.val inside
-    let out := { zero with last_time_ns := t, current := v.val, timers := r.timers }
-    have bins : Placed unmarked out [] :=
+    let cleared := { zero with last_time_ns := t, timers := r.timers }
+    let init : Scan L L := ⟨0#usize, cleared, alloc.vec.Vec.from [] (by simp), v⟩
+    have vacant : Placed unmarked cleared [] :=
       ⟨(empty_bins unmarked).bins, (empty_bins unmarked).cached⟩
-    have empty (i : Nat) : buffer unmarked out i = [] :=
-      (bins.buffer_perm i).eq_nil
     have source : buffer unmarked r b.val = [a] := by
       simpa [bin, coords.1] using good.buffer_perm b.val
-    refine ⟨out, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩
+    have staged : Detached unmarked r b.val t.val 64#usize init := by
+      refine ⟨rfl, .inr rfl, rfl, single.trans source.symm, ?_, ?_, rfl, rfl⟩
+      · intro i
+        have blank : buffer unmarked cleared i = [] := (vacant.buffer_perm i).eq_nil
+        change buffer unmarked cleared i = _
+        rw [blank]
+        split
+        · rfl
+        next neq => simpa [bin, coords.1, Ne.symm neq] using (good.buffer_perm i).symm
+      · have emptyCache := good.cached.clear bound
+        rw [show otherBins [(idx,a)] b.val = [] by simp [otherBins, coords.1]] at emptyCache
+        change cache cleared = _
+        exact cache_unique vacant.cached emptyCache
+    refine ⟨64#usize, init, staged, ?_⟩
+    intro after step _ effect
+    let out := { after.r with current := after.now.val }
+    refine ⟨out, ?_, ?_, .refl _, ?_, rfl, rfl, rfl⟩
     · change oneBin r b t = _
-      simp [oneBin, get, out]
-    · change Ordered (v.val.map (project unmarked))
-      simp [single, Ordered]
-    · change (v.val.map (project unmarked)).Perm _
-      simp [single, source, atTime, coords.2]
+      simp only [oneBin, get, bind_ok]
+      change (fel.RadixFutureEvents.scatter_bucket store.heap store.map init.r init.now init.src t
+        64#usize >>= _) = _
+      simp only [step, bind_tc_ok, Scan.result, out]
+      rfl
+    · change Ordered (after.now.val.map (project unmarked))
+      rw [effect.now, staged.empty, staged.src, source]
+      simp [Ordered, atTime, coords.2]
     · intro i
-      rw [empty, source]
-      by_cases eq : i = b.val
-      · simp [keepAt, eq, coords.2]
-      · have rest : buffer unmarked r i = [] := by
-          simpa [bin, coords.1, Ne.symm eq] using good.buffer_perm i
-        simp [keepAt, eq, rest, coords.2]
-    · intro i
-      simp [empty, bins.cached.present]
-    · intro i
-      simp [empty, bins.cached.minimum, cachedMin, times, bin]
+      have never : ¬(i = (64#usize).val ∧ i < 64) := by
+        change ¬(i = 64 ∧ i < 64)
+        omega
+      rw [Scan.bin, ite_eq_right never]
+      rfl
   obtain ⟨item, out, q, run, head, view, rest, _⟩ := pop_hot store unmarked (storage oneBin)
     (bit_scan oneBin) (.Radix r) _ [a] ⟨_,good,rfl⟩ valid size move
   cases item with
