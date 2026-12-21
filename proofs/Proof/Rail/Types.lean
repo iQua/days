@@ -30,7 +30,7 @@ inductive scenario.compile.credit.Setting where
 | Oversized : Std.U64 → scenario.compile.credit.Setting
 
 /-- [days::scenario::compile::CreditLowering]
-    Source: 'src/scenario/compile.rs', lines 1583:0-1587:1 -/
+    Source: 'src/scenario/compile.rs', lines 1604:0-1608:1 -/
 structure scenario.compile.CreditLowering where
   initial_credits : Std.U64
   unit_bytes : Std.U64

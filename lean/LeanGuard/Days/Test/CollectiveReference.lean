@@ -66,6 +66,10 @@ def entryLookupsReference (rows : List Row) : EntryLookups :=
 
 def checkTransportPredecessorsReference (rows : List Row) (row : Row) (phase : Collective.Phase) :
     Except String Unit := do
+  if row.algorithm == some .broadcast && !isRoot row then
+    requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
+      "broadcast predecessor stage did not activate earlier"
+    return
   if row.algorithm == some .treeAllReduce then
     requireEarlierRelease row (findActivatedFlowReference rows row.causeFlowId)
       "tree predecessor stage did not activate earlier"

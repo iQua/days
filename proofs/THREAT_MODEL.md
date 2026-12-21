@@ -266,6 +266,16 @@ CPU-1 and CPU-16 exercise the same backend.
   predecessor and position indexes must refer to the same image. Parsing,
   index construction, transport event generation and GPU code remain
   outside the proof.
+- [Ring broadcast](Proof/Broadcast/ASSUMPTIONS.md) covers each stripe's
+  symbolic source, ordered sends, relay and terminal waits, keyed
+  records, gate counters and the indexed import and checker decisions.
+  The input wrapper supplies the configured hosts, maps host IDs to
+  ranks, normalizes the parent list and stores each checked inverse.
+  The importer supplies the shared partition, lookup tables and
+  transport checks. It can recover the order starting at the root.
+  An image alone cannot reconstruct the original spelling of a cyclic
+  order or the list of named parents. Parsing, building the indexes,
+  transport events and device execution remain outside this proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.

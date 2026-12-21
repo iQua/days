@@ -60,7 +60,7 @@ theorem count_refines (semantic : Key) (layout : Layout) (S : U64) (pairs : List
     have s0 : ¬ S.val = 0 := by omega
     have s0' : ¬ S = 0#u64 := by intro h; apply s0; rw [h]; rfl
     cases ha : semantic.algorithm with
-    | TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce => simp [ha, algOf, Algorithm.standard] at hstd
+    | TreeAllReduce | RecursiveAllReduce | RecursiveReduceScatter | RecursiveAllGather | HierarchicalAllReduce | Broadcast => simp [ha, algOf, Algorithm.standard] at hstd
     | AllToAll =>
       obtain ⟨hPv, hlen⟩ := hP ha
       have nb : semantic.flow_count.val ≤ U32.max := by rw [U32.max_eq]; omega
