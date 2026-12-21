@@ -1804,7 +1804,7 @@ def fel.FutureEvents.remove_superseded_timer
   ok (r, { self with timers := t })
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::push_bucket]:
-    Source: 'executor/src/fel.rs', lines 469:4-475:5 -/
+    Source: 'executor/src/fel.rs', lines 519:4-525:5 -/
 def fel.RadixFutureEvents.push_bucket
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (self : fel.RadixFutureEvents H M) (b : Std.Usize)
@@ -1838,7 +1838,7 @@ def fel.bucket_index
   ok (UScalar.cast .Usize i2)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::insert]:
-    Source: 'executor/src/fel.rs', lines 480:4-506:5 -/
+    Source: 'executor/src/fel.rs', lines 530:4-556:5 -/
 def fel.RadixFutureEvents.insert
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (self : fel.RadixFutureEvents H M) (item : event.Event) :
@@ -1992,7 +1992,7 @@ def fel.ScalarFutureEvents.insert_with
     ok (r, fel.ScalarFutureEvents.Radix radix1)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<((usize, u64),), u64> for days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}::call_once]:
-    Source: 'executor/src/fel.rs', lines 552:35-552:51 -/
+    Source: 'executor/src/fel.rs', lines 602:35-602:51 -/
 def
   fel.RadixFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeU64U64.call_once
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
@@ -2006,7 +2006,7 @@ def
   ok time
 
 /-- Trait implementation: [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{impl core::ops::function::FnOnce<((usize, u64),), u64> for days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns::{closure}<'_0, H, M>}]
-    Source: 'executor/src/fel.rs', lines 552:35-552:51 -/
+    Source: 'executor/src/fel.rs', lines 602:35-602:51 -/
 @[reducible]
 def
   fel.RadixFutureEvents.peek_min_time_ns.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeU64U64
@@ -2021,7 +2021,7 @@ def
 }
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::next_bucket]:
-    Source: 'executor/src/fel.rs', lines 523:4-530:5 -/
+    Source: 'executor/src/fel.rs', lines 573:4-580:5 -/
 def fel.RadixFutureEvents.next_bucket
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2042,7 +2042,7 @@ def fel.RadixFutureEvents.next_bucket
   else ok none
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::peek_min_time_ns]:
-    Source: 'executor/src/fel.rs', lines 548:4-563:5 -/
+    Source: 'executor/src/fel.rs', lines 598:4-613:5 -/
 def fel.RadixFutureEvents.peek_min_time_ns
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2122,7 +2122,7 @@ def fel.ScalarFutureEvents.peek_min_time_ns
       RadixStorageRadixFutureEventsInst radix
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::pop_hot]:
-    Source: 'executor/src/fel.rs', lines 533:4-545:5 -/
+    Source: 'executor/src/fel.rs', lines 583:4-595:5 -/
 def fel.RadixFutureEvents.pop_hot
   {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
   : fel.TimerMap M) (RadixStorageRadixFutureEventsInst : fel.RadixStorage
@@ -2172,7 +2172,7 @@ def fel.ScalarFutureEvents.pop_hot
     ok (r, fel.ScalarFutureEvents.Radix radix1)
 
 /-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::remove_superseded_timer]:
-    Source: 'executor/src/fel.rs', lines 670:4-672:5 -/
+    Source: 'executor/src/fel.rs', lines 695:4-697:5 -/
 def fel.RadixFutureEvents.remove_superseded_timer
   {H : Type _} {M : Type _} (scalarTimerSearchInst : scalar.TimerSearch M)
   (self : fel.RadixFutureEvents H M) (timer : scalar.SupersededTimer) :
@@ -2202,6 +2202,93 @@ def fel.ScalarFutureEvents.remove_superseded_timer
       fel.RadixFutureEvents.remove_superseded_timer scalarTimerSearchInst radix
         timer
     ok (r, fel.ScalarFutureEvents.Radix radix1)
+
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_item]:
+    Source: 'executor/src/fel.rs', lines 470:4-496:5 -/
+def fel.RadixFutureEvents.scatter_item
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (self : fel.RadixFutureEvents H M)
+  (current : alloc.vec.Vec fel.Pending) (drained : alloc.vec.Vec event.Event)
+  (new_last : Std.U64) (keep_dst : Std.Usize) (write : Std.Usize)
+  (item : event.Event) :
+  Result (Std.Usize × (fel.RadixFutureEvents H M) × (alloc.vec.Vec
+    fel.Pending) × (alloc.vec.Vec event.Event))
+  := do
+  if item.key.time_ns = new_last
+  then
+    let current1 ← alloc.vec.Vec.push current item
+    ok (write, self, current1, drained)
+  else
+    let dst ← fel.bucket_index item.key.time_ns new_last
+    let (self1, drained1, write1) ←
+      if dst = keep_dst
+      then
+        do
+        let (_, index_mut_back) ←
+          alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+            event.Event) drained write
+        let write2 ← write + 1#usize
+        let drained2 := index_mut_back item
+        ok (self, drained2, write2)
+      else
+        do
+        let (v, index_mut_back) ← Array.index_mut_usize self.buckets dst
+        let v1 ← alloc.vec.Vec.push v item
+        let a := index_mut_back v1
+        ok ({ self with buckets := a }, drained, write)
+    let i ← Array.index_usize self1.bucket_min dst
+    if item.key.time_ns < i
+    then
+      let a ← Array.update self1.bucket_min dst item.key.time_ns
+      let i1 ← 1#u64 <<< dst
+      let i2 ← lift (self1.non_empty ||| i1)
+      ok (write1, { self1 with bucket_min := a, non_empty := i2 }, current,
+        drained1)
+    else
+      let i1 ← 1#u64 <<< dst
+      let i2 ← lift (self1.non_empty ||| i1)
+      ok (write1, { self1 with non_empty := i2 }, current, drained1)
+
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_bucket]: loop 0:
+    Source: 'executor/src/fel.rs', lines 510:8-514:9 -/
+@[rust_loop]
+def fel.RadixFutureEvents.scatter_bucket_loop
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (self : fel.RadixFutureEvents H M)
+  (current : alloc.vec.Vec fel.Pending) (drained : alloc.vec.Vec event.Event)
+  (new_last : Std.U64) (keep_dst : Std.Usize) (write : Std.Usize)
+  (read : Std.Usize) :
+  Result (Std.Usize × (fel.RadixFutureEvents H M) × (alloc.vec.Vec
+    fel.Pending) × (alloc.vec.Vec event.Event))
+  := do
+  let i := alloc.vec.Vec.len drained
+  if read < i
+  then
+    let event ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice event.Event)
+        drained read
+    let (write1, self1, current1, drained1) ←
+      fel.RadixFutureEvents.scatter_item PendingHeapInst TimerMapInst self
+        current drained new_last keep_dst write event
+    let read1 ← read + 1#usize
+    fel.RadixFutureEvents.scatter_bucket_loop PendingHeapInst TimerMapInst
+      self1 current1 drained1 new_last keep_dst write1 read1
+  else ok (write, self, current, drained)
+partial_fixpoint
+
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents<H, M>}::scatter_bucket]:
+    Source: 'executor/src/fel.rs', lines 501:4-516:5 -/
+@[reducible]
+def fel.RadixFutureEvents.scatter_bucket
+  {H : Type _} {M : Type _} (PendingHeapInst : fel.PendingHeap H) (TimerMapInst
+  : fel.TimerMap M) (self : fel.RadixFutureEvents H M)
+  (current : alloc.vec.Vec fel.Pending) (drained : alloc.vec.Vec event.Event)
+  (new_last : Std.U64) (keep_dst : Std.Usize) :
+  Result (Std.Usize × (fel.RadixFutureEvents H M) × (alloc.vec.Vec
+    fel.Pending) × (alloc.vec.Vec event.Event))
+  := do
+  fel.RadixFutureEvents.scatter_bucket_loop PendingHeapInst TimerMapInst self
+    current drained new_last keep_dst 0#usize 0#usize
 
 /-- [days_executor::image::CREDIT_RETURN_FRAME_BYTES]
     Source: 'executor/src/image.rs', lines 406:0-406:46
