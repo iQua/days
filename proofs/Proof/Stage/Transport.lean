@@ -1,6 +1,8 @@
 import Proof.Stage.Progress
 import Proof.Roce.Arrival
 import Proof.Roce.HostFeedback
+import Proof.Roce.Released
+import Proof.Roce.Status
 import Proof.Tcp.Holding
 
 /-! The interfaces to H3 and H4c. The transport supplies the cause. S1
@@ -54,6 +56,42 @@ theorem roce_completion (d : StageDependencies) (flow parent : U64) (signal : Co
   obtain ⟨n, run, value⟩ := update
   exact ⟨((RoceProof.stage_crossing step upper).mp crossing).2, n, run,
     congrArg StageSpec.Counts.finished value⟩
+
+open RoceProof PfcControl.Grid LeanGuard.Days.Roce in
+/-- The release writes the new anchor, armed flag, tick and token. At that
+boundary H3's unused reservation becomes a clock on the release grid, even
+if the initial credit is too low to mark the sender scheduled. -/
+theorem roce_release (s : CollectiveStage) (g : FlowGeneratorState) (r : RoceGenerator)
+    (i : Inventory) (first now : U64) (entry : Admitted g r i)
+    (gated : i.gated = true) (start : i.first = some first) (time : first.val ≤ now.val)
+    (gate : stage_index.releasable (some s) = ok true) (kind : g.kind = .Roce r)
+    (valid : validSenderConfig (senderConfig r)) :
+    let a := { r with pacer := { r.pacer with first_pacing_time_ns := now }, pacer_armed := true }
+    let j := { g with
+      kind := .Roce a
+      next_emission := ⟨machineArmed a, now, a.pacing_timer_payload⟩ }
+    s.activated = false ∧ StageSpec.ready (required s.dependencies) (current s.dependencies) ∧
+    stage.opening g.kind (some s) = ok (some .Roce) ∧
+    initialState g r = unused ∧
+    opportunityCount g r i.gated i.stop i.first =
+      RoceSpec.slots first.val i.stop.val (senderConfig r).pacingIntervalNs ∧
+    roce.armed_status a = ok j.next_emission.status ∧
+    PfcControl.Grid.status j.next_emission.status =
+      armedStatus (senderConfig r) a.controller.current_rate_bps.val (senderState j a) ∧
+    initialState j a = released now.val ∧
+    Band (senderConfig r) (initialState j a) first.val first.val first.val first.val := by
+  intro a j
+  rw [releasable_refines, ok.injEq] at gate
+  simp only [Option.any_some, StageSpec.member, Bool.and_eq_true, Bool.not_eq_true'] at gate
+  obtain ⟨clock, slots⟩ := entry.gated_clock gated start
+  obtain ⟨_, high, _, cursor, una, _, _, _, clear, _⟩ := entry.pristine gated
+  have releasedAt : initialState j a = released now.val := by
+    simp [initialState, clocksOf, pendingTick, windowFloor, released, senderState,
+      pacerFor, a, j, clear, cursor, una, high]
+  refine ⟨gate.1, gate.2, by rw [kind]; rfl, clock, slots, armed_status_all a,
+    (armed_agrees_iff j a).mpr (armedDomain_valid a valid), releasedAt, ?_⟩
+  rw [releasedAt]
+  exact release_band _ _ _ time
 
 open TcpProof TcpProof.Host in
 /-- The blocked TCP branch consumes the existing H4c reservation. The

@@ -26,14 +26,22 @@ results and the real execution used in CI.
   slots have no stage and the view must contain exactly the releasable slots.
   The scan rereads the generator status and counts visits. The refresh
   theorem uses the ordinary set contract that an insert or removal changes
-  just the designated slot. Building the map, the no-view shortcut and
+  just the designated slot. [Order](Order.lean) covers any finite sequence
+  of these scans ending with no selection. Between scans the selected slot
+  must be marked active, with the stage and blocked predicate preserved at
+  every other slot. Then every initially eligible slot appears exactly once
+  in strictly increasing order. Building the map, the no-view shortcut and
   the library implementations of iteration and mutation are outside it.
 - [Transport](Transport.lean) uses H3's received-byte delta, the crossing of
   the final send frontier with a bounded ACK, and H4c's blocked generator,
   valid timing and reservation at start. The caller binds the selected
   generator, flow and descriptor, and supplies a waiting counter with room
   for the observed delta. The TCP result gives the H4c installation count.
-  The RoCE launch and the outer activation loop remain open.
+  For RoCE, a gated H3 admission with a valid configuration and a first
+  possible dispatch no later than release gives the unused clock and
+  opportunity count. With the release anchor, armed flag and tick written,
+  H3's status function supplies the new status and the clock lies on the
+  release grid. The host writes and the outer activation loop remain open.
 - [Start](Start.lean) covers the opening decision and timer start for every
   word input, including checked failures. The stop time is inclusive.
   An unrepresentable deadline fails first. A later representable deadline
@@ -48,8 +56,11 @@ results and the real execution used in CI.
   once and keeps its payload for delivery. The request uses the target
   supplied by the caller. Arrival time must fit for a successful request,
   and the delivery function also has a checked overflow result. The arrival
-  contributes one chunk. Dispatch, physical delivery and event ordering
-  belong to the executor.
+  contributes one chunk. [Chain](Chain.lean) derives the expiry guard and
+  origin for a timer returned by a successful start when the delivered event
+  preserves the requested time and payload. The notification generator must
+  retain the installed emission. Dispatch, physical delivery and event
+  ordering belong to the executor.
 - [Record](Record.lean) takes the actual stage, matching generator kind,
   pending cause and caller's context. It relates the key, ordinal, identity,
   progress, sender and timing fields of the Full record. The caller binds
@@ -95,6 +106,6 @@ unedited cuts keep those two fields unchanged.
 The three runtime table, stream and dependency validators remain tested.
 The proofs do not yet establish that validation implies every premise.
 The host wrappers' table lookups and writes, pending-cause selection, ordinal
-increments, successive activations and concatenation of ordered children
+increments, preservation of the activation frame and concatenation of children
 remain tested as well. The CI fixture observes those effects. No liveness
 claim follows from a successful local check.
