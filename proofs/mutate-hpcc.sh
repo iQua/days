@@ -23,8 +23,8 @@ case "$1" in
       'let q_min = if curr.qlen_bytes > prev.qlen_bytes {' \
       'Application type mismatch' ;;
   full_update)
-    mutate full_update executor/src/hpcc.rs Control.on_ack_refines \
+    mutate full_update executor/src/hpcc.rs Control.on_ack_loop2_spec \
       'let full_update = ack_seq > state.last_update_seq;' \
       'let full_update = ack_seq >= state.last_update_seq;' \
-      '' ;;
+      'unsolved goals' ;;
 esac
