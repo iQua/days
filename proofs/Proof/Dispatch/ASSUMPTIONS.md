@@ -166,6 +166,29 @@ handler bodies remains open.
    a matching round, preserved order and independent-step commutation.
    The latter follows automatically on payload-preserving edges.
    Wakes selecting another payload need a separate proof.
+   [Determinism.lean](Determinism.lean) shows why F2 and F3 cannot use
+   the cursor-free `graph body`. Its reply carries the cursor and every
+   child key records it, so `pins_cursor` makes determinism force one
+   cursor per role input. `Loose.nondeterministic` is an emitting body
+   without the pin. `public_cursor` shows that determinism and F4's
+   private irrelevance on one relation make an emitting `TxReady`
+   cursor depend on public role fields only. [Pin.lean](Pin.lean)
+   therefore runs the restriction `pinned body cursor`. Its graph is
+   deterministic when the cursor-free body is `Determinate`
+   (`Execution.round_pinned`, `Execution.rounds_pinned`), and its
+   frames are transitions of the cursor-free body, which carries F4
+   (`Execution.decisions_pinned`). [Pinned.lean](Pinned.lean) lifts
+   `Protocol`, `Implements` and `Binding` to the pinned body given
+   `CursorLinked`: the view's invariant equates the decoded cursor with
+   `nextOriginSeq`. `Loose.pinned_deterministic` and
+   `Loose.pinned_returns` show the pin is satisfiable. The production
+   state family must decode the per-LP cursor into the private state
+   and store the advanced cursor in `nextState`. F1 and F5 still need
+   `AcceptedModel`, whose `TransitionEnabledOnReachable` is a progress
+   claim that a successful return cannot supply.
+   [Union.lean](Union.lean) assembles one body per handler arm.
+   `Protocol`, `Functional` and observation keys distribute over the
+   arms, so each protocol row can supply its arm separately.
 5. The driver preserves the observer's call order and arguments.
    Binding specific sinks and diagnostic planes, checkpoint encoding
    and reconstruction remain separate obligations. Failed returns
