@@ -3,6 +3,9 @@
 mod control;
 mod credit;
 mod dcqcn;
+mod hierarchy;
+mod inventory;
+mod pacing;
 mod parked;
 mod partitions;
 mod pfc;
@@ -1412,11 +1415,7 @@ fn derived_pfc_max_frame_bytes(
         .map(|&link| (link, [0_u64; 8]))
         .collect::<BTreeMap<_, _>>();
     let resident_packets = executable_resident_packets(image, flow_index);
-    let live_dcqcn_cnp_flows = resident_packets
-        .iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
-        .map(|packet| packet.flow)
-        .collect::<BTreeSet<_>>();
+    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, &resident_packets);
     let transport = TransportFrames {
         image,
         index: flow_index,
@@ -3626,10 +3625,23 @@ fn validate_collective_partitions(
     }
 
     let mut check_group_exits = false;
+    let mut hierarchy_width = 0;
     for (collective_id, state) in &collectives {
         if state.shape.algorithm == crate::CollectiveAlgorithm::TreeAllReduce {
             check_group_exits = true;
             trees::check(image, index, positions, *collective_id, state)?;
+            continue;
+        }
+        if state.shape.algorithm == crate::CollectiveAlgorithm::HierarchicalAllReduce {
+            check_group_exits = true;
+            hierarchy_width = hierarchy::check(
+                image,
+                index,
+                positions,
+                *collective_id,
+                state,
+                hierarchy_width,
+            )?;
             continue;
         }
         if crate::recursive::selected(state.shape.algorithm) {
@@ -3814,22 +3826,6 @@ fn incomplete_tcp_segment_ledger(
 struct StagedGenerator<'a> {
     generator: &'a crate::FlowGeneratorState,
     stage: Option<&'a crate::CollectiveStage>,
-}
-
-impl<'a> StagedGenerator<'a> {
-    /// `generator` in place of this view's generator, with the same stage record.
-    const fn with_generator<'b>(
-        self,
-        generator: &'b crate::FlowGeneratorState,
-    ) -> StagedGenerator<'b>
-    where
-        'a: 'b,
-    {
-        StagedGenerator {
-            generator,
-            stage: self.stage,
-        }
-    }
 }
 
 impl std::ops::Deref for StagedGenerator<'_> {
@@ -4043,6 +4039,7 @@ fn validate_collective_stage(
         Algorithm::RecursiveAllReduce
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => recursive::policy(&collective),
+        Algorithm::HierarchicalAllReduce => hierarchy::policy(&collective),
         Algorithm::TreeAllReduce => {
             matches!(collective.phase, Phase::Reduce | Phase::Broadcast)
                 && collective.channel_policy == Channels::Tree
@@ -4073,9 +4070,18 @@ fn validate_collective_stage(
                     )
             }
             Channels::Channels => collective.chunk_policy == Chunk::UniformFloor,
-            Channels::AllPairs | Channels::Pair | Channels::Tree | Channels::Recursive => false,
+            Channels::AllPairs
+            | Channels::Pair
+            | Channels::Tree
+            | Channels::Recursive
+            | Channels::Hierarchy => false,
         })
-        && (ring || collective.channel == 0 || collective.algorithm == Algorithm::TreeAllReduce);
+        && (ring
+            || collective.channel == 0
+            || matches!(
+                collective.algorithm,
+                Algorithm::TreeAllReduce | Algorithm::HierarchicalAllReduce
+            ));
     if !consistent {
         return Err(ValidationError::new(format!(
             "flow {:?} collective policy or phase is inconsistent with its algorithm",
@@ -4111,6 +4117,14 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.algorithm == Algorithm::HierarchicalAllReduce {
+        return if hierarchy::entry(&collective) {
+            validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
+        } else {
+            // The prior ring and its source depend on the admitted dimensions.
+            Ok(())
+        };
+    }
     if crate::recursive::selected(collective.algorithm) {
         return if recursive::entry(&collective) {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -4641,10 +4655,11 @@ fn validate_compute_stage(
 }
 
 /// Whether `stage` completes its collective at a rank (`collective_completion` in the lowering):
-/// The final exchange of a ring or recursive group, any all-to-all pair, or a send/recv.
+/// The final exchange of a ring, hierarchy or recursive group, any all-to-all pair, or a send/recv.
 /// Trees use the separate receipt and exit checks to distinguish their two directions.
 const fn is_completion_stage(stage: crate::CollectiveStageIdentity) -> bool {
     match stage.algorithm {
+        crate::CollectiveAlgorithm::HierarchicalAllReduce => hierarchy::complete(&stage),
         crate::CollectiveAlgorithm::RecursiveAllReduce
         | crate::CollectiveAlgorithm::RecursiveReduceScatter
         | crate::CollectiveAlgorithm::RecursiveAllGather => recursive::complete(&stage),
@@ -4867,11 +4882,11 @@ fn validate_packets_and_derive_delays(
     // A CE packet already admitted into the image can still create its CNP after the source has
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = executable_resident_packets(image, flow_index)
-        .into_iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
-        .map(|packet| packet.flow)
-        .collect::<BTreeSet<_>>();
+    let live_dcqcn_cnp_flows = live_cnp_flows(
+        image,
+        flow_index,
+        &executable_resident_packets(image, flow_index),
+    );
     let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
     let mut required = BTreeSet::<(LinkId, NodeId)>::new();
     for packet in &image.initial_packets {
@@ -5459,29 +5474,6 @@ fn route_outgoing_index(
     })
 }
 
-fn packet_can_still_reach_egress(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
-    packet: &crate::PacketDescriptor,
-    egress: LinkId,
-) -> bool {
-    if matches!(
-        packet.kind,
-        PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
-    ) {
-        return false;
-    }
-    let Some(flow) = flow(image, packet.flow) else {
-        return false;
-    };
-    let route = packet_route(flow, packet.kind);
-    let Some(egress_index) = route.iter().position(|link_id| *link_id == egress) else {
-        return false;
-    };
-
-    flow_index.position(image, packet.id).first_selection <= egress_index
-}
-
 /// The packet reserved for a scheduled emission, including a tick waiting on pacing credit.
 fn pending_emission_payload(generator: &crate::FlowGeneratorState) -> Option<PayloadId> {
     let status = generator.next_emission.status;
@@ -5505,61 +5497,65 @@ fn executable_resident_packets<'a>(
         .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
     let live_payloads = flow_index.live_payloads(image);
-    image
-        .initial_packets
-        .iter()
-        .filter(|packet| {
-            !matches!(
-                packet.kind,
-                PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
-            ) && !packet.kind.is_timer_token()
-        })
-        .filter(|packet| !scheduled_payloads.contains(&packet.id))
-        .filter(|packet| {
-            !matches!(packet.kind, PacketKind::TcpData(_)) || live_payloads.contains(&packet.id)
-        })
-        .collect()
+    let mut residents = Vec::new();
+    inventory::executable_resident_packets(
+        &image.initial_packets,
+        |id| scheduled_payloads.contains(&id),
+        |id| live_payloads.contains(&id),
+        &mut |i| residents.push(&image.initial_packets[i]),
+    );
+    residents
 }
 
-fn dcqcn_data_can_still_emit_cnp(
+struct ResidentImage<'a> {
+    image: &'a SimulationImage,
+    index: &'a FlowIndex,
+}
+
+impl inventory::Image for ResidentImage<'_> {
+    type Queue = crate::SwitchQueueState;
+
+    fn flow(&self, id: crate::FlowId) -> Option<&FlowDescriptor> {
+        flow(self.image, id)
+    }
+
+    fn generator(&self, source: NodeId, id: crate::FlowId) -> Option<&crate::FlowGeneratorState> {
+        let host = node(self.image, source)?;
+        ascending_generator(&self.image.host_states[host.state_slot as usize], id)
+    }
+
+    fn queues(&self, id: LinkId) -> Option<&[Self::Queue]> {
+        let owner = node(self.image, link(self.image, id)?.source)?;
+        if owner.kind != NodeKind::Switch {
+            return None;
+        }
+        Some(&self.image.switch_states[owner.state_slot as usize].queues)
+    }
+
+    fn policy(queue: &Self::Queue) -> (Option<LinkId>, crate::DropMarkPolicy) {
+        (queue.egress_link, queue.drop_mark)
+    }
+
+    fn first_selection(&self, id: PayloadId) -> usize {
+        self.index.position(self.image, id).first_selection
+    }
+}
+
+fn live_cnp_flows(
     image: &SimulationImage,
-    flow_index: &FlowIndex,
-    packet: &crate::PacketDescriptor,
-) -> bool {
-    if packet.kind != PacketKind::Data {
-        return false;
-    }
-    let Some(flow) = flow(image, packet.flow) else {
-        return false;
-    };
-    let Some(source) = node(image, flow.source) else {
-        return false;
-    };
-    if !ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
-        .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)))
-    {
-        return false;
-    }
-    if packet.ecn_marked {
-        return true;
-    }
-    flow.route.iter().copied().any(|candidate| {
-        let Some(route_link) = link(image, candidate) else {
-            return false;
-        };
-        let Some(owner) = node(image, route_link.source) else {
-            return false;
-        };
-        owner.kind == NodeKind::Switch
-            && image.switch_states[owner.state_slot as usize]
-                .queues
-                .iter()
-                .any(|queue| {
-                    queue.egress_link == Some(candidate)
-                        && queue.drop_mark != crate::DropMarkPolicy::TailDrop
-                })
-            && packet_can_still_reach_egress(image, flow_index, packet, candidate)
-    })
+    index: &FlowIndex,
+    packets: &[&crate::PacketDescriptor],
+) -> BTreeSet<crate::FlowId> {
+    let mut live = BTreeSet::new();
+    inventory::live_dcqcn_cnp_flows(
+        &ResidentImage { image, index },
+        packets.len(),
+        |i| packets[i],
+        &mut |id| {
+            live.insert(id);
+        },
+    );
+    live
 }
 
 /// The earliest route hop allowed by any placement of this payload. Before ownership and
@@ -6815,182 +6811,53 @@ fn validate_remaining_route_time(
     Ok(())
 }
 
-fn divide_rounding_up(numerator: &BigUint, denominator: &BigUint) -> BigUint {
-    if numerator == &BigUint::from(0_u8) {
-        return BigUint::from(0_u8);
-    }
-    (numerator + denominator - 1_u8) / denominator
-}
-
-fn pacing_rate(generator: StagedGenerator<'_>) -> crate::RateGenerator {
-    match generator.kind {
-        FlowGeneratorKind::Rate(rate) => rate,
-        FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate,
-        _ => unreachable!("only rate-paced generators have pacing state"),
-    }
-}
-
-fn with_rate_numerator(
-    generator: StagedGenerator<'_>,
-    numerator: u64,
-) -> crate::FlowGeneratorState {
-    let mut adjusted = *generator;
-    match &mut adjusted.kind {
-        FlowGeneratorKind::Rate(rate) => rate.rate_numerator_bits_per_second = numerator,
-        FlowGeneratorKind::Dcqcn(dcqcn) => {
-            dcqcn.rate.rate_numerator_bits_per_second = numerator;
+// The two pacers use identical byte bookkeeping but report distinct refusals.
+fn pacing_error(generator: StagedGenerator<'_>, error: source::SourceRefusal) -> ValidationError {
+    use source::SourceRefusal;
+    let flow = generator.flow;
+    if matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)) {
+        match error {
+            SourceRefusal::RateBytesState(total) => {
+                return ValidationError::new(format!(
+                    "flow {flow:?} DCQCN emitted byte state exceeds total bytes {total}"
+                ));
+            }
+            SourceRefusal::RateBookkeepingWidth => {
+                return ValidationError::new(format!(
+                    "flow {flow:?} DCQCN byte bookkeeping exceeds u128"
+                ));
+            }
+            SourceRefusal::RateBookkeeping(actual, expected) => {
+                return ValidationError::new(format!(
+                    "flow {flow:?} DCQCN records {actual} emitted bytes, expected {expected}"
+                ));
+            }
+            _ => {}
         }
-        _ => unreachable!("only rate-paced generators have pacing state"),
     }
-    adjusted
+    ValidationError::new(error.message(flow))
 }
 
-fn remaining_rate_pacing_ticks(generator: StagedGenerator<'_>) -> Result<BigUint, ValidationError> {
-    let rate = pacing_rate(generator);
-    let remaining_bytes = BigUint::from(rate.total_bytes - generator.bytes_emitted);
-    let packet_size = BigUint::from(rate.packet_size_bytes);
-    let full_packets = &remaining_bytes / &packet_size;
-    let partial_bytes = &remaining_bytes % &packet_size;
-    let scale = BigUint::from(rate.rate_denominator) * BigUint::from(1_000_000_000_u64);
-    let tick_credit =
-        BigUint::from(rate.rate_numerator_bits_per_second) * BigUint::from(rate.pacing_interval_ns);
-    let full_packet_cost = &packet_size * BigUint::from(8_u8) * &scale;
-    let mut credit = BigUint::from(rate.credit_quanta);
-    let mut ticks = BigUint::from(0_u8);
-
-    if full_packets != BigUint::from(0_u8) {
-        let required_credit = &full_packets * &full_packet_cost;
-        let credit_ticks = if required_credit > credit {
-            divide_rounding_up(&(&required_credit - &credit), &tick_credit)
-        } else {
-            BigUint::from(0_u8)
-        };
-        let full_ticks = full_packets.clone().max(credit_ticks);
-        credit += &full_ticks * &tick_credit;
-        credit -= required_credit;
-        ticks += full_ticks;
-    }
-
-    if partial_bytes != BigUint::from(0_u8) {
-        let partial_cost = partial_bytes * BigUint::from(8_u8) * scale;
-        let credit_ticks = if partial_cost > credit {
-            divide_rounding_up(&(&partial_cost - &credit), &tick_credit)
-        } else {
-            BigUint::from(0_u8)
-        };
-        ticks += credit_ticks.max(BigUint::from(1_u8));
-    }
-    Ok(ticks)
-}
-
-fn executable_rate_pacing_ticks(
-    image: &SimulationImage,
+fn pacing_count(
     generator: StagedGenerator<'_>,
-) -> Result<BigUint, ValidationError> {
-    if !matches!(
-        generator.next_emission.status,
-        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-    ) || generator.next_emission.departure_time_ns > image.stop_time_ns
-    {
-        return Ok(BigUint::from(0_u8));
-    }
-    remaining_generator_packets(generator)?;
-    let rate = pacing_rate(generator);
-    let available_ticks = BigUint::from(ticks_from(
-        generator.next_emission.departure_time_ns,
-        image.stop_time_ns,
-        rate.pacing_interval_ns,
-    ));
-    Ok(remaining_rate_pacing_ticks(generator)?.min(available_ticks))
-}
-
-fn rate_packets_within_ticks(
-    generator: StagedGenerator<'_>,
-    ticks: &BigUint,
+    result: Result<Option<u64>, source::SourceRefusal>,
 ) -> Result<u64, ValidationError> {
-    let remaining_packets = remaining_generator_packets(generator)?;
-    if ticks == &BigUint::from(0_u8) || remaining_packets == 0 {
-        return Ok(0);
-    }
-    let rate = pacing_rate(generator);
-    let remaining_bytes = rate.total_bytes - generator.bytes_emitted;
-    let full_packets = BigUint::from(remaining_bytes / rate.packet_size_bytes);
-    let partial_packet = !remaining_bytes.is_multiple_of(rate.packet_size_bytes);
-    let scale = BigUint::from(rate.rate_denominator) * BigUint::from(1_000_000_000_u64);
-    let tick_credit =
-        BigUint::from(rate.rate_numerator_bits_per_second) * BigUint::from(rate.pacing_interval_ns);
-    let full_packet_cost = BigUint::from(rate.packet_size_bytes) * BigUint::from(8_u8) * scale;
-    let total_credit = BigUint::from(rate.credit_quanta) + ticks * tick_credit;
-    let credit_limited = total_credit / full_packet_cost;
-    let emitted_full = full_packets.clone().min(ticks.clone()).min(credit_limited);
-    let emitted_all_full = emitted_full == full_packets;
-    let mut emitted = u64::try_from(emitted_full).map_err(|_| {
-        ValidationError::new(format!(
-            "flow {:?} executable rate packet count exceeds u64",
-            generator.flow
-        ))
-    })?;
-    if partial_packet && emitted_all_full && remaining_rate_pacing_ticks(generator)? <= *ticks {
-        emitted = emitted.checked_add(1).ok_or_else(|| {
+    result
+        .map_err(|error| pacing_error(generator, error))?
+        .ok_or_else(|| {
             ValidationError::new(format!(
                 "flow {:?} executable rate packet count exceeds u64",
                 generator.flow
             ))
-        })?;
+        })
+}
+
+fn fastest_rate(generator: StagedGenerator<'_>) -> crate::RateGenerator {
+    match generator.kind {
+        FlowGeneratorKind::Rate(rate) => rate,
+        FlowGeneratorKind::Dcqcn(ref dcqcn) => pacing::fastest(dcqcn),
+        _ => unreachable!("only rate-paced generators have pacing state"),
     }
-    Ok(emitted)
-}
-
-fn executable_rate_packets(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    rate_packets_within_ticks(generator, &executable_rate_pacing_ticks(image, generator)?)
-}
-
-fn rate_payload_allocations(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let mut successor_ticks = executable_rate_pacing_ticks(image, generator)?;
-    if successor_ticks == BigUint::from(0_u8) {
-        return Ok(0);
-    }
-    successor_ticks -= 1_u8;
-    rate_packets_within_ticks(generator, &successor_ticks)
-}
-
-fn executable_dcqcn_packets(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("DCQCN packet capacity requires DCQCN state")
-    };
-    let fastest = with_rate_numerator(generator, dcqcn.controller.config.maximum_rate_bps);
-    executable_rate_packets(image, generator.with_generator(&fastest))
-}
-
-fn executable_dcqcn_pacing_ticks(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<BigUint, ValidationError> {
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("DCQCN pacing capacity requires DCQCN state")
-    };
-    let slowest = with_rate_numerator(generator, dcqcn.controller.config.minimum_rate_bps);
-    executable_rate_pacing_ticks(image, generator.with_generator(&slowest))
-}
-
-fn dcqcn_payload_allocations(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("DCQCN payload capacity requires DCQCN state")
-    };
-    let fastest = with_rate_numerator(generator, dcqcn.controller.config.maximum_rate_bps);
-    rate_payload_allocations(image, generator.with_generator(&fastest))
 }
 
 /// The device planner has no event index. Allow the entire grid for parked senders
@@ -7810,17 +7677,12 @@ fn future_work(
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
     let resident_packets = executable_resident_packets(image, flow_index);
-    for packet in &resident_packets {
-        let counts = if packet.kind.is_data() {
-            &mut data_by_flow
-        } else {
-            &mut feedback_by_flow
-        };
-        let count = &mut counts[packet.flow.0 as usize];
-        *count = count
-            .checked_add(1)
-            .ok_or_else(|| ValidationError::new("packet count exceeds the u64 counter domain"))?;
-    }
+    inventory::resident_counts(
+        resident_packets.len(),
+        |i| resident_packets[i],
+        &mut data_by_flow,
+        &mut feedback_by_flow,
+    )?;
     for generator in image.host_states.iter().flat_map(staged_generators) {
         match generator.kind {
             FlowGeneratorKind::Constant(_) => add_packet_count(
@@ -7844,10 +7706,13 @@ fn future_work(
             FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_) => {
                 // Unreliable DCQCN may send a CNP. RoCE may send an ACK or NACK
                 // with the ECN echo. Both have at most one reply per data arrival.
-                let index = generator.flow.0 as usize;
                 let count = executable_generator_packets(image, flow_index, generator)?;
-                add_packet_count(&mut data_by_flow[index], count)?;
-                add_packet_count(&mut feedback_by_flow[index], data_by_flow[index])?;
+                inventory::replies(
+                    generator.flow,
+                    count,
+                    &mut data_by_flow,
+                    &mut feedback_by_flow,
+                )?;
             }
         }
     }
@@ -8052,34 +7917,11 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         // A compute stage sends no data packets.
         return Ok(0);
     }
-    if let FlowGeneratorKind::Rate(rate) = generator.kind {
+    if let FlowGeneratorKind::Rate(rate)
+    | FlowGeneratorKind::Dcqcn(crate::DcqcnGenerator { rate, .. }) = generator.kind
+    {
         return source::rate_remaining(generator.generator, rate)
-            .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)));
-    }
-    if let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind {
-        let rate = dcqcn.rate;
-        if generator.bytes_emitted > rate.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} DCQCN emitted byte state exceeds total bytes {}",
-                generator.flow, rate.total_bytes
-            )));
-        }
-        let expected_bytes = u128::from(generator.packets_emitted)
-            .checked_mul(u128::from(rate.packet_size_bytes))
-            .map(|bytes| bytes.min(u128::from(rate.total_bytes)))
-            .ok_or_else(|| {
-                ValidationError::new(format!(
-                    "flow {:?} DCQCN byte bookkeeping exceeds u128",
-                    generator.flow
-                ))
-            })?;
-        if u128::from(generator.bytes_emitted) != expected_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} DCQCN records {} emitted bytes, expected {expected_bytes}",
-                generator.flow, generator.bytes_emitted
-            )));
-        }
-        return Ok((rate.total_bytes - generator.bytes_emitted).div_ceil(rate.packet_size_bytes));
+            .map_err(|error| pacing_error(generator, error));
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         return qp::remaining(generator.generator, &roce)
@@ -8116,21 +7958,22 @@ fn executable_generator_packets(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
-    if matches!(generator.kind, FlowGeneratorKind::Rate(_))
-        && matches!(
-            generator.next_emission.status,
-            GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-        )
-    {
-        return executable_rate_packets(image, generator);
-    }
-    if matches!(generator.kind, FlowGeneratorKind::Dcqcn(_))
-        && matches!(
-            generator.next_emission.status,
-            GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-        )
-    {
-        return executable_dcqcn_packets(image, generator);
+    if matches!(
+        generator.kind,
+        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
+    ) && matches!(
+        generator.next_emission.status,
+        GeneratorStatus::Scheduled | GeneratorStatus::Blocked
+    ) {
+        return pacing_count(
+            generator,
+            pacing::executable_rate_packets::<BigUint>(
+                generator.generator,
+                fastest_rate(generator),
+                image.stop_time_ns,
+                is_compute_generator(generator),
+            ),
+        );
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
@@ -8321,8 +8164,14 @@ fn validate_origin_sequences(
                     remaining.saturating_sub(scheduled)
                 }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
-                FlowGeneratorKind::Rate(_) => {
-                    let ticks = executable_rate_pacing_ticks(image, generator)?;
+                FlowGeneratorKind::Rate(rate) => {
+                    let ticks = pacing::executable_rate_pacing_ticks::<BigUint>(
+                        generator.generator,
+                        rate,
+                        image.stop_time_ns,
+                        is_compute_generator(generator),
+                    )
+                    .map_err(|error| pacing_error(generator, error))?;
                     if ticks == BigUint::from(0_u8) {
                         0
                     } else {
@@ -8334,8 +8183,18 @@ fn validate_origin_sequences(
                         })?
                     }
                 }
-                FlowGeneratorKind::Dcqcn(_) => {
-                    let pacing_ticks = executable_dcqcn_pacing_ticks(image, generator)?;
+                FlowGeneratorKind::Dcqcn(sender) => {
+                    let slowest = crate::RateGenerator {
+                        rate_numerator_bits_per_second: sender.controller.config.minimum_rate_bps,
+                        ..sender.rate
+                    };
+                    let pacing_ticks = pacing::executable_rate_pacing_ticks::<BigUint>(
+                        generator.generator,
+                        slowest,
+                        image.stop_time_ns,
+                        is_compute_generator(generator),
+                    )
+                    .map_err(|error| pacing_error(generator, error))?;
                     let pacing_successors = if pacing_ticks == BigUint::from(0_u8) {
                         0
                     } else {
@@ -8603,8 +8462,15 @@ fn validate_payload_sequences(
                     executable_generator_packets(image, flow_index, generator)?
                 }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
-                FlowGeneratorKind::Rate(_) => rate_payload_allocations(image, generator)?,
-                FlowGeneratorKind::Dcqcn(_) => dcqcn_payload_allocations(image, generator)?,
+                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_) => pacing_count(
+                    generator,
+                    pacing::rate_payload_allocations::<BigUint>(
+                        generator.generator,
+                        fastest_rate(generator),
+                        image.stop_time_ns,
+                        is_compute_generator(generator),
+                    ),
+                )?,
                 FlowGeneratorKind::Roce(_) => {
                     // Its pacing token was allocated at lowering; every data packet,
                     // retransmissions included, takes a fresh payload when it is sent.
@@ -8674,16 +8540,17 @@ fn validate_payload_sequences(
                     ))
                 })?;
         }
-        for receiver in state.dcqcn_receivers_slice() {
-            allocations = allocations
-                .checked_add(work.data_by_flow[receiver.flow.0 as usize])
-                .ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "node {:?} generated DCQCN CNP count exceeds u64",
-                        owner.id
-                    ))
-                })?;
-        }
+        allocations = inventory::cnp_allocations(
+            allocations,
+            state.dcqcn_receivers_slice(),
+            &work.data_by_flow,
+        )
+        .ok_or_else(|| {
+            ValidationError::new(format!(
+                "node {:?} generated DCQCN CNP count exceeds u64",
+                owner.id
+            ))
+        })?;
         for receiver in state.roce_receivers.iter().flatten() {
             // At most one ACK or NACK per data arrival (no CNP).
             let arrivals = work.data_by_flow[receiver.flow.0 as usize];

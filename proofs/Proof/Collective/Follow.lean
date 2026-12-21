@@ -1,6 +1,7 @@
 import Proof.Collective.Ranks
 import Proof.Collective.Resolution
 import Proof.Recursive.Volume
+import Proof.Hierarchy.Volume
 
 /-! The walk over an `after` list (`entries::follow`, `follow_one`, `completion`) against a
 list model, by induction on a fuel above the depths of the listed parents. Only parents
@@ -161,6 +162,20 @@ structure RecursiveCompletion (q : Group) (C : CollectiveSpec.Collective) (key :
       Out ordOf (foldL d st.1 (sentAt q.name C rank.val),
         foldI d st.2 (receivedAt q.name C rank.val)) res
 
+/-- A hierarchical group also exits with two events. The final axis
+depends on the dimensions, including when just one rail participates. -/
+structure HierarchyCompletion (q : Group) (C : CollectiveSpec.Collective) (key : Key) : Prop where
+  fits : (hierarchyProfile C).fits = true
+  ranks : (hierarchyProfile C).ranks = C.n
+  channel : (hierarchyProfile C).channel (hierarchyStride C) < 2^32
+  run : 2 ≤ C.n → ∀ {ordOf : String → U64} {P : Plan}, Inj ordOf (KeyOk P) →
+    ∀ rank : U32, rank.val < C.n → OwnOk P q C rank.val →
+    ∀ (d : Bool) (st : St) (w : Waits), Rel ordOf st w → StOk P st →
+    st.1.length + 1 < Usize.max → st.2.length + 1 < Usize.max →
+    ∃ res, scenario.compile.hierarchy.completion key (ordOf q.name) rank d w = ok res ∧
+      Out ordOf (foldL d st.1 (sentAt q.name C rank.val),
+        foldI d st.2 (receivedAt q.name C rank.val)) res
+
 /-- What the boundary returns for a collective `q`: its key and layout, as admitted. -/
 structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout : Layout)
     (S : U64) : Prop where
@@ -173,6 +188,7 @@ structure CollOk (q : Group) (C : CollectiveSpec.Collective) (key : Key) (layout
   square : C.algorithm = .allToAll → C.pairs.length = C.n * C.n
   tree : C.algorithm = .treeAllReduce → TreeCompletion q C key
   recursive : ∀ op, C.algorithm = .recursive op → RecursiveCompletion q C key op
+  hierarchy : C.algorithm = .hierarchy → HierarchyCompletion q C key
 
 /-- The groups boundary's contract: names and membership answer by value, the rank tables'
 hosts are the plan's, a name gives its group's ordinal in its table (distinct within a kind),
@@ -603,6 +619,10 @@ theorem completion_spec {G : Type} {GI : scenario.compile.entries.Groups G} {gro
     obtain ⟨op, hop⟩ := ht
     rw [notA (by rw [hop]; simp)]
     exact (hco.recursive op hop).run hn2 hinj rank hr hown d st w hrel hst (by omega) (by omega)
+  | HierarchicalAllReduce =>
+    have ht : C.algorithm = .hierarchy := by rw [hCa, ha]; rfl
+    rw [notA (by rw [ht]; decide)]
+    exact (hco.hierarchy ht).run hn2 hinj rank hr hown d st w hrel hst (by omega) (by omega)
   | TreeAllReduce =>
     have ht : C.algorithm = .treeAllReduce := by rw [hCa, ha]; rfl
     rw [notA (by rw [ht]; decide)] at roomL roomI ⊢
@@ -761,6 +781,17 @@ private theorem recursiveStageOk {P : Plan} {q : Group} (hq : q ∈ P)
   exact stageOk hq C hk _ (by simp [recursivePosition]) (by simp only [recursivePosition]; omega)
     (by simp only [recursivePosition]; omega)
 
+private theorem hierarchyStageOk {P : Plan} {q : Group} (hq : q ∈ P)
+    {C : CollectiveSpec.Collective} (hk : q.kind = .collective C) {k : Key}
+    (ht : HierarchyCompletion q C k) {e : HierarchySpec.Edge}
+    (he : e ∈ HierarchySpec.edges (hierarchyProfile C)) :
+    KeyOk P (.stage q.name (hierarchyPosition (hierarchyProfile C) (hierarchyStride C) e)) := by
+  obtain ⟨hr, _, hs⟩ := HierarchySpec.mem_edges.mp he
+  have hrank := HierarchySpec.rank_limit ht.fits
+  have hstep := HierarchySpec.step_bound ht.fits
+  exact stageOk hq C hk _ ht.channel (by simp only [hierarchyPosition]; omega)
+    (by simp only [hierarchyPosition]; omega)
+
 /-- A collective's own completion keys at a rank are keys of the plan. -/
 theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Collective}
     (hk : q.kind = .collective C) {key : Key} {layout : Layout} {S : U64}
@@ -799,6 +830,15 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
       simp [hl] at hm
       subst k
       exact recursiveStageOk hq hk hn ha
+    · have ht := hco.hierarchy (by assumption)
+      unfold hierarchySentAt at hm
+      by_cases h : (hierarchyProfile C).steps = 0
+      · simp [HierarchySpec.last, h] at hm
+      obtain ⟨a, b, hl, ha, _⟩ := HierarchySpec.last_pair ht.fits
+        (ht.ranks.symm ▸ hr : r < (hierarchyProfile C).ranks) (Nat.pos_of_ne_zero h)
+      simp [hl] at hm
+      subst k
+      exact hierarchyStageOk hq hk ht ha
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hm
       simp at hkk
       exact stageOk hq C hk _ (by simp; omega) (by simp; omega) (by simp; omega)
@@ -831,6 +871,15 @@ theorem ownOk_of {P : Plan} {q : Group} (hq : q ∈ P) {C : CollectiveSpec.Colle
       simp [hl] at hmm
       subst m
       exact recursiveStageOk hq hk hn hb
+    · have ht := hco.hierarchy (by assumption)
+      unfold hierarchyReceivedAt at hmm
+      by_cases h : (hierarchyProfile C).steps = 0
+      · simp [HierarchySpec.last, h] at hmm
+      obtain ⟨a, b, hl, _, hb, _⟩ := HierarchySpec.last_pair ht.fits
+        (ht.ranks.symm ▸ hr : r < (hierarchyProfile C).ranks) (Nat.pos_of_ne_zero h)
+      simp [hl] at hmm
+      subst m
+      exact hierarchyStageOk hq hk ht hb
     · obtain ⟨kk, hkk, rfl⟩ := List.mem_map.mp hmm
       simp at hkk
       have hp : CollectiveSpec.prev (C.rings.getD kk []) C.n r < C.n :=

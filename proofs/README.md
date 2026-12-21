@@ -391,10 +391,30 @@ records. The [ledger](Proof/Recursive/ASSUMPTIONS.md) gives the exact
 boundaries. Run `./proofs/mutate-recursive.sh` separately for the
 first reverse stride.
 
+## Hierarchical AllReduce
+
+[The independent schedule](Proof/Hierarchy/Spec.lean) uses MPI 4.1
+§§6.7, 6.9.6 and 6.10.1 and the two-dimensional case of BlueConnect
+§3.2.3, Algorithm 1. [The data proof](Proof/Hierarchy/Data.lean)
+follows a contribution from a local scatter through the per-rail
+reduction and back to every rank. [The compiler proof](Proof/Hierarchy/Conformance.lean)
+connects dimension checks, physical placement, rank lookup, count,
+ordered emission and the two resolved predecessor runs. [Carrier](Proof/Hierarchy/Carrier.lean)
+checks the emitted endpoints with the rail locality decision and counts
+local and routed bytes. [The import proof](Proof/Hierarchy/Cover.lean)
+covers permutations of the indexed rows. [The cut proof](Proof/Hierarchy/Cut.lean)
+identifies the two underlying counters even at a change of dimension.
+
+[The real-run witness](Proof/Hierarchy/Witness.lean) covers a 2×4 group and
+a 3×1 group with 76 transfers, 19 compute stages and both inline tables.
+The test checks the actual images and 205 progress records. See the
+[ledger](Proof/Hierarchy/ASSUMPTIONS.md) for the boundaries. Run
+`./proofs/mutate-hierarchy.sh` separately to test a changed server peer.
+
 ## Collective stages
 
 The five algorithms selected by `Algorithm.standard` share this stage
-specification. Double-tree and recursive exchanges use the same names,
+specification. Double-tree, recursive and hierarchical exchanges use the same names,
 host matching, IDs and join representation with the schedules above.
 
 The [specification](Proof/Collective/Spec.lean) defines the point-to-point
@@ -604,20 +624,28 @@ standard are listed in the file.
   [Transport](Proof/Dcqcn/Transport.lean) and
   [Dispatch](Proof/Dcqcn/Dispatch.lean) relate the witness checks to the
   host specification, including the converse on a matching dispatch.
-- [Reservation](Proof/Dcqcn/Reservation.lean) bounds CNP payload use for
-  a supplied packet inventory. [Bounds](Proof/Dcqcn/Bounds.lean) proves
-  the remaining work formulas in natural numbers.
-  [Capacity](Proof/Dcqcn/Capacity.lean) bounds sends at changing rates
-  by the maximum-rate forecast. Connecting the image scans and the
-  three `BigUint` callers to these results remains open.
+- [ImageScan](Proof/Dcqcn/ImageScan.lean) proves which resident
+  occurrences count. [LiveFlows](Proof/Dcqcn/LiveFlows.lean) relates
+  the extracted marking scan to the reverse frame forecast.
+  [ReserveCut](Proof/Dcqcn/ReserveCut.lean) connects the dense counts
+  and the checked receiver sum to a fresh payload ID, including for
+  data in flight after the sender freezes.
+- [R2](Proof/Dcqcn/R2.lean) proves the extracted remaining ticks,
+  packet prefix and successor allocations against the rational bucket.
+  [Bounds](Proof/Dcqcn/Bounds.lean) proves the formulas and
+  [Capacity](Proof/Dcqcn/Capacity.lean) bounds adaptive sends by the
+  maximum-rate forecast. The library boundary is the individual
+  operations on `BigUint`.
 - `tests/dcqcn_witness.rs` feeds 22 captured steps of a real run to
   [the witness](Proof/Dcqcn/Witness.lean) through `CheckDcqcn.lean`.
   [CutWitness](Proof/Dcqcn/CutWitness.lean) checks the joint log and
   forecast. It proves that the extracted validator accepts the initial
   generator and a frozen sender at extreme credit.
+  [InventoryWitness](Proof/Dcqcn/InventoryWitness.lean) checks the
+  extracted forecasts and two revalidated cuts of the same run.
   Run `./proofs/mutate-dcqcn.sh` for the semantic mutations.
   The [ledger](Proof/Dcqcn/ASSUMPTIONS.md) gives
-  the precise domains, live gaps and reviewed wiring.
+  the precise domains, documented limits and reviewed wiring.
 
 ## Credit flow control
 

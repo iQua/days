@@ -146,7 +146,7 @@ impl TransitionState<'_> {
         ordinal: u64,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let (kind, compute_duration) = {
+        let opening = {
             let (state, index) = self.host_parts_mut(node)?;
             let position = index
                 .first_generator(flow)
@@ -154,48 +154,28 @@ impl TransitionState<'_> {
                     node: node.id,
                     flow,
                 })?;
-            (
-                state.generators[position].kind,
-                state
-                    .stages
-                    .stage(position)
-                    .and_then(|stage| match stage.role {
-                        crate::StageRole::Compute(compute) => Some(compute.duration_ns),
-                        crate::StageRole::Collective(_) => None,
-                    }),
+            stage::opening(
+                &state.generators[position].kind,
+                state.stages.stage(position),
             )
         };
-        if let (FlowGeneratorKind::Constant(constant), duration) = (kind, compute_duration) {
-            // A compute timer carries zero bytes of `Data`. A stage notify carries the whole chunk
-            // to the target once its lead time elapses.
-            let (duration_ns, token) = match duration {
-                Some(duration_ns) => (duration_ns, (0, PacketKind::Data)),
-                None => (
-                    constant.interval_ns,
-                    (constant.packet_size_bytes, PacketKind::StageNotify),
-                ),
-            };
-            return self.start_compute_stage(
-                node,
-                parent,
-                flow,
-                duration_ns,
-                token,
-                cause,
-                ordinal,
-                children,
-            );
+        match opening {
+            Some(stage::Opening::Timer(timer)) => {
+                return self
+                    .start_compute_stage(node, parent, flow, timer, cause, ordinal, children);
+            }
+            Some(stage::Opening::Roce) => {
+                return self.start_roce_stage(node, parent, flow, cause, ordinal, children);
+            }
+            Some(stage::Opening::Tcp) => {}
+            None => {
+                return Err(ExecutionError::UnexpectedGeneratorEmission {
+                    node: node.id,
+                    flow,
+                    payload: parent.payload,
+                });
+            }
         }
-        if let FlowGeneratorKind::Roce(_) = kind {
-            return self.start_roce_stage(node, parent, flow, cause, ordinal, children);
-        }
-        let FlowGeneratorKind::Tcp(_) = kind else {
-            return Err(ExecutionError::UnexpectedGeneratorEmission {
-                node: node.id,
-                flow,
-                payload: parent.payload,
-            });
-        };
         let plan =
             self.prepare_tcp_attempts(node, flow, parent.key.time_ns, tcp::Request::START)?;
         self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
@@ -266,82 +246,43 @@ impl TransitionState<'_> {
     /// Starts a released compute interval, or a stage notify's lead: a source-local timer fires
     /// `duration_ns` later.
     ///
-    /// The token, `(size_bytes, kind)`, names the timer event: a compute stage's zero-byte `Data`
-    /// token is never enqueued or transmitted; a stage notify's carries its chunk across its lane
-    /// when the timer fires. A deadline beyond the stop time leaves the stage `Stopped` without an
-    /// event.
+    /// Record progress after the generator write and before publishing the token and child.
     #[allow(clippy::too_many_arguments)]
     fn start_compute_stage(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         flow: FlowId,
-        duration_ns: u64,
-        (token_size_bytes, token_kind): (u64, PacketKind),
+        timer: stage::Timer,
         cause: PendingCollectiveProgress,
         ordinal: u64,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let deadline_ns = parent
-            .key
-            .time_ns
-            .checked_add(duration_ns)
-            .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
-        let token = {
+        let request = {
             let (mut state, index) = self.host_parts_mut(node)?;
-            let payload = if deadline_ns <= stop_time_ns {
-                let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                *state.next_payload_seq = state
-                    .next_payload_seq
-                    .checked_add(1)
-                    .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
-                Some(payload)
-            } else {
-                None
-            };
-            let generator = &mut state.generators[index.first_generator(flow).ok_or(
-                ExecutionError::UnknownGenerator {
+            let start = timer.start(
+                node.id,
+                flow,
+                parent.key.time_ns,
+                stop_time_ns,
+                node_count,
+                state.next_payload_seq,
+            )?;
+            let position = index
+                .first_generator(flow)
+                .ok_or(ExecutionError::UnknownGenerator {
                     node: node.id,
                     flow,
-                },
-            )?];
-            generator.next_emission = crate::ScheduledEmission {
-                status: if payload.is_some() {
-                    GeneratorStatus::Scheduled
-                } else {
-                    GeneratorStatus::Stopped
-                },
-                departure_time_ns: deadline_ns,
-                payload: payload.unwrap_or(PayloadId(0)),
-            };
-            payload
+                })?;
+            state.generators[position].next_emission = start.next;
+            start.request
         };
         self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
-        if let Some(payload) = token {
-            self.insert_packet(
-                PacketDescriptor {
-                    id: payload,
-                    flow,
-                    size_bytes: token_size_bytes,
-                    ecn_marked: false,
-                    kind: token_kind,
-                },
-                Some(parent.key.time_ns),
-            )?;
-            self.emit_from_host(
-                node,
-                parent,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::PacingTimer,
-                    payload,
-                    time_ns: deadline_ns,
-                },
-                children,
-            )?;
+        if let Some((packet, child)) = request {
+            self.insert_packet(packet, Some(parent.key.time_ns))?;
+            self.emit_from_host(node, parent, child, children)?;
         }
         Ok(())
     }
@@ -363,38 +304,13 @@ impl TransitionState<'_> {
                     node: node.id,
                     flow,
                 })?;
-            let stage = state.stages.stage(position);
-            let generator = &mut state.generators[position];
-            if generator.next_emission.status != GeneratorStatus::Scheduled
-                || generator.next_emission.payload != event.payload
-                || generator.next_emission.departure_time_ns != event.key.time_ns
-            {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: event.payload,
-                });
-            }
-            generator.next_emission.status = GeneratorStatus::Finished;
-            let duration_ns = match stage.map(|stage| stage.role) {
-                Some(crate::StageRole::Compute(compute)) => compute.duration_ns,
-                _ => {
-                    return Err(ExecutionError::UnexpectedGeneratorEmission {
-                        node: node.id,
-                        flow,
-                        payload: event.payload,
-                    });
-                }
-            };
-            let completion = CompletionSignal {
-                ack_number: 0,
-                origin_ns: event
-                    .key
-                    .time_ns
-                    .checked_sub(duration_ns)
-                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?,
-                delay_ns: duration_ns,
-            };
+            let completion = stage::compute(
+                node.id,
+                flow,
+                event,
+                state.stages.stage(position),
+                &mut state.generators[position].next_emission,
+            )?;
             complete_local_successors(
                 &state.generators,
                 &mut state.stages,
@@ -432,32 +348,8 @@ impl TransitionState<'_> {
                     node: node.id,
                     flow,
                 })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Constant(constant) = generator.kind else {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: event.payload,
-                });
-            };
-            if generator.next_emission.status != GeneratorStatus::Scheduled
-                || generator.next_emission.payload != event.payload
-                || generator.next_emission.departure_time_ns != event.key.time_ns
-            {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: event.payload,
-                });
-            }
-            generator.next_emission.status = GeneratorStatus::Finished;
-            generator.packets_emitted = 1;
-            generator.bytes_emitted = constant.packet_size_bytes;
-            let completion = CompletionSignal {
-                ack_number: 0,
-                origin_ns: event.key.time_ns - constant.interval_ns,
-                delay_ns: constant.interval_ns,
-            };
+            let (completion, lane_ns) =
+                stage::notify(node.id, flow, event, &mut state.generators[position])?;
             complete_local_successors(
                 &state.generators,
                 &mut state.stages,
@@ -466,25 +358,10 @@ impl TransitionState<'_> {
                 completion,
                 &mut causes,
             );
-            constant.first_departure_ns
+            lane_ns
         };
-        let target = self.flow(flow)?.target;
-        let arrival_ns = event
-            .key
-            .time_ns
-            .checked_add(lane_ns)
-            .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
-        self.emit_from_host(
-            node,
-            event,
-            ChildEmission {
-                target,
-                kind: EventKind::RemoteArrival,
-                payload: event.payload,
-                time_ns: arrival_ns,
-            },
-            children,
-        )?;
+        let child = stage::delivery(event, self.flow(flow)?.target, lane_ns)?;
+        self.emit_from_host(node, event, child, children)?;
         if !causes.is_empty() {
             self.activate_ready_collectives(node, event, causes, children)?;
         }
@@ -509,11 +386,7 @@ impl TransitionState<'_> {
                 &mut state.stages,
                 index,
                 packet.flow,
-                InboundProgress::Segment {
-                    sequence: 0,
-                    bytes: packet.size_bytes,
-                    advance: packet.size_bytes,
-                },
+                stage::arrival(packet.size_bytes),
                 node.id,
                 &mut causes,
             )?;
@@ -546,7 +419,12 @@ impl TransitionState<'_> {
                 node: node.id,
                 flow,
             })?;
-        let stage = state.stages.stage(position);
+        let invalid = ExecutionError::UnexpectedGeneratorEmission {
+            node: node.id,
+            flow,
+            payload: parent.payload,
+        };
+        let stage = state.stages.stage(position).ok_or(invalid)?;
         let record = collective_progress_record(
             CollectiveProgressContext {
                 key: parent.key,
@@ -559,11 +437,7 @@ impl TransitionState<'_> {
             &state.generators[position],
             stage,
         )
-        .ok_or(ExecutionError::UnexpectedGeneratorEmission {
-            node: node.id,
-            flow,
-            payload: parent.payload,
-        })?;
+        .ok_or(invalid)?;
         self.mechanism_transitions
             .push(crate::MechanismTransitionRecord::Collective(record));
         Ok(())

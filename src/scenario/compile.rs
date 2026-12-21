@@ -6,6 +6,7 @@ mod descriptors;
 mod entries;
 mod flow_sets;
 mod groups;
+mod hierarchy;
 mod identities;
 mod notify;
 mod plan;
@@ -352,6 +353,8 @@ struct SourceCollective {
     stream: Option<u32>,
     /// Number of stripes in complementary pairs. Only TreeAllReduce takes this field.
     tree_channels: Option<std::num::NonZeroU32>,
+    /// Selected rails per server and server count for HierarchicalAllReduce.
+    dimensions: Option<[u32; 2]>,
     /// Ring channels: each a ring order of the `sources` hosts (instead of `sinks`).
     channels: Option<Vec<Vec<u64>>>,
     /// Position in workload issue order. It precedes the key content when sorting flows and
@@ -370,7 +373,7 @@ struct SourceCollective {
     sources: Option<Vec<u64>>,
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -429,6 +432,7 @@ fn after_names(after: Option<&AfterGroups>) -> &[String] {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollectiveSet {
+    dimensions: Option<[u32; 2]>,
     collective_type: String,
     collective_count: u64,
     first_flow_id: Option<u64>,
@@ -437,7 +441,7 @@ struct SourceCollectiveSet {
     sources: Option<Vec<Vec<u64>>>,
     sinks: Option<Vec<Vec<u64>>>,
     priority: Option<u8>,
-    routing: Option<toml::Value>,
+    routing: Option<serde::de::IgnoredAny>,
     traffic: SourceTraffic,
 }
 
@@ -893,7 +897,7 @@ struct CollectiveKey {
     /// Stage-group identity; `None` for every unnamed collective, which keeps their order.
     name: Option<String>,
     after: Option<AfterGroups>,
-    /// Only explicit rings, seeded sizes, trees and recursive exchanges allocate a shape.
+    /// Only explicit rings, seeded sizes, trees, recursive exchanges and hierarchies allocate a shape.
     /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
@@ -906,6 +910,7 @@ struct CollectiveKey {
 enum CollectiveShapeKey {
     Rings(Vec<Vec<u32>>),
     Seeded(SeededAllToAll),
+    Hierarchy(hierarchy::Grid),
     Recursive {
         depth: u32,
         slots: Vec<u32>,
@@ -2373,12 +2378,13 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
         "RecursiveAllReduce" => Ok(CollectiveAlgorithm::RecursiveAllReduce),
         "RecursiveReduceScatter" => Ok(CollectiveAlgorithm::RecursiveReduceScatter),
         "RecursiveAllGather" => Ok(CollectiveAlgorithm::RecursiveAllGather),
+        "HierarchicalAllReduce" => Ok(CollectiveAlgorithm::HierarchicalAllReduce),
         "AllGather" => Ok(CollectiveAlgorithm::AllGather),
         "ReduceScatter" => Ok(CollectiveAlgorithm::ReduceScatter),
         "AllToAll" => Ok(CollectiveAlgorithm::AllToAll),
         "SendRecv" => Ok(CollectiveAlgorithm::SendRecv),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll and SendRecv"
         ))),
     }
 }
@@ -2408,7 +2414,7 @@ fn collective_key(
     sinks: Option<Vec<u64>>,
     priority: Option<u8>,
     first_flow_id: Option<u64>,
-    routing: Option<&toml::Value>,
+    routing: Option<&serde::de::IgnoredAny>,
     paths: Option<&[Vec<u64>]>,
     graph: Option<&[(u64, u64)]>,
     traffic: SourceTraffic,
@@ -2712,7 +2718,22 @@ fn validate_collective(
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
         .transpose()?;
-    if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
+    if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+        if channels.is_some()
+            || chunk.is_some()
+            || seeded.is_some()
+            || source.tree_channels.is_some()
+        {
+            return Err(CompileError::Invalid(
+                "HierarchicalAllReduce takes dimensions and no channels, tree_channels, chunk or alltoall".into(),
+            ));
+        }
+        hierarchy::shape(&mut key, source.dimensions)?;
+    } else if source.dimensions.is_some() {
+        return Err(CompileError::Invalid(
+            "dimensions requires HierarchicalAllReduce".into(),
+        ));
+    } else if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
         if channels.is_some() || chunk.is_some() || seeded.is_some() {
             return Err(CompileError::Invalid(
                 "TreeAllReduce takes tree_channels and no channels, chunk or alltoall".into(),
@@ -2913,7 +2934,13 @@ fn expand_collective_set(
     roce_keys: &mut Vec<RoceTrafficKey>,
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
-    collective_algorithm(&source.collective_type)?;
+    let algorithm = collective_algorithm(&source.collective_type)?;
+    if source.dimensions.is_some() != (algorithm == CollectiveAlgorithm::HierarchicalAllReduce) {
+        return Err(CompileError::Invalid(
+            "dimensions is required for HierarchicalAllReduce and only for HierarchicalAllReduce"
+                .into(),
+        ));
+    }
     let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
@@ -2986,6 +3013,8 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
         // EqualRemainderLast), which a set cannot declare.
         if key.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::shape(&mut key, 2)?;
+        } else if key.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::shape(&mut key, source.dimensions)?;
         } else if days_executor::recursive::selected(key.algorithm) {
             recursive::shape(&mut key)?;
         } else {
@@ -6414,6 +6443,9 @@ fn canonical_flows<const CAPTURE: bool>(
         if semantic.algorithm == CollectiveAlgorithm::TreeAllReduce {
             trees::place(semantic, profile)?;
             needs_matrix_certificates = true;
+        } else if semantic.algorithm == CollectiveAlgorithm::HierarchicalAllReduce {
+            hierarchy::place(semantic, profile)?;
+            needs_matrix_certificates |= semantic.flow_count > 1;
         } else if days_executor::recursive::selected(semantic.algorithm) {
             recursive::place(semantic);
             needs_matrix_certificates |= semantic.flow_count > 1;
@@ -8680,6 +8712,14 @@ hosts = [0]
             collective <= 144 && compute <= 96,
             "stage sidecars grew to {collective} B and {compute} B: keep predecessors as stage keys"
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn collective_declaration_budget() {
+        let bytes = std::mem::size_of::<super::SourceCollective>();
+        eprintln!("collective declaration {bytes} B");
+        assert!(bytes <= 880, "collective declaration widened to {bytes} B");
     }
 
     #[cfg(target_pointer_width = "64")]

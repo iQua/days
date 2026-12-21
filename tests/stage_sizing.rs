@@ -32,6 +32,9 @@ const FIXTURES: &[&str] = &[
     "tests/fixtures/tree_rail.toml",
     "tests/fixtures/recursive_witness.toml",
     "tests/fixtures/recursive_rail.toml",
+    "tests/fixtures/hierarchy_rail.toml",
+    "tests/fixtures/hierarchy_witness.toml",
+    "tests/fixtures/hierarchy_witness_singleton.toml",
     "configs/roce/roce_compute_dag.toml",
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
 ];

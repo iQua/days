@@ -54,21 +54,27 @@ CPU-1 and CPU-16 exercise the same backend.
   with LeanGuard's replayed steps. The handlers' lookups and the order of
   their effects, and the lowering loop's construction of the fresh state,
   are reviewed wiring. An imported rate credit within two ticks of
-  `u128::MAX` is a documented limit. The remaining-tick bounds are open in
-  the DCQCN row at the Rust big-integer boundary.
+  `u128::MAX` is a documented limit. The DCQCN group proves the rate
+  forecasts at the big-integer interface below.
 - [DCQCN at the hosts](Proof/Dcqcn/ASSUMPTIONS.md) has zero known
   counterexamples within the stated domain. Sender admission implies
   the host premises for pending deadlines through the stop and for
   frozen senders. Each successful tick and CNP preserves them.
   The proofs relate notifications, feedback, the pacer, controller
   records, continuity, the CNP join and transport step checks to
-  the specification. The handler lookups, CSV path and outer witness
-  tables are reviewed wiring. Two links remain open. The resident
-  image scan must supply the inventory and counts used in the CNP
-  reservation proof. The three `BigUint` callers must implement the
-  proved natural-number formulas. No external arithmetic templates
-  are trusted. The origin-sequence bound at the configured minimum
-  rate and edited pending timers beyond stop are documented LOW limits.
+  the specification. They also cover the executable resident scan,
+  route and queue eligibility, dense counts, checked receiver sum and
+  payload reservation. They assume faithful indexed lookups, distinct
+  delivery from the cut or later sends, and separate budgets for
+  unrelated allocations. The handler lookups, collection adapters,
+  CSV path and outer witness tables are reviewed wiring.
+  The three extracted pacing bounds interpret the individual
+  `num-bigint` operations and conversions as natural-number arithmetic.
+  The concrete library and its thin adapter are trusted. The proofs
+  check subtraction, division, narrowing and the maximum-rate choice.
+  No external arithmetic templates are trusted. The origin-sequence
+  bound at the configured minimum rate and edited pending timers
+  beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps
@@ -97,6 +103,13 @@ CPU-1 and CPU-16 exercise the same backend.
   sequence. The record sink's tables must behave as finite maps and
   sequences, and the scheduler rows of other disciplines belong to their
   rows. The handler wiring is reviewed.
+- [Scalar future-event list](Proof/Fel/ASSUMPTIONS.md) has zero known
+  counterexamples to the extracted loader, insertion, promotion, bucket
+  updates, peek, minimum pop and cancellation refinements. The proofs
+  require the heap, map, iterator, allocation and bit-scan contracts.
+  The radix pull still needs a buffer partition and cache contract.
+  Concrete adapters, the pull loop, final drain and caller wiring remain
+  outside the live proof. D1 remains open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
@@ -178,6 +191,13 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof models reservations as an empty vector or a refusal. Stage
   construction, zero-send releases and collective IDs belong to the
   Collectives row.
+- [Stage release and timers](Proof/Stage/ASSUMPTIONS.md) have zero known
+  counterexamples for bounded single-successor updates, the minimum of a
+  current ordered index, timer release, expiry, delivery requests and
+  Full record construction under their stated premises. The caller binds
+  the stage, generator, cause and timer origin. The validator, the outer
+  activation loop and child concatenation remain tested. One edited
+  notification exceeds the Full record's duration premise.
 - [Collective stages](Proof/Collective/ASSUMPTIONS.md) have zero known
   counterexamples for one collective's layout, stage count and expansion:
   every stage's position, endpoints, chunk and in-collective predecessors;
@@ -227,6 +247,17 @@ CPU-1 and CPU-16 exercise the same backend.
   Progress alone omits ungated roots. The declaration and message checks
   bind the intended parents. Map traversal, CSV decoding, transport event
   generation and GPU execution remain outside the schedule proofs.
+- [Hierarchical AllReduce](Proof/Hierarchy/ASSUMPTIONS.md) covers the
+  two-dimensional result, ordered compiler output, physical locality,
+  exact payload, resolved joins, release at consistent cuts and the
+  indexed import and checker decisions. The source wrapper supplies the
+  physical rail width and copies the checked fields. Import checks the
+  encoded width against the dense host IDs and the total number of
+  hosts. It requires a common physical width across groups. It cannot
+  recover a separate topology declaration. The host, generator,
+  predecessor and position indexes must refer to the same image. Parsing,
+  index construction, transport event generation and GPU code remain
+  outside the proof.
 - [NVLink](Proof/Nvlink/ASSUMPTIONS.md) has zero known counterexamples for
   locality, both message delays, the per-rank counts and per-host loads,
   every lane, lead and notify start, and the single-server ring fold.
@@ -252,8 +283,14 @@ CPU-1 and CPU-16 exercise the same backend.
 Counts are lower bounds. They count distinct examples or classes of edits,
 not all possible inputs.
 
-- **One known accepted import.** An imported stage notification can
-  overflow the duration in Full mode. The [PFC regression cases](../executor/tests/pfc_semantics)
+- **One known accepted import.** Full progress requires the notification
+  lead plus its lane delay to fit in `u64`. An edited blocked notification
+  with both at `2^63` ns passes validation and Summary but overflows in
+  Full. Lowering takes the lead from a representable delay minus the
+  lane, including when a serving floor lowers that lane. An unedited
+  checkpoint preserves both constants. This limitation concerns only
+  externally constructed images.
+- The [PFC regression cases](../executor/tests/pfc_semantics)
   cover six earlier gaps in imported states. Validation now accounts
   for TCP retransmissions, late ACKs and split-priority feedback, and
   refuses unsafe pending control order, service events on control frames

@@ -44,7 +44,7 @@ theorem collective_ok (h : Setup p key k v stamp S) (ad : Admitted key S)
     CollOk q (specOf key S.val []) key layout S := by
   have ha : (specOf key S.val []).algorithm = .recursive p.op := h.alg
   have ch : channelsOf key = [] := by simp [channelsOf,h.layout]
-  refine ⟨ad, rfl, identity_agrees _ _ _ ch _ rings positions,hosts,after,?_,?_,?_,?_⟩
+  refine ⟨ad, rfl, identity_agrees _ _ _ ch _ rings positions,hosts,after,?_,?_,?_,?_,by rw [ha]; simp⟩
   · rw [ha]; simp
   · rw [ha]; simp
   · rw [ha]; simp

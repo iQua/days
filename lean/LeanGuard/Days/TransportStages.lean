@@ -65,6 +65,13 @@ private def readProgress (t : Trace) (csv : String) : Except String (List (Nat �
         ← bit (← get "activated"), ← bit (← get "after_local_complete"),
         ← bit (← get "after_inbound_complete")⟩)
 
+/-- One predecessor observation, after checking its direction and frontier. -/
+@[inline] private def advanceStage (completed received localRequired required : Nat)
+    (inbound : Bool) (delta : Nat) : Nat × Nat × Bool :=
+  let count := completed + (if inbound then 0 else 1)
+  let bytes := received + delta
+  (count, bytes, count == localRequired && bytes == required)
+
 def checkStages (t : Trace) (stages progress : String) : Except String Trace := do
   let gates ← readTable t "" false stages
     "at,node_id,flow_id,group_kind,group_id,rank,phase,channel,step,offset_bytes,chunk_bytes,local,inbound,inbound_required,local_completed,inbound_bytes,activated"
@@ -131,9 +138,8 @@ def checkStages (t : Trace) (stages progress : String) : Except String Trace := 
       if inbound && g.received == g.required then continue
       let k := (s.id, f)
       let some r := credits.get? k | throw s!"missing progress at dispatch {s.id} for flow {f}"
-      let count := g.completed + (if inbound then 0 else 1)
-      let bytes := g.received + delta
-      let ready := count == g.predecessors.length && bytes == g.required
+      let (count, bytes, ready) := advanceStage g.completed g.received g.predecessors.length
+        g.required inbound delta
       require r.line (!g.active && r.beforeCount == g.completed && r.beforeBytes == g.received &&
         r.delta == delta && r.count == count && r.bytes == bytes && r.activated == ready &&
         r.localDone == (count == g.predecessors.length) && r.inboundDone == (bytes == g.required))

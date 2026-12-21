@@ -12,6 +12,7 @@ mod round_robin;
 mod selective;
 mod source;
 mod sp;
+mod stage;
 mod switch;
 mod tcp;
 pub(crate) mod wfq;
@@ -367,9 +368,8 @@ fn collective_progress_record(
     context: CollectiveProgressContext,
     cause: PendingCollectiveProgress,
     generator: &crate::FlowGeneratorState,
-    stage: Option<crate::CollectiveStage>,
+    stage: crate::CollectiveStage,
 ) -> Option<crate::CollectiveProgressRecord> {
-    let stage = stage?;
     let dependencies = stage.dependencies;
     let record = crate::CollectiveProgressRecord {
         key: context.key,
@@ -590,26 +590,15 @@ fn complete_local_successors(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        // The index lists each successor once per predecessor, and a predecessor completes in
-        // exactly one event, so each local edge is counted once.
-        if dependencies.local_complete() {
-            continue;
-        }
-        causes.push(PendingCollectiveProgress {
-            flow: successor.flow,
-            cause: crate::CollectiveActivationCause::LocalCompletion,
-            cause_flow: completed,
-            arrival_bytes: 0,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: dependencies.inbound_complete(),
-            before_inbound_bytes: dependencies.inbound_bytes_received,
-            segment_sequence: 0,
-            segment_bytes: 0,
+        let Some(cause) = stage::complete(
+            &mut stage.dependencies,
+            successor.flow,
+            completed,
             completion,
-        });
-        dependencies.local_completed += 1;
-        stage.dependencies = dependencies;
+        ) else {
+            continue;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
 }
@@ -651,36 +640,17 @@ fn record_inbound_progress(
         let Some(stage) = stages.stage_mut(position) else {
             continue;
         };
-        let mut dependencies = stage.dependencies;
-        if dependencies.inbound_complete() {
+        let Some(cause) = stage::receive(
+            &mut stage.dependencies,
+            generator.flow,
+            inbound,
+            progress,
+            node,
+        )?
+        else {
             continue;
-        }
-        let before_inbound_bytes = dependencies.inbound_bytes_received;
-        let InboundProgress::Segment {
-            sequence,
-            bytes,
-            advance: arrival_bytes,
-        } = progress;
-        causes.push(PendingCollectiveProgress {
-            flow: generator.flow,
-            cause: crate::CollectiveActivationCause::InboundArrival,
-            cause_flow: inbound,
-            arrival_bytes,
-            before_local_completed: dependencies.local_completed,
-            before_inbound_complete: false,
-            before_inbound_bytes,
-            segment_sequence: sequence,
-            segment_bytes: bytes,
-            completion: CompletionSignal::default(),
-        });
-        dependencies.inbound_bytes_received = dependencies
-            .inbound_bytes_received
-            .checked_add(arrival_bytes)
-            .ok_or(ExecutionError::CounterOverflow(node))?;
-        if dependencies.inbound_bytes_received > dependencies.inbound_predecessor_bytes {
-            return Err(ExecutionError::CounterOverflow(node));
-        }
-        stage.dependencies = dependencies;
+        };
+        causes.push(cause);
         releasable.refresh(position, Some(*stage));
     }
     Ok(())
@@ -1287,10 +1257,41 @@ impl SupersededTimer {
     }
 
     /// Returns whether `event` is a candidate carrier of this timer identity.
-    fn matches(self, event: Event) -> bool {
-        event.kind == EventKind::RetransmissionTimeout
-            && event.target == self.target
-            && event.payload == self.payload
+    fn matches(self, candidate: Event) -> bool {
+        candidate.kind == EventKind::RetransmissionTimeout
+            && candidate.target == self.target
+            && candidate.payload == self.payload
+    }
+}
+
+/// Ordered map access for eager cancellation. The caller supplies both inclusive bounds
+/// and the carrier predicate. A match does not modify the map.
+pub(crate) trait TimerSearch {
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey>;
+    fn remove_key(&mut self, key: EventKey) -> Option<Event>;
+}
+
+impl TimerSearch for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn first_matching(
+        &self,
+        lower: EventKey,
+        upper: EventKey,
+        predicate: impl Fn(Event) -> bool,
+    ) -> Option<EventKey> {
+        self.range(lower..=upper)
+            .find(|(_, event)| predicate(**event))
+            .map(|(key, _)| *key)
+    }
+
+    #[inline]
+    fn remove_key(&mut self, key: EventKey) -> Option<Event> {
+        self.remove(&key)
     }
 }
 
@@ -1301,21 +1302,19 @@ impl SupersededTimer {
 /// also the event the lazy recognition would have consumed first. Removal is therefore exact even
 /// when a legacy image supplied indistinguishable duplicates.
 pub(crate) fn remove_superseded_timer(
-    events: &mut BTreeMap<EventKey, Event>,
+    events: &mut impl TimerSearch,
     timer: SupersededTimer,
 ) -> Result<Event, ExecutionError> {
     let (lower, upper) = timer.key_bounds();
     let key = events
-        .range(lower..=upper)
-        .find(|(_, event)| timer.matches(**event))
-        .map(|(key, _)| *key)
+        .first_matching(lower, upper, |candidate| timer.matches(candidate))
         .ok_or(ExecutionError::SupersededTimerMissing {
             node: timer.target,
             payload: timer.payload,
             deadline_ns: timer.deadline_ns,
         })?;
     Ok(events
-        .remove(&key)
+        .remove_key(key)
         .expect("range search established the key"))
 }
 
@@ -3096,13 +3095,26 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
     let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
-    for event in image.initial_events.iter().copied() {
-        if !keys.insert(event.key) {
+    let mut source = image.initial_events.iter().copied();
+    load_events(|| source.next(), |key| keys.insert(key), &mut |event| {
+        events.insert(event)
+    })?;
+    Ok(events)
+}
+
+#[inline]
+fn load_events(
+    mut next: impl FnMut() -> Option<Event>,
+    mut fresh: impl FnMut(EventKey) -> bool,
+    insert: &mut impl FnMut(Event) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    while let Some(event) = next() {
+        if !fresh(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
-        events.insert(event)?;
+        insert(event)?;
     }
-    Ok(events)
+    Ok(())
 }
 
 fn allocate_payload_id(source: NodeId, node_count: u64, sequence: u64) -> Option<PayloadId> {

@@ -23,7 +23,8 @@ private def CleanSince (cut : Nat) (v : Flows) : Prop :=
   ∀ j, cut ≤ j → ∀ f, v.val[j]? = some f → ∀ s, f.compute = some s →
     CompactEntry (s.local, s.inbound, s.inbound_predecessor_bytes)
 
-private theorem compact_loop (ck : scenario.compile.ComputeKey)
+private theorem compact_loop (table : scenario.compile.entries.Groups DependencySpec.Plan)
+    (P : DependencySpec.Plan) (ck : scenario.compile.ComputeKey)
     (R : scenario.compile.entries.AfterRanks) (id : U64) (gs : U32) (cut : Nat)
     (small : ck.hosts.val.length ≤ 8) (rank : U32) (a b : Flows) (clean : CleanSince cut a)
     (run : scenario.compile.entries.compute_loop table a P ck.hosts ck.duration_ns id gs
@@ -68,26 +69,26 @@ private theorem compact_loop (ck : scenario.compile.ComputeKey)
           cases hf
           cases hs
           exact compact
-      exact compact_loop ck R id gs cut small r next b more run
+      exact compact_loop table P ck R id gs cut small r next b more run
   · cases core.result.Result.Ok.inj (Result.ok_injective run)
     exact clean
 termination_by 8 - rank.val
 decreasing_by simp at rv; omega
 
-private theorem compact_call {q : Group} {ns : Nat} {a b : Flows}
-    (call : Computed q ns a b) (small : (timer q ns).hosts.val.length ≤ 8) :
-    CleanSince a.val.length b := by
-  obtain ⟨_,_,run,_⟩ := call
+private theorem compact_call {table : scenario.compile.entries.Groups DependencySpec.Plan}
+    {P : DependencySpec.Plan} {ck : scenario.compile.ComputeKey} {id : U64} {a b : Flows}
+    (run : scenario.compile.entries.compute table a P ck id = ok (.Ok b))
+    (small : ck.hosts.val.length ≤ 8) : CleanSince a.val.length b := by
   simp only [scenario.compile.entries.compute,lift,bind_ok] at run
   obtain ⟨R,_,run⟩ := bind_eq_ok run
-  refine compact_loop _ R _ _ _ small _ _ _ ?_ run
+  refine compact_loop table P ck R _ _ _ small _ _ _ ?_ run
   intro j hj f hf
   rw [List.getElem?_eq_none hj] at hf
   cases hf
 
 /-- The actual resolver returns the observed IDs inline and leaves the
 entire join vector in place. -/
-def Inline (ks : PKeys) (xs : List Nat) : Prop :=
+def InlineFor (ids : scenario.compile.identities.Ids Unit) (ks : PKeys) (xs : List Nat) : Prop :=
   ∀ j : JoinTable, j.val.length ≤ 32 → ∃ p,
     scenario.compile.identities.resolve ids () ks j = ok (.Ok p, j) ∧
     match p with
@@ -95,10 +96,14 @@ def Inline (ks : PKeys) (xs : List Nat) : Prop :=
     | .One id => xs = [id.val]
     | .Join .. => False
 
-private theorem inline_of_short {ks : PKeys} {xs : List Nat}
+abbrev Inline := InlineFor ids
+
+private theorem inline_of_short {ids : scenario.compile.identities.Ids Unit}
+    {known : SKey → Prop} {idFn : SKey → Nat} (ids_ok : IdsOk ids () known idFn)
+    {ks : PKeys} {xs : List Nat}
     (compact : keysOf ks = [] → ks = .None) (hk : ∀ k ∈ keysOf ks, known k)
     (short : (keysOf ks).length ≤ 1) (norm : FlowSpec.Ascending ((keysOf ks).map idFn) xs) :
-    Inline ks xs := by
+    InlineFor ids ks xs := by
   intro j cap
   have keys : predKeys ks = keysOf ks := by cases ks <;> rfl
   have many : ∀ v, ks = .Many v → v.val ≠ [] := by
@@ -205,7 +210,7 @@ private theorem append {q : Group} {ns base : Nat} {entry : Nat → RecursiveWit
     (lookup : TimerTable captured.rows q.hosts (ordOf q.name).val ns base entry) :
     ∃ after, TimerRun captured q ns base entry before after := by
   obtain ⟨after,call,size⟩ := compute mem ns before (by omega)
-  have ⟨ent,out,_,run⟩ := call
+  have ⟨ent,out,computeRun,run⟩ := call
   obtain ⟨pre, more⟩ := produced run after.val rfl
   refine ⟨after, initial, call, by omega, pre, ?_⟩
   intro r host h
@@ -226,7 +231,7 @@ private theorem append {q : Group} {ns base : Nat} {entry : Nat → RecursiveWit
   have small : (timer q ns).hosts.val.length ≤ 8 := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
     rcases mem with rfl | rfl | rfl <;> exact Nat.le_refl 8
-  have compact : CompactEntry w := compact_call call small (base + r) (by omega) _ hw _ rfl
+  have compact : CompactEntry w := compact_call computeRun small (base + r) (by omega) _ hw _ rfl
   have covered : ∀ k ∈ keysOf w.1 ++ keysOf w.2.1, known k := by rw [loc,inc]; exact all host hh
   rw [← loc] at ack
   rw [← inc] at inb
@@ -234,9 +239,9 @@ private theorem append {q : Group} {ns base : Nat} {entry : Nat → RecursiveWit
   · simp [ids, show scenario.compile.StageKey.Compute (ordOf q.name) (u32 r) ∈ canonical from hk]
   · rw [ix]; exact lookup r host h
   · rw [ix]; exact hw
-  · exact inline_of_short compact.1 (fun k h => covered k (List.mem_append_left _ h))
+  · exact inline_of_short ids_ok compact.1 (fun k h => covered k (List.mem_append_left _ h))
       (by rw [loc,List.length_map]; exact s) ack
-  · exact inline_of_short compact.2 (fun k h => covered k (List.mem_append_right _ h))
+  · exact inline_of_short ids_ok compact.2 (fun k h => covered k (List.mem_append_right _ h))
       (by rw [inc,List.length_map,List.length_map]; exact t) inb
   · rw [inc,sz]
     constructor

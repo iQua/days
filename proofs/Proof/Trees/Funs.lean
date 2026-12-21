@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace RustTrees
 
 /-- [days_executor::image::{days_executor::image::StagePredecessors}::count]:
-    Source: 'executor/src/image.rs', lines 799:4-805:5
+    Source: 'executor/src/image.rs', lines 803:4-809:5
     Visibility: public -/
 def image.StagePredecessors.count
   (self : image.StagePredecessors) : Result Std.U32 := do
@@ -32,7 +32,7 @@ def image.StagePredecessors.count
   | image.StagePredecessors.Join _ count => ok count
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::local_complete]:
-    Source: 'executor/src/image.rs', lines 864:4-866:5
+    Source: 'executor/src/image.rs', lines 868:4-870:5
     Visibility: public -/
 def image.StageDependencies.local_complete
   (self : image.StageDependencies) : Result Bool := do
@@ -40,14 +40,14 @@ def image.StageDependencies.local_complete
   ok (self.local_completed = i)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::inbound_complete]:
-    Source: 'executor/src/image.rs', lines 869:4-871:5
+    Source: 'executor/src/image.rs', lines 873:4-875:5
     Visibility: public -/
 def image.StageDependencies.inbound_complete
   (self : image.StageDependencies) : Result Bool := do
   ok (self.inbound_bytes_received = self.inbound_predecessor_bytes)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::prerequisites_complete]:
-    Source: 'executor/src/image.rs', lines 873:4-875:5
+    Source: 'executor/src/image.rs', lines 877:4-879:5
     Visibility: public -/
 def image.StageDependencies.prerequisites_complete
   (self : image.StageDependencies) : Result Bool := do
@@ -71,6 +71,7 @@ def recursive.selected
   | image.CollectiveAlgorithm.RecursiveAllReduce => ok true
   | image.CollectiveAlgorithm.RecursiveReduceScatter => ok true
   | image.CollectiveAlgorithm.RecursiveAllGather => ok true
+  | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
 
 /-- [days_executor::trees::fits]:
     Source: 'executor/src/trees.rs', lines 19:0-25:1
@@ -373,6 +374,33 @@ def trees.heads
     let starts := alloc.vec.Vec.with_capacity Std.U32 i2
     trees.heads_loop NodesInst hosts nodes starts none 0#usize
 
+/-- [days_executor::validate::hierarchy::complete]:
+    Source: 'executor/src/validate/hierarchy.rs', lines 23:0-29:1 -/
+def validate.hierarchy.complete
+  (s : image.CollectiveStageIdentity) : Result Bool := do
+  let g ← s.channel % 65536#u32
+  let b ←
+    match s.phase with
+    | image.CollectivePhase.ReduceScatter => ok false
+    | image.CollectivePhase.AllGather => ok true
+    | image.CollectivePhase.AllToAll => ok false
+    | image.CollectivePhase.SendRecv => ok false
+    | image.CollectivePhase.Reduce => ok false
+    | image.CollectivePhase.Broadcast => ok false
+  if b
+  then
+    if g > 0#u32
+    then
+      let i ← lift (UScalar.cast .U64 s.step)
+      let i1 ← i + 2#u64
+      let i2 ← lift (UScalar.cast .U64 g)
+      let i3 ← s.group_size / g
+      let i4 ← lift (UScalar.cast .U64 i3)
+      let i5 ← i2 + i4
+      ok (i1 = i5)
+    else ok false
+  else ok false
+
 /-- [days_executor::validate::recursive::entry]:
     Source: 'executor/src/validate/recursive.rs', lines 33:0-37:1 -/
 def validate.recursive.entry
@@ -400,6 +428,7 @@ def validate.recursive.entry
       | image.CollectiveAlgorithm.RecursiveAllReduce => ok false
       | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
       | image.CollectiveAlgorithm.RecursiveAllGather => ok true
+      | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
   else ok false
 
 /-- [days_executor::validate::recursive::complete]:
@@ -473,6 +502,14 @@ def validate.recursive.complete
       | image.CollectivePhase.Reduce => ok false
       | image.CollectivePhase.Broadcast => ok false
     | image.CollectiveAlgorithm.RecursiveAllGather =>
+      match s.phase with
+      | image.CollectivePhase.ReduceScatter => ok false
+      | image.CollectivePhase.AllGather => ok true
+      | image.CollectivePhase.AllToAll => ok false
+      | image.CollectivePhase.SendRecv => ok false
+      | image.CollectivePhase.Reduce => ok false
+      | image.CollectivePhase.Broadcast => ok false
+    | image.CollectiveAlgorithm.HierarchicalAllReduce =>
       match s.phase with
       | image.CollectivePhase.ReduceScatter => ok false
       | image.CollectivePhase.AllGather => ok true
@@ -697,7 +734,7 @@ def validate.trees.row
         else ok none
 
 /-- [days_executor::validate::is_completion_stage]:
-    Source: 'executor/src/validate.rs', lines 4648:0-4665:1 -/
+    Source: 'executor/src/validate.rs', lines 4660:0-4678:1 -/
 def validate.is_completion_stage
   (stage : image.CollectiveStageIdentity) : Result Bool := do
   match stage.algorithm with
@@ -764,6 +801,8 @@ def validate.is_completion_stage
     validate.recursive.complete stage
   | image.CollectiveAlgorithm.RecursiveAllGather =>
     validate.recursive.complete stage
+  | image.CollectiveAlgorithm.HierarchicalAllReduce =>
+    validate.hierarchy.complete stage
 
 /-- [days_executor::validate::trees::receipt]:
     Source: 'executor/src/validate/trees.rs', lines 139:0-170:1 -/
@@ -828,7 +867,7 @@ def validate.trees.receipt
       else ok validate.trees.Receipt.Invalid
 
 /-- [days_executor::validate::is_ring_algorithm]:
-    Source: 'executor/src/validate.rs', lines 4207:0-4214:1 -/
+    Source: 'executor/src/validate.rs', lines 4219:0-4226:1 -/
 def validate.is_ring_algorithm
   (algorithm : image.CollectiveAlgorithm) : Result Bool := do
   match algorithm with
@@ -841,9 +880,10 @@ def validate.is_ring_algorithm
   | image.CollectiveAlgorithm.RecursiveAllReduce => ok false
   | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
   | image.CollectiveAlgorithm.RecursiveAllGather => ok false
+  | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
 
 /-- [days_executor::validate::trees::exit_weight]:
-    Source: 'executor/src/validate/trees.rs', lines 172:0-182:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 172:0-185:1 -/
 def validate.trees.exit_weight
   (stage : image.CollectiveStageIdentity) : Result Std.U64 := do
   let b ← validate.is_ring_algorithm stage.algorithm
@@ -862,34 +902,64 @@ def validate.trees.exit_weight
       then ok 2#u64
       else ok 0#u64
     else
-      let b2 ←
+      let (ca, b2) ←
         match stage.algorithm with
-        | image.CollectiveAlgorithm.RingAllReduce => ok false
-        | image.CollectiveAlgorithm.AllGather => ok false
-        | image.CollectiveAlgorithm.ReduceScatter => ok false
-        | image.CollectiveAlgorithm.AllToAll => ok false
-        | image.CollectiveAlgorithm.SendRecv => ok false
-        | image.CollectiveAlgorithm.TreeAllReduce => ok true
-        | image.CollectiveAlgorithm.RecursiveAllReduce => ok false
-        | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
-        | image.CollectiveAlgorithm.RecursiveAllGather => ok false
+        | image.CollectiveAlgorithm.RingAllReduce =>
+          ok (image.CollectiveAlgorithm.RingAllReduce, false)
+        | image.CollectiveAlgorithm.AllGather =>
+          ok (image.CollectiveAlgorithm.AllGather, false)
+        | image.CollectiveAlgorithm.ReduceScatter =>
+          ok (image.CollectiveAlgorithm.ReduceScatter, false)
+        | image.CollectiveAlgorithm.AllToAll =>
+          ok (image.CollectiveAlgorithm.AllToAll, false)
+        | image.CollectiveAlgorithm.SendRecv =>
+          ok (image.CollectiveAlgorithm.SendRecv, false)
+        | image.CollectiveAlgorithm.TreeAllReduce =>
+          ok (image.CollectiveAlgorithm.TreeAllReduce, false)
+        | image.CollectiveAlgorithm.RecursiveAllReduce =>
+          ok (image.CollectiveAlgorithm.RecursiveAllReduce, false)
+        | image.CollectiveAlgorithm.RecursiveReduceScatter =>
+          ok (image.CollectiveAlgorithm.RecursiveReduceScatter, false)
+        | image.CollectiveAlgorithm.RecursiveAllGather =>
+          ok (image.CollectiveAlgorithm.RecursiveAllGather, false)
+        | image.CollectiveAlgorithm.HierarchicalAllReduce =>
+          ok (image.CollectiveAlgorithm.HierarchicalAllReduce, true)
       if b2
       then
-        let b3 ←
-          match stage.phase with
-          | image.CollectivePhase.ReduceScatter => ok false
-          | image.CollectivePhase.AllGather => ok false
-          | image.CollectivePhase.AllToAll => ok false
-          | image.CollectivePhase.SendRecv => ok false
-          | image.CollectivePhase.Reduce => ok true
-          | image.CollectivePhase.Broadcast => ok false
+        let b3 ← validate.is_completion_stage { stage with algorithm := ca }
         if b3
         then ok 2#u64
+        else ok 0#u64
+      else
+        let b3 ←
+          match ca with
+          | image.CollectiveAlgorithm.RingAllReduce => ok false
+          | image.CollectiveAlgorithm.AllGather => ok false
+          | image.CollectiveAlgorithm.ReduceScatter => ok false
+          | image.CollectiveAlgorithm.AllToAll => ok false
+          | image.CollectiveAlgorithm.SendRecv => ok false
+          | image.CollectiveAlgorithm.TreeAllReduce => ok true
+          | image.CollectiveAlgorithm.RecursiveAllReduce => ok false
+          | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
+          | image.CollectiveAlgorithm.RecursiveAllGather => ok false
+          | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
+        if b3
+        then
+          let b4 ←
+            match stage.phase with
+            | image.CollectivePhase.ReduceScatter => ok false
+            | image.CollectivePhase.AllGather => ok false
+            | image.CollectivePhase.AllToAll => ok false
+            | image.CollectivePhase.SendRecv => ok false
+            | image.CollectivePhase.Reduce => ok true
+            | image.CollectivePhase.Broadcast => ok false
+          if b4
+          then ok 2#u64
+          else ok 1#u64
         else ok 1#u64
-      else ok 1#u64
 
 /-- [days_executor::validate::trees::pair_target]:
-    Source: 'executor/src/validate/trees.rs', lines 186:0-192:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 189:0-195:1 -/
 def validate.trees.pair_target
   (stage : image.CollectiveStageIdentity) : Result (Option Std.U32) := do
   let b ←
@@ -903,6 +973,7 @@ def validate.trees.pair_target
     | image.CollectiveAlgorithm.RecursiveAllReduce => ok false
     | image.CollectiveAlgorithm.RecursiveReduceScatter => ok false
     | image.CollectiveAlgorithm.RecursiveAllGather => ok false
+    | image.CollectiveAlgorithm.HierarchicalAllReduce => ok false
   if b
   then
     let i ← lift (UScalar.cast .U64 stage.rank)
@@ -915,7 +986,7 @@ def validate.trees.pair_target
   else ok none
 
 /-- [days_executor::validate::trees::ordinary_entry]:
-    Source: 'executor/src/validate/trees.rs', lines 196:0-206:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 199:0-211:1 -/
 def validate.trees.ordinary_entry
   (stage : image.CollectiveStageIdentity) : Result Bool := do
   match stage.algorithm with
@@ -941,9 +1012,20 @@ def validate.trees.ordinary_entry
     validate.recursive.entry stage
   | image.CollectiveAlgorithm.RecursiveAllGather =>
     validate.recursive.entry stage
+  | image.CollectiveAlgorithm.HierarchicalAllReduce =>
+    if stage.step = 1#u32
+    then
+      match stage.phase with
+      | image.CollectivePhase.ReduceScatter => ok true
+      | image.CollectivePhase.AllGather => ok false
+      | image.CollectivePhase.AllToAll => ok false
+      | image.CollectivePhase.SendRecv => ok false
+      | image.CollectivePhase.Reduce => ok false
+      | image.CollectivePhase.Broadcast => ok false
+    else ok false
 
 /-- [days_executor::validate::trees::complete_exit]:
-    Source: 'executor/src/validate/trees.rs', lines 208:0-213:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 213:0-218:1 -/
 def validate.trees.complete_exit
   (expected : Option Std.U64) (actual : Std.U64) : Result Bool := do
   match expected with
@@ -951,7 +1033,7 @@ def validate.trees.complete_exit
   | some size => ok (size = actual)
 
 /-- [days_executor::validate::trees::advance]:
-    Source: 'executor/src/validate/trees.rs', lines 216:0-221:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 221:0-226:1 -/
 def validate.trees.advance
   (first : Std.U32) (count : Std.U32) (cursor : Std.U64) :
   Result (Option Std.U64)
@@ -969,7 +1051,7 @@ def validate.trees.advance
       ok (some i3)
 
 /-- [days_executor::validate::trees::may_inherit]:
-    Source: 'executor/src/validate/trees.rs', lines 353:0-355:1 -/
+    Source: 'executor/src/validate/trees.rs', lines 358:0-360:1 -/
 def validate.trees.may_inherit
   (sparse : Std.Usize) (sending : Std.Usize) (passive_source : Bool) :
   Result Bool

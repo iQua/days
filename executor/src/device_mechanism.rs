@@ -754,6 +754,7 @@ pub(crate) const fn roce_ack_header_of_words(metadata: &[u64]) -> Option<crate::
 
 /// Selective RoCE ACK metadata word 2 packs `trigger_offset` (low 32 bits),
 /// `sack_offset` (bits 32..48), and `ce_echo` (bit 48).
+#[cfg_attr(not(any(feature = "metal", feature = "cuda")), allow(dead_code))]
 #[inline(always)]
 pub(crate) const fn roce_selective_ack_meta2(header: crate::RoceSelectiveAckHeader) -> u64 {
     (header.trigger_offset as u32 as u64)
@@ -762,6 +763,7 @@ pub(crate) const fn roce_selective_ack_meta2(header: crate::RoceSelectiveAckHead
 }
 
 /// Decodes selective RoCE ACK metadata words, or `None` when upper bits are corrupt.
+#[cfg_attr(not(any(feature = "metal", feature = "cuda")), allow(dead_code))]
 #[inline(always)]
 pub(crate) const fn roce_selective_ack_header_of_words(
     metadata: &[u64],

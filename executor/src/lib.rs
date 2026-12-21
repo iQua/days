@@ -48,6 +48,7 @@ pub mod collective_csv {
     };
 }
 
+pub mod hierarchy;
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
