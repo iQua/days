@@ -95,7 +95,14 @@ def link(path, enums, *, external):
     path.write_bytes(text.encode())
 
 
-link(endpoints, (*image_enums, ("Seeded", "seeded_matrix", "RoutingSkew", "isize")), external=True)
+endpoint_enums = (
+    *image_enums,
+    ("Time", "image", "RoceCongestionControl", "u8"),
+    ("Time", "image", "GeneratorStatus", "u8"),
+    ("Time", "event", "EventKind", "u16"),
+    ("Seeded", "seeded_matrix", "RoutingSkew", "isize"),
+)
+link(endpoints, endpoint_enums, external=True)
 # The same executor stage identity can also be reached by independent validator
 # roots. Only inspect this run's fresh sibling extractions, as given to Aeneas.
 for path in sorted(time.parent.parent.glob("*/Types.lean")):

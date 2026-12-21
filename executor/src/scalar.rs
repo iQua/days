@@ -4,6 +4,7 @@ pub(crate) mod credit;
 mod dcqcn;
 mod host;
 mod pfc;
+mod qp;
 mod queue;
 mod record;
 mod residency;
@@ -3235,12 +3236,12 @@ thread_local! {
 /// `window_bound` check and its 128-bit division out of the windowless pacing path.
 #[cold]
 #[inline(never)]
-fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
+fn closing_send_should_park(sender: &crate::RoceGenerator, floor: u64) -> bool {
     #[cfg(test)]
     ROCE_CLOSING_PARK_CALLS.with(|calls| calls.set(calls.get() + 1));
-    crate::roce::window_bound(roce)
-        && !(roce.variable_window && roce.controller.due_ns() <= floor)
-        && !(roce.rto_ns != 0 && roce.rto_deadline_ns == floor)
+    crate::roce::window_bound(sender)
+        && !(sender.variable_window && sender.controller.due_ns() <= floor)
+        && !(sender.rto_ns != 0 && sender.rto_deadline_ns == floor)
 }
 
 /// Recheck the next controller deadline after feedback arrives at or before the window floor.
@@ -3631,8 +3632,8 @@ mod tests {
     #[test]
     fn roce_floor_park_stays_off_the_windowless_hot_path() {
         assert!(
-            include_str!("scalar/host.rs").contains(
-                "if !roce.pacer_armed {\n                    if roce.next_psn < total && roce.snd_una < total {\n                        tick_ns =\n                            restart_roce_pacer("
+            include_str!("scalar/qp.rs").contains(
+                "if !roce.pacer_armed {\n            if roce.next_psn < total && roce.snd_una < total {\n                tick_ns = restart_roce_pacer("
             ),
             "host_roce_feedback_arrival must skip restart_roce_pacer when roce.pacer_armed or complete"
         );

@@ -27,7 +27,7 @@ theorem packet_size_refines (r : RoceGenerator) (psn : U64)
   · rename_i hge
     exact ⟨_, rfl, hv.trans (min_eq_right (Nat.le_of_not_gt hge)).symm⟩
 
-private theorem packet_cost_refines (n : U64) :
+theorem packet_cost_refines (n : U64) :
     ∃ q, packet_cost n = ok q ∧ q.val = packetCost n.val := by
   have hn : (UScalar.cast .U128 n).val = n.val := by
     rw [UScalar.cast_val_eq, UScalarTy.U128_numBits_eq]
@@ -50,7 +50,7 @@ private theorem packet_cost_refines (n : U64) :
   · rw [vq, vb, Nat.mul_assoc]
     rfl
 
-private theorem widen_product (x y : U64) :
+theorem widen_product (x y : U64) :
     ∃ p, (core.convert.num.FromU128U64.from x * core.convert.num.FromU128U64.from y) = ok p ∧
       p.val = x.val * y.val := by
   obtain ⟨p, hp, vp⟩ := success (U128.mul_spec
@@ -81,13 +81,13 @@ private theorem narrow (x : U128) :
 
 /-- Behavior on the entire word domain, including a zero controller maximum
 or a scaled window beyond the representable range. -/
-private def machineWindow (c : SenderConfig) (rate : Nat) : Option Nat :=
+def machineWindow (c : SenderConfig) (rate : Nat) : Option Nat :=
   if c.windowBytes = 0 then none
   else if c.variableWindow then
     some (max 1 (min maxU64 (c.windowBytes * rate / max c.maximumRateBps 1)))
   else some c.windowBytes
 
-private theorem window_all (r : RoceGenerator) (rate : U64) :
+theorem window_all (r : RoceGenerator) (rate : U64) :
     ∃ w, window_bytes_at_rate r rate = ok w ∧
       w.map UScalar.val = machineWindow (senderConfig r) rate.val := by
   simp only [window_bytes_at_rate, machineWindow, senderConfig, UScalar.eq_equiv,
@@ -112,11 +112,11 @@ private theorem window_all (r : RoceGenerator) (rate : U64) :
     rfl
   · simp [disabled, variableWin]
 
-private def machineBound (r : RoceGenerator) : Bool :=
+def machineBound (r : RoceGenerator) : Bool :=
   (machineWindow (senderConfig r) r.controller.current_rate_bps.val).any
     (fun w => r.next_psn.val - r.snd_una.val ≥ w)
 
-private theorem window_bound_all (r : RoceGenerator) :
+theorem window_bound_all (r : RoceGenerator) :
     window_bound r = ok (machineBound r) := by
   obtain ⟨w, hw, hw'⟩ := window_all r r.controller.current_rate_bps
   simp only [window_bound, window_bytes, machineBound, hw, bind_ok, ← hw']
@@ -156,11 +156,11 @@ private theorem window_bound_refines (g : FlowGeneratorState) (r : RoceGenerator
     omega
   · simp [disabled, variableWin]
 
-private def covered (r : RoceGenerator) : Bool :=
+def covered (r : RoceGenerator) : Bool :=
   let credit := r.pacer.credit_quanta.val + tickCredit (senderConfig r) r.controller.current_rate_bps.val
   credit ≤ maxU128 && packetCost (packetSize (senderConfig r) r.next_psn.val) ≤ credit
 
-private theorem checked_cover (r : RoceGenerator) (tick : U128)
+theorem checked_cover (r : RoceGenerator) (tick : U128)
     (ht : tick.val = tickCredit (senderConfig r) r.controller.current_rate_bps.val)
     (hp : r.next_psn.val < r.pacer.total_bytes.val) :
     core.option.Option.is_some_and armed_status.closure.Insts.CoreOpsFunctionFnOnceTupleU128Bool

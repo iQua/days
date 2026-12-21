@@ -22,10 +22,10 @@ structure Input (g : FlowGeneratorState) (r : RoceGenerator) (q : Parked) : Prop
 
 variable {g : FlowGeneratorState} {r : RoceGenerator} {q : Parked}
 
-private def limit (n : Nat) : Option Nat :=
+def limit (n : Nat) : Option Nat :=
   if n ≤ maxWord then some n else none
 
-private theorem checked_limit (n : Nat) :
+theorem checked_limit (n : Nat) :
     (UScalar.tryMkOpt .U64 n).map UScalar.val = limit n := by
   have h := UScalar.tryMkOpt_eq .U64 n
   cases e : UScalar.tryMkOpt .U64 n with
@@ -56,15 +56,18 @@ private theorem checked_then {C : Type} (inst : core.ops.function.FnOnce C U64 (
       split at hv <;> simp_all
     exact ⟨_, step x, by rw [checked_limit, eq]⟩
 
-private theorem grid_value (now stop : U64) (inp : Input g r q) :
+/-- Before the anchor, restart at the anchor. Otherwise take the first
+strictly later grid point. Checked overflow is exactly failure to fit. -/
+theorem restart_time_refines (r : RoceGenerator) (now : U64)
+    (interval : r.pacer.first_pacing_time_ns.val ≤ now.val → 0 < r.pacer.pacing_interval_ns.val) :
     ∃ t, restart_time_ns r now = ok t ∧
-      t.map UScalar.val = limit (q.restart now.val stop.val).tick := by
-  rw [restart_time q _ _ (senderConfig r) inp.interval inp.positive, ← inp.anchor]
+      t.map UScalar.val =
+        limit (restartTime (senderConfig r) r.pacer.first_pacing_time_ns.val now.val) := by
   simp only [restart_time_ns, restartTime, senderConfig, UScalar.lt_equiv]
   by_cases early : now.val < r.pacer.first_pacing_time_ns.val
   · have fit : r.pacer.first_pacing_time_ns.val ≤ maxWord := U64.le_max _
     simp [early, limit, fit]
-  have hi : 0 < r.pacer.pacing_interval_ns.val := inp.interval.symm ▸ inp.positive
+  have hi := interval (Nat.le_of_not_lt early)
   obtain ⟨d, hd, vd, _⟩ := success (U64.sub_spec (x := now)
     (y := r.pacer.first_pacing_time_ns) (Nat.le_of_not_lt early))
   obtain ⟨k, hk, vk⟩ := success (U64.div_spec d (y := r.pacer.pacing_interval_ns)
@@ -83,6 +86,12 @@ private theorem grid_value (now stop : U64) (inp : Input g r q) :
   refine ⟨tick, ?_, ?_⟩
   · simp only [early, ite_false, hd, hk, lift, bind_ok, mul, add]
   · simpa only [early, ite_false, vk, vd] using eq
+
+private theorem grid_value (now stop : U64) (inp : Input g r q) :
+    ∃ t, restart_time_ns r now = ok t ∧
+      t.map UScalar.val = limit (q.restart now.val stop.val).tick := by
+  rw [restart_time q _ _ (senderConfig r) inp.interval inp.positive, ← inp.anchor]
+  exact restart_time_refines r now (fun _ => inp.interval.symm ▸ inp.positive)
 
 /-- The departure field holds the grid tick even when the pacer stops. -/
 def timed (g : FlowGeneratorState) (u : U64) (armed : Bool) : FlowGeneratorState :=

@@ -4936,67 +4936,63 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             continue;
         }
         let emission_count = packet_count(&flow.traffic);
-        // A RoCE queue pair's full key.
-        let roce = match flow.traffic.kind {
-            TrafficKind::Roce(ordinal) => Some(roce_key(&roce_keys, ordinal)),
-            _ => None,
-        };
-        // Use the DCQCN pacer when configured and the source host's line rate otherwise.
-        let pacer = roce
-            .map(|roce| {
-                let egress = LinkKey {
-                    source: PhysicalNodeKey::Host(flow.source),
-                    target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
-                };
-                roce_pacer(roce, &flow.traffic, link_rate.of(egress))
-            })
-            .transpose()?;
         // Nothing has run at lowering, so a stage is ready exactly when it waits for nothing.
         let collective_ready = flow
             .collective
             .as_ref()
             .is_none_or(|stage| stage.local.is_none() && stage.inbound.is_none());
-        // A gated RoCE stage starts with zero time anchors. Release sets both pacer and controller
-        // anchors to the release time.
-        let gated_roce = roce.is_some() && !collective_ready;
-        let anchor_ns = if gated_roce {
-            0
-        } else {
-            flow.traffic.initial_delay_ns
-        };
-        let next_emission = if emission_count == 0 {
+        let mut sender = None;
+        let next_emission = if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
+            let roce = roce_key(&roce_keys, ordinal);
+            let egress = LinkKey {
+                source: PhysicalNodeKey::Host(flow.source),
+                target: PhysicalNodeKey::Switch(host_attachment_switches[&flow.source]),
+            };
+            let rate = link_rate.of(egress);
+            let pacer =
+                roce_pacer(roce, &flow.traffic, rate).map_err(|error| error.message(rate))?;
+            let Termination::Bytes(total) = flow.traffic.termination else {
+                unreachable!("RoCE validation requires byte termination")
+            };
+            // Allocate even a gated pair's token now so the executor can pin
+            // it. The controller needs no token of its own.
+            let label = if collective_ready {
+                "initial payload sequence"
+            } else {
+                "RoCE stage token payload sequence"
+            };
+            let sequence = payload_sequences.entry(source).or_default();
+            let token = allocate_payload_id(ids.node(source), node_count, *sequence, label)?;
+            *sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| CompileError::Invalid(format!("{label} overflow at {source:?}")))?;
+            let opening = initial_roce(
+                roce,
+                pacer,
+                descriptor.id,
+                token,
+                flow.traffic.packet_size_bytes,
+                total,
+                flow.traffic.initial_delay_ns,
+                !collective_ready,
+            );
+            initial_packets.push(opening.token);
+            if let Some(kind) = opening.first {
+                initial_event_inputs.push((
+                    source,
+                    opening.emission.departure_time_ns,
+                    descriptor.id,
+                    token,
+                    kind,
+                ));
+            }
+            sender = Some(opening.sender);
+            opening.emission
+        } else if emission_count == 0 {
             ScheduledEmission {
                 status: GeneratorStatus::Finished,
                 departure_time_ns: 0,
                 payload: PayloadId(0),
-            }
-        } else if gated_roce {
-            // Allocate a gated pair's pacing token now so the CPU executor can import and pin it.
-            // The token stays resident without a scheduled event until release. The DCQCN
-            // controller needs no token of its own.
-            let sequence = payload_sequences.entry(source).or_default();
-            let token = allocate_payload_id(
-                ids.node(source),
-                node_count,
-                *sequence,
-                "RoCE stage token payload sequence",
-            )?;
-            *sequence = sequence.checked_add(1).ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "RoCE stage token payload sequence overflow at {source:?}"
-                ))
-            })?;
-            initial_packets.push(PacketDescriptor {
-                id: token,
-                flow: descriptor.id,
-                size_bytes: 0,
-                ecn_marked: false,
-                kind: PacketKind::RocePacingTimer,
-            });
-            ScheduledEmission {
-                status: GeneratorStatus::Blocked,
-                departure_time_ns: 0,
-                payload: token,
             }
         } else if !collective_ready {
             ScheduledEmission {
@@ -5016,9 +5012,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 CompileError::Invalid(format!("initial payload sequence overflow at {source:?}"))
             })?;
             let initial_size_bytes = match (flow.traffic.kind, &flow.traffic.termination) {
-                // A queue pair's first payload is its zero-byte pacing token: its data packets
-                // are created when the pacer sends them.
-                (TrafficKind::Roce(_), _) => 0,
                 (TrafficKind::Tcp(_) | TrafficKind::Dcqcn(_), Termination::Bytes(total_bytes)) => {
                     flow.traffic.packet_size_bytes.min(*total_bytes)
                 }
@@ -5032,7 +5025,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     retransmission: false,
                 }),
                 TrafficKind::Dcqcn(_) => PacketKind::Data,
-                TrafficKind::Roce(_) => PacketKind::RocePacingTimer,
+                TrafficKind::Roce(_) => unreachable!("queue pairs allocate a timer token above"),
             };
             initial_packets.push(PacketDescriptor {
                 id: payload,
@@ -5046,35 +5039,20 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 flow.traffic.initial_delay_ns,
                 descriptor.id,
                 payload,
-                if matches!(
-                    flow.traffic.kind,
-                    TrafficKind::Dcqcn(_) | TrafficKind::Roce(_)
-                ) {
+                if matches!(flow.traffic.kind, TrafficKind::Dcqcn(_)) {
                     EventKind::PacingTimer
                 } else {
                     EventKind::PacketArrival
                 },
             ));
-            // A DCQCN flow's or queue pair's status predicts its first tick: it sends iff one
-            // tick of credit covers the first packet (the validator's next-tick rule).
-            let paced = match flow.traffic.kind {
-                TrafficKind::Dcqcn(config) => {
-                    Some((config.initial_rate_bps, config.pacing_interval_ns))
-                }
-                _ => pacer.map(|pacer| (pacer.controller.current_rate_bps, pacer.interval_ns)),
-            };
             ScheduledEmission {
-                status: match (paced, &flow.traffic.termination) {
-                    (Some((rate_bps, interval_ns)), Termination::Bytes(total_bytes)) => {
-                        let first_packet = flow.traffic.packet_size_bytes.min(*total_bytes);
-                        let tick_credit = u128::from(rate_bps) * u128::from(interval_ns);
-                        let cost = u128::from(first_packet) * 8 * 1_000_000_000;
-                        if tick_credit >= cost {
-                            GeneratorStatus::Scheduled
-                        } else {
-                            GeneratorStatus::Blocked
-                        }
-                    }
+                status: match (flow.traffic.kind, &flow.traffic.termination) {
+                    (TrafficKind::Dcqcn(config), Termination::Bytes(total)) => paced_status(
+                        config.initial_rate_bps,
+                        config.pacing_interval_ns,
+                        flow.traffic.packet_size_bytes,
+                        *total,
+                    ),
                     _ => GeneratorStatus::Scheduled,
                 },
                 departure_time_ns: flow.traffic.initial_delay_ns,
@@ -5166,34 +5144,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     cnp_size_bytes: 64,
                                 })
                             }
-                            TrafficKind::Roce(_) => {
-                                let roce = roce.expect("a RoCE flow carries its key");
-                                let pacer = pacer.expect("a RoCE flow carries its pacer");
-                                let Termination::Bytes(total_bytes) = flow.traffic.termination
-                                else {
-                                    unreachable!("RoCE validation requires byte termination")
-                                };
-                                FlowGeneratorKind::Roce(RoceGenerator {
-                                    pacer: RocePacer {
-                                        first_pacing_time_ns: anchor_ns,
-                                        pacing_interval_ns: pacer.interval_ns,
-                                        mtu_bytes: flow.traffic.packet_size_bytes,
-                                        total_bytes,
-                                        credit_quanta: 0,
-                                    },
-                                    controller: pacer.controller,
-                                    pacing_timer_payload: next_emission.payload,
-                                    next_psn: 0,
-                                    snd_una: 0,
-                                    rto_deadline_ns: 0,
-                                    rto_ns: roce.retransmit_timeout_ns,
-                                    pacer_armed: !gated_roce,
-                                    window_bytes: roce.window_bytes,
-                                    variable_window: roce.variable_window.0,
-                                    window_parked: false,
-                                    congestion_control: pacer.congestion_control,
-                                })
-                            }
+                            TrafficKind::Roce(_) => FlowGeneratorKind::Roce(
+                                sender.expect("a RoCE flow carries its sender"),
+                            ),
                         }
                     },
                 },
@@ -5274,17 +5227,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             roce_receivers_by_target
                 .get_mut(&LpKey::Host(flow.target))
                 .expect("every RoCE target's receivers were counted")
-                .push(RoceReceiverState {
-                    flow: descriptor.id,
-                    total_bytes,
-                    expected_psn: 0,
-                    ack_every_packets: roce.ack_every_packets,
-                    packets_since_ack: 0,
-                    ack_size_bytes: roce.ack_size_bytes,
-                    nack_interval_ns: roce.nack_interval_ns,
-                    last_nack: None,
-                    duplicate_ack: roce.duplicate_ack.0,
-                });
+                .push(initial_roce_receiver(descriptor.id, total_bytes, roce));
         }
         if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
             tcp_receivers_by_target
@@ -6812,8 +6755,10 @@ fn validate_input_bounds(flows: &[FlowInput]) -> Result<(), CompileError> {
 /// Create a pristine Mellanox DCQCN reaction point for a flow or queue pair. Its timers start on
 /// the first feedback.
 fn lowered_dcqcn_controller(config: DcqcnTrafficKey) -> DcqcnController {
-    DcqcnController::new(dcqcn_controller_config(config))
-        .expect("validated DCQCN controller configuration")
+    let Ok(controller) = DcqcnController::new(dcqcn_controller_config(config)) else {
+        unreachable!("validated DCQCN controller configuration")
+    };
+    controller
 }
 
 /// A queue pair's lowered pacer: its controller, its pacing interval and its mode.
@@ -6824,6 +6769,26 @@ struct RocePacerKey {
     congestion_control: RoceCongestionControl,
 }
 
+enum PacerError {
+    Rate,
+    Interval,
+    Time,
+}
+
+impl PacerError {
+    fn message(self, rate: u64) -> CompileError {
+        CompileError::Invalid(match self {
+            Self::Rate => format!(
+                "a queue pair without congestion control needs a host line rate of at least 3 bit/s, got {rate}"
+            ),
+            Self::Interval => {
+                "the line-rate pacing interval of a queue pair exceeds u64".to_owned()
+            }
+            Self::Time => "packet input time exceeds u64".to_owned(),
+        })
+    }
+}
+
 /// Use the DCQCN controller and interval when configured. Otherwise use a fixed-rate controller
 /// and allow one MTU per `ceil(MTU * 8e9 / line_rate_bps)` nanoseconds, matching the AICB pacer.
 /// Rounding up keeps the effective rate at or below the source link rate.
@@ -6831,7 +6796,7 @@ fn roce_pacer(
     roce: RoceTrafficKey,
     traffic: &TrafficKey,
     line_rate_bps: u64,
-) -> Result<RocePacerKey, CompileError> {
+) -> Result<RocePacerKey, PacerError> {
     match roce.control {
         RoceControlKey::Dcqcn(dcqcn) => Ok(RocePacerKey {
             controller: lowered_dcqcn_controller(dcqcn),
@@ -6840,32 +6805,126 @@ fn roce_pacer(
         }),
         RoceControlKey::LineRate { .. } => {
             let controller = DcqcnController::fixed_rate(line_rate_bps);
-            controller.config.validate().map_err(|_| {
-                CompileError::Invalid(format!(
-                    "a queue pair without congestion control needs a host line rate of at least 3 bit/s, got {line_rate_bps}"
-                ))
-            })?;
-            let interval_ns = u64::try_from(
-                (u128::from(traffic.packet_size_bytes) * 8 * 1_000_000_000)
-                    .div_ceil(u128::from(line_rate_bps)),
-            )
-            .map_err(|_| {
-                CompileError::Invalid(
-                    "the line-rate pacing interval of a queue pair exceeds u64".to_owned(),
-                )
-            })?;
-            // The input-time bound the parse-time check applies to a DCQCN key's interval.
+            let Ok(()) = controller.config.validate() else {
+                return Err(PacerError::Rate);
+            };
+            let period = (u128::from(traffic.packet_size_bytes) * 8 * 1_000_000_000)
+                .div_ceil(u128::from(line_rate_bps));
+            if period > u128::from(u64::MAX) {
+                return Err(PacerError::Interval);
+            }
+            let interval_ns = period as u64;
+            // Match the input-time bound for a DCQCN key's interval.
             let packets = packet_count(traffic);
-            interval_ns
+            let extent = interval_ns
                 .checked_mul(packets.saturating_sub(1))
-                .and_then(|extent| traffic.initial_delay_ns.checked_add(extent))
-                .ok_or_else(|| CompileError::Invalid("packet input time exceeds u64".to_owned()))?;
+                .ok_or(PacerError::Time)?;
+            traffic
+                .initial_delay_ns
+                .checked_add(extent)
+                .ok_or(PacerError::Time)?;
             Ok(RocePacerKey {
                 controller,
                 interval_ns,
                 congestion_control: RoceCongestionControl::None,
             })
         }
+    }
+}
+
+/// Predict whether the first tick can fund the first packet.
+fn paced_status(rate: u64, interval: u64, mtu: u64, total: u64) -> GeneratorStatus {
+    let tick_credit = u128::from(rate) * u128::from(interval);
+    let cost = u128::from(mtu.min(total)) * 8 * 1_000_000_000;
+    if tick_credit >= cost {
+        GeneratorStatus::Scheduled
+    } else {
+        GeneratorStatus::Blocked
+    }
+}
+
+struct RoceOpening {
+    sender: RoceGenerator,
+    emission: ScheduledEmission,
+    token: PacketDescriptor,
+    first: Option<EventKind>,
+}
+
+/// A gated stage owns its token from the outset. Its first pacing time
+/// stays zero until release and no timer is scheduled yet.
+#[allow(clippy::too_many_arguments)]
+fn initial_roce(
+    key: RoceTrafficKey,
+    pacer: RocePacerKey,
+    flow: FlowId,
+    token: PayloadId,
+    mtu: u64,
+    total: u64,
+    start: u64,
+    gated: bool,
+) -> RoceOpening {
+    let first = if gated { 0 } else { start };
+    RoceOpening {
+        sender: RoceGenerator {
+            pacer: RocePacer {
+                first_pacing_time_ns: first,
+                pacing_interval_ns: pacer.interval_ns,
+                mtu_bytes: mtu,
+                total_bytes: total,
+                credit_quanta: 0,
+            },
+            controller: pacer.controller,
+            pacing_timer_payload: token,
+            next_psn: 0,
+            snd_una: 0,
+            rto_deadline_ns: 0,
+            rto_ns: key.retransmit_timeout_ns,
+            pacer_armed: !gated,
+            window_bytes: key.window_bytes,
+            variable_window: key.variable_window.0,
+            window_parked: false,
+            congestion_control: pacer.congestion_control,
+        },
+        emission: ScheduledEmission {
+            status: if gated {
+                GeneratorStatus::Blocked
+            } else {
+                paced_status(
+                    pacer.controller.current_rate_bps,
+                    pacer.interval_ns,
+                    mtu,
+                    total,
+                )
+            },
+            departure_time_ns: first,
+            payload: token,
+        },
+        token: PacketDescriptor {
+            id: token,
+            flow,
+            size_bytes: 0,
+            ecn_marked: false,
+            kind: PacketKind::RocePacingTimer,
+        },
+        first: if gated {
+            None
+        } else {
+            Some(EventKind::PacingTimer)
+        },
+    }
+}
+
+fn initial_roce_receiver(flow: FlowId, total_bytes: u64, key: RoceTrafficKey) -> RoceReceiverState {
+    RoceReceiverState {
+        flow,
+        total_bytes,
+        expected_psn: 0,
+        ack_every_packets: key.ack_every_packets,
+        packets_since_ack: 0,
+        ack_size_bytes: key.ack_size_bytes,
+        nack_interval_ns: key.nack_interval_ns,
+        last_nack: None,
+        duplicate_ack: key.duplicate_ack.0,
     }
 }
 

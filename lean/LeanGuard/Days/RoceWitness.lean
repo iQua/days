@@ -8,7 +8,7 @@ open LeanGuard.Shared LeanGuard.Shared.Witness LeanGuard.Days.Transport RoceEven
 /-! RoceEventLog replays the two protocol machines. Here the dispatch key binds each
 transition to its cause, emitted packets, timer changes and post-dispatch snapshots. -/
 
-private structure Qp where
+structure Qp where
   anchor : Nat
   token : Nat
   psn : Nat
@@ -43,7 +43,7 @@ private def readReceivers (t : Trace) (csv : String) : Except String (Table Rece
       ← bit (← get "duplicate_ack"), ← n "ack_size_bytes"⟩,
       ⟨← n "expected_psn", ← n "packets_since_ack", last⟩)
 
-private structure Pair where
+structure Pair where
   source : Source
   config : Roce.SenderConfig
   token : Nat
@@ -53,9 +53,9 @@ private structure Pair where
   arrivals : Nat := 0
   parked : Bool := false
 
-private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Except String Unit := do
+/-- The two transport tables observed at each sender transition. -/
+def snapshot (p : Pair) : Qp × Sender :=
   let s := p.state
-  let key := (stamp, p.source.flow)
   let qp : Qp := ⟨s.gridAnchorNs, p.token, s.nextPsn, s.sndUna, s.rtoDeadlineNs.getD 0,
     p.config.rtoNs, p.config.windowBytes, s.pacer == .armed, p.config.variableWindow, p.parked⟩
   let status := match s.status with
@@ -64,12 +64,17 @@ private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Ex
   let outstanding := s.bytesEmitted - s.sndUna
   let sender : Sender := ⟨s.packetsEmitted, s.bytesEmitted, status, p.departure, p.token,
     p.arrivals, outstanding, outstanding, s.creditQuanta, p.rate⟩
+  (qp, sender)
+
+private def observe (t : Trace) (qps : Table Qp) (stamp : Stamp) (p : Pair) : Except String Unit := do
+  let key := (stamp, p.source.flow)
+  let (qp, sender) := snapshot p
   unless qps.get? key == some qp && t.senders.get? key == some sender do
     throw s!"RoCE sender snapshot mismatch for flow {p.source.flow} at {repr stamp}"
 
 /-- The sender view hides the last departure while parked. A closing send retains the
 next grid point as its floor. A window-blocked tick retains its own time. -/
-private def advance (p : Pair) (r : SenderRow) (rate : Nat) : Pair :=
+def advance (p : Pair) (r : SenderRow) (rate : Nat) : Pair :=
   let parked := r.after.pacer == .parked && r.after.nextPsn < r.config.totalBytes &&
     (r.windowBlocked || r.emitted || p.parked)
   let floor := if parked && r.emitted then r.key.timeNs + r.config.pacingIntervalNs else p.departure
@@ -82,9 +87,9 @@ private def key (k : DaysExecutor.EventKey) : Key :=
 
 /-- Dispatch 0 is the initial inventory. Cancellation names the old deadline, even when
 the same dispatch also installs a replacement. Inventory conservation checks the final cut. -/
-private abbrev Timers := Std.HashSet (Nat × Bool × Nat × String × Nat)
+abbrev Timers := Std.HashSet (Nat × Bool × Nat × String × Nat)
 
-private def changeTimers (timers : Timers) (id token : Nat) (r : SenderRow) : Timers := Id.run do
+def changeTimers (timers : Timers) (id token : Nat) (r : SenderRow) : Timers := Id.run do
   let mut result := timers
   if r.after.pacer == .armed && (r.kind == .tick || r.before.pacer != .armed) then
     result := result.insert (id, false, token, "pacing_timer", r.after.nextTickNs.getD 0)
@@ -109,7 +114,7 @@ private def checkTimer (t : Trace) (timers : Timers) (id : Nat) (cancel : Bool) 
     throw s!"unexpected RoCE {e.kind} for flow {packet.flow} at dispatch {id}"
   return timers.erase k
 
-private def checkSender (step : Step) (p : Pair) (r : SenderRow) : Except String Unit := do
+def checkSender (step : Step) (p : Pair) (r : SenderRow) : Except String Unit := do
   let e := step.row.event
   let some input := step.packet | throw "missing RoCE sender input"
   let at_ := requireAt "sender" r.srcLine
@@ -133,7 +138,7 @@ private def checkSender (step : Step) (p : Pair) (r : SenderRow) : Except String
       packet.retransmission == some data.retransmission && packet.sentTime == some e.key.time)
       "wrong RoCE data payload"
 
-private def checkReceiver (step : Step) (r : ReceiverRow) : Except String Unit := do
+def checkReceiver (step : Step) (r : ReceiverRow) : Except String Unit := do
   let some p := step.packet | throw "missing RoCE data"
   let at_ := requireAt "receiver" r.srcLine
   at_ (step.row.disposition == "delivered" && step.row.event.target == r.nodeId &&
