@@ -4082,6 +4082,9 @@ fn place_static_ownership<'image>(
         .collect::<Vec<Vec<CpuLp<'image>>>>();
 
     match config.static_partition {
+        // The sole worker already owns every LP. Keep the input vector and skip
+        // ranking. The frontier breaks time ties by unique node ID before slot.
+        _ if workers == 1 && !foreign_owner => owned[0] = lps,
         StaticPartitionPolicy::Modulo => {
             for lp in lps {
                 owned[lp.lp_slot % workers].push(lp);
