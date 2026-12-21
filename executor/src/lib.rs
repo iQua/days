@@ -29,6 +29,7 @@ mod device_pfc;
 mod device_plane;
 mod device_scheduler;
 pub mod device_sizing;
+mod device_spray;
 #[cfg(any(
     test,
     feature = "cuda",
@@ -70,6 +71,7 @@ pub mod safe_horizon;
 pub mod scalar;
 mod seeded_matrix;
 mod splitmix;
+pub mod spray;
 mod stage_index;
 mod stage_sizing;
 pub mod tcp;
@@ -233,6 +235,11 @@ pub use scalar::{
 #[doc(hidden)]
 pub use scalar::{ControlInsertScans, take_control_insert_scans_for_testing};
 pub use seeded_matrix::{Inadmissible, RoutingSkew, SeededAllToAll};
+pub use spray::{
+    DecodedPath, MAX_ENTROPY_COUNT, NONE_EV, SprayConfig, SprayEpochCache, SprayFabric,
+    SprayFabricKind, SprayFeedbackState, SprayFlowState, SprayImage, SprayMode, SprayPacketChoice,
+    SprayRunState,
+};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use stage_sizing::stage_widths_for_testing;

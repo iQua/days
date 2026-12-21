@@ -202,7 +202,7 @@ fn capture(
         .diagnostics
         .take()
         .ok_or("missing Scalar diagnostics")?;
-    full.observed_packets.clear();
+    full.observed_packets = Box::default();
     full.departures.clear();
     full.arrivals.clear();
     if full != *summary {

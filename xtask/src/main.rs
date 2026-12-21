@@ -22,8 +22,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 64,
-        purpose: "CPU worker and merge specializations, exact drain counters, window requests and Finish samples, observation entry point and tests",
+        count: 71,
+        purpose: "CPU worker and merge specializations (including const-SPRAY drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
@@ -264,6 +264,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,
         purpose: "Suppress dead-code warnings for PFC packing and readback when host-only builds need just the sizing helpers",
+    },
+    AllowedFeatureGate {
+        path: "device_spray.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "Suppress dead-code warnings for spray packing and readback when host-only builds need just the sizing helpers",
     },
     AllowedFeatureGate {
         path: "lib.rs",

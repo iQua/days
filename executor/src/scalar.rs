@@ -166,7 +166,7 @@ pub struct DiagnosticPlanes {
 }
 
 /// Complete normalized scalar state after reaching a configured endpoint or execution horizon.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct RunResult {
     pub host_states: Vec<HostState>,
     pub switch_states: Vec<SwitchState>,
@@ -179,7 +179,7 @@ pub struct RunResult {
     /// Unreferenced TCP data descriptors are ledger-only and are not installed as resident packets.
     pub resident_packets: Vec<PacketDescriptor>,
     /// Complete packet descriptors referenced by full-mode observations.
-    pub observed_packets: Vec<PacketDescriptor>,
+    pub observed_packets: Box<[PacketDescriptor]>,
     pub departures: Vec<PacketDeparture>,
     pub arrivals: Vec<PacketArrivalObservation>,
     /// Reference-lane diagnostics, present only for scalar/CPU full observation.
@@ -190,6 +190,29 @@ pub struct RunResult {
     /// the transition that disarms it, even if its deadline is still ahead. Validation also accepts
     /// imported timeouts that no armed timer owns. Those remain pending until they fire.
     pub pending_events: Vec<Event>,
+    /// Per-packet spraying ordinals, feedback state, and live packet choices (R26);
+    /// `None` and omitted from `Debug` on static images.
+    pub spray: Option<Box<crate::SprayRunState>>,
+}
+
+impl fmt::Debug for RunResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("RunResult");
+        debug
+            .field("host_states", &self.host_states)
+            .field("switch_states", &self.switch_states)
+            .field("summary", &self.summary)
+            .field("resident_packets", &self.resident_packets)
+            .field("observed_packets", &self.observed_packets)
+            .field("departures", &self.departures)
+            .field("arrivals", &self.arrivals)
+            .field("diagnostics", &self.diagnostics)
+            .field("pending_events", &self.pending_events);
+        if let Some(spray) = &self.spray {
+            debug.field("spray", spray);
+        }
+        debug.finish()
+    }
 }
 
 /// Failure while executing an assumed-accepted image.
@@ -959,19 +982,35 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+    mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
     let mut events = initial_event_queue(image)?;
-    drive::<HOT_POP, _, _, _>(
-        &mut events,
-        &image.nodes,
-        image.stop_time_ns,
-        exclusive_horizon_ns,
-        &mut transitions,
-        after_dispatch,
-        ScalarFutureEvents::promotion_buffers,
-    )?;
+    // Specialize the spraying path ONCE outside the event loop so static images pay zero
+    // per-event or per-packet spray checks (decision 1097).
+    if transitions.has_spray() {
+        let mut runner = SprayDispatch(&mut transitions);
+        drive::<HOT_POP, _, _, _>(
+            &mut events,
+            &image.nodes,
+            image.stop_time_ns,
+            exclusive_horizon_ns,
+            &mut runner,
+            |runner, event, children| after_dispatch(runner.0, event, children),
+            ScalarFutureEvents::promotion_buffers,
+        )?;
+    } else {
+        let mut runner = StaticDispatch(&mut transitions);
+        drive::<HOT_POP, _, _, _>(
+            &mut events,
+            &image.nodes,
+            image.stop_time_ns,
+            exclusive_horizon_ns,
+            &mut runner,
+            |runner, event, children| after_dispatch(runner.0, event, children),
+            ScalarFutureEvents::promotion_buffers,
+        )?;
+    }
 
     // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
     // largest event list as spare capacity.
@@ -992,6 +1031,51 @@ trait ScalarDispatch {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError>;
     fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>);
+}
+
+struct StaticDispatch<'a, 'image>(&'a mut TransitionState<'image>);
+struct SprayDispatch<'a, 'image>(&'a mut TransitionState<'image>);
+
+impl ScalarDispatch for StaticDispatch<'_, '_> {
+    #[inline]
+    fn dispatch_into(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        children.clear();
+        self.0
+            .dispatch_selected_mode::<false>(node, handler, event, children)
+    }
+
+    #[inline]
+    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
+        timers.clear();
+        self.0.take_superseded_timers(timers);
+    }
+}
+
+impl ScalarDispatch for SprayDispatch<'_, '_> {
+    #[inline]
+    fn dispatch_into(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        children.clear();
+        self.0
+            .dispatch_selected_mode::<true>(node, handler, event, children)
+    }
+
+    #[inline]
+    fn take_timers_into(&mut self, timers: &mut Vec<SupersededTimer>) {
+        timers.clear();
+        self.0.take_superseded_timers(timers);
+    }
 }
 
 impl ScalarDispatch for TransitionState<'_> {
@@ -1278,16 +1362,134 @@ impl HostStore {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SprayPacketEntry {
+    payload: PayloadId,
+    value: u32,
+}
+
+impl Resident for SprayPacketEntry {
+    #[inline]
+    fn payload(&self) -> PayloadId {
+        self.payload
+    }
+}
+
+enum SprayFlowStore {
+    /// Switch LP of CPU executor: owns no mutable flow state.
+    Empty,
+    /// Scalar LP: dense tables indexed by `FlowId.0`.
+    Dense {
+        flows: Vec<crate::SprayFlowState>,
+        caches: Vec<crate::SprayEpochCache>,
+    },
+    /// CPU host LP: only flows whose source is this host, sorted by ascending `FlowId`.
+    Local {
+        ids: Vec<FlowId>,
+        flows: Vec<crate::SprayFlowState>,
+        caches: Vec<crate::SprayEpochCache>,
+    },
+}
+
+impl SprayFlowStore {
+    fn flow_mut(
+        &mut self,
+        flow: FlowId,
+    ) -> Option<(&mut crate::SprayFlowState, &mut crate::SprayEpochCache)> {
+        match self {
+            Self::Empty => None,
+            Self::Dense { flows, caches } => {
+                let idx = flow.0 as usize;
+                Some((flows.get_mut(idx)?, caches.get_mut(idx)?))
+            }
+            Self::Local { ids, flows, caches } => {
+                let idx = ids.binary_search(&flow).ok()?;
+                Some((&mut flows[idx], &mut caches[idx]))
+            }
+        }
+    }
+}
+
+/// LP-local runtime spraying state, allocated only on spray images behind `Option<Box<_>>`.
+struct SprayRuntime {
+    flows: SprayFlowStore,
+    packets: PacketStore<SprayPacketEntry>,
+}
+
+impl SprayRuntime {
+    #[cold]
+    #[inline(never)]
+    fn for_scalar(spray: &crate::SprayImage) -> Self {
+        let mut packets = PacketStore::new();
+        for entry in &spray.packet_choices {
+            packets.insert(SprayPacketEntry {
+                payload: entry.payload,
+                value: entry.value,
+            });
+        }
+        let caches = vec![crate::SprayEpochCache::default(); spray.flows.len()];
+        Self {
+            flows: SprayFlowStore::Dense {
+                flows: spray.flows.clone(),
+                caches,
+            },
+            packets,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn for_local(
+        image: &SimulationImage,
+        spray: &crate::SprayImage,
+        node: NodeDescriptor,
+        resident: &PacketStore<ResidentPacket>,
+    ) -> Self {
+        let flows = match node.kind {
+            NodeKind::Switch => SprayFlowStore::Empty,
+            NodeKind::Host => {
+                let mut ids = Vec::new();
+                let mut local = Vec::new();
+                for (desc, sf) in image.flows.iter().zip(&spray.flows) {
+                    if desc.source == node.id {
+                        ids.push(desc.id);
+                        local.push(sf.clone());
+                    }
+                }
+                let caches = vec![crate::SprayEpochCache::default(); local.len()];
+                SprayFlowStore::Local {
+                    ids,
+                    flows: local,
+                    caches,
+                }
+            }
+        };
+        let mut packets = PacketStore::new();
+        for entry in &spray.packet_choices {
+            if resident.get(&entry.payload).is_some() {
+                packets.insert(SprayPacketEntry {
+                    payload: entry.payload,
+                    value: entry.value,
+                });
+            }
+        }
+        Self { flows, packets }
+    }
+}
+
 pub(crate) struct TransitionState<'image> {
     image: &'image SimulationImage,
     hosts: HostStore,
     switch_states: Vec<SwitchState>,
     /// Executor-local redundant state, derived on construction and never serialized.
-    switch_queue_bytes: Vec<Vec<u64>>,
+    switch_queue_bytes: Box<[Vec<u64>]>,
     /// Executor-local class orders of the FIFO PFC queues that have had a class paused, by state
     /// slot and queue slot (`PfcClassOrder`); `None` until the first such queue, so an image whose
     /// queues are never paused carries one empty pointer and nothing else. Never serialized.
     switch_pfc_orders: Option<Box<PfcClassOrders>>,
+    /// Executor-local per-packet spraying runtime state (R26); `None` on static images
+    /// (zero allocations, never serialized).
+    spray: Option<Box<SprayRuntime>>,
     local_node: Option<NodeDescriptor>,
     packets: PacketStore<ResidentPacket>,
     observation_mode: ObservationMode,
@@ -1434,6 +1636,8 @@ pub(crate) struct LocalTransitionResult {
     pub tcp_transitions: Vec<TcpTransitionRecord>,
     pub aqm_transitions: Vec<AqmTransitionRecord>,
     pub mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
+    pub spray_flows: Vec<(FlowId, crate::SprayFlowState)>,
+    pub spray_packets: Vec<crate::SprayPacketChoice>,
 }
 
 #[derive(Clone, Copy)]
@@ -1510,7 +1714,7 @@ impl PfcClassOrders {
 /// What construction derives from the switch queues it is given.
 struct DerivedSwitchQueues {
     /// Each queue's byte counter, by state slot and queue slot.
-    bytes: Vec<Vec<u64>>,
+    bytes: Box<[Vec<u64>]>,
     /// The (state slot, queue slot) of each FIFO PFC queue that starts with a class paused, whose
     /// class order construction then builds (`ensure_pfc_order`).
     paused_fifo_queues: Vec<(usize, usize)>,
@@ -1730,12 +1934,17 @@ impl<'image> TransitionState<'image> {
         } = derive_switch_queue_bytes(image, &switch_states, None, &packets)?;
 
         let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
+        let spray = image
+            .spray
+            .as_deref()
+            .map(|spray| Box::new(SprayRuntime::for_scalar(spray)));
         let mut state = Self {
             image,
             hosts,
             switch_states,
             switch_queue_bytes,
             switch_pfc_orders: None,
+            spray,
             local_node: None,
             packets,
             observation_mode,
@@ -1835,12 +2044,17 @@ impl<'image> TransitionState<'image> {
         } = derive_switch_queue_bytes(image, &switch_states, Some(node), &resident)?;
 
         let has_selective_roce = hosts.slices().0.iter().any(HostState::has_selective_roce);
+        let spray = image
+            .spray
+            .as_deref()
+            .map(|spray| Box::new(SprayRuntime::for_local(image, spray, node, &resident)));
         let mut state = Self {
             image,
             hosts,
             switch_states,
             switch_queue_bytes,
             switch_pfc_orders: None,
+            spray,
             local_node: Some(node),
             packets: resident,
             observation_mode,
@@ -1958,11 +2172,176 @@ impl<'image> TransitionState<'image> {
         self.departures.last().copied()
     }
 
+    #[inline(always)]
+    pub(crate) fn has_spray(&self) -> bool {
+        self.spray.is_some()
+    }
+
+    #[inline(always)]
+    pub(crate) fn spray_packet_choice(&self, payload: PayloadId) -> Option<u32> {
+        self.spray
+            .as_deref()?
+            .packets
+            .get(&payload)
+            .map(|entry| entry.value)
+    }
+
+    pub(crate) fn install_spray_choice(&mut self, payload: PayloadId, value: u32) {
+        if let Some(spray) = self.spray.as_deref_mut() {
+            spray.packets.insert(SprayPacketEntry { payload, value });
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn spray_commit_injection(
+        &mut self,
+        flow: FlowId,
+        payload: PayloadId,
+        now: u64,
+    ) -> Result<(), ExecutionError> {
+        let Some(image_spray) = self.image.spray.as_deref() else {
+            return Ok(());
+        };
+        let Some(runtime) = self.spray.as_deref_mut() else {
+            return Ok(());
+        };
+        // Avoid double-assigning if a checkpointed preloaded packet already had a choice.
+        if runtime.packets.get(&payload).is_some() {
+            return Ok(());
+        }
+        let Some((sf, cache)) = runtime.flows.flow_mut(flow) else {
+            return Ok(());
+        };
+        if !sf.routed {
+            return Ok(());
+        }
+        let fabric = &image_spray.fabric;
+        let cfg = image_spray.config;
+        let src_sw = fabric.host_switch[sf.src_slot as usize];
+        let dst_sw = fabric.host_switch[sf.dst_slot as usize];
+        let m = crate::spray::candidate_count(
+            fabric.kind,
+            fabric.param_a,
+            fabric.param_b,
+            src_sw,
+            dst_sw,
+        );
+        let (choice, next_j) = match cfg.mode {
+            crate::SprayMode::Random => {
+                crate::spray::select_random(self.image.seed, sf.flow_key, m, sf.send_ordinal)
+            }
+            crate::SprayMode::Permute => crate::spray::select_permute(
+                self.image.seed,
+                sf.flow_key,
+                m,
+                sf.send_ordinal,
+                cache,
+            ),
+            crate::SprayMode::Ecmp => crate::spray::select_ecmp(
+                self.image.seed,
+                sf.flow_key,
+                cfg.entropy_count,
+                sf.send_ordinal,
+                cache,
+            ),
+            crate::SprayMode::Feedback => {
+                let Some(fb) = sf.feedback.as_mut() else {
+                    return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
+                };
+                crate::spray::feedback_select(
+                    self.image.seed,
+                    sf.flow_key,
+                    cfg.entropy_count,
+                    cfg.saturated_pct,
+                    now,
+                    sf.send_ordinal,
+                    fb,
+                    cache,
+                )
+            }
+        }
+        .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?;
+        sf.send_ordinal = next_j;
+        runtime.packets.insert(SprayPacketEntry {
+            payload,
+            value: choice,
+        });
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn spray_record_marked_feedback(
+        &mut self,
+        flow: FlowId,
+        now: u64,
+        ev: u32,
+    ) -> Result<(), ExecutionError> {
+        let Some(image_spray) = self.image.spray.as_deref() else {
+            return Ok(());
+        };
+        if image_spray.config.mode != crate::SprayMode::Feedback {
+            return Ok(());
+        }
+        let Some(runtime) = self.spray.as_deref_mut() else {
+            return Ok(());
+        };
+        let Some((sf, _)) = runtime.flows.flow_mut(flow) else {
+            return Ok(());
+        };
+        if !sf.routed {
+            return Ok(());
+        }
+        let Some(fb) = sf.feedback.as_mut() else {
+            return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
+        };
+        if !crate::spray::feedback_penalize(fb, image_spray.config.hold_ns, now, ev) {
+            return Err(ExecutionError::GeneratorTimeOverflow(flow));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spray_decoded_data_path(&self, packet: PacketDescriptor) -> Option<crate::DecodedPath> {
+        if !packet.kind.is_data() {
+            return None;
+        }
+        let image_spray = self.image.spray.as_deref()?;
+        let sf = image_spray.flows.get(packet.flow.0 as usize)?;
+        if !sf.routed {
+            return None;
+        }
+        let choice = self.spray.as_deref()?.packets.get(&packet.id)?.value;
+        let fabric = &image_spray.fabric;
+        let src_sw = fabric.host_switch[sf.src_slot as usize];
+        let dst_sw = fabric.host_switch[sf.dst_slot as usize];
+        let rank = crate::spray::choice_to_rank(
+            fabric.kind,
+            fabric.param_a,
+            fabric.param_b,
+            image_spray.config.mode,
+            self.image.seed,
+            sf.flow_key,
+            src_sw,
+            dst_sw,
+            choice,
+        )?;
+        crate::spray::decode_path_links(fabric, sf.src_slot as usize, sf.dst_slot as usize, rank)
+    }
+
     pub(crate) fn packet_egress_link(
         &self,
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
+        if self.has_spray() {
+            return Ok(self
+                .packet_hop_at_mode::<true>(packet, node)?
+                .egress
+                .map(|link| link.id));
+        }
         Ok(self.packet_hop_at(packet, node)?.egress.map(|link| link.id))
     }
 
@@ -1971,12 +2350,55 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
+        if self.has_spray() {
+            return self.packet_incoming_link_mode::<true>(packet, node);
+        }
         self.packet_incoming_link_at(self.flow(packet.flow)?, packet.kind, node)
     }
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
         debug_assert!(self.local_node.is_none());
         let host_states = self.hosts.into_states();
+        let spray = self.spray.map(|spray| {
+            let SprayRuntime { flows, packets } = *spray;
+            let flows = match flows {
+                SprayFlowStore::Dense { flows, .. } => flows,
+                _ => Vec::new(),
+            };
+            let mut live_injected = BTreeSet::new();
+            for host in &host_states {
+                live_injected.extend(host.queue.iter().copied());
+                if let Some(id) = host.in_service {
+                    live_injected.insert(id);
+                }
+            }
+            for switch in &self.switch_states {
+                for queue in &switch.queues {
+                    live_injected.extend(queue.queue.iter().copied());
+                    if let Some(id) = queue.in_service {
+                        live_injected.insert(id);
+                    }
+                }
+            }
+            for event in &pending_events {
+                if event.kind == EventKind::RemoteArrival {
+                    live_injected.insert(event.payload);
+                }
+            }
+            let packet_choices = packets
+                .into_sorted()
+                .into_iter()
+                .filter(|entry| live_injected.contains(&entry.payload))
+                .map(|entry| crate::SprayPacketChoice {
+                    payload: entry.payload,
+                    value: entry.value,
+                })
+                .collect();
+            Box::new(crate::SprayRunState {
+                flows,
+                packet_choices,
+            })
+        });
         let resident_packets = resumable_packets(
             self.image,
             &host_states,
@@ -2017,6 +2439,7 @@ impl<'image> TransitionState<'image> {
                 },
             ),
             pending_events,
+            spray,
         }
     }
 
@@ -2024,6 +2447,27 @@ impl<'image> TransitionState<'image> {
         let node = self
             .local_node
             .expect("finish_local requires node-local transition state");
+        let (spray_flows, spray_packets) = match self.spray {
+            None => (Vec::new(), Vec::new()),
+            Some(spray) => {
+                let SprayRuntime { flows, packets } = *spray;
+                let spray_flows = match flows {
+                    SprayFlowStore::Local { ids, flows, .. } => {
+                        ids.into_iter().zip(flows).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let spray_packets = packets
+                    .into_sorted()
+                    .into_iter()
+                    .map(|entry| crate::SprayPacketChoice {
+                        payload: entry.payload,
+                        value: entry.value,
+                    })
+                    .collect();
+                (spray_flows, spray_packets)
+            }
+        };
         self.departures.sort_unstable_by_key(|(key, _)| *key);
         self.arrivals.sort_unstable_by_key(|(key, _)| *key);
         self.tcp_transitions
@@ -2065,6 +2509,8 @@ impl<'image> TransitionState<'image> {
             tcp_transitions: self.tcp_transitions,
             aqm_transitions: self.aqm_transitions,
             mechanism_transitions: self.mechanism_transitions,
+            spray_flows,
+            spray_packets,
         }
     }
 
@@ -2073,8 +2519,21 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        if self.has_spray() {
+            self.dispatch_mode::<true>(event, children)
+        } else {
+            self.dispatch_mode::<false>(event, children)
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn dispatch_mode<const SPRAY: bool>(
+        &mut self,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         let (node, handler) = dispatch_target(&self.image.nodes, event)?;
-        self.dispatch_selected(node, handler, event, children)
+        self.dispatch_selected_mode::<SPRAY>(node, handler, event, children)
     }
 
     fn dispatch_selected(
@@ -2084,24 +2543,46 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        if self.has_spray() {
+            self.dispatch_selected_mode::<true>(node, handler, event, children)
+        } else {
+            self.dispatch_selected_mode::<false>(node, handler, event, children)
+        }
+    }
+
+    fn dispatch_selected_mode<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        handler: TransitionHandler,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         self.stage_probe.note_dispatch();
         match handler {
-            TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
-            TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
-            TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
+            TransitionHandler::HostPacketArrival => {
+                self.host_packet_arrival::<SPRAY>(node, event, children)
+            }
+            TransitionHandler::HostTxReady => self.host_tx_ready::<SPRAY>(node, event, children),
+            TransitionHandler::HostTxComplete => {
+                self.host_tx_complete::<SPRAY>(node, event, children)
+            }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
-            TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
-            TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
+                self.host_remote_arrival::<SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
+            TransitionHandler::SwitchTxReady => {
+                self.switch_tx_ready::<SPRAY>(node, event, children)
+            }
+            TransitionHandler::SwitchTxComplete => {
+                self.switch_tx_complete::<SPRAY>(node, event, children)
+            }
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
+                self.switch_remote_arrival::<SPRAY>(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
-                self.dispatch_host_retransmission_timeout(node, event, children)
+                self.dispatch_host_retransmission_timeout::<SPRAY>(node, event, children)
             }
             TransitionHandler::HostPacingTimer => {
-                self.dispatch_host_pacing_timer(node, event, children)
+                self.dispatch_host_pacing_timer::<SPRAY>(node, event, children)
             }
         }
     }
@@ -2622,6 +3103,95 @@ impl<'image> TransitionState<'image> {
     }
 
     #[inline(always)]
+    fn packet_hop_at_mode<const SPRAY: bool>(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<PacketHop<'image>, ExecutionError> {
+        if SPRAY {
+            if let Some(decoded) = self.spray_decoded_data_path(packet) {
+                let flow = self.flow(packet.flow)?;
+                let route = &decoded.links[..decoded.len as usize];
+                let mut incoming = None;
+                let mut links = route.iter();
+                while let Some(link_id) = links.next() {
+                    let link = self.link(*link_id)?;
+                    if link.source == node {
+                        return Ok(PacketHop {
+                            flow,
+                            incoming,
+                            egress: Some(link),
+                            next: links.next().copied(),
+                        });
+                    }
+                    incoming = Some(*link_id);
+                }
+                if flow.target == node {
+                    return Ok(PacketHop {
+                        flow,
+                        incoming,
+                        egress: None,
+                        next: None,
+                    });
+                }
+                return Err(ExecutionError::FlowRouteMiss {
+                    flow: flow.id,
+                    node,
+                });
+            }
+        }
+        self.packet_hop_at(packet, node)
+    }
+
+    #[inline(always)]
+    fn packet_incoming_link_mode<const SPRAY: bool>(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<Option<LinkId>, ExecutionError> {
+        if SPRAY {
+            if let Some(decoded) = self.spray_decoded_data_path(packet) {
+                let flow = self.flow(packet.flow)?;
+                let route = &decoded.links[..decoded.len as usize];
+                for (index, link_id) in route.iter().enumerate() {
+                    let remote_target = if let Some(next) = route.get(index + 1) {
+                        self.link(*next)?.source
+                    } else {
+                        flow.target
+                    };
+                    if remote_target == node {
+                        return Ok(Some(*link_id));
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        self.packet_incoming_link_at(self.flow(packet.flow)?, packet.kind, node)
+    }
+
+    #[inline(always)]
+    fn packet_remote_target_for_mode<const SPRAY: bool>(
+        &self,
+        packet: PacketDescriptor,
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        if SPRAY {
+            if let Some(decoded) = self.spray_decoded_data_path(packet) {
+                let flow = self.flow(packet.flow)?;
+                let route = &decoded.links[..decoded.len as usize];
+                let Some(index) = route.iter().position(|link| *link == egress) else {
+                    return Err(ExecutionError::FlowRouteMiss {
+                        flow: flow.id,
+                        node: self.link(egress)?.source,
+                    });
+                };
+                return self.route_target(flow, packet.kind, route.get(index + 1).copied());
+            }
+        }
+        self.packet_remote_target_for(packet, egress)
+    }
+
+    #[inline(always)]
     fn packet_hop_at(
         &self,
         packet: PacketDescriptor,
@@ -2760,14 +3330,36 @@ impl<'image> TransitionState<'image> {
         residency::start(&mut self.packets, node, payload)
     }
 
-    fn finish_transmission(
+    #[inline(always)]
+    fn finish_transmission_mode<const SPRAY: bool>(
         &mut self,
         node: NodeId,
         payload: PayloadId,
     ) -> Result<(), ExecutionError> {
-        residency::finish(&mut self.packets, node, payload, self.local_node.is_some())
+        residency::finish(&mut self.packets, node, payload, self.local_node.is_some())?;
+        if SPRAY && self.packets.get(&payload).is_none() {
+            if let Some(runtime) = self.spray.as_deref_mut() {
+                runtime.packets.remove(&payload);
+            }
+        }
+        Ok(())
     }
 
+    #[inline(always)]
+    fn mark_terminal_mode<const SPRAY: bool>(
+        &mut self,
+        payload: PayloadId,
+    ) -> Result<(), ExecutionError> {
+        residency::terminal(&mut self.packets, payload)?;
+        if SPRAY && self.packets.get(&payload).is_none() {
+            if let Some(runtime) = self.spray.as_deref_mut() {
+                runtime.packets.remove(&payload);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
     fn mark_terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
         residency::terminal(&mut self.packets, payload)
     }
@@ -3043,34 +3635,28 @@ fn derive_switch_queue_bytes(
         }
     }
     let mut paused_fifo_queues = Vec::new();
-    let bytes = switch_states
-        .iter()
-        .enumerate()
-        .map(|(state_slot, state)| {
-            let node = node_ids[state_slot]
-                .ok_or(ExecutionError::UnknownNode(NodeId(state_slot as u64)))?;
-            state
-                .queues
-                .iter()
-                .enumerate()
-                .map(|(queue_slot, queue)| {
-                    let (bytes, build) = pfc::order::restore(
-                        node,
-                        matches!(queue.scheduler, SchedulerKind::Fifo),
-                        queue.pfc_state().map(|state| &state.paused_by_controller),
-                        queue.queue.as_slices(),
-                        |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
-                    )?;
-                    if build {
-                        paused_fifo_queues.push((state_slot, queue_slot));
-                    }
-                    Ok(bytes)
-                })
-                .collect::<Result<Vec<_>, ExecutionError>>()
-        })
-        .collect::<Result<_, _>>()?;
+    let mut bytes = Vec::with_capacity(switch_states.len());
+    for (state_slot, state) in switch_states.iter().enumerate() {
+        let node =
+            node_ids[state_slot].ok_or(ExecutionError::UnknownNode(NodeId(state_slot as u64)))?;
+        let mut queue_bytes = Vec::with_capacity(state.queues.len());
+        for (queue_slot, queue) in state.queues.iter().enumerate() {
+            let (qb, build) = pfc::order::restore(
+                node,
+                matches!(queue.scheduler, SchedulerKind::Fifo),
+                queue.pfc_state().map(|state| &state.paused_by_controller),
+                queue.queue.as_slices(),
+                |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
+            )?;
+            if build {
+                paused_fifo_queues.push((state_slot, queue_slot));
+            }
+            queue_bytes.push(qb);
+        }
+        bytes.push(queue_bytes);
+    }
     Ok(DerivedSwitchQueues {
-        bytes,
+        bytes: bytes.into_boxed_slice(),
         paused_fifo_queues,
     })
 }
@@ -3698,11 +4284,11 @@ mod tests {
             "the paused queue search must stay #[inline(never)]"
         );
         for sig in [
-            "    #[inline(never)]\n    fn switch_credit_remote_arrival(",
+            "    #[inline(never)]\n    fn switch_credit_remote_arrival<const SPRAY: bool>(",
             "    #[inline(never)]\n    fn switch_credit_return_arrival(",
             "    #[inline(never)]\n    fn switch_credit_next_eligible(",
             "    #[inline(never)]\n    fn switch_credit_claim_and_emit(",
-            "    #[inline(never)]\n    fn switch_credit_tx_ready(",
+            "    #[inline(never)]\n    fn switch_credit_tx_ready<const SPRAY: bool>(",
             "    #[inline(never)]\n    fn emit_credit_return(",
         ] {
             assert!(switch.contains(sig), "`{sig}` must stay #[inline(never)]");
@@ -3986,7 +4572,8 @@ mod tests {
                 seed: 42,
                 stage_joins: Vec::new(),
                 seeded_all_to_alls: Vec::new(),
-                stage_streams: Vec::new(),
+                stage_streams: Box::default(),
+                spray: None,
             }
         };
 
@@ -4104,9 +4691,20 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         if event.kind == EventKind::RemoteArrival {
             self.stage_probe.note_dispatch();
-            match node.kind {
-                NodeKind::Host => self.host_remote_arrival(node, event, children, tap),
-                NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
+            if self.has_spray() {
+                match node.kind {
+                    NodeKind::Host => self.host_remote_arrival::<true>(node, event, children, tap),
+                    NodeKind::Switch => {
+                        self.switch_remote_arrival::<true>(node, event, children, tap)
+                    }
+                }
+            } else {
+                match node.kind {
+                    NodeKind::Host => self.host_remote_arrival::<false>(node, event, children, tap),
+                    NodeKind::Switch => {
+                        self.switch_remote_arrival::<false>(node, event, children, tap)
+                    }
+                }
             }
         } else {
             self.dispatch(event, children)

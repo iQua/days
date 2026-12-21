@@ -89,6 +89,11 @@ pub(crate) fn run_cpu_partition(
     let me = links.partition();
     let own = |error: ExecutionError| RunnerError::own(0, error.into());
     let setup = (|| {
+        if task.image.has_spray() {
+            return Err(ExecutionError::InvalidPartition(
+                "partitioned CPU execution does not support per-packet spraying",
+            ));
+        }
         let (lps, seeded_events) = build_owned_lps(task.image, task.observation_mode, |slot| {
             task.map.owner(slot) == me
         })?;
@@ -718,6 +723,7 @@ impl<'image> Runner<'_, 'image> {
                     round,
                     source: self.workers,
                     envelopes,
+                    spray_choices: None,
                 }))
                 .map_err(|_| self.fail(ExecutionError::WorkerChannelDisconnected))?;
             expected[worker] += 1;
