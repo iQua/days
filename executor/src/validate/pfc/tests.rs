@@ -38,6 +38,7 @@ fn flow() -> FlowDescriptor {
         target: NodeId(1),
         priority: 7,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![LinkId(0)],
         reverse_route: vec![],
     }

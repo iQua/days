@@ -174,6 +174,7 @@ fn image(
                 target: SINK,
                 priority: 0,
                 feedback_priority: 0,
+                dctcp: false,
                 route: vec![SOURCE_LINK, SWITCH_LINK],
                 reverse_route: vec![],
             })
@@ -569,6 +570,7 @@ fn drr_future_tcp_image() -> SimulationImage {
         target: SINK,
         priority: 0,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![SOURCE_LINK, SWITCH_LINK],
         reverse_route: vec![],
     });
@@ -578,6 +580,7 @@ fn drr_future_tcp_image() -> SimulationImage {
         target: SINK,
         priority: 0,
         feedback_priority: 0,
+        dctcp: false,
         route: vec![SOURCE_LINK, SWITCH_LINK],
         reverse_route: vec![SINK_EGRESS],
     });

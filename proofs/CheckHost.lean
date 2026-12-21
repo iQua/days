@@ -25,10 +25,13 @@ def controller : Controller → List ℕ
   | .Cubic c => [c.mss_bytes.val,c.cwnd_scaled.val,c.ssthresh_scaled.val,phase c.phase,
       c.duplicate_acks.val,c.recovery_high_sequence.val,c.w_max_scaled.val,c.w_last_max_scaled.val,
       c.w_est_scaled.val,c.epoch_start_ns.val,c.srtt_ns.val,c.k_ns.val]
+  -- DCTCP has a separate witness and cannot match either twelve-word capture.
+  | .Dctcp .. => []
 
 def tag : Controller → ℕ
   | .Reno _ => 0
   | .Cubic _ => 1
+  | .Dctcp .. => 2
 
 def status : Status → ℕ
   | .Scheduled => 0
@@ -98,8 +101,8 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   unless c.nodes == source.nodes.val && c.stop == stop.val &&
       c.generator == words g && c.counters == [1,0,1] && c.start == eventWords parent &&
       c.reserved == dataWords packet && c.arrival == eventWords (arrival cc) &&
-      c.header == [acknowledgement.acknowledgment.val,acknowledgement.acknowledged_bytes.val,
-        acknowledgement.echoed_sent_time_ns.val] do throw "host input differs"
+      c.header == [wireAck.acknowledgment.val,wireAck.acknowledged_bytes.val,
+        wireAck.echoed_sent_time_ns.val] do throw "host input differs"
   let .Ok l ← get "seed" (tcp_ledger.seed Model.ops (Model.iterator Packet)
     (Model.iterator Gen) [packet] [g]) | throw "seed refused"
   let .Ok () ← get "sequences" (validate.tcp.sequences (Model.iterator Packet)
@@ -121,7 +124,7 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   let l ← plan parent g' l start 1#u64 n 1#u64 [packet] c.launch
   unless words (active cc) == c.launch.generator &&
       (book l).map (fun p => dataWords p.2) == c.launch.data do throw "pre-ACK state differs"
-  let (.Ok note,g'') ← get "feedback" (scalar.tcp.feedback owner (arrival cc).key
+  let (.Ok note,g'') ← get "feedback" (scalar.tcp.feedback false owner (arrival cc).key
     g.flow acknowledgement false (active cc)) | throw "feedback refused"
   let (.Ok (),l,cs,rs) ← get "commit" (scalar.tcp.commit Model.ops l (Vec.new _) (Vec.new _)
     owner g.flow true note) | throw "acknowledgment refused"

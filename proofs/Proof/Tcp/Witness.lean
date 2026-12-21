@@ -68,10 +68,12 @@ def admittedB : Control → Bool
   | .reno s => decide (0 < s.smss)
   | .cubic s => decide (0 < s.smss ∧ seg ≤ s.cwnd ∧ s.cwnd ≤ maxWindow ∧ s.ssthresh ≤ maxWindow ∧
       s.west ≤ maxWindow ∧ s.wmax ≤ maxWindow ∧ s.prior ≤ maxWindow)
+  | .dctcp s => decide (0 < s.reno.smss ∧ s.window.alpha ≤ Dctcp.scale)
 
 theorem admittedB_iff (c : Control) : admittedB c = true ↔ c.Admitted := by
   cases c with
   | reno s => simp [admittedB, Control.Admitted]
+  | dctcp s => simp [admittedB, Control.Admitted]
   | cubic s =>
     simp only [admittedB, Control.Admitted, decide_eq_true_eq]
     constructor

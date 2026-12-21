@@ -480,7 +480,7 @@ constexpr ulong ROCE_ACTION_NACK = 2;
 constexpr ulong ROCE_ACTION_NACK_SUPPRESSED = 3;
 constexpr ulong ROCE_ACTION_NONE = 4;
 #if DAYS_SELECTIVE
-constexpr ulong ROCE_SELECTIVE_RECEIVER_MARKER = 5;
+constexpr ulong ROCE_SELECTIVE_RECEIVER_MARKER = 6;
 constexpr uint SRX_TOTAL = 0;
 constexpr uint SRX_MTU = 1;
 constexpr uint SRX_ACK_SIZE = 2;
@@ -521,6 +521,13 @@ constexpr uint CTL_W_LAST_MAX = 8;
 constexpr uint CTL_EPOCH = 9;
 constexpr uint CTL_SRTT = 10;
 constexpr uint CTL_K = 11;
+// When CTL_KIND is zero these CUBIC slots are spare. Alpha + 1 selects DCTCP.
+constexpr uint CTL_DCTCP_ALPHA = 8;
+constexpr uint CTL_DCTCP_WINDOW_END = 9;
+constexpr uint CTL_DCTCP_BYTES_ACKED = 10;
+constexpr uint CTL_DCTCP_BYTES_MARKED = 11;
+constexpr ulong DCTCP_SCALE = 65536;
+constexpr ulong DCTCP_RECEIVER_MARKER = 5;
 
 constexpr ulong TCP_SLOW_START = 0;
 constexpr ulong TCP_CONGESTION_AVOIDANCE = 1;
@@ -2632,6 +2639,51 @@ __device__ __forceinline__ bool controller_duplicate_ack(ulong *control, ulong f
         return true;
     }
     return false;
+}
+
+// RFC 8257 section 3.3. Only an advancing ACK contributes. Return true if
+// this observation replaces the ordinary Reno growth with a reduction.
+__device__ __forceinline__ bool dctcp_observe(
+    ulong *control,
+    ulong bytes,
+    ulong acknowledgment,
+    ulong next_sequence,
+    bool ece
+) {
+    ulong total = saturating_add_u64(control[CTL_DCTCP_BYTES_ACKED], bytes);
+    ulong marked = saturating_add_u64(control[CTL_DCTCP_BYTES_MARKED], ece ? bytes : 0ul);
+    if (acknowledgment <= control[CTL_DCTCP_WINDOW_END]) {
+        control[CTL_DCTCP_BYTES_ACKED] = total;
+        control[CTL_DCTCP_BYTES_MARKED] = marked;
+        return false;
+    }
+    // Include the crossing ACK and capture SND.NXT before the sender refills.
+    // Fast path for ordinary windows, full-width division for large byte counts.
+    ulong fraction = marked <= (NONE >> 16)
+        ? (marked << 16) / total
+        : mul_div_u64(marked, DCTCP_SCALE, total);
+    ulong alpha = control[CTL_DCTCP_ALPHA] - 1;
+    if (alpha < 16) {
+        alpha = 0;
+    }
+    alpha = min(DCTCP_SCALE, alpha - alpha / 16 + fraction / 16);
+    control[CTL_DCTCP_ALPHA] = alpha + 1;
+    control[CTL_DCTCP_WINDOW_END] = next_sequence;
+    control[CTL_DCTCP_BYTES_ACKED] = 0;
+    control[CTL_DCTCP_BYTES_MARKED] = 0;
+    if (marked == 0 || control[CTL_RECOVERY_HIGH] != 0 || control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+        return false;
+    }
+    // Floor the full product divided by 2 * SCALE = 2^17.
+    ulong cwnd = control[CTL_CWND];
+    ulong factor = 2 * DCTCP_SCALE - alpha;
+    ulong reduced = (__umul64hi(cwnd, factor) << 47) | ((cwnd * factor) >> 17);
+    control[CTL_CWND] = max(control[CTL_MSS], reduced);
+    control[CTL_SSTHRESH] = control[CTL_CWND];
+    control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
+    control[CTL_DUP_ACKS] = 0;
+    control[CTL_EXTRA_0] = 0;
+    return true;
 }
 
 __device__ __forceinline__ void controller_new_ack(
@@ -7781,6 +7833,10 @@ __device__ __forceinline__ bool dispatch_event(
         ack[PK_FLOW] = flow;
         ack[PK_SIZE] = tcp_state[receiver + 2];
         ack[PK_KIND] = TCP_ACK_PACKET;
+        // Every DCTCP data arrival elicits one ACK. Its flag is ECE, even on a duplicate.
+        if (MECHANISMS && tcp_state[receiver] == DCTCP_RECEIVER_MARKER) {
+            ack[PK_KIND] |= event[PK_KIND] & PK_ECN_FLAG;
+        }
         ack[PK_META_0] = tcp_state[receiver + 3];
         ack[PK_META_1] = event[PK_SIZE];
         ack[PK_META_2] = event[PK_META_1];
@@ -7834,10 +7890,17 @@ __device__ __forceinline__ bool dispatch_event(
                 generators[generator + G_TCP_SRTT],
                 generators[generator + G_TCP_RTTVAR], rtt_sample
             );
-            controller_new_ack(
-                generators + generator + G_CONTROL, acknowledged_bytes, event[E_TIME],
-                rtt_sample, acknowledgment
-            );
+            ulong *control = generators + generator + G_CONTROL;
+            bool reduced = MECHANISMS && control[CTL_KIND] == 0 &&
+                control[CTL_DCTCP_ALPHA] != 0 && dctcp_observe(
+                    control, acknowledged_bytes, acknowledgment,
+                    generators[generator + G_TCP_NEXT], (event[PK_KIND] & PK_ECN_FLAG) != 0
+                );
+            if (!reduced) {
+                controller_new_ack(
+                    control, acknowledged_bytes, event[E_TIME], rtt_sample, acknowledgment
+                );
+            }
             generators[generator + G_TCP_FLIGHT] =
                 flight_before > acknowledged_bytes ? flight_before - acknowledged_bytes : 0;
             generators[generator + G_TCP_HIGHEST_ACK] = acknowledgment;

@@ -12,6 +12,7 @@ import Proof.Tcp.Stream
   specifies the recovery point and retransmission of the oldest missing segment on
   partial progress. The Reno and CUBIC response to each input is in `Spec.lean`
   (RFC 9438 §§4.2–4.8 for the latter).
+* RFC 8257 §§3.2–3.3 supply the echo on a DCTCP advance. See `Dctcp.lean`.
 * RFC 6298 §§2, 3, 5 give the estimator, timestamp samples, and start, stop,
   restart, expiry and backoff rules for the single retransmission timer.
 * Days TCP v1 is documented in `docs/content/docs/configuration/flows.mdx`. The
@@ -53,16 +54,16 @@ open TcpSpec
 
 /-- Inputs have byte units. A recovery high is the exclusive end of the flight. -/
 inductive Input
-  | progress (bytes sample flight ack : ℕ)
+  | progress (bytes sample flight ack : ℕ) (ece : Bool)
   | duplicate (flight high : ℕ)
   | expiry (flight high : ℕ)
 deriving DecidableEq, Repr
 
 /-- RFC 9293 §3.10.7.4 and RFC 5681 §2. Progress covers a nonempty prefix of
 the outstanding interval. A duplicate points at its left edge while it is nonempty. -/
-def feedback (una nxt ack now echo : ℕ) : Option Input :=
+def feedback (una nxt ack now echo : ℕ) (ece : Bool) : Option Input :=
   let edge := min ack nxt
-  if una < edge then some (.progress (edge - una) (max (now - echo) 1) (nxt - una) edge)
+  if una < edge then some (.progress (edge - una) (max (now - echo) 1) (nxt - una) edge ece)
   else if edge = una ∧ una < nxt then some (.duplicate (nxt - una) nxt)
   else none
 
@@ -78,7 +79,7 @@ deriving DecidableEq, Repr
 def respond (una total : ℕ) (entered : Bool) (phase : Phase) (high : ℕ) :
     Option Input → Response
   | none => ⟨none, false, none, false⟩
-  | some (.progress _ _ _ ack) =>
+  | some (.progress _ _ _ ack _) =>
     ⟨some ack, true, if phase = .recovery ∧ ack < high then some ack else none, decide (ack < total)⟩
   | some (.duplicate ..) =>
     ⟨none, entered, if entered then some una else none, !entered && phase == .recovery⟩

@@ -503,11 +503,12 @@ dispatch. Run `./proofs/mutate-round-robin.sh` for the semantic mutations.
 ## TCP congestion control and host actions
 
 The [controller proofs](Proof/Tcp/Control.lean) connect the
-[shipped Reno, NewReno and CUBIC controller](../executor/src/tcp.rs) to the
+[shipped Reno, NewReno, CUBIC and DCTCP controller](../executor/src/tcp.rs) to the
 [independent specification](Proof/Tcp/Spec.lean), written from RFC 5681,
-RFC 6582, RFC 9438 and RFC 6298. For every admitted controller state and
+RFC 6582, RFC 9438 and RFC 6298, and the [RFC 8257 specification](Proof/Tcp/Dctcp.lean).
+For every admitted controller state and
 every input word, a new ACK, a duplicate ACK followed by the recovery-point
-write on fast retransmit, a timeout followed by that write, and both
+write on fast retransmit, a timeout followed by that write, and all three
 constructors compute the specification's state exactly. `update_rto_ns`
 computes the RFC 6298 estimator and RTO. CUBIC's K is the floor cube root of
 the exact radicand.
@@ -532,7 +533,14 @@ of publication and cancellation. [Runtime bounds](Proof/Tcp/Prefix.lean)
 charge attempts and timer installations against the validator's checked
 counts, including simultaneous arrivals and one stage opening.
 [LeanGuard replay](Proof/Tcp/Trace.lean) agrees with the controller
-states of a canonical fresh log, including interleaved flows.
+states of a canonical fresh Reno and CUBIC log, including interleaved flows.
+The v1 checker excludes DCTCP because it lacks the ECN echo and observation
+state. [DCTCP host refinement](Proof/Tcp/DctcpHost.lean) relates those
+fields to the TCP handlers. [Feedback](Proof/Tcp/Feedback.lean) proves the
+handler selected by each admitted flow retains that mode and records the
+corresponding ACK input. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
+and changes one ECE bit to test sensitivity. Run `./proofs/mutate-dctcp.sh`
+to change the shipped window boundary and check rejection by the proof.
 
 CI checks [21 transition classes](../tests/tcp_witness.rs) and
 [two real sender launches and ACKs](../tests/tcp_witness/host.rs) from

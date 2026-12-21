@@ -304,6 +304,9 @@ scalar::selective::feedback_nack
 scalar::selective::timeout
 validate::selective::validate_sender
 validate::selective::packet
+tcp::TcpCongestionControl::dctcp
+validate::tcp::dctcp
+scalar::tcp::arrival_profile
 scalar::stage::Timer::start
 scalar::stage::compute
 scalar::stage::notify

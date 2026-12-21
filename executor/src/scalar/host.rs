@@ -604,7 +604,7 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        if state.roce_selective.is_some() {
+        if self.has_selective_roce && state.roce_selective.is_some() {
             return self.host_pfc_remote_arrival_selective(node, event, header, children);
         }
         let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
@@ -923,17 +923,24 @@ impl TransitionState<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        let (flow_id, flow_source, flow_target) = {
-            let flow = self.flow(packet.flow)?;
-            (flow.id, flow.source, flow.target)
-        };
-        // The closed-loop kinds own their arrival transitions; the arms are disjoint.
+        let flow = self.flow(packet.flow)?;
+        let (flow_id, flow_source, flow_target) = (flow.id, flow.source, flow.target);
+        // Select the TCP handler as part of the existing endpoint check.
+        // Both directions reuse this flow lookup, including on mixed hosts.
         match packet.kind {
             PacketKind::TcpData(header) => {
-                return self.host_tcp_data_arrival(node, event, packet, header, children);
+                return if tcp::arrival_profile(node.id, flow_target, flow_id, flow.dctcp)? {
+                    self.host_tcp_data_arrival::<true>(node, event, packet, header, children)
+                } else {
+                    self.host_tcp_data_arrival::<false>(node, event, packet, header, children)
+                };
             }
             PacketKind::TcpAck(header) => {
-                return self.host_tcp_ack_arrival(node, event, packet, header, children);
+                return if tcp::arrival_profile(node.id, flow_source, flow_id, flow.dctcp)? {
+                    self.host_tcp_ack_arrival::<true>(node, event, packet, header, children)
+                } else {
+                    self.host_tcp_ack_arrival::<false>(node, event, packet, header, children)
+                };
             }
             PacketKind::DcqcnCnp(header) => {
                 return self.host_dcqcn_cnp_arrival(node, event, packet, header);
@@ -1130,7 +1137,7 @@ impl TransitionState<'_> {
         self.mark_terminal(packet.id)
     }
 
-    fn host_tcp_data_arrival(
+    fn host_tcp_data_arrival<const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1138,13 +1145,6 @@ impl TransitionState<'_> {
         header: TcpDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.target != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let (ack, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
@@ -1177,6 +1177,7 @@ impl TransitionState<'_> {
                 node_count,
                 packet,
                 header.sent_time_ns,
+                DCTCP,
                 receiver,
                 state.next_payload_seq,
                 state.received_packets,
@@ -1204,7 +1205,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn host_tcp_ack_arrival(
+    fn host_tcp_ack_arrival<const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1212,13 +1213,6 @@ impl TransitionState<'_> {
         header: TcpAckHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.source != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
         record::arrival(
             self,
             node.id,
@@ -1238,11 +1232,15 @@ impl TransitionState<'_> {
                         flow: packet.flow,
                     })?;
             let is_stage = state.stages.stage(position).is_some();
-            tcp::feedback(
+            tcp::feedback::<DCTCP>(
                 node.id,
                 event.key,
                 packet.flow,
-                header,
+                tcp::Ack {
+                    acknowledgment: header.acknowledgment,
+                    echoed_sent_time_ns: header.echoed_sent_time_ns,
+                    ece: DCTCP & packet.ecn_marked,
+                },
                 is_stage,
                 &mut state.generators[position],
             )?
@@ -1564,7 +1562,7 @@ impl TransitionState<'_> {
             payload: event.payload,
         };
         let (emission, next_tick_ns, timer_ns, dcqcn_transition, record) = 'tick: {
-            if self.host_state(node)?.roce_selective.is_some()
+            if self.has_selective_roce
                 && self.host_roce_pacing_timer_maybe_selective(node, event, packet, children)?
             {
                 return Ok(());
@@ -1793,7 +1791,7 @@ impl TransitionState<'_> {
         let full = self.observation_mode == ObservationMode::Full;
         let descriptor = image_flow(self.image, flow)?;
         let (timer_ns, tick_ns, record, dcqcn_transition) = {
-            if self.host_state(node)?.roce_selective.is_some()
+            if self.has_selective_roce
                 && self.host_roce_timeout_maybe_selective(node, event, flow, children)?
             {
                 return Ok(());

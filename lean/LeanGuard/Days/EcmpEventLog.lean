@@ -105,6 +105,7 @@ inductive TrafficKindInputs
   | constant
   | tcpReno
   | tcpCubic
+  | tcpDctcp
   | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
       (recovery : RoceRecoveryInputs := .goBackN)
@@ -169,6 +170,7 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .constant => s
   | .tcpReno => mixWord s 0x5450435f52454e4f
   | .tcpCubic => mixWord s 0x5450435f43554249
+  | .tcpDctcp => mixWord s 0x5450435f44435443
   | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
   | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
@@ -378,6 +380,9 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
       | "tcp_cubic" =>
         unless rest.isEmpty do throw "tcp_cubic traffic takes no extra fields"
         pure TrafficKindInputs.tcpCubic
+      | "tcp_dctcp" =>
+        unless rest.isEmpty do throw "tcp_dctcp traffic takes no extra fields"
+        pure TrafficKindInputs.tcpDctcp
       | "dcqcn" =>
         TrafficKindInputs.dcqcn <$> parseDcqcnNamedFields rest
       | "roce_dcqcn" =>
@@ -901,12 +906,13 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .constant => (0, [])
     | .tcpReno => (1, [])
     | .tcpCubic => (2, [])
-    | .dcqcn d => (3, d.seedWords)
+    | .tcpDctcp => (3, [])
+    | .dcqcn d => (4, d.seedWords)
     | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
-      (4, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
     | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
-      (5, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
         recovery.ordWords)
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 

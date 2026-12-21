@@ -562,8 +562,7 @@ struct SourceDcqcn {
 #[serde(deny_unknown_fields)]
 struct SourceTcp {
     cc_algorithm: String,
-    #[serde(default)]
-    ecn: bool,
+    ecn: Option<bool>,
     cubic: Option<SourceCubic>,
 }
 
@@ -681,6 +680,7 @@ struct DcqcnTrafficKey {
 enum TcpAlgorithm {
     Reno,
     Cubic,
+    Dctcp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -774,6 +774,8 @@ pub enum FatTreeEcmpTransport {
     TcpReno,
     /// TCP CUBIC.
     TcpCubic,
+    /// Data Center TCP.
+    TcpDctcp,
 }
 
 /// Traffic identity shared by the exact compiler and legacy fat-tree ECMP selection.
@@ -807,6 +809,7 @@ impl From<FatTreeEcmpTrafficKey> for TrafficKey {
                 FatTreeEcmpTransport::Constant => TrafficKind::Constant,
                 FatTreeEcmpTransport::TcpReno => TrafficKind::Tcp(TcpAlgorithm::Reno),
                 FatTreeEcmpTransport::TcpCubic => TrafficKind::Tcp(TcpAlgorithm::Cubic),
+                FatTreeEcmpTransport::TcpDctcp => TrafficKind::Tcp(TcpAlgorithm::Dctcp),
             },
         }
     }
@@ -2252,7 +2255,7 @@ fn validate_flow_type(flow_type: &str) -> Result<SourceFlowKind, CompileError> {
         "DCQCN" => Ok(SourceFlowKind::Dcqcn),
         "RoCE" => Ok(SourceFlowKind::Roce),
         _ => Err(CompileError::Unsupported(format!(
-            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC, exact DCQCN, and RoCE queue-pair traffic"
+            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC/DCTCP, exact DCQCN, and RoCE queue-pair traffic"
         ))),
     }
 }
@@ -3299,11 +3302,6 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
-            if tcp.ecn {
-                return Err(CompileError::Unsupported(
-                    "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
-                ));
-            }
             let algorithm = match tcp.cc_algorithm.as_str() {
                 "TCPReno" | "RENO" | "Reno" | "reno" => {
                     if tcp.cubic.is_some() {
@@ -3317,12 +3315,33 @@ fn validate_traffic(
                     validate_cubic_profile(tcp.cubic.as_ref(), scenario_text)?;
                     TcpAlgorithm::Cubic
                 }
+                "DCTCP" | "Dctcp" | "dctcp" => {
+                    if tcp.cubic.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "unsupported CUBIC parameters on a DCTCP flow".to_owned(),
+                        ));
+                    }
+                    TcpAlgorithm::Dctcp
+                }
                 unsupported => {
+                    // Legacy scenario lowering pins this diagnostic and the loss-only ECN refusal.
                     return Err(CompileError::Unsupported(format!(
                         "unsupported TCP congestion control `{unsupported}`; Days executor supports exact Reno and CUBIC"
                     )));
                 }
             };
+            // There is no SYN exchange. The selected profile configures both endpoints.
+            match (algorithm, tcp.ecn) {
+                (TcpAlgorithm::Dctcp, Some(false)) => {
+                    return Err(CompileError::Unsupported("DCTCP requires ECN".to_owned()));
+                }
+                (TcpAlgorithm::Reno | TcpAlgorithm::Cubic, Some(true)) => {
+                    return Err(CompileError::Unsupported(
+                        "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
+                    ));
+                }
+                _ => {}
+            }
             let size = traffic.size.ok_or_else(|| {
                 CompileError::Unsupported(
                     "unsupported duration-terminated TCP traffic; the executor requires an exact byte `size`"
@@ -5275,6 +5294,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     TcpAlgorithm::Cubic => {
                                         TcpCongestionControl::cubic(flow.traffic.packet_size_bytes)
                                     }
+                                    TcpAlgorithm::Dctcp => {
+                                        TcpCongestionControl::dctcp(flow.traffic.packet_size_bytes)
+                                    }
                                 };
                                 FlowGeneratorKind::Tcp(TcpGenerator::new(
                                     total_bytes,
@@ -6057,6 +6079,7 @@ fn build_routing_inputs(
             TrafficKind::Constant => EcmpTrafficKindInputs::Constant,
             TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
             TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
+            TrafficKind::Tcp(TcpAlgorithm::Dctcp) => EcmpTrafficKindInputs::TcpDctcp,
             TrafficKind::Dcqcn(dcqcn) => EcmpTrafficKindInputs::Dcqcn {
                 dcqcn: dcqcn_inputs(dcqcn),
             },
@@ -7275,6 +7298,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Constant => state,
         TrafficKind::Tcp(TcpAlgorithm::Reno) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
         TrafficKind::Tcp(TcpAlgorithm::Cubic) => mix_seed(state ^ 0x5450_435f_4355_4249),
+        TrafficKind::Tcp(TcpAlgorithm::Dctcp) => mix_seed(state ^ 0x5450_435f_4443_5443),
         TrafficKind::Dcqcn(dcqcn) => {
             state = mix_seed(state ^ 0x4443_5143_4e00_0000);
             mix_words(state, &dcqcn.seed_words())
@@ -7380,6 +7404,29 @@ mod tests {
             super::Backend::Scalar,
         )
         .map(|scenario| scenario.image.into_image())
+    }
+
+    #[test]
+    fn tcp_ecn_requires_dctcp_at_both_endpoints() {
+        let dctcp = include_str!("../../configs/dctcp.toml");
+        for (config, reason) in [
+            (format!("{dctcp}\necn = false"), "DCTCP requires ECN"),
+            (format!("{dctcp}\ncubic = {{}}"), "CUBIC parameters"),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "Reno")),
+                "unsupported TCP ECN",
+            ),
+            (
+                format!("{}\necn = true", dctcp.replace("DCTCP", "CUBIC")),
+                "unsupported TCP ECN",
+            ),
+        ] {
+            let error = lower(&config).unwrap_err();
+            assert!(
+                matches!(error, super::CompileError::Unsupported(ref s) if s.contains(reason)),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -134,7 +134,7 @@ CPU-1 and CPU-16 exercise the same backend.
   serialization and full-trace composition remain outside the claim.
   Metal and CUDA refusal is tested.
 - [TCP](Proof/Tcp/ASSUMPTIONS.md) has zero known counterexamples for
-  Reno, NewReno and CUBIC, RTO estimation, canonical receive merge,
+  Reno, NewReno, CUBIC and DCTCP, RTO estimation, canonical receive merge,
   ledger import and updates, admission, sender and receiver actions,
   retries, ordered bursts, timer replacement and retirement, or the
   per-flow attempt and installation bounds. The proofs require the
@@ -147,7 +147,15 @@ CPU-1 and CPU-16 exercise the same backend.
   An unreleased TCP stage cannot have a pending imported ACK at its
   sender. Release and a credited ACK could otherwise install two
   timers against one instant. No producer has sent data for that stage.
-  LeanGuard's `TcpEventLog` agrees on typed controller records with
+  DCTCP additionally requires the validated observation interval and
+  matching sender and receiver profile. The host binds the immutable
+  profile to the corresponding data and ACK handlers. The proof covers
+  the endpoint check and its route error. It checks that admission
+  selects the sender's mode, the ACK step preserves
+  it, and the recorded input carries ECE only on a DCTCP advance. It covers
+  the fixed-point response including imported cuts. The 40-column log
+  lacks the DCTCP fields.
+  LeanGuard's `TcpEventLog` agrees on typed Reno and CUBIC records with
   positive times and canonical keys in a continuous fresh history.
   The outer bindings, CSV and the separate packet checker lie outside
   this replay claim.

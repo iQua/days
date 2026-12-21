@@ -1,7 +1,7 @@
-//! DCQCN and RoCE row codecs and plain-kernel checks shared by Metal and CUDA.
+//! Transport row codecs and plain-kernel checks shared by Metal and CUDA.
 //!
 //! Both device backends use the same 43-word generator row and the same 7-word per-flow receiver
-//! row in the transport plane, so the host packing and readback of DCQCN state live here once.
+//! row in the transport plane, so the host packing and readback of transport state live here once.
 //! The word layout is mirrored by `cuda_kernels.cu` and `metal_kernels.metal`.
 //!
 //! **Generator row (kind [`GENERATOR_KIND_DCQCN`]).** Words `12..=19` hold the pacer parameters,
@@ -12,7 +12,11 @@
 //! point or RoCE receiver pointer. DCQCN uses words `0..=3` in this shared row, so it requires no
 //! additional receiver storage. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
-use crate::{DcqcnGenerator, DcqcnReceiverState, FlowGeneratorKind, PacketKind, SimulationImage};
+use crate::tcp::{TcpCubic, TcpReno};
+use crate::{
+    DcqcnGenerator, DcqcnReceiverState, FlowGeneratorKind, PacketKind, SimulationImage,
+    TcpCongestionControl, TcpPhase,
+};
 
 /// A host has a DCQCN notification point. Its receiver row uses marker 2 before the first CNP
 /// and marker 3 once the row holds a CNP timestamp.
@@ -34,9 +38,11 @@ pub(crate) const MECHANISM_ECN: u64 = 32;
 /// The image contains hop-by-hop credit state or a resident `CreditReturn` frame.
 /// Credit and PFC select separate builds and share the `P_PFC_OFFSET` slot.
 pub(crate) const MECHANISM_CREDIT: u64 = 64;
+/// DCTCP observes every advancing ACK, including on a path with no marking queue.
+pub(crate) const MECHANISM_DCTCP: u64 = 128;
 /// The image contains selective-recovery RoCE queue pairs (R25). Selects the selective device
 /// module so Go-Back-N and non-selective builds compile zero selective instructions or registers.
-pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 128;
+pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 256;
 
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
@@ -44,7 +50,7 @@ pub(crate) const MECHANISM_ROCE_SELECTIVE: u64 = 128;
 pub enum RoundKernel {
     /// No optional mechanisms compiled in.
     Plain,
-    /// DCQCN and the image's link control compiled in.
+    /// Optional transport mechanisms and the image's link control compiled in.
     Mechanisms,
 }
 
@@ -94,6 +100,10 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             match generator.kind {
                 FlowGeneratorKind::Dcqcn(_) => flags |= MECHANISM_DCQCN,
                 FlowGeneratorKind::Roce(_) => flags |= MECHANISM_ROCE,
+                FlowGeneratorKind::Tcp(crate::TcpGenerator {
+                    control: TcpCongestionControl::Dctcp(..),
+                    ..
+                }) => flags |= MECHANISM_DCTCP,
                 FlowGeneratorKind::Constant(_)
                 | FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Rate(_) => {}
@@ -143,6 +153,7 @@ const PLAN_NONE: u64 = u64::MAX;
 const G_VALID: usize = 0;
 const G_OWNER: usize = 1;
 const G_KIND: usize = 11;
+const G_CONTROL: usize = 31;
 const PLAN_GENERATOR_WORDS: usize = 43;
 const PLAN_NODE_WORDS: usize = 11;
 const N_SERVICE_VALID: usize = 4;
@@ -209,6 +220,10 @@ pub(crate) enum PlainKernelRefusal {
     PfcRegion,
     /// The plan carries a RoCE receiver region.
     RoceRegion,
+    /// A TCP generator needs the DCTCP observation window.
+    DctcpGenerator { flow: u64, owner: u64 },
+    /// A TCP receiver must echo CE on its ACKs.
+    DctcpReceiver { flow: u64, target: u64 },
     /// A valid generator row is a DCQCN reaction point.
     DcqcnGenerator { flow: u64, owner: u64 },
     /// A flow's receiver row carries a DCQCN notification-point marker.
@@ -242,12 +257,12 @@ impl PlainKernelRefusal {
     pub(crate) fn node(self) -> Option<crate::NodeId> {
         match self {
             Self::StageRegion | Self::PfcRegion | Self::RoceRegion | Self::MalformedPlan => None,
-            Self::DcqcnGenerator { owner, .. } | Self::RoceGenerator { owner, .. } => {
-                Some(crate::NodeId(owner))
-            }
-            Self::DcqcnReceiver { target, .. } | Self::RoceReceiver { target, .. } => {
-                Some(crate::NodeId(target))
-            }
+            Self::DctcpGenerator { owner, .. }
+            | Self::DcqcnGenerator { owner, .. }
+            | Self::RoceGenerator { owner, .. } => Some(crate::NodeId(owner)),
+            Self::DctcpReceiver { target, .. }
+            | Self::DcqcnReceiver { target, .. }
+            | Self::RoceReceiver { target, .. } => Some(crate::NodeId(target)),
             Self::MechanismPacket { lp, .. } => lp.map(crate::NodeId),
         }
     }
@@ -263,7 +278,7 @@ impl PlainKernelRefusal {
 /// 2. Any `P_PFC_OFFSET` other than `NONE` denotes a link-control region, including a tagged
 ///    credit offset. Both forms require the mechanisms kernel.
 /// 3. A RoCE region would need queue-pair receiver handling.
-/// 4. A valid DCQCN or RoCE generator or a receiver marker of at least 2 requires mechanism
+/// 4. A valid DCTCP, DCQCN or RoCE generator or a receiver marker of at least 2 needs mechanism
 ///    transitions. Generator rows are checked first, then receiver rows, each in flow order.
 /// 5. A live PFC frame, CNP, RoCE packet or pacing token, stage notification or credit return
 ///    requires mechanism dispatch. The scan masks the ECN bit and checks the fallback heaps,
@@ -300,6 +315,16 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
             flow * PLAN_GENERATOR_WORDS,
             PLAN_GENERATOR_WORDS,
         )?;
+        if row[G_VALID] != 0
+            && row[G_KIND] == 1
+            && row[G_CONTROL] == 0
+            && row[G_CONTROL + CTL_DCTCP_ALPHA] != 0
+        {
+            return Ok(Some(PlainKernelRefusal::DctcpGenerator {
+                flow: flow as u64,
+                owner: row[G_OWNER],
+            }));
+        }
         if row[G_VALID] != 0 && row[G_KIND] == GENERATOR_KIND_DCQCN {
             return Ok(Some(PlainKernelRefusal::DcqcnGenerator {
                 flow: flow as u64,
@@ -320,8 +345,13 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 (flow * PLAN_TCP_RECEIVER_WORDS) as u64,
             )?;
             let marker = words(plan.tcp_state, row as usize, 1)?[0];
-            // The kernel's own guard: `dcqcn_data_arrival` is entered for any marker >= 2. The
-            // RoCE marker (4) lies inside it and is named apart for diagnosis.
+            // Distinguish known markers before conservatively refusing any other marker >= 2.
+            if marker == DCTCP_RECEIVER_MARKER {
+                return Ok(Some(PlainKernelRefusal::DctcpReceiver {
+                    flow: flow as u64,
+                    target: flow_word(plan, flow, 1)?,
+                }));
+            }
             if marker == ROCE_RECEIVER_MARKER || marker == ROCE_SELECTIVE_RECEIVER_MARKER {
                 return Ok(Some(PlainKernelRefusal::RoceReceiver {
                     flow: flow as u64,
@@ -460,6 +490,99 @@ fn index(slot: u64, record_words: usize) -> Result<usize, OutsidePlane> {
 
 fn flow_word(plan: &UploadedPlan<'_>, flow: usize, word: usize) -> Result<u64, OutsidePlane> {
     Ok(words(plan.flows, flow * PLAN_FLOW_WORDS + word, 1)?[0])
+}
+
+// TCP uses the same 12-word controller in both plans. Word 0 holds zero for the Reno
+// family or CUBIC's estimate plus one. In a Reno row the four spare words form the
+// DCTCP observation window. Alpha plus one distinguishes a decayed estimate from Reno.
+const CTL_DCTCP_ALPHA: usize = 8;
+const CTL_DCTCP_WINDOW_END: usize = 9;
+const CTL_DCTCP_BYTES_ACKED: usize = 10;
+const CTL_DCTCP_BYTES_MARKED: usize = 11;
+pub(crate) const DCTCP_RECEIVER_MARKER: u64 = 5;
+
+pub(crate) fn encode_tcp_control(control: TcpCongestionControl, words: &mut [u64]) {
+    words.fill(0);
+    match control {
+        TcpCongestionControl::Reno(state) | TcpCongestionControl::Dctcp(state, _) => {
+            words[0] = 0;
+            words[1] = state.mss_bytes;
+            words[2] = state.cwnd_bytes;
+            words[3] = state.ssthresh_bytes;
+            words[4] = state.phase as u64;
+            words[5] = state.duplicate_acks;
+            words[6] = state.recovery_high_sequence;
+            words[7] = state.ca_credit;
+            if let TcpCongestionControl::Dctcp(_, window) = control {
+                words[CTL_DCTCP_ALPHA] = window.alpha + 1;
+                words[CTL_DCTCP_WINDOW_END] = window.window_end;
+                words[CTL_DCTCP_BYTES_ACKED] = window.bytes_acked;
+                words[CTL_DCTCP_BYTES_MARKED] = window.bytes_marked;
+            }
+        }
+        TcpCongestionControl::Cubic(state) => {
+            // Zero identifies the Reno family. The bounded CUBIC estimate plus one
+            // retains the 12-word controller and 43-word generator stride.
+            words[0] = state.w_est_scaled + 1;
+            words[1] = state.mss_bytes;
+            words[2] = state.cwnd_scaled;
+            words[3] = state.ssthresh_scaled;
+            words[4] = state.phase as u64;
+            words[5] = state.duplicate_acks;
+            words[6] = state.recovery_high_sequence;
+            words[7] = state.w_max_scaled;
+            words[8] = state.w_last_max_scaled;
+            words[9] = state.epoch_start_ns;
+            words[10] = state.srtt_ns;
+            words[11] = state.k_ns;
+        }
+    }
+}
+
+pub(crate) fn decode_tcp_control(words: &[u64], phase: TcpPhase) -> Option<TcpCongestionControl> {
+    match words[0] {
+        0 => {
+            let state = TcpReno {
+                mss_bytes: words[1],
+                cwnd_bytes: words[2],
+                ssthresh_bytes: words[3],
+                phase,
+                duplicate_acks: words[5],
+                recovery_high_sequence: words[6],
+                ca_credit: words[7],
+            };
+            match words[CTL_DCTCP_ALPHA] {
+                0 => Some(TcpCongestionControl::Reno(state)),
+                tag if tag - 1 <= crate::DCTCP_SCALE => Some(TcpCongestionControl::Dctcp(
+                    state,
+                    crate::DctcpWindow {
+                        alpha: tag - 1,
+                        window_end: words[CTL_DCTCP_WINDOW_END],
+                        bytes_acked: words[CTL_DCTCP_BYTES_ACKED],
+                        bytes_marked: words[CTL_DCTCP_BYTES_MARKED],
+                    },
+                )),
+                _ => None,
+            }
+        }
+        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
+            Some(TcpCongestionControl::Cubic(TcpCubic {
+                mss_bytes: words[1],
+                cwnd_scaled: words[2],
+                ssthresh_scaled: words[3],
+                phase,
+                duplicate_acks: words[5],
+                recovery_high_sequence: words[6],
+                w_max_scaled: words[7],
+                w_last_max_scaled: words[8],
+                w_est_scaled: tag - 1,
+                epoch_start_ns: words[9],
+                srtt_ns: words[10],
+                k_ns: words[11],
+            }))
+        }
+        _ => None,
+    }
 }
 
 const G_RATE_FIRST: usize = 12;
@@ -786,7 +909,7 @@ pub(crate) const fn roce_selective_ack_header_of_words(
 pub(crate) const ROCE_RECEIVER_MARKER: u64 = 4;
 /// Selective RoCE marker. Word 1 holds the selective receiver record offset, word 2 holds
 /// the selective sender record offset; words `3..=6` stay zero for TCP compaction.
-pub(crate) const ROCE_SELECTIVE_RECEIVER_MARKER: u64 = 5;
+pub(crate) const ROCE_SELECTIVE_RECEIVER_MARKER: u64 = 6;
 pub(crate) const ROCE_SELECTIVE_RX_HEADER_WORDS: usize =
     crate::device_sizing::ROCE_SELECTIVE_RX_HEADER_WORDS;
 pub(crate) const ROCE_SELECTIVE_TX_HEADER_WORDS: usize =
@@ -1614,6 +1737,7 @@ mod tests {
             target: crate::NodeId(0),
             priority,
             feedback_priority: priority,
+            dctcp: false,
             route: Vec::new(),
             reverse_route: Vec::new(),
         }
@@ -1787,6 +1911,7 @@ mod tests {
             target: crate::NodeId(1),
             priority: 3,
             feedback_priority: 3,
+            dctcp: false,
             route: Vec::new(),
             reverse_route: Vec::new(),
         };
@@ -2019,6 +2144,59 @@ mod tests {
     }
 
     #[test]
+    fn dctcp_uses_the_reno_tail_and_requires_mechanisms_even_without_a_marking_queue() {
+        let mut plan = PlanFixture::clean();
+        let TcpCongestionControl::Reno(reno) = TcpCongestionControl::reno(512) else {
+            unreachable!()
+        };
+        let mut cubic = TcpCongestionControl::cubic(512);
+        if let TcpCongestionControl::Cubic(state) = &mut cubic {
+            // The same word as encoded DCTCP alpha, disambiguated by the CUBIC tag.
+            state.w_last_max_scaled = crate::CUBIC_WINDOW_SCALE;
+        }
+        for (control, flags) in [
+            (TcpCongestionControl::dctcp(512), MECHANISM_DCTCP),
+            (TcpCongestionControl::Reno(reno), 0),
+            (cubic, 0),
+            (
+                TcpCongestionControl::Dctcp(
+                    reno,
+                    crate::DctcpWindow {
+                        alpha: 0,
+                        window_end: 1536,
+                        bytes_acked: 512,
+                        bytes_marked: 128,
+                    },
+                ),
+                MECHANISM_DCTCP,
+            ),
+        ] {
+            let tcp = crate::TcpGenerator::new(2048, 512, 40, control);
+            let input = image(
+                vec![host(vec![generator_state(FlowGeneratorKind::Tcp(tcp))])],
+                Vec::new(),
+            );
+            assert_eq!(mechanism_flags(&input), flags);
+            let words = &mut plan.generators[G_CONTROL..PLAN_GENERATOR_WORDS];
+            encode_tcp_control(control, words);
+            assert_eq!(decode_tcp_control(words, control.phase()), Some(control));
+            assert_eq!(
+                plan.refusal(),
+                (flags != 0).then_some(PlainKernelRefusal::DctcpGenerator { flow: 0, owner: 0 })
+            );
+        }
+        let words = &mut plan.generators[G_CONTROL..PLAN_GENERATOR_WORDS];
+        words[CTL_DCTCP_ALPHA] = crate::DCTCP_SCALE + 2;
+        assert_eq!(decode_tcp_control(words, reno.phase), None);
+        encode_tcp_control(TcpCongestionControl::Reno(reno), words);
+        plan.tcp_state[0] = DCTCP_RECEIVER_MARKER;
+        assert_eq!(
+            plan.refusal(),
+            Some(PlainKernelRefusal::DctcpReceiver { flow: 0, target: 1 })
+        );
+    }
+
+    #[test]
     fn a_pfc_region_refuses_the_plain_kernel() {
         let mut plan = PlanFixture::clean();
         plan.pfc_offset = 7;
@@ -2204,6 +2382,16 @@ mod tests {
                 ("uint G_VALID", G_VALID),
                 ("uint G_OWNER", G_OWNER),
                 ("uint G_KIND", G_KIND),
+                ("uint G_CONTROL", G_CONTROL),
+                ("uint CTL_DCTCP_ALPHA", CTL_DCTCP_ALPHA),
+                ("uint CTL_DCTCP_WINDOW_END", CTL_DCTCP_WINDOW_END),
+                ("uint CTL_DCTCP_BYTES_ACKED", CTL_DCTCP_BYTES_ACKED),
+                ("uint CTL_DCTCP_BYTES_MARKED", CTL_DCTCP_BYTES_MARKED),
+                ("ulong DCTCP_SCALE", crate::DCTCP_SCALE as usize),
+                (
+                    "ulong DCTCP_RECEIVER_MARKER",
+                    DCTCP_RECEIVER_MARKER as usize,
+                ),
                 ("uint GENERATOR_WORDS", PLAN_GENERATOR_WORDS),
                 ("uint NODE_WORDS", PLAN_NODE_WORDS),
                 ("uint N_SERVICE_VALID", N_SERVICE_VALID),
@@ -2750,6 +2938,7 @@ mod tests {
             target: crate::NodeId(1),
             priority: 3,
             feedback_priority: 0,
+            dctcp: false,
             route: Vec::new(),
             reverse_route: Vec::new(),
         });
@@ -2813,6 +3002,7 @@ mod tests {
             target: crate::NodeId(1),
             priority: 0,
             feedback_priority: 0,
+            dctcp: false,
             route: vec![crate::LinkId(0), crate::LinkId(1)],
             reverse_route: vec![crate::LinkId(2), crate::LinkId(3)],
         });

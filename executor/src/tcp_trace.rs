@@ -1,6 +1,8 @@
 //! Days TCP v1 CSV projection for LeanGuard replay. In the existing 40 columns
 //! ca_credit carries Reno bytes or CUBIC W_est, w_last_max_scaled is cwnd_prior,
 //! and recovery_high_input carries next_sequence on duplicates and timeouts.
+//! A trace containing DCTCP has nine additional columns. The TCP v1 checker
+//! supports only the two original algorithms and rejects DCTCP traces.
 
 use std::fmt::{self, Write};
 
@@ -30,14 +32,22 @@ impl std::error::Error for TcpTraceError {}
 pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, TcpTraceError> {
     let mut records = records.to_vec();
     records.sort_by_key(|record| record.key);
-    if let Some(duplicate_key) = records
-        .windows(2)
-        .find(|pair| pair[0].key == pair[1].key)
-        .map(|pair| pair[0].key)
-    {
-        return Err(TcpTraceError { duplicate_key });
+    let mut dctcp = false;
+    let mut previous = None;
+    for record in &records {
+        if previous == Some(record.key) {
+            return Err(TcpTraceError {
+                duplicate_key: record.key,
+            });
+        }
+        previous = Some(record.key);
+        dctcp |= matches!(record.before, TcpCongestionControl::Dctcp(..));
     }
     let mut csv = String::from(HEADER);
+    if dctcp {
+        csv.pop();
+        csv.push_str(",ece,before_alpha,before_window_end,before_bytes_acked,before_bytes_marked,after_alpha,after_window_end,after_bytes_acked,after_bytes_marked\n");
+    }
     for record in records {
         let (kind, acked, rtt, flight, acknowledgment, recovery_high_input) = match record.input {
             TcpTransitionInput::NewAck {
@@ -45,6 +55,13 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
                 rtt_sample_ns,
                 flight_size_bytes,
                 acknowledgment,
+            }
+            | TcpTransitionInput::DctcpAck {
+                acknowledged_bytes,
+                rtt_sample_ns,
+                flight_size_bytes,
+                acknowledgment,
+                ..
             } => (
                 "new_ack",
                 Some(acknowledged_bytes),
@@ -97,6 +114,26 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
         write_state(&mut csv, record.before, record.mss_bytes);
         csv.push(',');
         write_state(&mut csv, record.after, record.mss_bytes);
+        if dctcp {
+            csv.push(',');
+            if let (TcpTransitionInput::DctcpAck { ece, .. }, TcpCongestionControl::Dctcp(..)) =
+                (record.input, record.before)
+            {
+                csv.push(if ece { '1' } else { '0' });
+            }
+            for state in [record.before, record.after] {
+                if let TcpCongestionControl::Dctcp(_, w) = state {
+                    write!(
+                        csv,
+                        ",{},{},{},{}",
+                        w.alpha, w.window_end, w.bytes_acked, w.bytes_marked
+                    )
+                    .expect("writing to String cannot fail");
+                } else {
+                    csv.push_str(",,,,");
+                }
+            }
+        }
         csv.push('\n');
     }
     Ok(csv)

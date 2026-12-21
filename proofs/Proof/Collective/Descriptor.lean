@@ -26,6 +26,13 @@ def routedOf (f : scenario.compile.FlowInput) : Bool :=
     | some stage => stage.notify_delay_ns
     | none => none).isNone
 
+/-- RFC 8257 §§3.2, 4.1 and the joint endpoint profile in `Proof.Tcp.Dctcp`.
+Only a routed DCTCP flow has a receiver that echoes each CE bit. -/
+def dctcpOf (f : scenario.compile.FlowInput) : Bool :=
+  routedOf f && match f.traffic.kind with
+    | .Tcp .Dctcp => true
+    | _ => false
+
 /-- The class a queue pair's ACKs and NACKs ride, as its RoCE key records it. -/
 def ackClass (k : scenario.compile.RoceTrafficKey) : Nat :=
   match k.control with
@@ -105,6 +112,8 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
         out.val.map fieldsOf = acc.val.map fieldsOf ++
           ((List.range' index.val (flows.length - index.val)).map fun i =>
             describe node i (flows.val.map (flowOf roce.val))[i]!) ∧
+        out.val.map (·.dctcp) = acc.val.map (·.dctcp) ++
+          (flows.val.drop index.val).map dctcpOf ∧
         out.length = flows.length ∧
         ∀ d ∈ out.val, d ∈ acc.val ∨ (d.route.val = [] ∧ d.reverse_route.val = []) := by
   intro index acc hle hlen
@@ -128,29 +137,34 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
     simp at i1v
     have room : acc.length < Usize.max := by omega
     let fb : U8 := if routedOf flow then p else flow.priority
-    let d : Descriptor := ⟨UScalar.cast .U64 index, ns, nt, flow.priority, fb,
+    let d : Descriptor := ⟨UScalar.cast .U64 index, ns, nt, flow.priority, fb, dctcpOf flow,
       alloc.vec.Vec.new days_executor.event.LinkId, alloc.vec.Vec.new days_executor.event.LinkId⟩
     obtain ⟨acc1, hpush, av⟩ := success (alloc.vec.Vec.push_spec acc d room)
     have len1 : acc1.length = i1.val := by
       have : acc1.val.length = acc.val.length + 1 := by rw [av]; simp
       simp only [alloc.vec.Vec.length] at *; omega
-    obtain ⟨out, hout, ov, olen, oroute⟩ :=
+    obtain ⟨out, hout, ov, modes, olen, oroute⟩ :=
       descriptors_loop_spec NodesInst nodes node flows roce hN hR i1 acc1 (by omega) len1
-    refine ⟨out, ?_, ?_, olen, ?_⟩
+    refine ⟨out, ?_, ?_, ?_, olen, ?_⟩
     · rw [scenario.compile.descriptors.descriptors_loop.eq_def]
       cases hr : routedOf flow
       · have e : fb = flow.priority := by simp [fb, hr]
         have hpush' : alloc.vec.Vec.push acc ⟨UScalar.cast .U64 index, ns, nt, flow.priority,
-            flow.priority, alloc.vec.Vec.new days_executor.event.LinkId,
+            flow.priority, false, alloc.vec.Vec.new days_executor.event.LinkId,
             alloc.vec.Vec.new days_executor.event.LinkId⟩ = ok acc1 := by
-          rw [← hpush]; simp [d, e]
+          rw [← hpush]; simp [d, e, dctcpOf, hr]
         simp [lt, hf, lift, hns, hnt, routed_spec, hr, hpush', hi1]; exact hout
       · have e : fb = p := by simp [fb, hr]
-        have hpush' : alloc.vec.Vec.push acc ⟨UScalar.cast .U64 index, ns, nt, flow.priority, p,
+        have hpush' : alloc.vec.Vec.push acc ⟨UScalar.cast .U64 index, ns, nt, flow.priority, p, dctcpOf flow,
             alloc.vec.Vec.new days_executor.event.LinkId,
             alloc.vec.Vec.new days_executor.event.LinkId⟩ = ok acc1 := by
           rw [← hpush]; simp [d, e]
-        simp [lt, hf, lift, hns, hnt, routed_spec, hr, hp, hpush', hi1]; exact hout
+        cases hk : flow.traffic.kind
+        case' Tcp algorithm => cases algorithm
+        all_goals
+          simp [dctcpOf, hr, hk] at hpush'
+          simp [lt, hf, lift, hns, hnt, routed_spec, hr, hp, hk, hpush', hi1]
+          exact hout
     · rw [ov, av]
       have split : List.range' index.val (flows.length - index.val) =
           index.val :: List.range' i1.val (flows.length - i1.val) := by
@@ -165,6 +179,9 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
       cases hr : routedOf flow
       · simp [fb, hr, feedbackClass]
       · simp only [fb, hr, ite_true]; have := pv hr; simpa [flowOf, hr] using this
+    · rw [modes, av, i1v, List.drop_eq_getElem_cons (show index.val < flows.val.length from hlt)]
+      simp only [List.map_append, List.map_cons, List.map_nil, List.append_assoc,
+        List.singleton_append, d, fv]
     · intro e he
       rcases oroute e he with h | h
       · rw [av] at h
@@ -176,8 +193,9 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
     have nlt : ¬ index < Slice.len flows := by
       have : ¬ index.val < (Slice.len flows).val := by simp [Slice.len]; omega
       scalar_tac
-    refine ⟨acc, ?_, by rw [← heq, Nat.sub_self]; simp, by rw [hlen, heq], fun d hd => Or.inl hd⟩
-    rw [scenario.compile.descriptors.descriptors_loop.eq_def]; simp [nlt]
+    refine ⟨acc, ?_, by rw [← heq, Nat.sub_self]; simp, ?_, by rw [hlen, heq], fun d hd => Or.inl hd⟩
+    · rw [scenario.compile.descriptors.descriptors_loop.eq_def]; simp [nlt]
+    · simp [heq]
 termination_by index => flows.length - index.val
 decreasing_by all_goals (simp_wf; rw [← sl]; scalar_tac)
 
@@ -193,8 +211,8 @@ theorem range_describe (node : Nat → Nat) (flows : List Flow) :
 /-- **The descriptors' shared fields.** For every canonical flow table whose RoCE ordinals index
 the interned keys, and every node boundary that answers for each flow's two hosts (the shipped
 `StableIds::node` is defined exactly at attached hosts), `descriptors` returns one descriptor per flow, in
-order: flow `i` has identity `i`, its hosts' nodes, its priority and the spec's feedback class,
-and no route yet. -/
+order. Flow `i` has identity `i`, its hosts' nodes, its priority, the spec's feedback class,
+the DCTCP echo mode for its transport and no route yet. -/
 theorem descriptors_refines {N : Type} (NodesInst : scenario.compile.descriptors.Nodes N)
     (nodes : N) (node : Nat → Nat)
     (flows : Slice scenario.compile.FlowInput) (roce : Slice scenario.compile.RoceTrafficKey)
@@ -203,14 +221,16 @@ theorem descriptors_refines {N : Type} (NodesInst : scenario.compile.descriptors
     (hR : ∀ f ∈ flows.val, Indexed roce.val f) :
     ∃ out, scenario.compile.descriptors.descriptors NodesInst flows nodes roce = ok out ∧
       out.val.map fieldsOf = DescriptorSpec.descriptors node (flows.val.map (flowOf roce.val)) ∧
+      out.val.map (·.dctcp) = flows.val.map dctcpOf ∧
       ∀ d ∈ out.val, d.route.val = [] ∧ d.reverse_route.val = [] := by
-  obtain ⟨out, h, ov, -, oroute⟩ := descriptors_loop_spec NodesInst nodes node flows roce hN hR
+  obtain ⟨out, h, ov, modes, -, oroute⟩ := descriptors_loop_spec NodesInst nodes node flows roce hN hR
     0#usize (alloc.vec.Vec.with_capacity days_executor.image.FlowDescriptor (Slice.len flows))
     (by simp) (by simp [alloc.vec.Vec.with_capacity, alloc.vec.Vec.length])
-  refine ⟨out, by simp [scenario.compile.descriptors.descriptors, h], ?_, fun d hd => ?_⟩
+  refine ⟨out, by simp [scenario.compile.descriptors.descriptors, h], ?_, ?_, fun d hd => ?_⟩
   · rw [ov]; simp [alloc.vec.Vec.with_capacity]
     have := range_describe node (flows.val.map (flowOf roce.val))
     simpa [Slice.length] using this
+  · simpa [alloc.vec.Vec.with_capacity] using modes
   · rcases oroute d hd with h | h
     · simp [alloc.vec.Vec.with_capacity] at h
     · exact h
@@ -221,6 +241,7 @@ theorem set_route_spec (table : Slice Descriptor) (index : Usize)
     (forward feedback : alloc.vec.Vec days_executor.event.LinkId) (h : index.val < table.length) :
     ∃ out, scenario.compile.descriptors.set_route table index forward feedback = ok out ∧
       out.val.map fieldsOf = table.val.map fieldsOf ∧
+      out.val.map (·.dctcp) = table.val.map (·.dctcp) ∧
       (∀ j, j ≠ index.val → out.val[j]? = table.val[j]?) ∧
       ∃ d, out.val[index.val]? = some d ∧ d.route = forward ∧ d.reverse_route = feedback := by
   have hl : index.val < table.val.length := h
@@ -230,7 +251,7 @@ theorem set_route_spec (table : Slice Descriptor) (index : Usize)
     intro t _ y hy; simp [Slice.index_usize, hy]
   have g0 : table.val[index.val]? = some x := List.getElem?_eq_getElem hl
   let out : Slice Descriptor := Slice.set table index { x with route := forward, reverse_route := feedback }
-  refine ⟨out, ?_, ?_, ?_, ?_⟩
+  refine ⟨out, ?_, ?_, ?_, ?_, ?_⟩
   · have s1 : Slice.set table index x = table := by
       apply Slice.ext; simp [Slice.set_val_eq, x]
     have g2 : (Slice.set table index { x with route := forward }).val[index.val]? =
@@ -250,6 +271,13 @@ theorem set_route_spec (table : Slice Descriptor) (index : Usize)
       simp only [out, Slice.set_val_eq, List.getElem_map, List.getElem_set]
       split
       · next e => subst e; simp [fieldsOf, x]
+      · rfl
+  · apply List.ext_getElem
+    · simp [out, Slice.set_val_eq]
+    · intro j h1 h2
+      simp only [out, Slice.set_val_eq, List.getElem_map, List.getElem_set]
+      split
+      · next e => subst e; rfl
       · rfl
   · intro j hj; simp [out, Slice.set_val_eq, List.getElem?_set, Ne.symm hj]
   · exact ⟨{ x with route := forward, reverse_route := feedback },

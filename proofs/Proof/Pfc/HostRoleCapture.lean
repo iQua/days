@@ -231,7 +231,7 @@ def controller : DcqcnController :=
     0#u64, 0#u64, 0#u64, 0#u32, false, false, false, false⟩
 
 def source : FlowDescriptor :=
-  ⟨0#u64, 1#u64, 0#u64, 3#u8, 0#u8,
+  ⟨0#u64, 1#u64, 0#u64, 3#u8, 0#u8, false,
     alloc.vec.Vec.from [1#u64, 7#u64, 4#u64] (by scalar_tac),
     alloc.vec.Vec.from [0#u64, 5#u64, 6#u64] (by scalar_tac)⟩
 
@@ -269,12 +269,12 @@ def complete : Event := ⟨⟨55512#u64, 1#u16, 3#u64, 68#u64⟩, 3#u64, .TxComp
 def ready : Event := ⟨⟨55512#u64, 2#u16, 3#u64, 78#u64⟩, 3#u64, .TxReady, 101#u64⟩
 
 def reverse : FlowDescriptor :=
-  ⟨0#u64, 0#u64, 3#u64, 3#u8, 0#u8,
+  ⟨0#u64, 0#u64, 3#u64, 3#u8, 0#u8, false,
     alloc.vec.Vec.from [0#u64, 5#u64, 8#u64, 11#u64, 12#u64] (by scalar_tac),
     alloc.vec.Vec.from [3#u64, 13#u64, 10#u64, 7#u64, 4#u64] (by scalar_tac)⟩
 
 def forward : FlowDescriptor :=
-  ⟨7#u64, 3#u64, 0#u64, 3#u8, 0#u8, reverse.reverse_route, reverse.route⟩
+  ⟨7#u64, 3#u64, 0#u64, 3#u8, 0#u8, false, reverse.reverse_route, reverse.route⟩
 
 def reply : PacketDescriptor :=
   ⟨115#u64, reverse.id, 64#u64, false, .RoceAck ⟨2000#u64, 15000#u64, 1000#u32, false⟩⟩

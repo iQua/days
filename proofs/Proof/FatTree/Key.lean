@@ -35,6 +35,7 @@ def kindOf (rs : List RoceTrafficKey) : TrafficKind → Option Kind
   | .Constant => some .constant
   | .Tcp .Reno => some .reno
   | .Tcp .Cubic => some .cubic
+  | .Tcp .Dctcp => some .dctcp
   | .Dcqcn d => some (.dcqcn (dcqcnOf d))
   | .Roce i => rs[i.val]?.map (.roce ∘ roceOf)
 

@@ -160,14 +160,17 @@ theorem ackCore_fields (s : Cubic) (a n r k : ℕ) :
 def Control.smss : Control → ℕ
   | .reno s => s.smss
   | .cubic s => s.smss
+  | .dctcp s => s.reno.smss
 
 def Control.phase : Control → Phase
   | .reno s => s.phase
   | .cubic s => s.phase
+  | .dctcp s => s.reno.phase
 
 def Control.recover : Control → ℕ
   | .reno s => s.recover
   | .cubic s => s.recover
+  | .dctcp s => s.reno.recover
 
 /-- Validation's whole controller domain for a sender with MSS `mss` whose next sequence to
 send is `nxt` (`validate.rs`, the TCP generator checks): the admitted windows, the sender's
@@ -181,7 +184,7 @@ theorem Control.valid_mono {c : Control} {mss n n' : ℕ} (h : c.Valid mss n) (l
 
 /-- A new cumulative ACK keeps the controller valid. -/
 theorem Control.newAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
-    (a n r k : ℕ) : (c.newAck a n r k).Valid mss nxt := by
+    (a n r f k : ℕ) (ece : Bool) : (c.newAck a n r f k ece).Valid mss nxt := by
   obtain ⟨adm, hm, hr⟩ := h
   cases c with
   | reno s =>
@@ -196,6 +199,17 @@ theorem Control.newAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
     · simp only [Control.newAck, Control.smss, newAck_core] at *; rw [sm]; exact hm
     · simp only [Control.newAck, Control.phase, Control.recover, newAck_core] at *
       rw [rc]; exact le_trans (passed_le _ _) (hr (ph p))
+
+  | dctcp s =>
+    obtain ⟨sm, rc, ph⟩ := renoCore_fields s.reno a k
+    have alpha := dctcp_alpha (w := s.window) adm.2 a k (sat (k + (f - a))) ece
+    simp only [Control.newAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
+      Control.recover, Dctcp.progress, reno_newAck_core] at *
+    split_ifs
+    · exact ⟨⟨adm.1, alpha⟩, hm, fun p => by cases p⟩
+    · refine ⟨⟨by rw [sm]; exact adm.1, alpha⟩, sm.trans hm, fun p => ?_⟩
+      rw [rc]
+      exact (passed_le _ _).trans (hr (ph p))
 
 /-- A duplicate ACK, with the sender's next sequence as the recovery point, keeps it valid. -/
 theorem Control.dupAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
@@ -220,6 +234,14 @@ theorem Control.dupAck_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
         exact ⟨hm, fun _ => hh⟩
       · simp only [Cubic.dupAck, a, b, ↓reduceIte]; exact ⟨hm, False.elim⟩
 
+  | dctcp s =>
+    simp only [Control.dupAck, Control.Valid, Control.Admitted, Control.smss, Control.phase,
+      Control.recover, Dctcp.duplicate, Reno.dupAck] at *
+    split_ifs with recov enter
+    · exact ⟨adm, hm, fun _ => hr recov⟩
+    · exact ⟨adm, hm, fun _ => hh⟩
+    · exact ⟨adm, hm, fun p => (recov p).elim⟩
+
 /-- A timeout keeps the controller valid; it leaves fast recovery. -/
 theorem Control.timeout_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt)
     (f hi : ℕ) : (c.timeout f hi).Valid mss nxt := by
@@ -236,7 +258,18 @@ theorem Control.timeout_valid {c : Control} {mss nxt : ℕ} (h : c.Valid mss nxt
     · exact hm
     · intro p; cases p
 
-/-- Both constructors are valid for every positive MSS. -/
+  | dctcp s =>
+    simp only [Control.timeout, Control.Valid, Control.Admitted, Control.smss, Control.phase,
+      Control.recover, Dctcp.expiry, Reno.timeout] at *
+    exact ⟨adm, hm, fun p => by cases p⟩
+
+theorem dctcp_initial_valid (m nxt : ℕ) (hm : 0 < m) :
+    (Control.dctcp (Dctcp.initial m)).Valid m nxt := by
+  refine ⟨⟨hm, le_rfl⟩, rfl, fun p => ?_⟩
+  simp only [Control.phase, Dctcp.initial, Reno.initial, entry] at p
+  split_ifs at p
+
+/-- Both loss-based constructors are valid for every positive MSS. -/
 theorem initial_valid (m nxt : ℕ) (hm : 0 < m) :
     (Control.reno (Reno.initial m)).Valid m nxt ∧ (Control.cubic (Cubic.initial m)).Valid m nxt := by
   refine ⟨⟨hm, rfl, fun p => ?_⟩, ⟨⟨hm, le_refl _, seg_le_max, ?_, Nat.zero_le _, Nat.zero_le _,
@@ -253,11 +286,11 @@ theorem initial_valid (m nxt : ℕ) (hm : 0 < m) :
 
 open Aeneas Aeneas.Std Result RustTime in
 /-- Every new ACK the shipped controller takes from a valid state leaves it valid. -/
-theorem new_ack_valid {mss nxt : ℕ} (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64)
+theorem new_ack_valid {mss nxt : ℕ} (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64) (ece : Bool)
     (h : (controlOf c).Valid mss nxt) :
-    ∃ r, c.on_new_ack acked now rtt flight ack = ok r ∧ (controlOf r).Valid mss nxt := by
-  obtain ⟨r, hr, rv⟩ := new_ack_refines c acked now rtt flight ack h.1
-  exact ⟨r, hr, rv ▸ Control.newAck_valid h _ _ _ _⟩
+    ∃ r, c.on_ack acked now rtt flight ack ece = ok r ∧ (controlOf r).Valid mss nxt := by
+  obtain ⟨r, hr, rv⟩ := new_ack_refines c acked now rtt flight ack ece h.1
+  exact ⟨r, hr, rv ▸ Control.newAck_valid h _ _ _ _ _ _⟩
 
 open Aeneas Aeneas.Std Result RustTime in
 /-- A duplicate ACK with the sender's next sequence as `high`, as the handler supplies it. -/
