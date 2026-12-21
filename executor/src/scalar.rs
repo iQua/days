@@ -1229,6 +1229,7 @@ impl HostStore {
     }
 
     /// The host states and their indices, as parallel slices indexed by state slot.
+    #[inline(always)]
     fn slices(&self) -> (&[HostState], &[HostStageSlot]) {
         match self {
             Self::Empty => (&[], &[]),
@@ -1237,15 +1238,25 @@ impl HostStore {
                 std::slice::from_ref(&entry.index),
             ),
             Self::Table(tables) => (&tables.states, &tables.indices),
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_slices(&self) -> (&[HostState], &[HostStageSlot]) {
+        match self {
             Self::LocalSwift(swift) => (
                 std::slice::from_ref(&swift.entry.state),
                 std::slice::from_ref(&swift.entry.index),
             ),
             Self::TableSwift(swift) => (&swift.tables.states, &swift.tables.indices),
+            _ => (&[], &[]),
         }
     }
 
     /// The host states and their indices, writable, as parallel slices indexed by state slot.
+    #[inline(always)]
     fn slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
         match self {
             Self::Empty => (&mut [], &mut []),
@@ -1257,6 +1268,14 @@ impl HostStore {
                 let HostTables { states, indices } = &mut **tables;
                 (states, indices)
             }
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices_mut(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn swift_slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
+        match self {
             Self::LocalSwift(swift) => {
                 let HostEntry { state, index } = &mut swift.entry;
                 (std::slice::from_mut(state), std::slice::from_mut(index))
@@ -1265,6 +1284,7 @@ impl HostStore {
                 let HostTables { states, indices } = &mut swift.tables;
                 (states, indices)
             }
+            _ => (&mut [], &mut []),
         }
     }
 
