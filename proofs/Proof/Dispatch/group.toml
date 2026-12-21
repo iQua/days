@@ -3,6 +3,7 @@ imports = [
   "Proof.Dispatch.RecordedCut",
   "Proof.Dispatch.Requests",
   "Proof.Dispatch.Results",
+  "Proof.Dispatch.PortRun",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -128,4 +129,19 @@ results = [
   "DispatchProof.Plain.decisions",
   "DispatchProof.Execution.reorder",
   "DispatchProof.Execution.reorder_same_payload",
+  "DispatchProof.Calls.replay",
+  "DispatchProof.Retirements.unique",
+  "DispatchProof.Calls.unique",
+  "DispatchProof.Calls.storage",
+  "DispatchProof.Tcp.static_image",
+  "DispatchProof.Tcp.initial_roles",
+  "DispatchProof.Tcp.startup_rep",
+  "DispatchProof.Tcp.finish_call",
+  "DispatchProof.Tcp.start_call",
+  "DispatchProof.Tcp.wire_injective",
+  "DispatchProof.Tcp.awake_rep",
+  "DispatchProof.Tcp.implements",
+  "DispatchProof.Tcp.binding",
+  "DispatchProof.Tcp.port_run",
+  "DispatchProof.Tcp.port_cut",
 ]

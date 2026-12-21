@@ -1,5 +1,6 @@
 import Proof.Dispatch.Capture
 import Proof.Dispatch.Plain
+import Proof.Dispatch.Arena
 
 /-! # Two consecutive dispatches in the TCP cut's host-0 projection
 
@@ -18,14 +19,20 @@ open PfcControl PhysicalQueue Reception
 open Plain (Ports port)
 def source : NodeDescriptor := ⟨0, .host, 0⟩
 def peer : NodeDescriptor := ⟨19, .switch, 0⟩
+/-- The cable endpoint is distinct from the LP receiving the arrival. -/
+def physical : NodeDescriptor := ⟨16, .switch, 1⟩
 def packet (p : Nat) : PacketIdentity := ⟨p, 0, 1460, .data⟩
 def old := FelProof.Witness.timeout 0
 def initial := [tx 0, remote 0, old]
 def channel : RustTime.image.RemoteChannel :=
-  ⟨line.source, send.target, line.id, .RemoteArrival, 1001#u64⟩
+  { source := line.source, target := send.target, link := line.id,
+    event_kind := .RemoteArrival, min_delay_ns := 1001#u64 }
 def network : SimulationImage Ports :=
-  { stopTimeNs := captured.stop, nodes := [source, peer]
-    stateArena := fun | .host => [port [96] [0] false 0] | .switch => [port [] [] false 0]
+  { stopTimeNs := captured.stop, nodes := [source, peer, physical]
+    stateArena := fun
+      | .host => [port [96] [0] false 0]
+      | .switch => [port [] [] false 0, port [] [] false 0]
+    physicalSwitch := fun i => if i = peer.id then physical.id else i
     links := [TimeProof.link line], channels := [TimeProof.serviceChannel channel]
     initialEvents := initial, initialNextOriginSeq := fun i => if i = 0 then 5 else 0
     packetIdentity := packet, payloadBytes := fun p => (packet p).sizeBytes
@@ -33,17 +40,12 @@ def network : SimulationImage Ports :=
     initialPacketStore := fun i =>
       if i = 0 then [⟨packet 0, [.pendingEvent (tx 0).key, .inService 0 0]⟩,
         ⟨packet 96, [.queueEntry 0 96]⟩]
-      else [⟨packet 0, [.pendingEvent (remote 0).key]⟩]
+      else if i = peer.id then [⟨packet 0, [.pendingEvent (remote 0).key]⟩] else []
     armedTimers := fun n _ => if n = source then [(0, timer)] else [] }
 
-def firstState : MachineState Ports :=
-  { localState := fun n =>
-      if n = source then port [96] [0] false 0 else port [] [] false 0
-    packetStore := fun n => network.initialPacketStore n.id
-    pending := initial, summary := RunSummary.zero
-    observedPackets := [], departures := [], arrivals := []
-    nextOriginSeq := network.initialNextOriginSeq
-    allocatedKeys := initial.map Event.key, emissions := [] }
+def fallback (n : NodeDescriptor) : RoleState Ports n.kind := port [] [] false 0
+
+def firstState := prepared network fallback
 
 def completionFrame : Frame Ports :=
   Egress.finishFrame network source (false, 0) (true, 1) [96] [] parent 5#u64 true false
@@ -66,7 +68,8 @@ private theorem created (l : RustTime.image.LinkDescriptor) (target bytes delay 
     (bound : linkDelayNs (TimeProof.link l) bytes.val ≤ U64.max)
     (value : delay.val = linkDelayNs (TimeProof.link l) bytes.val) :
     RustTime.image.RemoteChannel.for_packet_link_to l target bytes =
-      ok (.Ok ⟨l.source, target, l.id, .RemoteArrival, delay⟩) := by
+      ok (.Ok { source := l.source, target := target, link := l.id,
+                event_kind := .RemoteArrival, min_delay_ns := delay }) := by
   have h := TimeProof.channel_to_refines l target bytes
   unfold TimeProof.ChannelResult at h
   rw [ite_eq_right rate, ite_eq_right (Nat.not_lt.mpr fits),
@@ -93,16 +96,21 @@ def api : Containers L L Unit :=
   ⟨store, fun _ => false, storage (fun _ _ _ => fail .panic), bit_scan _, search,
     allocate, (), allocates _⟩
 def deadline : Raw :=
-  ⟨⟨1000000000#u64, 1#u16, 0#u64, 1#u64⟩, 0#u64, .RetransmissionTimeout, 96#u64⟩
-def queue (a : Raw) : Queue L L := .Small ⟨[a, Sample.rawRemote 0], [deadline]⟩
-def residual : Queue L L := .Small ⟨[Sample.rawRemote 0], [deadline]⟩
+  { key := { time_ns := 1000000000#u64, phase := 1#u16, origin_node := 0#u64,
+             origin_seq := 1#u64 },
+    target := 0#u64, kind := .RetransmissionTimeout, payload := 96#u64 }
+def queue (a : Raw) : Queue L L :=
+  .Small { heap := [a, Sample.rawRemote 0], timers := [deadline] }
+def residual : Queue L L :=
+  .Small { heap := [Sample.rawRemote 0], timers := [deadline] }
 
 theorem initial_rep : Represents api network (queue parent) firstState := by
   have wf : MachineWellFormed network firstState := by
     unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
       DescriptorListCoherent
     decide
-  have sh : Shape (store.small api.marks ⟨[parent, Sample.rawRemote 0], [deadline]⟩) := by
+  have sh : Shape (store.small api.marks
+      { heap := [parent, Sample.rawRemote 0], timers := [deadline] }) := by
     refine ⟨by unfold FelProof.Ordered; decide, by unfold FelProof.Ordered; decide, ?_, ?_, ?_⟩
     · intro a ha
       change a ∈ [tx 0, remote 0] at ha
@@ -138,7 +146,8 @@ private theorem append_wake : Drain api residual [ready] (queue ready) := by
   refine .cons ?_ (.nil _)
   unfold residual
   rw [fel.ScalarFutureEvents.insert_with,
-    needs_promotion api.store api.marks ⟨[Sample.rawRemote 0], [deadline]⟩ ready
+    needs_promotion api.store api.marks
+      { heap := [Sample.rawRemote 0], timers := [deadline] } ready
       (by change 1 ≤ Usize.max; scalar_tac), bind_ok]
   have plain : kind ready.kind ≠ .retransmissionTimeout := by decide
   simp [needsPromotion, Store.small, api, store, fel.FutureEvents.insert, Live.timeout,

@@ -186,9 +186,9 @@ compare Full Scalar at 117 and 118 ns on `tcp_loss_k4.toml`. They
 check the complete pending keys and data, departures, host 0's FIFO,
 counters, cursor and link. The previous completed payload is 0 and
 the next selected payload is 96. [Projection.lean](Projection.lean)
-keeps host 0, its service link, physical endpoint 16 and receiving LP 19. It runs two
-dispatches through the guard at 118 ns, retains the timer and both
-remote holds, and checks the recorded departure, ownership transfer,
+keeps host 0, its service link, physical endpoint 16 and receiving
+LP 19. It runs two dispatches through the guard at 118 ns, retains
+the timer and both remote holds, and checks the recorded departure, ownership transfer,
 actual channel and the three parent-child edges. The projection
 renumbers the switch arena slots, starts the observation totals at zero
 and abstracts away all other LPs. [RecordedCut.lean](RecordedCut.lean)
@@ -196,6 +196,19 @@ applies the Full log theorem to the same two frames. It uses Q's
 contract model of the record sink for any TCP data header with the
 captured identity, size and CE bit. The projection gives no independence
 proof for the omitted same-time work.
+
+[Admission.lean](Admission.lean) proves the model's static checks and
+loads those three projected events. [Port.lean](Port.lean) instantiates
+the extracted driver with FIFO completion, ready, issue and service
+calls. It uses the captured link, destination and payload size, and a
+successful departure. [PortBinding.lean](PortBinding.lean) proves the
+local contract on all eligible calls of this projected adapter, using a
+finite invariant on the private port and remaining events.
+[Replay.lean](Replay.lean) proves raw call replay and log uniqueness.
+[PortRun.lean](PortRun.lean) runs both pop modes through `production`
+with a mutable observer. It establishes the exact batches, final slot,
+cursor, service discipline and four-event export at the cut. The
+witness uses the list implementation of the container contracts.
 
 `./proofs/mutate-fel.sh scatter` reverses the scatter destination test.
 `./proofs/mutate-dispatch.sh` excludes the exact stop timestamp and

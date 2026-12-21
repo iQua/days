@@ -69,7 +69,7 @@ def Implements (image : SimulationImage S) (body : Body S)
     (marks : Mark) (v : View S X) (d : Driver A X Y) : Prop :=
   ∀ {x shown next before n h a old children previous timers slot},
     Synced image v x before → MachineWellFormed image before →
-    project marks a ∈ before.pending →
+    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending →
     descriptor n ∈ image.nodes → (descriptor n).id = a.target.val →
     handler h = ((descriptor n).kind, kind a.kind) →
     scalar.state_slot none n = ok (.Ok slot) →
@@ -89,7 +89,8 @@ variable {image : SimulationImage S} {body : Body S} {v : View S X} {d : Driver 
 theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnership image)
     (nodes : d.nodes.val.map descriptor = image.nodes)
     (impl : Implements image body marks v d) (sync : Synced image v x before)
-    (wf : MachineWellFormed image before) (live : project marks a ∈ before.pending)
+    (wf : MachineWellFormed image before)
+    (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     {n : Descriptor} {h : model.TransitionHandler}
     (selected : scalar.dispatch_target d.nodes a = ok (.Ok (n, h)))
     (ran : d.ops.dispatch_into x n h a old = ok (.Ok (), shown, children))
@@ -114,7 +115,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
   change last.val = seq.val + rows.length at inc
   change out.val = blank.val ++ rows.map Recorded.event at output
   have empty : blank.val = [] := ret.empty
-  refine ⟨b, f, called, protocol.effects called.transition before wf live rfl, ?_,
+  refine ⟨b, f, called, protocol.effects called.transition before wf live.1 rfl, ?_,
     pub.requests, ?_, ?_, ?_⟩
   · change out.val = _
     rw [output, empty, List.nil_append, pub.batch]

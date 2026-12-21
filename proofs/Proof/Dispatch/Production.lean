@@ -74,8 +74,7 @@ theorem assemble (binding : Binding c d image body v)
     rw [binding.stop] at guard
     have storage := memory _ List.mem_cons_self
     have setup : Configured c q := storage.pull
-    obtain ⟨head, _⟩ := selected c setup start.model start.size guard pop
-    have live : project c.marks a ∈ before.pending := by rw [head]; exact List.mem_cons_self
+    obtain ⟨_, live, _⟩ := selected c setup start.model start.size guard pop
     obtain ⟨b, f, call, effects, output, timers, valid⟩ :=
       bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine
         live select invoke take
