@@ -143,8 +143,29 @@ handler bodies remains open.
 2. The supplied image satisfies `StaticImageWellFormed` and
    `InitialEventsRoleCorrect`. The loader slice, node table, stop,
    arena and cursors project to that image. The view has an initial
-   invariant for any further private fields. Mapping Rust validation
-   and `TransitionState::new` to those inputs remains open.
+   invariant for any further private fields. [Admitted.lean](Admitted.lean)
+   derives five of the eighteen static conjuncts (`UniqueNodeIds`,
+   `UniqueEventKeys`, `InitialEventsOrdered`, `InitialTargetsDeclared`,
+   `InitialKeysCanonical`) and all of `InitialEventsRoleCorrect` from
+   successful returns of the extracted `validate::structure::node_ids`
+   on the driver's node slice and `validate::structure::initial_events`
+   on the loader's event slice (`Validated`). `production_validated`,
+   `production_pinned_validated` and `accepted_validated` take
+   `Validated` in place of those premises. Two facts are reviewed
+   glue, not extracted: `validate_passes` calls `validate_node_ids` and
+   `validate_events`, which return these helpers' refusals with `?`
+   (`executor/src/validate.rs`); the CLI validates the image while
+   lowering (`compile_config_with_source` with `Backend::Scalar`,
+   `src/bin/days.rs` around 694) and runs Scalar on that same image, whose
+   `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
+   `image.initial_events` the loader reads. `ExactStateOwnership` stays
+   in `Binding.slots`. The other twelve conjuncts are named in
+   `Residual` and remain premises: committed-service uniqueness, link
+   IDs, channel routes, the descriptor oracle, packet stores, origin
+   reservations, link rates and endpoints, channel bounds, endpoints
+   and links, and initial marks. Their validators take the whole
+   `SimulationImage` or need the production state family.
+   Mapping `TransitionState::new` to the arena and cursor remains open.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. It must relate
    `dispatch_into` and `take_timers_into` to the protocol operation,
