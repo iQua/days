@@ -152,6 +152,10 @@ handler bodies remains open.
   retirement it performs before inserting children. On a driver whose
   hand-over is idle, `handles_of_implements` gives the converse, and
   `Tcp.port_round_trip` runs both directions on the projected FIFO port.
+  [TcpTimer.lean](TcpTimer.lean) gives the `pushed` shape on extracted
+  `scalar::tcp::commit`: an ACK appends exactly the optional request
+  naming this node, the disarmed attempt and its deadline. The RoCE
+  pacing push and the exclusion of the two in one call remain unbound.
   [Local.lean](Local.lean) proves that the extracted `state_slot` maps only
   the local node of `new_local` to slot zero and rejects every other
   descriptor with `UnknownNode`, even one with the same kind and slot.
