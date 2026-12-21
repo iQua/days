@@ -10,6 +10,24 @@ open Aeneas Aeneas.Std Result RustTime TcpHost TcpStream
 
 set_option maxHeartbeats 700000
 
+/-- Both TCP directions check their receiving endpoint before dispatch.
+The combined test and its second comparison return the flow's profile
+on a match and the original route error for every other ID. -/
+theorem arrival_profile (node endpoint : Node) (flow : event.FlowId) (dctcp : Bool) :
+    scalar.tcp.arrival_profile node endpoint flow dctcp =
+      if node = endpoint then ok (.Ok dctcp) else ok (.Err (.FlowRouteMiss flow node)) := by
+  have same : node.val ^^^ endpoint.val = 0 ↔ node.val = endpoint.val := by
+    constructor
+    · intro h
+      have cancel := congrArg (fun x : ℕ => x ^^^ endpoint.val) h
+      simpa only [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero, Nat.zero_xor] using cancel
+    · intro h
+      rw [h, Nat.xor_self]
+  simp only [scalar.tcp.arrival_profile, lift, bind_ok, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq,
+    decide_eq_true_eq, UScalar.eq_equiv, UScalar.val_or, UScalar.val_xor, UScalar.cast_fromBool_val_eq,
+    zero_val, Nat.or_eq_zero_iff, same]
+  cases dctcp <;> by_cases h : node.val = endpoint.val <;> simp [h]
+
 def Reception (r r' : Rx) (start size total advance : ℕ) : Prop :=
   r'.flow = r.flow ∧ r'.ack_size_bytes = r.ack_size_bytes ∧
   Receive r.next_expected_sequence.val (heldOf r.out_of_order) start (start + size)

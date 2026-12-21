@@ -845,17 +845,24 @@ impl TransitionState<'_> {
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
-        let (flow_id, flow_source, flow_target) = {
-            let flow = self.flow(packet.flow)?;
-            (flow.id, flow.source, flow.target)
-        };
-        // The closed-loop kinds own their arrival transitions; the arms are disjoint.
+        let flow = self.flow(packet.flow)?;
+        let (flow_id, flow_source, flow_target) = (flow.id, flow.source, flow.target);
+        // Select the TCP handler as part of the existing endpoint check.
+        // Both directions reuse this flow lookup, including on mixed hosts.
         match packet.kind {
             PacketKind::TcpData(header) => {
-                return self.host_tcp_data_arrival(node, event, packet, header, children);
+                return if tcp::arrival_profile(node.id, flow_target, flow_id, flow.dctcp)? {
+                    self.host_tcp_data_arrival::<true>(node, event, packet, header, children)
+                } else {
+                    self.host_tcp_data_arrival::<false>(node, event, packet, header, children)
+                };
             }
             PacketKind::TcpAck(header) => {
-                return self.host_tcp_ack_arrival(node, event, packet, header, children);
+                return if tcp::arrival_profile(node.id, flow_source, flow_id, flow.dctcp)? {
+                    self.host_tcp_ack_arrival::<true>(node, event, packet, header, children)
+                } else {
+                    self.host_tcp_ack_arrival::<false>(node, event, packet, header, children)
+                };
             }
             PacketKind::DcqcnCnp(header) => {
                 return self.host_dcqcn_cnp_arrival(node, event, packet, header);
@@ -1047,7 +1054,7 @@ impl TransitionState<'_> {
         self.mark_terminal(packet.id)
     }
 
-    fn host_tcp_data_arrival(
+    fn host_tcp_data_arrival<const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1055,15 +1062,7 @@ impl TransitionState<'_> {
         header: TcpDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.target != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-        let dctcp = flow.dctcp;
         let (ack, stage_causes) = {
             let (mut state, index) = self.host_parts_mut(node)?;
             let receiver = &mut state.tcp_receivers[index.first_receiver(packet.flow).ok_or(
@@ -1095,7 +1094,7 @@ impl TransitionState<'_> {
                 node_count,
                 packet,
                 header.sent_time_ns,
-                dctcp,
+                DCTCP,
                 receiver,
                 state.next_payload_seq,
                 state.received_packets,
@@ -1123,7 +1122,7 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    fn host_tcp_ack_arrival(
+    fn host_tcp_ack_arrival<const DCTCP: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1131,13 +1130,6 @@ impl TransitionState<'_> {
         header: TcpAckHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-        if flow.source != node.id {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: node.id,
-            });
-        }
         record::arrival(
             self,
             node.id,
@@ -1157,14 +1149,14 @@ impl TransitionState<'_> {
                         flow: packet.flow,
                     })?;
             let is_stage = state.stages.stage(position).is_some();
-            tcp::feedback(
+            tcp::feedback::<DCTCP>(
                 node.id,
                 event.key,
                 packet.flow,
                 tcp::Ack {
                     acknowledgment: header.acknowledgment,
                     echoed_sent_time_ns: header.echoed_sent_time_ns,
-                    ece: packet.ecn_marked,
+                    ece: DCTCP & packet.ecn_marked,
                 },
                 is_stage,
                 &mut state.generators[position],

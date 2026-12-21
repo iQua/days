@@ -84,7 +84,6 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
             rtt_sample_ns,
             flight_size_bytes,
             acknowledgment,
-            ece: false,
         } => [
             0,
             acknowledged_bytes,
@@ -93,7 +92,7 @@ fn row(record: &TcpTransitionRecord) -> Vec<u64> {
             acknowledgment,
             0,
         ],
-        TcpTransitionInput::NewAck { ece: true, .. } => panic!("unexpected ECE in TCP v1"),
+        TcpTransitionInput::DctcpAck { .. } => panic!("unexpected DCTCP ACK in TCP v1"),
         TcpTransitionInput::DuplicateAck {
             flight_size_bytes,
             recovery_high_sequence,

@@ -3730,7 +3730,6 @@ fn scalar_adversarial_trace_covers_tcp_leanguard_transition_classes() {
                 rtt_sample_ns: 1,
                 flight_size_bytes: u64::MAX,
                 acknowledgment: 1,
-                ece: false,
             },
             before,
             after,

@@ -112,10 +112,11 @@ theorem ActionResult.dctcp {s t : Sender} {a : Action} {h : AckHeader} {now : U6
     Observes t out.1 ∧ update s now.val (onAck s h now) = (.dctcp out.1, out.2) := by
   intro out
   have hist := p.detail
+  have enabled := mode_of_admission s true ((observes_iff s).mpr ⟨d,obs⟩)
   have step : update s now.val (onAck s h now) = (.dctcp out.1, out.2) ∧
       out.1.window.Valid t.highest_ack.val t.next_sequence.val := by
     rw [p.frame.next]
-    simp only [out, Dctcp.feedback, onAck, TcpHost.feedback] at hist ⊢
+    simp only [out, Dctcp.feedback, onAck, TcpHost.feedback, enabled, Bool.true_and] at hist ⊢
     by_cases adv : s.highest_ack.val < min h.acknowledgment.val s.next_sequence.val
     · have sent := min_le_right h.acknowledgment.val s.next_sequence.val
       have nxt := dctcp_nxt adv sent (fits _)
@@ -161,7 +162,7 @@ theorem dctcp_feedback {L S : Type} {ops : tcp_ledger.Flows L S} {view : S → Q
         key.time_ns.val h.echoed_sent_time_ns.val h.ece
       let expected := respond s.highest_ack.val s.total_bytes.val out.2
         out.1.reno.phase out.1.reno.recover i
-      scalar.tcp.feedback node key g.flow h stage g = ok (.Ok note, stored (arrived g n) t) ∧
+      scalar.tcp.feedback true node key g.flow h stage g = ok (.Ok note, stored (arrived g n) t) ∧
       scalar.tcp.commit ops l cs rs node g.flow full note = ok (.Ok (),l',cs',rs') ∧
       n.val = g.feedback.arrivals.val + 1 ∧ ActionResult s t a key.time_ns.val i ∧
       Observes t out.1 ∧ update s key.time_ns.val i = (.dctcp out.1, out.2) ∧
@@ -181,6 +182,7 @@ theorem dctcp_feedback {L S : Type} {ops : tcp_ledger.Flows L S} {view : S → Q
       note.transition.map (fun r => input r.input) = i := by
   obtain ⟨a,t,n,l',cs',rs',call,cmd,inc,p,live,bal,ledger,tile,cancels,rows,requests⟩ :=
     ack_arrival c l cs rs node key h stage full g s kind v time tiled count room space
+  rw [mode_of_admission s true ((observes_iff s).mpr ⟨d,obs⟩)] at call
   obtain ⟨state,step⟩ := p.dctcp obs
   have result := effect s t a _ node key g.flow (Admit.scheduled g.next_emission.status) stage p
   simp only [response, step, Control.phase, Control.recover] at result

@@ -363,17 +363,55 @@ impl TcpCongestionControl {
         acknowledgment: u64,
         ece: bool,
     ) {
-        match self {
-            Self::Reno(state) => state.on_new_ack(acknowledged_bytes, acknowledgment),
-            Self::Dctcp(reno, window) => window.on_ack(
-                reno,
+        if matches!(self, Self::Dctcp(..)) {
+            self.on_ack_mode::<true>(
                 acknowledged_bytes,
-                acknowledgment,
+                now_ns,
+                rtt_sample_ns,
                 flight_size_bytes,
+                acknowledgment,
                 ece,
-            ),
-            Self::Cubic(state) => {
-                state.on_new_ack(acknowledged_bytes, now_ns, rtt_sample_ns, acknowledgment)
+            );
+        } else {
+            self.on_ack_mode::<false>(
+                acknowledged_bytes,
+                now_ns,
+                rtt_sample_ns,
+                flight_size_bytes,
+                acknowledgment,
+                ece,
+            );
+        }
+    }
+
+    /// Host arrivals have already selected the mode from the validated flow.
+    pub(crate) fn on_ack_mode<const DCTCP: bool>(
+        &mut self,
+        acknowledged_bytes: u64,
+        now_ns: u64,
+        rtt_sample_ns: u64,
+        flight_size_bytes: u64,
+        acknowledgment: u64,
+        ece: bool,
+    ) {
+        if DCTCP {
+            if let Self::Dctcp(reno, window) = self {
+                window.on_ack(
+                    reno,
+                    acknowledged_bytes,
+                    acknowledgment,
+                    flight_size_bytes,
+                    ece,
+                );
+            }
+        } else {
+            match self {
+                Self::Reno(state) | Self::Dctcp(state, _) => {
+                    state.on_new_ack(acknowledged_bytes, acknowledgment)
+                }
+                Self::Cubic(state) => {
+                    state.on_new_ack(acknowledged_bytes, now_ns, rtt_sample_ns, acknowledgment)
+                }
             }
         }
         let high = self.recovery_high_sequence();
@@ -397,7 +435,7 @@ impl TcpCongestionControl {
         };
         if self.phase() == TcpPhase::FastRecovery {
             self.on_more_duplicate_ack();
-        } else if duplicate_acks == 3 && self.recovery_high_sequence() == 0 {
+        } else if (duplicate_acks == 3) & (self.recovery_high_sequence() == 0) {
             self.on_fast_retransmit(flight_size_bytes, now_ns);
             return true;
         }

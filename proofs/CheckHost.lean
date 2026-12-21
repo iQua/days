@@ -124,7 +124,7 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   let l ← plan parent g' l start 1#u64 n 1#u64 [packet] c.launch
   unless words (active cc) == c.launch.generator &&
       (book l).map (fun p => dataWords p.2) == c.launch.data do throw "pre-ACK state differs"
-  let (.Ok note,g'') ← get "feedback" (scalar.tcp.feedback owner (arrival cc).key
+  let (.Ok note,g'') ← get "feedback" (scalar.tcp.feedback false owner (arrival cc).key
     g.flow acknowledgement false (active cc)) | throw "feedback refused"
   let (.Ok (),l,cs,rs) ← get "commit" (scalar.tcp.commit Model.ops l (Vec.new _) (Vec.new _)
     owner g.flow true note) | throw "acknowledgment refused"
@@ -132,7 +132,7 @@ def check (cc : Bool) (c : Capture) : Except String Unit := do
   unless old.target == owner && old.payload.val == c.launch.timer[5]! &&
       old.deadline_ns.val == c.launch.timer[0]! do throw "wrong timer retired"
   let [r] := rs.val | throw "missing record"
-  let .NewAck b t f k false := r.input | throw "wrong reaction"
+  let .NewAck b t f k := r.input | throw "wrong reaction"
   let row := [tag r.before,0,r.key.time_ns.val,b.val,t.val,f.val,k.val,0] ++
     controller r.before ++ controller r.after
   unless row == c.record && r.node == owner && r.flow == g.flow && r.mss_bytes == s.mss_bytes &&

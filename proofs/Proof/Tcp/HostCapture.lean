@@ -136,6 +136,9 @@ def running (cc : Bool) : Sender :=
     timer_generation := 1#u64
     active_timer := some ⟨id,0#u64,1000000000#u64,1#u64,1000000000#u64⟩ }
 
+theorem ordinary_mode (cc : Bool) : mode (running cc).control = false := by
+  cases cc <;> rfl
+
 def active (cc : Bool) : Gen :=
   stored (blocked (gen cc) (if cc then 1#u64 else 2#u64) (running cc).next_sequence) (running cc)
 

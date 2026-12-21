@@ -141,26 +141,44 @@ pub(super) struct Ack {
 }
 
 #[inline(always)]
-fn progress(sender: &mut TcpGenerator, ack: u64, now: u64, echo: u64, ece: bool) -> Action {
+fn progress<const DCTCP: bool>(
+    sender: &mut TcpGenerator,
+    ack: u64,
+    now: u64,
+    echo: u64,
+    ece: bool,
+) -> Action {
     let bytes = ack - sender.highest_ack;
     let flight = sender.bytes_in_flight;
     let sample = now.saturating_sub(echo).max(1);
     sender.rto_ns = crate::tcp::update_rto_ns(&mut sender.srtt_ns, &mut sender.rtt_var_ns, sample);
-    sender.control.on_ack(bytes, now, sample, flight, ack, ece);
+    sender
+        .control
+        .on_ack_mode::<DCTCP>(bytes, now, sample, flight, ack, ece);
     sender.bytes_in_flight = flight.saturating_sub(bytes);
     sender.highest_ack = ack;
     sender.duplicate_acks = 0;
     sender.recovery_high_sequence = sender.control.recovery_high_sequence();
     let partial =
         sender.control.phase() == TcpPhase::FastRecovery && ack < sender.recovery_high_sequence;
-    Action {
-        input: Some(TcpTransitionInput::NewAck {
+    let input = if DCTCP {
+        TcpTransitionInput::DctcpAck {
             acknowledged_bytes: bytes,
             rtt_sample_ns: sample,
             flight_size_bytes: flight,
             acknowledgment: ack,
             ece,
-        }),
+        }
+    } else {
+        TcpTransitionInput::NewAck {
+            acknowledged_bytes: bytes,
+            rtt_sample_ns: sample,
+            flight_size_bytes: flight,
+            acknowledgment: ack,
+        }
+    };
+    Action {
+        input: Some(input),
         retry: partial.then_some(ack),
         fill: ack < sender.total_bytes,
         superseded: sender.active_timer.take(),
@@ -194,10 +212,10 @@ fn duplicate(sender: &mut TcpGenerator, now: u64) -> Action {
 }
 
 #[inline(always)]
-fn acknowledge(sender: &mut TcpGenerator, header: Ack, now: u64) -> Action {
+fn acknowledge<const DCTCP: bool>(sender: &mut TcpGenerator, header: Ack, now: u64) -> Action {
     let ack = header.acknowledgment.min(sender.next_sequence);
     if ack > sender.highest_ack {
-        progress(sender, ack, now, header.echoed_sent_time_ns, header.ece)
+        progress::<DCTCP>(sender, ack, now, header.echoed_sent_time_ns, header.ece)
     } else if ack == sender.highest_ack
         && sender.highest_ack < sender.total_bytes
         && sender.bytes_in_flight != 0
@@ -222,7 +240,7 @@ pub(super) struct Feedback {
 }
 
 #[inline(always)]
-pub(super) fn feedback(
+pub(super) fn feedback<const DCTCP: bool>(
     node: NodeId,
     key: EventKey,
     flow: FlowId,
@@ -235,10 +253,13 @@ pub(super) fn feedback(
     };
     apply_generator_feedback(generator, node)?;
     let before = sender.control;
-    let action = acknowledge(&mut sender, header, key.time_ns);
+    let action = acknowledge::<DCTCP>(&mut sender, header, key.time_ns);
     store(generator, sender);
     let through = match action.input {
-        Some(TcpTransitionInput::NewAck { acknowledgment, .. }) => Some(acknowledgment),
+        Some(
+            TcpTransitionInput::NewAck { acknowledgment, .. }
+            | TcpTransitionInput::DctcpAck { acknowledgment, .. },
+        ) => Some(acknowledgment),
         _ => None,
     };
     let transition = action.input.map(|input| TcpTransitionRecord {
@@ -619,4 +640,25 @@ pub(super) fn issue(
         .emit(node, cursor, parent, children)?;
     }
     Ok(())
+}
+
+/// Check the receiving endpoint and return the flow's ACK profile. The combined
+/// difference is zero exactly for an ordinary packet at the right node. Only
+/// DCTCP and misrouted packets need the second comparison.
+#[inline(always)]
+pub(super) fn arrival_profile(
+    node: NodeId,
+    endpoint: NodeId,
+    flow: FlowId,
+    dctcp: bool,
+) -> Result<bool, ExecutionError> {
+    let difference = node.0 ^ endpoint.0;
+    let echo = dctcp as u64;
+    if difference | echo == 0 {
+        Ok(false)
+    } else if node == endpoint {
+        Ok(true)
+    } else {
+        Err(ExecutionError::FlowRouteMiss { flow, node })
+    }
 }

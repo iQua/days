@@ -4,7 +4,7 @@ use days_executor::{
     Backend, CpuConfig, DCTCP_SCALE, EcnCodepoint, Event, FlowDescriptor, FlowGeneratorKind,
     FlowGeneratorState, ObservationMode, PacketDescriptor, PacketKind, SimulationImage,
     TcpAckHeader, TcpCongestionControl, TcpGenerator, TcpReceiverState, TcpTransitionRecord,
-    run_cpu, run_scalar, run_scalar_with_observations,
+    run_cpu, run_cpu_with_observations, run_scalar, run_scalar_with_observations,
 };
 
 const EXAMPLE: &str = "configs/dctcp.toml";
@@ -207,15 +207,24 @@ fn dctcp_reset_rounding_and_wide_products_are_exact() {
 }
 
 #[test]
-fn mixed_trace_preserves_reno_and_extends_only_dctcp_rows() {
+fn mixed_trace_preserves_ordinary_tcp_and_extends_only_dctcp_rows() {
     let source = std::fs::read_to_string(EXAMPLE).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.toml");
     let (_, flow) = source.split_once("[[flow]]").unwrap();
     let reno = flow.replace("DCTCP", "TCPReno");
-    std::fs::write(&path, format!("{source}\n[[flow]]{reno}")).unwrap();
+    let cubic = flow.replace("DCTCP", "CUBIC");
+    std::fs::write(&path, format!("{source}\n[[flow]]{reno}\n[[flow]]{cubic}")).unwrap();
     let image = compile_config(path.to_str().unwrap()).unwrap();
     let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    for workers in [1, 16] {
+        let config = CpuConfig {
+            workers,
+            ..CpuConfig::default()
+        };
+        let cpu = run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
+        assert_eq!(cpu.result, full);
+    }
     let rows = full.diagnostics.unwrap().tcp_transitions;
     let mut legacy = Vec::new();
     let mut echoes = Vec::new();
@@ -234,20 +243,32 @@ fn mixed_trace_preserves_reno_and_extends_only_dctcp_rows() {
     let csv = days_executor::tcp_transitions_csv(&rows).unwrap();
     let mut lines = csv.lines();
     assert!(lines.next().unwrap().ends_with("after_bytes_marked"));
+    assert_eq!(rows.len(), 27);
+    assert_eq!(lines.clone().count(), rows.len());
     for (row, line) in rows.iter().zip(lines) {
         let fields: Vec<_> = line.split(',').collect();
         assert_eq!(fields.len(), 49);
+        let diagnostic = format!("{:#?}", row.input);
         if let TcpCongestionControl::Dctcp(_, w) = row.after {
+            assert!(matches!(fields[40], "0" | "1"));
+            assert!(diagnostic.contains(&format!("ece: {},", fields[40] == "1")));
             assert_eq!(fields[45], w.alpha.to_string());
             assert_eq!(fields[46], w.window_end.to_string());
             assert_eq!(fields[47], w.bytes_acked.to_string());
             assert_eq!(fields[48], w.bytes_marked.to_string());
         } else {
+            assert!(diagnostic.starts_with("NewAck {"));
+            assert!(!diagnostic.contains("ece:"), "{diagnostic}");
             assert!(fields[40..].iter().all(|f| f.is_empty()));
             legacy.push(*row);
         }
     }
-    assert_eq!(legacy.len(), 9);
+    for label in ["Reno", "CUBIC"] {
+        assert_eq!(
+            legacy.iter().filter(|r| r.before.label() == label).count(),
+            9
+        );
+    }
     let plain = days_executor::tcp_transitions_csv(&legacy).unwrap();
     assert!(plain.lines().all(|line| line.split(',').count() == 40));
 }

@@ -25,6 +25,24 @@ def controlOf : tcp.TcpCongestionControl → Control
   | .Cubic s => .cubic (cubicOf s)
   | .Dctcp r w => .dctcp ⟨renoOf r, windowOf w⟩
 
+/-- The specialization selected for an admitted TCP flow by its controller. -/
+def mode : tcp.TcpCongestionControl → Bool
+  | .Dctcp _ _ => true
+  | _ => false
+
+/-- The image flag used by host dispatch agrees with the sender on admitted flows. -/
+theorem mode_of_admission (s : image.TcpGenerator) (echo : Bool)
+    (h : validate.tcp.dctcp s echo = ok true) : mode s.control = echo := by
+  obtain ⟨b, run, accepted⟩ := dctcp_admission s echo
+  rw [run, ok.injEq, accepted] at h
+  cases hc : s.control with
+  | Reno _ | Cubic _ =>
+    rw [EchoValid, hc] at h
+    exact h.symm
+  | Dctcp _ _ =>
+    rw [EchoValid, hc] at h
+    exact h.1.symm
+
 def Control.newAck : Control → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Control
   | .reno s, acked, _, _, _, ack, _ => .reno (s.newAck acked ack)
   | .cubic s, acked, now, rtt, _, ack, _ => .cubic (s.newAck acked now rtt ack)
@@ -144,18 +162,28 @@ private theorem clear_cubic (r : tcp.TcpCubic) (ack : U64) :
       refine ⟨tcp.TcpCongestionControl.Cubic r, by simp [tcp.TcpCongestionControl.recovery_high_sequence, z', g'], ?_⟩
       simp [controlOf, cubicOf, passed, z', g']
 
-/-- Advancing ACKs under RFC 5681 §3.1, RFC 6582 §3.2 step 3,
-RFC 9438 §§4.2–4.5 and RFC 8257 §3.3. -/
-theorem new_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64) (ece : Bool)
-    (h : (controlOf c).Admitted) :
-    ∃ r, c.on_ack acked now rtt flight ack ece = ok r ∧
+/-- Selecting the per-flow handler preserves the full extracted result, including
+the recovery point, for every controller and either value of the wire echo. -/
+theorem on_ack_mode_eq (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64)
+    (ece : Bool) :
+    tcp.TcpCongestionControl.on_ack_mode (mode c) c acked now rtt flight ack ece =
+      c.on_ack acked now rtt flight ack ece := by
+  cases c <;> simp [mode, tcp.TcpCongestionControl.on_ack, bind_ok]
+
+/-- Both advancing-ACK specializations implement RFC 5681 §3.1, RFC 6582 §3.2 step 3,
+RFC 9438 §§4.2–4.5 and RFC 8257 §3.3 for the corresponding controller. -/
+theorem new_ack_mode_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64)
+    (ece : Bool) (h : (controlOf c).Admitted) :
+    ∃ r, tcp.TcpCongestionControl.on_ack_mode (mode c) c acked now rtt flight ack ece = ok r ∧
       controlOf r = (controlOf c).newAck acked.val now.val rtt.val flight.val ack.val ece := by
   cases c with
   | Reno s =>
     obtain ⟨r, hr, rv⟩ := reno_new_ack s acked ack
     obtain ⟨q, hq, qv⟩ := clear_reno r ack
     refine ⟨q, ?_, ?_⟩
-    · simp only [tcp.TcpCongestionControl.on_ack, hr, bind_ok]; exact hq
+    · simp only [mode, tcp.TcpCongestionControl.on_ack_mode, Bool.false_eq_true,
+        ite_false, hr, bind_ok]
+      exact hq
     · have hrec : r.recovery_high_sequence.val = s.recovery_high_sequence.val := by
         have := congrArg Reno.recover rv; simpa [renoOf] using this
       rw [qv, rv, hrec]
@@ -167,7 +195,9 @@ theorem new_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack
     obtain ⟨r, hr, rv⟩ := cubic_new_ack s acked now rtt ack h
     obtain ⟨q, hq, qv⟩ := clear_cubic r ack
     refine ⟨q, ?_, ?_⟩
-    · simp only [tcp.TcpCongestionControl.on_ack, hr, bind_ok]; exact hq
+    · simp only [mode, tcp.TcpCongestionControl.on_ack_mode, Bool.false_eq_true,
+        ite_false, hr, bind_ok]
+      exact hq
     · have hrec : r.recovery_high_sequence.val = s.recovery_high_sequence.val := by
         have := congrArg Cubic.recover rv; simpa [cubicOf] using this
       rw [qv, rv, hrec]
@@ -180,7 +210,8 @@ theorem new_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack
     obtain ⟨w', r, run, wr, rr⟩ := dctcp_on_ack w s acked ack flight ece h.2
     obtain ⟨q, hq, qv⟩ := clear_dctcp r w' ack
     refine ⟨q, ?_, ?_⟩
-    · simp only [tcp.TcpCongestionControl.on_ack, run, bind_ok, uncurry_apply_pair]
+    · simp only [mode, tcp.TcpCongestionControl.on_ack_mode, ite_true, run, bind_ok,
+        uncurry_apply_pair]
       exact hq
     · have high : r.recovery_high_sequence.val = s.recovery_high_sequence.val :=
         congrArg Reno.recover rr
@@ -192,6 +223,13 @@ theorem new_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack
           (sat (ack.val + (flight.val - acked.val))) ece).symm
       rw [clear]
       rfl
+
+/-- The standalone entry point selects the same handler as the admitted flow. -/
+theorem new_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64) (ece : Bool)
+    (h : (controlOf c).Admitted) :
+    ∃ r, c.on_ack acked now rtt flight ack ece = ok r ∧
+      controlOf r = (controlOf c).newAck acked.val now.val rtt.val flight.val ack.val ece := by
+  simpa only [on_ack_mode_eq] using new_ack_mode_refines c acked now rtt flight ack ece h
 
 /-- The original public entry point supplies an ACK without ECE. -/
 theorem unechoed_ack_refines (c : tcp.TcpCongestionControl) (acked now rtt flight ack : U64)
@@ -214,6 +252,11 @@ private theorem eq0 (d : U64) : d = 0#u64 ↔ d.val = 0 := by
   · intro h; rw [h]; rfl
   · intro h; exact UScalar.eq_of_val_eq (by rw [h]; rfl)
 
+private theorem fast_guard (d high : U64) :
+    (decide (d = 3#u64) && decide (high = 0#u64)) = true ↔
+      d.val = 3 ∧ high.val = 0 := by
+  simp only [Bool.and_eq_true, decide_eq_true_eq, eq3, eq0]
+
 /-- RFC 5681 §3.2 steps 2–4 with RFC 6582 step 2: a duplicate ACK, then the sender's write of
 the recovery point `high` (its next sequence) when fast retransmit starts. -/
 theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
@@ -234,9 +277,9 @@ theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
           tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_true, ite_true,
           tcp.TcpCongestionControl.on_more_duplicate_ack, hr]; rfl,
         rfl, ?_⟩
-      simp only [renoOf, fr, if_true, Reno.mk.injEq] at rv
+      simp only [renoOf, fr, ite_true, Reno.mk.injEq] at rv
       obtain ⟨e1, e2, e3, e4, e5, e6, e7⟩ := rv
-      simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, if_true, Prod.mk.injEq,
+      simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, ite_true, Prod.mk.injEq,
         Control.reno.injEq, Control.dctcp.injEq, Dctcp.State.mk.injEq, Reno.mk.injEq, and_true]
       exact ⟨e1, e2, e3, e4, by rw [e5, dv], e6, e7⟩
     · by_cases three : d.val = 3
@@ -244,29 +287,30 @@ theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
         · obtain ⟨r, hr, rv⟩ := reno_fast_retransmit { s with duplicate_acks := d } flight
           refine ⟨true, _, _, by
             simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
-              tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false, iff_true_intro ((eq3 d).mpr three), Bool.false_eq_true,
-              tcp.TcpCongestionControl.recovery_high_sequence, iff_true_intro ((eq0 _).mpr z), ite_true, ite_false,
+              tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false, Bool.false_eq_true,
+              tcp.TcpCongestionControl.recovery_high_sequence, fast_guard, three, z, and_self, ite_true, ite_false,
               tcp.TcpCongestionControl.on_fast_retransmit, hr]; rfl,
             by simp only [ite_true, tcp.TcpCongestionControl.set_recovery_high_sequence]; rfl, ?_⟩
           have dd : sat (s.duplicate_acks.val + 1) = 3 := by rw [← dv]; exact three
           simp only [renoOf, Reno.mk.injEq] at rv
           obtain ⟨e1, e2, e3, e4, e5, -, e7⟩ := rv
-          simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, dd, z, and_self, if_true,
-            if_false, Prod.mk.injEq, Control.reno.injEq, Control.dctcp.injEq, Dctcp.State.mk.injEq, Reno.mk.injEq, and_true]
+          simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, dd, z, and_self, ite_true,
+            ite_false, Prod.mk.injEq, Control.reno.injEq, Control.dctcp.injEq, Dctcp.State.mk.injEq, Reno.mk.injEq, and_true]
           exact ⟨e1, e2, e3, e4, by rw [e5, dv, dd], trivial, e7⟩
         · refine ⟨false, _, _, by
             simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
-              tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false, iff_true_intro ((eq3 d).mpr three), Bool.false_eq_true,
-              tcp.TcpCongestionControl.recovery_high_sequence, iff_false_intro ((eq0 _).not.mpr z), ite_true, ite_false]; rfl,
+              tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false, Bool.false_eq_true,
+              tcp.TcpCongestionControl.recovery_high_sequence, fast_guard, z, and_false, ite_false]; rfl,
             rfl, ?_⟩
-          simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, z, and_false, if_false, dv]
+          simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, z, and_false, ite_false, dv]
       · refine ⟨false, _, _, by
           simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
             tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false,
-            iff_false_intro ((eq3 d).not.mpr three), Bool.false_eq_true, ite_false]; rfl,
+            Bool.false_eq_true, tcp.TcpCongestionControl.recovery_high_sequence,
+            fast_guard, three, false_and, ite_false]; rfl,
           rfl, ?_⟩
         have dd : ¬ sat (s.duplicate_acks.val + 1) = 3 := by rw [← dv]; exact three
-        simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, dd, false_and, if_false, dv]
+        simp only [controlOf, Control.dupAck, Dctcp.duplicate, Reno.dupAck, renoOf, fr, dd, false_and, ite_false, dv]
   | Cubic s =>
     have dv : (core.num.U64.saturating_add s.duplicate_acks 1#u64).val =
         sat (s.duplicate_acks.val + 1) := by rw [sat_add_val, one]
@@ -281,9 +325,9 @@ theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
           tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_true, ite_true,
           tcp.TcpCongestionControl.on_more_duplicate_ack, hr]
       refine ⟨false, _, _, e, rfl, ?_⟩
-      simp only [cubicOf, fr, if_true, Cubic.mk.injEq] at rv
+      simp only [cubicOf, fr, ite_true, Cubic.mk.injEq] at rv
       obtain ⟨e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12⟩ := rv
-      simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, if_true, Prod.mk.injEq,
+      simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, ite_true, Prod.mk.injEq,
         Control.cubic.injEq, Cubic.mk.injEq, and_true]
       exact ⟨e1, e2, e3, e4, by rw [e5, dv], e6, e7, e8, e9, e10, e11, e12⟩
     · by_cases three : d.val = 3
@@ -293,33 +337,33 @@ theorem dup_ack_refines (c : tcp.TcpCongestionControl) (flight now high : U64)
               now = ok (true, tcp.TcpCongestionControl.Cubic r) := by
             simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
               tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false,
-              iff_true_intro ((eq3 d).mpr three), Bool.false_eq_true,
-              tcp.TcpCongestionControl.recovery_high_sequence, iff_true_intro ((eq0 _).mpr z), ite_true,
+              Bool.false_eq_true, tcp.TcpCongestionControl.recovery_high_sequence,
+              fast_guard, three, z, and_self, ite_true,
               ite_false, tcp.TcpCongestionControl.on_fast_retransmit, hr]
           refine ⟨true, _, _, e, by simp only [ite_true, tcp.TcpCongestionControl.set_recovery_high_sequence]; rfl, ?_⟩
           have dd : sat (s.duplicate_acks.val + 1) = 3 := by rw [← dv]; exact three
           simp only [cubicOf, Cubic.reduce, Cubic.mk.injEq] at rv
           obtain ⟨e1, e2, e3, e4, e5, -, e7, e8, e9, e10, e11, e12⟩ := rv
           simp only [controlOf, Control.dupAck, Cubic.dupAck, Cubic.reduce, cubicOf, fr, dd, z,
-            and_self, if_true, if_false, Prod.mk.injEq, Control.cubic.injEq, Cubic.mk.injEq, and_true]
+            and_self, ite_true, ite_false, Prod.mk.injEq, Control.cubic.injEq, Cubic.mk.injEq, and_true]
           exact ⟨e1, e2, e3, e4, by rw [e5, dv, dd], trivial, e7, e8, e9, e10, e11, e12⟩
         · have e : tcp.TcpCongestionControl.on_duplicate_ack (tcp.TcpCongestionControl.Cubic s) flight
               now = ok (false, tcp.TcpCongestionControl.Cubic { s with duplicate_acks := d }) := by
             simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
               tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false,
-              iff_true_intro ((eq3 d).mpr three), Bool.false_eq_true,
-              tcp.TcpCongestionControl.recovery_high_sequence, iff_false_intro ((eq0 _).not.mpr z),
-              ite_true, ite_false]
+              Bool.false_eq_true, tcp.TcpCongestionControl.recovery_high_sequence,
+              fast_guard, z, and_false, ite_false]
           refine ⟨false, _, _, e, rfl, ?_⟩
-          simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, z, and_false, if_false, dv]
+          simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, z, and_false, ite_false, dv]
       · have e : tcp.TcpCongestionControl.on_duplicate_ack (tcp.TcpCongestionControl.Cubic s) flight
             now = ok (false, tcp.TcpCongestionControl.Cubic { s with duplicate_acks := d }) := by
           simp only [tcp.TcpCongestionControl.on_duplicate_ack, lift, bind_ok, uncurry_apply_pair, hd,
             tcp.TcpCongestionControl.phase, phase_eq_ok, phase_fr, fr, decide_false,
-            iff_false_intro ((eq3 d).not.mpr three), Bool.false_eq_true, ite_false]
+            Bool.false_eq_true, tcp.TcpCongestionControl.recovery_high_sequence,
+            fast_guard, three, false_and, ite_false]
         refine ⟨false, _, _, e, rfl, ?_⟩
         have dd : ¬ sat (s.duplicate_acks.val + 1) = 3 := by rw [← dv]; exact three
-        simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, dd, false_and, if_false, dv]
+        simp only [controlOf, Control.dupAck, Cubic.dupAck, cubicOf, fr, dd, false_and, ite_false, dv]
 
 /-- RFC 5681 §3.1 equation (4) and the loss window, RFC 9438 §4.8 and RFC 6582 step 4: a
 timeout, then the sender's write of the recovery point `high`. -/

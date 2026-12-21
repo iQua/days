@@ -41,7 +41,7 @@ fn capture(path: &str, mark_full_segments: bool) -> Vec<Vec<u64>> {
     let mut frontier = 0;
     let mut rows = Vec::new();
     for record in records {
-        let TcpTransitionInput::NewAck {
+        let TcpTransitionInput::DctcpAck {
             acknowledged_bytes,
             rtt_sample_ns,
             flight_size_bytes,

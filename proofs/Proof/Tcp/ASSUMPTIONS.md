@@ -37,8 +37,21 @@ This permits edited observations without requiring a reachable history.
 On an advance the byte additions fit and the denominator is positive.
 The clipped ACK and old flight recover SND.NXT before the next fill. Loss
 leaves the observation untouched. A send extends only its upper bound.
-The caller binds the descriptor to the validated source generator, ECE to
-the received packet's bit and the event key to the ordered host input.
+[Arrival](Arrival.lean) proves `arrival_profile` checks the full destination
+identifier and returns the immutable flow bit or the original route error.
+Data checks the target and feedback checks the source. Both arms use direct
+calls to the selected specialization. [Control](Control.lean) proves that an admitted sender agrees with that bit
+and that the selected advancing-ACK step gives the same result as the
+public controller entry. [Feedback](Feedback.lean) proves
+`feedback_selected` for both values of the wire bit. The controller keeps
+its mode and the recorded input projects to the specified ACK. Only a
+DCTCP advance uses `DctcpAck`, including when ECE is clear. The four
+fields of `NewAck` suffice for Reno and CUBIC.
+
+The host supplies the packet arm, the validated flow and its endpoint,
+the header and the ordered event key. The proof covers the route check
+and the selected TCP functions. Their wiring, text formatting and device
+code are tested.
 There is no SYN, delayed ACK queue or CWR flag. The existing host, map,
 scheduler, capacity and device boundaries below still apply.
 

@@ -516,7 +516,9 @@ counts, including simultaneous arrivals and one stage opening.
 states of a canonical fresh Reno and CUBIC log, including interleaved flows.
 The v1 checker excludes DCTCP because it lacks the ECN echo and observation
 state. [DCTCP host refinement](Proof/Tcp/DctcpHost.lean) relates those
-fields to the TCP handlers. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
+fields to the TCP handlers. [Feedback](Proof/Tcp/Feedback.lean) proves the
+handler selected by each admitted flow retains that mode and records the
+corresponding ACK input. CI checks [18 real ACKs](../tests/dctcp_witness.rs)
 and changes one ECE bit to test sensitivity. Run `./proofs/mutate-dctcp.sh`
 to change the shipped window boundary and check rejection by the proof.
 

@@ -55,6 +55,12 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
                 rtt_sample_ns,
                 flight_size_bytes,
                 acknowledgment,
+            }
+            | TcpTransitionInput::DctcpAck {
+                acknowledged_bytes,
+                rtt_sample_ns,
+                flight_size_bytes,
+                acknowledgment,
                 ..
             } => (
                 "new_ack",
@@ -110,7 +116,7 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
         write_state(&mut csv, record.after, record.mss_bytes);
         if dctcp {
             csv.push(',');
-            if let (TcpTransitionInput::NewAck { ece, .. }, TcpCongestionControl::Dctcp(..)) =
+            if let (TcpTransitionInput::DctcpAck { ece, .. }, TcpCongestionControl::Dctcp(..)) =
                 (record.input, record.before)
             {
                 csv.push(if ece { '1' } else { '0' });
@@ -191,7 +197,6 @@ mod tests {
                 rtt_sample_ns: 10,
                 flight_size_bytes: 1024,
                 acknowledgment: 512,
-                ece: false,
             },
             before,
             after,

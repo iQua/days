@@ -63,8 +63,8 @@ def before (r : List Nat) := state (r.extract 6 17)
 def after (r : List Nat) := state (r.extract 17 28)
 
 def step (r : List Nat) : Result tcp.TcpCongestionControl :=
-  (controller r).on_ack (asWord r[1]!) (asWord r[0]!) (asWord r[2]!) (asWord r[3]!)
-    (asWord r[4]!) (r[5]! == 1)
+  tcp.TcpCongestionControl.on_ack_mode true (controller r) (asWord r[1]!) (asWord r[0]!)
+    (asWord r[2]!) (asWord r[3]!) (asWord r[4]!) (r[5]! == 1)
 
 def expected (r : List Nat) : Control :=
   (controlOf (controller r)).newAck (asWord r[1]!).val (asWord r[0]!).val (asWord r[2]!).val
@@ -97,7 +97,7 @@ the recorded raw after-state through the RFC 8257 progress specification. -/
 theorem row_refines (r : List Nat) (h : checked r = true) :
     ∃ x, step r = ok x ∧ controlOf x = .dctcp (after r) := by
   simp only [checked, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨x, call, result⟩ := new_ack_refines (controller r) (asWord r[1]!) (asWord r[0]!)
+  obtain ⟨x, call, result⟩ := new_ack_mode_refines (controller r) (asWord r[1]!) (asWord r[0]!)
     (asWord r[2]!) (asWord r[3]!) (asWord r[4]!) (r[5]! == 1)
     ((TcpWitness.admittedB_iff _).mp h.1.2)
   exact ⟨x, call, result.trans h.2⟩
