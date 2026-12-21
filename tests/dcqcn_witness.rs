@@ -56,8 +56,8 @@ fn controller(c: &DcqcnController) -> Vec<u128> {
     ]
 }
 
-// The two inventory instances in Proof/Dcqcn/CutWitness.lean. Revalidate each
-// checkpoint, including the frozen sender with a marked packet still on the wire.
+// Revalidate both cuts from Proof/Dcqcn/InventoryWitness.lean including
+// the frozen sender with a marked packet still on the wire.
 fn inventory_cuts(image: &SimulationImage) {
     assert_eq!(image.nodes.len(), 6);
     assert_eq!(image.flows[0].target, NodeId(1));
