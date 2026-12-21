@@ -251,3 +251,8 @@ scalar::qp::feedback
 scalar::qp::live_timeout
 scalar::qp::timeout
 scalar::qp::Tick::record
+--start-from={impl core::cmp::Ord for crate::fel::Pending}
+fel::RADIX_PROMOTION_THRESHOLD
+fel::RadixFutureEvents::bucket_index
+scalar::SupersededTimer::key_bounds
+scalar::SupersededTimer::matches

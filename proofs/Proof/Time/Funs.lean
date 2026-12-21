@@ -1343,6 +1343,87 @@ def event.is_same_time_tx_ready_continuation
     else ok false
   else ok false
 
+/-- [days_executor::fel::{impl core::cmp::PartialEq<days_executor::fel::Pending> for days_executor::fel::Pending}::eq]:
+    Source: 'executor/src/fel.rs', lines 36:4-38:5
+    Visibility: public -/
+def fel.Pending.Insts.CoreCmpPartialEqPending.eq
+  (self : fel.Pending) (other : fel.Pending) : Result Bool := do
+  event.EventKey.Insts.CoreCmpPartialEqEventKey.eq self.key other.key
+
+/-- Trait implementation: [days_executor::fel::{impl core::cmp::PartialEq<days_executor::fel::Pending> for days_executor::fel::Pending}]
+    Source: 'executor/src/fel.rs', lines 34:0-39:1 -/
+@[reducible]
+impl_def fel.Pending.Insts.CoreCmpPartialEqPending : core.cmp.PartialEq
+  fel.Pending fel.Pending := {
+  eq := fel.Pending.Insts.CoreCmpPartialEqPending.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fel.Pending.Insts.CoreCmpPartialEqPending
+}
+
+/-- Trait implementation: [days_executor::fel::{impl core::cmp::Eq for days_executor::fel::Pending}]
+    Source: 'executor/src/fel.rs', lines 41:0-41:22 -/
+@[reducible]
+impl_def fel.Pending.Insts.CoreCmpEq : core.cmp.Eq fel.Pending := {
+  partialEqInst := fel.Pending.Insts.CoreCmpPartialEqPending
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    fel.Pending.Insts.CoreCmpEq
+}
+
+/-- [days_executor::fel::{impl core::cmp::Ord for days_executor::fel::Pending}::cmp]:
+    Source: 'executor/src/fel.rs', lines 52:4-54:5
+    Visibility: public -/
+def fel.Pending.Insts.CoreCmpOrd.cmp
+  (self : fel.Pending) (other : fel.Pending) : Result Ordering := do
+  event.EventKey.Insts.CoreCmpOrd.cmp other.key self.key
+
+/-- [days_executor::fel::{impl core::cmp::PartialOrd<days_executor::fel::Pending> for days_executor::fel::Pending}::partial_cmp]:
+    Source: 'executor/src/fel.rs', lines 45:4-47:5
+    Visibility: public -/
+def fel.Pending.Insts.CoreCmpPartialOrdPending.partial_cmp
+  (self : fel.Pending) (other : fel.Pending) : Result (Option Ordering) := do
+  let o ← fel.Pending.Insts.CoreCmpOrd.cmp self other
+  ok (some o)
+
+/-- Trait implementation: [days_executor::fel::{impl core::cmp::PartialOrd<days_executor::fel::Pending> for days_executor::fel::Pending}]
+    Source: 'executor/src/fel.rs', lines 43:0-48:1 -/
+@[reducible]
+impl_def fel.Pending.Insts.CoreCmpPartialOrdPending : core.cmp.PartialOrd
+  fel.Pending fel.Pending := {
+  partialEqInst := fel.Pending.Insts.CoreCmpPartialEqPending
+  partial_cmp := fel.Pending.Insts.CoreCmpPartialOrdPending.partial_cmp
+  lt := core.cmp.PartialOrd.lt.trait_default
+    fel.Pending.Insts.CoreCmpPartialOrdPending
+  le := core.cmp.PartialOrd.le.trait_default
+    fel.Pending.Insts.CoreCmpPartialOrdPending
+}
+
+/-- Trait implementation: [days_executor::fel::{impl core::cmp::Ord for days_executor::fel::Pending}]
+    Source: 'executor/src/fel.rs', lines 50:0-55:1 -/
+@[reducible]
+impl_def fel.Pending.Insts.CoreCmpOrd : core.cmp.Ord fel.Pending := {
+  eqInst := fel.Pending.Insts.CoreCmpEq
+  partialOrdInst := fel.Pending.Insts.CoreCmpPartialOrdPending
+  cmp := fel.Pending.Insts.CoreCmpOrd.cmp
+  max := core.cmp.Ord.max.trait_default fel.Pending.Insts.CoreCmpOrd
+  min := core.cmp.Ord.min.trait_default fel.Pending.Insts.CoreCmpOrd
+  clamp := core.cmp.Ord.clamp.trait_default fel.Pending.Insts.CoreCmpOrd
+}
+
+/-- [days_executor::fel::RADIX_PROMOTION_THRESHOLD]
+    Source: 'executor/src/fel.rs', lines 182:0-182:45 -/
+@[global_simps, irreducible]
+def fel.RADIX_PROMOTION_THRESHOLD : Std.Usize := 512#usize
+
+/-- [days_executor::fel::{days_executor::fel::RadixFutureEvents}::bucket_index]:
+    Source: 'executor/src/fel.rs', lines 350:4-353:5 -/
+def fel.RadixFutureEvents.bucket_index
+  (time_ns : Std.U64) (last_time_ns : Std.U64) : Result Std.Usize := do
+  massert (time_ns > last_time_ns)
+  let i ← lift (time_ns ^^^ last_time_ns)
+  let i1 ← lift (core.num.U64.leading_zeros i)
+  let i2 ← 63#u32 - i1
+  ok (UScalar.cast .Usize i2)
+
 /-- [days_executor::image::CREDIT_RETURN_FRAME_BYTES]
     Source: 'executor/src/image.rs', lines 359:0-359:46
     Visibility: public -/
@@ -18467,6 +18548,45 @@ def scalar.wfq.record
         paused_priorities,
         pfc_priority
       })
+
+/-- [days_executor::scalar::{days_executor::scalar::SupersededTimer}::key_bounds]:
+    Source: 'executor/src/scalar.rs', lines 1272:4-1284:5 -/
+def scalar.SupersededTimer.key_bounds
+  (self : scalar.SupersededTimer) :
+  Result (event.EventKey × event.EventKey)
+  := do
+  let i ← event.event_phase event.EventKind.RetransmissionTimeout
+  ok
+    ({
+       time_ns := self.deadline_ns,
+       phase := i,
+       origin_node := self.target,
+       origin_seq := 0#u64
+     },
+    {
+      time_ns := self.deadline_ns,
+      phase := i,
+      origin_node := self.target,
+      origin_seq := core.num.U64.MAX
+    })
+
+/-- [days_executor::scalar::{days_executor::scalar::SupersededTimer}::matches]:
+    Source: 'executor/src/scalar.rs', lines 1287:4-1291:5 -/
+def scalar.SupersededTimer.matches
+  (self : scalar.SupersededTimer) (candidate : event.Event) : Result Bool := do
+  let b ←
+    event.EventKind.Insts.CoreCmpPartialEqEventKind.eq candidate.kind
+      event.EventKind.RetransmissionTimeout
+  if b
+  then
+    let b1 ←
+      event.NodeId.Insts.CoreCmpPartialEqNodeId.eq candidate.target self.target
+    if b1
+    then
+      event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq candidate.payload
+        self.payload
+    else ok false
+  else ok false
 
 /-- [days_executor::scalar::sp_packet]:
     Source: 'executor/src/scalar.rs', lines 1500:0-1508:1 -/
