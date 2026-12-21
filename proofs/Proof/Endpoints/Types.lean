@@ -2,7 +2,7 @@
 -- [days]: type definitions
 module
 public import Aeneas
--- SHA-256 before sharing types 9f182dc0d1a925075868560283c57db4166a49242bf214c8dfd9bad3e8af6f3c
+-- SHA-256 before sharing types 699db295dbf41493d0adab041a84e25900a7d09301003be56bea96cb70abccad
 public import Proof.Time.RawTypes
 public import Proof.Seeded.Types
 @[expose] public section
@@ -281,7 +281,7 @@ structure days_executor.image.RoceReceiverState where
   duplicate_ack : Bool
 
 /-- [days_executor::roce_selective::RoceSelectiveAckHeader]
-    Source: 'executor/src/roce_selective.rs', lines 516:0-516:33
+    Source: 'executor/src/roce_selective.rs', lines 525:0-525:33
     Name pattern: [days_executor::roce_selective::RoceSelectiveAckHeader]
     Visibility: public -/
 @[rust_type "days_executor::roce_selective::RoceSelectiveAckHeader"]

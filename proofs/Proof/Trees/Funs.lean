@@ -734,7 +734,7 @@ def validate.trees.row
         else ok none
 
 /-- [days_executor::validate::is_completion_stage]:
-    Source: 'executor/src/validate.rs', lines 4660:0-4678:1 -/
+    Source: 'executor/src/validate.rs', lines 4641:0-4659:1 -/
 def validate.is_completion_stage
   (stage : image.CollectiveStageIdentity) : Result Bool := do
   match stage.algorithm with
@@ -867,7 +867,7 @@ def validate.trees.receipt
       else ok validate.trees.Receipt.Invalid
 
 /-- [days_executor::validate::is_ring_algorithm]:
-    Source: 'executor/src/validate.rs', lines 4219:0-4226:1 -/
+    Source: 'executor/src/validate.rs', lines 4213:0-4220:1 -/
 def validate.is_ring_algorithm
   (algorithm : image.CollectiveAlgorithm) : Result Bool := do
   match algorithm with

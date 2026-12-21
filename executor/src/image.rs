@@ -120,9 +120,9 @@ impl HostState {
     /// Whether the stage table has one of its two accepted shapes: empty, or one entry per
     /// generator with at least one stage.
     pub fn stages_are_canonical(&self) -> bool {
-        self.stages.is_empty()
-            || (self.stages.len() == self.generators.len()
-                && self.stages.iter().any(Option::is_some))
+        canonical_stages(self.generators.len(), self.stages.len(), || {
+            self.stages.iter().any(Option::is_some)
+        })
     }
 
     /// Host-link PFC egress state, or `None` when the host has no PFC state or uses hop-by-hop
@@ -1644,6 +1644,10 @@ impl SimulationImage {
     pub fn has_selective_roce(&self) -> bool {
         self.host_states.iter().any(HostState::has_selective_roce)
     }
+}
+
+fn canonical_stages(generators: usize, slots: usize, occupied: impl FnOnce() -> bool) -> bool {
+    slots == 0 || (slots == generators && occupied())
 }
 
 #[cfg(test)]

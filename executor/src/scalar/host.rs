@@ -2,6 +2,72 @@
 
 use super::*;
 
+struct Activation<'a, 'image> {
+    host: &'a mut TransitionState<'image>,
+    node: NodeDescriptor,
+    parent: Event,
+    causes: PendingCauses,
+    children: &'a mut Vec<Event>,
+}
+
+impl stage::Batch for Activation<'_, '_> {
+    fn ready(&mut self) -> Result<Option<PendingCollectiveProgress>, ExecutionError> {
+        let (mut state, index) = self.host.host_parts_mut(self.node)?;
+        let Some(position) = index.first_ready(&state.generators, &state.stages) else {
+            return Ok(None);
+        };
+        let stage = state
+            .stages
+            .activate(position)
+            .expect("a ready stage carries its record");
+        index.refresh_releasable(position, Some(stage));
+        let flow = state.generators[position].flow;
+        let cause = self.causes.take(flow, &mut self.host.stage_probe).ok_or(
+            ExecutionError::UnexpectedGeneratorEmission {
+                node: self.node.id,
+                flow,
+                payload: self.parent.payload,
+            },
+        )?;
+        Ok(Some(cause))
+    }
+
+    fn prepare(&mut self, flow: FlowId) -> Result<stage::Publication, ExecutionError> {
+        self.host
+            .activate_wrapped_stage(self.node, self.parent, flow)
+    }
+
+    fn record(
+        &mut self,
+        cause: PendingCollectiveProgress,
+        ordinal: u64,
+        activated: bool,
+    ) -> Result<(), ExecutionError> {
+        self.host
+            .push_stage_progress(self.node, self.parent, cause, ordinal, activated)
+    }
+
+    fn publish(&mut self, plan: stage::Publication) -> Result<(), ExecutionError> {
+        match plan {
+            stage::Publication::Tcp(plan) => {
+                self.host
+                    .install_tcp_attempts(self.node, self.parent, plan, self.children)
+            }
+            stage::Publication::Timer(None) => Ok(()),
+            stage::Publication::Timer(Some((packet, child))) => {
+                self.host
+                    .insert_packet(packet, Some(self.parent.key.time_ns))?;
+                self.host
+                    .emit_from_host(self.node, self.parent, child, self.children)
+            }
+            stage::Publication::Pace(child) => {
+                self.host
+                    .emit_from_host(self.node, self.parent, child, self.children)
+            }
+        }
+    }
+}
+
 impl TransitionState<'_> {
     pub(super) fn host_packet_arrival(
         &mut self,
@@ -89,46 +155,21 @@ impl TransitionState<'_> {
         &mut self,
         node: NodeDescriptor,
         parent: Event,
-        mut causes: PendingCauses,
+        causes: PendingCauses,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let mut ordinal = 0_u64;
-        loop {
-            let flow = {
-                let (mut state, index) = self.host_parts_mut(node)?;
-                // The first stage in table order that is ready to activate.
-                let Some(position) = index.first_ready(&state.generators, &state.stages) else {
-                    break;
-                };
-                let stage = state
-                    .stages
-                    .stage_mut(position)
-                    .expect("a ready stage carries its record");
-                stage.activated = true;
-                index.refresh_releasable(position, Some(*stage));
-                state.generators[position].flow
-            };
-            let Some(cause) = causes.take(flow, &mut self.stage_probe) else {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: parent.payload,
-                });
-            };
-            self.activate_wrapped_stage(node, parent, flow, cause, ordinal, children)?;
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-        }
-        // Progress that did not release a stage is recorded after every release of this event,
-        // in canonical cause order.
-        for cause in causes.into_remaining(&mut self.stage_probe) {
-            self.push_stage_progress(node, parent, cause.flow, cause, ordinal, false)?;
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-        }
-        Ok(())
+        let mut batch = Activation {
+            host: self,
+            node,
+            parent,
+            causes,
+            children,
+        };
+        let ordinal = stage::activate(node.id, &mut batch)?;
+        // Unused causes follow every release of this event in push order.
+        let mut remaining =
+            std::mem::take(&mut batch.causes).into_remaining(&mut batch.host.stage_probe);
+        stage::finish_progress(node.id, &mut batch, ordinal, || remaining.next())
     }
 
     /// Releases a dependency-gated stage carried by an ordinary transport generator.
@@ -142,10 +183,7 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         parent: Event,
         flow: FlowId,
-        cause: PendingCollectiveProgress,
-        ordinal: u64,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<stage::Publication, ExecutionError> {
         let opening = {
             let (state, index) = self.host_parts_mut(node)?;
             let position = index
@@ -161,25 +199,18 @@ impl TransitionState<'_> {
         };
         match opening {
             Some(stage::Opening::Timer(timer)) => {
-                return self
-                    .start_compute_stage(node, parent, flow, timer, cause, ordinal, children);
+                self.start_compute_stage(node, parent, flow, timer)
             }
-            Some(stage::Opening::Roce) => {
-                return self.start_roce_stage(node, parent, flow, cause, ordinal, children);
-            }
-            Some(stage::Opening::Tcp) => {}
-            None => {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: parent.payload,
-                });
-            }
+            Some(stage::Opening::Roce) => self.start_roce_stage(node, parent, flow),
+            Some(stage::Opening::Tcp) => self
+                .prepare_tcp_attempts(node, flow, parent.key.time_ns, tcp::Request::START)
+                .map(stage::Publication::Tcp),
+            None => Err(ExecutionError::UnexpectedGeneratorEmission {
+                node: node.id,
+                flow,
+                payload: parent.payload,
+            }),
         }
-        let plan =
-            self.prepare_tcp_attempts(node, flow, parent.key.time_ns, tcp::Request::START)?;
-        self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
-        self.install_tcp_attempts(node, parent, plan, children)
     }
 
     /// Release a RoCE collective stage at the parent event's time `t`. Until release the pacing
@@ -193,71 +224,39 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         parent: Event,
         flow: FlowId,
-        cause: PendingCollectiveProgress,
-        ordinal: u64,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
-        let now = parent.key.time_ns;
-        let pacing_token = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(ExecutionError::UnexpectedGeneratorEmission {
-                    node: node.id,
-                    flow,
-                    payload: parent.payload,
-                });
-            };
-            roce.pacer.first_pacing_time_ns = now;
-            roce.pacer_armed = true;
-            let status = match selective::find_sender(state.roce_selective, flow) {
-                Some(sel) => crate::roce_selective::selective_armed_status(&roce, sel),
-                None => crate::roce::armed_status(&roce),
-            };
-            generator.next_emission = crate::ScheduledEmission {
-                status,
-                departure_time_ns: now,
-                payload: roce.pacing_timer_payload,
-            };
-            generator.kind = FlowGeneratorKind::Roce(roce);
-            roce.pacing_timer_payload
-        };
-        self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
-        self.emit_from_host(
-            node,
-            parent,
-            ChildEmission {
-                target: node.id,
-                kind: EventKind::PacingTimer,
-                payload: pacing_token,
-                time_ns: now,
-            },
-            children,
-        )?;
-        Ok(())
+    ) -> Result<stage::Publication, ExecutionError> {
+        let (mut state, index) = self.host_parts_mut(node)?;
+        let position = index
+            .first_generator(flow)
+            .ok_or(ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow,
+            })?;
+        let child = stage::start_roce(&mut state.generators[position], node.id, parent.key.time_ns)
+            .ok_or(ExecutionError::UnexpectedGeneratorEmission {
+                node: node.id,
+                flow,
+                payload: parent.payload,
+            })?;
+        if let (Some(sel), FlowGeneratorKind::Roce(roce)) = (
+            selective::find_sender(state.roce_selective, flow),
+            state.generators[position].kind,
+        ) {
+            state.generators[position].next_emission.status =
+                crate::roce_selective::selective_armed_status(&roce, sel);
+        }
+        Ok(stage::Publication::Pace(child))
     }
 
     /// Starts a released compute interval, or a stage notify's lead: a source-local timer fires
     /// `duration_ns` later.
-    ///
-    /// Record progress after the generator write and before publishing the token and child.
-    #[allow(clippy::too_many_arguments)]
     fn start_compute_stage(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         flow: FlowId,
         timer: stage::Timer,
-        cause: PendingCollectiveProgress,
-        ordinal: u64,
-        children: &mut Vec<Event>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<stage::Publication, ExecutionError> {
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let request = {
@@ -279,15 +278,9 @@ impl TransitionState<'_> {
             state.generators[position].next_emission = start.next;
             start.request
         };
-        self.push_stage_progress(node, parent, flow, cause, ordinal, true)?;
-        if let Some((packet, child)) = request {
-            self.insert_packet(packet, Some(parent.key.time_ns))?;
-            self.emit_from_host(node, parent, child, children)?;
-        }
-        Ok(())
+        Ok(stage::Publication::Timer(request))
     }
 
-    /// A compute interval ends: the stage finishes and releases its local successors.
     fn host_compute_timer(
         &mut self,
         node: NodeDescriptor,
@@ -403,7 +396,6 @@ impl TransitionState<'_> {
         &mut self,
         node: NodeDescriptor,
         parent: Event,
-        flow: FlowId,
         cause: PendingCollectiveProgress,
         ordinal: u64,
         activated: bool,
@@ -412,6 +404,7 @@ impl TransitionState<'_> {
             return Ok(());
         }
         let stop_time_ns = self.image.stop_time_ns;
+        let flow = cause.flow;
         let (state, index) = self.host_parts_mut(node)?;
         let position = index
             .first_generator(flow)
@@ -436,11 +429,8 @@ impl TransitionState<'_> {
             cause,
             &state.generators[position],
             stage,
-        )
-        .ok_or(invalid)?;
-        self.mechanism_transitions
-            .push(crate::MechanismTransitionRecord::Collective(record));
-        Ok(())
+        );
+        stage::append_progress(&mut self.mechanism_transitions, record).ok_or(invalid)
     }
 
     fn host_tcp_initial_send(

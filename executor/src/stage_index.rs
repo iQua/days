@@ -471,11 +471,24 @@ impl<T> Index<usize> for ProbedTable<'_, T> {
     }
 }
 
+#[inline(always)]
+fn slot_mut<T>(items: &mut [T], position: usize) -> &mut T {
+    &mut items[position]
+}
+
 impl<T> IndexMut<usize> for ProbedTable<'_, T> {
     #[inline(always)]
     fn index_mut(&mut self, position: usize) -> &mut T {
-        &mut self.items[position]
+        slot_mut(self.items, position)
     }
+}
+
+fn mark_active(stages: &mut [Option<CollectiveStage>], position: usize) -> Option<CollectiveStage> {
+    let Some(stage) = &mut stages[position] else {
+        return None;
+    };
+    stage.activated = true;
+    Some(*stage)
 }
 
 /// A host's stage table as the stage path sees it. The table is empty on a host without stages, so
@@ -486,6 +499,11 @@ impl ProbedTable<'_, Option<CollectiveStage>> {
     #[inline(always)]
     pub(crate) fn stage(&self, position: usize) -> Option<CollectiveStage> {
         stage_at(self.items, position)
+    }
+
+    /// Mark a ready slot before refreshing the index.
+    pub(crate) fn activate(&mut self, position: usize) -> Option<CollectiveStage> {
+        mark_active(self.items, position)
     }
 
     /// The stage record of the generator at `position`, to write.
