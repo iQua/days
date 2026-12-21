@@ -82,10 +82,13 @@ theorem notify (r : Row) (a : Collective.Algorithm) (p : Collective.Phase)
     (h : checkTransportRow r a p = .ok ()) :
     Released r (.notify r.intervalNs (r.durationNs - r.intervalNs) r.chunkBytes) ∧
       r.intervalNs ≤ r.durationNs := by
-  simp only [checkTransportRow, kind, active, ite_true, ite_false, reduceCtorEq, bind_unit,
-    RoceProof.require_last_iff, Bool.and_eq_true, decide_eq_true_eq] at h
-  split at h <;> simp only [bind_unit, RoceProof.require_last_iff, Bool.and_eq_true,
-    decide_eq_true_eq] at h
+  rw [checkTransportRow] at h
+  split at h <;> rename_i recursive
+  all_goals
+    simp only [checkTransportFields, recursive, kind, active, ite_true, ite_false,
+      reduceCtorEq, bind_unit, RoceProof.require_last_iff, Bool.and_eq_true, decide_eq_true_eq] at h
+    split at h <;> simp only [bind_unit, RoceProof.require_last_iff, Bool.and_eq_true,
+      decide_eq_true_eq] at h
   all_goals
     first | replace h := And.intro h.2.2.2.1.2 h.2.2.2.2.2.2
           | replace h := And.intro h.2.2.1.2 h.2.2.2.2.2
