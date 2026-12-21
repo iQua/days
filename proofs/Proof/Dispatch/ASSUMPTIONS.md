@@ -183,11 +183,16 @@ handler bodies remains open.
    `nextOriginSeq`. `Loose.pinned_deterministic` and
    `Loose.pinned_returns` show the pin is satisfiable. The production
    state family must decode the per-LP cursor into the private state
-   and store the advanced cursor in `nextState`. F1 and F5 still need
-   `AcceptedModel`, whose `TransitionEnabledOnReachable` is a progress
-   claim that a successful return cannot supply.
+   and store the advanced cursor in `nextState`. `production_pinned`
+   runs the pinned body from a binding of the cursor-free body.
+   `accepted_pinned` reduces F1 and F5's `AcceptedModel` to the static
+   image checks, a determinate body, its laws, out-of-band matching,
+   channel certification, observation keys and
+   `TransitionEnabledOnReachable`. The last is a progress claim that a
+   successful return cannot supply. It remains a premise.
    [Union.lean](Union.lean) assembles one body per handler arm.
-   `Protocol`, `Functional` and observation keys distribute over the
+   `Protocol`, `Functional`, observation keys and every other
+   per-transition obligation (`Dispatched.lift`) distribute over the
    arms, so each protocol row can supply its arm separately.
 5. The driver preserves the observer's call order and arguments.
    Binding specific sinks and diagnostic planes, checkpoint encoding

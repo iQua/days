@@ -96,6 +96,41 @@ theorem Execution.decisions_pinned (policy : CompleteActualServiceStartDisciplin
   have tr := ((run ex.protocol.laws ex.start ex.loop).1.2.2.1 f mem).2.2.2.1
   exact ((decisionPointScope_proved image (graph body)).1 policy).2.2 _ _ _ _ (pinned_graph tr)
 
+/-- F1 and F5 consume `AcceptedModel`. For the pinned body it reduces
+    to the static image checks, a determinate cursor-free body, its
+    protocol laws, out-of-band and channel certification, observation
+    keys and reachable progress. -/
+theorem accepted_pinned (static : StaticImageWellFormed image)
+    (initial : InitialEventsRoleCorrect image) (det : Determinate body)
+    (laws : Laws image body)
+    (oob : OutOfBandEmissionsMatch image (graph body))
+    (certified : CertifiedBoundSoundness image (graph body))
+    (obs : TransitionObservationsUseEventKey (graph body))
+    (progress : TransitionEnabledOnReachable image (graph (pinned body cursor))) :
+    AcceptedModel image (graph (pinned body cursor)) :=
+  accepted static initial (graph_deterministic (Functional.pinned det))
+    (fun n e input r tr => laws.targets n e input r (pinned_graph tr))
+    (fun n e input r tr => oob n e input r (pinned_graph tr))
+    (fun n e input r tr => certified n e input r (pinned_graph tr))
+    (fun n e input r tr => laws.descriptors n e input r (pinned_graph tr))
+    (observations_pinned obs) progress
+
+/-- The production run of the pinned body from a binding of the
+    cursor-free body. Its execution then carries `round_pinned`,
+    `rounds_pinned` and `decisions_pinned`. -/
+theorem production_pinned (binding : Binding c d image body v)
+    (link : CursorLinked image v cursor)
+    (static : StaticImageWellFormed image) (roles : InitialEventsRoleCorrect image)
+    (fallback : (n : NodeDescriptor) → RoleState S n.kind)
+    (arena : v.arena x = image.stateArena) (start : v.cursor x = image.initialNextOriginSeq)
+    (valid : v.valid x (prepared image fallback)) (startup : Startup c image q)
+    (memory : LiveStorage c d q x y last final)
+    (ran : execute c d q x y = ok (.Ok (), last, final)) :
+    ∃ log frames after, InitialMachine image (prepared image fallback) ∧
+      Execution c d image (pinned body cursor) v q (prepared image fallback) x y last final
+        log frames after :=
+  production (binding.pinned link) static roles fallback arena start valid startup memory ran
+
 /-! ## The pin is satisfiable: `Loose` pinned to its private cursor -/
 
 namespace Loose

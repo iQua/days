@@ -173,4 +173,7 @@ results = [
   "DispatchProof.Loose.determinate",
   "DispatchProof.Loose.pinned_deterministic",
   "DispatchProof.Loose.pinned_returns",
+  "DispatchProof.Dispatched.lift",
+  "DispatchProof.accepted_pinned",
+  "DispatchProof.production_pinned",
 ]

@@ -27,6 +27,16 @@ theorem Dispatched.arm {n : NodeDescriptor} {e : Event} {input : RoleState S n.k
   obtain ⟨a, m, b, rfl, ret⟩ := tr
   exact ⟨b.handler, a, m, b, rfl, Dispatched.returned ret⟩
 
+/-- Any per-transition obligation, such as out-of-band matching or
+    channel certification, holds on the union if it holds on each arm. -/
+theorem Dispatched.lift
+    {P : (n : NodeDescriptor) → Event → RoleState S n.kind → TransitionResult S n.kind → Prop}
+    (each : ∀ h n e input r, graph (arms h) n e input r → P n e input r) :
+    ∀ n e input r, graph (Dispatched arms) n e input r → P n e input r := by
+  intro n e input r tr
+  obtain ⟨h, arm⟩ := Dispatched.arm tr
+  exact each h n e input r arm
+
 /-- The protocol obligations of the union follow from those of the arms. -/
 theorem Protocol.dispatched (each : ∀ h, Protocol image (arms h)) :
     Protocol image (Dispatched arms) where
