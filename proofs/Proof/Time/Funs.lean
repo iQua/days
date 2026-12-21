@@ -1439,7 +1439,7 @@ impl_def image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus :
 }
 
 /-- [days_executor::image::{days_executor::image::StagePredecessors}::count]:
-    Source: 'executor/src/image.rs', lines 734:4-740:5
+    Source: 'executor/src/image.rs', lines 742:4-748:5
     Visibility: public -/
 def image.StagePredecessors.count
   (self : image.StagePredecessors) : Result Std.U32 := do
@@ -1449,7 +1449,7 @@ def image.StagePredecessors.count
   | image.StagePredecessors.Join _ count => ok count
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::local_complete]:
-    Source: 'executor/src/image.rs', lines 799:4-801:5
+    Source: 'executor/src/image.rs', lines 807:4-809:5
     Visibility: public -/
 def image.StageDependencies.local_complete
   (self : image.StageDependencies) : Result Bool := do
@@ -1457,14 +1457,14 @@ def image.StageDependencies.local_complete
   ok (self.local_completed = i)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::inbound_complete]:
-    Source: 'executor/src/image.rs', lines 804:4-806:5
+    Source: 'executor/src/image.rs', lines 812:4-814:5
     Visibility: public -/
 def image.StageDependencies.inbound_complete
   (self : image.StageDependencies) : Result Bool := do
   ok (self.inbound_bytes_received = self.inbound_predecessor_bytes)
 
 /-- [days_executor::image::{days_executor::image::StageDependencies}::prerequisites_complete]:
-    Source: 'executor/src/image.rs', lines 808:4-810:5
+    Source: 'executor/src/image.rs', lines 816:4-818:5
     Visibility: public -/
 def image.StageDependencies.prerequisites_complete
   (self : image.StageDependencies) : Result Bool := do
