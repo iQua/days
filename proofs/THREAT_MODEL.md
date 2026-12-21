@@ -11,7 +11,8 @@ cannot establish that it came from a particular simulation.
 - Lean's kernel with `propext`, `Classical.choice` and `Quot.sound`.
 - Charon and Aeneas, including their models of Rust core and std.
 - The [shared-type check](share-types.py) that identifies the compiler's
-  four collective enums and `RoutingSkew` with the executor's after
+  four collective enums, `RoutingSkew`, `RoceCongestionControl`,
+  `GeneratorStatus` and `EventKind` with the executor's after
   comparing both extractions.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
@@ -137,6 +138,16 @@ CPU-1 and CPU-16 exercise the same backend.
 - [Link timing](Proof/Time/ASSUMPTIONS.md) covers serialization, delay,
   arrival and checked errors. Replay needs the same descriptor and
   channel inputs. There are zero known counterexamples in this domain.
+- [RoCE queue pairs](Proof/Roce/ASSUMPTIONS.md) cover opening, local
+  admission, pacing, DATA, ACK/NACK, timeout, settlement and the
+  transport inputs to PFC. There are zero known counterexamples in
+  this domain. The caller binds the owner, flow, descriptor, class,
+  controller and live inventory. Successful effects require space for
+  the checked words and children. Timer and wake bounds use ordered,
+  nonduplicating delivery, queue effects and route counts. Physical
+  cancellation, stage release, complete histories and progress are
+  separate obligations. The DCQCN feedback and settlement proofs
+  require a valid configuration and alpha in the unit interval.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport

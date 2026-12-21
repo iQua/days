@@ -941,7 +941,11 @@ pub(crate) fn roce_transition_bound(
     roce: crate::RoceGenerator,
 ) -> usize {
     let stop = image.stop_time_ns;
-    let Ok(pacing) = u64::try_from(crate::validate::roce_grid_ticks(image, generator, roce)) else {
+    let Ok(pacing) = u64::try_from(crate::validate::roce_grid_ticks(
+        image.stop_time_ns,
+        generator,
+        &roce,
+    )) else {
         return usize::MAX;
     };
     // Feedback after a window park's floor can restart pacing off the original grid.

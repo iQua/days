@@ -48,6 +48,9 @@ for owner, module, name, repr in (
     ("Time", "image", "CollectivePhase", "u8"),
     ("Time", "image", "CollectiveChunkPolicy", "u8"),
     ("Time", "image", "CollectiveChannelPolicy", "u8"),
+    ("Time", "image", "RoceCongestionControl", "u8"),
+    ("Time", "image", "GeneratorStatus", "u8"),
+    ("Time", "event", "EventKind", "u16"),
     ("Seeded", "seeded_matrix", "RoutingSkew", "isize"),
 ):
     original, _ = read_enum(owners[owner], module, name, repr, external=False)
