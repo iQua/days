@@ -1,4 +1,5 @@
 import Proof.Stage.Frame
+import Proof.Recursive.Notify
 
 /-! Observation of the mechanism buffer at the end of the parent event,
 before CSV enrichment or sorting with records from other LPs. -/
@@ -17,6 +18,17 @@ def rowOf : MechanismTransitionRecord → Option ProgressRow
   | _ => none
 
 def logRows (rows : Records) : List ProgressRow := rows.val.filterMap rowOf
+
+/-- Admission supplies the duration bound even for a blocked notification
+on an imported cut with no scheduled deadline. -/
+theorem admitted_notify_record (ctx : CollectiveProgressContext) (cause : Cause)
+    (g : FlowGeneratorState) (s : CollectiveStage) (c : ConstantGenerator)
+    (i : CollectiveStageIdentity) (kind : g.kind = .Constant c) (role : s.role = .Collective i)
+    (valid : RustRecursive.validate.notify_duration_fits c.interval_ns c.first_departure_ns =
+      ok true) :
+    Recorded ctx cause g s (StageSpec.columns 0 0 (.timer (timer (.Notify c)))) := by
+  obtain ⟨n, _, total⟩ := StageBounds.notify_exact valid
+  exact notify_record ctx cause g s c i kind role (by rw [← total]; exact bounded n)
 
 /-- The S1 observation projects back to the complete pending cause. -/
 theorem observed_row {ctx : CollectiveProgressContext} {c : Cause} {g : FlowGeneratorState}

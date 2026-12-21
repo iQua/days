@@ -34,7 +34,7 @@ theorem Moves.trace (steps : Moves p full x y n m is rs) :
     refine .step first.scan slot flag ?_ rest
     intro j ne
     obtain ⟨same, gen⟩ := first.frame j ne
-    exact ⟨same, by simp only [blocked, gen]⟩
+    exact ⟨by simp only [view, same], by simp only [blocked, gen]⟩
 
 /-- Preserve the association of a successful release with its original
 generator even across intervening TCP or RoCE writes. -/
@@ -59,7 +59,7 @@ theorem Moves.flows (steps : Moves p full x y n m is rs) :
       exact ih.2 k j v hj hv
 
 theorem Moves.frame (steps : Moves p full x y n m is rs) :
-    ∀ j, j ∉ is → view y.stages j = view x.stages j ∧
+    ∀ j, j ∉ is → y.stages.val[j]? = x.stages.val[j]? ∧
       y.generators.val[j]? = x.generators.val[j]? := by
   induction steps with
   | stop => exact fun _ _ => ⟨rfl, rfl⟩
@@ -104,7 +104,7 @@ theorem host_batch {S T : Type} {ops : stage.Batch S} {host : S → Host}
       is.Pairwise (· < ·) ∧ (∀ i, i ∈ is ↔ Eligible a.generators (view a.stages) i) ∧
       Spends (pending a.causes) rs rest ∧ ordinal.val = rs.length ∧
       (pending a.causes).length = rs.length + rest.length ∧
-      (∀ j, j ∉ is → view b.stages j = view a.stages j ∧
+      (∀ j, j ∉ is → b.stages.val[j]? = a.stages.val[j]? ∧
         b.generators.val[j]? = a.generators.val[j]?) ∧
       logRows b.rows = logRows a.rows ++ (StageSpec.batch rs rest 0 full).1 ∧
       b.queue.val.map tagged = a.queue.val.map tagged ++ (StageSpec.batch rs rest 0 full).2 ∧

@@ -53,7 +53,7 @@ structure Calls {S : Type} (ops : stage.Batch S) (host : S → Host) (p : Event)
 structure Move (p : Event) (x y : Host) (full : Bool) (n i : Nat) (r : Release) : Prop where
   scan : Scanned x.generators (view x.stages) (some i)
   retired : ∃ a, view y.stages i = some a ∧ a.activated = true
-  frame : ∀ j, j ≠ i → view y.stages j = view x.stages j ∧
+  frame : ∀ j, j ≠ i → y.stages.val[j]? = x.stages.val[j]? ∧
     y.generators.val[j]? = x.generators.val[j]?
   flow : ∃ g, x.generators.val[i]? = some g ∧ r.cause.flow = g.flow
   spent : StageSpec.Spent r.cause (pending x.causes) (pending y.causes)

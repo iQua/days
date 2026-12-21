@@ -75,6 +75,7 @@ results = [
   "StageProof.start_roce",
   "StageProof.pacing_event",
   "StageProof.publication",
+  "StageProof.admitted_notify_record",
   "StageProof.observed_row",
   "StageProof.logged",
   "StageProof.Took.spent",

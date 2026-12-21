@@ -46,11 +46,13 @@ theorem generator_frame (table : Table) (i : Usize) (inRange : i.val < table.val
   simp only [Slice.set_val_eq]
   exact ⟨List.getElem?_set_self inRange, fun j ne => List.getElem?_set_ne (Ne.symm ne)⟩
 
+/-- Preserve the raw option at every other position. An empty slot
+remains in range even though a lookup would also return none past the end. -/
 theorem mark_active (slots : Slots) (i : Usize) (s : CollectiveStage)
     (read : view slots i.val = some s) :
     ∃ after, stage_index.mark_active slots i = ok (some { s with activated := true }, after) ∧
       view after i.val = some { s with activated := true } ∧
-      ∀ j, j ≠ i.val → view after j = view slots j := by
+      ∀ j, j ≠ i.val → after.val[j]? = slots.val[j]? := by
   have atSlot : slots.val[i.val]? = some (some s) := by
     unfold view at read
     cases h : slots.val[i.val]? with
@@ -62,7 +64,7 @@ theorem mark_active (slots : Slots) (i : Usize) (s : CollectiveStage)
   refine ⟨_, rfl, ?_, ?_⟩
   · simp [view, Slice.set_val_eq, bound]
   · intro j ne
-    simp [view, Slice.set_val_eq, List.getElem?_set_ne (Ne.symm ne)]
+    simp [Slice.set_val_eq, List.getElem?_set_ne (Ne.symm ne)]
 
 theorem append_progress (rows : Records) (r : CollectiveProgressRecord)
     (space : rows.val.length < Usize.max) :
