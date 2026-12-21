@@ -1,4 +1,4 @@
-imports = ["Proof.Stage.Start", "Proof.Stage.Replay"]
+imports = ["Proof.Stage.Index", "Proof.Stage.Record", "Proof.Stage.Replay"]
 checks = []
 results = [
   "StageProof.opening_refines",
@@ -11,4 +11,24 @@ results = [
   "StageProof.Replay.notify",
   "StageProof.Replay.local_timer",
   "StageProof.Replay.delivery",
+  "StageProof.finish_refines",
+  "StageProof.fires_iff",
+  "StageProof.compute_refines",
+  "StageProof.compute_early",
+  "StageProof.notify_refines",
+  "StageProof.delivery_refines",
+  "StageProof.notify_request",
+  "StageProof.arrival_refines",
+  "StageProof.count_refines",
+  "StageProof.prerequisites_refines",
+  "StageProof.releasable_refines",
+  "StageProof.entry_ready",
+  "StageProof.complete_refines",
+  "StageProof.receive_refines",
+  "StageProof.first_blocked_refines",
+  "StageProof.compute_record",
+  "StageProof.tcp_record",
+  "StageProof.roce_record",
+  "StageProof.notify_record",
+  "StageProof.compiled_notify_record",
 ]
