@@ -16,7 +16,8 @@ decodes the cursor from the stored role states (`Decoded`):
 * `Decoded.step`: the handler's `cursor` field follows from its `write`
   field and `Advances`, by unique slot ownership.
 
-`production_decoded` composes these with `production_arms`. -/
+`production_decoded` composes the first two with `Arms.binding`;
+`Decoded.step` is standalone. -/
 
 namespace DispatchProof
 

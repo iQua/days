@@ -216,4 +216,8 @@ results = [
   "DispatchProof.production_decoded",
   "DispatchProof.Tcp.port_arm",
   "DispatchProof.Tcp.port_arms",
+  "DispatchProof.Loose.decoded_at",
+  "DispatchProof.Loose.origins",
+  "DispatchProof.Loose.decoded_initial",
+  "DispatchProof.Loose.advances",
 ]

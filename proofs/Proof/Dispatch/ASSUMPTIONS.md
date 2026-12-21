@@ -177,11 +177,16 @@ handler bodies remains open.
   and `OriginsStored`. `Implements.pinned_decoded` pins the cursor
   without D1d's separate `CursorLinked` invariant. `Decoded.step`
   derives a handler's `cursor` field from its `write` field and
-  `Advances` (the written role state carries the advanced cursor).
-  `production_decoded` composes all of these.
+  `Advances` (the written role state carries the advanced cursor). It is
+  a standalone lemma: `Arm` still asks for the `cursor` field, and using
+  `Decoded.step` there needs `Decoded` at the post-call state, which
+  `valid` does not give while a timer request is held.
+  `production_decoded` composes the rest.
   [ArmsWitness.lean](ArmsWitness.lean) instantiates `Arm` and
   `Arms.binding` on the projected FIFO port of `Port.lean`, which runs
   one body on every arm; it is not a binding of the nine Rust arms.
+  D1d's `Loose` family gives a one-host image that is `Decoded` and
+  `OriginsStored`, and a body that `Advances`.
 
 ## Hypotheses and remaining boundaries
 
@@ -205,8 +210,8 @@ handler bodies remains open.
    remains open: `TransitionState` has no extracted projection.
    On a `Decoded` view the initial cursor follows from the arena and
    `OriginsStored` (`Decoded.initial`), so only the arena remains for
-   `new`; `OriginsStored` holds once the image's cursors are projected
-   from the same tables.
+   `new`. `OriginsStored` is owed by the production image projection:
+   the image's initial cursors must be those of its stored tables.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
