@@ -1,5 +1,7 @@
-imports = ["Proof.Stage.Index", "Proof.Stage.Record", "Proof.Stage.Replay"]
-checks = []
+imports = ["Proof.Stage.Witness"]
+checks = [
+  { test = "stage_timers", expect = ["PASS 6 stage releases and 7 progress rows"] },
+]
 results = [
   "StageProof.opening_refines",
   "StageProof.delay_eq",
@@ -31,4 +33,6 @@ results = [
   "StageProof.roce_record",
   "StageProof.notify_record",
   "StageProof.compiled_notify_record",
+  "StageWitness.applies",
+  "StageWitness.notification",
 ]
