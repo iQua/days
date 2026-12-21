@@ -54,15 +54,16 @@ theorem head_floor (s : Shape q) (fl : q.floor = some t) (h : q.heap ≠ []) :
 
 /-- A strictly earlier timer blocks the pull. Otherwise the map's first
     key bounds the time of every map entry, so moving the floor is safe. -/
-theorem prepare_spec (r : Rep q p) :
-    Rep (prepare q) p ∧ Ready (prepare q) ∧
+theorem prepare_shape (r : Shape q) :
+    Shape (prepare q) ∧ (prepare q).contents.Perm q.contents ∧
+    ((prepare q).floor = none → prepare q = q) ∧ Ready (prepare q) ∧
       peek q = earlierTime (headTime (prepare q).heap) (headTime (prepare q).timers) := by
   by_cases emptyHeap : q.heap = []
   · cases low : lowest q.later with
     | none =>
       have eq : prepare q = q := by simp [prepare, emptyHeap, low]
       rw [eq]
-      exact ⟨r, .inr (.inl (lowest_none.mp low)), by simp [peek, low]⟩
+      exact ⟨r, .refl _, fun _ => rfl, .inr (.inl (lowest_none.mp low)), by simp [peek, low]⟩
     | some pair =>
       obtain ⟨b,t⟩ := pair
       have m := lowest_spec low
@@ -73,8 +74,8 @@ theorem prepare_spec (r : Rep q p) :
         | nil => simp [ht] at early
         | cons a tail =>
           have earlier : a.key.timeNs < t := by simpa [ht] using early
-          exact ⟨r, .inr (.inr ⟨a, tail, ht, fun x hx =>
-            Nat.lt_of_lt_of_le earlier (m.all r.toShape x hx)⟩),
+          exact ⟨r, .refl _, fun _ => rfl, .inr (.inr ⟨a, tail, ht, fun x hx =>
+            Nat.lt_of_lt_of_le earlier (m.all r x hx)⟩),
             by simp [peek, emptyHeap, low, ht, headTime, earlierTime, Nat.min_eq_right earlier.le]⟩
       · have eq : prepare q = pull q b t := by simp only [prepare, emptyHeap, low, ite_eq_right early]
         have safe : ∀ e ∈ q.timers, t ≤ e.key.timeNs := by
@@ -85,14 +86,26 @@ theorem prepare_spec (r : Rep q p) :
             have ordered := r.timers
             rw [ht] at ordered
             exact fun e he => first.trans (time_le (ordered.first e he))
-        obtain ⟨rep, fl, filled⟩ := pull_rep r emptyHeap m safe
+        obtain ⟨rep, pm, fl, filled⟩ := pull_shape r emptyHeap m _ (.refl _) safe
+        change Shape (pull q b t) at rep
+        change (pull q b t).floor = some t at fl
         rw [eq]
-        refine ⟨rep, .inl filled, ?_⟩
-        rw [head_floor rep.toShape fl filled, pull_timers r.toShape]
+        refine ⟨rep, pm, fun h => by simp [fl] at h, .inl filled, ?_⟩
+        rw [head_floor rep fl filled, pull_timers r]
         simp [peek, emptyHeap, low, headTime]
   · obtain ⟨a, tail, heap⟩ := List.exists_cons_of_ne_nil emptyHeap
     have eq : prepare q = q := by simp [prepare, heap]
     rw [eq]
-    exact ⟨r, .inl emptyHeap, by simp [peek, heap, headTime]⟩
+    exact ⟨r, .refl _, fun _ => rfl, .inl emptyHeap, by simp [peek, heap, headTime]⟩
+
+theorem prepare_spec (r : Rep q p) :
+    Rep (prepare q) p ∧ Ready (prepare q) ∧
+      peek q = earlierTime (headTime (prepare q).heap) (headTime (prepare q).timers) := by
+  obtain ⟨sh, pm, same, ready, time⟩ := prepare_shape r.toShape
+  refine ⟨⟨sh, r.valid, pm.trans r.perm, r.fits, ?_⟩, ready, time⟩
+  intro small
+  have eq := same small
+  rw [eq] at small ⊢
+  exact r.small small
 
 end FelProof

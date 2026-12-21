@@ -98,38 +98,55 @@ def reset (q : Layout) (b t : Nat) : Layout :=
 def pull (q : Layout) (b t : Nat) : Layout :=
   scatter (reset q b t) (bin q.later b)
 
-theorem pull_rep (r : Rep q p) (emptyHeap : q.heap = []) (m : First q.later b t)
+theorem pull_shape (r : Shape q) (emptyHeap : q.heap = []) (m : First q.later b t)
+    (buffer : List Event) (drained : buffer.Perm (bin q.later b))
     (safe : ∀ e ∈ q.timers, t ≤ e.key.timeNs) :
-    Rep (pull q b t) p ∧ (pull q b t).floor = some t ∧ (pull q b t).heap ≠ [] := by
+    let next := scatter (reset q b t) buffer
+    Shape next ∧ next.contents.Perm q.contents ∧ next.floor = some t ∧ next.heap ≠ [] := by
+  dsimp only
   have sh : Shape (reset q b t) := by
     refine ⟨.nil, r.timers, by simp [reset], fun e he => ⟨(r.timeout e he).1, safe e he⟩, ?_⟩
     intro x hx
     obtain ⟨_, tag, _, fits, _⟩ := r.future x ((mem_other ..).mp hx).1
-    obtain ⟨lt, eq⟩ := m.higher r.toShape x hx
+    obtain ⟨lt, eq⟩ := m.higher r x hx
     exact ⟨by simp [reset], tag, lt, fits, eq.symm⟩
-  obtain ⟨shape, floor, perm⟩ := scatter_spec sh (bin q.later b) (by
+  obtain ⟨shape, floor, perm⟩ := scatter_spec sh buffer (by
     intro e he
-    have eh := (mem_bin ..).mp he
+    have eh := (mem_bin ..).mp (drained.subset he)
     exact ⟨m.least _ eh, (r.future _ eh).2.2.2.1⟩)
-  have all : (bin q.later b ++ (otherBins q.later b).map Prod.snd).Perm
+  have all : (buffer ++ (otherBins q.later b).map Prod.snd).Perm
       (q.later.map Prod.snd) := by
+    refine (drained.append_right _).trans ?_
     simpa only [List.map_append, bin, otherBins] using
       (List.filter_append_perm (fun x => x.1 == b) q.later).map Prod.snd
-  have pm : (pull q b t).contents.Perm p := by
-    have old := r.perm
-    rw [Layout.contents, emptyHeap, List.nil_append] at old
+  have pm : (scatter (reset q b t) buffer).contents.Perm q.contents := by
+    change List.Perm (scatter (reset q b t) buffer).contents (q.heap ++ (q.timers ++ q.later.map Prod.snd))
+    rw [emptyHeap, List.nil_append]
     exact perm.trans ((List.perm_append_comm_assoc _ q.timers _).trans
-      ((all.append_left q.timers).trans old))
-  have fl : (pull q b t).floor = some t := floor
-  refine ⟨⟨shape, r.valid, pm, r.fits, fun h => by simp [fl] at h⟩, fl, ?_⟩
+      (all.append_left q.timers))
+  have fl : (scatter (reset q b t) buffer).floor = some t := floor
+  refine ⟨shape, pm, fl, ?_⟩
   obtain ⟨e, he, time⟩ := m.hit
-  have mem : e ∈ (pull q b t).contents :=
-    perm.symm.subset (List.mem_append_left _ ((mem_bin ..).mpr he))
+  have mem : e ∈ (scatter (reset q b t) buffer).contents :=
+    perm.symm.subset (List.mem_append_left _ (drained.symm.subset ((mem_bin ..).mpr he)))
   intro no
   simp only [Layout.contents, no, List.nil_append, List.mem_append, List.mem_map] at mem
   rcases mem with timer | ⟨x,hx,rfl⟩
   · exact (r.future _ he).2.1 (shape.timeout e timer).1
-  · have later : (pull q b t).base < x.2.key.timeNs := (shape.future x hx).2.2.1
+  · have later : (scatter (reset q b t) buffer).base < x.2.key.timeNs := (shape.future x hx).2.2.1
     simp [Layout.base, fl, time] at later
+
+theorem pull_permutation (r : Rep q p) (emptyHeap : q.heap = []) (m : First q.later b t)
+    (buffer : List Event) (drained : buffer.Perm (bin q.later b))
+    (safe : ∀ e ∈ q.timers, t ≤ e.key.timeNs) :
+    let next := scatter (reset q b t) buffer
+    Rep next p ∧ next.floor = some t ∧ next.heap ≠ [] := by
+  obtain ⟨shape, perm, floor, filled⟩ := pull_shape r.toShape emptyHeap m buffer drained safe
+  exact ⟨⟨shape, r.valid, perm.trans r.perm, r.fits, fun h => by simp [floor] at h⟩, floor, filled⟩
+
+theorem pull_rep (r : Rep q p) (emptyHeap : q.heap = []) (m : First q.later b t)
+    (safe : ∀ e ∈ q.timers, t ≤ e.key.timeNs) :
+    Rep (pull q b t) p ∧ (pull q b t).floor = some t ∧ (pull q b t).heap ≠ [] :=
+  pull_permutation r emptyHeap m _ (.refl _) safe
 
 end FelProof

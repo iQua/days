@@ -134,13 +134,14 @@ theorem pop_refines (r : Rep q p) :
     exact ⟨pe.trans c.time, after, by simp [no], rep, floor⟩
 
 /-- A single iteration up to the dispatch boundary. On a stopped iteration
-    there is no pull, cancellation or other mutation of the pending set. -/
+    there is no pull, cancellation or other mutation of the pending set.
+    An error without a key represents the caller's failed expectation. -/
 def step (q : Layout) (stop : Nat) (horizon : Option Nat) :
-    Except EventKey (Option Event × Layout) :=
+    Except (Option EventKey) (Option Event × Layout) :=
   if (peek q).any (within stop horizon) then
     match popHot q with
-    | .error k => .error k
-    | .ok none => .ok (none, q)
+    | .error k => .error (some k)
+    | .ok none => .error none
     | .ok (some (a, after)) => .ok (some a, after)
   else .ok (none, q)
 
