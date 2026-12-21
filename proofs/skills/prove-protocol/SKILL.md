@@ -55,3 +55,4 @@ The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust c
 - Do not prove a third-party library's internals; prove the property the protocol needs at its boundary.
 - Do not change shipped behavior to make a proof easier.
 - Do not mark a row Proved while any piece of it is proved only "for the named helpers".
+- Do not build or read shared extracted types by position. Other rows extend these types (a new field in `FlowDescriptor`, a new collective algorithm), and positional code then breaks in a proof that row never touched. In witnesses, name every field (`{ field := value, .. }`), not an anonymous constructor `⟨…⟩`. To use what a checker or validator established, state it as a lemma about the named fields, not with projections such as `h.2.2.1`.
