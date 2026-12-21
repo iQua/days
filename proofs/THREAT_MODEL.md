@@ -53,19 +53,20 @@ CPU-1 and CPU-16 exercise the same backend.
   their effects, and the lowering loop's construction of the fresh state,
   are reviewed wiring. An imported rate credit within two ticks of
   `u128::MAX` is a documented limit. The remaining-tick bounds are open in
-  the DCQCN row.
+  the DCQCN row at the Rust big-integer boundary.
 - [DCQCN at the hosts](Proof/Dcqcn/ASSUMPTIONS.md) has zero known
-  counterexamples for the notification point's CNP decision and arrival
-  counts, the CNP step at the source (`onFeedback` and the re-predicted
-  pending tick), and the pacing tick (controller advance, the rate-source
-  tick at the advanced rate, the freeze and the tick record) on generators
-  that satisfy the steps' premises (`Admitted`), and every record those
-  steps write passes LeanGuard's DCQCN row check. The handlers' lookups and
-  effect order are reviewed wiring. Open: the validator's sender admission
-  implies the steps' premises, their preservation, the CNP reservation, the
-  trace-level LeanGuard continuity, and the remaining-tick bounds (R2). The
-  remaining-tick bound at the configured minimum rate is a documented LOW
-  limit.
+  counterexamples within the stated domain. Sender admission implies
+  the host premises for pending deadlines through the stop and for
+  frozen senders. Each successful tick and CNP preserves them.
+  The proofs relate notifications, feedback, the pacer, controller
+  records, continuity, the CNP join and transport step checks to
+  the specification. The handler lookups, CSV path and outer witness
+  tables are reviewed wiring. Two links remain open. The resident
+  image scan must supply the inventory and counts used in the CNP
+  reservation proof. The three `BigUint` callers must implement the
+  proved natural-number formulas. No external arithmetic templates
+  are trusted. The origin-sequence bound at the configured minimum
+  rate and edited pending timers beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known
   counterexamples to the credit lowering, admission and import checks,
   the arrival, preview, service, release, publication and return steps

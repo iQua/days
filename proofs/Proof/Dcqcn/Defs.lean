@@ -1,3 +1,4 @@
+import Proof.Dcqcn.CoverageSpec
 import Proof.Dcqcn.Np
 import Proof.Dcqcn.Validity
 import Proof.Source.Bucket
@@ -105,10 +106,10 @@ theorem predict_eq (r : RateGenerator) (den : r.rate_denominator.val = 1) (rate 
       fun x => h (key.mp x)
     simp [h, this]
 
-/-- What the steps of an unreliable DCQCN sender assume of its generator. The
-validator's sender admission establishes it for every admitted image, and the
-steps preserve it. -/
-structure Admitted (g : FlowGeneratorState) (d : DcqcnGenerator) : Prop where
+/-- What the steps of an unreliable DCQCN sender assume of its generator. Pending
+deadlines beyond the stop are outside the prediction domain. Frozen senders
+need no further deposits, even at the top of the credit word. -/
+structure Admitted (g : FlowGeneratorState) (d : DcqcnGenerator) (stop : U64) : Prop where
   kind : g.kind = .Dcqcn d
   config : validConfig (cfg d.controller.config) = true
   valid : validState (cfg d.controller.config) (state d.controller) = true
@@ -119,8 +120,30 @@ structure Admitted (g : FlowGeneratorState) (d : DcqcnGenerator) : Prop where
     SourceProof.status g.next_emission.status =
       DcqcnHostSpec.predict (pace d.rate) d.controller.current_rate_bps.val
         (SourceProof.sender g d.rate)
-  room : d.rate.credit_quanta.val +
-    d.controller.config.maximum_rate_bps.val * d.rate.pacing_interval_ns.val ≤ U128.max
+  interval : 0 < d.rate.pacing_interval_ns.val
+  window : DcqcnHostSpec.InWindow (SourceProof.next g.next_emission) stop.val
+  room : DcqcnHostSpec.Room (SourceProof.next g.next_emission) d.rate.pacing_interval_ns.val
+    stop.val d.rate.credit_quanta.val d.controller.config.maximum_rate_bps.val
+
+theorem pending_status (g : FlowGeneratorState) :
+    DcqcnHostSpec.pending (SourceProof.next g.next_emission) = true ↔
+      g.next_emission.status = .Scheduled ∨ g.next_emission.status = .Blocked := by
+  cases hs : g.next_emission.status <;>
+    simp [DcqcnHostSpec.pending, SourceProof.next, SourceProof.status, hs]
+
+/-- A pending prediction uses one reserved deposit. The bound is never
+needed for feedback on a finished or stopped flow. -/
+theorem Admitted.deposit {g : FlowGeneratorState} {d : DcqcnGenerator} {stop : U64}
+    (h : Admitted g d stop)
+    (active : g.next_emission.status = .Scheduled ∨ g.next_emission.status = .Blocked) :
+    d.rate.credit_quanta.val + d.controller.config.maximum_rate_bps.val *
+      d.rate.pacing_interval_ns.val ≤ U128.max := by
+  have hp := (pending_status g).mpr active
+  have hr := h.room
+  simp only [DcqcnHostSpec.Room, DcqcnHostSpec.future, hp, h.window hp, and_self,
+    ↓reduceIte, Nat.succ_mul] at hr
+  rw [U128.max_eq]
+  omega
 
 theorem valid_alpha {c : Config} {s : State} (h : validState c s = true) : s.alphaQ63 ≤ alphaOne := by
   simp only [validState, Bool.and_eq_true, decide_eq_true_eq] at h; exact h.1.1.1.1.1.1.1.1.1
