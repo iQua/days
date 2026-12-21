@@ -121,8 +121,8 @@ def expiry (s : State) (flight high : ℕ) : State := ⟨s.reno.timeout flight h
 /-- Every ACK, including stale and clipped ACKs. The flag is the host's
 fast retransmit decision. The host uses the resulting window for its fill. -/
 def feedback (s : State) (una nxt ack now echo : ℕ) (ece : Bool) : State × Bool :=
-  match TcpHost.feedback una nxt ack now echo with
-  | some (.progress n _ _ edge) => (progress s n edge nxt ece, false)
+  match TcpHost.feedback una nxt ack now echo ece with
+  | some (.progress n _ _ edge bit) => (progress s n edge nxt bit, false)
   | some (.duplicate flight high) => duplicate s flight high
   | _ => (s, false)
 
