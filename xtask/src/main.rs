@@ -417,6 +417,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_roce_selective_nack_arrival",
     "host_roce_selective_timeout",
     "host_roce_selective_data_arrival",
+    "arm_selective_roce_stage",
     "start_roce_stage",
     // A PFC RESUME restarts queue pairs parked for that class. The counted view reads
     // them by generator position from the host's parked list.

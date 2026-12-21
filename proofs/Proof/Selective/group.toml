@@ -11,7 +11,7 @@ imports = [
 ]
 checks = [
   { test = "selective_roce_witness", expect = [
-    "PASS selective recovery witness: reorder 0,2,2,1+tail, dropped-last-ACK RTO, and wrapped cut",
+    'PASS selective recovery witness: reorder 0,2,2,1\+tail, dropped-last-ACK RTO, and wrapped cut',
     "PASS selective recovery negative corruption checks: 3 of 3 rejected",
   ] },
 ]
