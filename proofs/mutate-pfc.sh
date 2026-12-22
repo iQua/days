@@ -33,7 +33,7 @@ if [[ $group_to_test == all || $group_to_test == port ]]; then
   mutate sender-token "$host" HostRoleTick.tick_prefix \
     'sender.pacer_armed = false;' 'sender.pacer_armed = true;' 'unsolved goals'
   mutate sender-priority "$host" HostRoleTick.tick_refines \
-    'let class = flow(id)?.priority;' 'let class = flow(id)?.feedback_priority;' \
+    'let class = class()?;' 'let class = class()? ^ 1;' \
     'Application type mismatch'
   mutate feedback-set "$host" Settlement.respond_refines \
     'remove(parked, flow.priority, discard);' 'remove(parked, flow.feedback_priority, discard);' \

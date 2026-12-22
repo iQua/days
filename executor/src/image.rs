@@ -832,12 +832,14 @@ impl HostPfcState {
         &mut [BTreeSet<usize>; 8],
         Option<CreditEgressState>,
     )> {
-        let credit = match self.extra.as_deref() {
+        let credit = match &self.extra {
             None => None,
-            Some(HostLinkExtra::Credit(credit)) => Some(*credit),
-            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC && hpcc.link_pfc => None,
-            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some(*credit),
-            _ => return None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) => Some(*credit),
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => None,
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(*credit),
+                _ => return None,
+            },
         };
         Some((&self.paused_by_controller, &mut self.pause_parked, credit))
     }

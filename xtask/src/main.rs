@@ -405,6 +405,10 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     // the counted view. The DCQCN controller schedules no timer events of its own.
     "host_dcqcn_cnp_arrival",
     "host_dcqcn_pacing_timer",
+    "store_tick",
+    "rate_tick",
+    "dcqcn_tick",
+    "roce_tick",
     "host_roce_pacing_timer",
     "host_roce_feedback_arrival",
     "host_roce_timeout",
@@ -457,6 +461,19 @@ const SCALAR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
     AllowedTableScanner {
         scope: "host_retransmission_timeout",
         reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
+    },
+];
+
+/// The keyed accessors of `executor/src/scalar.rs` that read a host table outside the stage view.
+/// Neither scans one.
+const SOURCE_ACCESSORS: &[AllowedTableScanner] = &[
+    AllowedTableScanner {
+        scope: "source_view",
+        reason: "borrows the one generator at a position the stage index gave; the view it returns holds no table",
+    },
+    AllowedTableScanner {
+        scope: "tick_owner",
+        reason: "reads only the entries of one flow, at the positions the stage index gave",
     },
 ];
 
@@ -560,7 +577,7 @@ fn run_audits(workspace: &Path) {
         failures.push(format!("semantic feature-gate audit failed:\n{error}"));
     }
     for (file, stage_functions, scanners) in [
-        ("executor/src/scalar.rs", STAGE_HELPERS, &[][..]),
+        ("executor/src/scalar.rs", STAGE_HELPERS, SOURCE_ACCESSORS),
         (
             "executor/src/scalar/host.rs",
             HOST_STAGE_HANDLERS,

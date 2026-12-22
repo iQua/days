@@ -29,7 +29,7 @@ use crate::fel::{
     FutureEvents, PendingHeap, RadixFutureEvents, RadixStorage, ScalarFutureEvents, TimerMap,
 };
 use crate::packet_store::{PacketStore, Resident};
-use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
+use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
 use crate::{
     Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorFeedbackAction,
     GeneratorStatus, GeneratorTermination, HostState, LinkId, NodeDescriptor, NodeId, NodeKind,
@@ -541,6 +541,33 @@ struct HostView<'a> {
     roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
     /// Target-owned Swift queue-pair receivers, read by binary search on the flow.
     swift_receivers: &'a mut Option<Box<crate::SwiftHostReceivers>>,
+}
+
+/// One source of a host and the host state its tick writes, from `source_mut`.
+struct SourceView<'a> {
+    generator: &'a mut crate::FlowGeneratorState,
+    next_payload_seq: &'a mut u64,
+    sourced_packets: &'a mut u64,
+    /// Egress pause state under host-link PFC, or `None`.
+    pfc: &'a mut Option<Box<crate::HostPfcState>>,
+    port: HostPort<'a>,
+}
+
+/// A host's transmit port: where a sourced packet waits, and the cursor of the events it causes.
+struct HostPort<'a> {
+    queue: &'a mut std::collections::VecDeque<PayloadId>,
+    packets: &'a PacketStore<ResidentPacket>,
+    in_service: Option<PayloadId>,
+    tx_ready_pending: &'a mut bool,
+    next_origin_seq: &'a mut u64,
+}
+
+/// The source a pacing token belongs to when the token does not name its own transition.
+#[derive(Clone, Copy)]
+enum TickSource {
+    Compute,
+    Dcqcn,
+    Rate,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -1403,39 +1430,6 @@ impl HostStore {
         }
     }
 
-    /// The host states and their indices, writable, as parallel slices indexed by state slot.
-    #[inline(always)]
-    fn slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
-        match self {
-            Self::Empty => (&mut [], &mut []),
-            Self::Local(entry) => {
-                let HostEntry { state, index } = &mut **entry;
-                (std::slice::from_mut(state), std::slice::from_mut(index))
-            }
-            Self::Table(tables) => {
-                let HostTables { states, indices } = &mut **tables;
-                (states, indices)
-            }
-            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices_mut(),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn swift_slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
-        match self {
-            Self::LocalSwift(swift) => {
-                let HostEntry { state, index } = &mut swift.entry;
-                (std::slice::from_mut(state), std::slice::from_mut(index))
-            }
-            Self::TableSwift(swift) => {
-                let HostTables { states, indices } = &mut swift.tables;
-                (states, indices)
-            }
-            _ => (&mut [], &mut []),
-        }
-    }
-
     /// One host's state and index, writable.
     #[inline(always)]
     fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
@@ -1576,11 +1570,19 @@ impl SprayFlowStore {
             Self::Empty => None,
             Self::Dense { flows, caches } => {
                 let idx = flow.0 as usize;
-                Some((flows.get_mut(idx)?, caches.get_mut(idx)?))
+                if idx < flows.len() && idx < caches.len() {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
             Self::Local { ids, flows, caches } => {
-                let idx = ids.binary_search(&flow).ok()?;
-                Some((&mut flows[idx], &mut caches[idx]))
+                let idx = sorted_position(ids, flow);
+                if idx < ids.len() && ids[idx] == flow {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
         }
     }
@@ -2209,8 +2211,9 @@ impl<'image> TransitionState<'image> {
                 return Err(ExecutionError::DuplicatePayload(descriptor.id));
             }
         }
-        let tcp_sent_segments = crate::tcp_ledger::seed_packets(image, tcp_segment_seeds)
-            .map_err(tcp_segment_conflict_error)?;
+        let tcp_sent_segments =
+            crate::tcp_ledger::seed_packets(hosts.slices().0, tcp_segment_seeds)
+                .map_err(tcp_segment_conflict_error)?;
         let in_service = match node.kind {
             NodeKind::Host => hosts.slices().0[0]
                 .in_service
@@ -2394,10 +2397,7 @@ impl<'image> TransitionState<'image> {
         payload: PayloadId,
         now: u64,
     ) -> Result<(), ExecutionError> {
-        let Some(image_spray) = self.image.spray.as_deref() else {
-            return Ok(());
-        };
-        let Some(runtime) = self.spray.as_deref_mut() else {
+        let (Some(image_spray), Some(runtime)) = (&self.image.spray, &mut self.spray) else {
             return Ok(());
         };
         // Avoid double-assigning if a checkpointed preloaded packet already had a choice.
@@ -2440,7 +2440,7 @@ impl<'image> TransitionState<'image> {
                 cache,
             ),
             crate::SprayMode::Feedback => {
-                let Some(fb) = sf.feedback.as_mut() else {
+                let Some(fb) = &mut sf.feedback else {
                     return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
                 };
                 crate::spray::feedback_select(
@@ -2968,15 +2968,90 @@ impl<'image> TransitionState<'image> {
 
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        self.hosts
-            .slices_mut()
-            .0
-            .get_mut(state_slot)
-            .ok_or(ExecutionError::InvalidStateSlot {
+        match self.hosts.entry_mut(state_slot) {
+            Some((state, _)) => Ok(state),
+            None => Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
-            })
+            }),
+        }
+    }
+
+    /// One source of a host and the host state its tick writes. It exposes no table, so a tick can
+    /// scan none.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn source_mut(
+        &mut self,
+        node: NodeDescriptor,
+        position: usize,
+    ) -> Result<SourceView<'_>, ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        Ok(source_view(state, packets, position))
+    }
+
+    /// The first source of `flow` at this host and its position, or `None`.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn flow_source_mut(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<(usize, SourceView<'_>)>, ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        match slot.parts_mut().0.first_generator(flow) {
+            Some(position) => Ok(Some((position, source_view(state, packets, position)))),
+            None => Ok(None),
+        }
+    }
+
+    /// The source that ticks for `flow` at this host and the position of the flow's first owner,
+    /// which every handler uses.
+    #[inline(always)]
+    fn tick_owner(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<(TickSource, usize)>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        let owners = slot.parts_mut().0.generators_of(flow);
+        if owners.is_empty() {
+            return Ok(None);
+        }
+        let source = tick_source(owners, &state.generators, &state.stages);
+        Ok(Some((source, owners[0].1)))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
@@ -2989,15 +3064,14 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
     ) -> Result<(HostView<'_>, &mut HostStageIndex), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        let invalid = || ExecutionError::InvalidStateSlot {
-            node: node.id,
-            kind: node.kind,
-            state_slot: node.state_slot,
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
         };
-        let (states, indices) = self.hosts.slices_mut();
-        let state = states.get_mut(state_slot).ok_or_else(invalid)?;
-        let (index, generator_reads, stage_reads, receiver_reads) =
-            indices.get_mut(state_slot).ok_or_else(invalid)?.parts_mut();
+        let (index, generator_reads, stage_reads, receiver_reads) = slot.parts_mut();
         let HostState {
             egress_link,
             queue,
@@ -3792,10 +3866,9 @@ impl<'image> TransitionState<'image> {
     }
 
     fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
-        let packet = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
+        let Some(packet) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
         packet.source_time_ns = Some(time_ns);
         Ok(())
     }
@@ -4620,6 +4693,21 @@ fn link_position(route: &[LinkId], link: LinkId) -> usize {
     position
 }
 
+/// The first position of a sorted list whose flow is at least `flow`, or the list's length.
+fn sorted_position(ids: &[FlowId], flow: FlowId) -> usize {
+    let mut low = 0;
+    let mut high = ids.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if ids[middle].0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The newest path choice recorded for `payload` among the packets that left.
 fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
     let mut end = choices.len();
@@ -4631,6 +4719,67 @@ fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> 
     } else {
         None
     }
+}
+
+/// The generator at `position` and the host fields its tick writes.
+#[inline(always)]
+fn source_view<'a>(
+    state: &'a mut HostState,
+    packets: &'a PacketStore<ResidentPacket>,
+    position: usize,
+) -> SourceView<'a> {
+    SourceView {
+        generator: &mut state.generators[position],
+        next_payload_seq: &mut state.next_payload_seq,
+        sourced_packets: &mut state.sourced_packets,
+        pfc: &mut state.pfc,
+        port: HostPort {
+            queue: &mut state.queue,
+            packets,
+            in_service: state.in_service,
+            tx_ready_pending: &mut state.tx_ready_pending,
+            next_origin_seq: &mut state.next_origin_seq,
+        },
+    }
+}
+
+/// The source that ticks among the owners of a flow. Even on unchecked duplicate flows, any compute
+/// stage takes precedence, then any DCQCN sender.
+#[inline(always)]
+fn tick_source(
+    owners: &[(FlowId, usize)],
+    generators: &[crate::FlowGeneratorState],
+    stages: &[Option<crate::CollectiveStage>],
+) -> TickSource {
+    let mut compute = false;
+    let mut dcqcn = false;
+    let mut i = 0;
+    while i < owners.len() {
+        let position = owners[i].1;
+        compute = compute || is_compute(stage_at(stages, position));
+        dcqcn = dcqcn || is_dcqcn(&generators[position].kind);
+        i += 1;
+    }
+    if compute {
+        TickSource::Compute
+    } else if dcqcn {
+        TickSource::Dcqcn
+    } else {
+        TickSource::Rate
+    }
+}
+
+#[inline(always)]
+fn is_compute(stage: Option<crate::CollectiveStage>) -> bool {
+    match stage {
+        Some(stage) => matches!(stage.role, crate::StageRole::Compute(_)),
+        None => false,
+    }
+}
+
+#[inline(always)]
+fn is_dcqcn(kind: &FlowGeneratorKind) -> bool {
+    matches!(kind, FlowGeneratorKind::Dcqcn(_))
 }
 
 /// The slot of the queue that feeds `link`, or the number of queues.

@@ -50,6 +50,11 @@ rustix = { version = "1", features = ["event", "fs"], optional = true }
 [patch.crates-io]
 nexosim = { path = "crates/nexosim" }
 
+# Compile the executor as one unit. With the default 16, adding code anywhere in the
+# crate can move a hot function away from its caller and stop it from being inlined.
+[profile.release.package.days-executor]
+codegen-units = 1
+
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"

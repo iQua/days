@@ -377,6 +377,9 @@ algorithms: AllGather, ReduceScatter, all-reduce, all-to-all and send/recv.
   `Reads` as an admitted collective, `ring_stage` states that the target, block
   and predecessors which the reader computes for a ring stage are the fields of
   `ringStage`. It covers implicit and explicit rings and both chunk policies.
+  `ring_derive` in [GuardDerive.lean](GuardDerive.lean) covers the loops around
+  it: `ringStages` returns exactly `CollectiveSpec.ringStages`, in that order,
+  or the first failure of the predecessor lookup.
 - **Log checker** (`CollectiveEventLog.lean`). A `Standard` row is on one ring
   in rank order, a uniform all-to-all or a send/recv. `transport_matches` states
   that such a row passes `checkTransportRow` exactly when its position is legal,
@@ -391,13 +394,11 @@ algorithms: AllGather, ReduceScatter, all-reduce, all-to-all and send/recv.
   is restated. The [Seeded row](../Seeded/ASSUMPTIONS.md) proves that this matrix
   is the specification's.
   `Reads` takes each channel's inverse as given, because `parseGroups` builds it
-  in its permutation check. The reader's loops, its external dependency lookup
-  and its NVLink delays are not restated. A row names its external predecessors,
+  in its permutation check. The reader's all-to-all and send/recv arms, its
+  external dependency lookup and its NVLink delays are not restated. A row names its external predecessors,
   and only their shape and byte count are related to `Waits.entry` here.
-- **Other algorithms.** The recursive, hierarchical and broadcast rows have
-  their own bridges, including `derive` and `replay_iff`. The double-tree row
-  bridges the decoded schedule and broadcast progress. It has no theorem for the
-  tree arms of `deriveStages`, `checkPartition` or `checkExchanges`.
+- **Other algorithms.** The recursive, hierarchical, broadcast and double-tree
+  rows have their own bridges, including `derive` and `replay_iff`.
 - **Evidence.** [GuardWitness.lean](GuardWitness.lean) runs the reader's ring
   geometry on every captured ring of the [kernel instance](Witness.lean) and
   obtains the lowered stages. It also takes one released row of each shape from
