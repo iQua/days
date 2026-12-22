@@ -1,0 +1,191 @@
+import Proof.PacketStore.Shipped2
+
+/-! # The derived `Clone` of the host and switch tables
+
+`TransitionState::new` clones the image's role states. Each derived `Clone`
+returns an equal value. The one exception is the ring of a `VecDeque`: a clone
+has the same contents, and its wrap point may differ. -/
+
+namespace DispatchProof.Cloned
+
+open Aeneas Aeneas.Std Result RustTime
+
+/-- The instance returns its argument. -/
+abbrev Copies {T : Type} (c : core.clone.Clone T) : Prop := ∀ a, c.clone a = ok a
+
+variable {T : Type} {c : core.clone.Clone T}
+
+theorem slice (h : Copies c) (s : Slice T) : Slice.clone c.clone s = ok s := by
+  obtain ⟨y, run, eq⟩ := Protocols.success (Slice.clone_spec (s := s) fun x _ => h x)
+  rw [run, eq]
+
+theorem vec (h : Copies c) (v : alloc.vec.Vec T) : alloc.vec.CloneVec.clone c v = ok v := by
+  simp [alloc.vec.CloneVec.clone, slice h]
+
+theorem array {N : Usize} (h : Copies c) (a : Array T N) : core.array.CloneArray.clone c a = ok a := by
+  obtain ⟨y, run, eq⟩ := Protocols.success (core.array.CloneArray.clone_spec c a fun x _ => h x)
+  rw [run, eq]
+
+theorem option (h : Copies c) (o : Option T) :
+    core.option.Option.Insts.CoreCloneClone.clone c o = ok o := by
+  cases o <;> simp [core.option.Option.Insts.CoreCloneClone.clone, h]
+
+theorem mapped {f : T → Result T} (h : ∀ a, f a = ok a) (l : List T) : l.mapM f = ok l := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp only [List.mapM_cons, h, ih, bind_tc_ok]; rfl
+
+theorem boxed {A : Type} {a : core.clone.Clone A} (h : Copies c) (s : Slice T) :
+    BoxSlice.Insts.CoreCloneClone.clone c a s = ok s := by
+  simp [BoxSlice.Insts.CoreCloneClone.clone, slice h]
+
+theorem set {A : Type} {a : core.alloc.AllocatorClone A} (h : Copies c)
+    (s : alloc.collections.btree.set.BTreeSet T A) :
+    alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone.clone c a s = ok s := by
+  simp [alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone.clone, mapped h]
+
+theorem map {V A : Type} {v : core.clone.Clone V} {a : core.alloc.AllocatorClone A} (h : Copies c)
+    (k : Copies v) (m : alloc.collections.btree.map.BTreeMap T V A) :
+    alloc.collections.btree.map.BTreeMap.Insts.CoreCloneClone.clone c v a m = ok m := by
+  have each : ∀ e : T × V, (do let x ← c.clone e.1; let y ← v.clone e.2; ok (x, y)) = ok e := by
+    intro e; simp [h, k]
+  simp [alloc.collections.btree.map.BTreeMap.Insts.CoreCloneClone.clone, mapped each]
+
+/-- A cloned queue holds the same packets in the same order. -/
+theorem deque {A : Type} {a : core.clone.Clone A} (h : Copies c)
+    (q : alloc.collections.vec_deque.VecDeque T A) :
+    ∃ r, alloc.collections.vec_deque.VecDeque.Insts.CoreCloneClone.clone c a q = ok r ∧
+      r.contents = q.contents := by
+  simp [alloc.collections.vec_deque.VecDeque.Insts.CoreCloneClone.clone, mapped h]
+
+theorem ids : Copies event.PayloadId.Insts.CoreCloneClone := fun _ => rfl
+theorem nodes : Copies event.NodeId.Insts.CoreCloneClone := fun _ => rfl
+theorem words : Copies core.clone.CloneU64 := fun _ => rfl
+theorem flags : Copies core.clone.CloneBool := fun _ => rfl
+theorem places : Copies core.clone.CloneUsize := fun _ => rfl
+theorem ratio (h : Copies c) : Copies (num_rational.Ratio.Insts.CoreCloneClone c) := by
+  intro r; simp [num_rational.Ratio.Insts.CoreCloneClone.clone, h]
+theorem big : Copies num_bigint.biguint.BigUint.Insts.CoreCloneClone := fun _ => rfl
+
+theorem sender : Copies roce_selective.RoceSelectiveSenderState.Insts.CoreCloneClone := by
+  intro s
+  simp [roce_selective.RoceSelectiveSenderState.Insts.CoreCloneClone.clone, boxed words,
+    option words, lift, event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneU32.clone, core.clone.impls.CloneBool.clone]
+
+theorem receiver : Copies roce_selective.RoceSelectiveReceiverState.Insts.CoreCloneClone := by
+  intro s
+  simp [roce_selective.RoceSelectiveReceiverState.Insts.CoreCloneClone.clone, boxed words, lift,
+    event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneU32.clone]
+
+theorem selective : Copies roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone := by
+  intro s
+  simp [roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone.clone, boxed sender,
+    boxed receiver]
+
+theorem ranges : Copies image.TcpReceiveRange.Insts.CoreCloneClone := fun _ => rfl
+
+theorem tcp : Copies image.TcpReceiverState.Insts.CoreCloneClone := by
+  intro s
+  have out := vec ranges s.out_of_order
+  simp [image.TcpReceiverState.Insts.CoreCloneClone.clone, out, lift,
+    event.FlowId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone]
+
+abbrev global := alloc.alloc.Global.Insts.CoreAllocAllocatorClone
+
+theorem controllers : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone
+    event.NodeId.Insts.CoreCloneClone global) := set (a := global) nodes
+
+theorem parked : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone
+    core.clone.CloneUsize global) := set (a := global) places
+
+theorem hostPfc : Copies image.HostPfcState.Insts.CoreCloneClone := by
+  intro s
+  have credit : Copies (core.clone.CloneBox image.CreditEgressState.Insts.CoreCloneClone) :=
+    fun _ => rfl
+  simp [image.HostPfcState.Insts.CoreCloneClone.clone,
+    array controllers, array parked,
+    option credit]
+
+/-- **A cloned host is the host**, up to the wrap point of its queue. -/
+theorem host (h : image.HostState) :
+    ∃ q, image.HostState.Insts.CoreCloneClone.clone h = ok { h with queue := q } ∧
+      q.contents = h.queue.contents := by
+  obtain ⟨q, queue, same⟩ := deque (a := core.clone.CloneGlobal) ids h.queue
+  have generators := vec (c := image.FlowGeneratorState.Insts.CoreCloneClone) (fun _ => rfl) h.generators
+  have stages := vec (c := core.option.Option.Insts.CoreCloneClone
+    image.CollectiveStage.Insts.CoreCloneClone) (option fun _ => rfl) h.stages
+  have receivers := vec tcp h.tcp_receivers
+  have dcqcn : Copies (BoxSlice.Insts.CoreCloneClone image.DcqcnReceiverState.Insts.CoreCloneClone
+    core.clone.CloneGlobal) := boxed (a := core.clone.CloneGlobal) fun _ => rfl
+  have roce : Copies (BoxSlice.Insts.CoreCloneClone image.RoceReceiverState.Insts.CoreCloneClone
+    core.clone.CloneGlobal) := boxed (a := core.clone.CloneGlobal) fun _ => rfl
+  have select : Copies (core.clone.CloneBox
+    roce_selective.HostSelectiveRoceState.Insts.CoreCloneClone) := selective
+  have pfc : Copies (core.clone.CloneBox image.HostPfcState.Insts.CoreCloneClone) := hostPfc
+  refine ⟨q, ?_, same⟩
+  simp [image.HostState.Insts.CoreCloneClone.clone, queue, generators, stages, receivers,
+    option dcqcn, option roce, option select, option pfc, option ids, lift,
+    event.LinkId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneBool.clone]
+
+theorem wrr (s : model.WrrSchedulerState) :
+    model.WrrSchedulerState.Insts.CoreCloneClone.clone s = ok s := by
+  have a := vec words s.weights
+  have b := vec words s.packets_sent_in_round
+  simp [model.WrrSchedulerState.Insts.CoreCloneClone.clone, a, b, lift, core.clone.impls.CloneU64.clone]
+
+theorem drr (s : model.DrrSchedulerState) :
+    model.DrrSchedulerState.Insts.CoreCloneClone.clone s = ok s := by
+  have a := vec words s.quanta_bytes
+  have b := vec words s.deficits_bytes
+  simp [model.DrrSchedulerState.Insts.CoreCloneClone.clone, a, b, lift, core.clone.impls.CloneU64.clone]
+
+theorem wfq {Tags Fraction : Type} {t : core.clone.Clone Tags} {f : core.clone.Clone Fraction}
+    (ht : Copies t) (hf : Copies f) : Copies (model.WfqSchedulerState.Insts.CoreCloneClone t f) := by
+  intro s
+  have a := vec words s.weights
+  have b := vec hf s.finish_times
+  have d := vec words s.active_packets
+  simp [model.WfqSchedulerState.Insts.CoreCloneClone.clone, a, b, d, ht, hf, lift,
+    core.clone.impls.CloneU64.clone]
+
+theorem scheduler {Fair : Type} {f : core.clone.Clone Fair} (hf : Copies f)
+    (s : model.SchedulerKind Fair) : model.SchedulerKind.Insts.CoreCloneClone.clone f s = ok s := by
+  have a := fun v => vec words v
+  cases s <;> simp [model.SchedulerKind.Insts.CoreCloneClone.clone, a, hf, drr, wrr]
+
+theorem ingress : Copies image.PfcIngressState.Insts.CoreCloneClone := by
+  intro s
+  simp [image.PfcIngressState.Insts.CoreCloneClone.clone, array words, array flags, lift,
+    event.LinkId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU32.clone]
+
+theorem control : Copies image.SwitchLinkControl.Insts.CoreCloneClone := by
+  intro s
+  have a := fun v => vec ingress v
+  have b := fun v => vec (c := image.CreditIngressState.Insts.CoreCloneClone) (fun _ => rfl) v
+  cases s with
+  | Pfc p =>
+    simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
+      image.PfcQueueState.Insts.CoreCloneClone.clone, a,
+      array controllers]
+  | Credit p =>
+    simp [image.SwitchLinkControl.Insts.CoreCloneClone.clone,
+      image.CreditQueueState.Insts.CoreCloneClone.clone, b,
+      option (c := image.CreditEgressState.Insts.CoreCloneClone) (fun _ => rfl)]
+
+/-- A cloned switch queue is the queue, up to the wrap point. -/
+theorem queue (q : image.SwitchQueueState) :
+    ∃ r, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok { q with queue := r } ∧
+      r.contents = q.queue.contents := by
+  obtain ⟨r, run, same⟩ := deque (a := core.clone.CloneGlobal) ids q.queue
+  have fair := scheduler (wfq (t := alloc.collections.btree.map.BTreeMap.Insts.CoreCloneClone _ _
+    global) (map (a := global) ids (ratio big)) (ratio big)) q.scheduler
+  refine ⟨r, ?_, same⟩
+  simp [image.SwitchQueueState.Insts.CoreCloneClone.clone, run, fair, option control, option ids,
+    option (c := event.LinkId.Insts.CoreCloneClone) (fun _ => rfl), lift,
+    model.DropMarkPolicy.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneBool.clone]
+
+end DispatchProof.Cloned
