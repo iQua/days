@@ -518,3 +518,78 @@ mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
   '        record::sourced(self, node.id, *reply)?;
         let port' \
   '        let port' ''
+# Data of RoCE, HPCC and DCQCN is recorded as delivered, and their feedback as feedback.
+mutate record-roce-data executor/src/scalar/host.rs RoceData.roce_data_does \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if self.observation_mode' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if self.observation_mode' ''
+mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.fed \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let mut rows = RoceRows {' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let mut rows = RoceRows {' ''
+mutate record-hpcc-data executor/src/scalar/host.rs HpccData.hpcc_data_does \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if let Some(reply) = step.feedback {' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if let Some(reply) = step.feedback {' ''
+mutate record-hpcc-ack executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (settled, int_wire_bytes) =' \
+  '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let (settled, int_wire_bytes) =' ''
+mutate record-selective-data executor/src/scalar/host.rs SelectiveData.selective_data_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if let Some(record) = record {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        if let Some(record) = record {' ''
+mutate record-selective-ack executor/src/scalar/host.rs SelectiveArrival.echo_settled \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let (outcome, token) =' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let (outcome, token) =' ''
+mutate record-dcqcn-data executor/src/scalar/host.rs DcqcnData.dcqcn_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        match cnp {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        match cnp {' ''
+# A packet that a switch drops is recorded as dropped.
+mutate record-drop executor/src/scalar/switch.rs SwitchArrive.bare_touched \
+  '                admission.choice,
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,' \
+  '                admission.choice,
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            true,' ''
+mutate record-drop-credit executor/src/scalar/switch.rs SwitchCreditArrival.credited_touched \
+  '                Some(action),
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,' \
+  '                Some(action),
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            true,' ''
