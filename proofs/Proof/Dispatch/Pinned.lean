@@ -60,13 +60,6 @@ theorem Binding.pinned (binding : Binding c d image body v) (link : CursorLinked
   ⟨binding.nodes, binding.stop, binding.slots, binding.protocol.pinned,
     Implements.pinned binding.handlers link⟩
 
-variable (ex : Execution c d image (pinned body cursor) v q before x y last final log frames after)
-
-include ex in
-include ex in
-include ex in
-include ex in
-include ex in
 /-- The production run of the pinned body from a binding of the
     cursor-free body. `Lawful.lean` takes the execution from here. -/
 theorem production_pinned (binding : Binding c d image body v)

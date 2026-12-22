@@ -604,12 +604,12 @@ handler bodies remains open.
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
 
-
    [Determinism.lean](Determinism.lean) shows why F2 and F3 cannot use
    the cursor-free `graph body`. Its reply carries the cursor and every
    child key records it, so `pins_cursor` makes determinism force one
    cursor per role input. `Loose.nondeterministic` is an emitting body
-   without the pin. [Pin.lean](Pin.lean) therefore runs the restriction `pinned body cursor`. Its graph is
+   without the pin. [Pin.lean](Pin.lean) therefore runs the restriction
+   `pinned body cursor`. Its graph is
    deterministic when the cursor-free body is `Determinate`, and its
    frames are transitions of the cursor-free body. [Pinned.lean](Pinned.lean) lifts
    `Protocol`, `Implements` and `Binding` to the pinned body given

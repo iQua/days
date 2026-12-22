@@ -142,7 +142,6 @@ results = [
   "DispatchProof.prepare",
   "DispatchProof.Plain.protocol",
   "DispatchProof.bind_handler",
-  "DispatchProof.Plain.private_choice",
   "DispatchProof.publication_space",
   "DispatchProof.assemble",
   "DispatchProof.execute_run",

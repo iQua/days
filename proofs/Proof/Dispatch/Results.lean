@@ -27,11 +27,8 @@ theorem barrier_ready (wf : MachineWellFormed image before) :
   simpa only [barrier, List.map_nil, List.append_nil] using owners n mem
 
 variable (ex : Execution c d image body v q before x y last final log frames after)
-    {finish : RoundState S} {drained : List Event} {bounds : BoundFamily}
+    {finish : RoundState S}
 
-include ex in
-include ex in
-include ex in
 include ex in
 /-- F3. The prepared start supplies the empty-outbox invariant. The
     other scheduler must itself have succeeded through the stop. -/
@@ -48,6 +45,4 @@ theorem Execution.rounds (det : TransitionDeterministic (graph body))
   exact run_result ex.protocol.laws det obs ex.start loop init
     (barrier_ready ex.start.machine) steps stop
 
-include ex in
-include ex in
 end DispatchProof
