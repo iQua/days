@@ -269,7 +269,7 @@ fn flow_rejections_keep_their_messages_and_precedence() {
     );
     assert_eq!(
         first_error(&base, |image| {
-            image.flows[notify].route = vec![LinkId(0)].into();
+            image.flows[notify].route = vec![LinkId(0)];
         }),
         format!("stage notify flow {id:?} must join two hosts with empty routes")
     );
