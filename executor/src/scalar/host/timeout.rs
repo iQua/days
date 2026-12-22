@@ -102,64 +102,74 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        let mut rows = RoceRows {
+            controller: None,
+            sender: None,
+        };
+        if !self.roce_expire(node, event, &mut rows, children)? {
+            self.retire_stale_timeout(event);
+        }
+        pfc::host::publish(
+            self.observation_mode == ObservationMode::Full,
+            rows.controller,
+            rows.sender,
+            &mut self.mechanism_transitions,
+        );
+        Ok(())
+    }
+
+    /// The timeout in its host's own state. Returns whether the timer was armed.
+    #[inline(always)]
+    fn roce_expire(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        rows: &mut RoceRows,
+        children: &mut Vec<Event>,
+    ) -> Result<bool, ExecutionError> {
         let flow = self.packet(event.payload)?.flow;
         let now = event.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
-        let descriptor = image_flow(self.image, flow)?;
-        let (timer_ns, tick_ns, record, dcqcn_transition) = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let position = index
-                .first_generator(flow)
-                .ok_or(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                })?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(ExecutionError::UnknownGenerator {
-                    node: node.id,
-                    flow,
-                });
-            };
-            if !qp::live_timeout(generator, &roce, event) {
-                // Only an imported timeout can arrive unarmed. Disarming a live timer removes its
-                // event in the same transition.
-                #[cfg(debug_assertions)]
-                debug_assert!(
-                    imported(&self.image.initial_events, event),
-                    "superseded RoCE retransmission timeout {:?} survived its disarm transition",
-                    event.key
-                );
-                return Ok(());
-            }
-            let before = pfc::host::snapshot(full, generator, &roce);
-            // A phase-1 transition: the controller instants at or before `now` apply before the
-            // restart settles the pacer's prediction. An armed timeout implies an
-            // incomplete pair.
-            let dcqcn_transition =
-                pfc::host::phase_one(event, flow, full, false, &mut roce.controller);
-            let update = qp::timeout(generator, &mut roce, flow, now, stop_time_ns);
-            let ((deadline, tick_ns), record) = pfc::host::respond(
-                event,
-                descriptor,
-                None,
-                position,
-                &mut state.generators,
-                state.pfc.as_deref_mut().map(|port| &mut port.pause_parked),
-                &roce,
-                before,
-                update,
-            )?;
-            (Some(deadline), tick_ns, record, dcqcn_transition)
+        let class = image_flow_priority(self.image, flow)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow,
         };
-        pfc::host::publish(
-            full,
-            dcqcn_transition,
-            record,
-            &mut self.mechanism_transitions,
-        );
-        self.emit_roce_timers(node, event, event.payload, tick_ns, timer_ns, children)
+        let (position, state) = match self.flow_source_mut(node, flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+            return Err(unknown);
+        };
+        if !qp::live_timeout(generator, &roce, event) {
+            return Ok(false);
+        }
+        let before = pfc::host::snapshot(full, generator, &roce);
+        // The controller instants at or before `now` apply before the restart settles the
+        // pacer's prediction. An armed timeout implies an incomplete pair.
+        rows.controller = pfc::host::phase_one(event, flow, full, false, &mut roce.controller);
+        let (deadline, tick_ns) = qp::timeout(generator, &mut roce, flow, now, stop_time_ns)?;
+        let tracked = state.pfc.is_some().then_some(position);
+        let (parked, record) =
+            pfc::Response::Timeout.finish(event, class, tracked, generator, &roce, before);
+        rows.sender = record;
+        if let Some(position) = parked {
+            unpark(state.pfc, class, position);
+        }
+        qp::timers(
+            node.id,
+            event,
+            event.payload,
+            tick_ns,
+            Some(deadline),
+            state.port.next_origin_seq,
+            children,
+        )?;
+        Ok(true)
     }
 
     /// An HPCC queue pair's retransmission timeout: Go-Back-N rewinds to `snd_una` without
