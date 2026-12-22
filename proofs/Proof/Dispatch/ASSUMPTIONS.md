@@ -715,9 +715,9 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, eight kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, twelve kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Eight are proved, on the shipped arm, for every host
+   the kinds together. Twelve are proved, on the shipped arm, for every host
    and for runs with and without HPCC and spraying (TCP acknowledgments
    only without spraying). The body `Answers` also states the effect on the timers of the sender's host
    (`FeedbackTimerEffect`). A case proves it for each call, because it needs
@@ -725,7 +725,7 @@ handler bodies remains open.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
    step of the whole arm: the packet and the state of the host choose its
    kind, so the step is a function (`hostReplies_once`). `arrivals` makes the
-   arm from the cases. Its parameter `rest` is the step of the packets that
+   arm from the cases, today without those of HPCC and of selective repeat. Its parameter `rest` is the step of the packets that
    have no case yet, and `Leftover` is their case.
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
@@ -753,10 +753,34 @@ handler bodies remains open.
      ACK or NACK, if there is one. The host keeps no selective receiver for
      the flow. The last two kinds share what an answer does to the host
      ([AnswerCase.lean](AnswerCase.lean)): its id is new, it joins the
-     queue, and it wakes the transmitter if the port is free. Not proved
-     yet for these two: that the state and the event fix the step, and that
-     it is the step of the protocol's specification.
-
+     queue, and it wakes the transmitter if the port is free.
+     [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and the
+     event fix both steps, and that they are those of the DCQCN and of the
+     RoCE specification (`dcqcn_data_spec`, `roce_data_spec`).
+   - *HPCC data* (`hpcc_data`, [HpccData.lean](HpccData.lean)): the receiver
+     runs the shipped `receive_data`. An answer takes the hops of the data
+     packet with it.
+   - *HPCC feedback* (`hpcc_feedback`, [HpccArrival.lean](HpccArrival.lean)):
+     the pair reacts with `scalar::hpcc::feedback` to the hops that the
+     packet brought. `brought_record` shows that these are the hops that
+     the run fixed for the packet.
+     [HpccLaws.lean](HpccLaws.lean) shows that the state and the event fix
+     both steps. `HpccReacts.spec` says that a pair with unacknowledged data
+     applies the controller of the HPCC specification. `hpcc_data_spec`
+     covers data that arrives in order.
+   - *Selective data* (`selective_data`, [SelectiveData.lean](SelectiveData.lean)):
+     RoCE data at a host that keeps a selective receiver for the flow. The
+     receiver runs the shipped `arrive` and `answer`. The answer is a
+     selective ACK.
+   - *Selective feedback* (`selective_feedback`,
+     [SelectiveArrival.lean](SelectiveArrival.lean)): a selective ACK or NACK.
+     The pair runs the shipped `feedback_ack` or `feedback_nack`, which
+     rewrites its two records ([SelectiveFeedback.lean](SelectiveFeedback.lean)).
+     The records of the other pairs stay (`records_kept`). With and without PFC and spraying.
+     [SelectiveLaws.lean](SelectiveLaws.lean) shows that the state and the
+     event fix both steps, and that they are those of the selective-repeat
+     specification: `selective_data_spec`, `selective_ack_spec` and
+     `selective_nack_spec`.
    - *TCP data* (`tcp_data`, [TcpArrival.lean](TcpArrival.lean)): the receiver
      runs the shipped `receive` and answers with one ACK. DCTCP and
      per-packet spraying may be on or off. `Acknowledges.refines`
@@ -788,15 +812,15 @@ handler bodies remains open.
      - `once`: the whole relation of the arm is a function. The final theorem
        needs this as well.
 
-   **Not proved yet:** all other packets: data of HPCC, feedback
-   of HPCC, selective RoCE, pause frames, credits and stage
+   **Not proved yet:** all other packets: pause frames, credits and stage
    messages. So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
-   - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
-     not give. Two are about the image: the state tables have the lengths of
-     the model image's, and the token of a queue pair is not a data packet.
-     The third (`unstaged`) is a limit of these proofs: no flow of the run is
+   - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
+     not give. Four are about the image: the state tables have the lengths of
+     the model image's, the token of a queue pair is not a data packet, for
+     RoCE and for HPCC, and no two senders of a host have the same flow.
+     The last one (`unstaged`) is a limit of these proofs: no flow of the run is
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
@@ -805,23 +829,34 @@ handler bodies remains open.
      no run of the engine is outside this, but the handler does not check it.
      `Counted` needs it: for a pair with a selective record that fact is
      about the record, which this handler does not write.
-   - `releases`, for RoCE feedback, plain feedback and CNPs: the call satisfies
-     `FeedbackTimerEffect`. This contains that the armed timers of the
-     LP are valid before the call (`senderTimersValid`), which no arm
-     proves yet. That the released timer is pending comes from
-     `InRun.released`.
+   - `once` and `armed`, for the kinds of feedback. `once` says that the
+     state and the event fix the step of the whole arm. Each kind has this
+     theorem already; the join of the kinds gives it for the arm. `armed`
+     says that the model image reads the armed timers of a host with
+     `armedTimers` ([Armed.lean](Armed.lean)). With both, the cases prove
+     `FeedbackTimerEffect` themselves (`feedback_effect`,
+     [TimerEffect.lean](TimerEffect.lean)): the reaction releases the timer
+     of its own flow or keeps it, it arms at most one new one, and it leaves
+     the timers of the other flows as they were.
+   - `timed`, for selective feedback: a pair that is not out of retries has a
+     timer if and only if data is in flight, and its timeout is not 0. This
+     is a part of `SenderInv`, the invariant of the specification
+     (`Timed.of`). It belongs into `Counted`, and the arms that write the
+     record have to keep it.
+   - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
+     `selective_ack_spec` and `selective_nack_spec` need a valid pair
+     (`InDomain`). The run does not supply these yet.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
      pair before the call. The run does not supply them yet.
    - `Bounded`, for RoCE feedback and RoCE data: a packet that `fits` starts
      and ends at packet boundaries of its flow. It becomes a part of the
      definition of `fits`.
-   - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
-     `roce::receive` keep packet boundaries. They are statements about these two
-     functions alone, and will be replaced by their proofs.
    - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
    - `sized`, for the same kinds: a packet with a new id `fits`.
+   - `roce_data_spec` needs a valid receiver before the call
+     (`validReceiverState`). The run does not supply this yet.
 
    **The arm `host_packet_arrival`, in runs without spraying and without
    Swift senders.** [ArrivalArm.lean](ArrivalArm.lean) proves `Arm`

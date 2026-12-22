@@ -71,7 +71,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   have data : (image.packetIdentity a.payload.val).kind = .data := by rw [packet]; simp [factsOf, kind', kindOf]
   obtain ⟨nodes, many, minted⟩ := does.minted
   have row := does.row
-  refine answered (SPRAY := SPRAY) (echoes := flow.dctcp) owned ids distinct listed returns sized run given buf held
+  refine answered (SPRAY := SPRAY) (hops := none) (echoes := flow.dctcp) owned ids distinct listed returns sized run given buf held
     rest' sync wf live mem owner rfl role ran' own call real.whole does.taken does.sent empty
     (by rw [data]; simp) (by unfold flowOf; rw [route]; rfl) here named
     { id := by rw [← own, ← many]; exact DispatchProof.made minted
@@ -79,7 +79,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
       mark := rfl
       kind := rfl
       flow := rfl }
-    (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (does.hears net) (by rw [row])
+    (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (does.hears net) (by change _ = _; rw [row])
     (fun s' after => includes (tcp_acknowledges does own brought' kind' route after))
     (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)
 

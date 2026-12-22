@@ -22,7 +22,7 @@ open TcpTimeout (sends)
 variable {sentBits : SentBits}
 
 /-- **The step of the source**, without a trace record. -/
-def Steps (net : image.SimulationImage) (a : Raw) (d : image.PacketDescriptor) (g : image.FlowGeneratorState)
+def SourceSteps (net : image.SimulationImage) (a : Raw) (d : image.PacketDescriptor) (g : image.FlowGeneratorState)
     (next sourced : U64) (o : Option Decision) (g' : image.FlowGeneratorState) (seq total : U64) : scalar.TickSource → Prop
   | .Compute => False
   | .Dcqcn => ∃ count t, count.val = net.nodes.val.length ∧ scalar.dcqcn.tick a.target count net.stop_time_ns false a d g next sourced none =
@@ -30,9 +30,9 @@ def Steps (net : image.SimulationImage) (a : Raw) (d : image.PacketDescriptor) (
   | .Rate => ∃ count t, count.val = net.nodes.val.length ∧ scalar.source.rate a.target count net.stop_time_ns a d g next sourced =
       ok (.Ok t, g', seq, total) ∧ o = t.map rateTick
 
-theorem Steps.once {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g1 g2 : image.FlowGeneratorState}
+theorem SourceSteps.once {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g1 g2 : image.FlowGeneratorState}
     {next sourced seq1 seq2 total1 total2 : U64} {o1 o2 : Option Decision} {source : scalar.TickSource}
-    (one : Steps net a d g next sourced o1 g1 seq1 total1 source) (two : Steps net a d g next sourced o2 g2 seq2 total2 source) :
+    (one : SourceSteps net a d g next sourced o1 g1 seq1 total1 source) (two : SourceSteps net a d g next sourced o2 g2 seq2 total2 source) :
     o1 = o2 ∧ g1 = g2 ∧ seq1 = seq2 ∧ total1 = total2 := by
   cases source with
   | Compute => exact one.elim
@@ -53,9 +53,9 @@ theorem Steps.once {net : image.SimulationImage} {a : Raw} {d : image.PacketDesc
     obtain ⟨rfl, rfl, rfl, rfl⟩ := this
     exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem Steps.stepped {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+theorem SourceSteps.stepped {net : image.SimulationImage} {a : Raw} {d : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
     {next sourced seq total : U64} {o : Option Decision} {source : scalar.TickSource}
-    (steps : Steps net a d g next sourced o g' seq total source) :
+    (steps : SourceSteps net a d g next sourced o g' seq total source) :
     ∃ count, count.val = net.nodes.val.length ∧ Stepped a.target count next seq sourced total d g g' o := by
   cases source with
   | Compute => exact steps.elim
@@ -72,7 +72,7 @@ def SourceTicks (d : image.PacketDescriptor) (k : Kept) (free : Bool) (a : Raw) 
     (b : Born) : Prop :=
   ∃ source position g o g' seq total,
     k.owned d.flow (some (source, position)) ∧ k.state.generators.val[position.val]? = some g ∧
-    Steps k.net a d g k.state.next_payload_seq k.state.sourced_packets o g' seq total source ∧
+    SourceSteps k.net a d g k.state.next_payload_seq k.state.sourced_packets o g' seq total source ∧
     own = (if (settled o).1 then some d else none) ∧
     b = ⟨{ k.state with
              generators := k.state.generators.set position g', next_payload_seq := seq, sourced_packets := total },
@@ -94,7 +94,7 @@ theorem SourceTicks.once {d : image.PacketDescriptor} {k : Kept} {free : Bool} {
 def Handled (x y : Rust) (t : scalar.HostTables) (node : image.NodeDescriptor) (a : Raw) (d : image.PacketDescriptor)
     (source : scalar.TickSource) (position : Usize) (look : Look) (before out : Children) : Prop :=
   ∃ z o, Hosted x z t node a d position look before out
-      (fun _ h g g' seq total => Steps x.image a d g h.next_payload_seq h.sourced_packets o g' seq total source) (settled o) ∧
+      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets o g' seq total source) (settled o) ∧
     SourceTick.Kept z y a d (settled o)
 
 theorem dcqcn_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
@@ -105,7 +105,7 @@ theorem dcqcn_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : ima
     Handled x y t node a d .Dcqcn position look before out := by
   have host : ∀ {z record tick}, scalar.host.TransitionState.dcqcn_tick x node a d position none before = ok (.Ok tick, z, record, out) →
       SourceTick.Inv z.packets ∧ Hosted x z t node a d position look before out
-        (fun _ h g g' seq total => Steps x.image a d g h.next_payload_seq h.sourced_packets (tick.map dcqcnTick) g' seq total .Dcqcn)
+        (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (tick.map dcqcnTick) g' seq total .Dcqcn)
         (settled (tick.map dcqcnTick)) := by
     intro z record tick ran
     obtain ⟨h, h', g, g', count, seq, total, port, hostAt, at', size, ⟨full, ticked⟩, went, stored, moved⟩ :=
@@ -141,7 +141,7 @@ theorem rate_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : imag
     rate_hosted whole table owner reads ran
   have inv' : SourceTick.Inv z.packets := by obtain ⟨_, rfl, _⟩ := moved; exact inv
   have hosted : Hosted x z t node a d position look before all
-      (fun _ h g g' seq total => Steps x.image a d g h.next_payload_seq h.sourced_packets (tick.map rateTick) g' seq total .Rate)
+      (fun _ h g g' seq total => SourceSteps x.image a d g h.next_payload_seq h.sourced_packets (tick.map rateTick) g' seq total .Rate)
       (settled (tick.map rateTick)) :=
     ⟨h, h', g, g', count, seq, total, port, hostAt, at', size, ⟨count, tick, size, by rw [← owner]; exact ticked, rfl⟩, went, stored, moved⟩
   cases tick with
