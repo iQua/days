@@ -1,10 +1,10 @@
-import Proof.Dispatch.Flat
+import Proof.Dispatch.Loaded
 import Proof.Dispatch.PairSpares
 import Proof.Dispatch.TcpTimeoutArm
 
 /-! # The host timeout in the assembly
 
-`retransmission` gives the arm for a run without spraying and Swift: one body, `Timeout`,
+`retransmission` gives the arm for a run without Swift (`Loaded`): one body, `Timeout`,
 for Go-back-N, selective repeat, HPCC and TCP. `Timing` lists what it still needs. -/
 
 namespace DispatchProof.Assembly
@@ -14,9 +14,12 @@ open Model Completion SwitchArm HostArm Alarm
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
-/-- **What the host timeout still needs.** `plain` says for which runs the arm is proved. -/
+/-- **What the host timeout still needs.** -/
 structure Timing (r : Setting HeapT M A Y) : Prop where
-  plain : Flat r
+  /-- With HPCC no host has selective records. -/
+  apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
+  /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
+  sprayer : Sprayer r.SPRAY r.net
   /-- A new packet has a size that the validator's channel check covers. -/
   sized : ∀ t, Edges.Fits r.net t → r.fits t
 
@@ -31,8 +34,8 @@ theorem retransmission {m : Machine r} {choice : Choice Rows} (s : MachineState 
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
   have calls : Routes r.d .HostRetransmissionTimeout
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout r.HPCC r.SPRAY) := Into.timeout m.enters
-  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) o.plain.apart listed any_spares
-    (by rw [o.plain.spray]; exact .off) (fun there => has_table (still there).form) given.one
+  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) o.apart listed any_spares
+    o.sprayer (fun there => has_table (still there).form) given.one
     given.small (fun there => given.filled (still there))
     (fun there => mapped.sender listed (still there)) o.sized run m.buffer rfl rfl
 

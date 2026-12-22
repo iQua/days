@@ -10,12 +10,11 @@ returned the state `x`, and the driver returned from its loop. Then the run is a
 the model with the bodies of the nine arms, and these bodies are lawful, so F1 to F5
 ([Lawful.lean](Lawful.lean)) hold for it. `HPCC` and `SPRAY` are the flags of the driver
 (`image_has_hpcc`, and whether the image has a spray plan). Each may be on or off, but not both on:
-the pacing arm does not cover a run with HPCC and spraying.
+the pacing timer and the HPCC arrivals do not cover a run with both.
 
 The theorem covers all transports except Swift, collectives whose stages use any of them, TCP
 included, the five disciplines, PFC and credits. It does not cover Swift, a driver that returns an
-error, and termination. For a run with spraying two arms are still open: the remote arrival at a host
-and the timeout. The premise `unproved` names them, and the image has no TCP sender.
+error, and termination.
 
 The premises are in three groups. `Approved` has the checks of the validator, `Driven` the
 driver and its tables, and the rest is the contract of the event queue and of the memory. -/
@@ -46,9 +45,9 @@ noncomputable def first (HPCC SPRAY : Bool) (c : Containers HeapT M A) (d : Driv
 /-- **What the validator checked**, beside `Passed`, which here is about the paths that the image stores.
     `separate` is about the pairs with selective records. A run with HPCC has no selective records (`apart`), and
     only such a run has timer tokens of HPCC (`ticks`). The driver sprays exactly the images with a spray plan
-    (`moded`). No image has HPCC and a spray plan (`alone`), and in a sprayed image a RoCE sender without a selective
-    record has no sprayed flow (`recovers`). Three fields are limits of the theorem: `alone`, no Swift, and no TCP
-    sender in a sprayed image. -/
+    (`moded`). A sprayed image has no Go-back-N pair (`selecting`), and its engine finds the
+    selective record of each sender with a sprayed flow (`recovers`). Two fields are limits of the theorem: `ticks` leaves
+    out Swift, whose pairs have timer tokens of their own, and `alone` leaves out HPCC with spraying. -/
 structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (imagePath im) where
   bound : Bound im
   paced : Paced im
@@ -60,18 +59,16 @@ structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (im
   spraying : Sprayable im
   alone : HPCC = true → SPRAY = false
   recovers : SPRAY = true → HostArm.Recovers im
-  swift : HostArm.Swiftless im
-  sources : SPRAY = true → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ u, g.kind ≠ .Tcp u
+  selecting : SPRAY = true → HostArm.Selecting im
 
 /-- **An image without a spray plan** needs only what the theorem asked before it covered spraying. -/
 theorem Approved.unsprayed {HPCC : Bool} {im : Image} (passed : Passed im fun _ => none) (off : im.spray = none)
     (bound : Bound im) (paced : Paced im) (flowing : Flowing im) (separate : Edges.Separate im)
     (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
-    (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind)
-    (swift : HostArm.Swiftless im) : Approved HPCC false im :=
+    (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) : Approved HPCC false im :=
   { imagePath_off off ▸ passed with
-    bound, paced, flowing, separate, apart, ticks, swift, moded := by simp [off], spraying := .off off, alone := fun _ => rfl
-    recovers := fun on => (Bool.false_ne_true on).elim, sources := fun on => (Bool.false_ne_true on).elim }
+    bound, paced, flowing, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl
+    recovers := fun on => (Bool.false_ne_true on).elim, selecting := fun on => (Bool.false_ne_true on).elim }
 
 variable {HPCC SPRAY : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
@@ -107,13 +104,10 @@ theorem Approved.arms (p : Approved HPCC SPRAY im)
     (o : Driven (first HPCC SPRAY c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
     (linking : Linking HPCC im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
-    (staging : Staging im t.channels.notifies.marked) (m : Machine (first HPCC SPRAY c d sides im x log).setting)
-    (unproved : SPRAY = true → Unproved m) : Open m t :=
-  have plain := fun (off : SPRAY = false) => (⟨off, p.swift, p.apart⟩ : Flat (first HPCC SPRAY c d sides im x log).setting)
+    (staging : Staging im t.channels.notifies.marked) (m : Machine (first HPCC SPRAY c d sides im x log).setting) : Open m t :=
   have passed := p.passed start o
   have inner := p.decoding start o
-  have moded := fun (on : SPRAY = true) => (show im.spray.isSome = true by rw [← p.moded]; exact on)
-  have charted := fun (_ : SPRAY = true) plan (is : im.spray = some plan) => (p.spraying.woven plan is).charted
+  have sprayer : Sprayer SPRAY im := ⟨fun on => p.moded ▸ on, fun _ plan is => (p.spraying.woven plan is).charted⟩
   { declared := Launch.declared
     mapped := Decoding.mapped (l := first HPCC SPRAY c d sides im x log) inner p.toPassed.placed
     covered := Launch.covered (l := first HPCC SPRAY c d sides im x log) p.moded p.spraying p.toPassed start rfl o.tabled ledger walks
@@ -121,22 +115,17 @@ theorem Approved.arms (p : Approved HPCC SPRAY im)
     accepted := Passed.accepted (l := first HPCC SPRAY c d sides im x log) p.toPassed start p.toPassed.single
     tokens := Launch.loaded (l := first HPCC SPRAY c d sides im x log) start rfl p.ticks
     staffed := staging.staffed
-    packetArrival := ⟨p.swift, moded, charted, p.sources, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := fun off => ⟨plain off, runImage_armed, p.bound.controlled, p.toPassed.pinned (l := first HPCC SPRAY c d sides im x log), p.separate, staging.timers,
+    packetArrival := ⟨sprayer, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
+    remoteArrival := ⟨p.alone, p.selecting, sprayer, runImage_armed, p.bound.controlled, p.toPassed.pinned (l := first HPCC SPRAY c d sides im x log), p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨p.moded.symm, rfl, frame_fits im⟩
     switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC SPRAY c d sides im x log) linking⟩
-    timeout := fun off => ⟨plain off, fun _ fits => fits⟩
-    pacing := ⟨p.swift, p.apart, p.alone, p.recovers, fun on s mem _ g _ _ at' _ => p.sources on s mem g (List.mem_of_getElem? at') _,
-      moded, charted, Launch.ways (l := first HPCC SPRAY c d sides im x log) passed o.tabled channels
+    timeout := ⟨p.apart, sprayer, fun _ fits => fits⟩
+    pacing := ⟨p.apart, p.alone, p.recovers, sprayer, Launch.ways (l := first HPCC SPRAY c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first HPCC SPRAY c d sides im x log) passed start inner).1.1
-      (Passed.facts (l := first HPCC SPRAY c d sides im x log) passed start inner) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩
-    unproved := unproved }
+      (Passed.facts (l := first HPCC SPRAY c d sides im x log) passed start inner) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 
 /-- **The run of the shipped driver**, for an accepted image without Swift.
-
-`unproved` names the arms that are not proved yet for a run with spraying: the remote arrival at a
-host and the retransmission timeout. Without spraying it is empty.
 
 It is about the events and the state: hosts, switches, queues, packets and new events. It says
 nothing about the engine's summary counters, retained descriptors and arrival, departure and
@@ -149,7 +138,6 @@ theorem first_run (p : Approved HPCC SPRAY im)
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
     (linking : Linking HPCC im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked)
-    (unproved : SPRAY = true → ∀ m : Machine (first HPCC SPRAY c d sides im x log).setting, Unproved m)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first HPCC SPRAY c d sides im x log).setting.image q)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
@@ -164,6 +152,6 @@ theorem first_run (p : Approved HPCC SPRAY im)
   have machine := Passed.machine (l := first HPCC SPRAY c d sides im x log) passed start inner
   obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC SPRAY c d sides im x log) passed start inner p.paced p.flowing
     (Passed.ported (l := first HPCC SPRAY c d sides im x log) passed start inner linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ledger walks linking channels staging machine fun on => unproved on machine).assembled whole⟩
+  exact ⟨_, init, (p.arms start o ledger walks linking channels staging machine).assembled whole⟩
 
 end DispatchProof.Start

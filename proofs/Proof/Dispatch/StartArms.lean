@@ -1,4 +1,4 @@
-import Proof.Dispatch.Flat
+import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
 import Proof.Dispatch.Restart
 import Proof.Dispatch.Setup

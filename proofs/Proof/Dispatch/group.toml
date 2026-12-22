@@ -166,7 +166,7 @@ imports = [
   "Proof.Dispatch.Open",
   "Proof.Dispatch.Mapped",
   "Proof.Dispatch.TimeoutOpen",
-  "Proof.Dispatch.Flat",
+  "Proof.Dispatch.Loaded",
   "Proof.Dispatch.HpccTick",
   "Proof.Dispatch.PacingOpen",
   "Proof.Dispatch.SelectiveSpares",

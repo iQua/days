@@ -7,9 +7,8 @@ the requested cut, under the contracts below. The public statement
 and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
 nine handler bodies for a run without Swift
 (`first_run`). HPCC may be on or off, and the stages of a collective may use any
-of the transports, TCP included. All nine bodies are proved for runs without
-spraying. For a run with spraying seven are proved, and the theorem names the other two
-(`Unproved`): the remote arrival at a host and the timeout.
+of the transports, TCP included. A run may spray its packets if its image has no
+HPCC and no Go-back-N pair.
 
 ## What the proof constructs
 
@@ -245,10 +244,9 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
   data of a flow starts at its sender's host.
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
-  It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
-  Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
+  It is proved for runs without Swift, with or without HPCC and spraying. A run with HPCC has no selective records (`apart`;
   `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
-  (`Loaded`, from `Launch.loaded`). The hosts are in one table in every run (`has_table`), with two more
+  (`Loaded`, [Loaded.lean](Loaded.lean), from `Launch.loaded`). The hosts are in one table in every run (`has_table`), with two more
   lists in a run with Swift. This is a fact of the run (`Still.form`): each write of a host keeps the
   form of the store together with the stage indices (`layout`).
   *With spraying* the segment that is sent again has a new id, and the sprayer chooses a new path for it.
@@ -513,7 +511,7 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
-   images.
+   images. The same holds for `recovers` and `selecting`.
 
    **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
    what the Swift arms of a host ask of the first state.
@@ -1526,7 +1524,7 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    `new` returned to the return of the loop. It gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
    F1 to F5 hold for this run. Each of the flags `HPCC` and `SPRAY` of the driver may be on or off, but not both on
-   (`alone`): the pacing arm does not cover such a run (`separate`). This is a limit of
+   (`alone`): the pacing timer and the HPCC arrivals do not cover such a run. This is a limit of
    the theorem. The compiler sprays no HPCC flow, and no configuration in the repository has both.
    The validator has no check of its own for it. So the
    theorem covers all transports except Swift, the five disciplines, PFC and
@@ -1537,15 +1535,11 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
      Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
      selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
      run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-     Four are about spraying. `moded`: the driver sprays exactly the images with a
-     spray plan. `spraying`: `Sprayable`, see above. Two more are premises of the
-     pacing arm, see there: `alone` (no image has HPCC and a spray plan) and `recovers`.
-   - *Open for runs with spraying:* `unproved` names the two arms that are proved
-     only without spraying: the remote arrival at a host and the timeout
-     (`Unproved`, [Open.lean](Open.lean)). It says only that each call in the run is a
-     step of the body; that the two bodies are lawful is proved. Without spraying
-     this premise is empty.
-   - *The limits:* no Swift, and no TCP sender in a sprayed image (`sources`). The theorem says nothing about a driver
+     Five are about spraying. `moded`: the driver sprays exactly the images with a
+     spray plan. `spraying`: `Sprayable`, see above. Three more are premises
+     of the arms: `alone` (no image has HPCC and a spray plan), `recovers`, and
+     `selecting` (a sprayed image has no Go-back-N pair, [Selecting.lean](Selecting.lean)).
+   - *The limits:* no Swift (`ticks`), and no HPCC with spraying (`alone`). The theorem says nothing about a driver
      that returns an error, and it does not say that the driver returns.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
      `Driven.ops` says that the driver uses the shipped dispatcher, with the flags of
@@ -1559,10 +1553,8 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
    all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
-   and `switch_remote_arrival` hold for every run. `host_packet_arrival`
-   and `host_pacing_timer` hold for every run without Swift. `host_remote_arrival` and
-   `host_retransmission_timeout` hold for the runs of `Flat` (without Swift and spraying),
-   with HPCC on or off. `Open` has the
+   and `switch_remote_arrival` hold for every run. The other host arms hold for every run
+   without Swift, with HPCC or spraying on, or neither. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
@@ -1590,8 +1582,8 @@ spraying. For a run with spraying seven are proved, and the theorem names the ot
    - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says
      that a stage message has a channel of its own (`ways`) and that the timer of a
      compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the
-     validator's check). For a run with spraying it also has the five premises of
-     the arm (`separate`, `recovers`, `lane`, `moded`, `charted`).
+     validator's check). For a run with spraying it also has three
+     premises (`alone`, `recovers`, `sprayer`).
    - *Stages:* `Open.staffed` says that a compute stage has a constant source.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
