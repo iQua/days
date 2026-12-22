@@ -102,6 +102,8 @@ imports = [
   "Proof.Dispatch.StageArrival",
   "Proof.Dispatch.StageLaws",
   "Proof.Dispatch.StageCourse",
+  "Proof.Dispatch.StageIndex",
+  "Proof.Dispatch.StageIndexed",
   "Proof.Dispatch.RemoteOpen",
 ]
 checks = [
@@ -782,4 +784,14 @@ results = [
   "DispatchProof.HostArm.Tallies.other",
   "DispatchProof.HostArm.notice_spec",
   "DispatchProof.Assembly.Mapped.opener",
+  "DispatchProof.HostArm.built_indexed",
+  "DispatchProof.HostArm.counted_indexed",
+  "DispatchProof.HostArm.completed_indexed",
+  "DispatchProof.HostArm.Openings.indexed",
+  "DispatchProof.HostArm.waiters_named",
+  "DispatchProof.HostArm.named_mem",
+  "DispatchProof.HostArm.named_once",
+  "DispatchProof.HostArm.counted_stage",
+  "DispatchProof.HostArm.ready_first",
+  "DispatchProof.HostArm.Openings.exhausted",
 ]

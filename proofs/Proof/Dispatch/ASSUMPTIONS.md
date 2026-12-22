@@ -857,11 +857,23 @@ handler bodies remains open.
      says (`opened_spec`).
      - *Limit:* the case (`Notifies`) covers hosts whose stages have no
        TCP sender. The start of a TCP stage is not in `Openings`.
-     - *The index:* the theorem speaks of the stages that the index names
-       for the flow (`waiters`) and of the set of ready stages in the
-       index. That the index agrees with the stage records at the start
-       and stays so is not proved here. `Tallies.stage` takes as a premise
-       that the index names no stage twice.
+     - *The index:* the case speaks of the stages that the index names for
+       the flow (`waiters`) and of the set of ready stages in the index.
+       [StageIndexed.lean](StageIndexed.lean) proves about each call alone
+       that the index agrees with the stage records (`StageIndexed`): the
+       index that a run starts with does (`built_indexed`), and a delivery,
+       a completion and the starts of an event keep it (`counted_indexed`,
+       `completed_indexed`, `Openings.indexed`). With it a message counts at
+       exactly the stages that list the flow among their inputs
+       (`counted_stage`), a search returns the first stage that can start
+       (`ready_first`), and none is left after the starts
+       (`Openings.exhausted`).
+       *Open:* the facts of a run (`Still`) do not carry the agreement, so
+       the case does not use it yet. `counted_stage` and `Tallies.stage` also
+       take as a premise that no stage lists a flow twice, which the
+       validator checks and no theorem here derives.
+     - `nodes`, `small`: the two images have the same number of nodes, and
+       each node id is below it. `sized`: a packet that the call makes fits.
      - `starts`: data and stage messages start at the host that sends their
        flow. `Mapped.opener` ([StageCourse.lean](StageCourse.lean)) gives it.
      - `Tokens` and `OneSender`: facts about the image, as below. The case
