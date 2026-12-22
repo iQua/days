@@ -280,11 +280,38 @@ theorem decodes_plain {SPRAY : Bool} {q : Packet} (plain : (SPRAY && sprays x.im
       simp [read, plain]
   · simp [data]
 
-/-- **Each waiting packet of a sprayed flow has its choice**, and the engine decodes it
-    (`validate_live_packet_choices`). -/
+/-- **Each packet of a sprayed flow that waits or is on a link has its choice**, and the engine
+    decodes it (`validate_live_packet_choices`). -/
 def Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop :=
-  ∀ d ∈ im.nodes.val, ∀ q ∈ im.initial_packets.val, (q.id.val, true) ∈ heldAt im d →
+  ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, (q.id.val, true) ∈ heldAt im d) ∨
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) →
     (SPRAY && sprays im q) = true → ∃ path, decodes SPRAY x q = ok (some path)
+
+/-- A packet that is not sprayed, or whose path the engine decodes, has its path. -/
+theorem Starts.path {SPRAY : Bool} (start : Starts im mode x) {p : Nat} {e : StoreSpec.Entry Packet}
+    (stored : SwitchArm.packets x p = some e)
+    (decoded : (SPRAY && sprays im e.descriptor) = true → ∃ path, decodes SPRAY x e.descriptor = ok (some path)) :
+    chosenPath SPRAY x p ≠ none := by
+  unfold chosenPath
+  rw [stored, Option.bind_some]
+  cases plan : SPRAY && sprays im e.descriptor with
+  | true =>
+    obtain ⟨path, run⟩ := decoded plan
+    simp [run]
+  | false =>
+    have plain : (SPRAY && sprays x.image e.descriptor) = false := by rw [start.image]; exact plan
+    simp [decodes_plain plain, plain]
+
+/-- **`Stage.start`'s `arrived`**: a packet that is on a link at the start has its path. -/
+theorem Starts.arrived {SPRAY : Bool} {course : Course} (start : Starts im mode x) (positions : Positions im course)
+    (decoded : Decodes SPRAY im x) {e : event.Event} (mem : e ∈ im.initial_events.val) (is : e.kind = .RemoteArrival) :
+    chosenPath SPRAY x e.payload.val ≠ none := by
+  obtain ⟨q, own, id⟩ := positions.known _ (.inr ⟨e, mem, .inl is, rfl⟩)
+  have id : q.id = e.payload := UScalar.eq_of_val_eq id
+  obtain ⟨f, stored, eq⟩ := start.stored (placed_import own (id ▸ brought_placed mem (.inl is)))
+  rw [id] at stored
+  subst eq
+  exact start.path stored (decoded _ own (.inr ⟨e, mem, is, id.symm⟩))
 
 section Machine
 
@@ -306,16 +333,7 @@ theorem Starts.waits {SPRAY : Bool} (start : Starts im mode x) (h : Imports bits
   obtain ⟨q, mem, rfl, lane, _⟩ := stands.holds outside ends md own
   obtain ⟨e, stored, rfl⟩ := start.stored (placed_import mem (held_placed own))
   replace stored : SwitchArm.packets x e.descriptor.id.val = some e := stored
-  refine ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, ?_⟩
-  unfold chosenPath
-  rw [stored, Option.bind_some]
-  cases plan : SPRAY && sprays im e.descriptor with
-  | true =>
-    obtain ⟨path, run⟩ := decoded d md _ mem own plan
-    simp [run]
-  | false =>
-    have plain : (SPRAY && sprays x.image e.descriptor) = false := by rw [start.image]; exact plan
-    simp [decodes_plain plain, plain]
+  exact ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, start.path stored (decoded _ mem (.inl ⟨d, md, own⟩))⟩
 
 end Machine
 

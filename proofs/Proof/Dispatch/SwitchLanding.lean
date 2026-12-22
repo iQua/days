@@ -552,7 +552,12 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         simp [content, now]
       carries := fun c inside timer => by
         have := timer.1
-        rcases body.untimed inside with k | k <;> rw [k] at this <;> cases this }
+        rcases body.untimed inside with k | k <;> rw [k] at this <;> cases this
+      flies := fun c inside is => by
+        obtain ⟨c, there, rfl⟩ := List.mem_map.mp inside
+        rcases first' c there with woken | first
+        · have := woken.wire.1; rw [is] at this; cases this
+        · exact .inr first.lane }
   refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []

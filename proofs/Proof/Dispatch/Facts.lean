@@ -934,7 +934,8 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
       Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
     (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
-    (untimed : ∀ c ∈ r.children, ¬Books image c) :
+    (untimed : ∀ c ∈ r.children, ¬Books image c)
+    (flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -952,5 +953,6 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   content := shows
   sends := sends
   carries c inside books := absurd books (untimed c inside)
+  flies c inside kind := .inl (flies c inside kind)
 
 end DispatchProof.SwitchArm
