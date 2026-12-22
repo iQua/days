@@ -82,6 +82,12 @@ def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
   let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
   ok (!same)
 
+/-- The caller writes through the borrow. It cannot add or remove the value. -/
+def core.option.Option.as_mut (o : Option T) : Result (Option T × (Option T → Option T)) :=
+  match o with
+  | none => ok (none, fun _ => none)
+  | some x => ok (some x, fun back => some (back.getD x))
+
 def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
 
 /-- Insert before the first strictly greater element. -/
