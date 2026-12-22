@@ -105,6 +105,8 @@ structure Unused (x : State) : Prop where
   tcp : x.tcp_transitions.val = []
   aqm : x.aqm_transitions.val = []
   mechanisms : x.mechanism_transitions.val = []
+  observed : x.observed_packets.entries = []
+  summary : Trace.summary (QueueRecord.totalsOf x.summary) = .zero
 
 /-- What both constructors return: the image, the mode, a packet table that
     starts `packets` with `sends` in transmission, and an unused state. -/

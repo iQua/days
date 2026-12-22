@@ -107,7 +107,8 @@ noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
   Model.buffer r.d fun {y prev out z} run => by
     rw [m.takes] at run
     obtain ⟨rfl, handed⟩ := Into.take run
-    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y, fun _ => Iff.rfl⟩
+    exact ⟨handed, rfl, rfl, rfl, m.keeps_emptied y,
+      fun _ => ⟨fun h => ⟨h.same, h.marks, h.serves⟩, fun h => ⟨h.same, h.marks, h.serves⟩⟩⟩
 
 end Machine
 

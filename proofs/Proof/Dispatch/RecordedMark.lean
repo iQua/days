@@ -22,6 +22,17 @@ private theorem absent {k : Nat} {xs : List PacketDescriptor} (above : ∀ x ∈
     rw [lookup, if_neg (Nat.ne_of_lt (above x (by simp)))]
     exact ih fun y mem => above y (List.mem_cons_of_mem x mem)
 
+/-- A record that is found has the id. -/
+theorem found {k : Nat} {xs : List PacketDescriptor} {q : PacketDescriptor} (look : lookup k xs = some q) :
+    q ∈ xs ∧ q.id = k := by
+  induction xs with
+  | nil => cases look
+  | cons x xs ih =>
+    rw [lookup] at look
+    split at look
+    · next here => obtain rfl := Option.some.inj look; exact ⟨by simp, here.symm⟩
+    · exact ⟨List.mem_cons_of_mem x (ih look).1, (ih look).2⟩
+
 /-- The records have the packet `k`, with a mark. -/
 def Marked (xs : List PacketDescriptor) (k : Nat) : Prop :=
   ∃ q, lookup k xs = some q ∧ q.ecnMarked = true

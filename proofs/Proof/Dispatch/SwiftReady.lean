@@ -30,11 +30,11 @@ theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Ent
   | none =>
     intro stamp
     obtain rfl : y = x1 := stamp
-    exact ⟨⟨_, _, rfl⟩, store, by funext q; simp⟩
+    exact ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩
   | some first =>
     intro stamp
-    obtain ⟨alone, kept, e, stored, table⟩ := stamp_left store stamp
-    refine ⟨alone, kept, ?_⟩
+    obtain ⟨alone, kept, e, stored, table, noted⟩ := stamp_left store stamp
+    refine ⟨alone, kept, ?_, .inr ⟨_, e, rfl, stored, noted⟩⟩
     rw [table]
     funext q
     by_cases here : q = first.payload.val

@@ -115,7 +115,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   `Sees` says that the engine has recorded what the model has: the summary
   counters in every mode and, in Full observation, the packets, the arrivals
   and the departures. If the entries of a call are those of its event in the
-  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). The rows of
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). It holds
+  when a run starts, with nothing recorded (`Starts.reports`). The rows of
   the schedulers, of the ECN queues and of the transports are left out, because
   the model has none.
 
@@ -1459,13 +1460,16 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      It does not say that the summary counters, the retained packets, the
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
-     its event records. The table `recording` ([Binding.lean](Binding.lean)) says for
-     which handlers this is proved. **Six are done:** `host_packet_arrival`,
-     `host_pacing_timer` and `host_retransmission_timeout` (each packet that
-     joins the queue is injected once, in order, and nothing else is
-     recorded), `host_tx_complete`, `switch_tx_ready` and
-     `switch_tx_complete`. **Three are open:** `host_tx_ready`,
+     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
+     line for each handler for which this is proved. **Seven are done:**
+     `host_packet_arrival`, `host_pacing_timer` and `host_retransmission_timeout`
+     (each packet that joins the queue is injected once, in order, and
+     nothing else is recorded), `host_tx_ready`, `host_tx_complete`,
+     `switch_tx_ready` and `switch_tx_complete`. **Two are open:**
      `host_remote_arrival` and `switch_remote_arrival`.
+     The relation `Reports` ([SwitchState.lean](SwitchState.lean)) also keeps the CE bits: on a link
+     without propagation delay the next switch can set the bit before the completion
+     runs, and Rust then records the packet with it. The record has the bit already.
      The bodies state what their events record. At an arrival at a host
      `Plan.ends` says how the packet ends. The record is proved for plain
      data and feedback, for congestion notifications and for TCP. A pause
