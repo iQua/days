@@ -426,7 +426,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
     intro p inside; simpa using inside
   refine
     { old := by rw [table]; exact stateAt
-      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := ⟨rfl, rfl, by rw [table]; rfl⟩
+      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, by rw [table]; rfl⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
       mine := ?mine
@@ -465,7 +465,8 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
   case wake =>
     rw [eqN]
     refine went.pending.trans ?_
-    cases emitted <;> simp [joining, own, SourceTick.view, SourceTick.idle]
+    rw [show ops = _ from rfl, List.any_append, waking_next, waking_ready]
+    cases emitted <;> simp [own, SourceTick.view, SourceTick.idle]
   case cursor =>
     rw [eqN]
     change port.next_origin_seq.val = _
@@ -629,7 +630,7 @@ theorem quiet_turn {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : im
   index := rfl
   other := ⟨rfl, rfl, rfl, rfl⟩
   tables := ⟨rfl, rfl⟩
-  calm := ⟨rfl, rfl, rfl⟩
+  calm := Calm.wrote ⟨rfl, rfl, rfl⟩ rfl
   erased := rfl
   flows := rfl
   line := rfl

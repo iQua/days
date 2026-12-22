@@ -179,7 +179,7 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
       rw [(fresh d data).2.1, StoreSpec.Map.put, ite_eq_right]
       rintro rfl; exact old (by simp [data])
   refine
-    { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := ⟨rfl, rfl, congrArg Prod.snd indexed⟩
+    { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd indexed⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := rfl, departed := rfl, records := records
       sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
       mine := fun d is => by cases is
@@ -220,7 +220,8 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
       rfl
   case wake =>
     refine port'.2.trans ?_
-    cases step.data <;> simp [joining]
+    rw [show ops = _ from rfl, List.any_append, waking_timers, waking_ready]
+    cases step.data <;> simp [SourceTick.view, SourceTick.idle]
   case brings =>
     intro j later
     rw [List.filterMap_eq_nil_iff]
