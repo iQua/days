@@ -2,12 +2,15 @@ import Proof.Dispatch.Accepted
 import Proof.Dispatch.Assembly
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.SwitchRemote
+import Proof.Dispatch.SwitchSelect
 
 /-! # The two switch handlers in one run
 
-[SwitchFirm.lean](SwitchFirm.lean) proves `switch_tx_ready` for any storage, and
-[SwitchRemote.lean](SwitchRemote.lean) `switch_remote_arrival`. Here they are arms of a run. `Setting.port` is the transmit port of the run: `hostPort` at a host and
-`gated` at a switch, so both ready arms have one `choice`. -/
+[SwitchSelect.lean](SwitchSelect.lean) proves `switch_tx_ready` for any storage, and
+[SwitchRemote.lean](SwitchRemote.lean) `switch_remote_arrival`. Here they are arms of a run.
+`Setting.port` is the transmit port of the run: `hostPort` at a host and `gated` at a switch,
+so both ready arms have one `choice`. At a switch it names the packet by the specification of
+the discipline (`disciplined`), and F4 says that this packet leaves. -/
 
 namespace DispatchProof.Assembly
 
@@ -25,7 +28,7 @@ def closed : Port (Role HostArm.Kept) where
 
 /-- The switch ports of a run without HPCC. `host` is the host part of the port. -/
 noncomputable abbrev gated (values : Values) (host : Port (Role HostArm.Kept)) : Port (Role HostArm.Kept) :=
-  switchPort (pathsOf values.chosen) (switched (pathsOf values.chosen)) host
+  switchPort (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=

@@ -562,11 +562,11 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
     · rw [show (openHeads via).start kept seen i parent = _ from eq] at one0 ⊢
       refine ⟨fun d mem => ?_, fun _ no => by cases no⟩
       obtain ⟨_, _, rest⟩ := descriptors_named named
-      exact (lines q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
+      exact (lines.classes q0 p0 one0 which0).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem))
     · rw [show (openHeads via).start kept seen i parent = _ from eq]
       have picks : (firstOpen kept.net p.paused_by_controller seen).map queue.idxOf = some i := by
         simpa only [openHeads, one, which, Option.bind_some] using picks
-      refine lined_start (lines q p one which) unique named picks short spent fun d' is => ?_
+      refine lined_start (lines.classes q p one which) unique named picks short spent fun d' is => ?_
       rw [here] at is
       obtain rfl := Option.some.inj is
       exact lane_class class'

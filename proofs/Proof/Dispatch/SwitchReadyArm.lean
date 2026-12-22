@@ -224,7 +224,7 @@ structure Starts (policy : Policy) (good : Kept → Prop) : Prop where
   wires : ∀ {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event},
     good kept → HostArm.wiresOf (policy.start kept seen i parent).queues = HostArm.wiresOf kept.queues
   classes : ∀ {kept : Kept} {queue : List Nat} {seen : List Seen} {i : Nat} {parent : event.Event}
-    {cursor : Nat} {later : U64}, good kept → Classes kept cursor seen → queue.Nodup →
+    {cursor : Nat} {later : U64}, good kept → Lines kept cursor seen → queue.Nodup →
     seen.map (fun x => x.map fun y => y.2.id.val) = queue.map some →
     policy.pick kept queue seen = some i → i ≤ Usize.max → cursor + 2 ≤ later.val →
     Classes (policy.start kept seen i parent) later.val (seen.eraseIdx i)
@@ -787,7 +787,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       exact fun wfq which => behind wfq ((starts.clock suits).symm.trans which)
     · change Lines (policy.start p.rest p.waiting i a) (cursor.val + 2) (p.waiting.eraseIdx i)
       rw [← (sent_result sent).2.2.2.1]
-      refine ⟨starts.classes suits lined.classes unique clock.named picks short ?_, lined.order.serve i (starts.order suits)⟩
+      refine ⟨starts.classes suits lined unique clock.named picks short ?_, lined.order.serve i (starts.order suits)⟩
       rw [started', count]; simp [servicePair]
     · intro i v' arr' nxt' _ found same'
       have eq : v'.payload = v.payload ∧ v'.target = v.target := by

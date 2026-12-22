@@ -1147,7 +1147,7 @@ handler bodies remains open.
    the queue owes only `Took`, `Starts` and `Frames`.
 
    **Ports with credits.** `ported_arm`
-   ([SwitchFirm.lean](SwitchFirm.lean)) is the same theorem for every
+   ([SwitchSelect.lean](SwitchSelect.lean)) is the same theorem for every
    port in a run without HPCC: the five disciplines, each without link control,
    with PFC and with credits. It contains `paused_arm`. At a port with credits
    (`credited`):
@@ -1220,8 +1220,13 @@ handler bodies remains open.
      run's result. They do not say that the parallel engines perform
      such rounds.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
-     that choice does. The final theorem must fix it to the
-     specification of each discipline.
+     that choice does. At a switch the choice of the run (`Setting.port`) is the
+     specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).
+     Under static priority the packet that leaves is `SpSpec.select`, under WFQ
+     `WfqSpec.winner`, and under FIFO the oldest one, each among the packets whose
+     class is not paused. DRR and WRR use `RoundSpec.choose`. The proof uses that
+     each queue is in service order (`Lining`). At a host the choice is that
+     of `hostPort`.
    - *F5* (`reordered`): an order that keeps each cause before its effect,
      and the key order at each LP, can be executed and ends in the
      run's result. It has no premise about commutation.

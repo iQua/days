@@ -151,6 +151,7 @@ imports = [
   "Proof.Dispatch.SwitchFirm",
   "Proof.Dispatch.SwitchRemote",
   "Proof.Dispatch.SwitchOrdered",
+  "Proof.Dispatch.SwitchSelect",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -672,6 +673,7 @@ results = [
   "DispatchProof.SwitchReady.credited_frames",
   "DispatchProof.SwitchReady.credited_took",
   "DispatchProof.SwitchReady.switched_took",
+  "DispatchProof.SwitchReady.disciplined_pick",
   "DispatchProof.SwitchReady.ported_arm",
   "DispatchProof.SwitchReady.int_dequeued",
   "DispatchProof.SwitchReady.dequeued_int",

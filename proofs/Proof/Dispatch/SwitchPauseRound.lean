@@ -678,7 +678,7 @@ theorem openRounds_starts (via : Paths) : Starts (openRounds via) (OpenTurning i
     obtain ⟨_, _, rest⟩ := descriptors_named named
     have flows : ∀ q p, kept.queues = [q] → pfcOf q.pfc = some p →
         Lined kept.net none later.val (seen.eraseIdx i) := fun q p one which =>
-      ⟨fun d mem => (lines q p one which).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem)), fun _ no => by cases no⟩
+      ⟨fun d mem => (lines.classes q p one which).flows d (List.mem_of_mem_eraseIdx (rest i ▸ mem)), fun _ no => by cases no⟩
     have drains : Classes (draining via kept seen i parent) later.val (seen.eraseIdx i) := by
       intro q0 p0 one0 which0
       rw [none']
