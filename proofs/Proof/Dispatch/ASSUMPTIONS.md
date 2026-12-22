@@ -492,15 +492,12 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    argument, says that a notice made in the run belongs to a stage of a
    collective.
 
-   **Three conditions on the image that the validator does not check.** Each
+   **Two conditions on the image that the validator does not check.** Each
    needs an image that was edited by hand. The counts are for the 164
    configurations that compile and for 3,755 checkpoints of their runs.
 
    - No PFC or credit monitor of a switch port watches a link that starts at
      the LP of this port (`Linking.away`). 0 of 29,955 monitors do.
-   - No TCP sender with the status `Scheduled` has data in flight. The id of
-     its last attempt is then not needed (`TcpIssued.Drawn.last`). 0 of 728,952
-     have.
    - A data or feedback packet of the image that is in no queue, in no service
      and in no event (other than a retransmission timeout) belongs to a flow
      whose sender is not `Finished` (`Walks.given`). Then the validator walked
@@ -1432,6 +1429,19 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
+   - *What the run says about the records: nothing yet.* The theorem is about
+     the events and the state: hosts, switches, queues, packets and new events.
+     It does not say that the summary counters, the retained descriptors and the
+     arrival, departure and scheduler rows of the engine are those of the model.
+     Seven of the nine bodies say that their event records nothing, although
+     Rust records arrivals and new packets there. The two completion bodies
+     state a departure, but no arm compares its record with the one that Rust
+     wrote (`Recorded` in [Completion.lean](Completion.lean) leaves those fields
+     open). So `SameMachineResult` in F2, F3 and F5 compares two results of the
+     model. For the state and the pending events this is also the engine's
+     result; for the summary, the retained packets and the rows in
+     `projectRunResult` it is not. D1 is complete only when each arm proves its
+     records.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
