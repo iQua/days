@@ -235,7 +235,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (listed : Listed image fix.identity)
+    (listed : Listed image fix.identity) (single : Edges.Single net) (full : Edges.Nonempty net fits)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (starts : ∀ {p q t u}, fix.identity p = some t → fix.identity q = some u → t.flow = u.flow →
       t.kind = .data → u.kind = .data → (course q).head? = (course p).head?)
@@ -348,7 +348,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
         e.descriptor.kind = .TcpData header
     · obtain ⟨position, header, found, kind⟩ := tcp
       rw [cast] at hostAt ⊢
-      exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) still.ledger hostAt away older
+      exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) still.sent.order hostAt away older
         came.stored
         (fun found' at' => indexed (by rw [cast]; exact found') at') found kind ran
     · rw [cast] at hostAt ⊢
@@ -395,6 +395,14 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   have entryO : ∀ p, p ∉ b.ids → p ≠ a.payload.val → packets shown p = packets x p := by
     intro p old ne
     rw [E.kept _ old]; simp [StoreSpec.Map.put, ne]
+  have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt (E.logs
+    (fun _ _ g inside flow u tcp => by
+      obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp inside
+      obtain ⟨s, inS, g₀, inG, eq, _⟩ := Edges.source still sendersAt here
+      obtain ⟨u₀, tcp₀, _⟩ := TcpCounts.same_total eq tcp
+      exact full _ (run.fits there a.payload.val (factsOf e.descriptor) (by simp [reads, came.stored])) came.data s inS g₀ inG
+        ((congrArg Prod.fst eq).trans flow) ⟨u₀, tcp₀⟩)
+    (still.counted.row (bits := sentBits) oldR))
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
     obtain ⟨selective, receivers, stages, fixed', counted⟩ := (E.sources sentBits).renewed
@@ -416,7 +424,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
-    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) (E.sorted still.ledger) ?shows ?fit ?queued ?records stays
+    timers still (KeepsPaths.of netY sprayY) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY, table]; rfl) segments ?shows ?fit ?queued ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val

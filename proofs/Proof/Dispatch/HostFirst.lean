@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostInjected
+import Proof.Dispatch.TcpInside
 
 /-! # A TCP sender's first segment, in rows
 
@@ -159,6 +160,23 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
   obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
     (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
+  have logs : (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
+        ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
+      (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
+      TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val := by
+    intro full counted within
+    have mem := List.mem_of_getElem? generatorAt
+    obtain ⟨t0, kind0, starts, size⟩ := TcpCounts.started initial
+    have within0 := ((TcpCounts.counted_tcp kind0).mp (counted g mem)).1.within
+    obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (counted g mem) initial
+    obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed1 kind0
+    have fresh := TcpCounts.planned (retry := none) kind1 ((TcpCounts.counted_tcp kind1).mp counted1).1.within
+      (fun _ _ is => by cases is) step
+    rw [total1] at fresh
+    exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
+      TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
+        ⟨full header kind g mem flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
+      fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem⟩⟩
   -- The source's part, for any wake that names the head of the queue.
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
     (e.descriptor :: plan.packets.val)
@@ -294,7 +312,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := fun _ => sortedR
+    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1
