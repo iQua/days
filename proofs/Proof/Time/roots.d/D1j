@@ -37,3 +37,4 @@ validate::packets::senders
 validate::ports::check
 validate::monitors::pause
 validate::monitors::grants
+scalar::image_has_hpcc

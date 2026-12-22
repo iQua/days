@@ -1253,14 +1253,40 @@ fn insert_children<H: PendingHeap, M: TimerMap>(
 /// Whether `image` carries any HPCC sender, receiver, or participating INT switch egress.
 /// Decided once per image before the event loop so non-HPCC runs pay zero HPCC overhead.
 pub(crate) fn image_has_hpcc(image: &SimulationImage) -> bool {
-    image.host_states.iter().any(|host| {
-        host.pfc
-            .as_deref()
-            .is_some_and(|p| p.hpcc_state().is_some())
-    }) || image
-        .switch_states
-        .iter()
-        .any(|switch| switch.queues.iter().any(|q| q.int_state().is_some()))
+    hosts_have_hpcc(&image.host_states) || switches_have_int(&image.switch_states)
+}
+
+fn hosts_have_hpcc(hosts: &[HostState]) -> bool {
+    let mut host = 0;
+    while host < hosts.len() {
+        if hosts[host].hpcc_state().is_some() {
+            return true;
+        }
+        host += 1;
+    }
+    false
+}
+
+fn switches_have_int(switches: &[SwitchState]) -> bool {
+    let mut switch = 0;
+    while switch < switches.len() {
+        if queues_have_int(&switches[switch].queues) {
+            return true;
+        }
+        switch += 1;
+    }
+    false
+}
+
+fn queues_have_int(queues: &[crate::SwitchQueueState]) -> bool {
+    let mut queue = 0;
+    while queue < queues.len() {
+        if queues[queue].int_state().is_some() {
+            return true;
+        }
+        queue += 1;
+    }
+    false
 }
 
 /// Test hook: a Scalar run with the number of events it dispatched and the number of
