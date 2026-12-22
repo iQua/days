@@ -37,26 +37,31 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let timed_out = tcp::expire(&mut self.host_state_mut(node)?.generators, node.id, event);
-        if timed_out.is_none()
-            && self.packets.get(&event.payload).is_some_and(|resident| {
-                matches!(resident.descriptor.kind, PacketKind::RocePacingTimer)
-            })
-        {
-            return if SELECTIVE {
-                self.host_roce_timeout_dispatch_selective(node, event, children)
-            } else {
-                self.host_roce_timeout(node, event, children)
-            };
+        // A queue pair's timer token names its protocol, and no TCP attempt has a token's id
+        // (`validate_generators`). A TCP timer's payload is a data packet, which may have left this LP.
+        let token = self
+            .packets
+            .get(&event.payload)
+            .map(|resident| resident.descriptor.kind);
+        match token {
+            Some(PacketKind::RocePacingTimer) => {
+                return if SELECTIVE {
+                    self.host_roce_timeout_dispatch_selective(node, event, children)
+                } else {
+                    self.host_roce_timeout(node, event, children)
+                };
+            }
+            Some(PacketKind::HpccPacingTimer) if HPCC => {
+                return self.host_hpcc_timeout(node, event, children);
+            }
+            _ => {}
         }
-        if HPCC
-            && timed_out.is_none()
-            && self.packets.get(&event.payload).is_some_and(|resident| {
-                matches!(resident.descriptor.kind, PacketKind::HpccPacingTimer)
-            })
-        {
-            return self.host_hpcc_timeout(node, event, children);
-        }
+        // The library model of `?` drops the borrow that `host_state_mut` returns.
+        #[allow(clippy::question_mark)]
+        let timed_out = match self.host_state_mut(node) {
+            Ok(state) => tcp::expire(&mut state.generators, node.id, event),
+            Err(error) => return Err(error),
+        };
         let Some((flow, sequence, transition)) = timed_out else {
             self.retire_stale_timeout(event);
             return Ok(());
