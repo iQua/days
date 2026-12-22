@@ -5,8 +5,8 @@ set -euo pipefail
 
 suite=${1:-all}
 case "$suite" in
-  all|endpoints|ecmp|collectives|seeded) ;;
-  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded]" >&2; exit 2 ;;
+  all|endpoints|ecmp|collectives) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=snapshot.sh
@@ -109,4 +109,25 @@ if [[ "$suite" == "all" || "$suite" == "ecmp" ]]; then
     '((h >>> 32) % coreCands.size)' \
     '((h >>> 31) % coreCands.size)' \
     'Application type mismatch'
+fi
+
+if [[ "$suite" == "all" || "$suite" == "collectives" ]]; then
+  mutate_guard collectives-owner \
+    lean/LeanGuard/Days/Collective/Semantics.lean \
+    Proof.Collective.Guard owner_offset \
+    '| .ringAllReduce, .allGather => 2' \
+    '| .ringAllReduce, .allGather => 1' \
+    'Application type mismatch'
+  mutate_guard collectives-predecessor \
+    lean/LeanGuard/Days/CollectiveWitness.lean \
+    Proof.Collective.Guard prev_rank \
+    'g.rankAt ch ((g.posOf ch rank + n - 1) % n)' \
+    'g.rankAt ch ((g.posOf ch rank + n - 2) % n)' \
+    'Did not find an occurrence of the pattern'
+  mutate_guard collectives-block \
+    lean/LeanGuard/Days/CollectiveEventLog.lean \
+    Proof.Collective.GuardReplay partition_iff \
+    '(row.chunkBytes = bytes && row.chunkOffsetBytes = owner * bytes)' \
+    '(row.chunkBytes = bytes && row.chunkOffsetBytes = row.rank * bytes)' \
+    '`grind` failed'
 fi

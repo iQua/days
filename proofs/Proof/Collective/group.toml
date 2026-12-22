@@ -3,6 +3,7 @@ imports = [
   "Proof.Collective.Entry", "Proof.Collective.Plan", "Proof.Collective.Fold",
   "Proof.Collective.Joins", "Proof.Collective.Identities", "Proof.Collective.Declare",
   "Proof.Collective.DependencyWitness", "Proof.Collective.Partition",
+  "Proof.Collective.GuardWitness",
 ]
 checks = [
   { test = "collective_witness", expect = ["PASS 85 collective stages, 7 declarations, 89 descriptors"] },
@@ -10,6 +11,23 @@ checks = [
 ]
 
 results = [
+  "CollectiveGuardWitness.parsed_reads",
+  "CollectiveGuardWitness.ring_replayed",
+  "CollectiveGuardWitness.rows_accepted",
+  "CollectiveGuardWitness.rows_match",
+  "CollectiveGuardWitness.rows_perturbed",
+  "CollectiveGuard.ring_stage",
+  "CollectiveGuard.ring_chunk",
+  "CollectiveGuard.stage_owner",
+  "CollectiveGuard.activation_count",
+  "CollectiveGuard.policy_iff",
+  "CollectiveGuard.legal_iff",
+  "CollectiveGuard.stage_mem",
+  "CollectiveGuard.partition_iff",
+  "CollectiveGuard.transport_matches",
+  "CollectiveGuard.replay_matches",
+  "CollectiveGuard.target",
+  "CollectiveGuard.predecessors",
   "CollectiveWitness.applies",
   "CollectiveWitness.stages_match",
   "CollectiveWitness.lowers",
