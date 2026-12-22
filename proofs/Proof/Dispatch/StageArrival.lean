@@ -47,6 +47,10 @@ def Kept.after (rest : Kept) (slot : stage_index.HostStageSlot) (c : Board) : Ke
     state := { rest.state with generators := c.senders, stages := c.stages, next_payload_seq := c.next }
     index := some { slot with index := c.index } }
 
+/-- **No TCP sender of the host belongs to a stage.** `Openings` has no start of a TCP sender. -/
+def NoTcpStage (s : image.HostState) : Prop :=
+  ∀ {p : Nat} {g : image.FlowGeneratorState} {r t}, s.generators.val[p]? = some g → s.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
+
 /-- **What a stage message does to its host.** The stages that wait for its flow count it, and the
     stages that are ready start. Their new packets come later, with their timers. Nothing joins
     the queue. -/
@@ -54,7 +58,7 @@ def noticeReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
     ∃ packet slot stages index causes c ms,
-      Brings sent a packet ∧ packet.kind = .StageNotify ∧ input.privateState.rest.index = some slot ∧
+      Brings sent a packet ∧ packet.kind = .StageNotify ∧ NoTcpStage input.privateState.rest.state ∧ input.privateState.rest.index = some slot ∧
       counted input.privateState.rest slot packet.flow packet.size_bytes a.target =
         ok (.Ok (), lentSenders input.privateState.rest.state.generators, stages, index, causes) ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
@@ -72,8 +76,8 @@ theorem notice_once {sent : Sent} {k input a plan plan' timer timer'} (one : not
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, i, stages, index, causes, c, ms, brings, _, slot, counts, follows, rfl, rfl⟩ := one
-  obtain ⟨p', i', stages', index', causes', c', ms', brings', _, slot', counts', follows', rfl, rfl⟩ := two
+  obtain ⟨p, i, stages, index, causes, c, ms, brings, _, _, slot, counts, follows, rfl, rfl⟩ := one
+  obtain ⟨p', i', stages', index', causes', c', ms', brings', _, _, slot', counts', follows', rfl, rfl⟩ := two
   obtain rfl : p' = p := brings'.once brings
   obtain rfl : i' = i := Option.some.inj (slot'.symm.trans slot)
   have eq := same (counts.symm.trans counts')
@@ -259,9 +263,8 @@ theorem notify_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescrip
 
 /-- The packet of the event is a stage message, and no TCP sender of the host has a stage. -/
 def Notifies (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  (∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .StageNotify) ∧
-    ∀ s, (states x.hosts)[n.state_slot.val]? = some s → ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t},
-      s.generators.val[p]? = some g → s.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
+  ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
+    e.descriptor.kind = .StageNotify ∧ NoTcpStage s
 
 /-- What the model reads of an event is in its proposal. -/
 private def bringsProposed (later : List Nat) (q : event.NodeId × event.EventKind × event.PayloadId × U64 × Bool) : Option Nat :=
@@ -591,18 +594,19 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have still := run.still there
   obtain ⟨blank, empty, ran'⟩ := routes ran
-  obtain ⟨⟨e, stored, notice⟩, plain⟩ := case
+  obtain ⟨e, s0, stored, here, notice, plain⟩ := case
   have kindA := arrives role
   obtain ⟨z, s, i, stages, index, causes, c, ms, last, T⟩ := told real.whole real.store own (fun {s i} host index =>
     { keyed := keyed_none
       finds := fun is => at_host still.finds host (by rw [index]; exact is)
       sole := fun one two flow => (lone.still still host host one two flow).2
-      plain := plain s host }) (notify_routed real.store stored notice ran')
+      plain := by obtain rfl := Option.some.inj (here.symm.trans host); exact plain }) (notify_routed real.store stored notice ran')
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   refine launching owned ids distinct nodes small listed tokens starts sized run filled buf held rest' sync wf live mem owner
     role ran T empty (by rw [listed.packet identity]; simp [factsOf, notice, kindOf]) (includes ?_)
-  exact ⟨e.descriptor, i, stages, index, causes, c, ms, (brought run there live.1 kindA stored).1, notice, T.slot,
+  exact ⟨e.descriptor, i, stages, index, causes, c, ms, (brought run there live.1 kindA stored).1, notice,
+    by obtain rfl := Option.some.inj (here.symm.trans T.host); exact plain, T.slot,
     own ▸ T.counts, by have := T.follows; rw [own] at this; exact this, rfl, rfl⟩
 
 end DispatchProof.HostArm
