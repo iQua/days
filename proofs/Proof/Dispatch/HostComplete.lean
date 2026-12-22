@@ -183,8 +183,8 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ma
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY))
-    (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (continues : Continues d image marks .HostTxComplete (Completes image (ports (finishing HPCC))) reached)
+    (run : InRun d image marks (storage hosts).timers (bit hosts) .HostTxComplete
+      (Completes image (ports (finishing HPCC))) reached)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
     (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
@@ -192,9 +192,11 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ma
   refine ⟨Completes.protocol ids oracle, ?_⟩
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
-  have stays := @continues x shown before n a old children
-  replace stays := fun {seq rows req r} => stays (seq := seq) (rows := rows) (req := req) (r := r)
-    sync.valid.2.2.2.2.2.2.2.2.2 live ran
+  have here := sync.valid.2.2.2.2.2.2.2.2.2
+  have call' : Call d image marks (storage hosts).timers x shown before n .HostTxComplete a old children :=
+    ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have told := run.marked here call'
+  have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨_, _, real, fine, _⟩ := sync.valid
   obtain ⟨at', R, N, seq, e, place, keeps, switches, E⟩ := effect real empty ran
@@ -215,8 +217,8 @@ theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ma
   rw [slotted] at read
   rw [place] at E
   have input := input read E.old
-  refine E.shown (disc := ports (finishing HPCC)) owned ids oracle distinct quiet buf held rest' sync wf live
-    mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial stays
+  refine E.shown (disc := ports (finishing HPCC)) owned ids oracle distinct buf held rest' sync wf live
+    mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial told stays
   · change _ = if _ then _ else _
     split <;> rfl
   · intro r inside

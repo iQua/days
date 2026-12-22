@@ -51,8 +51,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (continues : Continues d image marks .SwitchTxComplete (Completes image disc) reached)
+    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete (Completes image disc) reached)
     (supplied : Supplied hosts disc good)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
@@ -60,9 +59,11 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     HandlesAt buf image (Completes image disc) marks .SwitchTxComplete := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
-  have stays := @continues x shown before n a old children
-  replace stays := fun {seq rows req r} => stays (seq := seq) (rows := rows) (req := req) (r := r)
-    sync.valid.2.2.2.2.2.2.2.2.2 live ran
+  have here := sync.valid.2.2.2.2.2.2.2.2.2
+  have call' : Call d image marks (storage hosts).timers x shown before n .SwitchTxComplete a old children :=
+    ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have told := run.marked here call'
+  have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, _⟩ := sync.valid
   obtain ⟨c, x', decide, ⟨choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
@@ -81,7 +82,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   obtain ⟨id, k, place⟩ := m
   simp only at kindN at' owner
   subst kindN at'
-  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ := decided (x := { x with packets := shown.packets, spray := choices }) real.whole decide
+  obtain ⟨at'', s0, q0, sHere, qHere, rated, answer⟩ :=
+    decided (x := { x with packets := shown.packets, spray := choices }) real.whole decide
   obtain rfl : s = s0 := Option.some.inj (E.read.symm.trans sHere)
   obtain ⟨slot0, rfl⟩ : c.queue_slot.val = 0 ∧ q = q0 := by
     rw [E.lone] at qHere; cases h : c.queue_slot.val <;> simp [h] at qHere; exact ⟨rfl, qHere⟩
@@ -185,8 +187,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     rw [E.busy', sending] at clock
     exact supplied.ticks clock absent behind
   rw [show disc.finish .switch p.rest _ a = N.rest from restN.symm] at ticks
-  refine released.shown (disc := disc) owned ids oracle distinct quiet buf held rest' sync wf live mem owner rfl
-    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ stays
+  refine released.shown (disc := disc) owned ids oracle distinct buf held rest' sync wf live mem owner rfl
+    kindA input chosen restN ?_ ?_ ?_ ticks.2 ?_ told stays
   · intro r inside
     rw [rows'] at inside
     rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -301,13 +303,13 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (continues : Continues d image marks .SwitchTxComplete (Completes image (ports host)) reached)
+    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete
+      (Completes image (ports host)) reached)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)))
     (held : buf.held = (storage hosts).timers)
     (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)) :
     Arm buf image (Completes image (ports host)) marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle distinct routes quiet continues (ports_supplied hosts host) buf held rest'⟩
+    handles agree owned ids oracle distinct routes run (ports_supplied hosts host) buf held rest'⟩
 
 end DispatchProof.SwitchArm

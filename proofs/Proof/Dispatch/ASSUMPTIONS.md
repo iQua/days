@@ -327,8 +327,16 @@ handler bodies remains open.
      order, where a release build scans the queue, and it compares each
      choice with a scan. The proof does not use that comparison.
    - `reached`: a fact of the run that a state alone does not determine.
-     Each arm takes `Continues`, that its own successful calls keep it, as
-     a premise. `True` satisfies it.
+     Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)):
+     the events that its call emits are marked as the state after the call
+     stores their packets, and the state after the call occurs in the run
+     too. `Stage.inRun` proves `InRun` for every successful run of the
+     driver, for any protocol. The marks are read from the run's log
+     (`tag`), which holds Rust values only and exists before any arm is
+     proved (`Drive.recover`, `Calls.remark`). `Reuses` is its premise
+     about the driver: `dispatch_into` clears its children buffer and
+     `take_timers_into` empties the timer buffer. Not yet connected:
+     `Reuses` for the shipped driver, and the initial `Stage`.
 
    **HPCC's telemetry records.** Scalar writes the record of a departing
    packet into the next LP's `live_int` table during the sender's call.
@@ -367,9 +375,19 @@ handler bodies remains open.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
-   - `quiet` (a wake carries no mark), `agree` (for a switch arm: the host
-     decoding reads only the host store, the TCP ledger and the image) and
-     the static image facts.
+   - `agree` (for a switch arm: the host decoding reads only the host
+     store, the TCP ledger and the image) and the static image facts.
+
+   **Open: a link without propagation delay and with ECN.** There, a
+   packet arrives at the next switch in phase 0 of the instant in which its
+   transmission completes in phase 1. If that switch marks the packet, the
+   mark is in the one shared Scalar packet table before the sender's
+   completion runs. `decode` then shows the mark at the sender too, while
+   the model's completion still carries the bit from before the hop. So
+   `Inv` is false between these two calls, and the marking arrival cannot
+   satisfy `Shown.write`. A probe found this in 11 of 56 configurations.
+   No simulation result is affected; the view of a packet in service is
+   too coarse.
 
    The discipline's completion step in this `Arm` is the shipped WFQ
    step itself (`stepped`). `Clock.meets_spec` proves that in every state

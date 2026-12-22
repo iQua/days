@@ -1,5 +1,6 @@
 import Proof.Dispatch.ArmSpec
 import Proof.Dispatch.Fresh
+import Proof.Dispatch.InRun
 import Proof.Dispatch.PfcChoice
 
 /-! # The invariant of all arms, and what the two completion arms share
@@ -104,16 +105,13 @@ def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row 
   Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
     Ticking image s ∧ Issued image (counters payloads) s ∧ Lining image s ∧ reached x s
 
-/-- **Each arm takes this as a premise**: its successful calls stay in the run. -/
-def Continues {A Y : Type} (d : Driver A Rust Y) (image : SimulationImage (family (Role H)))
-    (marks : Mark) (arm : model.TransitionHandler) (body : Body (family (Role H)))
-    (reached : Reached H) : Prop :=
-  ∀ {x y : Rust} {s : MachineState (family (Role H))} {n a old out seq rows req r}, reached x s →
-    IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
-    d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out) →
-    body arm (descriptor n) a (marks a) (s.localState (descriptor n)) seq rows req r →
-    out.val = rows.map Recorded.event →
-    reached y (materializeScalarResult image (descriptor n) (project marks a) r s)
+/-- The CE bit of an event: the bit that `y` stores for its packet, if the event
+    carries one. `InRun` relates it to the marks of the run. -/
+def bit (hosts : Rust → List (Row H)) (y : Rust) (e : Raw) : Bool :=
+  match e.kind with
+  | .TxComplete | .RemoteArrival | .PacketArrival =>
+    ((storage hosts).table y e.payload.val).any Resident.marked
+  | _ => false
 
 /-! ## One completion, in rows -/
 
@@ -252,7 +250,6 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     {seq : U64}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
     (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached))
@@ -272,8 +269,11 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (clock : ClockAt (decode (R := Role H) ((storage hosts).table y) N))
     (behind : BehindAt a.key.time_ns.val (decode (R := Role H) ((storage hosts).table y) N))
     (lined : LinedAt (decode (R := Role H) ((storage hosts).table y) N))
+    (told : (∀ e ∈ children.val, e.key.origin_node.val = m.id ∧
+      before.nextOriginSeq m.id ≤ e.key.origin_seq.val) → ∀ e ∈ children.val, marks e = bit hosts y e)
     (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
-      children.val = rows.map Recorded.event →
+      seq.val = before.nextOriginSeq m.id → children.val = rows.map Recorded.event →
+      (∀ row ∈ rows, marks row.event = row.marked) → (storage hosts).timers y = req.toList →
       reached y (materializeScalarResult image m (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Completes image disc) marks before x y m h a children
       seq rows req r := by
@@ -355,16 +355,25 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     rw [E.sent]
     change (if reserve then _ else _) = _
     cases reserve <;> simp
-  refine ⟨seq, _, none, result, ⟨body, ?_, batch, ?_, ?_, ?_, ?_, ?_⟩⟩
-  · change seq.val = cursorAt (storage hosts) image x id
+  have start : seq.val = cursorAt (storage hosts) image x id := by
     refine Eq.trans ?_ declared.symm
     have at3 := E.old
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3, E.before]
-  · intro row' inside
+  have cursor : seq.val = before.nextOriginSeq id := start.trans (congrFun sync.cursor id)
+  have marked' : ∀ row ∈ (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []),
+      marks row.event = row.marked := by
+    intro row' inside
+    have told := told (fun e sent => by
+      rw [batch] at sent
+      obtain ⟨row, inside, rfl⟩ := List.mem_map.mp sent
+      cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
+        List.not_mem_nil] at inside
+      subst inside; exact ⟨owner.symm, cursor.ge⟩) row'.event (batch ▸ List.mem_map.mpr ⟨row', inside, rfl⟩)
     cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
       List.not_mem_nil] at inside
-    subst inside; exact quiet _ rfl
+    subst inside; exact told
+  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_⟩⟩
   · rw [held, E.timers]; exact (List.append_nil _).symm
   · change Model.arena (storage hosts) y = _
     rw [stateN.arena, written]; rfl
@@ -372,7 +381,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     exact stateN.cursor owned ids range mem E.after
   · rw [rest']
     refine ⟨stateN.range range, E.real real, fine, ?_, ?_, ?_, ?_, lining.step (written ▸ lined),
-      stays body batch⟩
+      stays body cursor batch marked' (E.timers.trans sync.valid.1)⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
