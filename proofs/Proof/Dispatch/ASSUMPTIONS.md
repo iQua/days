@@ -1,11 +1,11 @@
 # Scalar dispatch and the scheduling model
 
-**Partial.** No known counterexample to these conditional theorems. A
-finite, successfully returned sequence of queue and handler calls has
-the canonical execution, inventory, ordered emissions and observation
-effects specified in [Spec.lean](Spec.lean). The quantifier over handler
-bodies matters. The proof does not yet instantiate the relation with all
-nine branches of the production dispatcher.
+**Partial.** [Production.lean](Production.lean) proves that a successful
+return of the extracted Scalar driver has a canonical execution through
+the requested cut, under the contracts below. The public statement
+[ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
+and the ordered pending suffix. The production binding of all nine
+handler bodies remains open.
 
 ## What the proof constructs
 
@@ -111,46 +111,135 @@ nine branches of the production dispatcher.
   when functions differ on descriptors outside the image.
   [Scheduling.lean](Scheduling.lean) applies F1–F5 to the graph.
 
+- [Drive.lean](Drive.lean) recovers the raw calls from a return of
+  `scalar.drive` by fixed point induction. This includes ordinary and
+  hot pop, the inclusive stop, optional exclusive horizon, callback
+  state and exact borrowed slice. [Drains.lean](Drains.lean) recovers
+  every timer removal and insertion, in that order, for arbitrary
+  batch lengths. [Target.lean](Target.lean) proves that the fast lookup
+  and every fallback select a matching declared entry on success.
+- [Arena.lean](Arena.lean) derives the initial machine from static
+  image and role checks. It proves slot lookup for the unpartitioned
+  Scalar run and that an update preserves all other declared slots.
+  [Binding.lean](Binding.lean) converts a local handler publication to
+  the checked protocol call. [Production.lean](Production.lean) derives
+  the initial queue relation from the extracted loader and obtains
+  the log for `run`. Space at publication follows from the bound on
+  physically resident entries and the actual vector length.
+- [Export.lean](Export.lean) identifies every remaining event in the
+  heap, timers or one of the 64 radix bins. `Execution.completed`
+  establishes the specified ordered suffix under the export contract.
+  [Results.lean](Results.lean) connects the callback batches to F1–F5.
+
+- D1e factors four premises into smaller contracts, stated first in
+  [Contracts.lean](Contracts.lean). [Sorted.lean](Sorted.lean) derives
+  `Export` from `SortContract`: a permutation of the drained heap, timer
+  map and occupied bins, sorted by nondecreasing key. Strict order is
+  not assumed. It follows from the unique keys of the modeled pending
+  list, so the adjacent duplicate check in `into_sorted_vec` never fires
+  on a modeled queue. Bins with a clear occupancy bit are empty by the
+  cache invariant, so the mask loop misses no stored event.
+  `production_sorted` composes this with `production`. `sort_of_model`
+  shows the contract is satisfiable on every modeled queue, and
+  `Tcp.port_sorted` instantiates it on the captured four-event export.
+  [Space.lean](Space.lean) restates `StorageOK.fits` on the physical
+  containers, with no logical layout. [Adapter.lean](Adapter.lean)
+  derives `Implements` from `Handles`, which ends at the handler's return.
+  `take_timers_into` clears the driver's vector and appends the state's
+  own buffer. That buffer is empty at construction and after every
+  hand-over. A handler that pushes exactly `req.toList` (zero or one
+  `SupersededTimer`) therefore hands the loop exactly the one optional
+  retirement it performs before inserting children. On a driver whose
+  hand-over is idle, `handles_of_implements` gives the converse, and
+  `Tcp.port_round_trip` runs both directions on the projected FIFO port.
+  [TcpTimer.lean](TcpTimer.lean) gives the `pushed` shape on extracted
+  `scalar::tcp::commit`: an ACK appends exactly the optional request
+  naming this node, the disarmed attempt and its deadline. The RoCE
+  pacing push and the exclusion of the two in one call remain unbound.
+  [Local.lean](Local.lean) proves that the extracted `state_slot` maps only
+  the local node of `new_local` to slot zero and rejects every other
+  descriptor with `UnknownNode`, even one with the same kind and slot.
+  The Scalar `production` path uses only `state_slot none`.
+
 ## Hypotheses and remaining boundaries
 
-1. The [FEL contracts](../Fel/ASSUMPTIONS.md) apply, including the
-   container, allocation, bit-scan, detached-buffer and final installation
-   contracts. The pending slice and each resulting queue fit `usize`.
-   The old input list and cursor satisfy `MachineWellFormed`. The
-   event-keyed CE projection agrees with every emission. The actual
-   vector starts empty and records each child in call order. Overflow,
-   failed dispatch and invalid packet/timer input are outside the
-   successful loop. There is no claim that a timestamp bound implies
-   termination.
-2. `Body` is the selected handler graph. A production binding must
-   establish node/slot lookup, projection of the complete arena state,
-   marks and sequence cursor, invocation of that branch on that input,
-   the exact returned state, timer request, ordered children and records.
-   `Effects` requires the structural release and acquisition lists,
-   distinct next owners, legal timer and wire changes and a certificate
-   for each remote child. `Laws` requires unique node IDs, the descriptor
-   oracle, generated-event target support and coherent descriptor
-   effects. No step, leastness, freshness, successor invariant or whole
-   run is assumed. Route and hop selection, the full protocol graph,
-   arbitrary mixed batches, stage wiring and the credit-return model
-   remain open.
-3. F1 needs an accepted model, a post-exchange start, valid bounds and
-   a successful sequential drain. F2 needs a successful round at the
-   same cut. F3 needs an initial post-exchange start, successful rounds
-   and the inclusive stopping condition. F2 and F3 add deterministic
-   role results and observation keys to the laws above. F4 uses the full
-   actual-service discipline. F5 adds an accepted model, the matched
-   round, commuting independent steps and the required candidate order.
-   The result is `SameMachineResult` in DaysExecutor, including counted
-   LP stores and the six projected fields.
-4. The control skeleton matches `run_scalar_event_loop::<true>` by
-   review. The Rust loop, callback, role arenas, ordered drain,
-   checkpoint reconstruction, companion trace encodings and diagnostic
-   planes are not extracted end to end. The pinned translator rejects
-   the early return in `packet_hop_at`, nested borrows in
-   `packet_incoming_link_at` and the lifetime of the lookup fallback's
-   `Iterator::find`. CPU workers and device backends remain
-   under complete-state comparisons. No extra axiom is introduced.
+1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
+   iterator, allocation, bit scan, detached buffers and installation.
+   `LiveStorage` requires the wrapper contract for reached radix pops.
+   After retirement, the physical records of the residual queue plus the
+   child vector must fit `usize` (`Resident`). Export needs only
+   `SortContract`: a permutation of the drained containers with
+   nondecreasing keys. The top-level loader closures, allocation choices,
+   collection inside `into_sorted_vec`, the library sort and the final
+   `shrink_to_fit` are reviewed library adapters.
+2. The supplied image satisfies `StaticImageWellFormed` and
+   `InitialEventsRoleCorrect`. The loader slice, node table, stop,
+   arena and cursors project to that image. The view has an initial
+   invariant for any further private fields; with a `TimerBuffer` this is
+   the empty buffer that `TransitionState::new` constructs and the
+   remaining invariant (`TimerBuffer.initial`). Mapping Rust validation
+   and the arena and cursors of `TransitionState::new` (Scalar,
+   `local_node = None`, cloned host and switch tables) to those inputs
+   remains open: `TransitionState` has no extracted projection.
+3. `Implements` is a local contract for an eligible minimum, its
+   actual role, selected node and readable slot. `implements_of_handles`
+   reduces it to `Handles` and the reviewed `TimerBuffer` contract for
+   `take_timers_into` (clear then `Vec::append`, leaving the state's
+   buffer empty and the decoded arena, cursor and other invariant
+   unchanged). `Handles` relates `dispatch_into` to the protocol
+   operation, exact emitted vector and marks, the push of zero or one
+   timer request onto the empty buffer, arena write, cursor and private
+   invariant. The child-vector clearing in `dispatch_into`, the nine-arm
+   `dispatch_selected`, route and hop selection, mixed emissions, the
+   RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
+   TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
+   model still require bindings to `Handles`.
+   `Protocol` requires M3 batch correctness and the protocol's
+   `Effects` and `Laws`. These include inventory changes, next
+   owners, timers, wire copies, channels, target roles and descriptor
+   coherence. `Plain.protocol` supplies these for projected FIFO.
+4. F1 derives empty-outbox readiness and constant global bounds from
+   the stopped machine given acceptance and a successful drain.
+   F2 requires a matching round. F3 requires successful rounds and
+   inclusive stopping. F2 and F3 need deterministic transitions and
+   observation keys. F4 uses the service discipline, proved for the
+   plain host by [Discipline.lean](Discipline.lean). F5 needs acceptance,
+   a matching round, preserved order and independent-step commutation.
+   The latter follows automatically on payload-preserving edges.
+   Wakes selecting another payload need a separate proof.
+   [Determinism.lean](Determinism.lean) shows why F2 and F3 cannot use
+   the cursor-free `graph body`. Its reply carries the cursor and every
+   child key records it, so `pins_cursor` makes determinism force one
+   cursor per role input. `Loose.nondeterministic` is an emitting body
+   without the pin. `public_cursor` shows that determinism and F4's
+   private irrelevance on one relation make an emitting `TxReady`
+   cursor depend on public role fields only. [Pin.lean](Pin.lean)
+   therefore runs the restriction `pinned body cursor`. Its graph is
+   deterministic when the cursor-free body is `Determinate`
+   (`Execution.round_pinned`, `Execution.rounds_pinned`), and its
+   frames are transitions of the cursor-free body, which carries F4
+   (`Execution.decisions_pinned`). [Pinned.lean](Pinned.lean) lifts
+   `Protocol`, `Implements` and `Binding` to the pinned body given
+   `CursorLinked`: the view's invariant equates the decoded cursor with
+   `nextOriginSeq`. `Loose.pinned_deterministic` and
+   `Loose.pinned_returns` show the pin is satisfiable. The production
+   state family must decode the per-LP cursor into the private state
+   and store the advanced cursor in `nextState`. `production_pinned`
+   runs the pinned body from a binding of the cursor-free body.
+   `accepted_pinned` reduces F1 and F5's `AcceptedModel` to the static
+   image checks, a determinate body, its laws, out-of-band matching,
+   channel certification, observation keys and
+   `TransitionEnabledOnReachable`. The last is a progress claim that a
+   successful return cannot supply. It remains a premise.
+   [Union.lean](Union.lean) assembles one body per handler arm.
+   `Protocol`, `Functional`, observation keys and every other
+   per-transition obligation (`Dispatched.lift`) distribute over the
+   arms, so each protocol row can supply its arm separately.
+5. The driver preserves the observer's call order and arguments.
+   Binding specific sinks and diagnostic planes, checkpoint encoding
+   and reconstruction remain separate obligations. Failed returns
+   and termination are outside the theorem. CPU workers and devices
+   retain complete-state comparisons.
 
 ## Executable checks
 
@@ -166,14 +255,30 @@ compare Full Scalar at 117 and 118 ns on `tcp_loss_k4.toml`. They
 check the complete pending keys and data, departures, host 0's FIFO,
 counters, cursor and link. The previous completed payload is 0 and
 the next selected payload is 96. [Projection.lean](Projection.lean)
-keeps host 0, its service link and one receiving LP. It runs two
-dispatches through the guard at 118 ns, retains the timer and both
-remote holds, and checks the recorded departure, ownership transfer,
+keeps host 0, its service link, physical endpoint 16 and receiving
+LP 19. It runs two dispatches through the guard at 118 ns, retains
+the timer and both remote holds, and checks the recorded departure, ownership transfer,
 actual channel and the three parent-child edges. The projection
-renumbers the peer's arena slot, starts the observation totals at zero
+renumbers the switch arena slots, starts the observation totals at zero
 and abstracts away all other LPs. [RecordedCut.lean](RecordedCut.lean)
 applies the Full log theorem to the same two frames. It uses Q's
 contract model of the record sink for any TCP data header with the
 captured identity, size and CE bit. The projection gives no independence
-proof for the omitted same-time work. `./proofs/mutate-fel.sh scatter` checks the
-response to a reversed scatter destination test.
+proof for the omitted same-time work.
+
+[Admission.lean](Admission.lean) proves the model's static checks and
+loads those three projected events. [Port.lean](Port.lean) instantiates
+the extracted driver with FIFO completion, ready, issue and service
+calls. It uses the captured link, destination and payload size, and a
+successful departure. [PortBinding.lean](PortBinding.lean) proves the
+local contract on all eligible calls of this projected adapter, using a
+finite invariant on the private port and remaining events.
+[Replay.lean](Replay.lean) proves raw call replay and log uniqueness.
+[PortRun.lean](PortRun.lean) runs both pop modes through `production`
+with a mutable observer. It establishes the exact batches, final slot,
+cursor, service discipline and four-event export at the cut. The
+witness uses the list implementation of the container contracts.
+
+`./proofs/mutate-fel.sh scatter` reverses the scatter destination test.
+`./proofs/mutate-dispatch.sh` excludes the exact stop timestamp and
+checks that the freshly extracted guard fails its refinement theorem.

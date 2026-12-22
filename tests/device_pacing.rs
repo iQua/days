@@ -64,7 +64,7 @@ fn metal_blocked_rate_tick_preserves_ecn() {
         unreachable!();
     };
     generator.kind = FlowGeneratorKind::Rate(dcqcn.rate);
-    image.host_states[1].dcqcn_receivers.clear();
+    image.host_states[1].dcqcn_receivers = None;
     image
         .channels
         .retain(|channel| image.flows[0].route.contains(&channel.link));

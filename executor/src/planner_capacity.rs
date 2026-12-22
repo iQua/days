@@ -1017,12 +1017,41 @@ impl PlannerCapacityContext {
             .flatten()
             .filter(|receiver| owns_target(receiver.flow.0 as usize))
             .count();
+        let mut roce_words = roce
+            .checked_mul(crate::device_sizing::ROCE_RECEIVER_WORDS)
+            .ok_or("TCP state plane overflows usize")?;
+        for sel in image
+            .host_states
+            .iter()
+            .filter_map(|host| host.roce_selective.as_deref())
+        {
+            for rx in sel.receivers.iter() {
+                if owns_target(rx.flow.0 as usize) {
+                    let words = crate::device_sizing::ROCE_SELECTIVE_RX_HEADER_WORDS
+                        .checked_add(rx.received.len())
+                        .ok_or("TCP state plane overflows usize")?;
+                    roce_words = roce_words
+                        .checked_add(words)
+                        .ok_or("TCP state plane overflows usize")?;
+                }
+            }
+            for tx in sel.senders.iter() {
+                if owns_source(tx.flow.0 as usize) {
+                    let words = crate::device_sizing::ROCE_SELECTIVE_TX_HEADER_WORDS
+                        .checked_add(tx.acked.len())
+                        .and_then(|n| n.checked_add(tx.pending_repairs.len()))
+                        .ok_or("TCP state plane overflows usize")?;
+                    roce_words = roce_words
+                        .checked_add(words)
+                        .ok_or("TCP state plane overflows usize")?;
+                }
+            }
+        }
         let swift =
             crate::device_sizing::swift_region_words_filtered(image, &owns_source, &owns_target)
                 .map_err(|e| e.to_string())?;
-        let total_words = roce
-            .checked_mul(crate::device_sizing::ROCE_RECEIVER_WORDS)
-            .and_then(|n| n.checked_add(swift))
+        let total_words = roce_words
+            .checked_add(swift)
             .and_then(|n| n.checked_add(stages))
             .and_then(|n| n.checked_add(packed_words))
             .ok_or("TCP state plane overflows usize")?;
@@ -1590,9 +1619,10 @@ mod tests {
             tx_ready_pending: false,
             generators: vec![],
             stages: vec![],
-            tcp_receivers: vec![],
-            dcqcn_receivers: crate::DcqcnReceivers::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
+            dcqcn_receivers: None,
             roce_receivers: None,
+            roce_selective: None,
             swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,

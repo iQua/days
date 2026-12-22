@@ -129,6 +129,15 @@ def SwiftInputs.seedWords (s : SwiftInputs) : List Nat :=
   , s.feedbackPriority
   ]
 
+inductive RoceRecoveryInputs
+  | goBackN
+  | selective (reorderPackets retryLimit : Nat)
+  deriving DecidableEq, Repr
+
+def RoceRecoveryInputs.ordWords : RoceRecoveryInputs → List Nat
+  | .goBackN => [0]
+  | .selective reorderPackets retryLimit => [1, reorderPackets, retryLimit]
+
 inductive TrafficKindInputs
   | constant
   | tcpReno
@@ -136,8 +145,11 @@ inductive TrafficKindInputs
   | tcpDctcp
   | dcqcn (dcqcn : DcqcnInputs)
   | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
   | roceSwift (swift : SwiftInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+      (recovery : RoceRecoveryInputs := .goBackN)
   deriving DecidableEq, Repr
 
 structure TrafficInputs where
@@ -199,18 +211,30 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .tcpCubic => mixWord s 0x5450435f43554249
   | .tcpDctcp => mixWord s 0x5450435f44435443
   | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
-  | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+  | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
-    if winBytes != 0 then foldWords s [winBytes, varWin] else s
-  | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+  | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := mixWord (mixWord (mixWord s 0x524f43455f515000) 0x4e4f43434c494e45) fbPrio
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
-    if winBytes != 0 then foldWords s [winBytes, varWin] else s
-  | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
+  | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
     let s := foldWords (mixWord (mixWord s 0x524f43455f515000) 0x53574946545f4343) swift.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
-    if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    let s := if winBytes != 0 then foldWords s [winBytes, varWin] else s
+    match recovery with
+    | .goBackN => s
+    | .selective reorderPackets retryLimit =>
+      foldWords s [0x53454c4543544956, reorderPackets, retryLimit]
 
 def fatTreeFlowHash (seed : Nat) (flow : FlowDecl) (traffic : TrafficInputs) : Except String Nat := do
   let s0 := SplitMix.mix ((seed ^^^ 0x45434d505f484153) ^^^ 0x6a09e667f3bcc909)
@@ -621,7 +645,8 @@ def isDataPacketKind : String → Bool
   | _ => false
 
 def isFeedbackPacketKind : String → Bool
-  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "dcqcn_cnp" => true
+  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
+  | "roce_selective_nack" | "dcqcn_cnp" => true
   | _ => false
 
 private def parseEventKey (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -897,7 +922,7 @@ private def shortestNextSwitches
     if let .switch nextSw := next then
       if distMap.get? next == some (dCur - 1) then
         cands := cands.push nextSw
-  let sorted := cands.qsort (fun a b => if descending then a > b else a < b)
+  let sorted := (cands.toList.mergeSort (fun a b => if descending then a ≥ b else a ≤ b)).toArray
   if sorted.isEmpty then
     throw s!"switch {curSw} has no shortest-path switch candidates"
   pure sorted
@@ -956,12 +981,15 @@ def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
     | .tcpCubic => (2, [])
     | .tcpDctcp => (3, [])
     | .dcqcn d => (4, d.seedWords)
-    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
-    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
-    | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-      (7, swift.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (5, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
+    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (6, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
+    | .roceSwift swift rto ackEvery nackInt dupAck ackSize winBytes varWin recovery =>
+      (7, swift.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] ++
+        recovery.ordWords)
   [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
 
 def Pairing.ordTag : Pairing → Nat
@@ -1095,6 +1123,73 @@ private def sampleCanonicalFlowPairs (hostIds : Array Nat) (distinctSource : Boo
   | .ok (pairs, _) => pairs == #[(7, 3)]
   | .error _ => false
 
+private def structuralFlowPairs (allHosts : Array Nat) (grid : Array (Array Nat))
+    (pairing : Pairing) (fc : Nat) : Except String (Array (Nat × Nat)) := do
+  let ordinals := grid[0]!.size
+  unless grid.all (·.size == ordinals) do
+    throw "structural pairing requires the same host count on every attachment switch"
+  let switches := grid.size
+  unless fc ≤ switches * ordinals do
+    throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
+  if pairing == .switchOffsetHalf && switches % 2 != 0 then
+    throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
+  if pairing == .sameSwitchNext && ordinals < 2 then
+    throw "SameSwitchNext requires at least two hosts per attachment switch"
+  let mut pos : Std.HashMap Nat (Nat × Nat) := {}
+  for sw in [:switches] do
+    let rack := grid[sw]!
+    for ord in [:ordinals] do
+      pos := pos.insert rack[ord]! (sw, ord)
+  let mut ps : Array (Nat × Nat) := #[]
+  for mIdx in [:fc] do
+    let src := allHosts[mIdx]!
+    let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
+    let dst := match pairing with
+      | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
+      | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
+      | .random => src
+    ps := ps.push (src, dst)
+  pure ps
+
+private def checkFlowSetRuns (allHosts : Array Nat) (grid : Array (Array Nat))
+    (distinctSource : Bool) (setFlows : Array FlowDecl)
+    (rng : Xoshiro256) (prevKey : Option (List Nat)) (prevDup idx : Nat) :
+    Except String Unit := do
+  if h : idx < setFlows.size then
+    let f0 := setFlows[idx]
+    let .setMember fc prio pairing dupOrd memOrd := f0.key
+      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
+    require f0.line (fc > 0 && memOrd == 0)
+      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
+    let some t0 := f0.traffic
+      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
+    let key := flowSetOrdKey fc prio t0 pairing
+    if prevKey == some key then
+      require f0.line (dupOrd == prevDup + 1)
+        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
+    else
+      require f0.line (prevKey.all (· < key) && dupOrd == 0)
+        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
+    require f0.line (idx + fc ≤ setFlows.size)
+      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
+    let (pairs, rng') ← match pairing with
+      | .random => sampleCanonicalFlowPairs allHosts distinctSource rng fc
+      | .switchOffsetHalf | .sameSwitchNext =>
+        pure (← structuralFlowPairs allHosts grid pairing fc, rng)
+    for mIdx in [:fc] do
+      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
+      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
+        | throw s!"manifest line {fm.line}: expected set_member"
+      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
+        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
+        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
+      let (expSrc, expDst) := pairs[mIdx]!
+      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
+        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
+    if hpos : 0 < fc then
+      checkFlowSetRuns allHosts grid distinctSource setFlows rng' (some key) dupOrd (idx + fc)
+termination_by setFlows.size - idx
+
 private def checkFlowSets (m : Manifest) : Except String Unit := do
   -- Verify canonical flow-key section ordering: Explicit (0) <= SetMember (1) <= Stage (2).
   let mut sec : Nat := 0
@@ -1111,82 +1206,19 @@ private def checkFlowSets (m : Manifest) : Except String Unit := do
   if m.hosts.length < 2 then
     throw "flow sets require at least two configured host attachments"
   -- Build sorted host list and attachment grid `[switch rank][rack ordinal]`.
-  let allHosts := (m.hosts.map (·.hostId)).toArray.qsort (· < ·)
+  let allHosts := ((m.hosts.map (·.hostId)).mergeSort (· ≤ ·)).toArray
   let mut bySwitch : Std.HashMap Nat (Array Nat) := {}
   for h in m.hosts do
     bySwitch := bySwitch.insert h.switchId ((bySwitch.getD h.switchId #[]).push h.hostId)
-  let switchIds := (bySwitch.toList.map (·.1)).toArray.qsort (· < ·)
-  let grid := switchIds.map fun sw => (bySwitch.getD sw #[]).qsort (· < ·)
+  let switchIds := ((bySwitch.toList.map (·.1)).mergeSort (· ≤ ·)).toArray
+  let grid := switchIds.map fun sw => ((bySwitch.getD sw #[]).toList.mergeSort (· ≤ ·)).toArray
   let distinctSource := grid.any (·.size > 1)
   let mut rng := Xoshiro256.seedFromU64 m.seed
   -- Empty declarations have no member rows. All of them sort before the first member.
   for _ in [:m.emptyRandomSets] do
     let (_, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng 0
     rng := rng'
-  let mut prevKey : Option (List Nat) := none
-  let mut prevDup : Nat := 0
-  let mut idx : Nat := 0
-  while idx < setFlows.size do
-    let some f0 := setFlows[idx]? | break
-    let .setMember fc prio pairing dupOrd memOrd := f0.key
-      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
-    require f0.line (fc > 0 && memOrd == 0)
-      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
-    let some t0 := f0.traffic
-      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
-    let key := flowSetOrdKey fc prio t0 pairing
-    if prevKey == some key then
-      require f0.line (dupOrd == prevDup + 1)
-        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
-    else
-      require f0.line (prevKey.all (· < key) && dupOrd == 0)
-        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
-    prevKey := some key
-    prevDup := dupOrd
-    require f0.line (idx + fc ≤ setFlows.size)
-      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
-    let pairs : Array (Nat × Nat) ← match pairing with
-      | .random =>
-        let (ps, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng fc
-        rng := rng'
-        pure ps
-      | .switchOffsetHalf | .sameSwitchNext =>
-        let ordinals := grid[0]!.size
-        unless grid.all (·.size == ordinals) do
-          throw "structural pairing requires the same host count on every attachment switch"
-        let switches := grid.size
-        unless fc ≤ switches * ordinals do
-          throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
-        if pairing == .switchOffsetHalf && switches % 2 != 0 then
-          throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
-        if pairing == .sameSwitchNext && ordinals < 2 then
-          throw "SameSwitchNext requires at least two hosts per attachment switch"
-        let mut pos : Std.HashMap Nat (Nat × Nat) := {}
-        for sw in [:switches] do
-          let rack := grid[sw]!
-          for ord in [:ordinals] do
-            pos := pos.insert rack[ord]! (sw, ord)
-        let mut ps : Array (Nat × Nat) := #[]
-        for mIdx in [:fc] do
-          let src := allHosts[mIdx]!
-          let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
-          let dst := match pairing with
-            | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
-            | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
-            | .random => src
-          ps := ps.push (src, dst)
-        pure ps
-    for mIdx in [:fc] do
-      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
-      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
-        | throw s!"manifest line {fm.line}: expected set_member"
-      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
-        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
-        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
-      let (expSrc, expDst) := pairs[mIdx]!
-      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
-        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
-    idx := idx + fc
+  checkFlowSetRuns allHosts grid distinctSource setFlows rng none 0 0
 
 private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
     Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat)) := do

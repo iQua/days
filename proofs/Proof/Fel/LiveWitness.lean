@@ -13,12 +13,13 @@ open FelProof.Witness
 def unmarked : Mark := fun _ => false
 
 def rawRemote (i : Nat) : Raw :=
-  ⟨⟨1117#u64, 0#u16, word i, 4#u64⟩, word (routes[i]?.getD 0), .RemoteArrival, word i⟩
+  { key := { time_ns := 1117#u64, phase := 0#u16, origin_node := word i, origin_seq := 4#u64 }
+    target := word (routes[i]?.getD 0), kind := .RemoteArrival, payload := word i }
 
 def completions : L := (List.range 16).map rawTx ++ (List.range 16).map rawRemote
 def timeouts : L := recordedTimers.map Recorded.event
 def rawCut : L := completions ++ timeouts
-def small : Small L L := ⟨completions, timeouts⟩
+def small : Small L L := { heap := completions, timers := timeouts }
 
 set_option maxRecDepth 8192 in
 theorem cut_rep : Rep (store.small unmarked small) pending := by
@@ -46,17 +47,17 @@ set_option maxRecDepth 8192 in
 theorem cut_loader :
     captured.pending = (rawCut.map (project unmarked)).map fields ∧
     ∃ out, scalar.load_events (loader unmarked).next (loader unmarked).fresh
-      (loader unmarked).put rawCut [] (.Small ⟨[],[]⟩) = ok (.Ok (), out) ∧
+      (loader unmarked).put rawCut [] (.Small {heap := [], timers := []}) = ok (.Ok (), out) ∧
       store.models unmarked out pending := by
   have eq : rawCut.map (project unmarked) = pending := by decide +kernel
   have size : rawCut.length ≤ Usize.max := by
     change 48 ≤ Usize.max
     scalar_tac
-  have view : store.view unmarked (.Small ⟨[],[]⟩) (empty rawCut.length) := by
+  have view : store.view unmarked (.Small {heap := [], timers := []}) (empty rawCut.length) := by
     change empty 48 = _
     simp [empty, Store.small, store]
   obtain ⟨result, out, call, done⟩ :=
-    load_events store unmarked (loader unmarked) rawCut [] (.Small ⟨[],[]⟩) view rfl size
+    load_events store unmarked (loader unmarked) rawCut [] (.Small {heap := [], timers := []}) view rfl size
   have success : FelSpec.load pending = .ok pending := by
     obtain ⟨q, loaded, rq⟩ := load_sorted cut_rep.valid cut_rep.fits
     have corr := load_refines pending cut_rep.fits

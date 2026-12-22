@@ -234,11 +234,19 @@ fn rewrite(
         for rx in &mut host.tcp_receivers {
             rx.flow.0 += flow_offset;
         }
-        for rx in &mut host.dcqcn_receivers {
+        for rx in host.dcqcn_receivers.iter_mut().flatten() {
             rx.flow.0 += flow_offset;
         }
         for rx in host.roce_receivers.iter_mut().flatten() {
             rx.flow.0 += flow_offset;
+        }
+        if let Some(sel) = host.roce_selective.as_deref_mut() {
+            for s in sel.senders.iter_mut() {
+                s.flow.0 += flow_offset;
+            }
+            for rx in sel.receivers.iter_mut() {
+                rx.flow.0 += flow_offset;
+            }
         }
     }
     // Local events are already sorted by time and host origin sequence. Surviving
@@ -298,12 +306,37 @@ fn append_host(host: &mut HostState, mut new: HostState) {
         host.generators.append(&mut new.generators);
     }
     host.tcp_receivers.append(&mut new.tcp_receivers);
-    host.dcqcn_receivers.append(&mut new.dcqcn_receivers);
+    if let Some(receivers) = new.dcqcn_receivers {
+        let mut all = host.dcqcn_receivers.take().unwrap_or_default().into_vec();
+        all.reserve_exact(receivers.len());
+        all.extend(receivers.into_vec());
+        host.dcqcn_receivers = Some(all.into_boxed_slice());
+    }
     if let Some(receivers) = new.roce_receivers {
         let mut all = host.roce_receivers.take().unwrap_or_default().into_vec();
         all.reserve_exact(receivers.len());
         all.extend(receivers.into_vec());
         host.roce_receivers = Some(all.into_boxed_slice());
+    }
+    if let Some(new_sel) = new.roce_selective {
+        let mut senders = host
+            .roce_selective
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.senders).into_vec())
+            .unwrap_or_default();
+        senders.reserve_exact(new_sel.senders.len());
+        senders.extend(new_sel.senders.into_vec());
+        let mut receivers = host
+            .roce_selective
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.receivers).into_vec())
+            .unwrap_or_default();
+        receivers.reserve_exact(new_sel.receivers.len());
+        receivers.extend(new_sel.receivers.into_vec());
+        host.roce_selective = Some(Box::new(days_executor::HostSelectiveRoceState {
+            senders: senders.into_boxed_slice(),
+            receivers: receivers.into_boxed_slice(),
+        }));
     }
 }
 

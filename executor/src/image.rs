@@ -23,18 +23,18 @@ pub struct NodeDescriptor {
     pub state_slot: u32,
 }
 
-/// Target-owned DCQCN notification-point table stored as a boxed slice (16 B) so `HostState`
-/// keeps its 224-byte budget while adding `swift_receivers`. Empty tables make zero allocations
-/// and render identically to `Vec<DcqcnReceiverState>`.
+/// Target-owned TCP cumulative-ACK table stored as a boxed slice (16 B) so `HostState`
+/// keeps its 224-byte budget while carrying both `roce_selective` (R25) and `swift_receivers`
+/// (R28). Empty tables make zero allocations and render identically to `Vec<TcpReceiverState>`.
 #[derive(Clone, Default, Eq, PartialEq)]
-pub struct DcqcnReceivers(Box<[DcqcnReceiverState]>);
+pub struct TcpReceivers(Box<[TcpReceiverState]>);
 
-impl DcqcnReceivers {
+impl TcpReceivers {
     pub fn new() -> Self {
         Self(Box::default())
     }
 
-    pub fn from_vec(values: Vec<DcqcnReceiverState>) -> Self {
+    pub fn from_vec(values: Vec<TcpReceiverState>) -> Self {
         Self(values.into_boxed_slice())
     }
 
@@ -42,15 +42,15 @@ impl DcqcnReceivers {
         self.0 = Box::default();
     }
 
-    pub fn push(&mut self, value: DcqcnReceiverState) {
+    pub fn push(&mut self, value: TcpReceiverState) {
         let mut values = std::mem::take(&mut self.0).into_vec();
         values.push(value);
         self.0 = values.into_boxed_slice();
     }
 }
 
-impl std::ops::Deref for DcqcnReceivers {
-    type Target = [DcqcnReceiverState];
+impl std::ops::Deref for TcpReceivers {
+    type Target = [TcpReceiverState];
 
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
@@ -58,44 +58,44 @@ impl std::ops::Deref for DcqcnReceivers {
     }
 }
 
-impl std::ops::DerefMut for DcqcnReceivers {
+impl std::ops::DerefMut for TcpReceivers {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl From<Vec<DcqcnReceiverState>> for DcqcnReceivers {
-    fn from(values: Vec<DcqcnReceiverState>) -> Self {
+impl From<Vec<TcpReceiverState>> for TcpReceivers {
+    fn from(values: Vec<TcpReceiverState>) -> Self {
         Self::from_vec(values)
     }
 }
 
-impl<'a> IntoIterator for &'a DcqcnReceivers {
-    type Item = &'a DcqcnReceiverState;
-    type IntoIter = std::slice::Iter<'a, DcqcnReceiverState>;
+impl<'a> IntoIterator for &'a TcpReceivers {
+    type Item = &'a TcpReceiverState;
+    type IntoIter = std::slice::Iter<'a, TcpReceiverState>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
 }
 
-impl<'a> IntoIterator for &'a mut DcqcnReceivers {
-    type Item = &'a mut DcqcnReceiverState;
-    type IntoIter = std::slice::IterMut<'a, DcqcnReceiverState>;
+impl<'a> IntoIterator for &'a mut TcpReceivers {
+    type Item = &'a mut TcpReceiverState;
+    type IntoIter = std::slice::IterMut<'a, TcpReceiverState>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter_mut()
     }
 }
 
-impl<const N: usize> PartialEq<[DcqcnReceiverState; N]> for DcqcnReceivers {
-    fn eq(&self, other: &[DcqcnReceiverState; N]) -> bool {
+impl<const N: usize> PartialEq<[TcpReceiverState; N]> for TcpReceivers {
+    fn eq(&self, other: &[TcpReceiverState; N]) -> bool {
         &*self.0 == other.as_slice()
     }
 }
 
-impl fmt::Debug for DcqcnReceivers {
+impl fmt::Debug for TcpReceivers {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
@@ -126,9 +126,13 @@ pub struct HostState {
     /// `Debug` output determines the table.
     pub stages: Vec<Option<CollectiveStage>>,
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
-    pub tcp_receivers: Vec<TcpReceiverState>,
-    /// Target-owned DCQCN CNP interval state in canonical `FlowId` order.
-    pub dcqcn_receivers: DcqcnReceivers,
+    pub tcp_receivers: TcpReceivers,
+    /// Target-owned DCQCN CNP interval state in canonical `FlowId` order, or `None` on a host
+    /// that receives no DCQCN flow.
+    ///
+    /// Stored as an optional boxed slice matching `roce_receivers`: a host without any pays the
+    /// 16-B pointer and no allocation. `validate` refuses `Some` of an empty slice.
+    pub dcqcn_receivers: Option<Box<[DcqcnReceiverState]>>,
     /// Target-owned RoCE queue-pair receivers in canonical `FlowId` order, or `None` on a host
     /// that receives no queue pair.
     ///
@@ -136,8 +140,12 @@ pub struct HostState {
     /// 16-B pointer and no allocation, and a host with any pays one allocation. `validate` refuses
     /// `Some` of an empty slice, so `None` is the only empty shape.
     pub roce_receivers: Option<Box<[RoceReceiverState]>>,
+    /// Owner-local selective-recovery state (R25) for a host that owns at least one selective
+    /// RoCE sender or receiver, or `None` otherwise (8 B, zero allocation when unused).
+    pub roce_selective: Option<Box<crate::HostSelectiveRoceState>>,
     /// Target-owned Swift queue-pair receivers in canonical `FlowId` order, or `None` on a host
-    /// that receives no Swift flow. `validate` refuses `Some` of an empty slice.
+    /// that receives no Swift flow (8 B, zero allocation when unused). `validate` refuses `Some`
+    /// of an empty slice.
     pub swift_receivers: Option<Box<SwiftHostReceivers>>,
     /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
     /// A host with neither pays for the 8-byte pointer and makes no allocation.
@@ -224,6 +232,40 @@ impl HostState {
     pub fn credit_state(&self) -> Option<&CreditEgressState> {
         self.pfc.as_deref().and_then(|pfc| pfc.credit.as_deref())
     }
+
+    /// Target-owned DCQCN receiver slice (empty when absent).
+    #[inline(always)]
+    pub fn dcqcn_receivers_slice(&self) -> &[DcqcnReceiverState] {
+        self.dcqcn_receivers.as_deref().unwrap_or(&[])
+    }
+
+    /// Mutable target-owned DCQCN receiver slice (empty when absent).
+    #[inline(always)]
+    pub fn dcqcn_receivers_slice_mut(&mut self) -> &mut [DcqcnReceiverState] {
+        self.dcqcn_receivers.as_deref_mut().unwrap_or(&mut [])
+    }
+
+    /// Whether this host owns any selective-recovery RoCE sender or receiver.
+    #[inline(always)]
+    pub fn has_selective_roce(&self) -> bool {
+        self.roce_selective.is_some()
+    }
+
+    /// Looks up a selective-recovery RoCE sender by `flow`.
+    #[inline(always)]
+    pub fn selective_sender(&self, flow: FlowId) -> Option<&crate::RoceSelectiveSenderState> {
+        let senders = &self.roce_selective.as_deref()?.senders;
+        let idx = senders.binary_search_by_key(&flow, |s| s.flow).ok()?;
+        Some(&senders[idx])
+    }
+
+    /// Looks up a selective-recovery RoCE receiver by `flow`.
+    #[inline(always)]
+    pub fn selective_receiver(&self, flow: FlowId) -> Option<&crate::RoceSelectiveReceiverState> {
+        let receivers = &self.roce_selective.as_deref()?.receivers;
+        let idx = receivers.binary_search_by_key(&flow, |r| r.flow).ok()?;
+        Some(&receivers[idx])
+    }
 }
 
 /// A host's generator table as `Debug` renders it: each generator with its stage record inline.
@@ -289,12 +331,18 @@ impl fmt::Debug for HostState {
             .field("generators", &GeneratorsWithStages(self))
             .field("tcp_receivers", &self.tcp_receivers);
         // Omit empty DCQCN receiver lists to preserve the frozen image bytes.
-        if !self.dcqcn_receivers.is_empty() {
-            debug.field("dcqcn_receivers", &self.dcqcn_receivers);
+        if let Some(receivers) = &self.dcqcn_receivers {
+            if !receivers.is_empty() {
+                debug.field("dcqcn_receivers", receivers);
+            }
         }
         // Omit absent RoCE receivers to preserve the frozen image bytes.
         if let Some(receivers) = &self.roce_receivers {
             debug.field("roce_receivers", receivers);
+        }
+        // Omit absent selective RoCE state to preserve the frozen image bytes.
+        if let Some(selective) = &self.roce_selective {
+            debug.field("roce_selective", selective);
         }
         // Omit absent Swift receivers to preserve the frozen image bytes.
         if let Some(swift) = &self.swift_receivers {
@@ -695,6 +743,8 @@ impl FlowDescriptor {
             PacketKind::DcqcnCnp(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
+            | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceSelectiveNack(_)
             | PacketKind::SwiftAck(_)
             | PacketKind::SwiftNack(_)
             | PacketKind::SwiftResourceNack(_) => self.feedback_priority,
@@ -1543,18 +1593,24 @@ pub enum PacketKind {
     /// On dequeue, the downstream switch egress LP returns credits to the upstream link
     /// owner over the reverse control channel.
     CreditReturn(CreditReturnHeader) = 12,
+    /// Selective ACK carrying cumulative byte frontier, trigger identity, and trigger-relative
+    /// 64-bit SACK bitmap (UE 1.0.2 §§3.5.10.6, 3.5.11.4.5–7, 3.5.11.14).
+    RoceSelectiveAck(crate::RoceSelectiveAckHeader) = 13,
+    /// Targeted selective NACK naming the specific missing byte PSN in `acknowledgment`
+    /// (UE 1.0.2 §§3.5.12.7, 3.5.15.2).
+    RoceSelectiveNack(RoceAckHeader) = 14,
     /// Swift data packet carrying PSN and wire-departure timestamp `T1`.
-    SwiftData(SwiftDataHeader) = 13,
+    SwiftData(SwiftDataHeader) = 15,
     /// Swift cumulative ACK carrying frontier, echoed `T1`, turnaround `T3 - T2`, and RX level.
-    SwiftAck(SwiftAckHeader) = 14,
+    SwiftAck(SwiftAckHeader) = 16,
     /// Swift ordinary Go-Back-N NACK (non-resource-exhaustion).
-    SwiftNack(SwiftAckHeader) = 15,
+    SwiftNack(SwiftAckHeader) = 17,
     /// Swift NIC resource-exhaustion NACK (Falcon §10.3.3).
-    SwiftResourceNack(SwiftAckHeader) = 16,
+    SwiftResourceNack(SwiftAckHeader) = 18,
     /// Source-local zero-byte token for Swift pacing and retransmission timeout events.
-    SwiftPacingTimer = 17,
+    SwiftPacingTimer = 19,
     /// Target-local zero-byte token for Swift receiver pool FIFO drain events.
-    SwiftDrainTimer = 18,
+    SwiftDrainTimer = 20,
 }
 
 impl PartialEq for PacketKind {
@@ -1572,7 +1628,10 @@ impl PartialEq for PacketKind {
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
             (Self::DcqcnCnp(a), Self::DcqcnCnp(b)) => a == b,
             (Self::RoceData(a), Self::RoceData(b)) => a == b,
-            (Self::RoceAck(a), Self::RoceAck(b)) | (Self::RoceNack(a), Self::RoceNack(b)) => a == b,
+            (Self::RoceAck(a), Self::RoceAck(b))
+            | (Self::RoceNack(a), Self::RoceNack(b))
+            | (Self::RoceSelectiveNack(a), Self::RoceSelectiveNack(b)) => a == b,
+            (Self::RoceSelectiveAck(a), Self::RoceSelectiveAck(b)) => a == b,
             (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
             (Self::SwiftData(a), Self::SwiftData(b)) => a == b,
             (Self::SwiftAck(a), Self::SwiftAck(b))
@@ -1610,6 +1669,8 @@ impl PacketKind {
                 | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::RoceSelectiveAck(_)
+                | Self::RoceSelectiveNack(_)
                 | Self::SwiftAck(_)
                 | Self::SwiftNack(_)
                 | Self::SwiftResourceNack(_)
@@ -1626,6 +1687,8 @@ impl PacketKind {
             self,
             Self::RoceAck(_)
                 | Self::RoceNack(_)
+                | Self::RoceSelectiveAck(_)
+                | Self::RoceSelectiveNack(_)
                 | Self::DcqcnCnp(_)
                 | Self::SwiftAck(_)
                 | Self::SwiftNack(_)
@@ -1656,12 +1719,14 @@ impl PacketKind {
             Self::RocePacingTimer => 10,
             Self::StageNotify => 11,
             Self::CreditReturn(_) => 12,
-            Self::SwiftData(_) => 13,
-            Self::SwiftAck(_) => 14,
-            Self::SwiftNack(_) => 15,
-            Self::SwiftResourceNack(_) => 16,
-            Self::SwiftPacingTimer => 17,
-            Self::SwiftDrainTimer => 18,
+            Self::RoceSelectiveAck(_) => 13,
+            Self::RoceSelectiveNack(_) => 14,
+            Self::SwiftData(_) => 15,
+            Self::SwiftAck(_) => 16,
+            Self::SwiftNack(_) => 17,
+            Self::SwiftResourceNack(_) => 18,
+            Self::SwiftPacingTimer => 19,
+            Self::SwiftDrainTimer => 20,
         }
     }
 }
@@ -1828,6 +1893,13 @@ impl fmt::Debug for SimulationImage {
             debug.field("stage_streams", &self.stage_streams);
         }
         debug.finish()
+    }
+}
+
+impl SimulationImage {
+    /// Whether any host in this image owns selective-recovery RoCE state.
+    pub fn has_selective_roce(&self) -> bool {
+        self.host_states.iter().any(HostState::has_selective_roce)
     }
 }
 
@@ -2013,9 +2085,10 @@ mod tests {
             tx_ready_pending: false,
             generators: Vec::new(),
             stages: Vec::new(),
-            tcp_receivers: Vec::new(),
-            dcqcn_receivers: super::DcqcnReceivers::new(),
+            tcp_receivers: super::TcpReceivers::new(),
+            dcqcn_receivers: None,
             roce_receivers: None,
+            roce_selective: None,
             swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,

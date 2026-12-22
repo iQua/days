@@ -43,16 +43,20 @@ def captured : Capture := ⟨1, 3000000000, 0, 96, 1000000000, pending.map field
 
 def timer : ArmedTimer := ⟨.tcp captured.attempt, captured.deadline⟩
 
-def request : scalar.SupersededTimer := ⟨0#u64, 96#u64, 1000000000#u64⟩
+def request : scalar.SupersededTimer :=
+  { target := 0#u64, payload := 96#u64, deadline_ns := 1000000000#u64 }
 
 def word (n : Nat) : U64 := ⟨BitVec.ofNat _ n⟩
 
 def recordedTimers : List Recorded := (List.range 16).map fun i =>
-  ⟨⟨⟨1000000000#u64, 1#u16, word i, 1#u64⟩, word i,
-    .RetransmissionTimeout, word (96+i)⟩, none, false⟩
+  { event := {
+      key := { time_ns := 1000000000#u64, phase := 1#u16, origin_node := word i, origin_seq := 1#u64 }
+      target := word i, kind := .RetransmissionTimeout, payload := word (96+i) }
+    hop := none, marked := false }
 
 def rawTx (i : Nat) : event.Event :=
-  ⟨⟨117#u64, 1#u16, word i, 3#u64⟩, word i, .TxComplete, word i⟩
+  { key := { time_ns := 117#u64, phase := 1#u16, origin_node := word i, origin_seq := 3#u64 }
+    target := word i, kind := .TxComplete, payload := word i }
 
 /-- Two same-time completions exercise the live heap comparator. The first
     also exercises the extracted index above a zero radix floor. -/

@@ -100,13 +100,14 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-// Index by `credit | (swift << 1)`. Ordinary runs never compile credit or Swift libraries.
-type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 4];
-static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 4];
+// Index by `credit | (selective << 1) | (swift << 2)`. Ordinary runs never compile
+// credit, selective, or Swift libraries.
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 8];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 8];
 
 #[inline(always)]
-const fn pipeline_cache_slot(credit: bool, swift: bool) -> usize {
-    (credit as usize) | ((swift as usize) << 1)
+const fn pipeline_cache_slot(credit: bool, selective: bool, swift: bool) -> usize {
+    (credit as usize) | ((selective as usize) << 1) | ((swift as usize) << 2)
 }
 
 #[cfg(feature = "metal-test-hooks")]
@@ -969,8 +970,15 @@ pub fn run_metal_with_observations<'image>(
     config: MetalConfig,
     observation_mode: ObservationMode,
 ) -> Result<MetalRun, MetalError> {
-    MetalExecutor::new()?.run_with_observations(
-        image,
+    let run_image = image.into();
+    let img = run_image.image();
+    let credit = crate::device_pfc::image_has_credit(img);
+    let selective = img.has_selective_roce();
+    let swift = crate::device_mechanism::mechanism_flags(img)
+        & crate::device_mechanism::MECHANISM_SWIFT
+        != 0;
+    MetalExecutor::cached(credit, selective, swift)?.run_with_observations(
+        run_image,
         exclusive_horizon_ns,
         config,
         observation_mode,
@@ -999,11 +1007,11 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        Self::cached(false, false)
+        Self::cached(false, false, false)
     }
 
-    fn cached(credit: bool, swift: bool) -> Result<Self, MetalError> {
-        let mut cached = METAL_DIRECT[pipeline_cache_slot(credit, swift)]
+    fn cached(credit: bool, selective: bool, swift: bool) -> Result<Self, MetalError> {
+        let mut cached = METAL_DIRECT[pipeline_cache_slot(credit, selective, swift)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
@@ -1018,6 +1026,7 @@ impl MetalExecutor {
         }
         let direct = Arc::new(DirectMetal::new(
             credit,
+            selective,
             swift,
             #[cfg(feature = "viz")]
             false,
@@ -1332,11 +1341,12 @@ impl MetalExecutor {
                 let (buffers, active) = {
                     let tag = plan.params[PARAM_PFC_OFFSET];
                     let credit = crate::device_credit::credit_region_offset(tag).is_some();
+                    let selective = image.has_selective_roce();
                     let swift = crate::device_mechanism::mechanism_flags(image)
                         & crate::device_mechanism::MECHANISM_SWIFT
                         != 0;
-                    let active = if credit || swift {
-                        Self::cached(credit, swift)?.direct
+                    let active = if credit || selective || swift {
+                        Self::cached(credit, selective, swift)?.direct
                     } else {
                         Arc::clone(&self.direct)
                     };
@@ -1609,6 +1619,7 @@ pub fn mechanism_plane_words_metal_for_testing(
         },
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
+                || marker == crate::device_mechanism::ROCE_SELECTIVE_RECEIVER_MARKER
         }),
         pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
             let start = offset + image.nodes.len();
@@ -2951,6 +2962,8 @@ fn add_flow_route_capacities(
         PacketKind::RoceData(_) | PacketKind::SwiftData(_) => (flow.route.as_slice(), flow.target),
         PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_)
         | PacketKind::SwiftAck(_)
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_) => (flow.reverse_route.as_slice(), flow.source),
@@ -3772,7 +3785,7 @@ fn prepare_tcp_state(
     for receiver in image
         .host_states
         .iter()
-        .flat_map(|host| &host.dcqcn_receivers)
+        .flat_map(|host| host.dcqcn_receivers_slice())
     {
         let base = receiver_offset + receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
         crate::device_mechanism::encode_dcqcn_receiver(
@@ -3915,10 +3928,17 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
             words[1] = header.sent_time_ns;
             words[2] = u64::from(header.retransmission);
         }
-        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => {
+        PacketKind::RoceAck(header)
+        | PacketKind::RoceNack(header)
+        | PacketKind::RoceSelectiveNack(header) => {
             words[0] = header.acknowledgment;
             words[1] = header.echoed_sent_time_ns;
             words[2] = crate::device_mechanism::roce_ack_size_echo_word(header);
+        }
+        PacketKind::RoceSelectiveAck(header) => {
+            words[0] = header.acknowledgment;
+            words[1] = header.sack_bitmap;
+            words[2] = crate::device_mechanism::roce_selective_ack_meta2(header);
         }
         PacketKind::SwiftData(header) => {
             words[0] = header.psn;
@@ -4789,6 +4809,16 @@ impl MetalBuffers {
                     node: None,
                 })?,
         };
+        // Decode RoCE receivers and selective state before restoring generators and rebuilding
+        // the parked sets so selective senders see their restored state and off-grid anchors.
+        if let Some(region) = &roce_region {
+            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
+                |_| MetalError::DeviceExecution {
+                    code: 96,
+                    node: None,
+                },
+            )?;
+        }
         let mut resident = BTreeMap::new();
         let mut ready = crate::scalar::TcpReadyTokens::default();
         for &packet in &self.orphan_packets {
@@ -4889,6 +4919,12 @@ impl MetalBuffers {
                                 })?;
                             }
                             crate::device_mechanism::GENERATOR_KIND_ROCE => {
+                                let is_selective =
+                                    state.roce_selective.as_deref().is_some_and(|sel| {
+                                        sel.senders
+                                            .binary_search_by_key(&generator.flow, |s| s.flow)
+                                            .is_ok()
+                                    });
                                 let FlowGeneratorKind::Roce(roce) = &mut generator.kind else {
                                     return Err(MetalError::DeviceExecution {
                                         code: 96,
@@ -4899,10 +4935,11 @@ impl MetalBuffers {
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    released
-                                        .get(generator.flow.0 as usize)
-                                        .copied()
-                                        .unwrap_or(false),
+                                    is_selective
+                                        || released
+                                            .get(generator.flow.0 as usize)
+                                            .copied()
+                                            .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     MetalError::DeviceExecution {
@@ -4964,7 +5001,7 @@ impl MetalBuffers {
                             })
                             .collect();
                     }
-                    for receiver in &mut state.dcqcn_receivers {
+                    for receiver in state.dcqcn_receivers_slice_mut() {
                         let base = receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
                         crate::device_mechanism::decode_dcqcn_receiver(
                             &receiver_state[base..base + TCP_RECEIVER_WORDS],
@@ -5035,14 +5072,6 @@ impl MetalBuffers {
                     state.departed_packets = node_state[base + 9];
                 }
             }
-        }
-        if let Some(region) = &roce_region {
-            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
-                |_| MetalError::DeviceExecution {
-                    code: 96,
-                    node: None,
-                },
-            )?;
         }
         if let Some(region) = &swift_region {
             crate::device_mechanism::decode_swift_receivers(region, &mut host_states).map_err(
@@ -5580,32 +5609,44 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 credits: metadata[1],
             }))
         }
-        13 => crate::device_mechanism::swift_data_header_of_words(metadata)
+        13 => crate::device_mechanism::roce_selective_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveAck)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        14 => crate::device_mechanism::roce_ack_header_of_words(metadata)
+            .map(PacketKind::RoceSelectiveNack)
+            .ok_or(MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            }),
+        15 => crate::device_mechanism::swift_data_header_of_words(metadata)
             .map(PacketKind::SwiftData)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        14 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+        16 => crate::device_mechanism::swift_ack_header_of_words(metadata)
             .map(PacketKind::SwiftAck)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        15 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+        17 => crate::device_mechanism::swift_ack_header_of_words(metadata)
             .map(PacketKind::SwiftNack)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        16 => crate::device_mechanism::swift_ack_header_of_words(metadata)
+        18 => crate::device_mechanism::swift_ack_header_of_words(metadata)
             .map(PacketKind::SwiftResourceNack)
             .ok_or(MetalError::DeviceExecution {
                 code: 93,
                 node: None,
             }),
-        17 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftPacingTimer),
-        18 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftDrainTimer),
+        19 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftPacingTimer),
+        20 if metadata == [0, 0, 0] => Ok(PacketKind::SwiftDrainTimer),
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -5740,6 +5781,7 @@ impl DirectMetal {
 
     fn new(
         credit: bool,
+        selective: bool,
         swift: bool,
         #[cfg(feature = "viz")] observed: bool,
     ) -> Result<Self, MetalError> {
@@ -5754,9 +5796,9 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed, credit, swift)?;
+        let library = viz::compile(&device, observed, credit, selective, swift)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false, credit, swift)?;
+        let library = compile_library(&device, false, credit, selective, swift)?;
         // Compile in parallel and collect results in MetalKernel::ALL order.
         let pipelines = std::thread::scope(|scope| {
             let compiling = MetalKernel::ALL.map(|kernel| {
@@ -5921,7 +5963,7 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library = compile_library(&self.device, true, false, false)?;
+                    let library = compile_library(&self.device, true, false, false, false)?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
@@ -6216,6 +6258,7 @@ fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
     channel_high_water: bool,
     credit: bool,
+    selective: bool,
     swift: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
@@ -6228,22 +6271,25 @@ fn compile_library(
     let source = instrumented_source.as_str();
     #[cfg(not(feature = "metal-test-hooks"))]
     let source = include_str!("metal_kernels.metal");
+    let mut prefix = String::new();
+    if channel_high_water {
+        prefix.push_str("#define DAYS_CHANNEL_HIGH_WATER 1\n");
+    }
+    if credit {
+        prefix.push_str("#define DAYS_CREDIT 1\n");
+    }
+    if selective {
+        prefix.push_str("#define DAYS_SELECTIVE 1\n");
+    }
+    if swift {
+        prefix.push_str("#define DAYS_SWIFT 1\n");
+    }
     let active_source;
-    let source = if channel_high_water || credit || swift {
-        let mut prefix = String::new();
-        if channel_high_water {
-            prefix.push_str("#define DAYS_CHANNEL_HIGH_WATER 1\n");
-        }
-        if credit {
-            prefix.push_str("#define DAYS_CREDIT 1\n");
-        }
-        if swift {
-            prefix.push_str("#define DAYS_SWIFT 1\n");
-        }
+    let source = if prefix.is_empty() {
+        source
+    } else {
         active_source = format!("{prefix}{source}");
         &active_source
-    } else {
-        source
     };
     let source = NSString::from_str(source);
     device

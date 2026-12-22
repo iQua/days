@@ -585,9 +585,10 @@ pub(crate) mod tests {
             tx_ready_pending: false,
             generators,
             stages,
-            tcp_receivers: Vec::new(),
-            dcqcn_receivers: crate::DcqcnReceivers::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
+            dcqcn_receivers: None,
             roce_receivers: None,
+            roce_selective: None,
             swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
@@ -1345,7 +1346,8 @@ pub(crate) mod tests {
             ack_size_bytes: 40,
             next_expected_sequence: 0,
             out_of_order: Vec::new(),
-        }];
+        }]
+        .into();
 
         SimulationImage {
             stop_time_ns: 10_000_000_000_000,

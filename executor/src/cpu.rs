@@ -1222,8 +1222,11 @@ impl CpuLp<'_> {
                 None
             };
             #[cfg(not(feature = "viz"))]
-            self.transitions
-                .dispatch_inner::<HAS_SWIFT>(event, children)?;
+            if HAS_SWIFT {
+                self.transitions.dispatch_swift(event, children)?;
+            } else {
+                self.transitions.dispatch_plain(event, children)?;
+            }
             #[cfg(feature = "viz")]
             tap.dispatch(&mut self.transitions, self.node, event, children)?;
             if let Some(packet) = preserved_packet {
@@ -4985,9 +4988,10 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
-                dcqcn_receivers: crate::DcqcnReceivers::new(),
+                tcp_receivers: crate::TcpReceivers::new(),
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 3,
@@ -5003,9 +5007,10 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
-                dcqcn_receivers: crate::DcqcnReceivers::new(),
+                tcp_receivers: crate::TcpReceivers::new(),
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
@@ -5021,9 +5026,10 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
-                dcqcn_receivers: crate::DcqcnReceivers::new(),
+                tcp_receivers: crate::TcpReceivers::new(),
+                dcqcn_receivers: None,
                 roce_receivers: None,
+                roce_selective: None,
                 swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,

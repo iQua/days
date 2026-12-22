@@ -1388,3 +1388,197 @@ rx_target = 12
     assert_eq!(suffix.host_states, summary.host_states);
     assert_eq!(suffix.switch_states, summary.switch_states);
 }
+
+/// Witness 10: Swift and R25 selective recovery coexist in the same image and on the same host
+/// (plain, PFC, and credit modes, exercising CUDA modules 8 and 9 and Metal `DAYS_SELECTIVE` +
+/// `DAYS_SWIFT`), while combining both on the same flow is refused.
+#[test]
+fn swift_coexists_with_selective_roce_and_refuses_same_flow() {
+    let bad_same_flow = r#"
+seed = 28
+edges = [[0, 2], [2, 1]]
+hosts = [0, 1]
+duration = 0.002
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+[flow.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.roce]
+congestion_control = "swift"
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 5
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+[flow.traffic.swift]
+base_target_ns = 3000
+hop_ns = 200
+flow_scale_ns = 1000
+min_cwnd_packets = 0.25
+max_cwnd_packets = 16
+initial_cwnd_packets = 4
+ai = 1
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 0.5
+rx_packets = 16
+rx_bytes = 16000
+rx_service_gbps = 10
+rx_target = 16
+"#;
+    let err = compile_str("swift_selective_same_flow", bad_same_flow)
+        .expect_err("combining Swift and selective recovery on one flow must be refused");
+    assert!(
+        err.to_string().contains("selective") && err.to_string().contains("swift"),
+        "unexpected error: {err}"
+    );
+
+    let make_coexist = |link_section: &str, capacity: u64| {
+        format!(
+            r#"
+seed = 28
+edges = [[0, 2], [1, 2], [2, 3]]
+hosts = [0, 1, 3]
+duration = 0.005
+
+[switch]
+port_rate = 10000000000
+capacity = {capacity}
+discipline = "FIFO"
+drop = "TailDrop"
+
+{link_section}
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[0, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "swift"
+feedback_priority = 0
+retransmit_timeout_ns = 50000
+[flow.traffic.swift]
+base_target_ns = 3000
+hop_ns = 200
+flow_scale_ns = 1000
+min_cwnd_packets = 0.25
+max_cwnd_packets = 16
+initial_cwnd_packets = 4
+ai = 1
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 0.5
+rx_packets = 8
+rx_bytes = 8000
+rx_service_gbps = 10
+rx_target = 16
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[0, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "none"
+feedback_priority = 0
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 8
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[1, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "dcqcn"
+feedback_priority = 0
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 8
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+[flow.traffic.dcqcn]
+max_rate_gbps = 10
+pacing_interval_ns = 800
+"#
+        )
+    };
+
+    // 1. Plain TailDrop with tight queue (capacity = 2) forcing drops & recoveries on both Swift and Selective.
+    let drop_img = compile_str("swift_sel_drop", &make_coexist("", 2)).unwrap();
+    let drop_sum = assert_scalar_cpu_identical(&drop_img, ObservationMode::Summary);
+    let drop_full = assert_scalar_cpu_identical(&drop_img, ObservationMode::Full);
+    assert_eq!(drop_sum.host_states, drop_full.host_states);
+    for (i, host) in drop_sum.host_states.iter().enumerate().take(2) {
+        for gen in &host.generators {
+            assert_eq!(
+                gen.next_emission.status,
+                days_executor::GeneratorStatus::Finished,
+                "host {i} flow {:?} must finish under lossy coexistence",
+                gen.flow
+            );
+        }
+    }
+
+    // 2. Host-link PFC coexistence on the same host (exercises CUDA module 8 / Metal selective+swift).
+    let pfc = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+host_links = true
+xoff = [0, 0, 0, 2000, 0, 0, 0, 0]
+xon = [0, 0, 0, 1000, 0, 0, 0, 0]
+pause_quanta = [0, 0, 0, 1, 0, 0, 0, 0]
+buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
+"#;
+    let pfc_img = compile_str("swift_sel_pfc", &make_coexist(pfc, 64)).unwrap();
+    let pfc_sum = assert_scalar_cpu_identical(&pfc_img, ObservationMode::Summary);
+    let pfc_full = assert_scalar_cpu_identical(&pfc_img, ObservationMode::Full);
+    assert_eq!(pfc_sum.host_states, pfc_full.host_states);
+    let prefix =
+        run_scalar_with_observations(&pfc_img, Some(5_000), ObservationMode::Summary).unwrap();
+    let cut = cut_image(&pfc_img, &prefix);
+    let suffix = assert_scalar_cpu_identical(&cut, ObservationMode::Summary);
+    assert_eq!(suffix.host_states, pfc_sum.host_states);
+
+    // 3. Hop-by-hop credit coexistence on the same host (exercises CUDA module 9 / Metal selective+swift+credit).
+    let credit = r#"
+[link]
+mode = "Credit"
+[link.credit]
+initial_credits = 2
+unit_bytes = 1000
+coalesce_units = 1
+"#;
+    let credit_img = compile_str("swift_sel_credit", &make_coexist(credit, 64)).unwrap();
+    let credit_sum = assert_scalar_cpu_identical(&credit_img, ObservationMode::Summary);
+    let credit_full = assert_scalar_cpu_identical(&credit_img, ObservationMode::Full);
+    assert_eq!(credit_sum.host_states, credit_full.host_states);
+}

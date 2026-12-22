@@ -73,7 +73,7 @@ fn accepted_cnp_sizes_remain_valid_in_flight() {
         unreachable!()
     };
     flow.cnp_size_bytes = 80;
-    image.host_states[1].dcqcn_receivers[0].cnp_size_bytes = 80;
+    image.host_states[1].dcqcn_receivers_slice_mut()[0].cnp_size_bytes = 80;
     // The validator may enforce the 64-byte wire contract at entry. If it
     // accepts 80, the resulting CNP must also pass checkpoint validation.
     if validate(&image, Backend::Scalar).is_ok() {

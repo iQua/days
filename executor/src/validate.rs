@@ -12,6 +12,7 @@ mod partitions;
 mod pfc;
 mod qp;
 mod recursive;
+mod selective;
 mod source;
 mod sp;
 mod stages;
@@ -1965,6 +1966,8 @@ fn validate_credit<'image>(
                 | PacketKind::DcqcnCnp(_)
                 | PacketKind::RoceAck(_)
                 | PacketKind::RoceNack(_)
+                | PacketKind::RoceSelectiveAck(_)
+                | PacketKind::RoceSelectiveNack(_)
                 | PacketKind::SwiftAck(_)
                 | PacketKind::SwiftNack(_)
                 | PacketKind::SwiftResourceNack(_)
@@ -1987,11 +1990,16 @@ fn validate_credit<'image>(
         for receiver in &host.tcp_receivers {
             reverse_route_flows.insert(receiver.flow);
         }
-        for receiver in &host.dcqcn_receivers {
+        for receiver in host.dcqcn_receivers_slice() {
             reverse_route_flows.insert(receiver.flow);
         }
         for receiver in host.roce_receivers.iter().flat_map(|rows| rows.iter()) {
             reverse_route_flows.insert(receiver.flow);
+        }
+        if let Some(sel) = &host.roce_selective {
+            for receiver in sel.receivers.iter() {
+                reverse_route_flows.insert(receiver.flow);
+            }
         }
         if let Some(swift) = host.swift_receivers.as_deref() {
             for receiver in swift.receivers.iter() {
@@ -2157,6 +2165,7 @@ fn host_roce_pacer_blocked(
     owner: NodeId,
     priority: u8,
     roce: crate::RoceGenerator,
+    selective: Option<&crate::RoceSelectiveSenderState>,
 ) -> bool {
     node(image, owner)
         .filter(|descriptor| descriptor.kind == NodeKind::Host)
@@ -2167,7 +2176,18 @@ fn host_roce_pacer_blocked(
         })
         .is_some_and(|pfc| {
             if let Some(credit) = pfc.credit.as_deref().copied() {
-                credit::blocked(credit, &roce)
+                if let Some(sel) = selective {
+                    let needed = crate::roce_selective::next_ordinal(&roce, sel).map_or(0, |ord| {
+                        credit.packet_units(crate::roce_selective::size_of_ord(
+                            roce.pacer.mtu_bytes,
+                            roce.pacer.total_bytes,
+                            ord,
+                        ))
+                    });
+                    credit.available_credits < needed
+                } else {
+                    credit::blocked(credit, &roce)
+                }
             } else {
                 pfc.is_paused(usize::from(priority))
             }
@@ -2219,16 +2239,66 @@ pub(crate) fn expected_pause_parked(
     pfc: &crate::HostPfcState,
 ) -> [BTreeSet<usize>; 8] {
     let mut expected: [BTreeSet<usize>; 8] = Default::default();
-    parked::inventory(
-        &state.generators,
-        &state.stages,
-        pfc.credit.as_deref().copied(),
-        |id| flow(image, id).map(|flow| flow.priority),
-        |class| pfc.is_paused(class),
-        &mut |class, position| {
+    if state.roce_selective.is_none() {
+        parked::inventory(
+            &state.generators,
+            &state.stages,
+            pfc.credit.as_deref().copied(),
+            |id| flow(image, id).map(|flow| flow.priority),
+            |class| pfc.is_paused(class),
+            &mut |class, position| {
+                expected[class].insert(position);
+            },
+        );
+        return expected;
+    }
+    for (position, (generator, stage)) in state.generators_with_stages().enumerate() {
+        let FlowGeneratorKind::Roce(sender) = generator.kind else {
+            continue;
+        };
+        if stage.is_some_and(|s| !s.activated)
+            || sender.pacer_armed
+            || sender.window_parked
+            || generator.next_emission.status != GeneratorStatus::Blocked
+        {
+            continue;
+        }
+        let Some(class) = flow(image, generator.flow).map(|f| usize::from(f.priority)) else {
+            continue;
+        };
+        let (has_work, blocked) = match state.selective_sender(generator.flow) {
+            Some(sel) => {
+                let work = crate::roce_selective::has_send_work(&sender, sel);
+                let blk = match pfc.credit.as_deref().copied() {
+                    Some(credit) => {
+                        let needed =
+                            crate::roce_selective::next_ordinal(&sender, sel).map_or(0, |ord| {
+                                credit.packet_units(crate::roce_selective::size_of_ord(
+                                    sender.pacer.mtu_bytes,
+                                    sender.pacer.total_bytes,
+                                    ord,
+                                ))
+                            });
+                        credit.available_credits < needed
+                    }
+                    None => pfc.is_paused(class),
+                };
+                (work, blk)
+            }
+            None => {
+                let work = sender.next_psn < sender.pacer.total_bytes
+                    && sender.snd_una < sender.pacer.total_bytes;
+                let blk = match pfc.credit.as_deref().copied() {
+                    Some(credit) => credit::blocked(credit, &sender),
+                    None => pfc.is_paused(class),
+                };
+                (work, blk)
+            }
+        };
+        if has_work && blocked {
             expected[class].insert(position);
-        },
-    );
+        }
+    }
     expected
 }
 
@@ -2271,6 +2341,32 @@ fn validate_roce_generator(
         .map_err(|error| invalid(&format!("has an invalid DCQCN configuration: {error}")))?;
     dcqcn::controller_state(roce.controller).map_err(invalid)?;
     let token = roce.pacing_timer_payload;
+    let owner_state = node(image, owner)
+        .filter(|d| d.kind == NodeKind::Host)
+        .and_then(|d| image.host_states.get(d.state_slot as usize));
+    if let Some(sel) = owner_state.and_then(|s| s.selective_sender(flow.id)) {
+        return selective::validate_sender(
+            generator.generator,
+            &roce,
+            sel,
+            generator.stage.is_some_and(|stage| !stage.activated),
+            image.stop_time_ns,
+            flow_index.first_admissible_event_time_ns,
+            packet(image, token),
+            |time| match time {
+                Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
+                None => pending_ticks_with_payload(pacing_counts, owner, token),
+            },
+            || host_roce_pacer_blocked(image, owner, flow.priority, roce, Some(sel)),
+            |time| match time {
+                Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
+                None => flow_index.retransmission_timeout_events_with_payload(owner, token),
+            },
+            !flow.reverse_route.is_empty(),
+            || roce_selective_receiver(image, flow),
+        )
+        .map_err(|error| ValidationError::new(error.message(&generator, &roce)));
+    }
     qp::validate_sender(
         generator.generator,
         &roce,
@@ -2282,7 +2378,7 @@ fn validate_roce_generator(
             Some(ns) => pacing_counts.get(&(owner, token, ns)).copied().unwrap_or(0),
             None => pending_ticks_with_payload(pacing_counts, owner, token),
         },
-        || host_roce_pacer_blocked(image, owner, flow.priority, roce),
+        || host_roce_pacer_blocked(image, owner, flow.priority, roce, None),
         |time| match time {
             Some(ns) => flow_index.retransmission_timeout_events(owner, token, ns),
             None => flow_index.retransmission_timeout_events_with_payload(owner, token),
@@ -2301,6 +2397,8 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
             PacketKind::RoceData(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
+            | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceSelectiveNack(_)
             | PacketKind::RocePacingTimer => {
                 let invalid = || {
                     ValidationError::new(format!(
@@ -2310,11 +2408,28 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
                 };
                 let flow = flow(image, packet.flow).ok_or_else(invalid)?;
                 let source = node(image, flow.source).ok_or_else(invalid)?;
-                let generator = image
+                let source_state = image
                     .host_states
                     .get(source.state_slot as usize)
-                    .and_then(|state| ascending_generator(state, flow.id))
                     .ok_or_else(invalid)?;
+                let generator = ascending_generator(source_state, flow.id).ok_or_else(invalid)?;
+                if let Some(sel) = source_state.selective_sender(flow.id) {
+                    let peer = roce_selective_receiver(image, flow).ok_or_else(invalid)?;
+                    selective::packet(packet, generator, sel, peer).map_err(|error| match error {
+                        qp::PacketRefusal::Inconsistent => invalid(),
+                        qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
+                            "RoCE selective reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                            packet.id, packet.flow, packet.size_bytes, size
+                        )),
+                    })?;
+                    continue;
+                }
+                if matches!(
+                    packet.kind,
+                    PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_)
+                ) {
+                    return Err(invalid());
+                }
                 qp::packet(packet, generator, || {
                     roce_receiver(image, flow).map(|r| (r.expected_psn, r.ack_size_bytes))
                 })
@@ -2759,6 +2874,8 @@ fn validate_generators(
     let mut receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut dcqcn_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
+    let mut roce_selective_sender_owners = BTreeMap::<crate::FlowId, NodeId>::new();
+    let mut roce_selective_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut swift_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut tcp_receivers = BTreeMap::new();
     let mut dcqcn_receivers = BTreeMap::new();
@@ -2805,8 +2922,16 @@ fn validate_generators(
                 )));
             }
         }
+        if let Some(receivers) = &state.dcqcn_receivers {
+            if receivers.is_empty() {
+                return Err(ValidationError::new(format!(
+                    "host node {:?} holds an empty DCQCN receiver table; a host without DCQCN receivers holds none",
+                    owner.id
+                )));
+            }
+        }
         let mut previous_dcqcn_receiver = None;
-        for receiver in &state.dcqcn_receivers {
+        for receiver in state.dcqcn_receivers_slice() {
             if previous_dcqcn_receiver.is_some_and(|flow| flow >= receiver.flow) {
                 return Err(ValidationError::new(format!(
                     "host node {:?} has duplicate or non-increasing DCQCN receiver flow {:?}",
@@ -2867,6 +2992,59 @@ fn validate_generators(
                 }
             }
         }
+        if let Some(selective) = &state.roce_selective {
+            if selective.senders.is_empty() && selective.receivers.is_empty() {
+                return Err(ValidationError::new(format!(
+                    "host node {:?} holds an empty selective RoCE table; a host without selective RoCE state holds none",
+                    owner.id
+                )));
+            }
+            let mut previous_sender = None;
+            for sender in selective.senders.iter() {
+                let sender_flow = sender.flow;
+                if previous_sender.is_some_and(|f| f >= sender_flow) {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} has duplicate or non-increasing selective RoCE sender flow {sender_flow:?}",
+                        owner.id
+                    )));
+                }
+                previous_sender = Some(sender_flow);
+                let source = flow(image, sender_flow).map(|f| f.source);
+                if source != Some(owner.id)
+                    || roce_selective_sender_owners
+                        .insert(sender_flow, owner.id)
+                        .is_some()
+                {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} owns inconsistent selective RoCE sender state for flow {sender_flow:?}",
+                        owner.id
+                    )));
+                }
+            }
+            let mut previous_receiver = None;
+            for receiver in selective.receivers.iter() {
+                let receiver_flow = receiver.flow;
+                if previous_receiver.is_some_and(|f| f >= receiver_flow) {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} has duplicate or non-increasing selective RoCE receiver flow {receiver_flow:?}",
+                        owner.id
+                    )));
+                }
+                previous_receiver = Some(receiver_flow);
+                let target = flow(image, receiver_flow).map(|f| f.target);
+                if target != Some(owner.id)
+                    || roce_receiver_owners.contains_key(&receiver_flow)
+                    || roce_selective_receiver_owners
+                        .insert(receiver_flow, owner.id)
+                        .is_some()
+                {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} owns inconsistent selective RoCE receiver state for flow {receiver_flow:?}",
+                        owner.id
+                    )));
+                }
+            }
+        }
         if let Some(swift) = &state.swift_receivers {
             if swift.receivers.is_empty() {
                 return Err(ValidationError::new(format!(
@@ -2886,6 +3064,8 @@ fn validate_generators(
                 previous_swift_receiver = Some(receiver_flow);
                 let target = flow(image, receiver_flow).map(|flow| flow.target);
                 if target != Some(owner.id)
+                    || roce_receiver_owners.contains_key(&receiver_flow)
+                    || roce_selective_receiver_owners.contains_key(&receiver_flow)
                     || swift_receiver_owners
                         .insert(receiver_flow, owner.id)
                         .is_some()
@@ -3078,9 +3258,12 @@ fn validate_generators(
                         // A QP owns its permanent token. Its validator requires
                         // any timeout using that token to be its one armed RTO.
                         let active_packet = packet(image, timer.attempt);
-                        if let Some(token) = active_packet
-                            .filter(|packet| packet.kind == PacketKind::RocePacingTimer)
-                        {
+                        if let Some(token) = active_packet.filter(|packet| {
+                            matches!(
+                                packet.kind,
+                                PacketKind::RocePacingTimer | PacketKind::SwiftPacingTimer
+                            )
+                        }) {
                             return Err(ValidationError::new(format!(
                                 "TCP and RoCE flows {:?} and {:?} share an active timeout at node {:?}, payload {:?}, deadline {}",
                                 flow.id, token.flow, owner.id, timer.attempt, timer.deadline_ns
@@ -3274,7 +3457,7 @@ fn validate_generators(
                 first_receiver(
                     &mut dcqcn_receivers,
                     target.state_slot,
-                    &image.host_states[target.state_slot as usize].dcqcn_receivers,
+                    image.host_states[target.state_slot as usize].dcqcn_receivers_slice(),
                     flow.id,
                     |receiver| receiver.flow,
                 )
@@ -3387,9 +3570,29 @@ fn validate_generators(
         let is_roce = owners
             .get(&receiver_flow)
             .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+        if !is_roce || roce_selective_sender_owners.contains_key(&receiver_flow) {
+            return Err(ValidationError::new(format!(
+                "host node {receiver_owner:?} owns RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a Go-Back-N RoCE queue pair"
+            )));
+        }
+    }
+    for (sender_flow, sender_owner) in &roce_selective_sender_owners {
+        let is_roce = owners
+            .get(sender_flow)
+            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
         if !is_roce {
             return Err(ValidationError::new(format!(
-                "host node {receiver_owner:?} owns RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a RoCE queue pair"
+                "host node {sender_owner:?} owns selective RoCE sender state for flow {sender_flow:?}, but the flow generator is not a RoCE queue pair"
+            )));
+        }
+    }
+    for (receiver_flow, receiver_owner) in roce_selective_receiver_owners {
+        let is_roce = owners
+            .get(&receiver_flow)
+            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Roce);
+        if !is_roce || !roce_selective_sender_owners.contains_key(&receiver_flow) {
+            return Err(ValidationError::new(format!(
+                "host node {receiver_owner:?} owns selective RoCE receiver state for flow {receiver_flow:?}, but the flow generator is not a selective RoCE queue pair"
             )));
         }
     }
@@ -4414,10 +4617,18 @@ fn host_inbound_frontier(
     match predecessor.kind {
         FlowGeneratorKind::Roce(_) => state
             .roce_receivers
-            .as_deref()?
-            .binary_search_by_key(&predecessor.flow, |receiver| receiver.flow)
-            .ok()
-            .map(|index| state.roce_receivers.as_deref().expect("searched")[index].expected_psn),
+            .as_deref()
+            .and_then(|receivers| {
+                receivers
+                    .binary_search_by_key(&predecessor.flow, |receiver| receiver.flow)
+                    .ok()
+                    .map(|index| receivers[index].expected_psn)
+            })
+            .or_else(|| {
+                state
+                    .selective_receiver(predecessor.flow)
+                    .map(|receiver| receiver.expected_psn)
+            }),
         _ => host_tcp_receiver(state, predecessor.flow)
             .map(|receiver| receiver.next_expected_sequence),
     }
@@ -7061,6 +7272,21 @@ fn roce_receiver<'a>(
         .map(|index| &receivers[index])
 }
 
+/// The selective RoCE receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
+fn roce_selective_receiver<'a>(
+    image: &'a SimulationImage,
+    flow: &FlowDescriptor,
+) -> Option<&'a crate::RoceSelectiveReceiverState> {
+    let target = node(image, flow.target)?;
+    if target.kind != NodeKind::Host {
+        return None;
+    }
+    image
+        .host_states
+        .get(target.state_slot as usize)?
+        .selective_receiver(flow.id)
+}
+
 /// The Swift receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
 fn swift_receiver<'a>(
     image: &'a SimulationImage,
@@ -7097,6 +7323,7 @@ fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::F
 fn roce_feedback_max_bytes(image: &SimulationImage, flow: &FlowDescriptor) -> u64 {
     roce_receiver(image, flow)
         .map(|receiver| receiver.ack_size_bytes)
+        .or_else(|| roce_selective_receiver(image, flow).map(|receiver| receiver.ack_size_bytes))
         .or_else(|| swift_receiver(image, flow).map(|receiver| receiver.ack_size_bytes))
         .unwrap_or(0)
 }
@@ -8385,18 +8612,54 @@ fn validate_origin_sequences(
                     let slot = generator.flow.0 as usize;
                     paced.sender(work.data_by_flow[slot], pacing_ticks, roce.rto_ns);
                     let feedback_packets = work.feedback_by_flow[slot];
+                    let selective_sender = state.selective_sender(generator.flow);
+                    let armed_deadline = match selective_sender {
+                        Some(sel) => {
+                            (sel.active_timer_generation != 0).then_some(roce.rto_deadline_ns)
+                        }
+                        None => {
+                            (roce.snd_una < generator.bytes_emitted).then_some(roce.rto_deadline_ns)
+                        }
+                    };
                     let timers = roce_timer_installations(
                         image.stop_time_ns,
                         flow_index.first_admissible_event_time_ns,
                         roce.rto_ns,
-                        (roce.snd_una < generator.bytes_emitted).then_some(roce.rto_deadline_ns),
+                        armed_deadline,
                         pacing_ticks,
                         feedback_packets,
                     )
                     .ok_or_else(|| {
                         ValidationError::new("RoCE timer installation bound exceeds u64")
                     })?;
-                    let restarts = roce_restart_ticks(roce, pacing_ticks);
+                    if let Some(sel) = selective_sender {
+                        if sel
+                            .timer_generation
+                            .checked_add(timers.saturating_add(1))
+                            .is_none()
+                        {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} selective RoCE timer generation overflows u64",
+                                generator.flow
+                            )));
+                        }
+                    }
+                    let restarts = if selective_sender.is_some() {
+                        let unacknowledged = roce
+                            .pacer
+                            .total_bytes
+                            .saturating_sub(roce.snd_una)
+                            .div_ceil(roce.pacer.mtu_bytes.max(1));
+                        if pacing_ticks == 0 {
+                            0
+                        } else {
+                            pacing_ticks
+                                .saturating_add(unacknowledged)
+                                .saturating_add(u64::from(roce.window_parked))
+                        }
+                    } else {
+                        roce_restart_ticks(roce, pacing_ticks)
+                    };
                     pacing_ticks
                         .checked_add(timers)
                         .and_then(|events| events.checked_add(restarts))
@@ -8471,12 +8734,24 @@ fn validate_origin_sequences(
                 },
             );
         } else if state.pfc_state().is_some() {
-            let mut receivers = state.roce_receivers.as_deref().unwrap_or_default().iter();
+            let mut receivers = state
+                .roce_receivers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.flow)
+                .chain(
+                    state
+                        .roce_selective
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|s| s.receivers.iter().map(|r| r.flow)),
+                );
             reserve::host(
                 paced,
                 || {
-                    receivers.next().map(|receiver| {
-                        let i = receiver.flow.0 as usize;
+                    receivers.next().map(|flow| {
+                        let i = flow.0 as usize;
                         (work.data_by_flow[i], work.feedback_by_flow[i])
                     })
                 },
@@ -8703,14 +8978,17 @@ fn validate_payload_sequences(
                     ))
                 })?;
         }
-        allocations =
-            inventory::cnp_allocations(allocations, &state.dcqcn_receivers, &work.data_by_flow)
-                .ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "node {:?} generated DCQCN CNP count exceeds u64",
-                        owner.id
-                    ))
-                })?;
+        allocations = inventory::cnp_allocations(
+            allocations,
+            state.dcqcn_receivers_slice(),
+            &work.data_by_flow,
+        )
+        .ok_or_else(|| {
+            ValidationError::new(format!(
+                "node {:?} generated DCQCN CNP count exceeds u64",
+                owner.id
+            ))
+        })?;
         for receiver in state.roce_receivers.iter().flatten() {
             // At most one ACK or NACK per data arrival (no CNP).
             let arrivals = work.data_by_flow[receiver.flow.0 as usize];
@@ -8720,6 +8998,17 @@ fn validate_payload_sequences(
                     owner.id
                 ))
             })?;
+        }
+        if let Some(sel) = &state.roce_selective {
+            for receiver in sel.receivers.iter() {
+                let arrivals = work.data_by_flow[receiver.flow.0 as usize];
+                allocations = allocations.checked_add(arrivals).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "node {:?} generated selective RoCE feedback count exceeds u64",
+                        owner.id
+                    ))
+                })?;
+            }
         }
         if let Some(swift) = state.swift_receivers.as_deref() {
             for receiver in swift.receivers.iter() {
@@ -8877,6 +9166,8 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_)
         | PacketKind::SwiftAck(_)
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_) => &flow.reverse_route,
@@ -8902,6 +9193,8 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_)
         | PacketKind::SwiftAck(_)
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)

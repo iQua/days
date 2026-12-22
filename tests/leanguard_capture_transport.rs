@@ -214,7 +214,7 @@ fn standalone_rational_rate_charges_the_short_packet_on_the_last_grid_point() {
         ..d.rate
     });
     g.next_emission.status = days_executor::GeneratorStatus::Blocked;
-    image.host_states[1].dcqcn_receivers.clear();
+    image.host_states[1].dcqcn_receivers = None;
     image
         .channels
         .retain(|c| image.flows[0].route.contains(&c.link));

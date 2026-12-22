@@ -41,7 +41,9 @@ structure Capture where
 
 def parent := rawTx 0
 def ready := (DispatchProof.Host.wake parent 5#u64).event
-def line : image.LinkDescriptor := ⟨0#u64, 0#u64, 16#u64, 100000000000#u64, 1000#u64⟩
+def line : image.LinkDescriptor :=
+  { id := 0#u64, source := 0#u64, target := 16#u64,
+    rate_bps := 100000000000#u64, propagation_ns := 1000#u64 }
 def send : Service := ⟨ready, line, 96#u64, 19#u64, 1460#u64, 6#u64, 0, false⟩
 
 def nextTx (i : Nat) : DaysExecutor.Event := ⟨⟨234, 1, i, 6⟩, i, .txComplete, 96+i, false⟩

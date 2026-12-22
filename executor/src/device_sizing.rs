@@ -1420,11 +1420,15 @@ pub(crate) fn swift_region_words_filtered(
 
 /// Words of one queue-pair receiver record in the RoCE region (`device_mechanism`).
 pub(crate) const ROCE_RECEIVER_WORDS: usize = 10;
+/// Header words of one selective RoCE receiver record (followed by `bitmap_words` words).
+pub(crate) const ROCE_SELECTIVE_RX_HEADER_WORDS: usize = 8;
+/// Header words of one selective RoCE sender record (followed by `2 * bitmap_words` words).
+pub(crate) const ROCE_SELECTIVE_TX_HEADER_WORDS: usize = 12;
 
-/// Words of the RoCE region at the tail of `tcp_state`: one record per queue-pair receiver, zero
-/// without any (`device_mechanism::append_roce_region`).
+/// Words of the RoCE region at the tail of `tcp_state`: GBN receiver records plus selective
+/// receiver and sender records (`device_mechanism::append_roce_region`).
 pub(crate) fn roce_region_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
-    image
+    let gbn = image
         .host_states
         .iter()
         .filter_map(|state| state.roce_receivers.as_deref())
@@ -1436,6 +1440,30 @@ pub(crate) fn roce_region_words(image: &SimulationImage) -> Result<usize, Device
                     "RoCE region",
                 )?)
                 .ok_or_else(|| sizing_error("RoCE region overflows usize"))
+        })?;
+    image
+        .host_states
+        .iter()
+        .filter_map(|state| state.roce_selective.as_deref())
+        .try_fold(gbn, |mut total, sel| {
+            for rx in sel.receivers.iter() {
+                let words = ROCE_SELECTIVE_RX_HEADER_WORDS
+                    .checked_add(rx.received.len())
+                    .ok_or_else(|| sizing_error("selective RoCE receiver overflows usize"))?;
+                total = total
+                    .checked_add(words)
+                    .ok_or_else(|| sizing_error("RoCE region overflows usize"))?;
+            }
+            for tx in sel.senders.iter() {
+                let words = ROCE_SELECTIVE_TX_HEADER_WORDS
+                    .checked_add(tx.acked.len())
+                    .and_then(|w| w.checked_add(tx.pending_repairs.len()))
+                    .ok_or_else(|| sizing_error("selective RoCE sender overflows usize"))?;
+                total = total
+                    .checked_add(words)
+                    .ok_or_else(|| sizing_error("RoCE region overflows usize"))?;
+            }
+            Ok(total)
         })
 }
 
@@ -1940,6 +1968,8 @@ fn add_flow_route_capacities(
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
+        | PacketKind::RoceSelectiveAck(_)
+        | PacketKind::RoceSelectiveNack(_)
         | PacketKind::SwiftAck(_)
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_) => (flow.reverse_route.as_slice(), flow.source),
@@ -2787,9 +2817,10 @@ mod tests {
                         }),
                     }],
                     stages: Vec::new(),
-                    tcp_receivers: Vec::new(),
-                    dcqcn_receivers: crate::DcqcnReceivers::new(),
+                    tcp_receivers: crate::TcpReceivers::new(),
+                    dcqcn_receivers: None,
                     roce_receivers: None,
+                    roce_selective: None,
                     swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 1,
@@ -2805,9 +2836,10 @@ mod tests {
                     tx_ready_pending: false,
                     generators: Vec::new(),
                     stages: Vec::new(),
-                    tcp_receivers: Vec::new(),
-                    dcqcn_receivers: crate::DcqcnReceivers::new(),
+                    tcp_receivers: crate::TcpReceivers::new(),
+                    dcqcn_receivers: None,
                     roce_receivers: None,
+                    roce_selective: None,
                     swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 0,

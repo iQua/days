@@ -18,17 +18,21 @@ def swift (s : SwiftTrafficKey) : SwiftInputs :=
     s.rx_service_bps.val, s.ai_q16.val, s.beta_q16.val, s.max_cut_q16.val, s.ema_q16.val,
     s.rx_target.val, s.feedback_priority.val⟩
 
+def recovery : RoceRecoveryKey → RoceRecoveryInputs
+  | .GoBackN => .goBackN
+  | .Selective reorder retry => .selective reorder.val retry.val
+
 def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   match r.control with
   | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
-      r.variable_window.toNat
+      r.variable_window.toNat (recovery r.recovery)
   | .LineRate p => .roceLineRate p.val r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
-      r.variable_window.toNat
+      r.variable_window.toNat (recovery r.recovery)
   | .Swift s => .roceSwift (swift s) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
-      r.variable_window.toNat
+      r.variable_window.toNat (recovery r.recovery)
 
 def roceWords (r : RoceTrafficKey) : List Nat := FlowSpec.kindWords (roce r)
 
