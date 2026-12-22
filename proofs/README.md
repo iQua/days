@@ -948,6 +948,7 @@ results = [
   `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
 - List the modules that transitively import every proof in the group.
   List each published theorem once by its full Lean name in `results`.
+  `groups.py generate` refuses a name that no source under `Proof/` declares.
 - Put ignored Rust integration tests in `tests/` and new standalone Lean
   adapters alongside the tests. Each `test` selects a Cargo test target.
   Use `lib` for an exact ignored unit test as in [Shortest](Proof/Shortest/group.toml).

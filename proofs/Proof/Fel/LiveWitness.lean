@@ -42,22 +42,18 @@ theorem cut_rep : Rep (store.small unmarked small) pending := by
   exact ⟨sh, valid.valid, by rw [eq], valid.fits, fun _ => by decide +kernel⟩
 
 set_option maxRecDepth 8192 in
-/-- Reconstruct the 48 raw input records and load through the extracted
-    loop with its real insertion body. -/
+/-- Reconstruct the 48 raw input records and load them with the extracted loader. -/
 theorem cut_loader :
     captured.pending = (rawCut.map (project unmarked)).map fields ∧
-    ∃ out, scalar.load_events (loader unmarked).next (loader unmarked).fresh
-      (loader unmarked).put rawCut [] (.Small {heap := [], timers := []}) = ok (.Ok (), out) ∧
+    ∃ (events : Slice Raw) (out : Queue L L), events.val = rawCut ∧
+      fel.ScalarFutureEvents.load heap timers Lists.copy allocate events () = ok (.Ok out) ∧
       store.models unmarked out pending := by
   have eq : rawCut.map (project unmarked) = pending := by decide +kernel
   have size : rawCut.length ≤ Usize.max := by
     change 48 ≤ Usize.max
     scalar_tac
-  have view : store.view unmarked (.Small {heap := [], timers := []}) (empty rawCut.length) := by
-    change empty 48 = _
-    simp [empty, Store.small, store]
-  obtain ⟨result, out, call, done⟩ :=
-    load_events store unmarked (loader unmarked) rawCut [] (.Small {heap := [], timers := []}) view rfl size
+  obtain ⟨result, call, done⟩ :=
+    load_events store unmarked allocate () (allocates _) Lists.copy (Slice.from rawCut size)
   have success : FelSpec.load pending = .ok pending := by
     obtain ⟨q, loaded, rq⟩ := load_sorted cut_rep.valid cut_rep.fits
     have corr := load_refines pending cut_rep.fits
@@ -68,27 +64,18 @@ theorem cut_loader :
       rw [h] at corr
       have eqp : Rep q ps := corr
       rw [canonicalPending_eq_of_perm eqp.valid rq.valid (eqp.perm.symm.trans rq.perm)]
-  change Loaded store unmarked out result (FelSpec.load (rawCut.map (project unmarked))) at done
-  rw [eq, success] at done
-  obtain ⟨rfl, q, viewed, good, _⟩ := done
-  exact ⟨by rw [eq]; rfl, out, call, q, viewed, good⟩
-
-/-- A single-bin reference move, used only on the one-event state below.
-    It is never installed as an unconditional redistribution contract. -/
-def oneBin (r : Radix L L) (b : Usize) (time : U64) : Result (Radix L L) := do
-  let v ← Array.index_usize r.buckets b
-  let cleared := { zero with last_time_ns := time, timers := r.timers }
-  let (_, queue, now, _) ← fel.RadixFutureEvents.scatter_bucket heap timers cleared
-    (alloc.vec.Vec.from [] (by simp)) v time 64#usize
-  ok { queue with current := now.val }
+  rw [show (Slice.from rawCut size).val.map (project unmarked) = pending by simpa using eq,
+    success] at done
+  obtain ⟨out, rfl, q, viewed, good, _⟩ := done
+  exact ⟨by rw [eq]; rfl, _, out, by simp, call, q, viewed, good⟩
 
 theorem cut_pop :
-    ∃ a out, fel.ScalarFutureEvents.pop_hot heap timers (storage oneBin) (.Small small) =
+    ∃ a out, fel.ScalarFutureEvents.pop_hot heap timers storage (.Small small) =
       ok (.Ok (some a), out) ∧ project unmarked a = tx 0 ∧
       store.models unmarked out pending.tail := by
   have size : pending.length ≤ Usize.max := by change 48 ≤ Usize.max; scalar_tac
-  obtain ⟨item, out, q, run, head, view, rep, _⟩ := pop_hot store unmarked (storage oneBin)
-    (bit_scan oneBin) (.Small small) _ _ rfl cut_rep size trivial
+  obtain ⟨item, out, q, run, head, view, rep, _⟩ := pop_hot store unmarked storage
+    bit_scan (.Small small) _ _ rfl cut_rep size trivial
   cases item with
   | none => contradiction
   | some a => exact ⟨a, out, run, Option.some.inj head, q, view, rep⟩
@@ -100,14 +87,14 @@ def repeated : Raw := { rawTx 0 with payload := 27#u64 }
 set_option maxRecDepth 8192 in
 theorem cut_duplicate :
     ∃ mid raw out, fel.ScalarFutureEvents.insert_with heap timers allocate (.Small small) repeated () =
-      ok (.Ok (), mid) ∧ fel.ScalarFutureEvents.pop_hot heap timers (storage oneBin) mid =
+      ok (.Ok (), mid) ∧ fel.ScalarFutureEvents.pop_hot heap timers storage mid =
       ok (.Err (.DuplicateEventKey raw), out) ∧ key raw = (tx 0).key := by
   have room : pending.length < Usize.max := by change 48 < Usize.max; scalar_tac
   have plain : kind repeated.kind ≠ .retransmissionTimeout := by decide
   obtain ⟨mid, after, call, _, _, check⟩ :=
-    insert_then_pop store unmarked (storage oneBin) allocate () (allocates _) (bit_scan oneBin)
+    insert_then_pop store unmarked storage allocate () (allocates _) bit_scan
       (.Small small) _ repeated pending rfl cut_rep (Nat.zero_le _) room plain
-  have move : Movement store unmarked (storage oneBin) mid after := by
+  have move : Movement store unmarked storage mid after := by
     have size : (store.hs small.heap).length ≤ Usize.max := by change 32 ≤ Usize.max; scalar_tac
     have skip : needsPromotion (store.small unmarked small) (project unmarked repeated) ≠ true := by
       decide +kernel
@@ -137,10 +124,10 @@ theorem cut_cancel :
   exact ⟨a, out, call, eq, rep⟩
 
 /-- On the first completion of the actual cut, even a singleton radix
-    queue requires a nontrivial pull before returning the minimum. -/
+    queue runs the extracted pull before returning the minimum. -/
 theorem cut_radix :
     ∃ r out a, fel.RadixFutureEvents.insert heap timers zero (rawTx 0) = ok (.Ok (),r) ∧
-      fel.ScalarFutureEvents.pop_hot heap timers (storage oneBin) (.Radix r) =
+      fel.ScalarFutureEvents.pop_hot heap timers storage (.Radix r) =
         ok (.Ok (some a),out) ∧ project unmarked a = tx 0 ∧ store.models unmarked out [] := by
   have size : 1 ≤ Usize.max := by scalar_tac
   have before : store.radix unmarked zero [] = empty 513 := by
@@ -163,58 +150,9 @@ theorem cut_radix :
     rw [eq, before]
     exact put_rep (empty_rep _) (by simp) (Nat.zero_le _) (fits _ _)
       (by simp [needsPromotion, empty])
-  have move : Move store unmarked (storage oneBin) r [(idx,a)] := by
-    apply move_of_adapter store unmarked (storage oneBin) good valid.toShape size
-    intro b t _ low _
-    have coords : idx = b.val ∧ a.key.timeNs = t.val := by
-      simpa [lowest, cachedMin, times, bin] using low
-    have bound : b.val < 64 := coords.1 ▸ bucket_range gt (fits unmarked (rawTx 0))
-    have inside : b.val < r.buckets.val.length := by simpa using bound
-    obtain ⟨v, get, veq⟩ := Protocols.success
-      (Array.index_usize_spec r.buckets b (by simpa using bound))
-    have single : v.val.map (project unmarked) = [a] := by
-      rw [veq]
-      simpa [bin, coords.1] using good.bins b.val inside
-    let cleared := { zero with last_time_ns := t, timers := r.timers }
-    let init : Scan L L := ⟨0#usize, cleared, alloc.vec.Vec.from [] (by simp), v⟩
-    have vacant : Placed unmarked cleared [] :=
-      ⟨(empty_bins unmarked).bins, (empty_bins unmarked).cached⟩
-    have source : buffer unmarked r b.val = [a] := by
-      simpa [bin, coords.1] using good.buffer_perm b.val
-    have staged : Detached unmarked r b.val t.val 64#usize init := by
-      refine ⟨rfl, .inr rfl, rfl, single.trans source.symm, ?_, ?_, rfl, rfl⟩
-      · intro i
-        have blank : buffer unmarked cleared i = [] := (vacant.buffer_perm i).eq_nil
-        change buffer unmarked cleared i = _
-        rw [blank]
-        split
-        · rfl
-        next neq => simpa [bin, coords.1, Ne.symm neq] using (good.buffer_perm i).symm
-      · have emptyCache := good.cached.clear bound
-        rw [show otherBins [(idx,a)] b.val = [] by simp [otherBins, coords.1]] at emptyCache
-        change cache cleared = _
-        exact cache_unique vacant.cached emptyCache
-    refine ⟨64#usize, init, staged, ?_⟩
-    intro after step _ effect
-    let out := { after.r with current := after.now.val }
-    refine ⟨out, ?_, ?_, .refl _, ?_, rfl, rfl, rfl⟩
-    · change oneBin r b t = _
-      simp only [oneBin, get, bind_ok]
-      change (fel.RadixFutureEvents.scatter_bucket store.heap store.map init.r init.now init.src t
-        64#usize >>= _) = _
-      simp only [step, bind_tc_ok, Scan.result, out]
-      rfl
-    · change Ordered (after.now.val.map (project unmarked))
-      rw [effect.now, staged.empty, staged.src, source]
-      simp [Ordered, atTime, coords.2]
-    · intro i
-      have never : ¬(i = (64#usize).val ∧ i < 64) := by
-        change ¬(i = 64 ∧ i < 64)
-        omega
-      rw [Scan.bin, ite_eq_right never]
-      rfl
-  obtain ⟨item, out, q, run, head, view, rest, _⟩ := pop_hot store unmarked (storage oneBin)
-    (bit_scan oneBin) (.Radix r) _ [a] ⟨_,good,rfl⟩ valid size move
+  have move := moves store unmarked buffered good valid.toShape size
+  obtain ⟨item, out, q, run, head, view, rest, _⟩ := pop_hot store unmarked storage
+    bit_scan (.Radix r) _ [a] ⟨_,good,rfl⟩ valid size move
   cases item with
   | none => contradiction
   | some x => exact ⟨r, out, x, call, run, Option.some.inj head, q, view, rest⟩

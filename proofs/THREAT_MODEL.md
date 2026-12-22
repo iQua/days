@@ -135,10 +135,10 @@ CPU-1 and CPU-16 exercise the same backend.
   counterexamples to the extracted loader, insertion, promotion, bucket
   updates, peek, minimum pop and cancellation refinements. The proofs
   require the heap, map, iterator, allocation and bit-scan contracts.
-  The extracted radix scatter loop establishes the partition and cache
-  equations under the detach, reservation, truncate and heapify contracts.
-  The concrete storage adapters, final drain and caller wiring remain
-  outside the live proof. D1 remains open.
+  The extracted radix pull establishes the partition and cache
+  equations, and the extracted export returns every pending event in key order,
+  under contracts of single library calls (reservation, truncate, heapify, sort).
+  The caller wiring remains outside the live proof. D1 remains open.
 - [Scalar dispatch](Proof/Dispatch/ASSUMPTIONS.md) recovers the actual
   callback sequence from a successful return of the extracted driver.
   It proves the canonical run from an admitted prepared image under

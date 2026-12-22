@@ -71,6 +71,16 @@ structure Store (H M : Type) where
   firstMap : ∀ t, map.first_key t = ok ((ts t).head?.map event.Event.key)
   pop : ∀ h, ∃ h', heap.pop h = ok ((hs h).head?, h') ∧ hs h' = (hs h).tail
   take : ∀ t, ∃ t', map.take_first t = ok ((ts t).head?, t') ∧ ts t' = (ts t).tail
+  room : ∀ n, ∃ h, heap.with_capacity n = ok h ∧ hs h = []
+  fresh : ∃ t, map.new = ok t ∧ ts t = []
+  collect : ∀ h, (hs h).length ≤ Usize.max → ∃ v, heap.into_events h = ok v ∧ v.val.Perm (hs h)
+  detach : ∀ h, (hs h).length ≤ Usize.max →
+    ∃ v h', heap.take_vec h = ok (v, h') ∧ v.val.Perm (hs h)
+  heapify : ∀ v : alloc.vec.Vec Raw, ∃ h, heap.from_vec v = ok h ∧ (hs h).Perm v.val ∧
+    ∀ m, Ordered ((hs h).map (project m))
+  count : ∀ t, (ts t).length ≤ Usize.max → ∃ n, map.len t = ok n ∧ n.val = (ts t).length
+  flush : ∀ t (v : alloc.vec.Vec Raw), v.val.length + (ts t).length ≤ Usize.max →
+    ∃ w, map.append_to t v = ok w ∧ w.val.Perm (v.val ++ ts t)
 
 variable {H M : Type}
 
