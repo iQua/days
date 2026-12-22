@@ -1305,7 +1305,7 @@ TCP, `watched` and `plain` in `Linking`, and `marks` and `notices` in `Staging`.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
-   **The arm `host_packet_arrival`, in runs without Swift senders.**
+   **The arm `host_packet_arrival`.**
    [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
    packet that arrives at its own source, with and without per-packet
    spraying. `arrival_arm` is the case without it.
@@ -1343,12 +1343,11 @@ TCP, `watched` and `plain` in `Linking`, and `marks` and `notices` in `Staging`.
    id, have no choice. Each arm shows for this that only a packet that it
    puts into the queue of its LP gets a choice (`Stores.noted`).
 
-   One kind of run is **not covered**: a run with a Swift sender keeps its
-   hosts in another store, which `tabled` excludes. The premises that all arms
-   take are `Routes`, `InRun` and `Listed`. The others are:
+   In a run with Swift the arm holds for its calls to the common dispatcher
+   (`Shares`). The premises that all arms take are `Routes`, `InRun` and `Listed`.
+   The others are:
 
-   - `tabled`: the hosts are in the table store. A new version of the arm
-     will use `attempted`, which holds for every form of the host store.
+   - `tabled`: the hosts are in a table. Every run has one, also with Swift (`has_table`).
    - `lone`: one host has the generators of a flow. The validator checks that
      each sender is on the host that is the source of its flow. The
      final theorem takes it from the accepted image.
