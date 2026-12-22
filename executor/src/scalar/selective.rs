@@ -293,43 +293,48 @@ pub(super) const fn action_sends_ack(action: RoceSelectiveReceiverAction) -> boo
  * Sender pacing, restart, feedback, timeout, and resume paths
  * ========================================================================= */
 
-/// Check PFC/credit egress gate for a selective sender tick.
+/// Parks a selective sender whose host link is paused for its class or out of credit. Returns the
+/// parked tick.
+#[allow(clippy::len_zero)] // The proofs model the length of a set.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn gate_tick<'a>(
-    event: Event,
+fn gate_tick(
+    parent: Event,
     flow: FlowId,
     position: usize,
     generator: &mut FlowGeneratorState,
     sender: &RoceGenerator,
     selective: &RoceSelectiveSenderState,
-    link: Option<
-        pfc::host::Link<'_, impl pfc::reception::Controllers, impl pfc::reception::Parked>,
-    >,
-    resolve_flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
+    link: &mut Option<Box<crate::HostPfcState>>,
+    network: &crate::SimulationImage,
     before: Option<RoceSelectiveSenderView>,
-) -> Result<Option<Option<crate::MechanismTransitionRecord>>, ExecutionError> {
+) -> Result<Option<SelectiveTick>, ExecutionError> {
     let Some(link) = link else {
         return Ok(None);
     };
-    let class = resolve_flow(flow)?.priority;
-    let blocked = match link.credit {
+    let Some((controllers, parked, credit)) = link.link_tick_parts_mut::<false>() else {
+        return Ok(None);
+    };
+    let class = image_flow_priority(network, flow)?;
+    let blocked = match credit {
         Some(credit) => {
-            let needed = next_ordinal(sender, selective).map_or(0, |ord| {
-                credit.packet_units(size_of_ord(
+            let needed = match next_ordinal(sender, selective) {
+                Some(ord) => credit.packet_units(size_of_ord(
                     sender.pacer.mtu_bytes,
                     sender.pacer.total_bytes,
                     ord,
-                ))
-            });
+                )),
+                None => 0,
+            };
             credit.available_credits < needed
         }
-        None => link.controllers[usize::from(class)].len() != 0,
+        None => controllers[usize::from(class)].len() != 0,
     };
     if !blocked {
         return Ok(None);
     }
     if has_send_work(sender, selective) {
-        link.parked[usize::from(class)].insert(position);
+        parked[usize::from(class)].insert(position);
     }
     let parked_status = if selective.exhausted {
         GeneratorStatus::Stopped
@@ -338,10 +343,10 @@ pub(super) fn gate_tick<'a>(
     };
     settle_selective_sender(generator, sender, selective, parked_status);
     generator.kind = FlowGeneratorKind::Roce(*sender);
-    let record = before.map(|before| {
-        sender_record(
-            event.key,
-            event.target,
+    let record = match before {
+        Some(before) => Some(sender_record(
+            parent.key,
+            parent.target,
             flow,
             RoceSelectiveSenderKind::Tick,
             true,
@@ -356,9 +361,15 @@ pub(super) fn gate_tick<'a>(
             None,
             before,
             RoceSelectiveSenderView::of(generator, sender, selective),
-        )
-    });
-    Ok(Some(record))
+        )),
+        None => None,
+    };
+    Ok(Some(SelectiveTick {
+        emission: None,
+        tick_ns: None,
+        timer_ns: None,
+        record,
+    }))
 }
 
 #[inline(always)]
@@ -460,8 +471,48 @@ pub(super) struct SelectiveTick {
     pub record: Option<crate::MechanismTransitionRecord>,
 }
 
+/// One pacing tick: the sender parks at a closed host link, or paces.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pace(
+pub(super) fn tick(
+    generator: &mut FlowGeneratorState,
+    sender: &mut RoceGenerator,
+    selective: &mut RoceSelectiveSenderState,
+    next: &mut u64,
+    sourced: &mut u64,
+    link: &mut Option<Box<crate::HostPfcState>>,
+    network: &crate::SimulationImage,
+    node: NodeId,
+    count: u64,
+    parent: Event,
+    flow: FlowId,
+    position: usize,
+    before: Option<RoceSelectiveSenderView>,
+) -> Result<SelectiveTick, ExecutionError> {
+    let parked = gate_tick(
+        parent, flow, position, generator, sender, selective, link, network, before,
+    )?;
+    if let Some(step) = parked {
+        return Ok(step);
+    }
+    pace(
+        generator,
+        sender,
+        selective,
+        next,
+        sourced,
+        node,
+        count,
+        parent,
+        flow,
+        network.stop_time_ns,
+        before,
+        || image_flow_priority(network, flow),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pace(
     generator: &mut FlowGeneratorState,
     sender: &mut RoceGenerator,
     selective: &mut RoceSelectiveSenderState,

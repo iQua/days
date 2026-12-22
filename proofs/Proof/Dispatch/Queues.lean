@@ -138,7 +138,13 @@ theorem Queues.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     replace mem : c ∈ emits a seq.val plan.ops := mem
     rw [← call.wires] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    obtain ⟨aim, _, _⟩ := call.joins.children row inside
+    rcases call.joins.children row inside with ⟨aim, _, _⟩ | leaves
+    case inr =>
+      obtain ⟨m, declared, aim⟩ := leaves.peer
+      refine ⟨m, declared, aim, ?_⟩
+      change roleSupports m.kind (kind row.event.kind)
+      rw [leaves.kind]
+      cases m.kind <;> trivial
     refine ⟨n, call.member, ?_, ?_⟩
     · change row.event.target.val = n.id; rw [aim, call.owner]
     · rw [call.host]

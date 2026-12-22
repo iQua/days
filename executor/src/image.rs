@@ -710,8 +710,9 @@ impl fmt::Debug for HostPfcState {
 }
 
 impl HostPfcState {
+    #[allow(clippy::len_zero)] // The proofs model the length of a set.
     pub fn is_paused(&self, priority: usize) -> bool {
-        !self.paused_by_controller[priority].is_empty()
+        self.paused_by_controller[priority].len() != 0
     }
 
     #[inline(always)]
@@ -740,11 +741,14 @@ impl HostPfcState {
 
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditEgressState> {
-        match self.extra.as_deref() {
-            Some(HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. }) => {
-                Some(credit)
-            }
-            _ => None,
+        match &self.extra {
+            None => None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) | HostLinkExtra::CreditHpcc { credit, .. } => {
+                    Some(credit)
+                }
+                HostLinkExtra::Hpcc(_) => None,
+            },
         }
     }
 
