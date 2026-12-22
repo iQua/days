@@ -91,17 +91,17 @@ theorem Approved.arms (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting) :
     Open (Passed.machine (l := first c d sides im x log) p.passed start o) t :=
-  have plain : First (first c d sides im x log).setting := ⟨rfl, rfl, p.swift⟩
+  have plain : Flat (first c d sides im x log).setting := ⟨rfl, p.swift, fun on => by cases on⟩
   have passed := p.passed (c := c) (d := d) (sides := sides) (x := x) (log := log)
   { declared := Launch.declared
     mapped := Driven.mapped (l := first c d sides im x log) o p.toPassed.placed
     covered := Launch.covered (l := first c d sides im x log) rfl rfl o.tabled ledger walks
     listed := Launch.listed
     accepted := Passed.accepted (l := first c d sides im x log) p.toPassed start p.toPassed.single
-    tokens := fun q token => Launch.tokens (l := first c d sides im x log) start rfl p.ticks q token
+    tokens := Launch.loaded (l := first c d sides im x log) start rfl fun d mem is => .inl (p.ticks d mem is)
     staffed := staging.staffed p.tcpless
     packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
     remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
@@ -118,7 +118,7 @@ theorem first_run (p : Approved im)
     (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
     (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (linking : Linking false im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
     (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup c (first c d sides im x log).setting.image q)

@@ -315,3 +315,15 @@ mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
             return Ok(None);
         };
         let next = pacing_tick(node.id, None);' 'Application type mismatch'
+# An HPCC pair that waits for a paused link is blocked, not finished.
+mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
+  '    settle_sender(generator, sender, GeneratorStatus::Blocked);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' \
+  '    settle_sender(generator, sender, GeneratorStatus::Finished);
+    generator.kind = FlowGeneratorKind::Hpcc(*sender);
+    Ok(true)' 'Tactic `assumption` failed'
+# An HPCC token runs the HPCC step.
+mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
+  'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
+  'self.host_pair_timer::<{ pair::GO_BACK_N }, true, false>(node, parent, packet, children)' 'Type mismatch'

@@ -242,11 +242,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
   data of a flow starts at its sender's host.
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
-  It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
-  no spraying and no Swift. `flat_retransmission` is the same arm for the runs of
-  `Flat` ([Flat.lean](Flat.lean)), which may have HPCC. It asks that a run with HPCC
-  has no selective records (`apart`; `validate_hpcc_state` refuses such an image), and
-  that each timer token is loaded at the start (`Loaded`). In such a run the hosts are in one table (`HostStore::Table`).
+  It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
+  Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
+  `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
+  (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
   **Open:** TCP timers in runs with spraying or Swift.
@@ -444,15 +443,16 @@ nine handler bodies for a run without HPCC, spraying and Swift
      With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
      is in the service order of its discipline, and that its class order
      agrees with it.
-   - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
+   - `Linking` ([StartPorts.lean](StartPorts.lean)):
      the ECN policy of each switch port is admitted, its link starts at the LP
-     of the port, no port has telemetry, and each PFC or credit monitor is one
+     of the port, only a run with HPCC has ports with telemetry (the driver
+     takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
      of those for which the validator ran its lane check (`validate_owned_service_state`,
      `validate_pfc` and `validate_credit`, which are not extracted). `away`
      says that no monitor watches the link of its own port. The lane check
      does not say this. The table of
      channels is that of the image. With it `Passed.ported` proves the fact
-     `ported` about each port. A run with HPCC keeps `ported` as a premise.
+     `ported` about each port, with HPCC on or off.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
      source of its flow. `Passed.single` and `Passed.placed`
      ([StartArms.lean](StartArms.lean)) prove both from the results of
@@ -466,7 +466,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
-   extracted. `Launch.tokens` and `Passed.steady`
+   extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
@@ -496,8 +496,11 @@ nine handler bodies for a run without HPCC, spraying and Swift
      whose sender is not `Finished` (`Walks.given`). Then the validator walked
      the routes of the flow. 0 of 1,884,987 such packets break this.
 
-   `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
-   each timer token of the image is a RoCE one, because its sender owns it.
+   `Starts.tokens` has the premise `plain`, which says what timer tokens the
+   image has. Without HPCC and Swift each token is a RoCE one, because its sender
+   owns it. With HPCC it is a RoCE or an HPCC one: the validator refuses an HPCC
+   token whose flow has no HPCC sender, an HPCC sender at a host without HPCC
+   state, and an image with both HPCC and Swift (`validate_hpcc_state`).
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. `Starts` says that
@@ -1421,11 +1424,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
    all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
-   holds for the runs without HPCC, `switch_remote_arrival` for those without
-   HPCC and spraying, and `host_packet_arrival`, `host_retransmission_timeout`,
-   `host_remote_arrival` and `host_pacing_timer` hold for the runs of
-   `First`. `flat_retransmission` and `flat_pacing` prove the two timer arms also
-   for runs with HPCC. `Open` has the
+   holds for every run, `switch_remote_arrival` for the runs without
+   HPCC and spraying. `host_packet_arrival`, `host_remote_arrival`,
+   `host_retransmission_timeout` and `host_pacing_timer` hold for the runs of `Flat`,
+   with HPCC on or off. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
@@ -1447,8 +1449,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
      empty (`full`; `Edges.nonempty` gives it from the image). That a pending arrival at a source is data at the first LP
      of its course comes from the run (`InRun.begins`).
    - *Tokens:* the run starts with the token of each queue pair
-     (`Setting.Tokens`). That it stays comes from the run (`InRun.tokens`,
-     `Mapped.token`).
+     (`Loaded`). That it stays comes from the run (`InRun.tokens`,
+     `Loaded.token`).
    - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says
      that a stage message has a channel of its own (`ways`) and that the timer of a
      compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the
