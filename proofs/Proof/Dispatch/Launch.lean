@@ -218,10 +218,11 @@ theorem Passed.run (p : Passed im via) (start : Starts im mode x) (choices : Dec
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   obtain ⟨next, ⟨checked⟩, counts⟩ := p.reserved
   have reserved := runImage_reserved h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.ids p.tokens
-    p.named checked counts
+    p.named (fun e me s ms => (start.listed e me s ms).imp fun _ h => ⟨h.1, h.2.1⟩) checked counts
   have static := h.static nodes valid t p.one owned p.marks p.owners reserved
   refine ⟨static, p.stage start choices h owned static.1.1 static.1.2.2.2.1
-    (fun _ mem => runImage_named h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.tokens p.named mem) reserved tabled decoded reuse calls
+    (fun _ mem => runImage_named h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.tokens p.named
+      (fun e me s ms => (start.listed e me s ms).imp fun _ h => ⟨h.1, h.2.1⟩) mem) reserved tabled decoded reuse calls
     memory init rep rfl (fun e me => ?_) marks⟩
   rw [marks]
   exact start.bits me

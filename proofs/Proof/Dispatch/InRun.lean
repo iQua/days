@@ -299,6 +299,7 @@ theorem fixedChoice_iff {reads : Reads S X T V W} {x z : X} {log : List (Visit H
     fixedChoice reads x log z p = some w ↔
       (reads.still z ∧ reads.identity z p = identified reads x log p) ∧ reads.chosen z p = some w := by
   unfold fixedChoice; split <;> simp_all
+
 /-! ## The packets that stay in the store -/
 
 /-- **A packet of the image that goes nowhere**: `new` stored it, it waits in no queue, and no arrival
@@ -316,12 +317,14 @@ structure Residing (image : SimulationImage S) (reads : Reads S X T V W) (cut : 
   ends : ∀ p, reads.content x p ≠ none → (∃ m ∈ image.nodes, p ∈ (s.localState m).serviceQueue) ∨
     (∃ b ∈ s.pending, (Arrives b ∨ Books image b) ∧ b.payload = p) ∨ left p
   idle : ∀ p, left p → reads.content x p = reads.content x₀ p ∧ Below image reads.counter s p ∧
-    (∀ m ∈ image.nodes, p ∉ (s.localState m).serviceQueue) ∧ ∀ b ∈ s.pending, Arrives b ∨ Books image b → b.payload ≠ p
+    (∀ m ∈ image.nodes, p ∉ (s.localState m).serviceQueue) ∧ (∀ b ∈ s.pending, Arrives b ∨ Books image b → b.payload ≠ p) ∧
+      ∀ b ∈ s.pending, b.kind = .txComplete → b.payload = p → b.ecnMarked = image.initialCE p
   serves : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).committedService,
     ∃ b ∈ s.pending, b.kind = .txComplete ∧ b.target = m.id ∧ b.payload = p
-  /-- The packet of a completion that is not due arrives later. -/
+  /-- The packet of a completion that is not due arrives later, with the CE bit of the completion. -/
   pairs : ∀ b ∈ s.pending, b.kind = .txComplete → ¬FelSpec.Eligible image.stopTimeNs cut b →
-    left b.payload ∨ ∃ c ∈ s.pending, c.kind = .remoteArrival ∧ c.payload = b.payload ∧ b.key.timeNs ≤ c.key.timeNs
+    left b.payload ∨ ∃ c ∈ s.pending, c.kind = .remoteArrival ∧ c.payload = b.payload ∧ b.key.timeNs ≤ c.key.timeNs ∧
+      c.ecnMarked = b.ecnMarked
   /-- Each wake is due before the run ends. -/
   wakes : ∀ b ∈ s.pending, b.kind = .txReady → FelSpec.Eligible image.stopTimeNs cut b
   logs : reads.once x ∧ ∀ p, reads.listed x p → Below image reads.counter s p
@@ -342,7 +345,8 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
     (member : n ∈ image.nodes) (home : n.id = e.target) (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs cut) e s.pending)
     (booked : Booked image reads.counter s) (stored : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p)
     (stores : Stores image reads x y s n e r) (resides : Resides image reads x y s n e r)
-    (moves : Moves image reads.counter course s n e r) :
+    (moves : Moves image reads.counter course s n e r)
+    (marked : ∀ c ∈ r.children, c.ecnMarked = emittedMark (s.localState n) c) :
     Residing image reads cut left x₀ y (materializeScalarResult image n e r s) := by
   let s' := materializeScalarResult image n e r s
   have here : s'.localState n = r.nextState := by simp [s', materializeScalarResult]
@@ -369,7 +373,7 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
   -- A packet of the image that goes nowhere is not touched.
   have calm : ∀ p, left p → p ∉ r.nextState.serviceQueue ∧ ∀ c ∈ r.children, Arrives c ∨ Books image c → c.payload ≠ p := by
     intro p is
-    obtain ⟨_, below, off, still⟩ := held.idle p is
+    obtain ⟨_, below, off, still, _⟩ := held.idle p is
     have quiet : ∀ q, Arrives e ∨ Books image e → q = e.payload → q ≠ p := fun q comes eq same =>
       still e live.1 comes (eq.symm.trans same)
     refine ⟨fun waits => ?_, fun c mem comes same => ?_⟩
@@ -420,9 +424,9 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
         · subst eq; exact goes (.inr (.inl ⟨comes, same⟩))
         · exact .inr (.inl ⟨b, stays b mem eq (lasting comes), comes, same⟩)
       · exact .inr (.inr is)
-  · obtain ⟨same, below, off, still⟩ := held.idle p is
+  · obtain ⟨same, below, off, still, bits⟩ := held.idle p is
     obtain ⟨out, silent⟩ := calm p is
-    refine ⟨?_, below.step moves.grows, fun m declared waits => ?_, fun b mem comes => ?_⟩
+    refine ⟨?_, below.step moves.grows, fun m declared waits => ?_, fun b mem comes => ?_, fun b mem done is => ?_⟩
     · rcases stores.content p with eq | there | ⟨came, eq⟩ | new | ⟨tick, eq⟩
       · exact eq.trans same
       · exact absurd there (off n member)
@@ -435,6 +439,9 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
     · rcases after b mem with new | ⟨old, _⟩
       · exact silent b new comes
       · exact still b old comes
+    · rcases after b mem with new | ⟨old, _⟩
+      · exact absurd (is ▸ (moves.starts b new done).2.2) (off n member)
+      · exact bits b old done is
   · by_cases eq : m = n
     · subst eq
       rcases resides.serves p (here ▸ serves) with ⟨old, other⟩ | ⟨c, mem, is⟩
@@ -445,9 +452,10 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
       refine ⟨b, stays b inside (fun eq' => eq ?_) (by rw [done]; decide), done, target, same⟩
       exact List.inj_on_of_nodup_map ids declared member (target.symm.trans ((congrArg Event.target eq').trans home.symm))
   · rcases after b mem with new | ⟨old, _⟩
-    · obtain ⟨c, inside, is⟩ := resides.pairs b new done
-      exact .inr ⟨c, sent c inside, is⟩
-    · refine (held.pairs b old done late).imp_right fun ⟨c, inside, kind, same, le⟩ => ⟨c, stays c inside (fun eq => ?_) (by rw [kind]; decide), kind, same, le⟩
+    · obtain ⟨c, inside, kind, same, le⟩ := resides.pairs b new done
+      exact .inr ⟨c, sent c inside, kind, same, le, by simp [marked b new, marked c inside, emittedMark, kind, done, same]⟩
+    · refine (held.pairs b old done late).imp_right fun ⟨c, inside, kind, same, le, bit⟩ =>
+        ⟨c, stays c inside (fun eq => ?_) (by rw [kind]; decide), kind, same, le, bit⟩
       exact late (due_before live.2.1 (eq ▸ le))
   · rcases after b mem with new | ⟨old, _⟩
     · exact due_before live.2.1 (resides.wakes b new wake).le
@@ -1207,7 +1215,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       · exact (moves.course.queued _ call.node p (by rw [here]; exact joined)).2 b mem (.inr kind) eq
   · -- `rests`
     exact fun all => (stage.rests all).step protocol.laws.ids call.wf.1 call.node call.owner call.least stage.booked stage.stored
-      stores (stores.resides all) moves
+      stores (stores.resides all) moves effects.wire.2.2.2.2.2.2.1
 
 /-- **A completion that a call plans has the CE bit that its packet has after the call.** -/
 theorem Stage.begun {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)

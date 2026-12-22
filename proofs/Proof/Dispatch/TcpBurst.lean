@@ -242,18 +242,28 @@ theorem Notes.segments {net : image.SimulationImage} {x : Completion.Rust} {l' :
   have within := N.within fun g mem t kind => by
     obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp mem
     exact still.sent.mine still row here kind
-  refine ⟨N.order still.sent.order, fun e mem s inside => ?_⟩
-  by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
-  · obtain ⟨g, is, ⟨t, kind⟩, eq⟩ := own
-    obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
-    obtain ⟨full, ends⟩ := within g is t kind e mem eq s inside
-    exact ⟨full, eq ▸ Edges.reaches still single row here kind ends⟩
-  · classical
+  have old : ∀ e ∈ l'.entries, (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow) → e ∈ x.tcp_sent_segments.entries := by
+    classical
+    intro e mem own
     have was : e ∈ x.tcp_sent_segments.entries.filter
         fun e => decide (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow) := by
       rw [← N.aside (fun f => decide (¬∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ f = g.flow)) fun g is t kind => by
         simp only [decide_eq_false_iff_not, not_not]; exact ⟨g, is, ⟨t, kind⟩, rfl⟩]
       exact List.mem_filter.mpr ⟨mem, by simpa using own⟩
-    exact still.sent.within e (List.mem_filter.mp was).1 s inside
+    exact (List.mem_filter.mp was).1
+  refine ⟨N.order still.sent.order, fun e mem s inside => ?_, fun e mem some' => ?_⟩
+  swap
+  · by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
+    · obtain ⟨g, is, _, eq⟩ := own
+      obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
+      obtain ⟨s, inS, g₀, inG, same, _⟩ := Edges.source still row here
+      exact ⟨s, inS, g₀, inG, (congrArg Prod.fst same).trans eq.symm⟩
+    · exact still.sent.sender e (old e mem own) some'
+  by_cases own : ∃ g ∈ h.generators.val, (∃ t, g.kind = .Tcp t) ∧ e.1 = g.flow
+  · obtain ⟨g, is, ⟨t, kind⟩, eq⟩ := own
+    obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp is
+    obtain ⟨full, ends⟩ := within g is t kind e mem eq s inside
+    exact ⟨full, eq ▸ Edges.reaches still single row here kind ends⟩
+  · exact still.sent.within e (old e mem own) s inside
 
 end DispatchProof.TcpBurst

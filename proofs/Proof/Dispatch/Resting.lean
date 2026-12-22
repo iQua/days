@@ -88,7 +88,12 @@ theorem Starts.residing {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {cut : 
     · exact .inr (.inl comes)
     · exact .inr (.inr ⟨has, fun m declared v is inside => waits ⟨m, declared, by
         rw [state m declared] at is; rw [Option.some.inj is]; exact inside⟩, fun b mem is same => comes ⟨b, mem, is, same⟩⟩)
-  · exact ⟨rfl, low p spare.1, fun m declared waits => spare.2.1 m declared _ (state m declared) waits, spare.2.2⟩
+  · refine ⟨rfl, low p spare.1, fun m declared waits => spare.2.1 m declared _ (state m declared) waits, spare.2.2, fun b mem done is => ?_⟩
+    obtain ⟨a, _, rfl⟩ := h.pending mem
+    have bit : (project (bitOf im) a).ecnMarked = bitOf im a := rfl
+    rw [bit, h.marked, ← is]
+    simp only [bitOf, completes.mp done]
+    rfl
   · obtain ⟨d, md, id, _, _, busy, _⟩ := h.toProjects.opening (fallback := fallback) owned one declared
     obtain ⟨e, me, kind, target, payload⟩ := positions.served d md p ((busy p).mp serves)
     refine ⟨project (bitOf im) e, ?_, completes.mpr kind, target.trans id, payload⟩
@@ -98,10 +103,12 @@ theorem Starts.residing {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {cut : 
     have kind := completes.mp done
     by_cases arrives : ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload.val = a.payload.val
     · obtain ⟨e, me, kindE, same'⟩ := arrives
-      obtain ⟨q, _, _, path, terminal, _, run⟩ := pairs a e (single.siblings a ma e me kind kindE same'.symm)
-      refine .inr ⟨project (bitOf im) e, ?_, by simp [project, wire, kindE, EventProof.kind], same', (Placed.one_transmission run).later⟩
-      change _ ∈ net.initialEvents
-      rw [h.events]; exact List.mem_map_of_mem me
+      obtain ⟨q, _, _, path, terminal, _, run⟩ := pairs a ma kind e (single.siblings a ma e me kind kindE same'.symm)
+      refine .inr ⟨project (bitOf im) e, ?_, by simp [project, wire, kindE, EventProof.kind], same', (Placed.one_transmission run).later, ?_⟩
+      · change _ ∈ net.initialEvents
+        rw [h.events]; exact List.mem_map_of_mem me
+      change bitOf im e = bitOf im a
+      simp only [bitOf, kindE, kind, same']
     · refine .inl ?_
       obtain ⟨d, md, own⟩ : ∃ d ∈ im.nodes.val, (a.payload.val, false) ∈ heldAt im d := by
         obtain ⟨n, declared, home⟩ := targets a ma

@@ -157,8 +157,9 @@ structure Imports (bits : SentBits) (im : Image) (c : Caches)
   /-- A packet in service has left the queue with the bit that the image stores. -/
   sent : ∀ k, ∀ r ∈ imageRows bits im c k, ∀ p, r.busy = some p →
     r.sent = (imageTable im p).any Resident.marked
-  /-- A pinned id is the token of a timer that its host owns. -/
-  pinned : ∀ n ∈ net.nodes, ∀ p ∈ net.pinnedPayloads n.id, n.kind = .host ∧ (net.packetIdentity p).sizeBytes = 0
+  /-- A pinned token of a timer is at a host. -/
+  pinned : ∀ n ∈ net.nodes, ∀ p ∈ net.pinnedPayloads n.id, (net.packetIdentity p).kind = .rocePacingTimer →
+    n.kind = .host ∧ (net.packetIdentity p).sizeBytes = 0
   stores : ∀ n ∈ net.nodes, ∀ s, stateAt? net n = some s →
     net.initialPacketStore n.id = storeOf net.packetIdentity (initialOwnedReferencesFor net n s)
 
@@ -354,6 +355,6 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
     · rw [h.marked, Bool.eq_iff_iff, List.contains_iff_mem]
       exact ⟨fun m => (marks.mp m).2, fun mark => marks.mpr ⟨inside, mark⟩⟩
   · intro n mem p pin
-    refine ⟨fun mark => carries (h.marked p ▸ mark), fun _ => h.pinned n mem p pin⟩
+    refine ⟨fun mark => carries (h.marked p ▸ mark), h.pinned n mem p pin⟩
 
 end DispatchProof.Start

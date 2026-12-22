@@ -361,11 +361,12 @@ def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.
     senders[position.val]? = some g → g.flow = flow
 
 /-- **The table of sent TCP segments.** It is in the order of the flows. A recorded segment
-    has at least one byte and ends within its flow. -/
+    has at least one byte and ends within its flow. A flow with a segment has a sender. -/
 structure Segments (net : image.SimulationImage) (table : alloc.collections.btree.map.BTreeMap event.FlowId
     (alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global) alloc.alloc.Global) : Prop where
   order : table.entries.Pairwise (·.1.val < ·.1.val)
   within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
+  sender : ∀ e ∈ table.entries, e.2.entries ≠ [] → ∃ h ∈ net.host_states.val, ∃ g ∈ h.generators.val, g.flow = e.1
 
 /-- The table of sent segments has the packet `p`. -/
 def SentHas (x : Rust) (p : Nat) : Prop := ∃ e ∈ x.tcp_sent_segments.entries, ∃ s ∈ e.2.entries, s.2.id.val = p
