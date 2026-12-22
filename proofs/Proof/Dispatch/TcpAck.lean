@@ -289,22 +289,26 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp rowed
     exact (List.set_getElem_self fits).symm.trans (congrArg _ eq)
   rw [eq] at $run:ident
-  obtain rfl := no_causes fresh
-  split at $run:ident
-  · rename_i completed
-    split at $run:ident
-    · rename_i none'
+  rw [no_causes fresh] at $run:ident
+  by_cases completed : note.stage_completed = true
+  · rw [if_pos completed] at $run:ident
+    cases some' : note.through with
+    | none =>
+      rw [some'] at $run:ident
       obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
       exact ⟨w, _, s, i, b0, position, g, g', note,
-        done b0 state slots form (by simp [lastAck, none', PairStep]) keyed_none (.refl _) cleared cancels, after⟩
-    · rename_i number some'
+        done b0 state slots form (by simp [lastAck, some', PairStep]) keyed_none (.refl _) cleared cancels, after⟩
+    | some number =>
+      rw [some'] at $run:ident
+      dsimp only at $run:ident
       obtain ⟨⟨r4, z1, causes'⟩, complete, $run⟩ := bound $run
       cases r4 with
       | Err e => simp at $run:ident
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at $run:ident
-      obtain ⟨s1, i1, b, at1, slot1, step', rfl, keys, K, _, _, R, hs1, rfl⟩ :=
+      obtain ⟨s1, i1, b, at1, slot1, step', named, keys, K, _, _, R, hs1, stay⟩ :=
         pair_ended (x := { w with hosts := hs }) (node0.trans $whole) complete
+      subst named stay
       have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
       have slot1 : (indices hs)[($node).state_slot.val]? = some i1 := slot1
       rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
@@ -322,7 +326,8 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       simp only [lastAck, completed, some', if_true, Option.map_some, PairStep]
       rw [← net]
       exact ended
-  · rename_i open'
+  · have open' := completed
+    rw [if_neg completed] at $run:ident
     obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
     exact ⟨w, _, s, i, b0, position, g, g', note,
         done b0 state slots form (by simp [lastAck, open', PairStep]) keyed_none (.refl _) cleared cancels, after⟩))

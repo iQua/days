@@ -48,13 +48,15 @@ structure Hears (brings : Raw → image.PacketDescriptor → Prop) (k : Kept) (a
 
 /-- **What a TCP acknowledgment does to its host.** Every step is a shipped function. If the
     sender asks for segments, it plans them, they join the queue, it arms its timer, and an idle
-    transmitter wakes up. -/
+    transmitter wakes up. The step also tells what it read: the packet and its header, the place of the host, the senders
+    after the acknowledgment, and what the sender reported. -/
 inductive Credits (brings : Raw → image.PacketDescriptor → Prop) (input : RoleState (family (Role Kept)) .host)
-    (a : Raw) : Plan Kept → Option ArmedTimer → Prop
+    (a : Raw) : image.PacketDescriptor → image.TcpAckHeader → stage_index.HostStageSlot → alloc.vec.Vec image.FlowGeneratorState →
+      scalar.tcp.Feedback → Plan Kept → Option ArmedTimer → Prop
   | rests {packet header flow i position g g' note l}
       (hears : Hears brings input.privateState.rest a packet header flow i position g g' note l)
       (silent : note.request = none) :
-      Credits brings input a (advances input a { input.privateState.rest.state with
+      Credits brings input a packet header i (input.privateState.rest.state.generators.set position g') note (advances input a { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position g' } l [] none none) (freed note)
   | sends {packet header flow i position g g' note l r choice g'' cursor sourced plan} {nodes : U64} {sent : TcpLedger.Table}
       {ready : Option event.PayloadId}
@@ -68,7 +70,7 @@ inductive Credits (brings : Raw → image.PacketDescriptor → Prop) (input : Ro
       (records : scalar.tcp.record_attempts ledger l plan.packets.deref = ok (.Ok (), sent))
       (wakes : ready.map (·.val) = TcpTimeout.wakes input.committedService input.privateState.wake
         (line a.key.time_ns (input.serviceQueue, input.privateState.waiting) plan.packets.val).1) :
-      Credits brings input a (advances input a { input.privateState.rest.state with
+      Credits brings input a packet header i (input.privateState.rest.state.generators.set position g') note (advances input a { input.privateState.rest.state with
         generators := (input.privateState.rest.state.generators.set position g').set position g''
         next_payload_seq := cursor, sourced_packets := sourced } sent plan.packets.val plan.timer ready) (freed note)
 
@@ -84,7 +86,7 @@ theorem Hears.once {brings : Raw → image.PacketDescriptor → Prop} (single : 
     {k : Kept} {a : Raw} {packet packet' header header' flow flow' i i' position position' g h g' h' note note' l l'}
     (one : Hears brings k a packet header flow i position g g' note l)
     (two : Hears brings k a packet' header' flow' i' position' h h' note' l') :
-    packet = packet' ∧ position = position' ∧ g' = h' ∧ note = note' ∧ l = l' := by
+    packet = packet' ∧ header = header' ∧ i = i' ∧ position = position' ∧ g' = h' ∧ note = note' ∧ l = l' := by
   obtain rfl := single _ _ _ one.brought two.brought
   obtain rfl : header = header' := by simpa using one.kind.symm.trans two.kind
   obtain rfl : flow = flow' := by simpa using one.route.symm.trans two.route
@@ -92,27 +94,28 @@ theorem Hears.once {brings : Raw → image.PacketDescriptor → Prop} (single : 
   obtain rfl : position = position' := by simpa using one.first.symm.trans two.first
   obtain rfl := Option.some.inj (one.sender.symm.trans two.sender)
   obtain ⟨rfl, rfl⟩ : note = note' ∧ g' = h' := by simpa using one.step.symm.trans two.step
-  exact ⟨rfl, rfl, rfl, rfl, one.cleared.once two.cleared⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, one.cleared.once two.cleared⟩
 
 /-- **The row, the event and the packet fix the step.** -/
 theorem Credits.once {brings : Raw → image.PacketDescriptor → Prop} (single : ∀ a p q, brings a p → brings a q → p = q)
-    {input : RoleState (family (Role Kept)) .host} {a : Raw} {plan plan' : Plan Kept} {timer timer' : Option ArmedTimer}
-    (one : Credits brings input a plan timer) (two : Credits brings input a plan' timer') :
-    plan = plan' ∧ timer = timer' := by
+    {input : RoleState (family (Role Kept)) .host} {a : Raw} {packet packet' header header' i i' gs gs' note note'}
+    {plan plan' : Plan Kept} {timer timer' : Option ArmedTimer} (one : Credits brings input a packet header i gs note plan timer)
+    (two : Credits brings input a packet' header' i' gs' note' plan' timer') :
+    packet = packet' ∧ header = header' ∧ i = i' ∧ gs = gs' ∧ note = note' ∧ plan = plan' ∧ timer = timer' := by
   cases one with
   | rests H silent =>
     cases two with
-    | rests H' _ => obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'; exact ⟨rfl, rfl⟩
+    | rests H' _ => obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | sends H' asks =>
-      obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
       rw [silent] at asks; cases asks
   | sends H asks chooses many prepares records wakes =>
     cases two with
     | rests H' silent =>
-      obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
       rw [silent] at asks; cases asks
     | sends H' asks' chooses' many' prepares' records' wakes' =>
-      obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := H.once single H'
       obtain rfl := Option.some.inj (asks.symm.trans asks')
       have e := same (chooses.symm.trans chooses')
       simp only [core.result.Result.Ok.injEq] at e
@@ -125,14 +128,14 @@ theorem Credits.once {brings : Raw → image.PacketDescriptor → Prop} (single 
       simp only [Prod.mk.injEq, true_and] at e
       subst e
       obtain rfl := Option.map_injective (fun a b h => UScalar.eq_of_val_eq h) (wakes.trans wakes'.symm)
-      exact ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **What the acknowledgment and the sender's answer leave of its host.** `w` is the state after the end of the packet,
     and `y` the one before any stage starts. `s'` is the host in `y`, `g2` its
     sender, `ps` the segments, `timer` the armed timer and `ready` the packet that wakes the
     transmitter. `b` has the tables of the stages. -/
 structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits : SentBits) (x w y : Rust)
-    (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor) (s s' : image.HostState)
+    (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (s s' : image.HostState)
     (i : stage_index.HostStageSlot) (b : Board)
     (position : Usize) (g' g2 : image.FlowGeneratorState) (note : scalar.tcp.Feedback)
     (ps : List image.PacketDescriptor) (timer : Option image.TcpTimerState) (ready : Option event.PayloadId)
@@ -171,7 +174,7 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
   step :
     let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
       (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s)
-    Credits brings input a (advances input a (erase { s' with stages := s.stages }) (TcpLedger.slice (sends s) y.tcp_sent_segments)
+    Credits brings input a packet header i (s.generators.set position g') note (advances input a (erase { s' with stages := s.stages }) (TcpLedger.slice (sends s) y.tcp_sent_segments)
       ps timer ready) (freed note)
 
 /-- The part of a host in a ledger, after an acknowledgment. -/
@@ -210,7 +213,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       o.val / x.image.nodes.val.length < s.next_payload_seq.val)
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
-    ∃ s' g2 ps timer ready, Outcome brings sentBits x w y node a packet s s' i b position g' g2 note ps timer ready blank out := by
+    ∃ s' g2 ps timer ready, Outcome brings sentBits x w y node a packet header s s' i b position g' g2 note ps timer ready blank out := by
   obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels⟩ := C
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
@@ -297,7 +300,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       { moved := ⟨?_, (congrArg Prod.fst A.slots).trans slots, (congrArg Prod.snd A.slots).trans form,
           A.other.1.trans T.whole, net.trans T.net, switches.trans T.switches.1, bytes.trans T.switches.2.1,
           orders.trans T.switches.2.2, flag.trans T.flag⟩
-        ends := named ▸ T.ends, holds := A.holds, joined := waits
+        ends := named ▸ T.ends, holds := ⟨A.holds.store, A.holds.fresh, A.holds.kept, A.holds.distinct⟩, joined := waits
         own := fun p mem => ?_
         aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
         paths := T.paths.later net spray fun p stored was => ?_, grows := grows
@@ -321,7 +324,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       change (states hs).set _ _ = _
       rw [state, List.set_set]
     · obtain ⟨own', ⟨header, data⟩, unmarked⟩ := fromFlow p mem
-      exact ⟨unmarked, by rw [data]; rfl, own' ▸ on⟩
+      exact ⟨unmarked, own' ▸ on, by rw [data]; rfl⟩
     · -- A packet that is stored before and after the call is not a new one, so it is stored in `w`.
       by_cases new : p ∈ plan.packets.val.map (·.id.val)
       · obtain ⟨q, inside, rfl⟩ := List.mem_map.mp new
