@@ -585,47 +585,31 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     exact ⟨f, at', by simp [SwitchArm.Facts.travels, factsOf, data, PacketKind.deliveryLane]⟩
   case books =>
     -- A packet that joins was nowhere, so it has no CE bit in the model.
-    have unmarked : ∀ p, p ∉ (before.localState ⟨id, .host, n.state_slot.val⟩).wireCopies →
-        (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.bit a (fix.marks a)
-          (before.localState ⟨id, .host, n.state_slot.val⟩).marked p = false := by
-      intro p away
-      rw [silent, Bool.eq_false_iff]
-      intro on
-      rcases Join.bit_iff.mp on with old | ⟨no, _⟩
-      · exact away ((sync.valid.2.2.2.2.1.marks _ mem).2 p old).1
-      · cases no
-    have each : ∀ d ∈ joining own b, Trace.descriptor kindOf d = recordOf image d.id.val
-        ((takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.bit a (fix.marks a)
-          (before.localState ⟨id, .host, n.state_slot.val⟩).marked d.id.val) := by
-      intro d inside
-      obtain ⟨known, plain, away⟩ : fix.identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧
-          d.id.val ∉ (before.localState ⟨id, .host, n.state_slot.val⟩).wireCopies := by
-        rcases List.mem_append.mp inside with is | is
-        · have is : own = some d := by simpa using is
-          obtain ⟨eq, e, stored, rfl, _⟩ := named d is
-          have books := books_own (by rw [is]; rfl)
-          obtain ⟨u, before', plain⟩ := run.carried there _ live.1 (toA books)
-          change content x a.payload.val = some u at before'
-          obtain ⟨e', stored', found⟩ := Option.bind_eq_some_iff.mp before'
-          obtain rfl := Option.some.inj (stored.symm.trans stored')
-          split at found <;> cases found
-          exact ⟨eq ▸ identity _ e stored, plain.1, eq ▸ nowhere books _ mem⟩
-        · have isNew : d.id.val ∈ b.ids := List.mem_append_left _ (List.mem_map_of_mem is)
-          obtain ⟨time, now⟩ := E.fresh d is
-          obtain ⟨d', _, at', _, _, _, _, plain⟩ := E.enters _ isNew
-          obtain rfl : d = d' := congrArg (·.descriptor) (Option.some.inj (now.symm.trans at'))
-          refine ⟨fixed _ isNew _ now, plain, fun held => ?_⟩
-          obtain ⟨l, r, _⟩ := E.numbered _ isNew
-          rw [lengths] at l r
-          have := issued.held _ mem _ held _ mem (owner.trans l.symm)
-          rw [here] at this
-          exact absurd this (Nat.not_lt.mpr r)
-      rw [unmarked _ away]
-      simp only [recordOf, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, plain, factsOf]
-    rw [List.map_congr_left each]
-    unfold Join.sourced
-    rw [← show _ = (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.own a ++ (takes (hostOf sentBits x n.state_slot.val h) a own b mark).join.fresh from ids', List.map_map]
-    rfl
+    rw [silent]
+    refine sourced_same listed ids' fun d inside => ?_
+    suffices fix.identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧
+        d.id.val ∉ (before.localState ⟨id, .host, n.state_slot.val⟩).wireCopies from
+      ⟨this.1, this.2.1, fun marked => this.2.2 ((sync.valid.2.2.2.2.1.marks _ mem).2 _ marked).1⟩
+    rcases List.mem_append.mp inside with is | is
+    · have is : own = some d := by simpa using is
+      obtain ⟨eq, e, stored, rfl, _⟩ := named d is
+      have books := books_own (by rw [is]; rfl)
+      obtain ⟨u, before', plain⟩ := run.carried there _ live.1 (toA books)
+      change content x a.payload.val = some u at before'
+      obtain ⟨e', stored', found⟩ := Option.bind_eq_some_iff.mp before'
+      obtain rfl := Option.some.inj (stored.symm.trans stored')
+      split at found <;> cases found
+      exact ⟨eq ▸ identity _ e stored, plain.1, eq ▸ nowhere books _ mem⟩
+    · have isNew : d.id.val ∈ b.ids := List.mem_append_left _ (List.mem_map_of_mem is)
+      obtain ⟨time, now⟩ := E.fresh d is
+      obtain ⟨d', _, at', _, _, _, _, plain⟩ := E.enters _ isNew
+      obtain rfl : d = d' := congrArg (·.descriptor) (Option.some.inj (now.symm.trans at'))
+      refine ⟨fixed _ isNew _ now, plain, fun held => ?_⟩
+      obtain ⟨l, r, _⟩ := E.numbered _ isNew
+      rw [lengths] at l r
+      have := issued.held _ mem _ held _ mem (owner.trans l.symm)
+      rw [here] at this
+      exact absurd this (Nat.not_lt.mpr r)
   case records =>
     intro m _ p
     left

@@ -27,7 +27,9 @@ structure View (S : StateFamily) (X : Type) where
 /-- **The events for which the records of the engine are proved to be those of the model.** One
     line is added for each event whose handler is done. The statements about the records of a
     whole run hold for a table that is true everywhere. -/
-def recording : NodeKind × EventKind → Bool := fun _ => false
+def recording : NodeKind × EventKind → Bool
+  | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
+  | _ => false
 
 structure Synced (image : SimulationImage S) (v : View S X) (x : X) (s : MachineState S) : Prop where
   arena : Agrees image (v.arena x) s

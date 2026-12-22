@@ -38,7 +38,7 @@ theorem installs_one {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
       Inv y.packets ∧
       entries y = (entries x).put p.id.val ⟨p, some parent.key.time_ns.val, ⟨0, false⟩⟩ ∧
       entries x p.id.val = none ∧
-      DrawsAll x y (drawing SPRAY [p]) ∧
+      DrawsAll x y (drawing SPRAY [p]) ∧ Completion.Wrote [.sourced p] x y ∧
       q.contents = placed (fun i => StoreProof.storeView y.packets i.val) p parent.key.time_ns h.queue.contents ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
@@ -48,7 +48,7 @@ theorem installs_one {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   obtain ⟨w, leave, last⟩ := installed run
   rw [one] at leave
   obtain ⟨z, send, rfl⟩ := leave
-  obtain ⟨v, sprayer, w', enter, injects, wait, kept⟩ := segment send
+  obtain ⟨v, sprayer, w', enter, injects, wait, kept, books⟩ := segment send
   obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
   obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
     enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait
@@ -65,7 +65,7 @@ theorem installs_one {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send'
   refine ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, rfl⟩, ?_⟩,
-    inv', after, absent, (injects.before (x := x) rfl rfl).after rfl rfl, order, wake, batch, wires, all⟩
+    inv', after, absent, (injects.before (x := x) rfl rfl).after rfl rfl, books.frame rfl rfl, order, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
 /-! ## The plan -/
@@ -210,6 +210,8 @@ structure Moved (SPRAY : Bool) (sentBits : Model.SentBits) (x y : Rust) (node : 
     y.superseded_timers = x.superseded_timers
   /-- With spraying each new packet gets its path. -/
   injects : DrawsAll x y (drawing SPRAY ps)
+  /-- The repeated segment is injected once more, and nothing else is recorded. -/
+  books : Completion.Wrote (ps.map .sourced) x y
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
   port : h2.in_service = h.in_service ∧ h2.departed_packets = h.departed_packets ∧ h2.pfc = h.pfc
   store : Inv y.packets
@@ -270,7 +272,7 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
   let mid : Rust := { x with
     hosts := .Table { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
   obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
-      inv', after, absent, injects, order, wake, batch, wires, all⟩ :=
+      inv', after, absent, injects, books, order, wake, batch, wires, all⟩ :=
     installs_one (x := mid) (t := { t with states := states }) (h := h') whole rfl
       (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv one run
   have after : entries y = (entries x).put p.id.val ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ := after
@@ -369,7 +371,7 @@ theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {nod
   have tableY : states'.val = t.states.val.set node.state_slot.val h2 := by
     rw [set']; change states.val.set _ _ = _; rw [set, List.set_set]
   refine ⟨h2, p, _,
-    { hosts := ?_, states := by rw [hostsY, table]; exact tableY, same := sameY, injects := injects, tables := tablesY
+    { hosts := ?_, states := by rw [hostsY, table]; exact tableY, same := sameY, injects := injects, books := books.frame rfl rfl, tables := tablesY
       port := ⟨busy, gone, link⟩, store := inv', distinct := by simp
       absent := by simpa using absent
       enters := by rw [after]; simp [StoreSpec.Map.put]
@@ -496,7 +498,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
       rw [none g (List.mem_of_getElem? at'')] at fire; cases fire
     | none =>
     refine ⟨h, [], _,
-      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
+      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := .refl _, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
         does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, wake := rfl, rest := rfl, waiting := rfl

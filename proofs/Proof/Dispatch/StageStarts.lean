@@ -141,6 +141,7 @@ structure StageStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) 
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
   /-- With spraying each segment gets its path. -/
   row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last before out (ms.flatMap Begun.ops)
@@ -168,7 +169,8 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     have eq : packets y = packets z := by rw [packets, packets, same'.1]
     refine ⟨c, ms, q, last,
       { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, begets := opens.begets supplied.sound supplied.low supplied.counted supplied.unreleased
-        row := List.append_nil (drawing SPRAY _) ▸ R.trans R', port := port.trans (same'.port rfl rfl rfl rfl).symm
+        row := by have := R.trans R'; rwa [List.append_nil, List.append_nil] at this
+        port := port.trans (same'.port rfl rfl rfl rfl).symm
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
           fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩

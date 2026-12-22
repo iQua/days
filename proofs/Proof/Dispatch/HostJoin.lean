@@ -485,6 +485,20 @@ theorem notes_sourced {classify : Trace.Classify} : ∀ ds : List RustTime.image
     unfold Ledger.notes at this ⊢
     rw [List.map_cons, List.foldr_cons, this]; rfl
 
+/-- **The descriptors that the call records are those of the model.** `ds` are the packets that
+    join, and the run fixed their identities. An event without a CE bit gives none to them. -/
+theorem sourced_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
+    (listed : Listed image identity) {j : Join} {a : Raw} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
+    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
+    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧ d.id.val ∉ marks) :
+    ds.map (Trace.descriptor kindOf) = j.sourced image a false marks := by
+  unfold Join.sourced
+  rw [← ids, List.map_map]
+  refine List.map_congr_left fun d inside => ?_
+  obtain ⟨known, plain, away⟩ := each d inside
+  have bit : j.bit a false marks d.id.val = false := by simp [Join.bit, away]
+  simp only [Function.comp, recordOf, bit, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, plain, factsOf]
+
 /-- **From `Seats` to D1g's interface**, for the body `Queues`. A protocol adds its own
     step `does`, what its packets are, and what it adds to the run's record. `books` says that
     the call records the packets that join, with their CE bits. -/
