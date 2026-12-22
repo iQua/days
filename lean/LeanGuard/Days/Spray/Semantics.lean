@@ -5,7 +5,7 @@ Executable per-packet spraying semantics (R26, Ultra Ethernet 1.0.2 §§3.5.10.1
 3.6.16.1, 3.6.16.3–3.6.16.4) used by `LeanGuard.Days.SprayEventLog`.
 
 `Proof.Spray.Guard` proves exact step-for-step equality between these replay
-definitions and the independently committed Tier-1 specification
+definitions and the separate specification
 `Proof.Spray.Spec` (`SpraySpec`).
 -/
 

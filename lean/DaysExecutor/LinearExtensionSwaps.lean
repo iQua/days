@@ -283,54 +283,6 @@ theorem preservesRequired_erase_canonicalHead
         right (List.mem_cons_of_mem head hright) hrequired)
 
 /--
-Execution-oriented induction step: locate the canonical head, certify every event blocking it as
-independent, and bubble it left.  The residual order is exactly `candidate.erase head`.
--/
-theorem peelCanonicalHead_by_independent_adjacent_swaps
-    (emissions : List (Event × Event))
-    (head : Event)
-    (tail candidate : List Event)
-    (hordered :
-      (head :: tail).Pairwise
-        (fun left right => left.key < right.key))
-    (hpreserves :
-      PreservesRequiredIntraRoundOrder emissions
-        (head :: tail) candidate)
-    (hrequiredKey :
-      ∀ left ∈ head :: tail, ∀ right ∈ head :: tail,
-        RequiredIntraRoundBefore emissions left right →
-          left.key < right.key) :
-    ∃ front suffix,
-      candidate = front ++ head :: suffix ∧
-        (∀ event ∈ front,
-          head.key < event.key ∧
-            IntraRoundIndependent emissions event head) ∧
-        IndependentAdjacentSwapTrace emissions candidate
-          (head :: candidate.erase head) := by
-  have hheadCandidate : head ∈ candidate :=
-    hpreserves.1.symm.subset List.mem_cons_self
-  obtain ⟨front, suffix, hcand⟩ :=
-    List.mem_iff_append.mp hheadCandidate
-  have hheadData :=
-    eventsBeforeCanonicalHead_independent emissions head tail
-      front suffix hordered (by simpa [hcand] using hpreserves)
-      hrequiredKey
-  have hcanonicalNodup : (head :: tail).Nodup :=
-    hordered.imp (fun {left right} hlt heq => by
-      subst right
-      exact EventKey.lt_irrefl left.key hlt)
-  have hcandidateNodup : (front ++ head :: suffix).Nodup := by
-    rw [← hcand]
-    exact hpreserves.1.symm.nodup hcanonicalNodup
-  refine ⟨front, suffix, hcand, hheadData, ?_⟩
-  rw [hcand,
-    erase_eq_prefix_suffix_of_nodup head front suffix
-      hcandidateNodup]
-  exact bubbleCanonicalHead head front suffix
-    (fun event hevent => (hheadData event hevent).1)
-    (fun event hevent => (hheadData event hevent).2)
-
-/--
 Every finite linear extension of the required intra-round order normalizes to the strictly key-ordered
 canonical list by adjacent independent inversion swaps.  The extra `hrequiredKey` premise is the
 trace-validity bridge supplied by child-key advancement: recorded causal edges, like same-node

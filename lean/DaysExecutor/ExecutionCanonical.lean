@@ -153,28 +153,6 @@ theorem pending_or_cancelled_of_not_mem_execution
       · exact .inl h
       · exact .inr ⟨hk, parent, List.mem_cons_of_mem _ hp, htarget, hlt⟩
 
-/-- For packet-bearing events, non-execution still implies pending membership. -/
-theorem pending_mem_of_not_mem_execution
-    (image : SimulationImage State)
-    (transition : TransitionRelation State)
-    (hunique : UniqueNodeIds image)
-    (horacle : DescriptorOracleWellFormed image)
-    (hgenerated : GeneratedEventsRoleCorrect image transition)
-    (hdescriptors : TransitionDescriptorEffectsCoherent image transition)
-    (candidate : Event)
-    (before after : MachineState State)
-    (events : List Event)
-    (hbefore : MachineWellFormed image before)
-    (hcandidate : candidate ∈ before.pending)
-    (hnotExecuted : candidate ∉ events)
-    (hexecution :
-      ExecutionInOrder image transition before events after)
-    (hkind : candidate.kind ≠ .retransmissionTimeout) :
-    candidate ∈ after.pending :=
-  (pending_or_cancelled_of_not_mem_execution image transition hunique horacle hgenerated
-    hdescriptors candidate before after events hbefore hcandidate hnotExecuted hexecution).resolve_right
-    (fun h => hkind h.1)
-
 /--
 A strictly key-ordered execution which exhausts its cut is exactly the canonical restricted
 execution of that cut.
