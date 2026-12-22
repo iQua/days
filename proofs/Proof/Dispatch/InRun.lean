@@ -361,7 +361,7 @@ theorem Stage.found (stage : Stage c d image clear reads course x₀ events log 
       guard pop select invoke observe take retire insert tail =>
     rw [stop] at guard
     have storage := memory _ List.mem_cons_self
-    obtain ⟨_, live, _⟩ := selected c storage.pull start.model start.size guard pop
+    obtain ⟨_, live, _⟩ := selected c start.model start.size guard pop
     obtain rfl := project_injective (least_unique start.machine.1 call.least live)
     obtain ⟨member, owner, _, branch⟩ := dispatch_target select
     have same : descriptor n = descriptor n' :=
@@ -524,7 +524,7 @@ theorem Stage.released (stage : Stage c d image clear reads course x₀ events l
     TimerUpdateValid image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r s.pending := by
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, _, guard, pop,
     ⟨requests, taken, retire, _⟩, _, rep, storage, _⟩ := stage.found reuse nodes stop ids call
-  obtain ⟨head, _, _, view, good, _⟩ := selected c storage.pull rep.model rep.size guard pop
+  obtain ⟨head, _, _, view, good, _⟩ := selected c rep.model rep.size guard pop
   have pending := DispatchProof.released c ⟨_, view, good⟩ (head ▸ rep.machine.1) request
     (feedback_only update) (retire.one (taken.trans pushed))
   rw [← head] at pending
@@ -562,10 +562,10 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     have empty : blank.val = [] := ret.empty
     rw [written, empty, List.nil_append, batch]
   have removed : Retire c popped b.request mid := retire.one (taken.trans pushed)
-  have effects := called.effects protocol rep guard storage.pull pop removed
+  have effects := called.effects protocol rep guard pop removed
   have tick : Dispatch c image body d.cut q s a popped b f :=
-    ⟨guard, storage.pull, pop, called, effects,
-      publication_space rep guard storage.pull pop called effects removed (by
+    ⟨guard, pop, called, effects,
+      publication_space rep guard pop called effects removed (by
         change ∀ layout, c.store.view c.marks mid layout → _ + output.val.length ≤ _
         rw [written]; exact storage.fits)⟩
   have insert : Drain c mid b.output.val after' := by change Drain c mid output.val after'; rw [written]; exact insert

@@ -311,7 +311,7 @@ results = [
   "DispatchProof.canonical_of_sorted",
   "DispatchProof.drained_perm",
   "DispatchProof.export_of_sort",
-  "DispatchProof.sort_of_model",
+  "DispatchProof.into_sorted",
   "DispatchProof.Execution.sorted",
   "DispatchProof.production_sorted",
   "DispatchProof.fits_iff_resident",
