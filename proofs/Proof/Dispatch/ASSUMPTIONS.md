@@ -309,6 +309,10 @@ handler bodies remains open.
      per-arm obligation `Travels`. A course is a list of different LPs per
      payload. Nothing yet ties it to the image's routes, or to the decoded
      path of a sprayed packet.
+     PFC frames and credit returns have no flow route: they cross one
+     control lane from the queue that sends them to the owner of the
+     controlled link. Their course is that lane, so a proof that takes
+     courses from the flow routes alone does not cover them.
    - `Ticking`: every WFQ clock is valid, tags each held packet and counts
      it once in its class, and is not ahead of an event that has yet to
      run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
