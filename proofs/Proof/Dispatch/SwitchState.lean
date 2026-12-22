@@ -15,6 +15,12 @@ open Model Completion
 def erase (q : image.SwitchQueueState) : image.SwitchQueueState :=
   { q with queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false }
 
+abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
+
+/-- The entry of an LP's queue in the map that all switches share. -/
+def orderAt (orders : Option scalar.PfcClassOrders) (slot : Nat) : Option Order :=
+  orders.bind fun map => (map.entries.find? fun e => e.1.1.val = slot ∧ e.1.2.val = 0).map (·.2)
+
 /-- Everything of a switch LP that no `Row` field names. -/
 structure Kept where
   physical : U64
@@ -22,7 +28,8 @@ structure Kept where
   arrived : U64
   dropped : U64
   bytes : Option (alloc.vec.Vec U64)
-  orders : Option scalar.PfcClassOrders
+  /-- The class order of the LP's queue, if a class was ever paused. -/
+  order : Option Order
   /-- The image, which never changes. -/
   net : image.SimulationImage
 
@@ -35,7 +42,7 @@ def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrde
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
   rest := ⟨s.physical_switch, s.queues.val.map erase, s.arrived_packets, s.dropped_packets,
-    bytes.val[slot]?, orders, net⟩
+    bytes.val[slot]?, orderAt orders slot, net⟩
 
 variable {H : Type}
 

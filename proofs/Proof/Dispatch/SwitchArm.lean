@@ -340,8 +340,9 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
 
 /-! ## Queues without PFC or credit -/
 
-/-- No queue of the LP has a PFC or credit control. Any discipline may serve it. -/
-def Open (kept : Kept) : Prop := ∀ q ∈ kept.queues, q.pfc = none
+/-- No queue has a pause monitor or credits. Any discipline may serve it, and
+    HPCC's telemetry may be present: it does not change which packet is next. -/
+def Open (kept : Kept) : Prop := ∀ q ∈ kept.queues, pfcOf q.pfc = none ∧ creditOf q.pfc = none
 
 /-- A switch port without control wakes for its head. `host` is the host's part. -/
 def uncontrolled (host : Discipline (Role H)) : Discipline (Role H) where
@@ -356,7 +357,8 @@ theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline
     Supplied hosts (uncontrolled host) Open where
   chooses := by
     intro x ps choices node parent c s q answer _ lone r good
-    have free := answer.open_ (by simpa [erase] using good (erase q) (by simp [r, row, lone]))
+    have closed := good (erase q) (by simp [r, row, lone])
+    have free := answer.open_ closed.1 closed.2
     change c.next.map (·.val) = r.queue.head?
     rw [free]; simp [r, row, lone, List.head?_map]
   advances := by
