@@ -281,9 +281,9 @@ impl PlannerCapacityContext {
                             dcqcn.rate.packet_size_bytes,
                         )
                     }
-                    FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
-                        crate::device_sizing::ROCE_MIN_PACKET_BYTES
-                    }
+                    FlowGeneratorKind::Roce(_)
+                    | FlowGeneratorKind::Swift(_)
+                    | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
                 };
                 // A compute stage's generator is a timer: it sources no packet.
                 if !is_compute_timer_generator(generator.kind) {
@@ -554,7 +554,7 @@ impl PlannerCapacityContext {
         })
     }
 
-    /// Whether the flow's source generator is a RoCE queue pair.
+    /// Whether the flow's source generator is a RoCE or HPCC queue pair.
     pub(crate) fn roce_generator(&self, image: &SimulationImage, flow: usize) -> bool {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
@@ -563,12 +563,17 @@ impl PlannerCapacityContext {
                 .iter()
                 .flat_map(|state| &state.generators)
                 .find(|generator| generator.flow.0 as usize == flow)
-                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)));
+                .is_some_and(|generator| {
+                    matches!(
+                        generator.kind,
+                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+                    )
+                });
         }
         self.flow_to_generator[flow].is_some_and(|location| {
             matches!(
                 image.host_states[location.host].generators[location.generator].kind,
-                FlowGeneratorKind::Roce(_)
+                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
             )
         })
     }
@@ -608,7 +613,8 @@ impl PlannerCapacityContext {
             | FlowGeneratorKind::Rate(_)
             | FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
-            | FlowGeneratorKind::Swift(_) => None,
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => None,
         }
     }
 
@@ -836,7 +842,9 @@ pub(crate) fn scheduler_words(
                         .filter(|g| {
                             matches!(
                                 g.kind,
-                                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_)
+                                FlowGeneratorKind::Roce(_)
+                                    | FlowGeneratorKind::Swift(_)
+                                    | FlowGeneratorKind::Hpcc(_)
                             )
                         })
                         .count();
@@ -1106,9 +1114,9 @@ fn precompute_minimum_packet_sizes(
                     dcqcn.rate.packet_size_bytes,
                 )
             }
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
-                crate::device_sizing::ROCE_MIN_PACKET_BYTES
-            }
+            FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
         };
         if !is_compute_timer_generator(generator.kind) {
             update_minimum_packet_size(&mut minimums[flow][0], size);
@@ -1127,7 +1135,7 @@ fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     match kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.ack_size_bytes),
         FlowGeneratorKind::Dcqcn(dcqcn) => Some(dcqcn.cnp_size_bytes),
-        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Hpcc(_) => {
             Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES)
         }
         FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
@@ -1236,7 +1244,9 @@ fn legacy_minimum_packet_size(
                                     dcqcn.rate.packet_size_bytes,
                                 )
                             }
-                            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+                            FlowGeneratorKind::Roce(_)
+                            | FlowGeneratorKind::Swift(_)
+                            | FlowGeneratorKind::Hpcc(_) => {
                                 crate::device_sizing::ROCE_MIN_PACKET_BYTES
                             }
                         })
@@ -1261,7 +1271,8 @@ fn legacy_tcp_generator(image: &SimulationImage, flow: usize) -> Option<TcpGener
             | FlowGeneratorKind::Rate(_)
             | FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
-            | FlowGeneratorKind::Swift(_) => None,
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => None,
         })
 }
 
@@ -1467,6 +1478,18 @@ pub(crate) fn observation_packet_counts(
                     None
                 }
             }
+            FlowGeneratorKind::Hpcc(hpcc) => {
+                if hpcc.pacer_armed {
+                    Some((next, hpcc.pacer.pacing_interval_ns))
+                } else if status == GeneratorStatus::Blocked {
+                    Some((
+                        hpcc.pacer.first_pacing_time_ns,
+                        hpcc.pacer.pacing_interval_ns,
+                    ))
+                } else {
+                    None
+                }
+            }
             FlowGeneratorKind::Tcp(_) | FlowGeneratorKind::Swift(_) => {
                 emissions[flow] = None;
                 None
@@ -1478,6 +1501,7 @@ pub(crate) fn observation_packet_counts(
                 | FlowGeneratorKind::Dcqcn(_)
                 | FlowGeneratorKind::Roce(_)
                 | FlowGeneratorKind::Swift(_)
+                | FlowGeneratorKind::Hpcc(_)
         ) {
             feedback_per_packet[flow] = feedback_per_packet[flow].saturating_add(1);
         }

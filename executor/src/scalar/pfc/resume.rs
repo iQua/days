@@ -134,32 +134,41 @@ pub(in crate::scalar) fn restart_one(
     priority: &impl Fn(FlowId) -> Result<u8, ExecutionError>,
     records: &mut Vec<MechanismTransitionRecord>,
 ) -> Result<Option<(PayloadId, u64)>, ExecutionError> {
-    let FlowGeneratorKind::Roce(mut sender) = generator.kind else {
-        return Err(ExecutionError::InvalidSchedulerState(parent.target));
-    };
-    let before = crate::roce::RoceSenderView::of(generator, &sender);
-    let flow = generator.flow;
-    let now = parent.key.time_ns;
-    let complete = sender.snd_una >= sender.pacer.total_bytes;
-    advance_before_resume(parent, flow, complete, &mut sender.controller, records);
-    let tick = restart_roce_pacer(generator, &mut sender, now, stop, false)?;
-    settle_roce_sender(generator, &sender, generator.next_emission.status);
-    generator.kind = FlowGeneratorKind::Roce(sender);
-    records.push(roce_sender_record(
-        parent.key,
-        parent.target,
-        flow,
-        crate::RoceSenderKind::Resume,
-        None,
-        priority(flow)?,
-        &sender,
-        None,
-        None,
-        None,
-        before,
-        crate::roce::RoceSenderView::of(generator, &sender),
-    ));
-    Ok(tick.map(|time| (sender.pacing_timer_payload, time)))
+    match generator.kind {
+        FlowGeneratorKind::Roce(mut sender) => {
+            let before = crate::roce::RoceSenderView::of(generator, &sender);
+            let flow = generator.flow;
+            let now = parent.key.time_ns;
+            let complete = sender.snd_una >= sender.pacer.total_bytes;
+            advance_before_resume(parent, flow, complete, &mut sender.controller, records);
+            let tick = restart_roce_pacer(generator, &mut sender, now, stop, false)?;
+            settle_roce_sender(generator, &sender, generator.next_emission.status);
+            generator.kind = FlowGeneratorKind::Roce(sender);
+            records.push(roce_sender_record(
+                parent.key,
+                parent.target,
+                flow,
+                crate::RoceSenderKind::Resume,
+                None,
+                priority(flow)?,
+                &sender,
+                None,
+                None,
+                None,
+                before,
+                crate::roce::RoceSenderView::of(generator, &sender),
+            ));
+            Ok(tick.map(|time| (sender.pacing_timer_payload, time)))
+        }
+        FlowGeneratorKind::Hpcc(mut sender) => {
+            let now = parent.key.time_ns;
+            let tick = hpcc::restart_pacer(generator, &mut sender, now, stop, false)?;
+            hpcc::settle_sender(generator, &sender, generator.next_emission.status);
+            generator.kind = FlowGeneratorKind::Hpcc(sender);
+            Ok(tick.map(|time| (sender.pacing_timer_payload, time)))
+        }
+        _ => Err(ExecutionError::InvalidSchedulerState(parent.target)),
+    }
 }
 
 pub(in crate::scalar) fn issue(

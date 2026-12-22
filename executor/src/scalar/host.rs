@@ -520,18 +520,19 @@ impl TransitionState<'_> {
         Ok(())
     }
 
-    pub(super) fn host_tx_ready<const SPRAY: bool>(
+    pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let control = state
-            .pfc
-            .as_deref_mut()
-            .map(|link| (&link.paused_by_controller, link.credit.as_deref_mut()));
+        let control = match state.pfc.as_deref_mut() {
+            Some(link) => link.link_control_parts_mut::<HPCC>(),
+            None => None,
+        };
         let Some((egress_link, payload)) = pfc::host::ready(
             node.id,
             state.egress_link,
@@ -563,6 +564,16 @@ impl TransitionState<'_> {
 
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
+        if HPCC
+            && matches!(
+                packet.kind,
+                PacketKind::HpccAck(_) | PacketKind::HpccNack(_)
+            )
+        {
+            if let Ok(target_id) = target {
+                self.transfer_host_hpcc_int(node, target_id, packet, hpcc_outbound)?;
+            }
+        }
         pfc::egress::Suffix::Service {
             payload,
             departure: departure_time_ns,
@@ -576,7 +587,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_tx_complete<const SPRAY: bool>(
+    pub(super) fn host_tx_complete<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -584,10 +595,10 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let control = state
-            .pfc
-            .as_deref()
-            .map(|link| (&link.paused_by_controller, link.credit.as_deref().copied()));
+        let control = match state.pfc.as_deref() {
+            Some(link) => link.link_control_parts::<HPCC>(),
+            None => None,
+        };
         let completion = pfc::host::complete(
             event,
             state.queue,
@@ -631,7 +642,13 @@ impl TransitionState<'_> {
     ) -> Result<(), ExecutionError> {
         let image = self.image;
         let (state, _) = self.host_parts_mut(node)?;
-        let pause = pfc::reception::controlled(node.id, state.pfc.as_deref_mut())?;
+        let pause = pfc::reception::controlled(
+            node.id,
+            match state.pfc.as_deref_mut() {
+                Some(port) if port.is_pfc() => Some(port),
+                _ => None,
+            },
+        )?;
         let step = pfc::reception::host(
             event,
             header,
@@ -795,11 +812,11 @@ impl TransitionState<'_> {
         let image = self.image;
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref_mut()
-                .and_then(|pfc| pfc.credit.as_deref_mut())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            let credit = match state.pfc.as_deref_mut() {
+                Some(link) => link.credit_state_mut(),
+                None => None,
+            }
+            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             credit::refund(node.id, state.egress_link, credit, header)?;
             *credit
         };
@@ -866,11 +883,11 @@ impl TransitionState<'_> {
         }
         let credit = {
             let (state, _) = self.host_parts_mut(node)?;
-            let credit = state
-                .pfc
-                .as_deref_mut()
-                .and_then(|pfc| pfc.credit.as_deref_mut())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            let credit = match state.pfc.as_deref_mut() {
+                Some(link) => link.credit_state_mut(),
+                None => None,
+            }
+            .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
             credit::refund(node.id, state.egress_link, credit, header)?;
             *credit
         };
@@ -972,7 +989,7 @@ impl TransitionState<'_> {
         )
     }
 
-    pub(super) fn host_remote_arrival<const SPRAY: bool>(
+    pub(super) fn host_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1023,6 +1040,17 @@ impl TransitionState<'_> {
             PacketKind::RoceNack(header) => {
                 return self
                     .host_roce_feedback_arrival(node, event, packet, header, true, children);
+            }
+            PacketKind::HpccData(header) if HPCC => {
+                return self.host_hpcc_data_arrival(node, event, packet, header, children);
+            }
+            PacketKind::HpccAck(header) if HPCC => {
+                return self
+                    .host_hpcc_feedback_arrival(node, event, packet, header, false, children);
+            }
+            PacketKind::HpccNack(header) if HPCC => {
+                return self
+                    .host_hpcc_feedback_arrival(node, event, packet, header, true, children);
             }
             // Keep PFC after the triggering flow lookup to preserve TCP/CNP inlining
             // in `dispatch` (see `hostpfc-impl/tooling/inline-probe/`).
@@ -1405,7 +1433,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_host_retransmission_timeout<const SPRAY: bool>(
+    pub(super) fn dispatch_host_retransmission_timeout<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1414,7 +1442,7 @@ impl TransitionState<'_> {
         if self.has_selective_roce {
             return self.host_retransmission_timeout_selective::<SPRAY>(node, event, children);
         }
-        self.host_retransmission_timeout::<SPRAY, false>(node, event, children)
+        self.host_retransmission_timeout::<HPCC, SPRAY, false>(node, event, children)
     }
 
     #[cold]
@@ -1425,11 +1453,11 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.host_retransmission_timeout::<SPRAY, true>(node, event, children)
+        self.host_retransmission_timeout::<false, SPRAY, true>(node, event, children)
     }
 
     #[inline(always)]
-    fn host_retransmission_timeout<const SPRAY: bool, const SELECTIVE: bool>(
+    fn host_retransmission_timeout<const HPCC: bool, const SPRAY: bool, const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1446,6 +1474,14 @@ impl TransitionState<'_> {
             } else {
                 self.host_roce_timeout(node, event, children)
             };
+        }
+        if HPCC
+            && timed_out.is_none()
+            && self.packets.get(&event.payload).is_some_and(|resident| {
+                matches!(resident.descriptor.kind, PacketKind::HpccPacingTimer)
+            })
+        {
+            return self.host_hpcc_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
             // Eager removal leaves only imported timer identities eligible for lazy retirement.
@@ -1474,7 +1510,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_host_pacing_timer<const SPRAY: bool>(
+    pub(super) fn dispatch_host_pacing_timer<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1483,7 +1519,7 @@ impl TransitionState<'_> {
         if self.has_selective_roce {
             return self.host_pacing_timer_selective::<SPRAY>(node, event, children);
         }
-        self.host_pacing_timer::<SPRAY, false>(node, event, children)
+        self.host_pacing_timer::<HPCC, SPRAY, false>(node, event, children)
     }
 
     #[cold]
@@ -1494,11 +1530,11 @@ impl TransitionState<'_> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.host_pacing_timer::<SPRAY, true>(node, event, children)
+        self.host_pacing_timer::<false, SPRAY, true>(node, event, children)
     }
 
     #[inline(always)]
-    fn host_pacing_timer<const SPRAY: bool, const SELECTIVE: bool>(
+    fn host_pacing_timer<const HPCC: bool, const SPRAY: bool, const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1512,8 +1548,11 @@ impl TransitionState<'_> {
                     node, event, packet, children,
                 )
             } else {
-                self.host_roce_pacing_timer(node, event, packet, children)
+                self.host_roce_pacing_timer::<HPCC>(node, event, packet, children)
             };
+        }
+        if HPCC && matches!(packet.kind, PacketKind::HpccPacingTimer) {
+            return self.host_hpcc_pacing_timer(node, event, packet, children);
         }
         // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
@@ -1706,7 +1745,7 @@ impl TransitionState<'_> {
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
     // event of every image runs through.
     #[inline(never)]
-    fn host_roce_pacing_timer(
+    fn host_roce_pacing_timer<const HPCC: bool>(
         &mut self,
         node: NodeDescriptor,
         event: Event,
@@ -1732,10 +1771,14 @@ impl TransitionState<'_> {
             let mut roce = *pfc::host::armed(event, packet.flow, generator)?;
             let before = pfc::host::snapshot(full, generator, &roce);
             let dcqcn_transition = pfc::host::activate(event, packet.flow, full, &mut roce);
-            let link = state.pfc.as_deref_mut().map(|port| pfc::host::Link {
-                controllers: &port.paused_by_controller,
-                parked: &mut port.pause_parked,
-                credit: port.credit.as_deref().copied(),
+            let parts = match state.pfc.as_deref_mut() {
+                Some(link) => link.link_tick_parts_mut::<HPCC>(),
+                None => None,
+            };
+            let link = parts.map(|(controllers, parked, credit)| pfc::host::Link {
+                controllers,
+                parked,
+                credit,
             });
             if let Some(step) =
                 pfc::host::tick(packet.flow, position, generator, &roce, link, |id| {
@@ -2020,6 +2063,436 @@ impl TransitionState<'_> {
         })
     }
 
+    /// Transfer a departing HPCC ACK/NACK's INT prefix out of the receiver host to the next LP.
+    #[cold]
+    #[inline(never)]
+    fn transfer_host_hpcc_int(
+        &mut self,
+        node: NodeDescriptor,
+        target: NodeId,
+        packet: PacketDescriptor,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
+        let record = {
+            let host = self.host_state_mut(node)?;
+            let hpcc_state =
+                host.hpcc_state_mut()
+                    .ok_or(ExecutionError::InconsistentRocePacket {
+                        flow: packet.flow,
+                        payload: packet.id,
+                    })?;
+            crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id).ok_or(
+                ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload: packet.id,
+                },
+            )?
+        };
+        self.deliver_hpcc_int(target, packet, record, hpcc_outbound)
+    }
+
+    /// An HPCC queue pair's pacing tick. Kept cold and out of line so non-HPCC dispatch paths
+    /// pay zero branch or code-layout cost.
+    #[cold]
+    #[inline(never)]
+    fn host_hpcc_pacing_timer(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let now = event.key.time_ns;
+        let stop_time_ns = self.image.stop_time_ns;
+        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let class = image_flow_priority(self.image, packet.flow)?;
+        let unexpected = ExecutionError::UnexpectedGeneratorEmission {
+            node: node.id,
+            flow: packet.flow,
+            payload: event.payload,
+        };
+        let outcome = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let position = index.first_generator(packet.flow).ok_or(unexpected)?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
+                return Err(unexpected);
+            };
+            if !sender.pacer_armed
+                || sender.pacing_timer_payload != event.payload
+                || generator.next_emission.departure_time_ns != now
+            {
+                return Err(unexpected);
+            }
+            sender.pacer_armed = false;
+            if hpcc::park_on_link_gate(
+                position,
+                class,
+                generator,
+                &sender,
+                state.pfc.as_deref_mut(),
+            ) {
+                return Ok(());
+            }
+            hpcc::pace(
+                generator,
+                &mut sender,
+                state.next_payload_seq,
+                state.sourced_packets,
+                node.id,
+                node_count,
+                event,
+                packet.flow,
+                stop_time_ns,
+            )?
+        };
+        self.emit_roce_timers(
+            node,
+            event,
+            event.payload,
+            outcome.tick_ns,
+            outcome.timer_ns,
+            children,
+        )?;
+        if let Some((emission, wire_bytes)) = outcome.emission {
+            let data = hpcc::data_packet(packet.flow, now, emission, wire_bytes)?;
+            self.insert_packet(data, Some(now))?;
+            self.enqueue_source_packet(node, &data, now)?;
+            record::sourced(self, node.id, data)?;
+            self.schedule_host_ready(node, event, data.id, children)?;
+        }
+        Ok(())
+    }
+
+    /// An HPCC data packet arriving at its receiver host: consumes its INT prefix and, when
+    /// sending an ACK or NACK, transfers ownership of the prefix to the feedback packet.
+    #[cold]
+    #[inline(never)]
+    fn host_hpcc_data_arrival(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        header: crate::HpccDataHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.flow(packet.flow)?;
+        if flow.target != node.id {
+            return Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node: node.id,
+            });
+        }
+        let now = event.key.time_ns;
+        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let (step, stage_causes) = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let hpcc_state = state
+                .pfc
+                .as_deref_mut()
+                .and_then(crate::HostPfcState::hpcc_state_mut)
+                .ok_or(ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload: packet.id,
+                })?;
+            let mut int_record = crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id)
+                .ok_or(ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload: packet.id,
+                })?;
+            let unknown = ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow: packet.flow,
+            };
+            let receivers = state.roce_receivers.as_deref_mut().ok_or(unknown)?;
+            let position = receivers
+                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
+                .map_err(|_| unknown)?;
+            let receiver = &mut receivers[position];
+            let step = hpcc::receive_data(
+                node.id,
+                node_count,
+                receiver,
+                packet,
+                header,
+                now,
+                state.received_packets,
+                state.next_payload_seq,
+                state.sourced_packets,
+                state.in_service.is_none(),
+                state.tx_ready_pending,
+            )?;
+            let mut stage_causes = PendingCauses::default();
+            record_inbound_progress(
+                &state.generators,
+                &mut state.stages,
+                index,
+                packet.flow,
+                InboundProgress::Segment {
+                    sequence: header.psn,
+                    bytes: u64::from(header.payload_bytes),
+                    advance: step.advance,
+                },
+                node.id,
+                &mut stage_causes,
+            )?;
+            if let Some(reply) = step.feedback {
+                int_record.payload = reply.id;
+                let hpcc_state = state
+                    .pfc
+                    .as_deref_mut()
+                    .and_then(crate::HostPfcState::hpcc_state_mut)
+                    .ok_or(ExecutionError::InconsistentRocePacket {
+                        flow: packet.flow,
+                        payload: reply.id,
+                    })?;
+                if !crate::hpcc::live_int_insert(&mut hpcc_state.live_int, int_record) {
+                    return Err(ExecutionError::DuplicatePayload(reply.id));
+                }
+            }
+            (step, stage_causes)
+        };
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Delivered,
+        )?;
+        self.mark_terminal(packet.id)?;
+        if let Some(reply) = step.feedback {
+            self.insert_packet(reply, Some(now))?;
+            self.enqueue_source_packet(node, &reply, now)?;
+            record::sourced(self, node.id, reply)?;
+            if step.ready {
+                self.emit_from_host(
+                    node,
+                    event,
+                    ChildEmission {
+                        target: node.id,
+                        kind: EventKind::TxReady,
+                        payload: reply.id,
+                        time_ns: now,
+                    },
+                    children,
+                )?;
+            }
+        }
+        if !stage_causes.is_empty() {
+            self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
+        }
+        Ok(())
+    }
+
+    /// An HPCC ACK or NACK arriving at its sender host: consumes the echoed INT vector,
+    /// advances Go-Back-N state, updates HPCC window/rate, and restarts timers as needed.
+    #[cold]
+    #[inline(never)]
+    fn host_hpcc_feedback_arrival(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        header: crate::RoceAckHeader,
+        nack: bool,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.flow(packet.flow)?;
+        if flow.source != node.id {
+            return Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node: node.id,
+            });
+        }
+        let flow_priority = flow.priority;
+        let mut switch_links = Vec::with_capacity(flow.route.len().saturating_sub(1));
+        for &link_id in flow.route.iter().skip(1) {
+            let link = self.link(link_id)?;
+            switch_links.push((link.id, link.rate_bps));
+        }
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Feedback,
+        )?;
+        self.mark_terminal(packet.id)?;
+        let now = event.key.time_ns;
+        let stop_time_ns = self.image.stop_time_ns;
+        let (timers, token, int_wire_bytes, completed_stage) = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let position =
+                index
+                    .first_generator(packet.flow)
+                    .ok_or(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow: packet.flow,
+                    })?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Hpcc(mut hpcc_gen) = generator.kind else {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow: packet.flow,
+                });
+            };
+            qp::note_feedback(generator, node.id)?;
+            let hpcc_state = state
+                .pfc
+                .as_deref_mut()
+                .and_then(crate::HostPfcState::hpcc_state_mut)
+                .ok_or(ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload: packet.id,
+                })?;
+            let int_record = crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id)
+                .ok_or(ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload: packet.id,
+                })?;
+            let hist_idx = crate::hpcc::history_index(&hpcc_state.histories, packet.flow).ok_or(
+                ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow: packet.flow,
+                },
+            )?;
+            let history = &mut hpcc_state.histories[hist_idx].entries;
+            let timers = hpcc::feedback(
+                generator,
+                &mut hpcc_gen,
+                history,
+                &switch_links,
+                &int_record.hops,
+                packet,
+                header,
+                nack,
+                now,
+                stop_time_ns,
+            )?;
+            // Discard any obsolete pause_parked entry if the pair restarted, stopped, or drained.
+            let keep_parked = !hpcc_gen.pacer_armed
+                && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
+                && hpcc_gen.next_psn < hpcc_gen.pacer.total_bytes
+                && hpcc_gen.snd_una < hpcc_gen.pacer.total_bytes;
+            if !keep_parked {
+                if let Some(pfc) = state.pfc.as_deref_mut() {
+                    pfc.pause_parked[usize::from(flow_priority)].remove(&position);
+                }
+            }
+            let total = hpcc_gen.pacer.total_bytes;
+            let completed_stage = (timers.snd_una_before < total
+                && hpcc_gen.snd_una >= total
+                && state.stages.stage(position).is_some())
+            .then_some(header.acknowledgment);
+            (
+                timers,
+                hpcc_gen.pacing_timer_payload,
+                hpcc_gen.int_wire_bytes,
+                completed_stage,
+            )
+        };
+        if let Some(deadline_ns) = timers.superseded_ns {
+            self.superseded_timers.push(SupersededTimer {
+                target: node.id,
+                payload: token,
+                deadline_ns,
+            });
+        }
+        self.emit_roce_timers(
+            node,
+            event,
+            token,
+            timers.tick_ns,
+            timers.timer_ns,
+            children,
+        )?;
+        if let Some(acknowledgment) = completed_stage {
+            let forward_bytes = u64::from(header.acknowledged_bytes)
+                .checked_add(int_wire_bytes)
+                .ok_or(ExecutionError::CounterOverflow(node.id))?;
+            let completion = CompletionSignal {
+                ack_number: acknowledgment,
+                origin_ns: header.echoed_sent_time_ns,
+                delay_ns: unloaded_round_trip_ns(
+                    self.image,
+                    packet.flow,
+                    forward_bytes,
+                    packet.size_bytes,
+                )?,
+            };
+            let mut stage_causes = PendingCauses::default();
+            {
+                let (mut state, index) = self.host_parts_mut(node)?;
+                complete_local_successors(
+                    &state.generators,
+                    &mut state.stages,
+                    index,
+                    packet.flow,
+                    completion,
+                    &mut stage_causes,
+                );
+            }
+            if !stage_causes.is_empty() {
+                self.activate_ready_collectives::<false>(node, event, stage_causes, children)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An HPCC queue pair's retransmission timeout: Go-Back-N rewinds to `snd_una` without
+    /// cutting the HPCC window, re-arms the fixed RTO, and restarts a parked pacer.
+    #[cold]
+    #[inline(never)]
+    fn host_hpcc_timeout(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.packet(event.payload)?.flow;
+        let now = event.key.time_ns;
+        let stop_time_ns = self.image.stop_time_ns;
+        let flow_priority = image_flow_priority(self.image, flow)?;
+        let (timer_ns, tick_ns) = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let position = index
+                .first_generator(flow)
+                .ok_or(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                })?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                });
+            };
+            if !hpcc::live_timeout(generator, &sender, event) {
+                #[cfg(debug_assertions)]
+                debug_assert!(
+                    self.imported_timeout(event),
+                    "superseded HPCC retransmission timeout {:?} survived its disarm transition",
+                    event.key
+                );
+                return Ok(());
+            }
+            let (deadline, tick_ns) =
+                hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
+            let keep_parked = !sender.pacer_armed
+                && !matches!(generator.next_emission.status, GeneratorStatus::Stopped)
+                && sender.next_psn < sender.pacer.total_bytes
+                && sender.snd_una < sender.pacer.total_bytes;
+            if !keep_parked {
+                if let Some(pfc) = state.pfc.as_deref_mut() {
+                    pfc.pause_parked[usize::from(flow_priority)].remove(&position);
+                }
+            }
+            (Some(deadline), tick_ns)
+        };
+        self.emit_roce_timers(node, event, event.payload, tick_ns, timer_ns, children)
+    }
+
     /// A RoCE data packet at its queue pair's receiver.
     ///
     /// The Go-back-N receiver accepts the in-order packet, or drops the packet and answers it. An
@@ -2205,7 +2678,7 @@ impl TransitionState<'_> {
         {
             return self.host_roce_selective_pacing_timer::<SPRAY>(node, event, packet, children);
         }
-        self.host_roce_pacing_timer(node, event, packet, children)
+        self.host_roce_pacing_timer::<false>(node, event, packet, children)
     }
 
     #[cold]
@@ -2254,10 +2727,14 @@ impl TransitionState<'_> {
             let frozen = crate::roce_selective::is_complete(&roce, sel) || sel.exhausted;
             let dcqcn_transition =
                 pfc::host::phase_one(event, packet.flow, full, frozen, &mut roce.controller);
-            let link = state.pfc.as_deref_mut().map(|port| pfc::host::Link {
-                controllers: &port.paused_by_controller,
-                parked: &mut port.pause_parked,
-                credit: port.credit.as_deref().copied(),
+            let parts = match state.pfc.as_deref_mut() {
+                Some(link) => link.link_tick_parts_mut::<false>(),
+                None => None,
+            };
+            let link = parts.map(|(controllers, parked, credit)| pfc::host::Link {
+                controllers,
+                parked,
+                credit,
             });
             if let Some(record) = selective::gate_tick(
                 event,
@@ -2960,7 +3437,7 @@ impl TransitionState<'_> {
             }
             let link_blocked = match state.pfc.as_deref() {
                 None => false,
-                Some(pfc) => match pfc.credit.as_deref() {
+                Some(pfc) => match pfc.credit_state() {
                     Some(credit) => {
                         let needed = if sender.next_psn < sender.total_bytes {
                             credit.packet_units(crate::swift::packet_size(
@@ -3431,7 +3908,7 @@ impl TransitionState<'_> {
             let Some(credit) = state
                 .pfc
                 .as_deref()
-                .and_then(|pfc| pfc.credit.as_deref())
+                .and_then(|pfc| pfc.credit_state())
                 .copied()
             else {
                 return Ok(());

@@ -222,7 +222,12 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
     state
         .generators
         .iter()
-        .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
+        .filter(|generator| {
+            matches!(
+                generator.kind,
+                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+            )
+        })
         .chain(
             state
                 .generators
@@ -458,7 +463,10 @@ pub(crate) fn append_pfc_region(
                 let mut parked = pfc.pause_parked.each_ref().map(|set| set.iter().peekable());
                 let mut slot = 0;
                 for (position, generator) in state.generators.iter().enumerate() {
-                    if !matches!(generator.kind, FlowGeneratorKind::Roce(_)) {
+                    if !matches!(
+                        generator.kind,
+                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+                    ) {
                         continue;
                     }
                     let flow = generator.flow.0;

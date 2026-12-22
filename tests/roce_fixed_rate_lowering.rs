@@ -211,7 +211,7 @@ fn none_refuses_a_variable_window() {
 
 #[test]
 fn unknown_congestion_control_values_are_refused() {
-    for value in ["hpcc", "DCQCN", "None", ""] {
+    for value in ["timely", "DCQCN", "None", ""] {
         let text = after_roce_headers(
             &read("configs/roce/roce_cnp_under_pfc.toml"),
             &format!("congestion_control = \"{value}\""),

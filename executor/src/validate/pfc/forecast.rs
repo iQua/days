@@ -83,6 +83,7 @@ fn sizes(
         FlowGeneratorKind::Swift(swift) => swift
             .mtu_bytes
             .min(swift.total_bytes.saturating_sub(swift.snd_una)),
+        FlowGeneratorKind::Hpcc(hpcc) => super::super::hpcc_future_data_max_bytes(hpcc),
     };
     let reply = match generator.kind {
         FlowGeneratorKind::Tcp(tcp)
@@ -103,6 +104,13 @@ fn sizes(
         FlowGeneratorKind::Swift(swift)
             if executable
                 || swift.snd_una < generator.bytes_emitted
+                || transport.resident_roce(flow.id) =>
+        {
+            transport.reply_size(flow)
+        }
+        FlowGeneratorKind::Hpcc(hpcc)
+            if executable
+                || hpcc.snd_una < generator.bytes_emitted
                 || transport.resident_roce(flow.id) =>
         {
             transport.reply_size(flow)

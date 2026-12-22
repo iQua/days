@@ -105,14 +105,16 @@ theorem started (old new : S n.kind) (rest marks : List Nat) (s : Service)
   · exact (service_batch sent none (.nil ..) create image false declared source bytes lane
       present size n owner f.result rfl (by simp)).2.2.2.2
 
+/-- `token` is the payload the wake names. A host names the completed
+    packet, a switch the one it may serve next. -/
 def finishFrame (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
-    (seq : U64) (reserve mark : Bool) : Frame S :=
+    (seq : U64) (reserve mark : Bool) (token : U64 := a.payload) : Frame S :=
   let e := wire a mark
   let p := a.payload.val
   let packet := image.packetIdentity p
   ⟨n, e, ⟨old, rest, [p], marks⟩,
     { nextState := ⟨new, rest, [], marks.filter (· != p)⟩
-      children := if reserve then [(Host.wake a seq).wire] else []
+      children := if reserve then [(Host.wake { a with payload := token } seq).wire] else []
       packetReferenceIncrements := []
       packetReferenceConsumptions := [ownedEventReference image e, ownedInServiceReference image n.id p]
       summaryDelta := Trace.departed packet.sizeBytes
@@ -128,9 +130,9 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
     (valid : LocalMarksValid image (⟨old, rest, [a.payload.val], marks⟩ : RoleState S n.kind))
     (snapshot : marks.contains a.payload.val = mark)
     (id : (image.packetIdentity a.payload.val).id = a.payload.val)
-    (machine : MachineState S) :
-    Effects image machine (finishFrame image n old new rest marks a seq reserve mark) := by
-  let f := finishFrame image n old new rest marks a seq reserve mark
+    (machine : MachineState S) (token : U64 := a.payload) :
+    Effects image machine (finishFrame image n old new rest marks a seq reserve mark token) := by
+  let f := finishFrame image n old new rest marks a seq reserve mark token
   have parent : f.parent.kind = .txComplete := congrArg kind done
   have updated : LocalMarksValid image f.result.nextState := by
     refine ⟨valid.1.filter _, ?_⟩

@@ -22,9 +22,10 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     // Each CUDA module includes the shared kernels and one round kernel. The runtime selects the
     // plain (0), mechanisms (1), partitioned (2), credit (3), selective (4), selective+credit (5),
-    // spray (6), spray+credit (7), swift (8), swift+credit (9), swift+selective (10) or
-    // swift+selective+credit (11) variant. Modules 0..=5 contain no spray or Swift code. Lowering
-    // refuses Swift flows in a sprayed image, so no module holds both.
+    // spray (6), spray+credit (7), swift (8), swift+credit (9), swift+selective (10),
+    // swift+selective+credit (11), HPCC (12) or HPCC+credit (13) variant. Modules 0..=5 contain no
+    // spray, Swift or HPCC code. Admission refuses an image that combines HPCC with selective
+    // recovery, spraying or Swift, or Swift with spraying, so no module holds such a pair.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
@@ -47,6 +48,8 @@ fn main() {
             "11",
             out_dir.join("days_cuda_kernels_swift_selective_credit.fatbin"),
         ),
+        ("12", out_dir.join("days_cuda_kernels_hpcc.fatbin")),
+        ("13", out_dir.join("days_cuda_kernels_hpcc_credit.fatbin")),
     ];
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()

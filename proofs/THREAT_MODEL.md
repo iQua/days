@@ -19,9 +19,10 @@ cannot establish that it came from a particular simulation.
   The Swift extraction similarly shares its byte-identical executor
   structs and enums with `Proof.Time.RawTypes`.
 - rustc for translation from Rust source to the executed binary.
-- Where used, `num-bigint` and `num-rational` implementing exact natural
-  and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
-  protocol decisions still require proof.
+- Where used, `num-bigint` implementing exact natural arithmetic (ℕ).
+  `num-rational` is not trusted for WFQ: `DispatchProof.Rational.exact`
+  proves the shipped WFQ arithmetic exact over the extracted source of
+  that crate. Conversions and protocol decisions still require proof.
 - The TCP ledger's nested `BTreeMap` implements two interfaces.
   `TcpProof.Ledger.MapContract` gives sorted, word-keyed segment
   queues with split, last removal, lookup, insertion, emptiness and
@@ -33,21 +34,26 @@ cannot establish that it came from a particular simulation.
   `Proof/Time/TypesExternal.lean` and `Proof/Time/FunsExternal.lean`.
   `extract.sh` accepts exactly these two and rejects any `days_executor`
   item among them. They add no axiom. `tests/library_models.rs` runs the
-  models of the four library types against the real types on random
+  models of these types against the real types on random
   operation sequences, which samples this trust without proving it.
 
   | Library type | Model | Operations |
   |---|---|---|
-  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `as_slices` |
-  | `BTreeMap` | its entries in ascending key order | `new`, `get`, `get_mut`, `insert`, `remove`, `clone` |
-  | `BTreeSet`, its iterator | its elements in ascending order | `insert`, `remove`, `len`, `iter`, `next` |
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `insert`, `len`, `as_slices`, `clone`, `default` |
+  | `BTreeMap` | its entries in ascending key order | `new`, `default`, `get`, `get_mut`, `insert`, `remove`, `split_off`, `pop_last`, `is_empty`, `clone` |
+  | `BTreeSet`, its iterator | its elements in ascending order | `new`, `default`, `insert`, `remove`, `contains`, `len`, `iter`, `next`, `clone` |
+  | `Box<[T]>`, `Vec`, slices | Aeneas's slices and vectors | `Box` `default` and `clone`, `Vec::default`, `into_boxed_slice`, `sort_unstable` |
   | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
 
   From core, they define equality and `Debug` of `Option`, comparison
-  and `Debug` of pairs, and equality and `reverse` of `Ordering`.
+  and `Debug` of pairs, equality and `reverse` of `Ordering`, and
+  `Option::flatten`. `sort_unstable` keeps equal elements in order here,
+  which the library does not promise. It is sound only where equal
+  elements are identical, as for words.
   `Debug` output and the parsing of a `BigUint` are not modelled. No
   extracted function uses either result. The random test does not call
-  `BigUint`'s identities, parity, `lcm` or `div_rem`, or the pairs' `<=`.
+  `BigUint`'s identities, parity, `lcm` or `div_rem`, the pairs' `<=`,
+  `flatten`, `into_boxed_slice` or the `default` functions.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -139,8 +145,10 @@ CPU-1 and CPU-16 exercise the same backend.
   the handler, storage and library contracts. Both pop paths, node
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
-  Full binding of the transition state, all nine handler bodies, route
-  lookup, checkpoint reconstruction and diagnostic projections remain open.
+  One handler, `switch_tx_complete`, is bound over the extracted
+  transition state on queues without PFC or credit, under named premises.
+  The other eight handlers, route lookup, checkpoint reconstruction and
+  diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)
@@ -230,6 +238,20 @@ CPU-1 and CPU-16 exercise the same backend.
   `LinkReplay` and `EcmpEventLog` classify Swift data/feedback packets
   with split priorities. CPU, Metal and CUDA backends are verified by
   complete-state byte-identity tests.
+- [INT-based HPCC](Proof/Hpcc/ASSUMPTIONS.md) has zero known
+  counterexamples for Q32.32 fixed-point arithmetic (including exact
+  32-bit restoring division in `mul_div_floor_q32`), single-link
+  utilization, EWMA smoothing, window/rate computation, switch egress
+  INT stamping, sample reconstruction, staleness detection, sorted
+  `live_int` and sender-history tables, full `on_ack` refinement and
+  invariant preservation, host pacing/receive/feedback/timeout steps,
+  switch INT drop/dequeue lifecycle, and configuration/state/table
+  admission. The outer host/switch handlers and full-image validator
+  must pass the validated route, matching sender history, sorted
+  `live_int`, and first-hop flag. `LeanGuard.Days.Roce` remains scoped
+  to fixed-rate and DCQCN CE-echo rows; real HPCC runs are certified
+  by `CheckHpcc.lean` and `Proof/Hpcc/Witness.lean`. Metal and CUDA
+  kernels are checked by five-backend byte-identity tests.
 - [PFC](Proof/Pfc/ASSUMPTIONS.md) has zero known counterexamples to
   the admission and port statements. They require complete image
   enumerations, consistent queue and store views, ordinary transport

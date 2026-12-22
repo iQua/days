@@ -18,6 +18,10 @@ def swift (s : SwiftTrafficKey) : SwiftInputs :=
     s.rx_service_bps.val, s.ai_q16.val, s.beta_q16.val, s.max_cut_q16.val, s.ema_q16.val,
     s.rx_target.val, s.feedback_priority.val⟩
 
+def hpcc (h : HpccTrafficKey) : HpccInputs :=
+  ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
+    h.min_rate_bps.val, h.max_rate_bps.val, h.int_bytes_per_hop.val, h.feedback_priority.val⟩
+
 def recovery : RoceRecoveryKey → RoceRecoveryInputs
   | .GoBackN => .goBackN
   | .Selective reorder retry => .selective reorder.val retry.val
@@ -31,6 +35,9 @@ def roce (r : RoceTrafficKey) : TrafficKindInputs :=
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat (recovery r.recovery)
   | .Swift s => .roceSwift (swift s) r.retransmit_timeout_ns.val r.ack_every_packets.val
+      r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
+      r.variable_window.toNat (recovery r.recovery)
+  | .Hpcc h => .roceHpcc (hpcc h) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat (recovery r.recovery)
 

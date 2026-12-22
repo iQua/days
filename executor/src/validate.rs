@@ -5,6 +5,7 @@ mod control;
 mod credit;
 mod dcqcn;
 mod hierarchy;
+mod hpcc;
 mod inventory;
 mod nvls;
 mod pacing;
@@ -13,6 +14,7 @@ mod partitions;
 mod pfc;
 mod qp;
 mod recursive;
+mod route;
 mod selective;
 mod source;
 mod sp;
@@ -924,6 +926,7 @@ fn validate_passes(
         validate_preloaded_arrival_capacity(image)?;
     }
     validate_initial_payload_positions(image, &pfc_ingresses, &credit_ingresses)?;
+    validate_hpcc_state(image, &flow_index)?;
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
@@ -1201,6 +1204,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                             FlowGeneratorKind::Dcqcn(_)
                                 | FlowGeneratorKind::Roce(_)
                                 | FlowGeneratorKind::Swift(_)
+                                | FlowGeneratorKind::Hpcc(_)
                         )
                     };
                     if *ascending
@@ -1294,74 +1298,14 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
 fn validate_route(
     image: &SimulationImage,
     flow: &FlowDescriptor,
-    route: &[LinkId],
+    path: &[LinkId],
     start: NodeId,
     terminal: NodeId,
     label: &str,
 ) -> Result<(), ValidationError> {
-    for (step, link_id) in route.iter().enumerate() {
-        if link(image, *link_id).is_none() {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} references unknown link {link_id:?}",
-                flow.id,
-            )));
-        }
-    }
-
-    let mut expected_source = start;
-    let mut visited = BTreeSet::from([physical_location(image, start)]);
-    for (step, link_id) in route.iter().enumerate() {
-        let link = link(image, *link_id).expect("route links were resolved before validation");
-        if link.source != expected_source {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} link {:?} starts at {:?}, expected {:?}",
-                flow.id, link.id, link.source, expected_source,
-            )));
-        }
-        if step > 0 {
-            let interior =
-                node(image, link.source).expect("link validation established every route source");
-            if interior.kind != NodeKind::Switch {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} {label} step {step} uses interior {:?} node {:?}; only Switch nodes may forward",
-                    flow.id, interior.kind, interior.id,
-                )));
-            }
-        }
-        let direct_target = route_target(image, route, step, terminal)
-            .expect("flow route lookup established the next link");
-        let physical_target = physical_location(image, link.target);
-        if step + 1 < route.len() && physical_target != physical_location(image, direct_target) {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} step {step} physical link {:?} reaches {:?}, but next egress LP {:?} belongs to a different physical node",
-                flow.id, link.id, link.target, direct_target,
-            )));
-        }
-        if step + 1 == route.len() && link.target != terminal {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} ends at node {:?}, expected {:?}",
-                flow.id, link.target, terminal,
-            )));
-        }
-        if !visited.insert(physical_target) {
-            return Err(ValidationError::new(format!(
-                "flow {:?} {label} revisits physical node {:?} at step {step}",
-                flow.id, link.target,
-            )));
-        }
-        if step + 1 < route.len() {
-            let interior = node(image, direct_target)
-                .expect("link validation established the direct route target");
-            if interior.kind != NodeKind::Switch {
-                return Err(ValidationError::new(format!(
-                    "flow {:?} {label} reaches interior {:?} node {:?} at step {step}; only Switch nodes may forward",
-                    flow.id, interior.kind, interior.id,
-                )));
-            }
-        }
-        expected_source = direct_target;
-    }
-    Ok(())
+    let tables = (&image.links[..], &image.nodes[..], &image.switch_states[..]);
+    route::check(tables.0, tables.1, tables.2, path, start, terminal)
+        .map_err(|refusal| refusal.report(image, flow, path, start, terminal, label))
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1371,13 +1315,7 @@ enum PhysicalLocation {
 }
 
 fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
-    let descriptor = node(image, id).expect("link and flow validation established the node");
-    match descriptor.kind {
-        NodeKind::Host => PhysicalLocation::Host(id),
-        NodeKind::Switch => PhysicalLocation::Switch(
-            image.switch_states[descriptor.state_slot as usize].physical_switch,
-        ),
-    }
+    route::location(&image.nodes, &image.switch_states, id)
 }
 
 struct TransportFrames<'a> {
@@ -1781,7 +1719,7 @@ fn validate_credit<'image>(
             NodeKind::Host => {
                 if let Some(pfc) = image.host_states[owner.state_slot as usize].pfc.as_deref() {
                     if !credit::exclusive(
-                        pfc.credit.as_deref().copied(),
+                        pfc.credit_state().copied(),
                         &pfc.paused_by_controller,
                         BTreeSet::is_empty,
                     ) {
@@ -1901,7 +1839,7 @@ fn validate_credit<'image>(
                 let Some(pfc) = state.pfc.as_deref() else {
                     continue;
                 };
-                let Some(credit) = pfc.credit.as_deref().copied() else {
+                let Some(credit) = pfc.credit_state().copied() else {
                     continue;
                 };
                 if !egresses.contains_key(&state.egress_link) {
@@ -1979,6 +1917,8 @@ fn validate_credit<'image>(
                 | PacketKind::SwiftAck(_)
                 | PacketKind::SwiftNack(_)
                 | PacketKind::SwiftResourceNack(_)
+                | PacketKind::HpccAck(_)
+                | PacketKind::HpccNack(_)
         ) {
             reverse_route_flows.insert(packet.flow);
         }
@@ -1991,6 +1931,7 @@ fn validate_credit<'image>(
                     | FlowGeneratorKind::Dcqcn(_)
                     | FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
+                    | FlowGeneratorKind::Hpcc(_)
             ) {
                 reverse_route_flows.insert(generator.flow);
             }
@@ -2204,7 +2145,7 @@ fn host_roce_pacer_blocked(
                 .as_deref()
         })
         .is_some_and(|pfc| {
-            if let Some(credit) = pfc.credit.as_deref().copied() {
+            if let Some(credit) = pfc.credit_state().copied() {
                 if let Some(sel) = selective {
                     let needed = crate::roce_selective::next_ordinal(&roce, sel).map_or(0, |ord| {
                         credit.packet_units(crate::roce_selective::size_of_ord(
@@ -2217,8 +2158,10 @@ fn host_roce_pacer_blocked(
                 } else {
                     credit::blocked(credit, &roce)
                 }
-            } else {
+            } else if pfc.is_pfc() {
                 pfc.is_paused(usize::from(priority))
+            } else {
+                false
             }
         })
 }
@@ -2272,9 +2215,9 @@ pub(crate) fn expected_pause_parked(
         parked::inventory(
             &state.generators,
             &state.stages,
-            pfc.credit.as_deref().copied(),
+            pfc.credit_state().copied(),
             |id| flow(image, id).map(|flow| flow.priority),
-            |class| pfc.is_paused(class),
+            |class| pfc.is_pfc() && pfc.is_paused(class),
             &mut |class, position| {
                 expected[class].insert(position);
             },
@@ -2298,7 +2241,7 @@ pub(crate) fn expected_pause_parked(
         let (has_work, blocked) = match state.selective_sender(generator.flow) {
             Some(sel) => {
                 let work = crate::roce_selective::has_send_work(&sender, sel);
-                let blk = match pfc.credit.as_deref().copied() {
+                let blk = match pfc.credit_state().copied() {
                     Some(credit) => {
                         let needed =
                             crate::roce_selective::next_ordinal(&sender, sel).map_or(0, |ord| {
@@ -2317,7 +2260,7 @@ pub(crate) fn expected_pause_parked(
             None => {
                 let work = sender.next_psn < sender.pacer.total_bytes
                     && sender.snd_una < sender.pacer.total_bytes;
-                let blk = match pfc.credit.as_deref().copied() {
+                let blk = match pfc.credit_state().copied() {
                     Some(credit) => credit::blocked(credit, &sender),
                     None => pfc.is_paused(class),
                 };
@@ -2846,6 +2789,7 @@ fn validate_timeout_owners(
             if generator.is_some_and(|g| {
                 matches!(g.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == payload)
                     || matches!(g.kind, FlowGeneratorKind::Swift(swift) if swift.pacing_timer_payload == payload)
+                    || matches!(g.kind, FlowGeneratorKind::Hpcc(hpcc) if hpcc.pacing_timer_payload == payload)
                     || pending_emission_payload(g) == Some(payload)
             }) {
                 return Err(foreign_timeout_token(payload, flow.id, flow.source, target));
@@ -3328,7 +3272,9 @@ fn validate_generators(
                         if let Some(token) = active_packet.filter(|packet| {
                             matches!(
                                 packet.kind,
-                                PacketKind::RocePacingTimer | PacketKind::SwiftPacingTimer
+                                PacketKind::RocePacingTimer
+                                    | PacketKind::SwiftPacingTimer
+                                    | PacketKind::HpccPacingTimer
                             )
                         }) {
                             return Err(ValidationError::new(format!(
@@ -3570,6 +3516,20 @@ fn validate_generators(
                     &pacing_counts,
                 )?;
                 claimed_ticks += usize::from(swift.pacer_armed);
+                continue;
+            }
+
+            if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
+                validate_hpcc_generator(
+                    image,
+                    flow_index,
+                    owner.id,
+                    generator,
+                    flow,
+                    hpcc_gen,
+                    &pacing_counts,
+                )?;
+                claimed_ticks += usize::from(hpcc_gen.pacer_armed);
                 continue;
             }
 
@@ -4250,7 +4210,7 @@ impl GeneratorTransport {
         match kind {
             FlowGeneratorKind::Tcp(_) => Self::Tcp,
             FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
-            FlowGeneratorKind::Roce(_) => Self::Roce,
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
             FlowGeneratorKind::Swift(_) => Self::Swift,
             FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => Self::Other,
         }
@@ -4339,6 +4299,7 @@ fn validate_collective_stage(
     let transport_bytes = match generator.kind {
         FlowGeneratorKind::Tcp(tcp) => tcp.total_bytes,
         FlowGeneratorKind::Roce(roce) => roce.pacer.total_bytes,
+        FlowGeneratorKind::Hpcc(hpcc_gen) => hpcc_gen.pacer.total_bytes,
         FlowGeneratorKind::Constant(constant) => {
             validate_notify_timer(image, flow_index, flow, generator, constant, stage)?;
             constant.packet_size_bytes
@@ -4596,6 +4557,7 @@ fn delivered_total_bytes(generator: StagedGenerator<'_>) -> Option<u64> {
     match generator.kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.total_bytes),
         FlowGeneratorKind::Roce(roce) => Some(roce.pacer.total_bytes),
+        FlowGeneratorKind::Hpcc(hpcc_gen) => Some(hpcc_gen.pacer.total_bytes),
         FlowGeneratorKind::Constant(constant) if is_notify_generator(generator) => {
             Some(constant.packet_size_bytes)
         }
@@ -4733,7 +4695,7 @@ fn host_inbound_frontier(
     predecessor: &crate::FlowGeneratorState,
 ) -> Option<u64> {
     match predecessor.kind {
-        FlowGeneratorKind::Roce(_) => state
+        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => state
             .roce_receivers
             .as_deref()
             .and_then(|receivers| {
@@ -5308,6 +5270,9 @@ fn validate_packets_and_derive_delays(
                 PacketKind::SwiftPacingTimer => sender().is_some_and(|generator| {
                     matches!(generator.kind, FlowGeneratorKind::Swift(swift) if swift.pacing_timer_payload == packet.id)
                 }),
+                PacketKind::HpccPacingTimer => sender().is_some_and(|generator| {
+                    matches!(generator.kind, FlowGeneratorKind::Hpcc(hpcc) if hpcc.pacing_timer_payload == packet.id)
+                }),
                 PacketKind::SwiftDrainTimer => swift_receiver(image, flow)
                     .is_some_and(|receiver| receiver.drain_timer_payload == packet.id),
                 _ => false,
@@ -5372,7 +5337,10 @@ fn validate_packets_and_derive_delays(
         if packet.kind.is_feedback()
             && indexed.is_some_and(|sender| {
                 sender.stage.is_some_and(|stage| !stage.activated)
-                    && matches!(sender.kind, FlowGeneratorKind::Roce(_))
+                    && matches!(
+                        sender.kind,
+                        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+                    )
             })
         {
             return Err(ValidationError::new(format!(
@@ -5563,6 +5531,36 @@ fn validate_packets_and_derive_delays(
                         flow.target,
                     )
                 }
+                FlowGeneratorKind::Hpcc(hpcc_gen) => {
+                    let feedback_can_be_emitted = generator_can_emit
+                        || hpcc_gen.snd_una < generator.bytes_emitted
+                        || resident_roce_data(image, flow_index, flow.id);
+                    let feedback_size = roce_feedback_max_bytes(image, flow);
+                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
+                        let link = link(image, *link_id)
+                            .expect("validated reverse route names an existing link");
+                        let route = (
+                            link.id,
+                            route_target(image, &flow.reverse_route, index, flow.source)
+                                .expect("validated reverse route has a direct target"),
+                        );
+                        let delay = link.delay_ns(feedback_size).map_err(|error| {
+                            ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} HPCC feedback: {error}",
+                                link.id, flow.id
+                            ))
+                        })?;
+                        insert_derived_delay(&mut possible, route, delay);
+                        if feedback_can_be_emitted {
+                            required.insert(route);
+                        }
+                    }
+                    (
+                        hpcc_future_data_min_bytes(hpcc_gen),
+                        flow.route.as_slice(),
+                        flow.target,
+                    )
+                }
             };
             if image.spray.is_some() {
                 let mut hop_err = None;
@@ -5680,15 +5678,14 @@ fn validate_owned_service_state(
             None => !state.queue.is_empty(),
             Some(pfc) if pfc.has_credit() => {
                 let credit = pfc
-                    .credit
-                    .as_deref()
+                    .credit_state()
                     .copied()
                     .expect("credit host has credit state");
                 credit::ready(credit, state.queue.front().copied(), |id| {
                     packet(image, id).map(|p| p.size_bytes)
                 })
             }
-            Some(pfc) => pfc::ready::eligible(
+            Some(pfc) if pfc.is_pfc() => pfc::ready::eligible(
                 state.queue.as_slices(),
                 Some(&pfc.paused_by_controller),
                 BTreeSet::is_empty,
@@ -5697,6 +5694,7 @@ fn validate_owned_service_state(
                     Some((flow(image, packet.flow)?, packet))
                 },
             ),
+            Some(_) => !state.queue.is_empty(),
         };
         if pfc::ready::missing(
             has_eligible_packet,
@@ -6247,6 +6245,17 @@ fn drr_generator_frames(
             swift_future_data_max_bytes(swift),
             if active
                 || swift.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id)
+            {
+                roce_feedback_max_bytes(image, flow)
+            } else {
+                0
+            },
+        ),
+        FlowGeneratorKind::Hpcc(hpcc_gen) => (
+            hpcc_future_data_max_bytes(hpcc_gen),
+            if active
+                || hpcc_gen.snd_una < generator.bytes_emitted
                 || resident_roce_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
@@ -7323,6 +7332,21 @@ pub(crate) fn roce_grid_ticks(
     ticks_from(start, stop, roce.pacer.pacing_interval_ns)
 }
 
+pub(crate) fn hpcc_grid_ticks(
+    stop: u64,
+    generator: &crate::FlowGeneratorState,
+    hpcc: &crate::HpccGenerator,
+) -> u128 {
+    let start = if hpcc.pacer_armed {
+        generator.next_emission.departure_time_ns
+    } else if generator.next_emission.status == GeneratorStatus::Blocked {
+        hpcc.pacer.first_pacing_time_ns
+    } else {
+        return 0;
+    };
+    ticks_from(start, stop, hpcc.pacer.pacing_interval_ns)
+}
+
 /// The inclusive unit grid from zero through MAX has 2^64 points.
 pub(crate) fn ticks_from(start: u64, stop: u64, interval: u64) -> u128 {
     if start > stop || interval == 0 {
@@ -7472,7 +7496,7 @@ fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::F
     index.packets_for_flow(image, flow).any(|packet| {
         matches!(
             packet.kind,
-            PacketKind::RoceData(_) | PacketKind::SwiftData(_)
+            PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_)
         )
     })
 }
@@ -7556,6 +7580,568 @@ fn swift_attempt_upper_bound(
     })
 }
 
+fn hpcc_future_data_max_bytes(sender: crate::HpccGenerator) -> u64 {
+    let payload = sender
+        .pacer
+        .mtu_bytes
+        .min(sender.pacer.total_bytes.saturating_sub(sender.snd_una));
+    payload.saturating_add(sender.int_wire_bytes)
+}
+
+fn hpcc_future_data_min_bytes(sender: crate::HpccGenerator) -> u64 {
+    let tail = sender.pacer.total_bytes % sender.pacer.mtu_bytes.max(1);
+    let payload = if tail == 0 {
+        sender.pacer.mtu_bytes
+    } else {
+        tail
+    };
+    payload.saturating_add(sender.int_wire_bytes)
+}
+
+fn remaining_hpcc_ticks(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    sender: crate::HpccGenerator,
+) -> Result<u64, ValidationError> {
+    let gated = generator.stage.is_some_and(|stage| !stage.activated);
+    let stop = image.stop_time_ns;
+    let slots = if sender.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked
+    {
+        let start = if sender.pacer_armed {
+            generator.next_emission.departure_time_ns
+        } else if generator.next_emission.status == GeneratorStatus::Blocked {
+            sender.pacer.first_pacing_time_ns
+        } else {
+            return Ok(0);
+        };
+        ticks_from(start, stop, sender.pacer.pacing_interval_ns)
+    } else {
+        let Some(first) = flow_index.first_admissible_event_time_ns else {
+            return Ok(0);
+        };
+        let start = if gated
+            || sender.window_parked && first >= generator.next_emission.departure_time_ns
+        {
+            first
+        } else {
+            let Some(next) = crate::scalar::hpcc::restart_time_ns(&sender, first) else {
+                return Ok(0);
+            };
+            next
+        };
+        ticks_from(start, stop, sender.pacer.pacing_interval_ns)
+    };
+    u64::try_from(slots).map_err(|_| {
+        ValidationError::new(format!(
+            "flow {:?} HPCC pacing tick bound exceeds u64",
+            generator.flow
+        ))
+    })
+}
+
+fn hpcc_restart_ticks(sender: crate::HpccGenerator, grid_ticks: u64) -> u64 {
+    if grid_ticks == 0 {
+        return 0;
+    }
+    let unacknowledged = sender
+        .pacer
+        .total_bytes
+        .saturating_sub(sender.snd_una)
+        .div_ceil(sender.pacer.mtu_bytes.max(1));
+    grid_ticks
+        .saturating_add(unacknowledged)
+        .saturating_add(u64::from(sender.window_parked))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_hpcc_generator(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    owner: NodeId,
+    generator: StagedGenerator<'_>,
+    flow: &FlowDescriptor,
+    sender: crate::HpccGenerator,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
+) -> Result<(), ValidationError> {
+    let invalid = |what: &str| ValidationError::new(format!("flow {:?} HPCC {what}", flow.id));
+    if flow.route.len() < 2 || flow.reverse_route.len() < 2 {
+        return Err(invalid(
+            "requires at least one switch hop on both forward and reverse routes",
+        ));
+    }
+    let hops = flow.route.len() - 1;
+    let receiver = roce_receiver(image, flow)
+        .ok_or_else(|| invalid("has no RoCE receiver state at its target host"))?;
+    if let Some(reason) = hpcc::validate_config(
+        sender.config,
+        hops as u64,
+        sender.pacer.mtu_bytes,
+        sender.pacer.total_bytes,
+        sender.rto_ns,
+        receiver.ack_every_packets,
+        sender.pacer.pacing_interval_ns,
+        sender.int_wire_bytes,
+    ) {
+        return Err(invalid(reason));
+    }
+    if let Some(reason) = hpcc::validate_receiver(receiver, &sender) {
+        return Err(invalid(reason));
+    }
+    let source_node = node(image, owner).expect("generator validation established owner");
+    let host = &image.host_states[source_node.state_slot as usize];
+    let hpcc_state = host
+        .hpcc_state()
+        .ok_or_else(|| invalid("sender host is missing HostHpccState"))?;
+    let hist_idx = crate::hpcc::history_index(&hpcc_state.histories, flow.id)
+        .ok_or_else(|| invalid("sender host is missing HpccSenderHistory for this flow"))?;
+    let history = &hpcc_state.histories[hist_idx].entries;
+    if let Some(reason) =
+        hpcc::validate_generator_state(generator.generator, &sender, hops, history)
+    {
+        return Err(invalid(reason));
+    }
+    let token = sender.pacing_timer_payload;
+    let Some(token_packet) = packet(image, token) else {
+        return Err(invalid("is missing its HpccPacingTimer token packet"));
+    };
+    if token_packet.flow != flow.id
+        || token_packet.size_bytes != 0
+        || token_packet.ecn_marked
+        || token_packet.kind != PacketKind::HpccPacingTimer
+    {
+        return Err(invalid("has an invalid HpccPacingTimer token packet"));
+    }
+    let total_ticks = pending_ticks_with_payload(pacing_counts, owner, token);
+    let gated = generator.stage.is_some_and(|stage| !stage.activated);
+    if gated {
+        if sender.pacer_armed || sender.window_parked || total_ticks != 0 {
+            return Err(invalid(
+                "unreleased stage cannot have armed or pending ticks",
+            ));
+        }
+    } else if sender.pacer_armed {
+        let at_time = pacing_counts
+            .get(&(owner, token, generator.next_emission.departure_time_ns))
+            .copied()
+            .unwrap_or(0);
+        if at_time != 1 || total_ticks != 1 {
+            return Err(invalid(
+                "armed pacer must have exactly one pending PacingTimer at departure_time_ns",
+            ));
+        }
+    } else if total_ticks != 0 {
+        return Err(invalid(
+            "unarmed pacer cannot have pending PacingTimer events",
+        ));
+    }
+    let total_timeouts = flow_index.retransmission_timeout_events_with_payload(owner, token);
+    if sender.rto_ns != 0 && sender.snd_una < generator.bytes_emitted {
+        let at_deadline =
+            flow_index.retransmission_timeout_events(owner, token, sender.rto_deadline_ns);
+        if at_deadline != 1 || total_timeouts != 1 {
+            return Err(invalid(
+                "outstanding bytes with rto_ns > 0 require exactly one RetransmissionTimeout at rto_deadline_ns",
+            ));
+        }
+    } else if total_timeouts != 0 {
+        return Err(invalid(
+            "unexpected RetransmissionTimeout for HPCC flow without armed RTO",
+        ));
+    }
+    // Check credit-quanta overflow across the remaining pacing ticks.
+    let ticks = remaining_hpcc_ticks(image, flow_index, generator, sender)?;
+    let tick_credit =
+        u128::from(sender.config.max_rate_bps) * u128::from(sender.pacer.pacing_interval_ns);
+    if tick_credit
+        .checked_mul(u128::from(ticks))
+        .and_then(|total| total.checked_add(sender.pacer.credit_quanta))
+        .is_none()
+    {
+        return Err(invalid("credit_quanta overflows u128 over remaining ticks"));
+    }
+    Ok(())
+}
+
+/// Validate all HPCC sender histories, switch INT state, HPCC packet descriptors, and exact
+/// live-INT ownership conservation across every host and switch in the image.
+fn validate_hpcc_state(
+    image: &SimulationImage,
+    _flow_index: &FlowIndex,
+) -> Result<(), ValidationError> {
+    let any_hpcc = image.host_states.iter().any(|h| {
+        h.hpcc_state().is_some()
+            || h.generators
+                .iter()
+                .any(|g| matches!(g.kind, FlowGeneratorKind::Hpcc(_)))
+    }) || image
+        .switch_states
+        .iter()
+        .any(|s| s.queues.iter().any(|q| q.int_state().is_some()))
+        || image.initial_packets.iter().any(|p| {
+            matches!(
+                p.kind,
+                PacketKind::HpccData(_)
+                    | PacketKind::HpccAck(_)
+                    | PacketKind::HpccNack(_)
+                    | PacketKind::HpccPacingTimer
+            )
+        });
+    if !any_hpcc {
+        return Ok(());
+    }
+    if image.has_selective_roce() {
+        return Err(ValidationError::new(
+            "an image cannot combine HPCC with selective RoCE recovery",
+        ));
+    }
+    if crate::scalar::image_has_swift(image) {
+        return Err(ValidationError::new(
+            "an image cannot combine HPCC with Swift",
+        ));
+    }
+
+    // 1. Validate every host's HostHpccState sorting and history membership.
+    let mut hpcc_flows = BTreeMap::<crate::FlowId, (crate::HpccGenerator, usize)>::new();
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        let host = &image.host_states[owner.state_slot as usize];
+        let mut local_hpcc_flows = BTreeSet::new();
+        for g in &host.generators {
+            if let FlowGeneratorKind::Hpcc(sender) = g.kind {
+                let f = flow(image, g.flow).expect("validated flow");
+                let hops = f.route.len().saturating_sub(1);
+                hpcc_flows.insert(g.flow, (sender, hops));
+                local_hpcc_flows.insert(g.flow);
+            }
+        }
+        if let Some(hpcc_state) = host.hpcc_state() {
+            if !hpcc::histories_are_sorted(&hpcc_state.histories) {
+                return Err(ValidationError::new(format!(
+                    "host {:?} HPCC histories are not sorted strictly ascending by FlowId",
+                    owner.id
+                )));
+            }
+            if !hpcc::live_int_is_sorted(&hpcc_state.live_int) {
+                return Err(ValidationError::new(format!(
+                    "host {:?} HPCC live_int is not sorted strictly ascending by PayloadId",
+                    owner.id
+                )));
+            }
+            if hpcc_state.histories.len() != local_hpcc_flows.len() {
+                return Err(ValidationError::new(format!(
+                    "host {:?} HPCC history count {} disagrees with HPCC generator count {}",
+                    owner.id,
+                    hpcc_state.histories.len(),
+                    local_hpcc_flows.len()
+                )));
+            }
+            for hist in &hpcc_state.histories {
+                if !local_hpcc_flows.contains(&hist.flow) {
+                    return Err(ValidationError::new(format!(
+                        "host {:?} carries HPCC history for non-local flow {:?}",
+                        owner.id, hist.flow
+                    )));
+                }
+                for entry in &hist.entries {
+                    if link(image, entry.link_id).is_none() {
+                        return Err(ValidationError::new(format!(
+                            "host {:?} HPCC history for flow {:?} references unknown link {:?}",
+                            owner.id, hist.flow, entry.link_id
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Validate every switch queue's SwitchIntState sorting.
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Switch) {
+        for (q_idx, queue) in image.switch_states[owner.state_slot as usize]
+            .queues
+            .iter()
+            .enumerate()
+        {
+            if let Some(int) = queue.int_state() {
+                if !hpcc::live_int_is_sorted(&int.live_int) {
+                    return Err(ValidationError::new(format!(
+                        "switch {:?} queue {q_idx} HPCC live_int is not sorted strictly ascending by PayloadId",
+                        owner.id
+                    )));
+                }
+            }
+        }
+    }
+
+    // 3. Verify route coverage: participating hosts have HostHpccState and forward/reverse
+    // switch egresses have SwitchIntState (with stamps == true on every forward switch hop).
+    for &flow_id in hpcc_flows.keys() {
+        let f = flow(image, flow_id).expect("validated flow");
+        let src = node(image, f.source).expect("validated source");
+        let dst = node(image, f.target).expect("validated target");
+        if image.host_states[src.state_slot as usize]
+            .hpcc_state()
+            .is_none()
+        {
+            return Err(ValidationError::new(format!(
+                "HPCC flow {:?} source host {:?} is missing HostHpccState",
+                flow_id, f.source
+            )));
+        }
+        if image.host_states[dst.state_slot as usize]
+            .hpcc_state()
+            .is_none()
+        {
+            return Err(ValidationError::new(format!(
+                "HPCC flow {:?} target host {:?} is missing HostHpccState",
+                flow_id, f.target
+            )));
+        }
+        for &link_id in f.route.iter().skip(1) {
+            let l = link(image, link_id).expect("validated link");
+            let sw = node(image, l.source).expect("validated switch");
+            let int = image.switch_states[sw.state_slot as usize]
+                .queues
+                .iter()
+                .find(|q| q.egress_link == Some(link_id))
+                .and_then(|q| q.int_state());
+            if !int.is_some_and(|s| s.stamps) {
+                return Err(ValidationError::new(format!(
+                    "HPCC forward switch {:?} egress {:?} must carry stamping SwitchIntState",
+                    sw.id, link_id
+                )));
+            }
+        }
+        for &link_id in f.reverse_route.iter().skip(1) {
+            let l = link(image, link_id).expect("validated link");
+            let sw = node(image, l.source).expect("validated switch");
+            let int = image.switch_states[sw.state_slot as usize]
+                .queues
+                .iter()
+                .find(|q| q.egress_link == Some(link_id))
+                .and_then(|q| q.int_state());
+            if int.is_none() {
+                return Err(ValidationError::new(format!(
+                    "HPCC reverse switch {:?} egress {:?} must carry SwitchIntState",
+                    sw.id, link_id
+                )));
+            }
+        }
+    }
+
+    // 4. Validate every resident HPCC packet descriptor.
+    for p in &image.initial_packets {
+        match p.kind {
+            PacketKind::HpccData(header) => {
+                let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "HpccData packet {:?} belongs to non-HPCC flow {:?}",
+                        p.id, p.flow
+                    ))
+                })?;
+                let payload = u64::from(header.payload_bytes);
+                let expected_payload = crate::hpcc::packet_payload_bytes(
+                    sender.pacer.mtu_bytes,
+                    sender.pacer.total_bytes,
+                    header.psn,
+                );
+                if payload == 0
+                    || header.psn >= sender.pacer.total_bytes
+                    || !header.psn.is_multiple_of(sender.pacer.mtu_bytes)
+                    || payload != expected_payload
+                    || payload.checked_add(sender.int_wire_bytes) != Some(p.size_bytes)
+                {
+                    return Err(ValidationError::new(format!(
+                        "HpccData packet {:?} of flow {:?} violates PSN/wire-size invariants",
+                        p.id, p.flow
+                    )));
+                }
+            }
+            PacketKind::HpccAck(header) | PacketKind::HpccNack(header) => {
+                let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "HPCC feedback packet {:?} belongs to non-HPCC flow {:?}",
+                        p.id, p.flow
+                    ))
+                })?;
+                let f = flow(image, p.flow).expect("validated flow");
+                let receiver = roce_receiver(image, f).ok_or_else(|| {
+                    ValidationError::new(format!("HPCC feedback packet {:?} has no receiver", p.id))
+                })?;
+                if header.acknowledgment > receiver.expected_psn
+                    || p.size_bytes != receiver.ack_size_bytes
+                    || u64::from(header.acknowledged_bytes) > sender.pacer.mtu_bytes
+                {
+                    return Err(ValidationError::new(format!(
+                        "HPCC feedback packet {:?} of flow {:?} violates frontier/wire-size invariants",
+                        p.id, p.flow
+                    )));
+                }
+            }
+            PacketKind::HpccPacingTimer => {
+                let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "HpccPacingTimer packet {:?} belongs to non-HPCC flow {:?}",
+                        p.id, p.flow
+                    ))
+                })?;
+                if p.id != sender.pacing_timer_payload || p.size_bytes != 0 {
+                    return Err(ValidationError::new(format!(
+                        "HpccPacingTimer packet {:?} does not match flow {:?} token",
+                        p.id, p.flow
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 5. Verify exact live-INT ownership conservation across all hosts and switches.
+    let mut expected_host_int = BTreeMap::<(NodeId, PayloadId), usize>::new();
+    let mut expected_switch_int = BTreeMap::<(NodeId, usize, PayloadId), usize>::new();
+
+    let forward_switch_hop = |f: &FlowDescriptor, sw_node: NodeId| -> Option<usize> {
+        f.route.iter().enumerate().skip(1).find_map(|(idx, &lid)| {
+            link(image, lid).and_then(|l| (l.source == sw_node).then_some(idx))
+        })
+    };
+
+    for event in &image.initial_events {
+        if event.kind != EventKind::RemoteArrival {
+            continue;
+        }
+        let Some(p) = packet(image, event.payload) else {
+            continue;
+        };
+        let Some(&(_, hops)) = hpcc_flows.get(&p.flow) else {
+            continue;
+        };
+        let f = flow(image, p.flow).expect("validated flow");
+        let target = node(image, event.target).expect("validated target");
+        match (p.kind, target.kind) {
+            (PacketKind::HpccData(_), NodeKind::Host) => {
+                expected_host_int.insert((target.id, p.id), hops);
+            }
+            (PacketKind::HpccData(_), NodeKind::Switch) => {
+                if let Some(hop_idx) = forward_switch_hop(f, target.id) {
+                    if hop_idx >= 2 {
+                        let egress = f.route[hop_idx];
+                        let q_slot = image.switch_states[target.state_slot as usize]
+                            .queues
+                            .iter()
+                            .position(|q| q.egress_link == Some(egress))
+                            .expect("validated switch queue");
+                        expected_switch_int.insert((target.id, q_slot, p.id), hop_idx - 1);
+                    }
+                }
+            }
+            (PacketKind::HpccAck(_) | PacketKind::HpccNack(_), NodeKind::Host) => {
+                expected_host_int.insert((target.id, p.id), hops);
+            }
+            (PacketKind::HpccAck(_) | PacketKind::HpccNack(_), NodeKind::Switch) => {
+                let egress = flow_egress_at(image, f, p.kind, target.id);
+                let q_slot = image.switch_states[target.state_slot as usize]
+                    .queues
+                    .iter()
+                    .position(|q| q.egress_link == egress)
+                    .expect("validated reverse switch queue");
+                expected_switch_int.insert((target.id, q_slot, p.id), hops);
+            }
+            _ => {}
+        }
+    }
+
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        let host = &image.host_states[owner.state_slot as usize];
+        for &pid in &host.queue {
+            let p = packet(image, pid).expect("validated queued packet");
+            if matches!(p.kind, PacketKind::HpccAck(_) | PacketKind::HpccNack(_)) {
+                let &(_, hops) = hpcc_flows.get(&p.flow).expect("validated HPCC flow");
+                expected_host_int.insert((owner.id, pid), hops);
+            }
+        }
+    }
+
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Switch) {
+        for (q_slot, queue) in image.switch_states[owner.state_slot as usize]
+            .queues
+            .iter()
+            .enumerate()
+        {
+            for &pid in &queue.queue {
+                let p = packet(image, pid).expect("validated queued packet");
+                let Some(&(_, hops)) = hpcc_flows.get(&p.flow) else {
+                    continue;
+                };
+                let f = flow(image, p.flow).expect("validated flow");
+                match p.kind {
+                    PacketKind::HpccData(_) => {
+                        if let Some(hop_idx) = forward_switch_hop(f, owner.id) {
+                            if hop_idx >= 2 {
+                                expected_switch_int.insert((owner.id, q_slot, pid), hop_idx - 1);
+                            }
+                        }
+                    }
+                    PacketKind::HpccAck(_) | PacketKind::HpccNack(_) => {
+                        expected_switch_int.insert((owner.id, q_slot, pid), hops);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Host) {
+        let host = &image.host_states[owner.state_slot as usize];
+        let actual = host
+            .hpcc_state()
+            .map(|h| h.live_int.as_slice())
+            .unwrap_or(&[]);
+        let expected_for_host: Vec<(PayloadId, usize)> = expected_host_int
+            .range((owner.id, PayloadId(0))..=(owner.id, PayloadId(u64::MAX)))
+            .map(|(&(_, pid), &h)| (pid, h))
+            .collect();
+        if actual.len() != expected_for_host.len()
+            || !expected_for_host
+                .iter()
+                .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
+        {
+            return Err(ValidationError::new(format!(
+                "host {:?} HPCC live_int does not match live packets at this host",
+                owner.id
+            )));
+        }
+    }
+
+    for owner in image.nodes.iter().filter(|n| n.kind == NodeKind::Switch) {
+        for (q_slot, queue) in image.switch_states[owner.state_slot as usize]
+            .queues
+            .iter()
+            .enumerate()
+        {
+            let actual = queue
+                .int_state()
+                .map(|i| i.live_int.as_slice())
+                .unwrap_or(&[]);
+            let expected_for_q: Vec<(PayloadId, usize)> = expected_switch_int
+                .range((owner.id, q_slot, PayloadId(0))..=(owner.id, q_slot, PayloadId(u64::MAX)))
+                .map(|(&(_, _, pid), &h)| (pid, h))
+                .collect();
+            if actual.len() != expected_for_q.len()
+                || !expected_for_q
+                    .iter()
+                    .all(|&(pid, h)| hpcc::live_int_matches(actual, pid, h))
+            {
+                return Err(ValidationError::new(format!(
+                    "switch {:?} queue {q_slot} HPCC live_int does not match live packets at this queue",
+                    owner.id
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// The largest data packet a RoCE queue pair can still send: a retransmission may resend any
 /// packet from its cumulative acknowledgment on.
 fn roce_future_data_max_bytes(roce: crate::RoceGenerator) -> u64 {
@@ -7629,6 +8215,9 @@ fn validate_global_time_capacity(
                 FlowGeneratorKind::Tcp(tcp) => tcp.rto_ns.max(crate::tcp::MAX_RTO_NS),
                 FlowGeneratorKind::Roce(roce) => roce.rto_ns.max(roce.pacer.pacing_interval_ns),
                 FlowGeneratorKind::Swift(swift) => swift.rto_ns.max(swift.inter_packet_gap_ns),
+                FlowGeneratorKind::Hpcc(hpcc_gen) => {
+                    hpcc_gen.rto_ns.max(hpcc_gen.pacer.pacing_interval_ns)
+                }
                 FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
                 FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
                 // A staged timer waits for compute or notification service.
@@ -7658,6 +8247,7 @@ fn validate_global_time_capacity(
                 .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
             FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
             FlowGeneratorKind::Swift(swift) => swift_future_data_max_bytes(swift),
+            FlowGeneratorKind::Hpcc(hpcc_gen) => hpcc_future_data_max_bytes(hpcc_gen),
         };
         let mut link_err = None;
         spray::for_each_forward_link(image, flow, |link_id| {
@@ -7702,9 +8292,9 @@ fn validate_global_time_capacity(
         // can generate at most one new reply, including on a marked queue pair.
         let feedback_size_bytes = match generator.kind {
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
-                roce_feedback_max_bytes(image, flow)
-            }
+            FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
         let replies = work.data_by_flow[flow.id.0 as usize];
@@ -8200,21 +8790,17 @@ fn pfc_entering_flows(
         .filter(|node| node.kind == NodeKind::Switch)
     {
         for queue in &image.switch_states[owner.state_slot as usize].queues {
-            match &queue.pfc {
-                None => continue,
-                Some(crate::SwitchLinkControl::Pfc(pfc)) => {
-                    for ingress in &pfc.ingresses {
-                        entering
-                            .entry((ingress.controlled_link, owner.id))
-                            .or_default();
-                    }
+            if let Some(pfc) = queue.pfc_state() {
+                for ingress in &pfc.ingresses {
+                    entering
+                        .entry((ingress.controlled_link, owner.id))
+                        .or_default();
                 }
-                Some(crate::SwitchLinkControl::Credit(credit)) => {
-                    for ingress in &credit.ingresses {
-                        entering
-                            .entry((ingress.controlled_link, owner.id))
-                            .or_default();
-                    }
+            } else if let Some(credit) = queue.credit_state() {
+                for ingress in &credit.ingresses {
+                    entering
+                        .entry((ingress.controlled_link, owner.id))
+                        .or_default();
                 }
             }
         }
@@ -8276,8 +8862,9 @@ fn future_work(
             )?,
             FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
-            | FlowGeneratorKind::Swift(_) => {
-                // Unreliable DCQCN may send a CNP. RoCE and Swift may send an ACK or NACK.
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => {
+                // Unreliable DCQCN may send a CNP. RoCE, Swift and HPCC may send an ACK or NACK.
                 // Each has at most one reply per data arrival.
                 let count = executable_generator_packets(image, flow_index, generator)?;
                 inventory::replies(
@@ -8575,6 +9162,13 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
             .saturating_sub(generator.bytes_emitted)
             .div_ceil(swift.mtu_bytes.max(1)));
     }
+    if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
+        return Ok(hpcc_gen
+            .pacer
+            .total_bytes
+            .saturating_sub(hpcc_gen.snd_una)
+            .div_ceil(hpcc_gen.pacer.mtu_bytes.max(1)));
+    }
     let FlowGeneratorKind::Constant(constant) = generator.kind else {
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             unreachable!("rate, DCQCN, RoCE and collective generators return above")
@@ -8629,6 +9223,10 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Swift(swift) = generator.kind {
         return swift_attempt_upper_bound(image, flow_index, generator, swift);
+    }
+    if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
+        remaining_generator_packets(generator)?;
+        return remaining_hpcc_ticks(image, flow_index, generator, hpcc_gen);
     }
     match generator.next_emission.status {
         GeneratorStatus::Scheduled => remaining_generator_packets(generator),
@@ -8956,6 +9554,35 @@ fn validate_origin_sequences(
                         ))
                     })?
                 }
+                FlowGeneratorKind::Hpcc(hpcc_gen) => {
+                    let pacing_ticks =
+                        remaining_hpcc_ticks(image, flow_index, generator, hpcc_gen)?;
+                    let slot = generator.flow.0 as usize;
+                    paced.sender(work.data_by_flow[slot], pacing_ticks, hpcc_gen.rto_ns);
+                    let feedback_packets = work.feedback_by_flow[slot];
+                    let timers = roce_timer_installations(
+                        image.stop_time_ns,
+                        flow_index.first_admissible_event_time_ns,
+                        hpcc_gen.rto_ns,
+                        (hpcc_gen.snd_una < generator.bytes_emitted)
+                            .then_some(hpcc_gen.rto_deadline_ns),
+                        pacing_ticks,
+                        feedback_packets,
+                    )
+                    .ok_or_else(|| {
+                        ValidationError::new("HPCC timer installation bound exceeds u64")
+                    })?;
+                    let restarts = hpcc_restart_ticks(hpcc_gen, pacing_ticks);
+                    pacing_ticks
+                        .checked_add(timers)
+                        .and_then(|events| events.checked_add(restarts))
+                        .ok_or_else(|| {
+                            ValidationError::new(format!(
+                                "flow {:?} HPCC timer event count exceeds u64",
+                                generator.flow
+                            ))
+                        })?
+                }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
         }
@@ -9162,7 +9789,9 @@ fn validate_payload_sequences(
                         is_compute_generator(generator),
                     ),
                 )?,
-                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) => {
+                FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Swift(_)
+                | FlowGeneratorKind::Hpcc(_) => {
                     // Its pacing token was allocated at lowering; every data packet,
                     // retransmissions included, takes a fresh payload when it is sent.
                     consumed_sequences = consumed_sequences
@@ -9452,7 +10081,8 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         PacketKind::Data
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
-        | PacketKind::SwiftData(_) => &flow.route,
+        | PacketKind::SwiftData(_)
+        | PacketKind::HpccData(_) => &flow.route,
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
@@ -9464,11 +10094,14 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::RoceSelectiveNack(_)
         | PacketKind::SwiftAck(_)
         | PacketKind::SwiftNack(_)
-        | PacketKind::SwiftResourceNack(_) => &flow.reverse_route,
+        | PacketKind::SwiftResourceNack(_)
+        | PacketKind::HpccAck(_)
+        | PacketKind::HpccNack(_) => &flow.reverse_route,
         PacketKind::RocePacingTimer
         | PacketKind::StageNotify
         | PacketKind::SwiftPacingTimer
-        | PacketKind::SwiftDrainTimer => &[],
+        | PacketKind::SwiftDrainTimer
+        | PacketKind::HpccPacingTimer => &[],
     }
 }
 
@@ -9477,6 +10110,7 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         PacketKind::Data
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
+        | PacketKind::HpccData(_)
         | PacketKind::SwiftData(_)
         | PacketKind::StageNotify
         | PacketKind::SwiftDrainTimer => flow.target,
@@ -9493,7 +10127,10 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::SwiftNack(_)
         | PacketKind::SwiftResourceNack(_)
         | PacketKind::RocePacingTimer
-        | PacketKind::SwiftPacingTimer => flow.source,
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::HpccAck(_)
+        | PacketKind::HpccNack(_)
+        | PacketKind::HpccPacingTimer => flow.source,
     }
 }
 

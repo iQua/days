@@ -1,4 +1,5 @@
 scalar::TransitionState::switch_tx_complete
+validate::route::check
 --include=num_rational::_
 --include=num_integer::Integer::_
 --include=num_traits::identities::One::_

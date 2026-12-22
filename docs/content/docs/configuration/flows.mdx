@@ -229,7 +229,7 @@ DCQCN sources emit ECN-capable data. Use the ECN ramp (`switch.ecn` or `switch.e
 
 ## RoCE queue pairs
 
-A RoCE queue pair is a reliable flow with Go-back-N: a PSN on every data packet, cumulative ACKs, NACKs, and a retransmission timeout. By default (`congestion_control = "dcqcn"`) it is paced by the DCQCN controller above, and its congestion feedback is the ECN echo its ACKs and NACKs carry; a queue pair sends no CNP. With `congestion_control = "none"` it has no controller and sends at its host's link rate; see [Without congestion control](#without-congestion-control). A queue pair completes when its last byte is acknowledged.
+A RoCE queue pair is a reliable flow with Go-back-N: a PSN on every data packet, cumulative ACKs, NACKs, and a retransmission timeout. By default (`congestion_control = "dcqcn"`) it is paced by the DCQCN controller above, and its congestion feedback is the ECN echo its ACKs and NACKs carry; a queue pair sends no CNP. With `congestion_control = "none"` it has no controller and sends at its host's link rate; see [Without congestion control](#without-congestion-control). With `"hpcc"` it follows the queue lengths that switches report; see [HPCC](#hpcc). A queue pair completes when its last byte is acknowledged.
 
 ```toml
 [[flow]]
@@ -257,7 +257,7 @@ window_bytes = 250_000
 
 | `[flow.traffic.roce]` key | Required | Meaning |
 | --- | --- | --- |
-| `congestion_control` | no | `"dcqcn"` (the default) or `"none"`, in lowercase. `"none"` removes the controller and the `[flow.traffic.dcqcn]` table; see [Without congestion control](#without-congestion-control). |
+| `congestion_control` | no | `"dcqcn"` (the default), `"none"` or `"hpcc"`, in lowercase. `"none"` removes the controller and the `[flow.traffic.dcqcn]` table; see [Without congestion control](#without-congestion-control). `"hpcc"` replaces that table with `[flow.traffic.hpcc]`; see [HPCC](#hpcc). |
 | `retransmit_timeout_ns` | yes | Fixed retransmission timeout, with no backoff. `0` turns the timeout off (see below). |
 | `ack_every_packets` | no | In-order packets per cumulative ACK; default `1`. The receiver also ACKs the last byte. |
 | `nack_interval_ns` | no | Minimum spacing of two NACKs for the same expected PSN; default `500000`. |
@@ -294,9 +294,24 @@ On the 200,000-byte transfer, a sender with a 2,000-byte window and `ack_every_p
 
 With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The queue pair then stops sending in its data class until the resume; see [host links](/docs/configuration/l2#host-links).
 
+### HPCC
+
+`congestion_control = "hpcc"` runs HPCC with in-band telemetry (Li et al., SIGCOMM 2019, Algorithm 1 with the aggregate window). Each switch on the path stamps its queue length, a timestamp and its transmitted bytes on every data packet, and the receiver returns the stamps on the ACK or NACK. The sender sets its window and pacing rate from the most loaded link. All arithmetic is exact, in Q32.32 fixed point. `configs/roce/hpcc_int.toml` is a complete example.
+
+| `[flow.traffic.hpcc]` key | Required | Meaning |
+| --- | --- | --- |
+| `base_rtt_ns` | yes | The base round-trip time `T`. |
+| `target_ppm` | no | Target link utilization in parts per million, up to `1000000`; default `950000`. |
+| `ai_bytes` | no | Additive increase per update; default one MTU. |
+| `max_stage` | no | Additive-increase steps before a multiplicative one; default `5`. |
+| `min_rate_bps`, `max_rate_bps` | no | Rate bounds. The maximum defaults to the host's link rate, the minimum to 100 Mbps. |
+| `int_bytes_per_hop` | no | Header bytes that the stamps add on the wire per switch; default `0`. |
+
+HPCC sets its own window, so `window_bytes` and `variable_window` are refused. It runs over Go-back-N: `recovery = "selective"` and `[routing] policy = "Spray"` are refused, and one scenario cannot hold both HPCC pairs and pairs with selective recovery. It works with host-link PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
+
 ### Without congestion control
 
-`congestion_control = "none"` in `[flow.traffic.roce]` gives a queue pair no rate controller. The key takes `"dcqcn"` (the default: the queue pair described above) or `"none"`, in lowercase, and every `[*.traffic.roce]` table accepts it: `flow`, `flow_set`, `collective` and `collective_set`. The AICB adapter does not expose it: `[workload.aicb]` requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
+`congestion_control = "none"` in `[flow.traffic.roce]` gives a queue pair no rate controller. The key takes `"dcqcn"` (the default: the queue pair described above), `"none"` or [`"hpcc"`](#hpcc), in lowercase, and every `[*.traffic.roce]` table accepts it: `flow`, `flow_set`, `collective` and `collective_set`. The AICB adapter does not expose it: `[workload.aicb]` requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
 
 A pair without congestion control has no `[flow.traffic.dcqcn]` table. Its pacer runs at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology, and sends one MTU per `ceil(MTU * 8e9 / rate)` ns: the link rate exactly when the MTU's bits divide by the rate, and one MTU per tick just below it otherwise. At 1 Gbps with 1,000-byte packets the tick is 8,000 ns; at 100 Gbps with 9,000-byte packets, 720 ns.
 
@@ -357,10 +372,10 @@ retransmit_timeout_ns = 1000000
 
 Scalar and CPU at 2 workers both end it with `result_bytes=42641 result_fnv1a64=7fe653a9fb044849`. `configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml` runs four such pairs, in two incasts, without PFC and on 8-packet queues with an ECN ramp: packets are dropped, NACKs and retransmissions follow, and every pair completes.
 
-Three combinations are refused, and each message names the key and its table. A `traffic.dcqcn` table with `"none"`:
+Three combinations are refused, and each message names the key and its table. A controller table with `"none"`:
 
 ```text
-unsupported `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` with `congestion_control = "none"` in `[flow.traffic.roce]`: a queue pair without congestion control has no DCQCN controller and paces at its host's line rate; remove the `traffic.dcqcn` table
+unsupported `[flow.traffic.dcqcn]` or `[flow.traffic.hpcc]` with `congestion_control = "none"` in `[flow.traffic.roce]`: a queue pair without congestion control paces at its host's line rate; remove the controller table
 ```
 
 `variable_window = true` with `"none"` (the window would scale with a rate that never moves):
@@ -374,16 +389,16 @@ Any other value, `"DCQCN"` and `"None"` included:
 ```text
 TOML parse error at line 32, column 22
    |
-32 | congestion_control = "hpcc"
-   |                      ^^^^^^
-unknown variant `hpcc`, expected `dcqcn` or `none`
+32 | congestion_control = "timely"
+   |                      ^^^^^^^^
+unknown variant `timely`, expected one of `dcqcn`, `none`, `hpcc`
 (in `[flow.traffic.roce]`)
 ```
 
 Under `"dcqcn"`, written or defaulted, the DCQCN table stays required:
 
 ```text
-RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = "none"` in `[flow.traffic.roce]`
+RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = "none"` or `"hpcc"` in `[flow.traffic.roce]`
 ```
 
 What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`roce_fixed_rate_unmarked.toml`); without PFC, Go-back-N repairs the losses (`roce_fixed_rate_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.

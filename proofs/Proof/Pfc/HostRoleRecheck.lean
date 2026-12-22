@@ -34,6 +34,7 @@ index. Its only other inputs are descriptor and collection operations.
 No equality between the new scan and the index is assumed. -/
 theorem Inventory.recheck (index : Inventory entries holds table stages classes mask)
     (current : Holds ids sets mask)
+    (noHpcc : ∀ g ∈ table.items.val, ∀ h, g.kind ≠ .Hpcc h)
     (priority : ∀ id, lookup.call arg id = ok (classes id))
     (bound : ∀ id c, classes id = some c → c.val < 8)
     (read : ∀ (c : Usize) s, sets.val[c.val]? = some s →
@@ -48,13 +49,14 @@ theorem Inventory.recheck (index : Inventory entries holds table stages classes 
         (positionsOf entries holds) := by
   have view : Host.InventoryView lookup gate visit arg b classes mask put :=
     ⟨priority, bound, current.pause_read read, add⟩
-  refine ⟨?_, view, empty, insert, ?_⟩
+  refine ⟨?_, view, noHpcc, empty, insert, ?_⟩
   · intro c small
     have h : c < holds.val.length := by simpa using small
     have slot := List.getElem?_eq_getElem h
     exact ⟨holds.val[c], slot, by simp [positionsOf, slot]⟩
   · intro out run e
-    obtain ⟨ys, scan, same⟩ := Host.inventory_sets view table.items stages initial contains empty insert
+    obtain ⟨ys, scan, same⟩ :=
+      Host.inventory_sets view table.items stages noHpcc initial contains empty insert
     rw [run] at scan
     simp only [Result.ok.injEq] at scan
     subst ys

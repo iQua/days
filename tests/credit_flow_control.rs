@@ -1201,7 +1201,7 @@ fn validator_rejects_corrupted_credit_state_and_cyclic_cdg() {
     let mut bad = base.clone();
     bad.host_states
         .iter_mut()
-        .find_map(|h| h.pfc.as_deref_mut().and_then(|p| p.credit.as_deref_mut()))
+        .find_map(|h| h.credit_state_mut())
         .expect("credited host")
         .available_credits -= 1;
     assert!(
@@ -1213,7 +1213,7 @@ fn validator_rejects_corrupted_credit_state_and_cyclic_cdg() {
     let mut bad = base.clone();
     bad.host_states
         .iter_mut()
-        .find_map(|h| h.pfc.as_deref_mut().and_then(|p| p.credit.as_deref_mut()))
+        .find_map(|h| h.credit_state_mut())
         .expect("credited host")
         .available_credits += 1;
     assert!(
@@ -1925,7 +1925,7 @@ fn credit_full_observation_certificates_and_witnesses_never_claim_pfc() {
     non_pristine_host
         .host_states
         .iter_mut()
-        .find_map(|h| h.pfc.as_deref_mut().and_then(|p| p.credit.as_deref_mut()))
+        .find_map(|h| h.credit_state_mut())
         .expect("credited host")
         .available_credits -= 1;
     assert!(

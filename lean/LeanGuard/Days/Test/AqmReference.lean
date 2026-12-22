@@ -38,7 +38,7 @@ def firstContinuityViolationReference (rows : List Row) : Option (Nat × String)
   go 0 none [] rows
 
 /-- The executor's data kinds (`PacketKind::is_data`), written out independently of `dataKind`. -/
-def dataKindsReference : List String := ["data", "tcp_data", "roce_data"]
+def dataKindsReference : List String := ["data", "tcp_data", "roce_data", "hpcc_data"]
 
 /-- SplitMix64's output function, written out with an explicit `2^64` modulus. -/
 def splitMixReference (value : Nat) : Nat :=

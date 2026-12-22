@@ -117,6 +117,10 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::SwiftResourceNack(_) => "swift_resource_nack",
         PacketKind::SwiftPacingTimer => "swift_pacing_timer",
         PacketKind::SwiftDrainTimer => "swift_drain_timer",
+        PacketKind::HpccData(_) => "hpcc_data",
+        PacketKind::HpccAck(_) => "hpcc_ack",
+        PacketKind::HpccNack(_) => "hpcc_nack",
+        PacketKind::HpccPacingTimer => "hpcc_pacing_timer",
     }
 }
 
@@ -213,11 +217,23 @@ mod tests {
             }),
             PacketKind::SwiftPacingTimer,
             PacketKind::SwiftDrainTimer,
+            PacketKind::HpccData(crate::HpccDataHeader {
+                psn: 0,
+                sent_time_ns: 0,
+                payload_bytes: 1000,
+                retransmission: false,
+            }),
+            PacketKind::HpccAck(roce_ack),
+            PacketKind::HpccNack(roce_ack),
+            PacketKind::HpccPacingTimer,
         ];
         for kind in kinds {
             let name = packet_kind(kind);
             assert_eq!(
-                matches!(name, "data" | "tcp_data" | "roce_data" | "swift_data"),
+                matches!(
+                    name,
+                    "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data"
+                ),
                 kind.is_data(),
                 "{name}"
             );

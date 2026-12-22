@@ -42,6 +42,7 @@ pub(super) fn source_kind(
         FlowGeneratorKind::Dcqcn(_) => "dcqcn",
         FlowGeneratorKind::Roce(_) => "roce",
         FlowGeneratorKind::Swift(_) => "swift",
+        FlowGeneratorKind::Hpcc(_) => "hpcc",
     }
 }
 
@@ -212,6 +213,19 @@ impl TransportWitnesses {
                 )
                 .unwrap();
             }
+            FlowGeneratorKind::Hpcc(h) => {
+                let p = &h.pacer;
+                writeln!(
+                    out,
+                    "{},{},{},bytes,{},{},1,,hpcc",
+                    p.first_pacing_time_ns,
+                    p.pacing_interval_ns,
+                    p.mtu_bytes,
+                    p.total_bytes,
+                    h.config.max_rate_bps
+                )
+                .unwrap();
+            }
         }
     }
 
@@ -269,6 +283,14 @@ impl TransportWitnesses {
                     u8::from(q.pacer_armed),
                     u8::from(q.variable_window),
                     u8::from(q.window_parked)
+                )
+                .unwrap();
+            }
+            FlowGeneratorKind::Hpcc(h) => {
+                writeln!(
+                    self.senders,
+                    "{},{}",
+                    h.pacer.credit_quanta, h.current_rate_bps
                 )
                 .unwrap();
             }

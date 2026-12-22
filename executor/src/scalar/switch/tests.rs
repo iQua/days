@@ -28,14 +28,13 @@ fn service_buffer_stays_inlined() {
 #[test]
 fn pfc_handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
+    let consts = "<const HPCC: bool, const SPRAY: bool>(";
     for (name, lookups) in [
         ("switch_remote_arrival", 1),
         ("switch_credit_remote_arrival", 0),
-        ("switch_tx_ready", 1),
+        ("switch_tx_ready_with", 1),
     ] {
-        let (_, tail) = source
-            .split_once(&format!("fn {name}<const SPRAY: bool>("))
-            .unwrap();
+        let (_, tail) = source.split_once(&format!("fn {name}{consts}")).unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();
         if name != "switch_credit_remote_arrival" {
             assert_eq!(body.matches("switch_slot_and_state(").count(), 1, "{name}");
@@ -86,7 +85,7 @@ fn completion_resolves_its_queue_by_the_packet_in_service() {
 fn pfc_arrival_reuses_the_egress_walk() {
     let source = include_str!("../switch.rs");
     let (_, tail) = source
-        .split_once("fn switch_remote_arrival<const SPRAY: bool>(")
+        .split_once("fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(")
         .unwrap();
     let (arrival, _) = tail.split_once("\n    }").unwrap();
     assert!(arrival.contains("hop.incoming"));
@@ -335,4 +334,63 @@ fn bad_next_hop_is_reported_only_after_the_completion_child() {
             assert_eq!(children[0].payload, event.payload);
         }
     }
+}
+
+/// `proofs/Proof/Dispatch/SwitchArmWitness.lean` replays this completion through the model of the
+/// arm. A wake names the packet the port may serve next, not the one that completed.
+#[test]
+fn a_completion_wakes_for_the_next_packet() {
+    let mut image = crate::cpu::target_interleaved_outbox_image();
+    // The switches send four times slower than the source, so packets wait.
+    image.stop_time_ns = 100;
+    for link in &mut image.links[1..3] {
+        link.rate_bps /= 4;
+    }
+    let mut seen = Vec::new();
+    run_scalar_events(
+        &image,
+        None,
+        ObservationMode::Full,
+        |state, event, children| {
+            let node = state.node_descriptor(event.target).unwrap();
+            if (node.kind, event.kind) == (NodeKind::Switch, EventKind::TxComplete) {
+                let port = &state.switch_states[node.state_slot as usize];
+                let queue = &port.queues[0];
+                assert_eq!(queue.in_service, None);
+                seen.push((
+                    event,
+                    children.to_vec(),
+                    queue.queue.iter().map(|id| id.0).collect::<Vec<_>>(),
+                    (
+                        queue.tx_ready_pending,
+                        port.next_origin_seq,
+                        port.departed_packets,
+                    ),
+                ));
+            }
+        },
+    )
+    .unwrap();
+    let event = |phase, origin_seq, kind, payload| Event {
+        key: EventKey {
+            time_ns: 5,
+            phase,
+            origin_node: NodeId(2),
+            origin_seq,
+        },
+        target: NodeId(2),
+        kind,
+        payload: PayloadId(payload),
+    };
+    assert_eq!(seen.len(), 3);
+    // Packet 0 completes while packet 10 waits.
+    assert_eq!(
+        seen[0],
+        (
+            event(1, 1, EventKind::TxComplete, 0),
+            vec![event(2, 3, EventKind::TxReady, 10)],
+            vec![10],
+            (true, 4, 1),
+        )
+    );
 }

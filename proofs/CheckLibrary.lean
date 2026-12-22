@@ -73,13 +73,24 @@ def deque : Step (vec_deque.VecDeque U64 Unit) := fun q step j => do
     let (x, q) ← run what step (vec_deque.VecDeque.remove q (index arg))
     equal what step (x.map (·.val)) (← maybe j 2)
     return q
+  | "insert" =>
+    let q ← run what step (vec_deque.VecDeque.insert q (index arg) (word (← nat j 2)))
+    if (run what step (vec_deque.VecDeque.insert q (index (q.contents.length + 1)) (word 0))).isOk then
+      fail what step "an insertion past the end succeeds"
+    return q
   | "contents" =>
+    let q ← run what step (vec_deque.VecDeque.Insts.CoreCloneClone.clone (copied U64) (copied Unit) q)
+    let size ← run what step (vec_deque.VecDeque.len q)
+    equal what step size.val arg
     let front ← run what step (vec_deque.VecDeque.front q)
     equal what step (front.map (·.val)) (← maybe (← item j 2) 0)
     let (left, right) ← run what step (vec_deque.VecDeque.as_slices q)
     equal what step ((left.val ++ right.val).map (·.val)) (← nats (← item j 3))
     return q
   | other => fail what step s!"unknown operation {other}"
+
+def rows (m : btree.map.BTreeMap Key U64 Unit) : List (List Nat) :=
+  m.entries.map fun e => [e.1.1.val, e.1.2.val, e.2.val]
 
 def map : Step (btree.map.BTreeMap Key U64 Unit) := fun m step j => do
   let what := "BTreeMap"
@@ -97,12 +108,24 @@ def map : Step (btree.map.BTreeMap Key U64 Unit) := fun m step j => do
     | "get_mut" => do
       let (old, back) ← btree.map.BTreeMap.get_mut allocator (self Key) pairs pairs m k
       .ok (old, back (old.map fun _ => v))
+    | "pop_last" => do
+      let (last, m) ← btree.map.BTreeMap.pop_last allocator pairs m
+      .ok (last.map (·.2), m)
+    | "split_off" => do
+      let (_, m) ← btree.map.BTreeMap.split_off allocator pairs (self Key) pairs (copied Unit) m k
+      .ok (none, m)
     | _ => .fail .panic
+  if (← (← item j 0).getStr?) == "split_off" then
+    let (cut, _) ← run what step
+      (btree.map.BTreeMap.split_off allocator pairs (self Key) pairs (copied Unit) m k)
+    equal what step (rows cut) (← (← (← item j 5).getArr?).toList.mapM nats)
   let (old, m) ← run what step operation
   equal what step (old.map (·.val)) expected
+  equal what step (← run what step (btree.map.BTreeMap.is_empty allocator m))
+    (← (← item j 6).getBool?)
   let copy ← run what step
     (btree.map.BTreeMap.Insts.CoreCloneClone.clone (copied Key) (copied U64) allocator m)
-  equal what step (copy.entries.map fun e => [e.1.1.val, e.1.2.val, e.2.val])
+  equal what step (rows copy)
     (← (← (← item j 4).getArr?).toList.mapM nats)
   return m
 
@@ -126,11 +149,22 @@ def set : Step (btree.set.BTreeSet U64 Unit) := fun s step j => do
     | "remove" => run what step (btree.set.BTreeSet.remove allocator (self U64) ord ord s x)
     | other => fail what step s!"unknown operation {other}"
   equal what step changed (← (← item j 2).getBool?)
+  let s ← run what step (btree.set.BTreeSet.Insts.CoreCloneClone.clone (copied U64) allocator s)
+  equal what step (← run what step (btree.set.BTreeSet.contains allocator (self U64) ord ord s
+    (word (← nat j 5)))) (← (← item j 6).getBool?)
   let size ← run what step (btree.set.BTreeSet.len allocator s)
   equal what step size.val (← nat j 3)
   let it ← run what step (btree.set.BTreeSet.iter allocator s)
   equal what step (← drain what step size.val it) (← nats (← item j 4))
   return s
+
+def slice : Step Unit := fun _ step j => do
+  let what := "slice"
+  let input := (← nats (← item j 0)).map word
+  let boxed ← run what step (sliceOf input)
+  let copy ← run what step (BoxSlice.Insts.CoreCloneClone.clone (copied U64) (copied Unit) boxed)
+  let sorted ← run what step (core.slice.Slice.sort_unstable (words .U64) copy)
+  equal what step (sorted.val.map (·.val)) (← nats (← item j 1))
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do
@@ -186,4 +220,5 @@ def main (args : List String) : IO Unit := do
   check capture "deque" "VecDeque" (replay ⟨[], 0⟩ deque)
   check capture "map" "BTreeMap" (replay ⟨[]⟩ map)
   check capture "set" "BTreeSet" (replay ⟨[]⟩ set)
+  check capture "slice" "slice" (replay () slice)
   check capture "natural" "BigUint" (replay () natural)
