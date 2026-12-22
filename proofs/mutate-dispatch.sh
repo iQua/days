@@ -469,7 +469,7 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
   'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
   'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
 # The first window of a TCP stage keeps it too.
-mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
+mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
 # A queue pair records the packet that it sends, not the one that the timer names.
