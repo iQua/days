@@ -1408,6 +1408,19 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
+   - *What the run says about the records: nothing yet.* The theorem is about
+     the events and the state: hosts, switches, queues, packets and new events.
+     It does not say that the summary counters, the retained descriptors and the
+     arrival, departure and scheduler rows of the engine are those of the model.
+     Seven of the nine bodies say that their event records nothing, although
+     Rust records arrivals and new packets there. The two completion bodies
+     state a departure, but no arm compares its record with the one that Rust
+     wrote (`Recorded` in [Completion.lean](Completion.lean) leaves those fields
+     open). So `SameMachineResult` in F2, F3 and F5 compares two results of the
+     model. For the state and the pending events this is also the engine's
+     result; for the summary, the retained packets and the rows in
+     `projectRunResult` it is not. D1 is complete only when each arm proves its
+     records.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
