@@ -293,6 +293,33 @@ theorem queue_table {q : image.SwitchQueueState} {state : hpcc.SwitchIntState}
 def Absent (x : Rust) (n : NodeDescriptor) (p : Nat) : Prop :=
   ∀ r, ((storage hosts).rows x n.kind)[n.stateSlot]? = some r → p ∉ r.queue
 
+theorem Absent.same {x y : Rust} {n : NodeDescriptor} {p : Nat} (absent : Absent x n p)
+    (rows : hosts y = hosts x)
+    (switches : (storage hosts).rows y .switch = (storage hosts).rows x .switch) : Absent y n p := by
+  obtain ⟨id, k, slot⟩ := n
+  cases k with
+  | host => exact fun r found => absent r ((congrArg (·[slot]?) rows).symm.trans found)
+  | switch => exact fun r found => absent r ((congrArg (·[slot]?) switches).symm.trans found)
+
+/-- A call that writes one host, whose queue lacks the packet too. -/
+theorem Absent.set {x y : Rust} {n : NodeDescriptor} {p i : Nat} {N : Row Kept} (absent : Absent x n p)
+    (rows : hosts y = (hosts x).set i N)
+    (switches : (storage hosts).rows y .switch = (storage hosts).rows x .switch) (gone : p ∉ N.queue) :
+    Absent y n p := by
+  obtain ⟨id, k, slot⟩ := n
+  cases k with
+  | switch => exact fun r found => absent r ((congrArg (·[slot]?) switches).symm.trans found)
+  | host =>
+    intro r found
+    have found : (hosts y)[slot]? = some r := found
+    rw [rows, List.getElem?_set] at found
+    split at found
+    · split at found
+      · obtain rfl := Option.some.inj found
+        exact gone
+      · cases found
+    · exact absent r found
+
 /-- A host row does not see the record of a packet that is not queued there. -/
 theorem row_repacked {indices : List stage_index.HostStageSlot} {ledger : Ledger}
     {net : image.SimulationImage} {slot p : Nat} {s : image.HostState} {port : Option image.HostPfcState}

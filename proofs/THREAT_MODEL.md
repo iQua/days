@@ -151,7 +151,7 @@ CPU-1 and CPU-16 exercise the same backend.
   port (PFC, credits and HPCC). The extraction has debug
   assertions on, so a release build that would fail one is not covered.
   `host_tx_ready` is bound the same way at every host port, with and
-  without PFC, credits and per-packet spraying, in runs without HPCC.
+  without PFC, credits, HPCC and per-packet spraying.
   The other six handlers, route lookup, checkpoint reconstruction and
   diagnostic projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
