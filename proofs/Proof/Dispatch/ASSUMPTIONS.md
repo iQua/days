@@ -7,7 +7,8 @@ the requested cut, under the contracts below. The public statement
 and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
 nine handler bodies for a run without spraying and Swift
 (`first_run`). HPCC may be on or off, and the stages of a collective may use any
-of the transports, TCP included. All nine bodies are proved for these runs.
+of the transports, TCP included. [SwiftComplete.lean](SwiftComplete.lean) does the same for a
+run with Swift, without HPCC and spraying (`first_swift_run`).
 
 ## What the proof constructs
 
@@ -253,7 +254,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   *With spraying* the segment that is sent again has a new id, and the sprayer chooses a new path for it.
   About the image `host_timeouts` then asks for a sprayer whose choices lead to paths (`Sprayer`,
   [Injection.lean](Injection.lean)).
-  **Open:** TCP timers in runs with Swift.
+  Runs with Swift are in `swift_host_timeouts` ([SwiftTimeoutArm.lean](SwiftTimeoutArm.lean)),
+  also with RoCE and TCP in the same image.
 
 ## Hypotheses and remaining boundaries
 
@@ -497,7 +499,21 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      Swift. `plain` says that the image has no HPCC token; `validate_hpcc_state`
      refuses an image with HPCC and Swift.
 
-   No run with Swift is joined to `first_run` yet.
+   **The run with Swift.** `first_swift_run` ([SwiftComplete.lean](SwiftComplete.lean)) is
+   `first_run` for a driver with Swift on, and HPCC and spraying off. The image may
+   have Swift together with every other transport except HPCC.
+   - *The common calls.* The dispatcher of Swift sends most calls to the common one
+     (`Into.Common`). On these calls the driver is a `Worker`
+     ([Assembly.lean](Assembly.lean)), and each arm of a run without Swift holds for them
+     (`Shares`). Five arms have only such calls.
+   - *The other four arms* ([SwiftOpen.lean](SwiftOpen.lean)): the transmitter of a host,
+     which stamps a Swift packet; the arrival at a host (`swift_arrivals`), with Swift data and
+     feedback and with the restart of waiting Swift senders after a pause frame or a
+     credit return; the timeout and the pacing timer.
+   - *The premises about the image* are those of `first_run` without `ticks`, and four more:
+     `unpaced` (no HPCC token), `sided` (no host sends the flow of its own Swift
+     receiver), `relays` (each LP inside a route is a switch) and `drained` (see above). The
+     validator checks them. They are not extracted, so they are premises.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
@@ -849,8 +865,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      `take_superseded_timers` is proved in `Into.take`. `Into.enters` and
      `Into.takes` prove both from the extracted `impl` of the dispatcher.
      Their premise is that the driver uses it (`d.ops`). `Into.enters` is
-     about a run without Swift. A run with Swift needs an `Enters` of its
-     own, and its handlers are extracted but not proved.
+     about a run without Swift and `Into.enters_swift` about a run with it.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -1131,9 +1146,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
        LPs issued the ids that the image names. So the id of a new segment is not
        the token of a timer.
 
-   Runs with Swift are outside `Routes` for pause frames and credit
-   returns: their dispatcher calls `host_swift_resume_pfc` or
-   `host_swift_resume_credit` after this handler.
+   In a run with Swift the dispatcher calls `host_swift_resume_pfc` or
+   `host_swift_resume_credit` after this handler. `swift_pause_frame` and
+   `swift_credit_return` ([SwiftReopen.lean](SwiftReopen.lean)) prove both parts together.
 
    *Go-back-N and HPCC with spraying.* The shipped handlers of Go-back-N data and feedback and
    of HPCC data and feedback release the stages with spraying switched off
@@ -1501,11 +1516,12 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
      selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
      run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-   - *The limits:* no Swift and no spraying. The theorem says nothing about a driver
+   - *The limits:* no Swift (see `first_swift_run`) and no spraying. The theorem says nothing about a driver
      that returns an error, and it does not say that the driver returns.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
-     `Driven.ops` says that the driver uses the shipped dispatcher, with the flags of
-     the run. That the driver takes the flag from `image_has_hpcc` is reviewed, not proved.
+     `ops` says that the driver uses the shipped dispatcher, with the flags of
+     the run. That the driver takes the flags from `image_has_hpcc` and `image_has_swift` is
+     reviewed, not proved.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image. No theorem says yet that a concrete run meets all premises.
@@ -1522,7 +1538,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
    - *The driver:* `Enters` and `Takes`. `Into.enters` and `Into.takes` prove them
-     for the shipped dispatcher (`Driven.ops`). The shipped function that each
+     for the shipped dispatcher (the premise `ops` of `first_run`, and `Driven.ops`). The shipped function that each
      arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      that no packet visits an LP twice, and `Accepted`: the lengths of the
@@ -1546,7 +1562,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      that a stage message has a channel of its own (`ways`) and that the timer of a
      compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the
      validator's check).
-   - *Stages:* `Open.staffed` says that a compute stage has a constant source.
+   - *Stages:* `Shared.staffed` says that a compute stage has a constant source.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the
