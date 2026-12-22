@@ -668,6 +668,7 @@ results = [
   "DispatchProof.Start.Launch.rooted",
   "DispatchProof.Start.Launch.ways",
   "DispatchProof.Start.Passed.facts",
+  "DispatchProof.Start.Approved.passed",
   "DispatchProof.Start.Approved.arms",
   "DispatchProof.Start.first_run",
   "DispatchProof.Start.Staging.staffed",

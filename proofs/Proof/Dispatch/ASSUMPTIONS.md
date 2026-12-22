@@ -1384,13 +1384,12 @@ nine handler bodies for a run without HPCC, spraying and Swift
    `new` returned to the return of the loop. It gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
    F1 to F5 hold for this run. It covers all transports except HPCC and
-   Swift, the five disciplines, PFC, credits and the stages of a collective. Its
-   premises are:
+   Swift, the five disciplines, PFC and credits. Its premises are:
    - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
      routes (`Walks`) and their use (`Used`). Some parts of the validator
      are extracted, and the entries above name the parts that are not.
    - *The limits:* no Swift, HPCC or spraying, and no stage with a TCP sender
-     (`tcpless`).
+     (`tcpless`), and no TCP packet at a host with a stage (`unstaged` in `Owed`).
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
    - *What the arms still owe* (`Owed`): no host that a TCP packet reaches has a
      stage (`unstaged`).
