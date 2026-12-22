@@ -232,6 +232,8 @@ imports = [
   "Proof.Dispatch.Pins",
   "Proof.Dispatch.Resumed",
   "Proof.Dispatch.Listing",
+  "Proof.Dispatch.ResidentLists",
+  "Proof.Dispatch.Residents",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -742,6 +744,10 @@ results = [
   "DispatchProof.Residing.step",
   "DispatchProof.Resumed.resumable",
   "DispatchProof.Listing.mem_canonical",
+  "DispatchProof.ResidentLists.mem_gathered",
+  "DispatchProof.ResidentLists.named_spread",
+  "DispatchProof.Start.Passed.residents",
+  "DispatchProof.Start.Screened.residents",
   "DispatchProof.Start.Passed.nonempty",
   "DispatchProof.Start.Bound.controlled",
   "DispatchProof.Start.Launch.covered",

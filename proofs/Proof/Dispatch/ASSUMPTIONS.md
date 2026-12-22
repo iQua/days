@@ -20,6 +20,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
   the others, without HPCC and spraying. The validator refuses both with Swift.
 - *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the three flags of the
   driver. It covers what they cover, and no more.
+- *`Screened.residents`* ([Residents.lean](Residents.lean)) is about the end of such a run: the packets
+  that `resumable_packets` returns, which a later run needs, are those that the model lists.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -56,6 +58,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
 | `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
 | `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
+| `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
 | `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
 | *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
@@ -1622,15 +1625,26 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      Beside `Sees` it has two facts about the CE bits. On a link without propagation
      delay the next switch can set the bit before the completion runs, and Rust then
      records the packet with it. By then the record of the packet has the bit already.
-   - *What is not proved about the records:*
+   - *What the end of a run says about the packets that stay.* `resumable_packets` returns
+     the packets of the store and each sent TCP segment that the store does not have. The model
+     lists the packets that wait, are in service, or come with an arrival or a pacing timer,
+     those that the image pins, and the sent segments. `Passed.residents`
+     ([Residents.lean](Residents.lean)) proves that the two lists are equal: the same ids in the
+     same order, and for each packet the same flow, size, kind (as far as the model has kinds)
+     and CE bit. It uses that no pending event is due when the loop returns, and
+     the facts of the run about where each stored packet is (`Residing`, [InRun.lean](InRun.lean)).
+     It is a theorem of its own, about the `Execution` that the run theorems conclude, and its
+     one new premise is the contract of the sort.
+   - *What is not proved about the result of a run:*
      - The theorem is about the state at the return of the loop. `TransitionState::finish`
        makes the `RunResult` from it: it sorts the rows by event key and drops the keys. This
        step is reviewed, not proved. The sort has one possible result, because the keys
        of the rows are distinct: no two events have the same key, and an event writes
        at most one departure and one arrival. This last fact is read from the handlers; there is no
        lemma for it.
-     - The resident packets of a result, that is the packets that a later run needs, are not
-       part of `Sees`.
+     - The theorem about the packets that stay does not compare the other fields of a packet's
+       header. The model has only the id, flow, size, kind and CE bit. It is about the
+       store at the return of the loop. That `finish` hands over this store unchanged is read, not proved.
      - The rows of the schedulers, of the ECN queues and of the transports have no
        counterpart in the model.
      - The fields of a packet's header (sequence numbers, time stamps, path) are in the
