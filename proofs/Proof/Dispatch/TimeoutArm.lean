@@ -163,7 +163,7 @@ theorem anyQp_live {net : image.SimulationImage} {flow : event.FlowId} {pfc : Op
     unfold scalar.qp.live_timeout at live
     split at live <;> [skip; simp at live]
     split at live <;> [scalar_tac; simp at live]
-  · obtain ⟨total, _, counts⟩ := counted.2 s back found
+  · obtain ⟨total, _, counts, _, _⟩ := counted.2 s back found
     have none := settled counts
     unfold roce_selective.live_selective_timeout at live
     split at live <;> [simp at live; skip]

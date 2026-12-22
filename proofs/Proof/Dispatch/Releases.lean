@@ -222,7 +222,7 @@ private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
     simp only [Counted, is, is', flow, bytes] at old ⊢
     exact ⟨fun back none' => (old.1 back none').imp (busy on) id, fun s back some' => by
       obtain ⟨total, count, counts⟩ := old.2 s back some'
-      exact ⟨total, count, busy on counts⟩⟩
+      exact ⟨total, count, busy on counts.1, counts.2⟩⟩
   · refine ⟨by simp only [fixedOf, is, is', flow], fun old => ?_⟩
     simp only [Counted, is, is', bytes] at old ⊢
     exact old.imp (busy on) id

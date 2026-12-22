@@ -482,7 +482,9 @@ handler bodies remains open.
      two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
      `validate_for` checks them (positive sizes, the packet size of the
      controller, the recovery points and the CUBIC windows), and that text is
-     not extracted.
+     not extracted. For a selective pair `Asked` names two checks of
+     `selective::validate_sender`: `state`, and `timeout` with the count of the
+     pair's timer events.
    - `Heard`: the check of each RoCE receiver against the sender of its flow.
      The validator refuses such a receiver if the sender is not RoCE without
      selective repeat, or HPCC.
@@ -673,7 +675,9 @@ handler bodies remains open.
      sender that is done has all its data acknowledged, and a sender starts
      each packet at a multiple of its packet size (`Edge`). The next
      packet of a RoCE or HPCC sender is never below the acknowledged
-     data, so a sender that is done sends nothing. A TCP sender keeps a
+     data, so a sender that is done sends nothing. A selective pair with
+     retries left has a timer if and only if data is in flight, and its
+     timeout is not 0 (`Timed`). A TCP sender keeps a
      valid congestion controller (`TcpProof.Host.Valid`), and its kind is
      in `fixedOf`. A TCP sender whose stage is not released waits and has
      sent nothing (`Unreleased`). The RoCE and
@@ -921,7 +925,8 @@ handler bodies remains open.
      [SelectiveLaws.lean](SelectiveLaws.lean) shows that the state and the
      event fix both steps, and that they are those of the selective-repeat
      specification: `selective_data_spec`, `selective_ack_spec` and
-     `selective_nack_spec`.
+     `selective_nack_spec`. A host without selective records only counts
+     such feedback, as it counts plain feedback (`tallied_feedback`).
    - *TCP data* (`tcp_data`, [TcpArrival.lean](TcpArrival.lean)): the receiver
      runs the shipped `receive` and answers with one ACK. DCTCP and
      per-packet spraying may be on or off. `Acknowledges.refines`
@@ -1056,11 +1061,6 @@ handler bodies remains open.
      [TimerEffect.lean](TimerEffect.lean)): the reaction releases the timer
      of its own flow or keeps it, it arms at most one new one, and it leaves
      the timers of the other flows as they were.
-   - `timed`, for selective feedback: a pair that is not out of retries has a
-     timer if and only if data is in flight, and its timeout is not 0. This
-     is a part of `SenderInv`, the invariant of the specification
-     (`Timed.of`). It belongs into `Counted`, and the arms that write the
-     record have to keep it.
    - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
      `selective_ack_spec` and `selective_nack_spec` need a valid pair
      (`InDomain`). The run does not supply these yet.

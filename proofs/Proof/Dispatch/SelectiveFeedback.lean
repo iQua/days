@@ -18,12 +18,6 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-! ## The timer of a selective pair -/
 
-/-- **The timer of a selective pair runs while a packet is in flight**, if the pair has retries
-    left. Its timeout is positive. -/
-def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Prop :=
-  0 < r.rto_ns.val ∧
-    (s.exhausted = false → (s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val))
-
 /-- **What feedback does to the timer.** It keeps it, or it releases it and arms it again, or
     it releases it if there is one. -/
 def Turns (now : U64) (r r' : image.RoceGenerator) (s s' : roce_selective.RoceSelectiveSenderState)
@@ -45,13 +39,14 @@ structure Steps (now : U64) (r r' : image.RoceGenerator) (s s' : roce_selective.
   flow : s'.flow = s.flow
   high : s'.high_ord = s.high_ord
   una : s.una_ord.val ≤ s'.una_ord.val
+  order : s.una_ord.val ≤ s.high_ord.val → s'.una_ord.val ≤ s'.high_ord.val
   timer : Timed r s → Timed r' s' ∧ Turns now r r' s s' released fresh
 
 /-- The step does not depend on the rate controller of the first record. -/
 theorem Steps.controlled {now : U64} {r r' : image.RoceGenerator} {s s' : roce_selective.RoceSelectiveSenderState}
     {released fresh : Option U64} {controller : dcqcn.DcqcnController}
     (steps : Steps now { r with controller } r' s s' released fresh) : Steps now r r' s s' released fresh :=
-  ⟨steps.token, steps.mtu, steps.total, steps.rto, steps.flow, steps.high, steps.una, steps.timer⟩
+  ⟨steps.token, steps.mtu, steps.total, steps.rto, steps.flow, steps.high, steps.una, steps.order, steps.timer⟩
 
 private theorem sum {E : Type} {x y v : U64} {o : Option U64} {e : E} {r : core.result.Result U64 E}
     (go : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue v)) (some' : core.option.Option.ok_or o e = ok r)
@@ -79,6 +74,68 @@ private theorem chosen {α : Type} {c : Prop} [Decidable c] {x y z : α} (run : 
     z = if c then x else y := by
   split at run <;> (cases Completion.same run; simp [*])
 
+/-- `una_ord` stays below a limit that both ordinals are below. -/
+private theorem closed {α : Type} {c una limit : U64} {m : Result (U64 × α)} {w : α} {v : U64 × α} (one : c.val ≤ limit.val)
+    (two : una.val ≤ limit.val) (run : (if c > una then m else ok (una, w)) = ok v) (low : Holds m fun v => v.1 = c) :
+    v.1.val ≤ limit.val := by
+  split at run
+  · rw [low _ run]; exact one
+  · cases Completion.same run; exact two
+
+/-- A legal ACK acknowledges only data that was sent. -/
+private theorem legal_within {ack trigger base high : U64} {reorder : U32} :
+    Holds (roce_selective.legal_ack_anchor ack trigger base high reorder) fun v => v = true → ack.val ≤ high.val := by
+  unfold roce_selective.legal_ack_anchor
+  follow
+  all_goals first
+    | (intro no; cases no; done)
+    | (intro _; exact Nat.le_of_not_lt ‹¬ack > high›)
+
+private theorem differs {x y z : U64} (run : x - y = ok z) : x.val = z.val + y.val := by
+  have := UScalar.sub_equiv x y
+  rw [run] at this
+  exact this.2.1
+
+private theorem summed {x y z : U64} (run : x + y = ok z) : z.val = x.val + y.val := by
+  have := UScalar.add_equiv x y
+  rw [run] at this
+  exact this.2.1
+
+private theorem least {x y z : U64} (run : (if x < y then ok x else ok y) = ok z) : z.val ≤ x.val ∧ z.val ≤ y.val := by
+  split at run <;> rename_i less <;> cases Completion.same run
+  · exact ⟨le_refl _, Nat.le_of_lt less⟩
+  · exact ⟨Nat.le_of_not_lt less, le_refl _⟩
+
+/-- One step of the scan stays below its limit. -/
+private theorem advances {limit cur avail word cap run adv next : U64} (left : limit - cur = ok avail)
+    (cap' : (if avail < word then ok avail else ok word) = ok cap) (adv' : (if run < cap then ok run else ok cap) = ok adv)
+    (next' : cur + adv = ok next) : next.val ≤ limit.val := by
+  have := differs left; have := least cap'; have := least adv'; have := summed next'
+  omega
+
+/-- The scan for acknowledged packets stops at its limit. -/
+private theorem closes_within {words : Slice U64} {base limit : U64} (order : base.val ≤ limit.val) :
+    Holds (roce_selective.ring_close_prefix words base limit) fun v => v.1.val ≤ limit.val := by
+  have loop : ∀ count, ∀ words cur done, cur.val ≤ limit.val →
+      Holds (roce_selective.ring_close_prefix_loop words limit count cur done) fun v => v.1.val ≤ limit.val := by
+    intro count
+    refine roce_selective.ring_close_prefix_loop.fixpoint_induct limit count
+      (fun loop => ∀ words cur done, cur.val ≤ limit.val → Holds (loop words cur done) fun v => v.1.val ≤ limit.val) ?_ ?_
+    · repeat' apply Aeneas.DspecInduction.curry_admissible
+      repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
+    · intro loop ih words cur done order
+      dsimp only
+      follow
+      all_goals first
+        | exact order
+        | exact ih _ _ _ order
+        | (refine ih _ _ _ ?_
+           apply advances <;> assumption)
+  unfold roce_selective.ring_close_prefix
+  follow
+  · exact order
+  · exact loop _ _ _ _ order
+
 /-- **An ACK**, on the shipped `apply_selective_ack`. -/
 private theorem acknowledged {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
     {header : roce_selective.RoceSelectiveAckHeader} {now : U64} :
@@ -89,17 +146,23 @@ private theorem acknowledged {r : image.RoceGenerator} {s : roce_selective.RoceS
   all_goals intro u eq
   all_goals first
     | (cases eq; done)
-    | (cases eq; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, fun timed => ⟨timed, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩)
+    | (cases eq; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, id, fun timed => ⟨timed, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩)
     | cases eq
   all_goals
     have first' := raised ‹(if _ > s.una_ord then _ else ok (s.una_ord, _)) = ok _› (by follow; exact rfl)
     have second := raised ‹(if _ > _ then _ else ok (_, (_ : Slice U64), (_ : U32))) = ok _› (by follow; exact rfl)
     have up := first'.trans second
+    have below : s.una_ord.val ≤ s.high_ord.val → _ := fun order =>
+      closed (closes_within (closed (legal_within _ ‹roce_selective.legal_ack_anchor _ _ _ _ _ = ok _› (by assumption)) order
+        ‹(if _ > s.una_ord then _ else ok (s.una_ord, _)) = ok _› (by follow; exact rfl)) _ ‹roce_selective.ring_close_prefix _ _ _ = ok _›)
+        (closed (legal_within _ ‹roce_selective.legal_ack_anchor _ _ _ _ _ = ok _› (by assumption)) order
+          ‹(if _ > s.una_ord then _ else ok (s.una_ord, _)) = ok _› (by follow; exact rfl))
+        ‹(if _ > _ then _ else ok (_, (_ : Slice U64), (_ : U32))) = ok _› (by follow; exact rfl)
     have more : s.exhausted = false := by simpa using ‹¬s.exhausted = true›
     first
       | (have moved := ‹_ > s.una_ord›
          have old := chosen ‹(if s.una_ord < s.high_ord then ok (some r.rto_deadline_ns) else ok none) = ok _›
-         refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, up, fun timed => ?_⟩
+         refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, up, below, fun timed => ?_⟩
          have runs := timed.2 more
          first
            | (rename_i o1 g1 r1 k1 c1 v1 b1 flies o2 g2 r2 k2 c2 v2 b2
@@ -116,7 +179,7 @@ private theorem acknowledged {r : image.RoceGenerator} {s : roce_selective.RoceS
               · rw [ite_eq_right flew, ite_eq_right fun on => flew (runs.mp on)]))
       | (have still := ‹¬_ > s.una_ord›
          have stays := UScalar.eq_of_val_eq (Nat.le_antisymm (Nat.le_of_not_lt still) up)
-         refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, up, fun timed => ⟨⟨timed.1, fun open' => ?_⟩, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩
+         refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, up, below, fun timed => ⟨⟨timed.1, fun open' => ?_⟩, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩
          dsimp only
          rw [stays]
          exact timed.2 open')
@@ -150,7 +213,7 @@ private theorem exhausted {r : image.RoceGenerator} {s : roce_selective.RoceSele
   have old := chosen ‹(if (_ != 0#u64) = true then ok (r, some r.rto_deadline_ns) else ok (r, none)) = ok _›
   rw [active] at old
   rw [old]
-  refine ⟨?_, ?_, ?_, ?_, flow, high, by rw [una], fun timed => ⟨⟨?_, fun off => by cases off⟩, .inr (.inr ⟨?_, rfl, rfl⟩)⟩⟩
+  refine ⟨?_, ?_, ?_, ?_, flow, high, by rw [una], by rw [una, high]; exact id, fun timed => ⟨⟨?_, fun off => by cases off⟩, .inr (.inr ⟨?_, rfl, rfl⟩)⟩⟩
   · split <;> rfl
   · split <;> rfl
   · split <;> rfl
@@ -170,7 +233,7 @@ private theorem refused {r : image.RoceGenerator} {s : roce_selective.RoceSelect
   all_goals intro u eq
   all_goals first
     | (cases eq; done)
-    | (cases eq; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, fun timed => ⟨timed, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩)
+    | (cases eq; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, id, fun timed => ⟨timed, .inl ⟨rfl, rfl, rfl, rfl⟩⟩⟩)
     | cases eq
   all_goals first
     | exact exhausted _ ‹roce_selective.exhaust_selective_sender r s true = ok _› _ (went (by assumption))
@@ -180,7 +243,7 @@ private theorem refused {r : image.RoceGenerator} {s : roce_selective.RoceSelect
        have above := ‹¬_ < s.una_ord›
        have flew : s.una_ord.val < s.high_ord.val := Nat.lt_of_le_of_lt (Nat.le_of_not_lt above) (Nat.lt_of_not_le low)
        rename_i o1 g1 r1 k1 c1 v1 b1 o2 g2 r2 k2 c2 v2 b2
-       refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, fun timed => ⟨⟨timed.1, fun _ => ⟨fun _ => flew, fun _ => ?_⟩⟩,
+       refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, le_refl _, id, fun timed => ⟨⟨timed.1, fun _ => ⟨fun _ => flew, fun _ => ?_⟩⟩,
          .inr (.inl ⟨(timed.2 more).mpr flew, old.trans (ite_eq_left ?_), ?_, rfl, ?_⟩)⟩⟩
        · exact renumbered b1 k1 g1
        · exact bne_iff_ne.mpr fun eq => (timed.2 more).mpr flew (by rw [eq]; rfl)
