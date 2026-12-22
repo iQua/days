@@ -73,7 +73,7 @@ theorem counted_keeps {sel : Option roce_selective.HostSelectiveRoceState} {b : 
   obtain ⟨rfl, C, table, keys⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) run
   exact ⟨rfl, keys, fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, C.same, fun old j g r t there stage off tcp => by
     obtain ⟨r0, was, live⟩ := C.live j r stage
-    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1⟩
+    exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run⟩
 
 /-- **The shipped `complete_pair`** takes the step `PairEnds`. -/
 theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.PacketDescriptor} {number origin bytes : U64}

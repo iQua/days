@@ -96,11 +96,15 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
     refine Eq.trans ?_ R.table
     simp only [othersOf, row, old, new, Option.map_some]
     exact congrArg some K.table
-  indexed count joins viewed v is := by
+  indexed := by
+    refine ⟨fun count joins viewed v is => ?_, Eq.trans ?_ R.indexed.2⟩
+    case refine_2 =>
+      simp only [othersOf, row, old, new, Option.map_some]
+      exact congrArg some K.heard
     have now : some c.index.stage_views = some v := by
       rw [← is]; simp only [othersOf, row, new, Option.map_some]
     obtain rfl := Option.some.inj now
-    refine K.indexed joins (R.indexed (by simpa using congrArg List.length R.fixed) joins viewed i.index.stage_views ?_)
+    refine K.indexed joins (R.indexed.1 (by simpa using congrArg List.length R.fixed) joins viewed i.index.stage_views ?_)
     simp only [othersOf, row, old, Option.map_some]
   received := R.received
   replies := R.replies

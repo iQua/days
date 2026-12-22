@@ -204,9 +204,22 @@ theorem drop_other {m m' : Nat → Option (StoreSpec.Entry RustTime.image.Packet
 theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
-        (indices x.hosts)[slot]?.map fun i => i.index.stage_views⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
+
+/-- **The index of a host finds the TCP receiver of the flow that it is asked for.** -/
+theorem receiver_named {net : image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat} {s : image.HostState}
+    {i : stage_index.HostStageSlot} {flow : event.FlowId} {position : Usize} {r : image.TcpReceiverState}
+    (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i)
+    (first : stage_index.HostStageIndex.first_receiver i.index flow = ok (some position, i.index))
+    (here : s.tcp_receivers.val[position.val]? = some r) : r.flow = flow := by
+  unfold stage_index.HostStageIndex.first_receiver at first
+  obtain ⟨o, look, first⟩ := bound first
+  obtain ⟨_, _, first⟩ := bound first
+  obtain rfl := (Prod.mk.inj (same first)).1
+  exact at_host still.heard host (by rw [index]; rfl) look here
 
 /-- **A new packet, which `fits`, ends at a packet boundary of its flow.** -/
 def Bounded (net : image.SimulationImage) (fits : SwitchArm.Facts → Prop) : Prop :=

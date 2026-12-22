@@ -164,7 +164,8 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
         rw [vstages] at was
         exact old j g t0 k at' was (eq.trans off) is
       table := table
-      indexed := fun _ => counted_indexed counts' }
+      indexed := fun _ => counted_indexed counts'
+      heard := counted_heard counts' }
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
     ⟨by rw [gens, payload, seq] at own; exact own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K (keys keyed_none) start.sorted start.older

@@ -163,6 +163,73 @@ theorem counted_indexed {joins : Slice event.FlowId} {gens gens' : stage_index.P
       simp only at eq fresh
       exact old.of has (by rw [eq]) same' fresh
 
+/-- `record_inbound_progress` does not write the table of the receivers. -/
+theorem counted_heard {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}
+    {stages stages' : stage_index.ProbedTable (Option image.CollectiveStage)} {index index' : stage_index.HostStageIndex}
+    {inbound : event.FlowId} {progress : scalar.InboundProgress} {node : event.NodeId} {causes causes' : scalar.PendingCauses} {r}
+    (run : scalar.record_inbound_progress gens stages index inbound progress node causes = ok (r, gens', stages', index', causes')) :
+    index'.receivers_by_flow = index.receivers_by_flow := by
+  have loop : ∀ (give : Option (alloc.vec.Vec Usize × stage_index.ReleasableStages) → stage_index.HostStageIndex)
+      (gens : Slice image.FlowGeneratorState) (successors : alloc.vec.Vec Usize)
+      (back : Slice (Option image.CollectiveStage) → Slice (Option image.CollectiveStage))
+        (l : Slice (Option image.CollectiveStage)) (causes : scalar.PendingCauses)
+        (releasable : stage_index.ReleasableStages) (i : Usize),
+      Sizes.Holds (scalar.record_inbound_progress_loop give back gens l inbound progress node causes successors releasable i)
+        fun res => ∃ o, res.2.1 = give o := by
+    intro give gens successors
+    refine scalar.record_inbound_progress_loop.fixpoint_induct give gens inbound progress node successors
+      (motive := fun f => ∀ back l causes releasable i, Sizes.Holds (f back l causes releasable i)
+        fun res => ∃ o, res.2.1 = give o) ?_ ?_
+    · repeat' apply Aeneas.DspecInduction.curry_admissible
+      repeat' (first | exact Sizes.Holds.call _ | (apply Lean.Order.admissible_pi; intro))
+    · intro loop step back l causes releasable i res run
+      beta_reduce at run
+      dsimp only at run
+      split at run
+      · obtain ⟨position, _, run1⟩ := bound run
+        obtain ⟨g, _, run2⟩ := bound run1
+        obtain ⟨stage, _, run3⟩ := bound run2
+        obtain ⟨r, _, run4⟩ := bound run3
+        clear run run1 run2 run3
+        cases r with
+        | Err e => cases same run4; exact ⟨_, rfl⟩
+        | Ok o =>
+        obtain ⟨⟨s2, causes1, releasable1, back1⟩, _, run5⟩ := bound run4
+        simp only [uncurry] at run5
+        obtain ⟨_, _, run6⟩ := bound run5
+        exact step _ _ _ _ _ res run6
+      · cases same run
+        exact ⟨_, rfl⟩
+  unfold scalar.record_inbound_progress at run
+  obtain ⟨⟨o, give⟩, look, run1⟩ := bound run
+  clear run
+  have table : ∀ o, (give o).receivers_by_flow = index.receivers_by_flow := by
+    unfold stage_index.HostStageIndex.inbound_successors_of at look
+    cases has : index.stage_views with
+    | none =>
+      rw [has] at look
+      obtain ⟨_, _, look⟩ := bound look
+      cases same look; exact fun _ => rfl
+    | some views =>
+      rw [has] at look
+      obtain ⟨o', _, look⟩ := bound look
+      cases o' with
+      | none => obtain ⟨_, _, look⟩ := bound look; cases same look; exact fun _ => rfl
+      | some successors =>
+        obtain ⟨_, _, look⟩ := bound look
+        obtain ⟨_, _, look⟩ := bound look
+        cases same look
+        intro o; cases o <;> rfl
+  cases o with
+  | none => cases same run1; exact table _
+  | some p =>
+    obtain ⟨successors, releasable⟩ := p
+    simp only [uncurry] at run1
+    obtain ⟨⟨r, index1, causes1, l'⟩, all, run2⟩ := bound run1
+    cases same run2
+    obtain ⟨o, eq⟩ := loop _ gens.items successors _ stages.items causes releasable 0#usize _ all
+    exact (congrArg _ eq).trans (table o)
+
 /-! ## A completion -/
 
 /-- What `complete_stage` writes. -/
@@ -270,6 +337,34 @@ theorem completed_indexed {joins : Slice event.FlowId} {gens gens' : stage_index
       obtain ⟨fresh, counts⟩ := loop gens.items successors _ stages.items causes views.releasable 0#usize _ all (fun _ => rfl)
         (old.fresh has)
       exact ⟨old.of has rfl counts.same fresh, rfl, counts⟩
+
+/-- `complete_local_successors` does not write the table of the receivers. -/
+theorem completed_heard {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}
+    {stages stages' : stage_index.ProbedTable (Option image.CollectiveStage)} {index index' : stage_index.HostStageIndex}
+    {flow : event.FlowId} {completion : scalar.CompletionSignal} {causes causes' : scalar.PendingCauses}
+    (run : scalar.complete_local_successors gens stages index flow completion causes = ok (gens', stages', index', causes')) :
+    index'.receivers_by_flow = index.receivers_by_flow := by
+  unfold scalar.complete_local_successors at run
+  obtain ⟨⟨o, give⟩, look, run1⟩ := bound run
+  clear run
+  unfold stage_index.HostStageIndex.local_successors_of at look
+  cases has : index.stage_views with
+  | none =>
+    rw [has] at look
+    obtain ⟨_, _, look⟩ := bound look
+    cases same look; cases same run1; rfl
+  | some views =>
+    rw [has] at look
+    obtain ⟨o', _, look⟩ := bound look
+    cases o' with
+    | none => obtain ⟨_, _, look⟩ := bound look; cases same look; cases same run1; rfl
+    | some successors =>
+      obtain ⟨_, _, look⟩ := bound look
+      obtain ⟨_, _, look⟩ := bound look
+      cases same look
+      simp only [uncurry] at run1
+      obtain ⟨_, _, run2⟩ := bound run1
+      cases same run2; rfl
 
 /-! ## The starts -/
 

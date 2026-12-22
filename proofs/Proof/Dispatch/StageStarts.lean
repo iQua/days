@@ -214,7 +214,7 @@ theorem Keeps'.sender {sel} {b : Board} {position : Usize} {g g' : image.FlowGen
     rw [list, List.map_set, fixed, ← here]
     have := List.set_getElem_self («as» := b.senders.val.map fixedOf) (i := position.val) (by simpa using inside)
     simpa using this
-  refine ⟨fun i g0 there done => ?_, fun all g0 mem => ?_, same', rfl, fun old => ?_, rfl, fun joins old => ?_⟩
+  refine ⟨fun i g0 there done => ?_, fun all g0 mem => ?_, same', rfl, fun old => ?_, rfl, fun joins old => ?_, rfl⟩
   · dsimp only
     rw [list]
     by_cases eq : position.val = i
@@ -267,7 +267,10 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
   table := by
     simp only [othersOf, row, mark, index, Option.map_some]
     exact congrArg some K.table
-  indexed := fun _ joins old v is => by
+  indexed := by
+    refine ⟨fun _ joins old v is => ?_, by
+      simp only [othersOf, row, mark, index, Option.map_some]
+      exact congrArg some K.heard⟩
     have now : some c.index.stage_views = some v := by rw [← is]; simp only [othersOf, row, mark, Option.map_some]
     obtain rfl := Option.some.inj now
     have := K.indexed joins (old i.index.stage_views (by simp only [othersOf, row, index, Option.map_some]))
