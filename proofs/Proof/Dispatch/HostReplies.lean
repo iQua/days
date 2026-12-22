@@ -1,5 +1,6 @@
 import Proof.Dispatch.ArrivalLaws
 import Proof.Dispatch.ReceiverLaws
+import Proof.Dispatch.SelectiveArrival
 import Proof.Dispatch.TcpAckArrival
 
 /-! # The packet kinds of `host_remote_arrival` together
@@ -45,7 +46,7 @@ def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → Rust
   | .tcpData, p, _ => ∃ header, p.kind = .TcpData header
   | .tcpAck, p, _ => ∃ header, p.kind = .TcpAck header
   | .roceData, p, s => (∃ header, p.kind = .RoceData header) ∧ Unselective s.roce_selective p.flow
-  | .plainFeedback, p, _ => p.kind = .Feedback
+  | .plainFeedback, p, s => Tallied p.kind s.roce_selective
   | .cnp, p, _ => ∃ header, p.kind = .DcqcnCnp header
   | .roceFeedback, p, _ => ∃ header nack, Says p.kind header nack
 
@@ -64,7 +65,7 @@ theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : 
        simp at this)
     | (exfalso
        simp only [Kind.takes, Says] at one two
-       grind [PlainKind])
+       grind [PlainKind, Tallied, SelectiveKind])
 
 /-- The step of a kind is about a packet of this kind. -/
 theorem Kind.brings {sent : Sent} {i : Kind} {input : RoleState (family (Role Kept)) .host} {a : Raw} {plan : Plan Kept}
@@ -150,7 +151,7 @@ def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor �
   | .tcpData => TcpData
   | .tcpAck => TcpAck
   | .roceData => RoceData
-  | .plainFeedback => PlainFeedback
+  | .plainFeedback => TalliedFeedback
   | .cnp => Cnp
   | .roceFeedback => Feedback
 
@@ -169,7 +170,7 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
   | tcpData => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | tcpAck => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceData => obtain ⟨⟨header, kind⟩, free⟩ := takes; exact ⟨e, header, s, stored, kind, host, free⟩
-  | plainFeedback => exact ⟨e, stored, takes⟩
+  | plainFeedback => exact ⟨e, s, stored, host, takes⟩
   | cnp => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
   | roceFeedback => obtain ⟨header, nack, kind⟩ := takes; exact ⟨e, header, nack, stored, kind⟩
 

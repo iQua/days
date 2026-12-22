@@ -176,7 +176,7 @@ theorem answer_quiet {node : event.NodeId} {count received next sourced received
       match answer with
       | none => next' = next
       | some f => f.payload.val = idOf count.val node.val next.val ∧ next'.val = next.val + 1 := by
-  have quiet : Follows
+  have quiet : Partnered
       (scalar.selective.answer node count key packet header receiver arrival received next sourced idle pending full)
       (scalar.selective.answer node count key packet header receiver arrival received next sourced idle pending false)
       fun v v' => ∀ q, v.1 = .Ok q → v' = (.Ok (q.1, q.2.1, none), v.2) ∧

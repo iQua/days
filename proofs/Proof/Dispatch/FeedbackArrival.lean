@@ -82,6 +82,15 @@ def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept) : Plan 
   { rest := rest, wake := input.privateState.wake, waiting := input.privateState.waiting
     join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] }
 
+/-- Feedback of selective repeat. -/
+def SelectiveKind (kind : RustTime.image.PacketKind) : Prop :=
+  (∃ header, kind = .RoceSelectiveAck header) ∨ ∃ header, kind = .RoceSelectiveNack header
+
+/-- **The feedback that a host only counts**: feedback without a transport, and feedback of
+    selective repeat at a host without selective records. -/
+def Tallied (kind : RustTime.image.PacketKind) (selective : Option roce_selective.HostSelectiveRoceState) : Prop :=
+  kind = .Feedback ∨ SelectiveKind kind ∧ selective = none
+
 /-- **What plain feedback does to its host.** `count` is one more than the feedback of the
     flow's first source, or than the packets that the host received if it has no source of
     the flow. -/
@@ -89,7 +98,7 @@ def feedbackReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
     ∃ (packet : RustTime.image.PacketDescriptor) (i : stage_index.HostStageSlot) (count : U64) (rest : Kept),
-      Brings sent a packet ∧ packet.kind = .Feedback ∧
+      Brings sent a packet ∧ Tallied packet.kind input.privateState.rest.state.roce_selective ∧
       input.privateState.rest.index = some i ∧
       ((∃ position g, stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
           input.privateState.rest.state.generators.val[position.val]? = some g ∧
@@ -287,10 +296,46 @@ theorem feedback_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescr
       cases same run
       exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩
 
+/-- `host_remote_arrival` counts feedback of selective repeat in a run without selective
+    records, and delivers. -/
+theorem tally_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
+    (selective : SelectiveKind e.descriptor.kind) (flag : x.has_selective_roce = false)
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    out = blank ∧ ∃ flow how w z,
+      scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
+      (∃ sp, z = { w with spray := sp }) ∧ KeepsPaths w z ∧
+      scalar.host.TransitionState.deliver SPRAY z node.id a e.descriptor how = ok (.Ok (), y) := by
+  unfold scalar.host.TransitionState.host_remote_arrival at run
+  obtain ⟨r, read, run⟩ := bound run
+  cases r with
+  | Err e => simp at run
+  | Ok packet =>
+  obtain ⟨e', stored', rfl⟩ := packet_read store read
+  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, flag, Bool.false_eq_true, ite_false] at run
+  obtain ⟨r2, _, run⟩ := bound run
+  cases r2 with
+  | Err e => simp at run
+  | Ok flow =>
+  rcases selective with ⟨_, kind⟩ | ⟨_, kind⟩
+  all_goals
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, kind] at run
+    obtain ⟨⟨r3, w⟩, count, run⟩ := bound run
+    cases r3 with
+    | Err e => simp at run
+    | Ok how =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry,
+      image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq] at run
+    obtain ⟨⟨r5, last⟩, ends, run⟩ := bound run
+    cases same run
+    exact ⟨rfl, flow, how, w, w, count, ⟨w.spray, rfl⟩, .of rfl rfl, ends⟩
+
 /-- **What plain feedback leaves.** -/
 theorem feedback_does {x w : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}
     {packet : image.PacketDescriptor} {how : scalar.ArrivalDisposition} (whole : x.local_node = none)
-    (plain : packet.kind = .Feedback)
+    (plain : packet.kind = .Feedback ∨ SelectiveKind packet.kind)
     (run : scalar.host.TransitionState.note_plain_packet x node flow packet = ok (.Ok how, w)) :
     ∃ (s : image.HostState) (i : stage_index.HostStageSlot) (count : U64) (hs : scalar.HostStore)
       (s' : image.HostState), (how = .Delivered ∨ how = .Feedback) ∧
@@ -304,9 +349,9 @@ theorem feedback_does {x w : Rust} {node : image.NodeDescriptor} {flow : image.F
         (stage_index.HostStageIndex.first_generator i.index packet.flow = ok (none, i.index) ∧
           count.val = s.received_packets.val + 1 ∧ s' = { s with received_packets := count })) := by
   unfold scalar.host.TransitionState.note_plain_packet at run
-  rw [plain] at run
-  simp only [image.PacketKind.is_feedback, image.PacketKind.is_data, bind_ok, Bool.false_eq_true, ite_false,
-    ite_true] at run
+  obtain ⟨back, data⟩ : image.PacketKind.is_feedback packet.kind = ok true ∧ image.PacketKind.is_data packet.kind = ok false := by
+    rcases plain with kind | ⟨_, kind⟩ | ⟨_, kind⟩ <;> rw [kind] <;> exact ⟨rfl, rfl⟩
+  simp only [back, data, bind_ok, Bool.false_eq_true, ite_false, ite_true] at run
   obtain ⟨⟨r, x1⟩, note, run⟩ := bound run
   cases r with
   | Err e => simp at run
@@ -507,9 +552,11 @@ theorem cut_unarmed {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' 
 
 /-! ## The two cases -/
 
-/-- The packet is feedback for a source without a transport. -/
+/-- The packet is feedback for a source without a transport, or feedback of selective repeat
+    in a run without selective records. -/
 def PlainFeedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .Feedback
+  ∃ e, packets x a.payload.val = some e ∧
+    (e.descriptor.kind = .Feedback ∨ SelectiveKind e.descriptor.kind ∧ x.has_selective_roce = false)
 
 /-- The packet is a CNP. -/
 def Cnp (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -558,8 +605,14 @@ theorem plain_feedback
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, stored, plain⟩ := case
-  obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain ran
-  obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ := feedback_does real.whole plain count
+  obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := plain.elim (feedback_routed real.store stored · ran)
+    fun ⟨selective, flag⟩ => tally_routed real.store stored selective flag ran
+  obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ :=
+    feedback_does real.whole (plain.imp_right And.left) count
+  have back : kindOf e.descriptor.kind = .feedback := by
+    rcases plain with kind | ⟨⟨_, kind⟩ | ⟨_, kind⟩, _⟩ <;> rw [kind] <;> rfl
+  have plain : Tallied e.descriptor.kind s.roce_selective :=
+    plain.imp_right fun ⟨selective, flag⟩ => ⟨selective, (run.still there).plain flag s (List.mem_of_getElem? host)⟩
   have Q := quiet (mark := none) real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
     (keeps.around rfl rfl rfl rfl rfl) ends
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
@@ -567,7 +620,7 @@ theorem plain_feedback
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have back : (image.packetIdentity a.payload.val).kind = .feedback := by
-    rw [listed.packet identity]; simp [factsOf, plain, kindOf]
+    rw [listed.packet identity]; exact back
   rcases does with ⟨position, g, first, generator, more, rfl⟩ | ⟨first, more, rfl⟩
   · have named' : (image.packetIdentity a.payload.val).flow = g.flow.val := by
       rw [listed.packet identity, found_flow (run.still there) host index first generator]; rfl

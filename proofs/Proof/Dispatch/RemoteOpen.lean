@@ -88,7 +88,7 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
     | roceData =>
       exact roce_data m.owned m.ids m.distinct o.calls o.bounded listed returns o.sized (includes .roceData) run fits
         m.buffer rfl rfl
-    | plainFeedback => exact plain_feedback m.owned m.ids m.distinct o.calls (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
+    | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct o.calls (includes .plainFeedback) run fits once listed o.armed m.buffer rfl rfl
     | cnp => exact cnp_arrival m.owned m.ids m.distinct o.calls (includes .cnp) run fits once listed o.armed m.buffer rfl rfl
     | roceFeedback =>
       exact roce_feedback m.owned m.ids m.distinct o.calls (includes .roceFeedback) once listed o.armed run fits o.bounded o.bare
