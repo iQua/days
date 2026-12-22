@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostBorrow
 import Proof.Dispatch.HostReply
+import Proof.Roce.Settle
 
 /-! # RoCE feedback at its sender, on the shipped code
 
@@ -141,7 +142,16 @@ theorem respond_quiet {link link' : Option image.HostPfcState} {a : Raw} {cls : 
     rcases link with ⟨paused, parked, _ | (_ | _ | _)⟩ <;>
       (refine ⟨?_, rfl, flow⟩; dsimp only [unrecorded]; rw [again, bind_ok]; rfl)
 
-/-! ## The pair keeps its flow and its token -/
+/-! ## What the reaction keeps -/
+
+/-- The pair keeps its token and its size, and its acknowledged bytes never fall. -/
+structure Keeps (r r' : image.RoceGenerator) : Prop where
+  token : r'.pacing_timer_payload = r.pacing_timer_payload
+  total : r'.pacer.total_bytes = r.pacer.total_bytes
+  una : r.snd_una.val ≤ r'.snd_una.val
+
+theorem Keeps.trans {a b c : image.RoceGenerator} (first : Keeps a b) (second : Keeps b c) : Keeps a c :=
+  ⟨second.token.trans first.token, second.total.trans first.total, first.una.trans second.una⟩
 
 /-- Every successful result of `m` has the property `P`. -/
 private def All {α : Type} (P : α → Prop) (m : Result α) : Prop := ∀ v, m = ok v → P v
@@ -158,83 +168,96 @@ private theorem All.ite {α : Type} {P : α → Prop} {c : Prop} [Decidable c] {
     (left : All P a) (right : All P b) : All P (if c then a else b) := by
   split <;> assumption
 
-private theorem restart_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+private theorem restart_keeps {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {now stop : U64} {fed : Bool} {res : core.result.Result (Option U64) scalar.ExecutionError}
-    (run : scalar.restart_roce_pacer g r now stop fed = ok (res, g', r')) : g'.flow = g.flow ∧
-    r'.pacing_timer_payload = r.pacing_timer_payload := by
-  suffices h : All (fun v => v.2.1.flow = g.flow ∧
-    v.2.2.pacing_timer_payload = r.pacing_timer_payload) (scalar.restart_roce_pacer g r now stop fed) from h _ run
+    (run : scalar.restart_roce_pacer g r now stop fed = ok (res, g', r')) : g'.flow = g.flow ∧ Keeps r r' := by
+  suffices h : All (fun v => v.2.1.flow = g.flow ∧ Keeps r v.2.2) (scalar.restart_roce_pacer g r now stop fed)
+    from h _ run
   unfold scalar.restart_roce_pacer
   dsimp only [core.mem.replace, uncurry]
   repeat' first
-    | exact All.ok ⟨rfl, rfl⟩
+    | exact All.ok ⟨rfl, rfl, rfl, Nat.le_refl _⟩
     | apply All.ite
     | (refine All.bind fun _ _ => ?_)
     | split
 
-private theorem recheck_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {now stop : U64}
-    {o : Option U64} (run : scalar.recheck_window_park_due g r now stop = ok (o, g', r')) : g'.flow = g.flow ∧
-    r'.pacing_timer_payload = r.pacing_timer_payload := by
-  suffices h : All (fun v => v.2.1.flow = g.flow ∧
-    v.2.2.pacing_timer_payload = r.pacing_timer_payload) (scalar.recheck_window_park_due g r now stop) from h _ run
+private theorem recheck_keeps {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {now stop : U64}
+    {o : Option U64} (run : scalar.recheck_window_park_due g r now stop = ok (o, g', r')) :
+    g'.flow = g.flow ∧ Keeps r r' := by
+  suffices h : All (fun v => v.2.1.flow = g.flow ∧ Keeps r v.2.2) (scalar.recheck_window_park_due g r now stop)
+    from h _ run
   unfold scalar.recheck_window_park_due
   repeat' first
-    | exact All.ok ⟨rfl, rfl⟩
+    | exact All.ok ⟨rfl, rfl, rfl, Nat.le_refl _⟩
     | apply All.ite
     | (refine All.bind fun _ _ => ?_)
 
-private theorem acknowledge_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+private theorem most_least {a b c : U64} (most : lift (core.cmp.impls.OrdU64.max a b) = ok c) :
+    a.val ≤ c.val := by
+  have most := same most
+  rw [← most]
+  simp only [core.cmp.impls.OrdU64.max]
+  split <;> scalar_tac
+
+private theorem acknowledge_keeps {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {packet : image.PacketDescriptor} {ack now stop : U64} {nack : Bool}
     {res : core.result.Result scalar.qp.Timers scalar.ExecutionError}
-    (run : scalar.qp.acknowledge g r packet ack nack now stop = ok (res, g', r')) : g'.flow = g.flow ∧
-    r'.pacing_timer_payload = r.pacing_timer_payload := by
-  suffices h : All (fun v => v.2.1.flow = g.flow ∧
-    v.2.2.pacing_timer_payload = r.pacing_timer_payload) (scalar.qp.acknowledge g r packet ack nack now stop) from h _ run
+    (run : scalar.qp.acknowledge g r packet ack nack now stop = ok (res, g', r')) :
+    g'.flow = g.flow ∧ Keeps r r' := by
+  suffices h : All (fun v => v.2.1.flow = g.flow ∧ Keeps r v.2.2) (scalar.qp.acknowledge g r packet ack nack now stop)
+    from h _ run
   unfold scalar.qp.acknowledge
   repeat' first
-    | exact All.ok ⟨rfl, rfl⟩
-    | (have kept := restart_flow ‹scalar.restart_roce_pacer _ _ _ _ _ = _›; exact All.ok kept)
+    | exact All.ok ⟨rfl, rfl, rfl, Nat.le_refl _⟩
+    | exact All.ok ⟨rfl, rfl, rfl, most_least ‹lift (core.cmp.impls.OrdU64.max r.snd_una _) = ok _›⟩
+    | (have kept := restart_keeps ‹scalar.restart_roce_pacer _ _ _ _ _ = _›
+       exact All.ok ⟨kept.1, kept.2.token, kept.2.total,
+         (most_least ‹lift (core.cmp.impls.OrdU64.max r.snd_una _) = ok _›).trans kept.2.una⟩)
+    | (have kept := restart_keeps ‹scalar.restart_roce_pacer _ _ _ _ _ = _›
+       exact All.ok ⟨kept.1, kept.2.token, kept.2.total, kept.2.una⟩)
     | apply All.ite
     | (refine All.bind fun ⟨_, _, _⟩ _ => ?_; dsimp only [uncurry])
     | (refine All.bind fun _ _ => ?_)
     | split
 
-theorem feedback_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {node : event.NodeId}
+theorem feedback_keeps {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {node : event.NodeId}
     {a : Raw} {packet : image.PacketDescriptor} {header : image.RoceAckHeader} {nack : Bool} {stop una : U64}
     {timers : scalar.qp.Timers} {row : Option dcqcn.DcqcnTransitionRecord}
     (run : scalar.qp.feedback g r node a packet header nack stop false = ok (.Ok (timers, row, una), g', r')) :
-    g'.flow = g.flow ∧ r'.pacing_timer_payload = r.pacing_timer_payload := by
+    g'.flow = g.flow ∧ Keeps r r' := by
   unfold scalar.qp.feedback at run
   obtain ⟨⟨o, before⟩, h1, run⟩ := bound run
   simp only [uncurry] at run
   obtain ⟨advance, h2, run⟩ := bound run
   obtain ⟨⟨res, g1, r1⟩, h3, run⟩ := bound run
-  have first := acknowledge_flow h3
+  have first := acknowledge_keeps h3
+  have first' : Keeps r r1 := ⟨first.2.token, first.2.total, first.2.una⟩
   cases res with
   | Err e => simp at run
   | Ok val =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   obtain ⟨⟨g2, r2, froze⟩, h4, run⟩ := bound run
-  have second : g2.flow = g1.flow ∧ r2.pacing_timer_payload = r1.pacing_timer_payload := by
+  have second : g2 = g1 ∧ r2 = r1 := by
     split at h4
     · obtain ⟨_, _, h4⟩ := bound h4; cases same h4; exact ⟨rfl, rfl⟩
     · cases same h4; exact ⟨rfl, rfl⟩
   try dsimp only at run
   obtain ⟨⟨r3, advance1⟩, h5, run⟩ := bound run
-  have settled : r3.pacing_timer_payload = r2.pacing_timer_payload := by
-    refine (?_ : All (fun v => v.1.pacing_timer_payload = r2.pacing_timer_payload) _) _ h5
+  have settled : Keeps r2 r3 := by
+    refine (?_ : All (fun v => Keeps r2 v.1) _) _ h5
     refine All.ite (All.bind fun ⟨_, _⟩ _ => All.bind fun _ _ => All.bind fun _ _ => All.bind fun _ _ => ?_)
-      (All.ok rfl)
-    exact All.ok rfl
+      (All.ok ⟨rfl, rfl, Nat.le_refl _⟩)
+    exact All.ok ⟨rfl, rfl, Nat.le_refl _⟩
   obtain ⟨⟨r4, echoed⟩, h6, run⟩ := bound run
   have tested : r4 = r3 := by
     split at h6
     · obtain ⟨_, _, h6⟩ := bound h6; cases same h6; rfl
     · cases same h6; rfl
   obtain ⟨⟨g3, r5, advance2, t⟩, h7, run⟩ := bound run
-  have third : g3.flow = g2.flow ∧ r5.pacing_timer_payload = r4.pacing_timer_payload := by
+  have third : g3.flow = g2.flow ∧ Keeps r4 r5 := by
     cases echoed with
-    | false => simp only [Bool.false_eq_true, ite_false] at h7; cases same h7; exact ⟨rfl, rfl⟩
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at h7; cases same h7; exact ⟨rfl, rfl, rfl, Nat.le_refl _⟩
     | true =>
       simp only [ite_true] at h7
       obtain ⟨⟨fed, dc⟩, _, h7⟩ := bound h7
@@ -244,16 +267,59 @@ theorem feedback_flow {g g' : image.FlowGeneratorState} {r r' : image.RoceGenera
       obtain ⟨_, _, h7⟩ := bound h7
       obtain ⟨⟨g4, r4', t'⟩, inner, h7⟩ := bound h7
       cases same h7
-      refine (?_ : All (fun v => v.1.flow = g2.flow ∧
-        v.2.1.pacing_timer_payload = r4.pacing_timer_payload) _) _ inner
+      refine (?_ : All (fun v => v.1.flow = g2.flow ∧ Keeps r4 v.2.1) _) _ inner
       refine All.bind fun _ _ => All.ite (All.ite (All.bind fun ⟨_, _, _⟩ again => ?_)
-        (All.ok ⟨rfl, rfl⟩)) (All.ok ⟨rfl, rfl⟩)
-      have kept := recheck_flow again
-      exact All.ok kept
+        (All.ok ⟨rfl, rfl, rfl, Nat.le_refl _⟩)) (All.ok ⟨rfl, rfl, rfl, Nat.le_refl _⟩)
+      have kept := recheck_keeps again
+      exact All.ok ⟨kept.1, kept.2.token, kept.2.total, kept.2.una⟩
   simp only [Bool.false_eq_true, ite_false] at run
   cases same run
-  exact ⟨third.1.trans (second.1.trans first.1), third.2.trans
-    ((congrArg _ tested).trans (settled.trans (second.2.trans first.2)))⟩
+  rw [second.2] at settled
+  rw [second.1, tested] at third
+  exact ⟨third.1.trans first.1, first'.trans (settled.trans third.2)⟩
+
+/-- A pair with everything acknowledged is finished after its reaction. -/
+theorem respond_done {link link' : Option image.HostPfcState} {a : Raw} {cls : U8} {answer : scalar.pfc.Response}
+    {position : Usize} {g g' : image.FlowGeneratorState} {r : image.RoceGenerator}
+    {before : Option roce.RoceSenderView} {row : Option mechanism_trace.MechanismTransitionRecord}
+    (done : r.pacer.total_bytes.val ≤ r.snd_una.val)
+    (run : scalar.host.link_respond link a cls answer position g r before = ok (row, link', g')) :
+    g'.next_emission.status = .Finished := by
+  have finish : ∀ {tracked : Option Usize} {out},
+      scalar.pfc.Response.finish answer a cls tracked g r before = ok (out, g') →
+      g'.next_emission.status = .Finished := by
+    intro tracked out run
+    unfold scalar.pfc.Response.finish at run
+    obtain ⟨g1, settled, run⟩ := bound run
+    have status : g1.next_emission.status = .Finished := by
+      unfold scalar.settle_roce_sender at settled
+      rw [RoceProof.settled_status_all, bind_ok] at settled
+      obtain ⟨_, _, settled⟩ := bound settled
+      cases same settled
+      simp [RoceProof.machineSettled, done]
+    obtain ⟨⟨se, rp, remove⟩, parts, run⟩ := bound run
+    have kept : se.status = .Finished := by
+      split at parts
+      · cases same parts; exact status
+      · rw [status] at parts
+        dsimp only at parts
+        simp only [bind_ok, uncurry, Bool.false_eq_true, ite_false] at parts
+        obtain ⟨_, _, parts⟩ := bound parts
+        cases same parts; rfl
+    obtain ⟨_, _, run⟩ := bound run
+    cases same run
+    exact kept
+  unfold scalar.host.link_respond at run
+  cases link <;>
+  · dsimp only at run
+    obtain ⟨⟨o, g1, o1⟩, respond, run⟩ := bound run
+    cases same run
+    unfold scalar.pfc.host.respond at respond
+    obtain ⟨tracked, track, respond⟩ := bound respond
+    obtain ⟨⟨⟨discard, row'⟩, g2⟩, fin, respond⟩ := bound respond
+    obtain ⟨p1, gone, respond⟩ := bound respond
+    cases same respond
+    exact finish fin
 
 /-! ## The shipped handler -/
 
@@ -339,7 +405,9 @@ structure Feeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : i
     { out with pfc := unrecorded out.pfc }
   records : recordsOf out.pfc = recordsOf s.pfc
   flow : out.generator.flow = g.flow
-  token : ∃ r, g.kind = .Roce r ∧ out.sender.pacing_timer_payload = r.pacing_timer_payload
+  /-- The pair keeps its token. If all its data was acknowledged, it is finished. -/
+  token : ∃ r, g.kind = .Roce r ∧ out.sender.pacing_timer_payload = r.pacing_timer_payload ∧
+    (r.pacer.total_bytes.val ≤ r.snd_una.val → out.generator.next_emission.status = .Finished)
   row : s' = { s with generators := s.generators.set position out.generator, pfc := out.pfc
                       next_origin_seq := cursor }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
@@ -372,7 +440,8 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
       Reacts node.id x.image.stop_time_ns cls packet header nack (unrecorded s.pfc) position g a
         { out with pfc := unrecorded out.pfc } ∧
       recordsOf out.pfc = recordsOf s.pfc ∧ out.generator.flow = g.flow ∧
-      (∃ r, g.kind = .Roce r ∧ out.sender.pacing_timer_payload = r.pacing_timer_payload) ∧
+      (∃ r, g.kind = .Roce r ∧ out.sender.pacing_timer_payload = r.pacing_timer_payload ∧
+        (r.pacer.total_bytes.val ≤ r.snd_una.val → out.generator.next_emission.status = .Finished)) ∧
       (∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
@@ -436,6 +505,8 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
     | Ok _ =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     have quiet := feedback_quiet react
+    obtain ⟨-, keep⟩ := feedback_keeps quiet
+    have over := fun done => respond_done (r := r') done respond
     obtain ⟨respond, records, flow'⟩ := respond_quiet respond
     have flow1 : g1.flow = g.flow := by
       unfold scalar.qp.note_feedback at note
@@ -450,7 +521,8 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
     refine ⟨s, i, g, position, flow.priority, cursor, ⟨g3, r', pfc, timers⟩, L.state, L.index, L.first,
       L.generator, priority, ⟨r, g1, g2, una, answer, kind, note, quiet, answered, respond⟩, records,
-      flow'.trans ((feedback_flow quiet).1.trans flow1), ⟨r, kind, (feedback_flow quiet).2⟩, ?_⟩
+      flow'.trans ((feedback_keeps quiet).1.trans flow1),
+      ⟨r, kind, keep.token, fun done => over (by rw [keep.total]; exact done.trans keep.una)⟩, ?_⟩
     split at run <;>
       (cases same run
        exact ⟨⟨hs, put, index, state⟩, sent, rfl, rfl⟩)

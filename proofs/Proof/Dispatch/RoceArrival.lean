@@ -236,6 +236,9 @@ structure Fits (image : SimulationImage (family (Role Kept))) (marks : Mark) (se
   /-- The token of a queue pair is no data packet. -/
   tokens : ∀ {x s}, reached x s → ∀ h ∈ states x.hosts, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r →
     (image.packetIdentity r.pacing_timer_payload.val).kind ≠ .data
+  /-- A finished pair has everything acknowledged. -/
+  done : ∀ {x s}, reached x s → ∀ h ∈ states x.hosts, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r →
+    Idle g → r.pacer.total_bytes.val ≤ r.snd_una.val
   filled : ∀ {x s}, reached x s → Filled sentBits image x
   /-- A pending event is marked only if it may be. -/
   marked : ∀ {x s}, reached x s → ∀ e ∈ s.pending, EventMarkValid image e
@@ -246,8 +249,7 @@ def Feedback (x : Rust) (a : Raw) : Prop :=
 
 /-- **RoCE feedback at a host** is the step `roceReplies`, on the shipped
     `host_remote_arrival`. PFC may be on or off. `replies` is the step of the whole arm.
-    `timed` and `rested` are owed by the run: the released timer was the flow's and is
-    pending, and a finished sender stays finished. -/
+    `timed` is owed by the run: the released timer was the flow's, and it is pending. -/
 theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
@@ -262,11 +264,9 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       (Answers image replies) reached)
     (given : Fits image fix.marks sentBits said reached)
     (timed : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
+      n ∈ image.nodes → n.id = a.target.val →
       Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
       TimerUpdateValid image n (project fix.marks a) (s.localState n) r s.pending)
-    (rested : ∀ {x s y n a old out}, reached x s → project fix.marks a ∈ s.pending → Feedback x a →
-      d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) →
-      ∀ {start}, Resting start (senders x) → Resting start (senders y))
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -276,7 +276,6 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   obtain ⟨_, range, real, fine, sound, on, ticking, issued, lining, there⟩ := sync.valid
   have next := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
-  have calm := fun {start} => rested there live.1 case ran (start := start)
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have shape : handler .HostRemoteArrival = (.host, .remoteArrival) := rfl
   rw [shape] at role
@@ -324,9 +323,28 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result batch).2.1, this]
   have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind ≠ .data := by
-    obtain ⟨r, roce, token⟩ := F.token
+    obtain ⟨r, roce, token, _⟩ := F.token
     rw [token]
     exact given.tokens there s (List.mem_of_getElem? F.host) g (List.mem_of_getElem? F.generator) r roce
+  -- A finished sender stays finished.
+  have calm : ∀ {start}, Resting start (senders x) → Resting start (senders shown) := by
+    intro start rest
+    have all : senders shown = (senders x).set n.state_slot.val s'.generators.val := by
+      unfold senders; rw [F.hosts, List.map_set]
+    rw [all]
+    have set := @Resting.set _ _ rest n.state_slot.val s.generators.val s'.generators.val
+      (by unfold senders; rw [List.getElem?_map, F.host]; rfl)
+    refine @set fun i' g0 at' idle => ?_
+    rw [F.row]
+    change ∃ g' : RustTime.image.FlowGeneratorState, (s.generators.set position out.generator).val[i']? = some g' ∧ _
+    rw [show (s.generators.set position out.generator).val = s.generators.val.set position.val out.generator by simp]
+    by_cases eq : position.val = i'
+    · subst eq
+      obtain rfl := Option.some.inj (F.generator.symm.trans at')
+      obtain ⟨r, roce, _, over⟩ := F.token
+      exact ⟨out.generator, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1, F.flow,
+        over (given.done there s (List.mem_of_getElem? F.host) g (List.mem_of_getElem? at') r roce idle)⟩
+    · exact ⟨g0, by rw [List.getElem?_set_ne eq]; exact at', rfl, idle⟩
   have unbooked : ∀ row ∈ rows, ¬Books image row.wire := by
     rintro row inside ⟨_, data⟩
     obtain ⟨_, _, _, token⟩ := rings row inside
@@ -409,7 +427,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     apart (given.filled there) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (given.marked there _ live.1) kindA rfl rfl ?_ ?_ (by simp [plan]) (by simp [plan])
     (by simp [plan]) ?_ ?_ ?_ (by simp [plan]) (run.booked there) empty batch wires (includes does) ?_
-    (fun call => timed there live.1 call) ?_ rest waiting F.released (run.still there) F.paths calm
+    (fun call => timed there live.1 mem owner call) ?_ rest waiting F.released (run.still there) F.paths calm
     (by simp [plan]) (by simp [plan, Join.own]) (fun m _ p => .inl ?_) next
   · simp [plan, Join.own]
   · rw [rest]; exact Nat.le_refl _
