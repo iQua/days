@@ -58,7 +58,7 @@ def visit (a : Raw) (p : Port) (out : Children) : Visit L L Port where
 
 private theorem space (a : Raw) (p : Port) (out : Children) (small : out.val.length ≤ 2) :
     StorageOK api (visit a p out) := by
-  refine ⟨trivial, ?_⟩
+  constructor
   intro layout seen
   change layout = store.small api.marks
     {heap := [Sample.rawRemote 0], timers := [deadline]} at seen

@@ -2,13 +2,15 @@ import Proof.Dispatch.TcpAckStep
 import Proof.Dispatch.Armed
 import Proof.Dispatch.StagePair
 import Proof.Dispatch.TcpRoute
+import Proof.Dispatch.NoTcp
 
 /-! # The TCP case of an acknowledgment
 
 `tcp_ack` is the whole arm for a TCP acknowledgment at its sender, from the shipped
 `host_remote_arrival` to the run: new and duplicate acknowledgments, fast retransmission, the
 release and the start of the sender's timer, and the stages that start when the last byte of a flow is acknowledged. It holds
-for every form of the host store, with or without DCTCP, in runs without per-packet spraying. -/
+for every form of the host store, with or without DCTCP, in runs without per-packet spraying.
+`no_tcp_ack` is the case with spraying: without a TCP sender there is no such step. -/
 
 namespace DispatchProof.HostArm
 
@@ -446,4 +448,26 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       dsimp only
       rw [rest]; rfl
     exact Eq.mpr (congrArg (fun plan => replies .host _ a plan _) plan) does
+/-- **The same case without a TCP sender.** The shipped handler finds no sender for the
+    acknowledgment, so it returns an error and there is no such step. A run with spraying
+    is proved for such images. -/
+theorem no_tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
+    {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
+    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (none : ∀ s ∈ net.host_states.val, NoTcp s)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
+      (Answers image replies) reached)
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))) :
+    HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival TcpAck := by
+  intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
+  obtain ⟨_, _, real, _, _, _, _, _, _, there⟩ := sync.valid
+  obtain ⟨blank, empty, ran⟩ := routes (this ▸ ran)
+  obtain ⟨e, header, stored, kind'⟩ := case
+  obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
+  obtain ⟨w, z, s, i, b, position, g, g', note, C, _⟩ := credited real.whole real.store ran
+  obtain ⟨t, kind⟩ := tcp_sender C.step
+  exact absurd kind (NoTcp.still (run.still there) none C.taken.host g (List.mem_of_getElem? C.generator) t)
+
 end DispatchProof.HostArm

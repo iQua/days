@@ -24,7 +24,6 @@ structure Represents (s : Queue H M) (before : MachineState S) : Prop where
 structure Dispatch (cut : Option Nat) (s : Queue H M) (before : MachineState S)
     (a : Raw) (popped : Queue H M) (b : Reply) (f : Frame S) : Prop where
   check : Check c s image.stopTimeNs cut true
-  setup : Configured c s
   pop : Pop c s a popped
   call : Called image body c.marks before a b f
   effects : Effects image before f
@@ -53,7 +52,7 @@ theorem dispatch (laws : Laws image body) (initial : Represents c image s before
     ∃ mid out, Retire c popped b.request mid ∧ Drain c mid b.output.val out ∧
       Represents c image out (commit image before b f) := by
   obtain ⟨head, least, q, view, good, base⟩ :=
-    selected c tick.setup initial.model initial.size tick.check tick.pop
+    selected c initial.model initial.size tick.check tick.pop
   have call := tick.call
   rw [← call.parent] at least head
   have once := preserve laws call initial.machine tick.effects cut least
@@ -151,7 +150,7 @@ theorem resume {H' M' A' : Type} {c' : Containers H' M' A'} {reset finish : Queu
           simp only [Option.any_some, within, Option.all_some, Bool.and_eq_true, decide_eq_true_eq]
           exact ⟨ok.1, Nat.lt_of_lt_of_le ok.2 (later h rfl)⟩
     have wide : Dispatch c image body cut q m a popped b f :=
-      ⟨check, tick.setup, tick.pop, tick.call, tick.effects, tick.room⟩
+      ⟨check, tick.pop, tick.call, tick.effects, tick.room⟩
     obtain ⟨once, next⟩ := iteration laws initial wide removed inserted
     obtain ⟨tail, final⟩ := ih next restored right
     exact ⟨cons once tail, final⟩
@@ -170,14 +169,12 @@ theorem through_stop (laws : Laws image body) (initial : Represents c image s be
 /-- The extracted loader accepts any ordering of the saved pending
     events, including a layout that changes across a restart. This result
     requires a faithful projection of the saved events and CE marks. -/
-theorem reload {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (seen : F) (q : Q)
-    (view : c.store.view c.marks (l.queue q) (empty (l.source it).length))
-    (blank : l.seen seen = []) (size : (l.source it).length ≤ Usize.max)
-    (input : ((l.source it).map (project c.marks)).Perm before.pending)
+theorem reload (copy : Aeneas.Std.core.marker.Copy A) (events : Aeneas.Std.Slice Raw)
+    (input : (events.val.map (project c.marks)).Perm before.pending)
     (wf : MachineWellFormed image before) :
-    ∃ out, scalar.load_events l.next l.fresh l.put it seen q = ok (.Ok (), out) ∧
-      Represents c image (l.queue out) before := by
-  let xs := (l.source it).map (project c.marks)
+    ∃ out, fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc events c.env =
+        ok (.Ok out) ∧ Represents c image out before := by
+  let xs := events.val.map (project c.marks)
   have unique : UniqueEventKeys xs := (input.map Event.key).nodup_iff.mpr (keys_nodup wf.1)
   have fit : ∀ e ∈ xs, e.key.timeNs < 2^64 := by
     intro e mem
@@ -196,25 +193,22 @@ theorem reload {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (s
         by simpa [canonicalizeEvents] using insertEvents_perm_append xs []
       rw [canonicalPending_eq_of_perm other.valid wf.1
         ((other.perm.symm.trans rep.perm).trans (perm.trans input))]
-  obtain ⟨result, out, call, done⟩ :=
-    load_events c.store c.marks l it seen q view blank size
+  obtain ⟨result, call, done⟩ := load_events c.store c.marks c.alloc c.env c.empty copy events
   unfold xs at success
   rw [success] at done
-  obtain ⟨rfl, layout, obs, valid, _⟩ := done
+  obtain ⟨out, rfl, layout, obs, valid, _⟩ := done
   refine ⟨out, call, wf, ⟨layout, obs, valid⟩, ?_⟩
   rw [← input.length_eq, List.length_map]
-  exact size
+  exact events.property
 
 /-- A successful checked image loader supplies the starting queue.
     Image order need not be key order. -/
-theorem load {I F Q B : Type} (l : Loader I F Q B c.store c.marks) (it : I) (seen : F) (q : Q)
-    (view : c.store.view c.marks (l.queue q) (empty (l.source it).length))
-    (blank : l.seen seen = []) (size : (l.source it).length ≤ Usize.max)
-    (input : (l.source it).map (project c.marks) = image.initialEvents)
+theorem load (copy : Aeneas.Std.core.marker.Copy A) (events : Aeneas.Std.Slice Raw)
+    (input : events.val.map (project c.marks) = image.initialEvents)
     (initial : InitialMachine image before) :
-    ∃ out, scalar.load_events l.next l.fresh l.put it seen q = ok (.Ok (), out) ∧
-      Represents c image (l.queue out) before := by
-  apply reload l it seen q view blank size _ initial.2.2.2.2.2.2.2.2.2
+    ∃ out, fel.ScalarFutureEvents.load c.store.heap c.store.map copy c.alloc events c.env =
+        ok (.Ok out) ∧ Represents c image out before := by
+  apply reload copy events _ initial.2.2.2.2.2.2.2.2.2
   rw [input, initial.1]
   simpa [canonicalizeEvents] using (insertEvents_perm_append image.initialEvents []).symm
 
