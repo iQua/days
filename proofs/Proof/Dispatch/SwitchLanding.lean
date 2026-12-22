@@ -121,7 +121,7 @@ theorem dropped_content {x y : Rust} {p : Nat} {t : StoreSpec.Map (StoreSpec.Ent
     unfold StoreSpec.settle
     split
     · simp [StoreSpec.Map.erase]
-    · simp [StoreSpec.Map.put, StoreSpec.Resident.drop]
+    · simp [StoreSpec.Map.put, QueueSpec.Resident.drop]
 
 /-! ## The arm -/
 
@@ -644,7 +644,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             by_cases eq : p = a.payload.val
             · subst eq
               cases where' : l.place with
-              | some i => exact .inl ⟨by rw [where']; rfl, rfl⟩
+              | some i => exact .inl ⟨rfl, rfl⟩
               | none =>
                 obtain ⟨t, step, now'⟩ := T.ends where'
                 exact absurd (dropped_content step now') now
@@ -664,7 +664,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             rcases T.sends c there with woken | ⟨d, ok, _⟩
             · exact congrArg UScalar.val woken.now
             · have := ok.kind; change EventProof.kind c.event.kind = _ at is; rw [this] at is; cases is
-          logs := HostArm.logs_kept (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) mem T.segments kept' } }
+          logs := logs_kept (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) mem T.segments kept' } }
   -- The records of the call are those of the event.
   have booked : Ledger.notes kindOf (l.notes a e.descriptor) = result.notes := by
     have packet := listed.packet identity
