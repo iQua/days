@@ -237,9 +237,10 @@ impl Segments for BTreeMap<u64, PacketDescriptor> {
     }
     #[inline]
     fn first_from(&self, sequence: u64) -> Option<(u64, &PacketDescriptor)> {
-        self.range(sequence..)
-            .next()
-            .map(|(&sequence, packet)| (sequence, packet))
+        match self.range(sequence..).next() {
+            Some((&sequence, packet)) => Some((sequence, packet)),
+            None => None,
+        }
     }
 }
 

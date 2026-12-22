@@ -29,6 +29,6 @@ For the round paths, `executor/src/safe_horizon.rs` and the parallel backends re
 5. Sort remote events canonically and merge them at the barrier.
 6. Update the sparse frontier and begin the next round.
 
-The minimum delay on every cross-LP channel makes the drain safe: work emitted in the round cannot arrive below the horizon. Global scalar does not need this rule and can run a zero-delay image; all round and parallel paths reject nonpositive lookahead.
+The minimum delay on every cross-LP channel makes the drain safe: work emitted in the round cannot arrive below the horizon. Global scalar does not need this rule, but validation rejects a zero-delay channel for every engine.
 
 See [/docs/internals](/docs/internals) for executor internals.

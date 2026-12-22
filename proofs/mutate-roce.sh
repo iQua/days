@@ -41,7 +41,7 @@ case "$1" in
   timers)
     mutate timers "$host" Timers.timers_refines \
       'kind: EventKind::RetransmissionTimeout,' 'kind: EventKind::PacingTimer,' \
-      'Tactic `rfl` failed' ;;
+      'Type mismatch' ;;
   window)
     mutate window executor/src/scalar.rs Floor.recheck_all \
       'now_ns <= floor && roce.controller.due_ns() <= floor' \

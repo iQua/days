@@ -83,4 +83,4 @@ If you set `drop = "RED"` in `[switch]`, Days rejects the scenario during loweri
 unsupported drop policy `RED`. Days's only drop rule is TailDrop. For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` or `switch.ecn_by_rate`
 ```
 
-A backend that cannot run an image (for example a zero-lookahead channel on the parallel backends) rejects it at validation with a message naming the backend. Neither case is a silent fallback. See the [`days` CLI reference](/docs/reference/cli/days) for every option and record field.
+A backend that cannot run an image (for example a queue above `u32::MAX` packets on Metal or CUDA) rejects it at validation with a message naming the backend. Neither case is a silent fallback. See the [`days` CLI reference](/docs/reference/cli/days) for every option and record field.

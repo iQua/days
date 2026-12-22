@@ -82,6 +82,12 @@ def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
   let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
   ok (!same)
 
+/-- The caller writes through the borrow. It cannot add or remove the value. -/
+def core.option.Option.as_mut (o : Option T) : Result (Option T × (Option T → Option T)) :=
+  match o with
+  | none => ok (none, fun _ => none)
+  | some x => ok (some x, fun back => some (back.getD x))
+
 def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
 
 /-- Insert before the first strictly greater element. -/
@@ -120,6 +126,12 @@ def alloc.vec.Vec.into_boxed_slice (A : Type u) (v : alloc.vec.Vec T) : Result (
   ok v.deref
 def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
+
+/-- `append` moves every element of the second vector to the end of the first. -/
+def alloc.vec.Vec.append (A : Type v) (v w : alloc.vec.Vec T) :
+    Result (alloc.vec.Vec T × alloc.vec.Vec T) := do
+  let joined ← sliceOf (v.val ++ w.val)
+  ok (⟨joined⟩, alloc.vec.Vec.new T)
 
 end Core
 
@@ -320,6 +332,67 @@ def Insts.CoreCloneClone.clone (key : core.clone.Clone K) (value : core.clone.Cl
 end BTreeMap
 
 end alloc.collections.btree.map
+
+/-! ## The entry API and ranges of `BTreeMap`
+
+`Entry` and the bounds are generated with the roots that use them. -/
+
+section Ledger
+
+variable {K V A Q : Type}
+
+namespace alloc.collections.btree.map
+
+/-- The map around an entry. -/
+def entry.Entry.close : entry.Entry K V A → BTreeMap K V A
+  | .Vacant e => ⟨e.before ++ e.after⟩
+  | .Occupied e => ⟨e.before ++ (e.key, e.value) :: e.after⟩
+
+/-- The entry of `k`: the entries before and after it, and its value if it has one. -/
+def BTreeMap.entry (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord K) (m : BTreeMap K V A)
+    (k : K) : Result (entry.Entry K V A × (entry.Entry K V A → BTreeMap K V A)) := do
+  let found ← Entries.split (Q := K) ok ord.cmp k m.entries
+  match found with
+  | some (before, stored, v, after) => ok (.Occupied ⟨before, stored, v, after⟩, entry.Entry.close)
+  | none =>
+    let parts ← Entries.cut ok ord.cmp k m.entries
+    ok (.Vacant ⟨parts.1, k, parts.2⟩, entry.Entry.close)
+
+/-- `or_default` stores the default under a missing key. -/
+def entry.Entry.or_default (_ : core.cmp.Ord K) (default : core.default.Default V)
+    (_ : core.alloc.AllocatorClone A) (e : entry.Entry K V A) :
+    Result (V × (V → entry.Entry K V A)) :=
+  match e with
+  | .Occupied e => ok (e.value, fun v => .Occupied { e with value := v })
+  | .Vacant e => do
+    let v ← default.default
+    ok (v, fun v => .Occupied ⟨e.before, e.key, v, e.after⟩)
+
+/-- `range` from a key on, the one shape that Days uses. Every other shape
+    fails here, so no theorem can use its result. -/
+def BTreeMap.range {T R : Type} (_ : core.alloc.AllocatorClone A) (ord : core.cmp.Ord T)
+    (key : core.borrow.Borrow K T) (_ : core.cmp.Ord K) (bounds : core.ops.range.RangeBounds R T)
+    (m : BTreeMap K V A) (r : R) : Result (Range K V) := do
+  let low ← bounds.start_bound r
+  let high ← bounds.end_bound r
+  match low, high with
+  | .Included k, .Unbounded =>
+    let parts ← Entries.cut key.borrow ord.cmp k m.entries
+    ok ⟨parts.2⟩
+  | _, _ => fail .panic
+
+def Range.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next (it : Range K V) :
+    Result (Option (K × V) × Range K V) := ok (it.rest.head?, ⟨it.rest.tail⟩)
+
+end alloc.collections.btree.map
+
+def core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound {T : Type}
+    (r : core.ops.range.RangeFrom T) : Result (core.ops.range.Bound T) := ok (.Included r.start)
+
+def core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound {T : Type}
+    (_ : core.ops.range.RangeFrom T) : Result (core.ops.range.Bound T) := ok .Unbounded
+
+end Ledger
 
 /-! ## `BTreeSet` -/
 

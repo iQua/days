@@ -29,7 +29,7 @@ use crate::fel::{
     FutureEvents, PendingHeap, RadixFutureEvents, RadixStorage, ScalarFutureEvents, TimerMap,
 };
 use crate::packet_store::{PacketStore, Resident};
-use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
+use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
 use crate::{
     Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorFeedbackAction,
     GeneratorStatus, GeneratorTermination, HostState, LinkId, NodeDescriptor, NodeId, NodeKind,
@@ -529,7 +529,6 @@ struct HostView<'a> {
     next_origin_seq: &'a mut u64,
     packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
-    departed_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
     egress_link: LinkId,
@@ -541,6 +540,35 @@ struct HostView<'a> {
     roce_selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
     /// Target-owned Swift queue-pair receivers, read by binary search on the flow.
     swift_receivers: &'a mut Option<Box<crate::SwiftHostReceivers>>,
+}
+
+/// One source of a host and the host state its tick writes, from `source_mut`.
+struct SourceView<'a> {
+    generator: &'a mut crate::FlowGeneratorState,
+    next_payload_seq: &'a mut u64,
+    sourced_packets: &'a mut u64,
+    /// Egress pause state under host-link PFC, or `None`.
+    pfc: &'a mut Option<Box<crate::HostPfcState>>,
+    /// The host's selective-recovery state, or `None`.
+    selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
+    port: HostPort<'a>,
+}
+
+/// A host's transmit port: where a sourced packet waits, and the cursor of the events it causes.
+struct HostPort<'a> {
+    queue: &'a mut std::collections::VecDeque<PayloadId>,
+    packets: &'a PacketStore<ResidentPacket>,
+    in_service: Option<PayloadId>,
+    tx_ready_pending: &'a mut bool,
+    next_origin_seq: &'a mut u64,
+}
+
+/// The source a pacing token belongs to when the token does not name its own transition.
+#[derive(Clone, Copy)]
+enum TickSource {
+    Compute,
+    Dcqcn,
+    Rate,
 }
 
 /// The collective progress one event produced, taken by flow in push order.
@@ -1403,36 +1431,52 @@ impl HostStore {
         }
     }
 
-    /// The host states and their indices, writable, as parallel slices indexed by state slot.
+    /// One host's state and index, writable.
     #[inline(always)]
-    fn slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
+    fn entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
         match self {
-            Self::Empty => (&mut [], &mut []),
+            Self::Empty => None,
             Self::Local(entry) => {
-                let HostEntry { state, index } = &mut **entry;
-                (std::slice::from_mut(state), std::slice::from_mut(index))
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut **entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
             }
             Self::Table(tables) => {
                 let HostTables { states, indices } = &mut **tables;
-                (states, indices)
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
             }
-            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_slices_mut(),
+            Self::LocalSwift(_) | Self::TableSwift(_) => self.swift_entry_mut(slot),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn swift_slices_mut(&mut self) -> (&mut [HostState], &mut [HostStageSlot]) {
+    fn swift_entry_mut(&mut self, slot: usize) -> Option<(&mut HostState, &mut HostStageSlot)> {
         match self {
             Self::LocalSwift(swift) => {
-                let HostEntry { state, index } = &mut swift.entry;
-                (std::slice::from_mut(state), std::slice::from_mut(index))
+                if slot == 0 {
+                    let HostEntry { state, index } = &mut swift.entry;
+                    Some((state, index))
+                } else {
+                    None
+                }
             }
             Self::TableSwift(swift) => {
                 let HostTables { states, indices } = &mut swift.tables;
-                (states, indices)
+                if slot < states.len() && slot < indices.len() {
+                    Some((&mut states[slot], &mut indices[slot]))
+                } else {
+                    None
+                }
             }
-            _ => (&mut [], &mut []),
+            _ => None,
         }
     }
 
@@ -1527,11 +1571,19 @@ impl SprayFlowStore {
             Self::Empty => None,
             Self::Dense { flows, caches } => {
                 let idx = flow.0 as usize;
-                Some((flows.get_mut(idx)?, caches.get_mut(idx)?))
+                if idx < flows.len() && idx < caches.len() {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
             Self::Local { ids, flows, caches } => {
-                let idx = ids.binary_search(&flow).ok()?;
-                Some((&mut flows[idx], &mut caches[idx]))
+                let idx = sorted_position(ids, flow);
+                if idx < ids.len() && ids[idx] == flow {
+                    Some((&mut flows[idx], &mut caches[idx]))
+                } else {
+                    None
+                }
             }
         }
     }
@@ -1799,32 +1851,14 @@ struct CreditReturnPlan {
     header: crate::CreditReturnHeader,
 }
 
-/// Which packet a switch egress queue may serve on one `TxReady`.
-///
-/// `Head` is the FIFO-order plan: every queued packet is eligible and the discipline always
-/// selects position zero, so the plan is the queue head and nothing else has to be inspected.
-/// `PfcFirst` is the plan of a PFC queue under a head-serving discipline: the discipline selects
-/// position zero of the eligible packets, which is the first queued packet whose PFC class is not
-/// paused (`pfc_first_eligible`), so only that packet is inspected. `Eligible` is the per-packet
-/// scan that only the round-robin disciplines need, with or without PFC: they choose by class over
-/// the whole eligible list. `Head` and `PfcFirst` select exactly the packet `Eligible` would on
-/// the queues they serve, so the fast plans are a cost reduction, not a behavior change.
-enum SwitchServicePlan {
-    Head(Option<PacketDescriptor>),
-    PfcFirst(Option<PfcSelection>),
-    Eligible(pfc::order::Eligible),
-}
-
-/// One route lookup supplies the flow, the ingress monitor's link and
-/// the outgoing queue. A source has no ingress and a sink has no egress.
-struct PacketHop<'a> {
-    flow: &'a crate::FlowDescriptor,
+/// A packet's step across a port: its PFC class, the link it came by and the LP it goes to.
+struct PacketStep {
+    class: usize,
     incoming: Option<LinkId>,
-    egress: Option<&'a crate::LinkDescriptor>,
-    next: Option<LinkId>,
+    target: Result<NodeId, ExecutionError>,
 }
 
-/// The packet a `PfcFirst` plan serves: its queue position, record, PFC class and incoming link.
+/// The packet a PFC queue serves: its queue position, record, PFC class and incoming link.
 #[derive(Clone, Copy)]
 struct PfcSelection {
     position: usize,
@@ -1844,7 +1878,10 @@ impl PfcClassOrders {
         state_slot: usize,
         queue_slot: usize,
     ) -> Option<&mut PfcClassOrder> {
-        orders.as_deref_mut()?.0.get_mut(&(state_slot, queue_slot))
+        match orders {
+            Some(orders) => orders.0.get_mut(&(state_slot, queue_slot)),
+            None => None,
+        }
     }
 }
 
@@ -1898,6 +1935,16 @@ impl PfcServiceProbe {
             }
         }
         self.note_reads(entries);
+    }
+
+    /// Records a `TxReady` decision that read `reads` queued entries to find the `first` eligible
+    /// packet, and then its record.
+    #[inline]
+    fn note_first(&mut self, first: Option<(usize, PayloadId)>, reads: usize) {
+        match first {
+            Some((position, _)) => self.note_decision(reads.saturating_add(1), Some(position)),
+            None => self.note_decision(reads, None),
+        }
     }
 
     /// Records `entries` queued entries read outside a `TxReady` decision: the first-eligible
@@ -1960,29 +2007,13 @@ fn sp_record(
     ))
 }
 
-/// Whether one queue's mechanisms always select the queue head with no per-packet inspection.
-///
-/// A queue without a PFC monitor cannot report a paused priority, so every queued packet is
-/// eligible, and a head-serving discipline (`scheduler_serves_head`) serves the head.
-fn queue_serves_head<const HPCC: bool>(queue: &crate::SwitchQueueState) -> bool {
-    if HPCC {
-        queue
-            .pfc
-            .as_ref()
-            .is_none_or(|control| matches!(control, crate::SwitchLinkControl::Int(_)))
-            && scheduler_serves_head(&queue.scheduler)
-    } else {
-        queue.pfc.is_none() && scheduler_serves_head(&queue.scheduler)
-    }
-}
-
 /// Whether a discipline always selects position zero of the eligible packets.
 ///
 /// FIFO, static priority and weighted fair queueing all maintain their service order in the queue
 /// itself, which is exactly why `scheduler_select_position` answers position zero for all three;
 /// deficit and weighted round robin choose by class and need the eligible-packet list. The match
 /// is deliberately exhaustive: a new discipline must be classified here before it can compile,
-/// rather than silently inheriting the head-only and first-eligible plans.
+/// rather than silently being served from the head.
 fn scheduler_serves_head<Fair>(scheduler: &SchedulerKind<Fair>) -> bool {
     match scheduler {
         SchedulerKind::Fifo
@@ -2231,19 +2262,6 @@ impl<'image> TransitionState<'image> {
         sink.append(&mut self.superseded_timers);
     }
 
-    /// An imported timeout can become the canonical owner on rearm. In that case
-    /// the later, newly emitted event inherits the import's residue status.
-    #[cfg(debug_assertions)]
-    fn imported_timeout(&self, event: Event) -> bool {
-        self.image.initial_events.iter().any(|initial| {
-            initial.kind == EventKind::RetransmissionTimeout
-                && initial.target == event.target
-                && initial.payload == event.payload
-                && initial.key.time_ns == event.key.time_ns
-                && initial.key <= event.key
-        })
-    }
-
     pub(crate) fn install_packet(
         &mut self,
         descriptor: PacketDescriptor,
@@ -2346,10 +2364,7 @@ impl<'image> TransitionState<'image> {
         payload: PayloadId,
         now: u64,
     ) -> Result<(), ExecutionError> {
-        let Some(image_spray) = self.image.spray.as_deref() else {
-            return Ok(());
-        };
-        let Some(runtime) = self.spray.as_deref_mut() else {
+        let (Some(image_spray), Some(runtime)) = (&self.image.spray, &mut self.spray) else {
             return Ok(());
         };
         // Avoid double-assigning if a checkpointed preloaded packet already had a choice.
@@ -2392,7 +2407,7 @@ impl<'image> TransitionState<'image> {
                 cache,
             ),
             crate::SprayMode::Feedback => {
-                let Some(fb) = sf.feedback.as_mut() else {
+                let Some(fb) = &mut sf.feedback else {
                     return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
                 };
                 crate::spray::feedback_select(
@@ -2521,10 +2536,12 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         node: NodeId,
     ) -> Result<Option<LinkId>, ExecutionError> {
+        let flow = self.flow(packet.flow)?;
         if self.has_spray() {
-            return self.packet_incoming_link_mode::<true>(packet, node);
+            self.packet_ingress::<true>(flow, packet, node, None)
+        } else {
+            self.packet_ingress::<false>(flow, packet, node, None)
         }
-        self.packet_incoming_link_at(self.flow(packet.flow)?, packet.kind, node)
     }
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
@@ -2918,17 +2935,145 @@ impl<'image> TransitionState<'image> {
         node_descriptor(&self.image.nodes, id)
     }
 
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
-        self.hosts
-            .slices_mut()
-            .0
-            .get_mut(state_slot)
-            .ok_or(ExecutionError::InvalidStateSlot {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        match self.hosts.entry_mut(state_slot) {
+            Some((state, _)) => Ok(state),
+            None => Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
-            })
+            }),
+        }
+    }
+
+    /// One source of a host and the host state its tick writes. It exposes no table, so a tick can
+    /// scan none.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn source_mut(
+        &mut self,
+        node: NodeDescriptor,
+        position: usize,
+    ) -> Result<SourceView<'_>, ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        Ok(source_view(state, packets, position))
+    }
+
+    /// The first source of `flow` at this host and its position, or `None`.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn flow_source_mut(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<(usize, SourceView<'_>)>, ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        match slot.parts_mut().0.first_generator(flow) {
+            Some(position) => Ok(Some((position, source_view(state, packets, position)))),
+            None => Ok(None),
+        }
+    }
+
+    /// The position of the first source of `flow` at this host, or `None`.
+    #[inline(always)]
+    fn source_position(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<usize>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let Some((_, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        Ok(slot.parts_mut().0.first_generator(flow))
+    }
+
+    /// A host's transmit port and its count of sourced packets.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn port_mut(
+        &mut self,
+        node: NodeDescriptor,
+    ) -> Result<(HostPort<'_>, &mut u64), ExecutionError> {
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        let port = HostPort {
+            queue: &mut state.queue,
+            packets,
+            in_service: state.in_service,
+            tx_ready_pending: &mut state.tx_ready_pending,
+            next_origin_seq: &mut state.next_origin_seq,
+        };
+        Ok((port, &mut state.sourced_packets))
+    }
+
+    /// The source that ticks for `flow` at this host and the position of the flow's first owner,
+    /// which every handler uses.
+    #[inline(always)]
+    fn tick_owner(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+    ) -> Result<Option<(TickSource, usize)>, ExecutionError> {
+        let state_slot = self.local_state_slot(node)?;
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
+        };
+        let owners = slot.parts_mut().0.generators_of(flow);
+        if owners.is_empty() {
+            return Ok(None);
+        }
+        let source = tick_source(owners, &state.generators, &state.stages);
+        Ok(Some((source, owners[0].1)))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
@@ -2941,15 +3086,14 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
     ) -> Result<(HostView<'_>, &mut HostStageIndex), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
-        let invalid = || ExecutionError::InvalidStateSlot {
-            node: node.id,
-            kind: node.kind,
-            state_slot: node.state_slot,
+        let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
+            return Err(ExecutionError::InvalidStateSlot {
+                node: node.id,
+                kind: node.kind,
+                state_slot: node.state_slot,
+            });
         };
-        let (states, indices) = self.hosts.slices_mut();
-        let state = states.get_mut(state_slot).ok_or_else(invalid)?;
-        let (index, generator_reads, stage_reads, receiver_reads) =
-            indices.get_mut(state_slot).ok_or_else(invalid)?.parts_mut();
+        let (index, generator_reads, stage_reads, receiver_reads) = slot.parts_mut();
         let HostState {
             egress_link,
             queue,
@@ -2961,7 +3105,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             pfc,
             roce_receivers,
@@ -2980,7 +3123,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             egress_link: *egress_link,
             pfc,
@@ -2989,20 +3131,6 @@ impl<'image> TransitionState<'image> {
             swift_receivers,
         };
         Ok((view, index))
-    }
-
-    fn switch_state_mut(
-        &mut self,
-        node: NodeDescriptor,
-    ) -> Result<&mut SwitchState, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
-        self.switch_states
-            .get_mut(state_slot)
-            .ok_or(ExecutionError::InvalidStateSlot {
-                node: node.id,
-                kind: node.kind,
-                state_slot: node.state_slot,
-            })
     }
 
     fn host_state(&self, node: NodeDescriptor) -> Result<&HostState, ExecutionError> {
@@ -3035,6 +3163,45 @@ impl<'image> TransitionState<'image> {
                 node: node.id,
                 kind: node.kind,
                 state_slot: node.state_slot,
+            })
+        }
+    }
+
+    /// The state slot of a switch and the slot of the queue that `payload` takes there. A switch
+    /// with one queue has no other, so the packet and its route are not read.
+    #[inline(always)]
+    fn switch_port(
+        &self,
+        node: NodeDescriptor,
+        payload: PayloadId,
+    ) -> Result<(usize, usize), ExecutionError> {
+        let (state_slot, state) = self.switch_slot_and_state(node)?;
+        if state.queues.len() == 1 {
+            Ok((state_slot, 0))
+        } else {
+            self.routed_port(node, state_slot, payload)
+        }
+    }
+
+    /// Only an unvalidated image gives a switch several queues, or none. The route of the packet
+    /// names the one it takes.
+    #[cold]
+    #[inline(never)]
+    fn routed_port(
+        &self,
+        node: NodeDescriptor,
+        state_slot: usize,
+        payload: PayloadId,
+    ) -> Result<(usize, usize), ExecutionError> {
+        let egress_link = self.packet_egress_link(self.packet(payload)?, node.id)?;
+        let queues = &self.switch_states[state_slot].queues;
+        let queue_slot = port_slot(queues, egress_link);
+        if queue_slot < queues.len() {
+            Ok((state_slot, queue_slot))
+        } else {
+            Err(ExecutionError::MissingSwitchQueue {
+                node: node.id,
+                egress_link,
             })
         }
     }
@@ -3140,6 +3307,20 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
+    /// A packet and the PFC class that a WFQ record lists for it: zero without a PFC monitor.
+    fn listed_class(
+        &self,
+        monitored: bool,
+        packet: PacketDescriptor,
+    ) -> Result<(PacketDescriptor, u8), ExecutionError> {
+        let class = if monitored {
+            self.flow(packet.flow)?.packet_priority(packet.kind)
+        } else {
+            0
+        };
+        Ok((packet, class))
+    }
+
     /// Full mode records the selected packet and its completion time.
     /// WFQ also lists the remaining queue in order, with tags and PFC classes.
     #[cold]
@@ -3187,20 +3368,13 @@ impl<'image> TransitionState<'image> {
                 )?
             }
             SchedulerKind::WeightedFairQueue(wfq) => {
-                let describe = |packet: PacketDescriptor| {
-                    let priority = if queue.pfc_state().is_some() {
-                        self.flow(packet.flow)?.packet_priority(packet.kind)
-                    } else {
-                        0
-                    };
-                    Ok((packet, priority))
-                };
+                let monitored = queue.pfc_state().is_some();
                 let queued_packets = wfq::listing::<wfq::Exact>(
                     &wfq.packet_finish_times,
                     node.id,
-                    Some(describe(selected)?),
+                    Some(self.listed_class(monitored, selected)?),
                     queue.queue.as_slices(),
-                    |id| describe(self.packet(id)?),
+                    |id| self.listed_class(monitored, self.packet(id)?),
                 )?;
                 crate::MechanismTransitionRecord::Wfq(Box::new(wfq::record::<wfq::Exact>(
                     crate::WfqTransitionKind::Select,
@@ -3280,30 +3454,21 @@ impl<'image> TransitionState<'image> {
         &self,
         node: NodeDescriptor,
         queue: &crate::SwitchQueueState,
+        priorities: &[u64],
         incoming_flow: FlowId,
-    ) -> Result<Option<usize>, ExecutionError> {
-        let Some(priorities) = queue.scheduler.sp_priorities() else {
-            return Ok(None);
-        };
-        let read = self.packets.indexed_reader();
+    ) -> Result<usize, ExecutionError> {
+        let packets = &self.packets;
         let (left, right) = queue.queue.as_slices();
         // Inline the lookup: the search makes one for each waiter it reads.
-        let position = sp::rank(
+        sp::rank(
             node.id,
             priorities,
             incoming_flow,
             left,
             right,
             #[inline(always)]
-            |id| {
-                let queued = match &read {
-                    Some(indexed) => indexed(id),
-                    None => self.packets.get(&id),
-                };
-                queued.map(|packet| packet.descriptor.flow)
-            },
-        )?;
-        Ok(Some(position))
+            |id| packets.get(&id).map(|packet| packet.descriptor.flow),
+        )
     }
 
     fn local_state_slot(&self, node: NodeDescriptor) -> Result<usize, ExecutionError> {
@@ -3327,13 +3492,22 @@ impl<'image> TransitionState<'image> {
         Ok(self.hosts.swift_positions(slot).to_vec())
     }
 
-    #[cfg(debug_assertions)]
+    /// Checks the byte counter and the class order of a queue against its contents, in debug
+    /// builds with the test hooks.
+    #[inline(always)]
     fn debug_assert_switch_queue_aux(
         &self,
         node: NodeDescriptor,
         state_slot: usize,
         queue_slot: usize,
     ) {
+        let _ = (node, state_slot, queue_slot);
+        #[cfg(all(debug_assertions, any(test, feature = "planner-test-hooks")))]
+        self.check_switch_queue_aux(node, state_slot, queue_slot);
+    }
+
+    #[cfg(all(debug_assertions, any(test, feature = "planner-test-hooks")))]
+    fn check_switch_queue_aux(&self, node: NodeDescriptor, state_slot: usize, queue_slot: usize) {
         let queue = &self.switch_states[state_slot].queues[queue_slot];
         let derived = queue.queue.iter().try_fold(0_u64, |total, payload| {
             total.checked_add(self.packets.get(payload)?.descriptor.size_bytes)
@@ -3447,40 +3621,40 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         record: crate::HpccPacketInt,
     ) -> Result<(), ExecutionError> {
+        let inconsistent = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let state_slot = self.local_state_slot(target_node)?;
         match target_node.kind {
             NodeKind::Host => {
-                let host = self.host_state_mut(target_node)?;
-                let hpcc = host
-                    .hpcc_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
-                if !crate::hpcc::live_int_insert(&mut hpcc.live_int, record) {
+                let Some((host, _)) = self.hosts.entry_mut(state_slot) else {
+                    return Err(invalid_slot(target_node));
+                };
+                let Some(state) = host.hpcc_state_mut() else {
+                    return Err(inconsistent);
+                };
+                if !crate::hpcc::live_int_insert(&mut state.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
                 Ok(())
             }
             NodeKind::Switch => {
-                let egress_link = self
-                    .packet_hop_at(packet, target_node.id)?
-                    .egress
-                    .map(|l| l.id);
-                let state_slot = self.local_state_slot(target_node)?;
-                let queue = self.switch_states[state_slot]
-                    .queues
-                    .iter_mut()
-                    .find(|q| q.egress_link == egress_link)
-                    .ok_or(ExecutionError::MissingSwitchQueue {
+                let egress_link = self.packet_egress_link(packet, target_node.id)?;
+                let queues = &mut self.switch_states[state_slot].queues;
+                let queue_slot = match egress_link {
+                    Some(link) => egress_slot(queues, link),
+                    None => queues.len(),
+                };
+                if queue_slot >= queues.len() {
+                    return Err(ExecutionError::MissingSwitchQueue {
                         node: target_node.id,
                         egress_link,
-                    })?;
-                let int = queue
-                    .int_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
+                    });
+                }
+                let Some(int) = queues[queue_slot].int_state_mut() else {
+                    return Err(inconsistent);
+                };
                 if !crate::hpcc::live_int_insert(&mut int.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
@@ -3520,71 +3694,95 @@ impl<'image> TransitionState<'image> {
         image_flow(self.image, id)
     }
 
+    /// The step of `packet` across a port, by the ids of the route's links: the packet's PFC class,
+    /// the link before `egress` on the route and the LP behind it.
     #[inline(always)]
-    fn packet_hop_at_mode<const SPRAY: bool>(
+    fn packet_step<const SPRAY: bool>(
         &self,
         packet: PacketDescriptor,
-        node: NodeId,
-    ) -> Result<PacketHop<'image>, ExecutionError> {
-        if SPRAY {
-            if let Some(decoded) = self.spray_decoded_data_path(packet) {
-                let flow = self.flow(packet.flow)?;
-                let route = &decoded.links[..decoded.len as usize];
-                let mut incoming = None;
-                let mut links = route.iter();
-                while let Some(link_id) = links.next() {
-                    let link = self.link(*link_id)?;
-                    if link.source == node {
-                        return Ok(PacketHop {
-                            flow,
-                            incoming,
-                            egress: Some(link),
-                            next: links.next().copied(),
-                        });
-                    }
-                    incoming = Some(*link_id);
-                }
-                if flow.target == node {
-                    return Ok(PacketHop {
-                        flow,
-                        incoming,
-                        egress: None,
-                        next: None,
-                    });
-                }
-                return Err(ExecutionError::FlowRouteMiss {
-                    flow: flow.id,
-                    node,
-                });
-            }
-        }
-        self.packet_hop_at(packet, node)
+        egress: LinkId,
+    ) -> Result<PacketStep, ExecutionError> {
+        let flow = self.flow(packet.flow)?;
+        let sprayed = if SPRAY {
+            self.spray_decoded_data_path(packet)
+        } else {
+            None
+        };
+        let route = match &sprayed {
+            Some(path) => &path.links[..path.len as usize],
+            None if packet.kind.is_data() => &flow.route[..],
+            None => &flow.reverse_route[..],
+        };
+        let position = link_position(route, egress);
+        Ok(PacketStep {
+            class: usize::from(flow.packet_priority(packet.kind)),
+            incoming: if position > 0 && position < route.len() {
+                Some(route[position - 1])
+            } else {
+                None
+            },
+            target: self.lp_behind(flow, packet.kind, route, position, egress),
+        })
     }
 
+    /// The LP behind `position` on a route: the source of the next link, or the packet's endpoint.
     #[inline(always)]
-    fn packet_incoming_link_mode<const SPRAY: bool>(
+    fn lp_behind(
         &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        route: &[LinkId],
+        position: usize,
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        if position >= route.len() {
+            return Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node: self.link(egress)?.source,
+            });
+        }
+        let next = if position + 1 < route.len() {
+            Some(route[position + 1])
+        } else {
+            None
+        };
+        self.route_target(flow, kind, next)
+    }
+
+    /// The link that brings `packet` of `flow` to `node`. `egress` is the link it leaves by: the
+    /// link before it on the route is the answer, found by link id alone. Without an egress the
+    /// route ends here, and an unchecked route can start here: then the next link's source names
+    /// the port that a link reaches.
+    #[inline(always)]
+    fn packet_ingress<const SPRAY: bool>(
+        &self,
+        flow: &crate::FlowDescriptor,
         packet: PacketDescriptor,
         node: NodeId,
+        egress: Option<LinkId>,
     ) -> Result<Option<LinkId>, ExecutionError> {
-        if SPRAY {
-            if let Some(decoded) = self.spray_decoded_data_path(packet) {
-                let flow = self.flow(packet.flow)?;
-                let route = &decoded.links[..decoded.len as usize];
-                for (index, link_id) in route.iter().enumerate() {
-                    let remote_target = if let Some(next) = route.get(index + 1) {
-                        self.link(*next)?.source
-                    } else {
-                        flow.target
-                    };
-                    if remote_target == node {
-                        return Ok(Some(*link_id));
-                    }
-                }
-                return Ok(None);
-            }
+        let sprayed = if SPRAY {
+            self.spray_decoded_data_path(packet)
+        } else {
+            None
+        };
+        let (route, terminal) = match &sprayed {
+            Some(path) => (&path.links[..path.len as usize], flow.target),
+            None if packet.kind.is_data() => (&flow.route[..], flow.target),
+            None => (&flow.reverse_route[..], flow.source),
+        };
+        let mut position = match egress {
+            Some(link) => link_position(route, link),
+            None => route.len(),
+        };
+        if position == 0 || position == route.len() {
+            position = 1 + arrival_position(&self.image.links, route, terminal, node)?;
         }
-        self.packet_incoming_link_at(self.flow(packet.flow)?, packet.kind, node)
+        Ok(if position <= route.len() {
+            Some(route[position - 1])
+        } else {
+            None
+        })
     }
 
     #[inline(always)]
@@ -3597,92 +3795,10 @@ impl<'image> TransitionState<'image> {
             if let Some(decoded) = self.spray_decoded_data_path(packet) {
                 let flow = self.flow(packet.flow)?;
                 let route = &decoded.links[..decoded.len as usize];
-                let Some(index) = route.iter().position(|link| *link == egress) else {
-                    return Err(ExecutionError::FlowRouteMiss {
-                        flow: flow.id,
-                        node: self.link(egress)?.source,
-                    });
-                };
-                return self.route_target(flow, packet.kind, route.get(index + 1).copied());
+                return self.next_lp(flow, packet.kind, route, egress);
             }
         }
         self.packet_remote_target_for(packet, egress)
-    }
-
-    #[inline(always)]
-    fn packet_hop_at(
-        &self,
-        packet: PacketDescriptor,
-        node: NodeId,
-    ) -> Result<PacketHop<'image>, ExecutionError> {
-        let flow = self.flow(packet.flow)?;
-
-        let route = if packet.kind.is_data() {
-            &flow.route
-        } else {
-            &flow.reverse_route
-        };
-        // The next link's source names the logical port, even when a
-        // physical switch has multiple egress processes. Validated routes
-        // visit each physical switch once, so its predecessor is unique.
-        let mut incoming = None;
-        let mut links = route.iter();
-        while let Some(link_id) = links.next() {
-            let link = self.link(*link_id)?;
-            if link.source == node {
-                return Ok(PacketHop {
-                    flow,
-                    incoming,
-                    egress: Some(link),
-                    next: links.next().copied(),
-                });
-            }
-            incoming = Some(*link_id);
-        }
-        let terminal = if packet.kind.is_data() {
-            flow.target
-        } else {
-            flow.source
-        };
-        if terminal == node {
-            return Ok(PacketHop {
-                flow,
-                incoming,
-                egress: None,
-                next: None,
-            });
-        }
-        Err(ExecutionError::FlowRouteMiss {
-            flow: flow.id,
-            node,
-        })
-    }
-
-    #[inline(always)]
-    fn packet_incoming_link_at(
-        &self,
-        flow: &crate::FlowDescriptor,
-        kind: PacketKind,
-        node: NodeId,
-    ) -> Result<Option<LinkId>, ExecutionError> {
-        let route = if kind.is_data() {
-            &flow.route
-        } else {
-            &flow.reverse_route
-        };
-        for (index, link_id) in route.iter().enumerate() {
-            let remote_target = if let Some(next) = route.get(index + 1) {
-                self.link(*next)?.source
-            } else if kind.is_data() {
-                flow.target
-            } else {
-                flow.source
-            };
-            if remote_target == node {
-                return Ok(Some(*link_id));
-            }
-        }
-        Ok(None)
     }
 
     #[inline(always)]
@@ -3697,13 +3813,19 @@ impl<'image> TransitionState<'image> {
         } else {
             &flow.reverse_route
         };
-        let Some(index) = route.iter().position(|link| *link == egress) else {
-            return Err(ExecutionError::FlowRouteMiss {
-                flow: flow.id,
-                node: self.link(egress)?.source,
-            });
-        };
-        self.route_target(flow, packet.kind, route.get(index + 1).copied())
+        self.next_lp(flow, packet.kind, route, egress)
+    }
+
+    /// The LP behind `egress` on `route`: the source of the next link, or the packet's endpoint.
+    #[inline(always)]
+    fn next_lp(
+        &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        route: &[LinkId],
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        self.lp_behind(flow, kind, route, link_position(route, egress), egress)
     }
 
     #[inline]
@@ -3731,11 +3853,24 @@ impl<'image> TransitionState<'image> {
         residency::enter(&mut self.packets, packet, source_time_ns)
     }
 
+    /// The resident packet `payload` leaves its source at `time_ns`: records the time and reads the
+    /// descriptor in one lookup.
+    fn source_packet(
+        &mut self,
+        payload: PayloadId,
+        time_ns: u64,
+    ) -> Result<PacketDescriptor, ExecutionError> {
+        let Some(packet) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
+        packet.source_time_ns = Some(time_ns);
+        Ok(packet.descriptor)
+    }
+
     fn set_source_time(&mut self, payload: PayloadId, time_ns: u64) -> Result<(), ExecutionError> {
-        let packet = self
-            .packets
-            .get_mut(&payload)
-            .ok_or(ExecutionError::UnknownPacket(payload))?;
+        let Some(packet) = self.packets.get_mut(&payload) else {
+            return Err(ExecutionError::UnknownPacket(payload));
+        };
         packet.source_time_ns = Some(time_ns);
         Ok(())
     }
@@ -4213,6 +4348,14 @@ fn state_slot(
     }
 }
 
+fn invalid_slot(node: NodeDescriptor) -> ExecutionError {
+    ExecutionError::InvalidStateSlot {
+        node: node.id,
+        kind: node.kind,
+        state_slot: node.state_slot,
+    }
+}
+
 #[inline]
 fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
     match indexed_lookup(nodes, id.0, |node| node.id == id) {
@@ -4542,6 +4685,31 @@ fn route_position(
     }
 }
 
+/// The position of `link` on the route, or the route's length.
+#[inline(always)]
+fn link_position(route: &[LinkId], link: LinkId) -> usize {
+    let mut position = 0;
+    while position < route.len() && route[position] != link {
+        position += 1;
+    }
+    position
+}
+
+/// The first position of a sorted list whose flow is at least `flow`, or the list's length.
+fn sorted_position(ids: &[FlowId], flow: FlowId) -> usize {
+    let mut low = 0;
+    let mut high = ids.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if ids[middle].0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The newest path choice recorded for `payload` among the packets that left.
 fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> Option<u32> {
     let mut end = choices.len();
@@ -4555,10 +4723,121 @@ fn departed_choice(choices: &[crate::SprayPacketChoice], payload: PayloadId) -> 
     }
 }
 
+/// The position of the route's link that reaches `node`, or the route's length. A link reaches the
+/// port that the next link leaves, and the last one reaches the `terminal`.
+#[cold]
+#[inline(never)]
+fn arrival_position(
+    links: &[crate::LinkDescriptor],
+    route: &[LinkId],
+    terminal: NodeId,
+    node: NodeId,
+) -> Result<usize, ExecutionError> {
+    let mut unknown = None;
+    let mut position = 0;
+    while position < route.len() {
+        let reached = if position + 1 < route.len() {
+            let id = route[position + 1];
+            match indexed_lookup(links, id.0, |link| link.id == id) {
+                Some(link) => link.source,
+                None => {
+                    unknown = Some(id);
+                    break;
+                }
+            }
+        } else {
+            terminal
+        };
+        if reached == node {
+            break;
+        }
+        position += 1;
+    }
+    match unknown {
+        Some(id) => Err(ExecutionError::UnknownLink(id)),
+        None => Ok(position),
+    }
+}
+
+/// The generator at `position` and the host fields its tick writes.
+#[inline(always)]
+fn source_view<'a>(
+    state: &'a mut HostState,
+    packets: &'a PacketStore<ResidentPacket>,
+    position: usize,
+) -> SourceView<'a> {
+    SourceView {
+        generator: &mut state.generators[position],
+        next_payload_seq: &mut state.next_payload_seq,
+        sourced_packets: &mut state.sourced_packets,
+        pfc: &mut state.pfc,
+        selective: &mut state.roce_selective,
+        port: HostPort {
+            queue: &mut state.queue,
+            packets,
+            in_service: state.in_service,
+            tx_ready_pending: &mut state.tx_ready_pending,
+            next_origin_seq: &mut state.next_origin_seq,
+        },
+    }
+}
+
+/// The source that ticks among the owners of a flow. Even on unchecked duplicate flows, any compute
+/// stage takes precedence, then any DCQCN sender.
+#[inline(always)]
+fn tick_source(
+    owners: &[(FlowId, usize)],
+    generators: &[crate::FlowGeneratorState],
+    stages: &[Option<crate::CollectiveStage>],
+) -> TickSource {
+    let mut compute = false;
+    let mut dcqcn = false;
+    let mut i = 0;
+    while i < owners.len() {
+        let position = owners[i].1;
+        compute = compute || is_compute(stage_at(stages, position));
+        dcqcn = dcqcn || is_dcqcn(&generators[position].kind);
+        i += 1;
+    }
+    if compute {
+        TickSource::Compute
+    } else if dcqcn {
+        TickSource::Dcqcn
+    } else {
+        TickSource::Rate
+    }
+}
+
+#[inline(always)]
+fn is_compute(stage: Option<crate::CollectiveStage>) -> bool {
+    match stage {
+        Some(stage) => matches!(stage.role, crate::StageRole::Compute(_)),
+        None => false,
+    }
+}
+
+#[inline(always)]
+fn is_dcqcn(kind: &FlowGeneratorKind) -> bool {
+    matches!(kind, FlowGeneratorKind::Dcqcn(_))
+}
+
 /// The slot of the queue that feeds `link`, or the number of queues.
 fn egress_slot(queues: &[crate::SwitchQueueState], link: LinkId) -> usize {
     let mut slot = 0;
     while slot < queues.len() && queues[slot].egress_link != Some(link) {
+        slot += 1;
+    }
+    slot
+}
+
+/// The slot of the queue that feeds `link`, or the number of queues. Without a link it is the queue
+/// that takes the packets that end at the switch.
+fn port_slot(queues: &[crate::SwitchQueueState], link: Option<LinkId>) -> usize {
+    if let Some(link) = link {
+        return egress_slot(queues, link);
+    }
+    let mut slot = 0;
+    while slot < queues.len() && queues[slot].egress_link.is_some() {
         slot += 1;
     }
     slot
@@ -4802,10 +5081,6 @@ mod tests {
         assert!(
             source.contains("    #[inline(always)]\n    fn packet_remote_target_for("),
             "`packet_remote_target_for` must stay #[inline(always)]"
-        );
-        assert!(
-            source.contains("    #[inline(always)]\n    fn packet_hop_at("),
-            "`packet_hop_at` must stay #[inline(always)]"
         );
         let queue = include_str!("scalar/queue.rs");
         for sig in [

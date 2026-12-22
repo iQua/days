@@ -162,12 +162,16 @@ private theorem inactive :
   simp only [pfc.host.phase_one, lift, bind_ok, skip, uncurry]
   rfl
 
+/-- The caller's class lookup, already answered. -/
+def dataClass : core.ops.function.FnOnce U8 Unit (core.result.Result U8 ExecutionError) where
+  call_once p _ := ok (.Ok p)
+
 def Gated (s : Sender) : Prop :=
   s.before = stateRow asserted emptyIndex original sender ∧
   ∃ before step row out,
     TickPrefix (single original) 0#usize original tick sender true before controller none ∧
-    pfc.host.tick OrderedSet.ops PositionSet.ops PhysicalQueue.flows original.flow 0#usize
-      original pausedSender (some ⟨asserted, emptyIndex, none⟩) [source] =
+    pfc.host.tick OrderedSet.ops PositionSet.ops dataClass 0#usize
+      original pausedSender (some ⟨asserted, emptyIndex, none⟩) source.priority =
       ok (.Ok (some step), parked, some ⟨asserted, out, none⟩) ∧
     step.record tick parked pausedSender (some before) = ok row ∧
     row.bind traceRow = s.rows.head? ∧ Observed out parked pausedSender s.parked ∧
@@ -175,7 +179,7 @@ def Gated (s : Sender) : Prop :=
 
 private theorem gated : Gated captured.sender := by
   obtain ⟨before, dc, advance, result, t, out, pre, run, _, phase, _, effect, inv⟩ :=
-    tick_refines (flows := PhysicalQueue.flows) (image := [source]) (parent := tick)
+    tick_refines (data := dataClass) (key := source.priority) (parent := tick)
       laws ctrl initial start ⟨rfl, rfl, rfl⟩ (by simp [Host.activeAt, stages])
       rfl (by decide) rfl (fun _ due => False.elim ((Nat.not_lt_of_ge notDue) due)) true
   rw [inactive, ok.injEq, Prod.mk.injEq] at phase
@@ -263,7 +267,7 @@ def noChildren : EventProof.Children := alloc.vec.Vec.from [] (Nat.zero_le _)
 
 def Issued (s : Service) : Prop :=
   s.after.departed = 7 ∧ ∃ token seq out,
-    pfc.host.complete PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.flows
+    pfc.host.complete PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.kinds
       complete queue (some 101#u64) false 6#u64 (some (clearPort, none))
       [reply, data] [reverse, forward] = ok (.Ok token, none, true, 7#u64) ∧
     pfc.host.Completion.issue token complete (.Ok ()) 78#u64 noChildren = ok (.Ok (), seq, out) ∧
@@ -271,7 +275,7 @@ def Issued (s : Service) : Prop :=
 
 private theorem issued : Issued captured.service := by
   obtain ⟨reserved, busy, n, run, serving, count, issue⟩ :=
-    complete_refines (PhysicalQueue.model queue) chosen openPort complete
+    complete_refines (PhysicalQueue.model queue) chosen (Switch.classified chosen) openPort complete
       (some 101#u64) false 6#u64 78#u64 noChildren (.Ok ()) rfl
       (by simp [noChildren]; scalar_tac)
   have eq : HostRole.complete
@@ -293,16 +297,16 @@ private theorem issued : Issued captured.service := by
 
 def Selected (s : Service) : Prop :=
   ∃ remaining, ∃ picked serving : Option PayloadId,
-    pfc.host.ready PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.flows
-      ready.target 3#u64 queue none true (some (clearPort, none)) [reply, data] [reverse, forward] =
+    pfc.host.ready PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read PhysicalQueue.kinds
+      ready.target 3#u64 queue none true (some clearPort) none [reply, data] [reverse, forward] =
       ok (.Ok (picked.map fun id => (3#u64, id)), remaining, serving, s.after.pending,
-        some (clearPort, none)) ∧
+        none) ∧
     picked.map UScalar.val = s.after.busy ∧ serving.map UScalar.val = s.after.busy ∧
     remaining.val.map UScalar.val = s.after.queue
 
 private theorem selectedPacket : Selected captured.service := by
   obtain ⟨remaining, picked, serving, run, winner, busy, kept⟩ :=
-    ready_refines (PhysicalQueue.model queue) chosen openPort ready.target 3#u64 none true 79
+    ready_refines (PhysicalQueue.model queue) chosen (Switch.classified chosen) openPort ready.target 3#u64 none true 79
   have eq : HostRole.ready
       ⟨unpaused, [(reverse, reply), (forward, data)].map Switch.waiter,
         (none : Option PayloadId).map UScalar.val, true, 79⟩ =

@@ -108,6 +108,17 @@ def map : Step (btree.map.BTreeMap Key U64 Unit) := fun m step j => do
     | "get_mut" => do
       let (old, back) ← btree.map.BTreeMap.get_mut allocator (self Key) pairs pairs m k
       .ok (old, back (old.map fun _ => v))
+    | "or_default" => do
+      let (e, close) ← btree.map.BTreeMap.entry allocator pairs m k
+      let (old, back) ← btree.map.entry.Entry.or_default pairs ⟨.ok (word 0)⟩ allocator e
+      .ok (none, close (back (word (old.val ^^^ v.val))))
+    | "range" => do
+      let it ← btree.map.BTreeMap.range allocator pairs (self Key) pairs
+        ⟨core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound,
+          core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound⟩ m ⟨k⟩
+      let (first, _) ←
+        btree.map.Range.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next it
+      .ok (first.map (·.2), m)
     | "pop_last" => do
       let (last, m) ← btree.map.BTreeMap.pop_last allocator pairs m
       .ok (last.map (·.2), m)
@@ -165,6 +176,12 @@ def slice : Step Unit := fun _ step j => do
   let copy ← run what step (BoxSlice.Insts.CoreCloneClone.clone (copied U64) (copied Unit) boxed)
   let sorted ← run what step (core.slice.Slice.sort_unstable (words .U64) copy)
   equal what step (sorted.val.map (·.val)) (← nats (← item j 1))
+  let (joined, rest) ← run what step (alloc.vec.Vec.append Unit ⟨boxed⟩ ⟨sorted⟩)
+  equal what step (joined.val.map (·.val)) (← nats (← item j 2))
+  equal what step (rest.val.map (·.val)) (← nats (← item j 3))
+  let (first, back) ← run what step (core.option.Option.as_mut input.head?)
+  let written := (back (first.map fun x => word (x.val + 1))).map (·.val)
+  equal what step written (← maybe j 4)
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do
