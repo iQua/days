@@ -331,12 +331,10 @@ impl<V: Resident + Copy> PacketStore<V> {
         }
     }
 
-    /// Borrow the index once for a run of point reads. Small stores have no index.
-    pub(crate) fn indexed_reader<'a>(&'a self) -> Option<impl Fn(PayloadId) -> Option<&'a V>> {
-        match &self.0 {
-            Repr::Small(_) => None,
-            Repr::Large(slab) => Some(move |id: PayloadId| slab.get(id.0)),
-        }
+    /// Whether the packets live in a slab behind an index.
+    #[cfg(test)]
+    pub(crate) fn is_indexed(&self) -> bool {
+        matches!(self.0, Repr::Large(_))
     }
 
     #[inline]
@@ -475,9 +473,6 @@ mod tests {
                 3 => {
                     assert_eq!(store.get(&payload), model.get(&payload), "step {step}");
                     assert_eq!(store.contains_key(&payload), model.contains_key(&payload));
-                    if let Some(read) = store.indexed_reader() {
-                        assert_eq!(read(payload), model.get(&payload), "step {step}");
-                    }
                 }
                 _ => {
                     if let Some(packet) = store.get_mut(&payload) {
@@ -511,7 +506,7 @@ mod tests {
         assert!(store.remove(&PayloadId(12)).is_some());
         assert!(store.remove(&PayloadId(12)).is_none());
         assert!(matches!(store.0, Repr::Small(_)));
-        assert!(store.indexed_reader().is_none());
+        assert!(!store.is_indexed());
         let drained = store.into_sorted();
         assert_eq!(
             drained
@@ -581,18 +576,12 @@ mod tests {
                 payload: PayloadId(payload),
                 value: payload,
             });
-            assert_eq!(
-                store.indexed_reader().is_some(),
-                payload >= SMALL_LIMIT as u64
-            );
+            assert_eq!(store.is_indexed(), payload >= SMALL_LIMIT as u64);
         }
         for payload in 0..100_u64 {
             assert!(store.remove(&PayloadId(payload)).is_some());
-            if let Some(read) = store.indexed_reader() {
-                assert!(read(PayloadId(payload)).is_none());
-            }
         }
-        assert!(store.indexed_reader().is_none());
+        assert!(!store.is_indexed());
         assert!(
             matches!(&store.0, Repr::Small(list) if list.0.capacity() == 0),
             "an empty store holds no slab and no buffer"

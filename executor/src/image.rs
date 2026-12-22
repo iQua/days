@@ -809,16 +809,23 @@ impl HostPfcState {
 
     /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
     #[inline(always)]
+    #[allow(clippy::type_complexity, clippy::question_mark)] // Extract the explicit option branch.
     pub(crate) fn link_control_parts<const HPCC: bool>(
-        &self,
+        link: &Option<Box<Self>>,
     ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
-        let paused = &self.paused_by_controller;
-        match self.extra.as_deref() {
+        let link = match link {
+            None => return None,
+            Some(link) => link,
+        };
+        let paused = &link.paused_by_controller;
+        match &link.extra {
             None => Some((paused, None)),
-            Some(HostLinkExtra::Credit(credit)) => Some((paused, Some(*credit))),
-            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC => hpcc.link_pfc.then_some((paused, None)),
-            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some((paused, Some(*credit))),
-            _ => None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) => Some((paused, Some(*credit))),
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => Some((paused, None)),
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some((paused, Some(*credit))),
+                _ => None,
+            },
         }
     }
 
@@ -832,12 +839,14 @@ impl HostPfcState {
         &mut [BTreeSet<usize>; 8],
         Option<CreditEgressState>,
     )> {
-        let credit = match self.extra.as_deref() {
+        let credit = match &self.extra {
             None => None,
-            Some(HostLinkExtra::Credit(credit)) => Some(*credit),
-            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC && hpcc.link_pfc => None,
-            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some(*credit),
-            _ => return None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) => Some(*credit),
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => None,
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(*credit),
+                _ => return None,
+            },
         };
         Some((&self.paused_by_controller, &mut self.pause_parked, credit))
     }
@@ -882,8 +891,9 @@ pub struct PfcQueueState {
 }
 
 impl PfcQueueState {
+    #[allow(clippy::len_zero)] // The proofs model the length of a set.
     pub fn is_paused(&self, priority: usize) -> bool {
-        !self.paused_by_controller[priority].is_empty()
+        self.paused_by_controller[priority].len() != 0
     }
 }
 
@@ -2440,12 +2450,15 @@ mod tests {
     /// Service and completion read the link's flow control through different accessors.
     #[test]
     fn service_and_completion_read_the_same_link_control() {
-        fn gates<const HPCC: bool>(link: &mut HostPfcState) -> (bool, Option<CreditEgressState>) {
-            let completion = match link.link_control_parts::<HPCC>() {
+        fn gates<const HPCC: bool>(
+            port: &mut Option<Box<HostPfcState>>,
+        ) -> (bool, Option<CreditEgressState>) {
+            let completion = match HostPfcState::link_control_parts::<HPCC>(port) {
                 Some((_, Some(credit))) => (false, Some(credit)),
                 Some((_, None)) => (true, None),
                 None => (false, None),
             };
+            let link = port.as_mut().expect("the case has link control");
             let service = (
                 HostPfcState::paused_in::<HPCC>(&link.paused_by_controller, &link.extra).is_some(),
                 HostPfcState::credit_in_mut::<HPCC>(&mut link.extra).copied(),
@@ -2485,10 +2498,10 @@ mod tests {
                 (false, Some(credit)),
             ),
         ] {
-            let mut link = HostPfcState {
+            let mut link = Some(Box::new(HostPfcState {
                 extra: extra.map(Box::new),
                 ..HostPfcState::default()
-            };
+            }));
             assert_eq!(gates::<false>(&mut link), plain);
             assert_eq!(gates::<true>(&mut link), with_hpcc);
         }

@@ -1,7 +1,8 @@
-//! Switch egress event handlers shared by Scalar and CPU.
+//! Switch egress parent handlers shared by Scalar and CPU.
 
 use super::pfc::egress;
 use super::*;
+use crate::SwitchLinkControl;
 
 #[cfg(test)]
 mod tests;
@@ -10,122 +11,140 @@ impl TransitionState<'_> {
     pub(super) fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
+        let packet = self.packet(parent.payload)?;
         match packet.kind {
             PacketKind::Pfc(header) => {
                 #[cfg(feature = "viz")]
                 tap.pfc_received();
-                return self.switch_pfc_remote_arrival(node, event, header, children);
+                self.switch_pfc_remote_arrival(node, parent, header, children)
             }
             PacketKind::CreditReturn(header) => {
-                return self.switch_credit_return_arrival(node, event, header, children);
+                self.switch_credit_return_arrival(node, parent, header, children)
             }
-            _ => {}
-        }
-        let hop = self.packet_hop_at_mode::<SPRAY>(packet, node.id)?;
-        let egress_link = hop.egress.map(|link| link.id);
-        let rate_bps = hop.egress.map(|link| link.rate_bps);
-        let (state_slot, state) = self.switch_slot_and_state(node)?;
-        let (queue_id, queue_slot, queue_bytes, queue_has_pfc, sp_position) = {
-            let (queue_slot, queue) = state
-                .queues
-                .iter()
-                .enumerate()
-                .find(|(_, queue)| queue.egress_link == egress_link)
-                .ok_or(ExecutionError::MissingSwitchQueue {
-                    node: node.id,
-                    egress_link,
-                })?;
-            let sp_position = self.switch_sp_insertion_position(node, queue, packet.flow)?;
-            let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-            let queue_has_pfc = if crate::SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some()
-            {
-                let marked = self.switch_credit_remote_arrival::<HPCC, SPRAY>(
-                    node,
-                    event,
-                    queue_slot,
-                    sp_position,
-                    rate_bps,
-                    children,
-                )?;
+            _ => self.queued_arrival::<HPCC, SPRAY>(
+                node,
+                parent,
+                packet,
+                children,
                 #[cfg(feature = "viz")]
-                if marked {
-                    tap.mark();
-                }
-                let _ = marked;
-                return Ok(());
-            } else {
-                crate::SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc).is_some()
-            };
-            (
-                u64::try_from(queue_slot).unwrap_or(u64::MAX),
+                tap,
+            ),
+        }
+    }
+
+    /// The arrival of a packet that waits in a queue: data and feedback.
+    #[inline(always)]
+    fn queued_arrival<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        let (state_slot, queue_slot) = self.switch_port(node, parent.payload)?;
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        if SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
+            let marked = self.switch_credit_remote_arrival::<HPCC, SPRAY>(
+                node, parent, packet, state_slot, queue_slot, children,
+            )?;
+            #[cfg(feature = "viz")]
+            if marked {
+                tap.mark();
+            }
+            let _ = marked;
+            return Ok(());
+        }
+        let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
+        let admission =
+            self.decide_arrival::<HPCC, SPRAY>(node, parent, packet, state_slot, queue_slot)?;
+        self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+        #[cfg(feature = "viz")]
+        if admission.mark {
+            tap.mark();
+        }
+        let (pfc_plan, pfc_transition) = admission.update;
+        if egress::record(self, pfc_transition) {
+            self.observe_ramp(
+                parent,
+                state_slot,
                 queue_slot,
                 queue_bytes,
-                queue_has_pfc,
-                sp_position,
-            )
-        };
-        let incoming_link = if queue_has_pfc {
-            // An unchecked route can start at the switch.
-            match hop.incoming {
-                Some(link) => Some(link),
-                None => self.packet_incoming_link_mode::<SPRAY>(packet, node.id)?,
-            }
+                packet,
+                admission.choice,
+            );
+        }
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,
+            admission.mark,
+        )?;
+        if !admission.kept {
+            self.drop_arrival::<HPCC, SPRAY>(state_slot, queue_slot, packet)?;
+        }
+
+        self.publish_switch_children(
+            state_slot,
+            parent,
+            pfc_plan,
+            egress::Suffix::Wake(admission.token),
+            children,
+        )
+    }
+
+    /// The queue's decision on an arrival, and the packet's place in the queue when it is kept.
+    #[inline(always)]
+    fn decide_arrival<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        state_slot: usize,
+        queue_slot: usize,
+    ) -> Result<egress::Admission, ExecutionError> {
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        let queue_id = queue_slot as u64;
+        let (place, rate_bps) = self.arrival_place(node, queue, packet.flow)?;
+        let flow = self.flow(packet.flow)?;
+        let incoming_link = if SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.packet_ingress::<SPRAY>(flow, packet, node.id, queue.egress_link)?
         } else {
             None
         };
         let ecn_seed = self.image.seed;
-        let (admission, aqm_transition) = {
-            // We resolved this exact queue while reading its byte count.
-            let state = &mut self.switch_states[state_slot];
-            state.arrived_packets = state
-                .arrived_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
 
-            let queue = &mut state.queues[queue_slot];
-            let place = match &queue.scheduler {
-                SchedulerKind::Fifo
-                | SchedulerKind::DeficitRoundRobin(_)
-                | SchedulerKind::WeightedRoundRobin(_) => queue::Place::Tail,
-                SchedulerKind::StaticPriority { .. } => queue::Place::At(
-                    sp_position.ok_or(ExecutionError::InvalidSchedulerState(node.id))?,
-                ),
-                SchedulerKind::WeightedFairQueue(_) => queue::Place::Ranked,
-            };
-            let (sets, ingresses) =
-                match crate::SwitchLinkControl::pfc_in_mut::<HPCC>(&mut queue.pfc) {
-                    Some(pfc) => (
-                        Some(&pfc.paused_by_controller),
-                        pfc.ingresses.as_mut_slice(),
-                    ),
-                    None => (None, &mut [][..]),
-                };
-            let order = if queue_has_pfc {
-                PfcClassOrders::entry_mut(&mut self.switch_pfc_orders, state_slot, queue_slot)
-            } else {
-                None
-            };
-            let admission = queue::arrive(
-                event,
+        let state = &mut self.switch_states[state_slot];
+        state.arrived_packets = state
+            .arrived_packets
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        let queue = &mut state.queues[queue_slot];
+        let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
+        let mut unmonitored = [];
+        let admission = match SwitchLinkControl::pfc_in_mut::<HPCC>(&mut queue.pfc) {
+            None => queue::arrive(
+                parent,
                 queue_id,
                 packet,
-                hop.flow,
-                incoming_link,
+                flow,
+                None,
                 &queue.drop_mark,
                 queue.queue_capacity_packets,
                 ecn_seed,
                 egress::Buffer {
-                    ingresses,
-                    order,
-                    bytes: &mut self.switch_queue_bytes[state_slot][queue_slot],
+                    ingresses: &mut unmonitored,
+                    order: None::<&mut PfcClassOrder>,
+                    bytes,
                 },
                 egress::PortState {
-                    sets,
+                    sets: None::<&[BTreeSet<NodeId>; 8]>,
                     link: queue.egress_link,
                     busy: queue.in_service,
                 },
@@ -133,68 +152,109 @@ impl TransitionState<'_> {
                 &mut state.dropped_packets,
                 &mut queue.queue,
                 place,
-            )?;
-            if admission.kept {
-                if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                    let rate_bps =
-                        rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                    wfq::enqueue::<wfq::Exact>(
-                        wfq,
-                        &mut queue.queue,
-                        packet,
-                        event.key.time_ns,
-                        rate_bps,
-                        node.id,
-                    )?;
-                }
-            }
-            let aqm_transition = match (&queue.drop_mark, admission.choice) {
-                (crate::DropMarkPolicy::EcnRamp(policy), Some(action)) => Some((*policy, action)),
-                _ => None,
-            };
-            (admission, aqm_transition)
+            )?,
+            Some(pfc) => queue::arrive(
+                parent,
+                queue_id,
+                packet,
+                flow,
+                incoming_link,
+                &queue.drop_mark,
+                queue.queue_capacity_packets,
+                ecn_seed,
+                egress::Buffer {
+                    ingresses: &mut pfc.ingresses,
+                    order: PfcClassOrders::entry_mut(
+                        &mut self.switch_pfc_orders,
+                        state_slot,
+                        queue_slot,
+                    ),
+                    bytes,
+                },
+                egress::PortState {
+                    sets: Some(&pfc.paused_by_controller),
+                    link: queue.egress_link,
+                    busy: queue.in_service,
+                },
+                &mut queue.tx_ready_pending,
+                &mut state.dropped_packets,
+                &mut queue.queue,
+                place,
+            )?,
         };
-        #[cfg(debug_assertions)]
         if admission.kept {
-            self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+            rank(queue, packet, parent.key.time_ns, rate_bps, node.id)?;
         }
-        #[cfg(feature = "viz")]
-        if admission.mark {
-            tap.mark();
-        }
-        let (pfc_plan, pfc_transition) = admission.update;
-        if egress::record(self, pfc_transition) {
-            if let Some((policy, action)) = aqm_transition {
-                self.aqm_transitions.push(queue::aqm_record(
-                    event,
-                    queue_id,
-                    queue_bytes,
-                    packet,
-                    policy,
-                    action,
-                ));
-            }
-        }
+        Ok(admission)
+    }
 
-        record::decided(self, node.id, event, packet, admission.kept, admission.mark)?;
-        if !admission.kept {
-            if HPCC
-                && self.switch_states[state_slot].queues[queue_slot]
-                    .int_state()
-                    .is_some()
-            {
-                self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
+    /// Where an admitted packet of `flow` joins the queue, and the rate of the port, which only a
+    /// WFQ clock reads (zero for the other disciplines).
+    #[inline(always)]
+    fn arrival_place(
+        &self,
+        node: NodeDescriptor,
+        queue: &crate::SwitchQueueState,
+        flow: FlowId,
+    ) -> Result<(queue::Place, u64), ExecutionError> {
+        match &queue.scheduler {
+            SchedulerKind::Fifo
+            | SchedulerKind::DeficitRoundRobin(_)
+            | SchedulerKind::WeightedRoundRobin(_) => Ok((queue::Place::Tail, 0)),
+            SchedulerKind::StaticPriority { priorities } => {
+                let position = self.switch_sp_insertion_position(node, queue, priorities, flow)?;
+                Ok((queue::Place::At(position), 0))
             }
-            self.mark_terminal_mode::<SPRAY>(event.payload)?;
+            SchedulerKind::WeightedFairQueue(_) => match queue.egress_link {
+                Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),
+                None => Err(ExecutionError::InvalidSchedulerState(node.id)),
+            },
         }
+    }
 
-        self.publish_switch_children(
-            state_slot,
-            event,
-            pfc_plan,
-            egress::Suffix::Wake(admission.token),
-            children,
-        )
+    /// Full observation only: records an ECN ramp's decision. The PFC monitor's veto comes before the
+    /// ramp and leaves no record.
+    #[cold]
+    #[inline(never)]
+    fn observe_ramp(
+        &mut self,
+        parent: Event,
+        state_slot: usize,
+        queue_slot: usize,
+        queue_bytes: u64,
+        packet: PacketDescriptor,
+        choice: Option<QueueAdmissionAction>,
+    ) {
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        if let (crate::DropMarkPolicy::EcnRamp(policy), Some(action)) = (&queue.drop_mark, choice) {
+            let row = queue::aqm_record(
+                parent,
+                queue_slot as u64,
+                queue_bytes,
+                packet,
+                *policy,
+                action,
+            );
+            self.aqm_transitions.push(row);
+        }
+    }
+
+    /// A dropped packet leaves the network here, with its INT prefix under HPCC.
+    #[inline(always)]
+    fn drop_arrival<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        state_slot: usize,
+        queue_slot: usize,
+        packet: PacketDescriptor,
+    ) -> Result<(), ExecutionError> {
+        if HPCC
+            && self.switch_states[state_slot].queues[queue_slot]
+                .int_state()
+                .is_some()
+        {
+            self.switch_hpcc_drop(state_slot, queue_slot, packet)?;
+        }
+        self.mark_terminal_mode::<SPRAY>(packet.id)
     }
 
     /// Keep the PFC handler out of line. Inlining it into `dispatch` increases the instruction
@@ -203,142 +263,126 @@ impl TransitionState<'_> {
     fn switch_pfc_remote_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         header: crate::PfcHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let (state_slot, _) = self.switch_slot_and_state(node)?;
-        pfc::reception::switch(self, state_slot, node, event, header, children)
+        pfc::reception::switch(self, state_slot, node, parent, header, children)
     }
 
-    /// Credit arrival continues with the queue and insertion position already resolved.
+    /// Arrival at a credit-controlled queue. It reports a congestion mark.
     #[cold]
     #[inline(never)]
     fn switch_credit_remote_arrival<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
+        packet: PacketDescriptor,
+        state_slot: usize,
         queue_slot: usize,
-        sp_position: Option<usize>,
-        rate_bps: Option<u64>,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        let state_slot = self.local_state_slot(node)?;
-        let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-        let incoming_link = self.packet_incoming_link_mode::<SPRAY>(packet, node.id)?;
-        let ecn_seed = self.image.seed;
-        let (admission, aqm_transition) = {
-            let state = &mut self.switch_states[state_slot];
-            state.arrived_packets = state
-                .arrived_packets
-                .checked_add(1)
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            let queue = &mut state.queues[queue_slot];
-            let queue_len = u64::try_from(queue.queue.len()).unwrap_or(u64::MAX);
-            let action = queue::decide(
-                &queue.drop_mark,
-                queue.queue_capacity_packets,
-                queue_len,
+        let (action, admission) =
+            self.admit_credit::<HPCC, SPRAY>(node, parent, packet, state_slot, queue_slot)?;
+        self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+        if self.observation_mode == ObservationMode::Full {
+            self.observe_ramp(
+                parent,
+                state_slot,
+                queue_slot,
                 queue_bytes,
                 packet,
-                ecn_seed,
-                event,
-                queue_id,
-            )?;
-            let aqm_transition = match &queue.drop_mark {
-                crate::DropMarkPolicy::EcnRamp(policy) => Some((*policy, action)),
-                crate::DropMarkPolicy::TailDrop => None,
-            };
-            let Some(control) = crate::SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc)
-            else {
-                return Err(ExecutionError::InvalidSchedulerState(node.id));
-            };
-            let admission = credit::arrive(
-                event,
-                packet,
-                action,
-                incoming_link,
-                &mut control.ingresses,
-                control.egress,
-                queue.egress_link.is_some(),
-                queue.in_service,
-                &mut queue.tx_ready_pending,
-                &mut state.dropped_packets,
-                &mut self.switch_queue_bytes[state_slot][queue_slot],
-                &mut || {
-                    match &mut queue.scheduler {
-                        SchedulerKind::Fifo
-                        | SchedulerKind::DeficitRoundRobin(_)
-                        | SchedulerKind::WeightedRoundRobin(_) => {
-                            queue.queue.push_back(event.payload)
-                        }
-                        SchedulerKind::StaticPriority { .. } => {
-                            queue.queue.insert(
-                                sp_position
-                                    .ok_or(ExecutionError::InvalidSchedulerState(node.id))?,
-                                event.payload,
-                            );
-                        }
-                        SchedulerKind::WeightedFairQueue(wfq) => {
-                            let rate =
-                                rate_bps.ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-                            wfq::enqueue::<wfq::Exact>(
-                                wfq,
-                                &mut queue.queue,
-                                packet,
-                                event.key.time_ns,
-                                rate,
-                                node.id,
-                            )?;
-                        }
-                    }
-                    Ok(queue.queue.len() == 1)
-                },
-            )?;
-            (admission, aqm_transition)
-        };
-        #[cfg(debug_assertions)]
-        if admission.kept {
-            self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+                Some(action),
+            );
         }
-        if self.observation_mode == ObservationMode::Full {
-            if let Some((policy, action)) = aqm_transition {
-                self.aqm_transitions.push(queue::aqm_record(
-                    event,
-                    queue_id,
-                    queue_bytes,
-                    packet,
-                    policy,
-                    action,
-                ));
-            }
-        }
-        record::decided(self, node.id, event, packet, admission.kept, admission.mark)?;
+        record::decided(
+            self,
+            node.id,
+            parent,
+            packet,
+            admission.kept,
+            admission.mark,
+        )?;
         if !admission.kept {
-            if HPCC
-                && self.switch_states[state_slot].queues[queue_slot]
-                    .int_state()
-                    .is_some()
-            {
-                let egress_link = self.switch_states[state_slot].queues[queue_slot].egress_link;
-                self.switch_hpcc_drop(state_slot, queue_slot, packet, egress_link)?;
-            }
-            self.mark_terminal_mode::<SPRAY>(event.payload)?;
+            self.drop_arrival::<HPCC, SPRAY>(state_slot, queue_slot, packet)?;
         }
         match admission.wake {
             credit::Wake::None => {}
-            credit::Wake::Direct => egress::Suffix::Wake(Some(event.payload)).emit(
-                event,
+            credit::Wake::Direct => egress::Suffix::Wake(Some(parent.payload)).emit(
+                parent,
                 &mut self.switch_states[state_slot].next_origin_seq,
                 children,
             )?,
             credit::Wake::Select => {
-                self.switch_credit_claim_and_emit(node, event, queue_slot, children)?;
+                self.switch_credit_claim_and_emit(node, parent, state_slot, queue_slot, children)?;
             }
         }
         Ok(admission.mark)
+    }
+
+    /// The queue's decision on an arrival under credits, and the packet's place in the queue when it
+    /// is kept.
+    #[inline(always)]
+    fn admit_credit<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        state_slot: usize,
+        queue_slot: usize,
+    ) -> Result<(QueueAdmissionAction, credit::Admission), ExecutionError> {
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
+        let (place, rate_bps) = self.arrival_place(node, queue, packet.flow)?;
+        let flow = self.flow(packet.flow)?;
+        let incoming_link =
+            self.packet_ingress::<SPRAY>(flow, packet, node.id, queue.egress_link)?;
+        let ecn_seed = self.image.seed;
+
+        let state = &mut self.switch_states[state_slot];
+        state.arrived_packets = state
+            .arrived_packets
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        let queue = &mut state.queues[queue_slot];
+        let action = queue::decide(
+            &queue.drop_mark,
+            queue.queue_capacity_packets,
+            queue::Waiting::count(&queue.queue),
+            queue_bytes,
+            packet,
+            ecn_seed,
+            parent,
+            queue_slot as u64,
+        )?;
+        let single = match action {
+            QueueAdmissionAction::Drop => false,
+            QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark => {
+                let now = parent.key.time_ns;
+                join(queue, place, packet, now, rate_bps, node.id)?;
+                queue::Waiting::count(&queue.queue) == 1
+            }
+        };
+        let Some(control) = SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc) else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        let admission = credit::arrive(
+            parent,
+            packet,
+            action,
+            incoming_link,
+            &mut control.ingresses,
+            control.egress,
+            queue.egress_link.is_some(),
+            queue.in_service,
+            &mut queue.tx_ready_pending,
+            &mut state.dropped_packets,
+            &mut self.switch_queue_bytes[state_slot][queue_slot],
+            single,
+        )?;
+        Ok((action, admission))
     }
 
     /// Hop-by-hop credit return arriving at a switch egress LP. Kept out of line so
@@ -348,42 +392,32 @@ impl TransitionState<'_> {
     fn switch_credit_return_arrival(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         header: crate::CreditReturnHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if header.credits == 0 {
             return Err(ExecutionError::InvalidSchedulerState(node.id));
         }
-        let (queue_slot, may_schedule) = {
-            let state = self.switch_state_mut(node)?;
-            let (queue_id, queue) = state
-                .queues
-                .iter_mut()
-                .enumerate()
-                .find(|(_, queue)| queue.egress_link == Some(header.controlled_link))
-                .ok_or(ExecutionError::MissingSwitchQueue {
-                    node: node.id,
-                    egress_link: Some(header.controlled_link),
-                })?;
-            let link = queue
-                .egress_link
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            let egress = queue
-                .credit_state_mut()
-                .and_then(|credit| credit.egress.as_mut())
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            credit::refund(node.id, link, egress, header)?;
-            (
-                queue_id,
-                queue.in_service.is_none() && !queue.tx_ready_pending && !queue.queue.is_empty(),
-            )
-        };
-        self.mark_terminal(event.payload)?;
-        if may_schedule {
-            self.switch_credit_claim_and_emit(node, event, queue_slot, children)?;
+        let state_slot = self.local_state_slot(node)?;
+        let queues = &mut self.switch_states[state_slot].queues;
+        let queue_slot = egress_slot(queues, header.controlled_link);
+        if queue_slot >= queues.len() {
+            return Err(ExecutionError::MissingSwitchQueue {
+                node: node.id,
+                egress_link: Some(header.controlled_link),
+            });
         }
-        Ok(())
+        let queue = &mut queues[queue_slot];
+        let Some(credit) = queue.credit_state_mut() else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        let Some(egress) = &mut credit.egress else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        credit::refund(node.id, header.controlled_link, egress, header)?;
+        self.mark_terminal(parent.payload)?;
+        self.switch_credit_claim_and_emit(node, parent, state_slot, queue_slot, children)
     }
 
     /// Returns the payload of the next packet a credit-controlled switch queue can serve right
@@ -406,34 +440,36 @@ impl TransitionState<'_> {
         )
     }
 
-    /// Claims a `TxReady` on a credit-controlled switch queue when it has an eligible packet and
-    /// emits it. Kept cold and out of line so non-credit `switch_remote_arrival` pays nothing.
+    /// Claims a `TxReady` on an idle credit-controlled switch queue that has none pending, when it
+    /// has an eligible packet, and emits it. Kept cold and out of line so non-credit `switch_remote_arrival` pays nothing.
     #[cold]
     #[inline(never)]
     fn switch_credit_claim_and_emit(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
+        state_slot: usize,
         queue_slot: usize,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let payload = {
-            let queue = &self.switch_state(node)?.queues[queue_slot];
-            let credit = queue
-                .credit_state()
-                .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
-            self.switch_credit_next_eligible(node, queue, credit)?
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        if queue.in_service.is_some() || queue.tx_ready_pending {
+            return Ok(());
+        }
+        let Some(credit) = queue.credit_state() else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
         };
-        let state = self.switch_state_mut(node)?;
+        let next = self.switch_credit_next_eligible(node, queue, credit)?;
+        let state = &mut self.switch_states[state_slot];
         let queue = &mut state.queues[queue_slot];
-        let claimed = credit::claim(payload, queue.in_service, &mut queue.tx_ready_pending);
-        egress::Suffix::Wake(claimed).emit(event, &mut state.next_origin_seq, children)
+        let claimed = credit::claim(next, queue.in_service, &mut queue.tx_ready_pending);
+        egress::Suffix::Wake(claimed).emit(parent, &mut state.next_origin_seq, children)
     }
 
     /// The queue position and payload of the first queued packet whose PFC class `pfc` does not
     /// pause, with the number of queued entries read to find it.
     ///
-    /// This is the packet the eligible-packet plan's position zero names. With no class paused it
+    /// This is position zero of the eligible packets. With no class paused it
     /// is the head, and nothing is read. A FIFO queue with a paused class keeps a
     /// `PfcClassOrder`, which answers without reading the queue. Static priority and WFQ insert
     /// by rank, so queue order is not arrival order there; their search reads from the head up to
@@ -488,237 +524,114 @@ impl TransitionState<'_> {
     pub(super) fn switch_tx_ready<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if image_has_hpcc(self.image) {
-            self.switch_tx_ready_with::<true, SPRAY>(node, event, children, None)
+            self.switch_tx_ready_with::<true, SPRAY>(node, parent, children, None)
         } else {
-            self.switch_tx_ready_with::<false, SPRAY>(node, event, children, None)
+            self.switch_tx_ready_with::<false, SPRAY>(node, parent, children, None)
         }
     }
 
     pub(super) fn switch_tx_ready_with<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        // A delayed imported wakeup may fire after delivery and ACK.
-        let wakeup = self.packets.get(&event.payload);
-        let hop = wakeup
-            .map(|packet| self.packet_hop_at_mode::<SPRAY>(packet.descriptor, node.id))
-            .transpose()?;
-        let egress_link = match &hop {
-            Some(hop) => hop.egress.map(|link| link.id),
-            None => crate::validate::event_egress(self.image, &event),
-        };
-        let Some(egress_link) = egress_link else {
+        // The wakeup names the port, not the packet to serve: a resume or a priority change can
+        // select a different one.
+        let (state_slot, queue_slot) = self.switch_port(node, parent.payload)?;
+        let queue = &self.switch_states[state_slot].queues[queue_slot];
+        let Some(egress_link) = queue.egress_link else {
             return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
                 egress_link: None,
             });
         };
-
-        let (state_slot, state) = self.switch_slot_and_state(node)?;
-        let mut probed_entries = None;
-        let (queue_slot, plan) = {
-            let (queue_slot, queue) = state
-                .queues
-                .iter()
-                .enumerate()
-                .find(|(_, queue)| queue.egress_link == Some(egress_link))
-                .ok_or(ExecutionError::MissingSwitchQueue {
-                    node: node.id,
-                    egress_link: Some(egress_link),
-                })?;
-            // A resume or a priority change can select a different packet.
-            let selected = |payload| match wakeup {
-                Some(packet) if payload == event.payload => Ok(packet.descriptor),
-                _ => self.packet(payload),
-            };
-            let pfc_state = crate::SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc);
-            let plan = if queue_serves_head::<HPCC>(queue) {
-                SwitchServicePlan::Head(queue.queue.front().copied().map(selected).transpose()?)
-            } else if let Some(pfc) = pfc_state.filter(|_| scheduler_serves_head(&queue.scheduler))
-            {
-                // The discipline serves position zero of the eligible packets: the first queued
-                // packet whose class is not paused. Only that packet is read.
-                let (first, reads) =
-                    self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
-                let selection = pfc::order::selected(first, selected, |packet| {
-                    if let Some(hop) = &hop {
-                        if packet.id == event.payload && hop.incoming.is_some() {
-                            return Ok((hop.flow, hop.incoming));
-                        }
-                    }
-                    let flow = self.flow(packet.flow)?;
-                    let incoming = if SPRAY {
-                        self.packet_incoming_link_mode::<true>(packet, node.id)?
-                    } else {
-                        self.packet_incoming_link_at(flow, packet.kind, node.id)?
-                    };
-                    Ok((flow, incoming))
-                })?;
-                probed_entries = Some((
-                    reads + usize::from(selection.is_some()),
-                    selection.map(|selection| selection.position),
-                ));
-                SwitchServicePlan::PfcFirst(selection)
-            } else if crate::SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
-                return self.switch_credit_tx_ready::<HPCC, SPRAY>(
-                    node,
-                    event,
-                    children,
-                    hpcc_outbound,
-                );
-            } else {
-                if pfc_state.is_some() {
-                    probed_entries = Some((queue.queue.len(), None));
-                }
-                if SPRAY {
-                    SwitchServicePlan::Eligible(pfc::order::candidates_by_packet(
-                        &queue.queue,
-                        pfc_state.map(|s| &s.paused_by_controller),
-                        |id| self.packet(id),
-                        |flow| self.flow(flow),
-                        |pkt| self.packet_incoming_link_mode::<true>(pkt, node.id),
-                    )?)
-                } else {
-                    SwitchServicePlan::Eligible(pfc::order::candidates(
-                        &queue.queue,
-                        pfc_state.map(|s| &s.paused_by_controller),
-                        |id| self.packet(id),
-                        |flow| self.flow(flow),
-                        |flow, kind| self.packet_incoming_link_at(flow, kind, node.id),
-                    )?)
-                }
-            };
-            (queue_slot, plan)
+        let port = SwitchPort {
+            state_slot,
+            queue_slot,
+            egress_link,
         };
-        if let Some((entries, served)) = probed_entries {
-            self.pfc_service_probe.note_decision(entries, served);
+        if SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
+            return self.switch_credit_tx_ready::<HPCC, SPRAY>(
+                node,
+                parent,
+                port,
+                children,
+                hpcc_outbound,
+            );
         }
-        let (payload, selected_packet, pfc_plan, pfc_transition, scheduler_transition) = {
-            // The plan above checked the slot. Borrow packets separately so DRR
-            // can distinguish a drained class from one with only paused waiters.
-            let state = &mut self.switch_states[state_slot];
-            let queue = &mut state.queues[queue_slot];
-            egress::claim(
-                event,
-                egress_link,
-                queue.in_service,
-                &mut queue.tx_ready_pending,
-            )?;
-            let queue_id = queue_slot as u64;
-            let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
-            // Both PFC plans build this view in the service hot path.
-            let buffer = {
-                let monitor = (&mut queue.pfc, &mut self.switch_pfc_orders);
-                #[inline(always)]
-                move |bytes| {
-                    let (control, orders) = monitor;
-                    let ingresses = match crate::SwitchLinkControl::pfc_in_mut::<HPCC>(control) {
-                        Some(pfc) => pfc.ingresses.as_mut_slice(),
-                        None => &mut [][..],
-                    };
-                    egress::Buffer {
-                        ingresses,
-                        order: PfcClassOrders::entry_mut(orders, state_slot, queue_slot),
-                        bytes,
-                    }
-                }
-            };
-            match &plan {
-                SwitchServicePlan::Head(head) => {
-                    // Position zero of a queue whose every packet is eligible. The selection,
-                    // the removal and the state updates here are exactly what the
-                    // eligible-packet path computes; no PFC monitor and no round-robin
-                    // discipline is present, so both transition records are `None`.
-                    let Some(packet) = *head else {
-                        return Ok(());
-                    };
-                    let scheduler = &queue.scheduler;
-                    let payload = queue::head(
-                        node.id,
-                        &mut queue.queue,
-                        &mut queue.in_service,
-                        bytes,
-                        packet.size_bytes,
-                        #[inline(always)]
-                        |payload| {
-                            if let SchedulerKind::WeightedFairQueue(wfq) = scheduler {
-                                wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    (payload, packet, None, None, None)
-                }
-                SwitchServicePlan::PfcFirst(selection) => {
-                    // What the eligible-packet path computes for a head-serving discipline:
-                    // `scheduler_select_position` answers position zero of the eligible packets
-                    // without touching the scheduler, and the scheduler record is `None`.
-                    let Some(selection) = *selection else {
-                        return Ok(());
-                    };
-                    let (payload, (plan, transition)) = egress::start(
-                        event,
-                        queue_id,
-                        selection,
-                        buffer(bytes),
-                        &mut queue.queue,
-                        &mut queue.in_service,
-                        #[inline(always)]
-                        |_, payload| {
-                            if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
-                                wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    (payload, selection.packet, plan, transition, None)
-                }
-                SwitchServicePlan::Eligible(eligible) => {
-                    let Some(service) = round_robin::serve(
-                        event,
-                        queue_id,
-                        &mut queue.scheduler,
-                        eligible,
-                        buffer(bytes),
-                        &mut queue.queue,
-                        &mut queue.in_service,
-                        |id| self.packets.get(&id).map(|packet| packet.descriptor.flow),
-                        self.observation_mode == ObservationMode::Full,
-                    )?
-                    else {
-                        return Ok(());
-                    };
-                    let (plan, transition) = service.update;
-                    (
-                        service.payload,
-                        service.packet,
-                        plan,
-                        transition,
-                        service.row,
-                    )
-                }
-            }
+        let Some(ServedPacket {
+            packet,
+            target,
+            update: (pfc_plan, pfc_transition),
+            row,
+        }) = self.serve::<HPCC, SPRAY>(node, parent, port)?
+        else {
+            return Ok(());
         };
-
-        #[cfg(debug_assertions)]
         self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        let suffix = self.launch::<HPCC>(node, parent, port, packet, target, hpcc_outbound)?;
+        self.publish_switch_children(state_slot, parent, pfc_plan, suffix, children)
+    }
 
-        if egress::record(self, pfc_transition) {
-            self.mechanism_transitions.extend(scheduler_transition);
-            self.observe_service_start(node, queue_slot, event.key, &selected_packet)?;
+    /// Moves the packet that the port may serve now, if there is one, from the queue to the wire.
+    #[inline(always)]
+    fn serve<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        port: SwitchPort,
+    ) -> Result<Option<ServedPacket>, ExecutionError> {
+        let queue = &self.switch_states[port.state_slot].queues[port.queue_slot];
+        if !scheduler_serves_head(&queue.scheduler) {
+            self.serve_round_robin::<HPCC, SPRAY>(node, parent, port)
+        } else if SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc).is_some() {
+            self.serve_first::<HPCC, SPRAY>(node, parent, port)
+        } else {
+            self.serve_head::<SPRAY>(parent, port)
         }
+    }
 
-        let link = match hop.as_ref().and_then(|hop| hop.egress) {
-            Some(link) => link,
-            None => self.link(egress_link)?,
-        };
+    /// Records a service: the PFC threshold it crossed, the round-robin choice, and the packet with
+    /// its completion time.
+    #[inline(always)]
+    fn observe_service(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        queue_slot: usize,
+        packet: &PacketDescriptor,
+        pfc_transition: Option<crate::PfcThresholdTransitionRecord>,
+        row: Option<crate::MechanismTransitionRecord>,
+    ) -> Result<(), ExecutionError> {
+        if egress::record(self, pfc_transition) {
+            if let Some(row) = row {
+                self.mechanism_transitions.push(row);
+            }
+            self.observe_service_start(node, queue_slot, parent.key, packet)?;
+        }
+        Ok(())
+    }
+
+    /// The completion of the packet on the wire and its arrival at `target`, by the port's rate and
+    /// delay. Under HPCC the packet takes the port's telemetry with it.
+    #[inline(always)]
+    fn launch<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        port: SwitchPort,
+        packet: PacketDescriptor,
+        target: Result<NodeId, ExecutionError>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<egress::Suffix, ExecutionError> {
+        let link = self.link(port.egress_link)?;
         if link.source != node.id {
             return Err(ExecutionError::LinkSourceMismatch {
                 link: link.id,
@@ -726,51 +639,215 @@ impl TransitionState<'_> {
                 actual_source: link.source,
             });
         }
-        self.start_transmission(node.id, payload)?;
-        let arrival_time_ns =
-            link.arrival_time_ns(event.key.time_ns, selected_packet.size_bytes)?;
-        let departure_time_ns = arrival_time_ns
+        let delivery = link.arrival_time_ns(parent.key.time_ns, packet.size_bytes)?;
+        let departure = delivery
             .checked_sub(link.propagation_ns)
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
-
-        // This lookup reads only the immutable route. Consume its result
-        // after committing the control and completion children.
-        let target = match &hop {
-            Some(hop) if payload == event.payload => {
-                self.route_target(hop.flow, selected_packet.kind, hop.next)
-            }
-            _ => self.packet_remote_target_for_mode::<SPRAY>(selected_packet, link.id),
-        };
         if HPCC
-            && self.switch_states[state_slot].queues[queue_slot]
+            && self.switch_states[port.state_slot].queues[port.queue_slot]
                 .int_state()
                 .is_some()
         {
-            if let Ok(target_id) = target {
+            if let Ok(target) = target {
                 self.switch_hpcc_dequeue(
                     node.id,
-                    state_slot,
-                    queue_slot,
-                    target_id,
-                    selected_packet,
-                    egress_link,
-                    event.key.time_ns,
+                    port,
+                    target,
+                    packet,
+                    parent.key.time_ns,
                     hpcc_outbound,
                 )?;
             }
         }
-        self.publish_switch_children(
-            state_slot,
-            event,
-            pfc_plan,
-            egress::Suffix::Service {
-                payload,
-                departure: departure_time_ns,
-                delivery: arrival_time_ns,
-                target,
+        Ok(egress::Suffix::Service {
+            payload: packet.id,
+            departure,
+            delivery,
+            target,
+        })
+    }
+
+    /// Serves the head of a queue without a PFC monitor or credits, under a discipline that keeps
+    /// its service order in the queue itself. Every packet there is eligible, so only the head is
+    /// read.
+    #[inline(always)]
+    fn serve_head<const SPRAY: bool>(
+        &mut self,
+        parent: Event,
+        port: SwitchPort,
+    ) -> Result<Option<ServedPacket>, ExecutionError> {
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        egress::claim(
+            parent,
+            port.egress_link,
+            queue.in_service,
+            &mut queue.tx_ready_pending,
+        )?;
+        let Some(head) = pfc::host::Queue::head(&queue.queue) else {
+            return Ok(None);
+        };
+        let packet = residency::start(&mut self.packets, parent.target, head)?;
+        let scheduler = &queue.scheduler;
+        queue::head(
+            parent.target,
+            &mut queue.queue,
+            &mut queue.in_service,
+            &mut self.switch_queue_bytes[port.state_slot][port.queue_slot],
+            packet.size_bytes,
+            #[inline(always)]
+            |payload| wfq_selected(scheduler, payload, parent.target),
+        )?;
+        let step = self.packet_step::<SPRAY>(packet, port.egress_link)?;
+        Ok(Some(ServedPacket {
+            packet,
+            target: step.target,
+            update: (None, None),
+            row: None,
+        }))
+    }
+
+    /// Serves the first packet whose class is not paused: position zero of the eligible packets,
+    /// which the head-serving disciplines select. Only that packet is read.
+    #[inline(always)]
+    fn serve_first<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        port: SwitchPort,
+    ) -> Result<Option<ServedPacket>, ExecutionError> {
+        let queue = &self.switch_states[port.state_slot].queues[port.queue_slot];
+        let Some(pfc) = SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc) else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        let (first, reads) =
+            self.pfc_first_eligible(node, port.state_slot, port.queue_slot, queue, pfc)?;
+        self.pfc_service_probe.note_first(first, reads);
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        egress::claim(
+            parent,
+            port.egress_link,
+            queue.in_service,
+            &mut queue.tx_ready_pending,
+        )?;
+        let Some((position, payload)) = first else {
+            return Ok(None);
+        };
+        let packet = residency::start(&mut self.packets, parent.target, payload)?;
+        let step = self.packet_step::<SPRAY>(packet, port.egress_link)?;
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        let Some(pfc) = SwitchLinkControl::pfc_in_mut::<HPCC>(&mut queue.pfc) else {
+            return Err(ExecutionError::InvalidSchedulerState(node.id));
+        };
+        let scheduler = &queue.scheduler;
+        let (_, update) = egress::start(
+            parent,
+            port.queue_slot as u64,
+            PfcSelection {
+                position,
+                packet,
+                priority: step.class,
+                incoming_link: step.incoming,
             },
-            children,
-        )
+            egress::Buffer {
+                ingresses: &mut pfc.ingresses,
+                order: PfcClassOrders::entry_mut(
+                    &mut self.switch_pfc_orders,
+                    port.state_slot,
+                    port.queue_slot,
+                ),
+                bytes: &mut self.switch_queue_bytes[port.state_slot][port.queue_slot],
+            },
+            &mut queue.queue,
+            &mut queue.in_service,
+            #[inline(always)]
+            |_, payload| wfq_selected(scheduler, payload, parent.target),
+        )?;
+        Ok(Some(ServedPacket {
+            packet,
+            target: step.target,
+            update,
+            row: None,
+        }))
+    }
+
+    /// Serves the packet that a round-robin discipline selects over all eligible packets. Only the
+    /// winner's route is read.
+    #[inline(always)]
+    fn serve_round_robin<const HPCC: bool, const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        port: SwitchPort,
+    ) -> Result<Option<ServedPacket>, ExecutionError> {
+        let eligible = self.eligible_packets::<HPCC>(port)?;
+        let full = self.observation_mode == ObservationMode::Full;
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        egress::claim(
+            parent,
+            port.egress_link,
+            queue.in_service,
+            &mut queue.tx_ready_pending,
+        )?;
+        let Some(choice) =
+            round_robin::choose(&mut queue.scheduler, &eligible.packets, node.id, full)?
+        else {
+            return Ok(None);
+        };
+        let step = self.packet_step::<SPRAY>(eligible.packets[choice.rank], port.egress_link)?;
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        // DRR distinguishes a drained class from one with only paused waiters.
+        let packets = &self.packets;
+        let mut unmonitored = [];
+        let service = round_robin::serve(
+            parent,
+            port.queue_slot as u64,
+            &mut queue.scheduler,
+            &eligible,
+            choice,
+            step.incoming,
+            egress::Buffer {
+                ingresses: ingresses_mut::<HPCC>(&mut queue.pfc, &mut unmonitored),
+                order: PfcClassOrders::entry_mut(
+                    &mut self.switch_pfc_orders,
+                    port.state_slot,
+                    port.queue_slot,
+                ),
+                bytes: &mut self.switch_queue_bytes[port.state_slot][port.queue_slot],
+            },
+            &mut queue.queue,
+            &mut queue.in_service,
+            |id| packets.get(&id).map(|packet| packet.descriptor.flow),
+        )?;
+        self.start_transmission(parent.target, service.payload)?;
+        Ok(Some(ServedPacket {
+            packet: service.packet,
+            target: step.target,
+            update: service.update,
+            row: service.row,
+        }))
+    }
+
+    /// The packets that a round-robin discipline chooses from. Only a PFC monitor needs their
+    /// classes.
+    #[inline(always)]
+    fn eligible_packets<const HPCC: bool>(
+        &mut self,
+        port: SwitchPort,
+    ) -> Result<pfc::order::Eligible, ExecutionError> {
+        let queue = &self.switch_states[port.state_slot].queues[port.queue_slot];
+        match SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc) {
+            Some(pfc) => {
+                self.pfc_service_probe
+                    .note_decision(queue.queue.len(), None);
+                pfc::order::candidates(
+                    &queue.queue,
+                    Some(&pfc.paused_by_controller),
+                    |id| resident_packet(&self.packets, id),
+                    |flow, kind| flow_class(self.image, flow, kind),
+                )
+            }
+            None => unpaused_packets(&self.packets, queue),
+        }
     }
 
     /// What the completion of `payload` reads before it commits. The packet in service names its
@@ -805,21 +882,21 @@ impl TransitionState<'_> {
         // Without a PFC monitor no priority can be paused, so the first eligible packet is
         // the queue head and no per-packet inspection is observable.
         let (next, reads) = match &queue.pfc {
-            None | Some(crate::SwitchLinkControl::Int(_)) => (queue.queue.front().copied(), 0),
-            Some(crate::SwitchLinkControl::Pfc(pfc)) => {
+            None | Some(SwitchLinkControl::Int(_)) => (queue.queue.front().copied(), 0),
+            Some(SwitchLinkControl::Pfc(pfc)) => {
                 let (first, reads) =
                     self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
                 (first.map(|(_, payload)| payload), reads)
             }
-            Some(crate::SwitchLinkControl::PfcInt(both)) => {
+            Some(SwitchLinkControl::PfcInt(both)) => {
                 let (first, reads) =
                     self.pfc_first_eligible(node, state_slot, queue_slot, queue, &both.pfc)?;
                 (first.map(|(_, payload)| payload), reads)
             }
-            Some(crate::SwitchLinkControl::Credit(credit)) => {
+            Some(SwitchLinkControl::Credit(credit)) => {
                 (self.switch_credit_next_eligible(node, queue, credit)?, 0)
             }
-            Some(crate::SwitchLinkControl::CreditInt(both)) => (
+            Some(SwitchLinkControl::CreditInt(both)) => (
                 self.switch_credit_next_eligible(node, queue, &both.credit)?,
                 0,
             ),
@@ -883,7 +960,6 @@ impl TransitionState<'_> {
         suffix: egress::Suffix,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let packets = &mut self.packets;
         egress::publish(
             parent,
             plan,
@@ -891,7 +967,7 @@ impl TransitionState<'_> {
             &self.image.channels,
             u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX),
             &mut self.switch_states[state_slot].next_origin_seq,
-            &mut |packet, now| residency::enter(packets, packet, Some(now)),
+            &mut self.packets,
             children,
         )
     }
@@ -903,31 +979,21 @@ impl TransitionState<'_> {
     fn switch_credit_tx_ready<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
+        port: SwitchPort,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let egress_link = self
-            .packet_egress_link(self.packet(event.payload)?, node.id)?
-            .ok_or(ExecutionError::MissingSwitchQueue {
-                node: node.id,
-                egress_link: None,
-            })?;
-        let state_slot = self.local_state_slot(node)?;
-        let queue_slot = self
-            .switch_state(node)?
-            .queues
-            .iter()
-            .position(|queue| queue.egress_link == Some(egress_link))
-            .ok_or(ExecutionError::MissingSwitchQueue {
-                node: node.id,
-                egress_link: Some(egress_link),
-            })?;
+        let SwitchPort {
+            state_slot,
+            queue_slot,
+            egress_link,
+        } = port;
         let (
             candidate,
             incoming_link,
             scheduler_before,
-            mut candidate_scheduler,
+            candidate_scheduler,
             scan_steps,
             eligible_packets,
         ) = {
@@ -938,12 +1004,11 @@ impl TransitionState<'_> {
                     link: egress_link,
                 });
             }
-            if queue.queue.is_empty() {
+            let Some(payload) = pfc::host::Queue::head(&queue.queue) else {
                 self.switch_states[state_slot].queues[queue_slot].tx_ready_pending = false;
                 return Ok(());
-            }
+            };
             if scheduler_serves_head(&queue.scheduler) {
-                let payload = queue.queue[0];
                 let packet = self.packet(payload)?;
                 let incoming_link = self.packet_incoming_link(packet, node.id)?;
                 (
@@ -955,11 +1020,7 @@ impl TransitionState<'_> {
                     Vec::new(),
                 )
             } else {
-                let packets = queue
-                    .queue
-                    .iter()
-                    .map(|payload| self.packet(*payload))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let packets = waiting_packets(&self.packets, queue)?;
                 let before = round_robin::snapshot(
                     &queue.scheduler,
                     self.observation_mode == ObservationMode::Full,
@@ -986,8 +1047,7 @@ impl TransitionState<'_> {
         let (position, selected_packet) = candidate;
         let (payload, return_plan, scheduler_transition) = {
             let queue = &mut self.switch_states[state_slot].queues[queue_slot];
-            let Some(control) = crate::SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc)
-            else {
+            let Some(control) = SwitchLinkControl::credit_in_mut::<HPCC>(&mut queue.pfc) else {
                 return Err(ExecutionError::InvalidSchedulerState(node.id));
             };
             let Some((payload, return_plan)) = credit::start(
@@ -996,30 +1056,26 @@ impl TransitionState<'_> {
                 selected_packet,
                 incoming_link,
                 &mut queue.tx_ready_pending,
-                control.egress.as_mut(),
+                &mut control.egress,
                 &mut control.ingresses,
                 &mut queue.queue,
                 &mut queue.in_service,
                 &mut self.switch_queue_bytes[state_slot][queue_slot],
-                &mut |waiting, payload| {
-                    if let Some(updated) = candidate_scheduler.take() {
-                        queue.scheduler = updated;
-                    }
-                    round_robin::drain(&mut queue.scheduler, waiting, |id| {
-                        self.packets.get(&id).map(|packet| packet.descriptor.flow)
-                    });
-                    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
-                        wfq::selected(&wfq.packet_finish_times, payload, node.id)?;
-                    }
-                    Ok(())
-                },
             )?
             else {
                 return Ok(());
             };
+            if let Some(updated) = candidate_scheduler {
+                queue.scheduler = updated;
+            }
+            let packets = &self.packets;
+            round_robin::drain(&mut queue.scheduler, &queue.queue, |id| {
+                packets.get(&id).map(|packet| packet.descriptor.flow)
+            });
+            wfq_selected(&queue.scheduler, payload, node.id)?;
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
             let scheduler_transition = round_robin::record(
-                event,
+                parent,
                 queue_id,
                 scheduler_before,
                 &queue.scheduler,
@@ -1030,60 +1086,19 @@ impl TransitionState<'_> {
             (payload, return_plan, scheduler_transition)
         };
 
-        #[cfg(debug_assertions)]
         self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
-
-        if self.observation_mode == ObservationMode::Full {
-            self.mechanism_transitions.extend(scheduler_transition);
-            self.observe_service_start(node, queue_slot, event.key, &selected_packet)?;
-        }
-
-        let link = self.link(egress_link)?;
-        if link.source != node.id {
-            return Err(ExecutionError::LinkSourceMismatch {
-                link: link.id,
-                expected_source: node.id,
-                actual_source: link.source,
-            });
-        }
-        self.start_transmission(node.id, payload)?;
-        let arrival_time_ns =
-            link.arrival_time_ns(event.key.time_ns, selected_packet.size_bytes)?;
-        let departure_time_ns = arrival_time_ns
-            .checked_sub(link.propagation_ns)
-            .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
-
-        let target = self.packet_remote_target_for_mode::<SPRAY>(selected_packet, link.id);
-        if HPCC
-            && self.switch_states[state_slot].queues[queue_slot]
-                .int_state()
-                .is_some()
-        {
-            if let Ok(target_id) = target {
-                self.switch_hpcc_dequeue(
-                    node.id,
-                    state_slot,
-                    queue_slot,
-                    target_id,
-                    selected_packet,
-                    egress_link,
-                    event.key.time_ns,
-                    hpcc_outbound,
-                )?;
-            }
-        }
-        self.emit_credit_return(
-            state_slot,
-            event,
-            return_plan,
-            egress::Suffix::Service {
-                payload,
-                departure: departure_time_ns,
-                delivery: arrival_time_ns,
-                target,
-            },
-            children,
-        )
+        self.observe_service(
+            node,
+            parent,
+            queue_slot,
+            &selected_packet,
+            None,
+            scheduler_transition,
+        )?;
+        let packet = self.start_transmission(node.id, payload)?;
+        let target = self.packet_remote_target_for_mode::<SPRAY>(packet, egress_link);
+        let suffix = self.launch::<HPCC>(node, parent, port, packet, target, hpcc_outbound)?;
+        self.emit_credit_return(state_slot, parent, return_plan, suffix, children)
     }
 
     #[cold]
@@ -1096,7 +1111,6 @@ impl TransitionState<'_> {
         suffix: egress::Suffix,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let packets = &mut self.packets;
         credit::publish(
             parent,
             plan,
@@ -1104,7 +1118,7 @@ impl TransitionState<'_> {
             &self.image.channels,
             u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX),
             &mut self.switch_states[state_slot].next_origin_seq,
-            &mut |packet, now| residency::enter(packets, packet, Some(now)),
+            &mut self.packets,
             children,
         )
     }
@@ -1117,15 +1131,10 @@ impl TransitionState<'_> {
         state_slot: usize,
         queue_slot: usize,
         packet: PacketDescriptor,
-        egress_link: Option<LinkId>,
     ) -> Result<(), ExecutionError> {
+        let egress_link = self.switch_states[state_slot].queues[queue_slot].egress_link;
         let is_first_switch_hop = matches!(packet.kind, PacketKind::HpccData(_))
-            && self
-                .flow(packet.flow)?
-                .route
-                .get(1)
-                .copied()
-                .is_some_and(|first| Some(first) == egress_link);
+            && leaves_first_switch(self.flow(packet.flow)?, egress_link);
         if let Some(int) = self.switch_states[state_slot].queues[queue_slot].int_state_mut() {
             hpcc::switch_int_drop(int, packet, is_first_switch_hop)?;
         }
@@ -1136,20 +1145,22 @@ impl TransitionState<'_> {
     /// live INT prefix to `target`.
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn switch_hpcc_dequeue(
         &mut self,
         node: NodeId,
-        state_slot: usize,
-        queue_slot: usize,
+        port: SwitchPort,
         target: NodeId,
         packet: PacketDescriptor,
-        egress_link: LinkId,
         now_ns: u64,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
+        let SwitchPort {
+            state_slot,
+            queue_slot,
+            egress_link,
+        } = port;
         let is_first_switch_hop = matches!(packet.kind, PacketKind::HpccData(_))
-            && self.flow(packet.flow)?.route.get(1).copied() == Some(egress_link);
+            && leaves_first_switch(self.flow(packet.flow)?, Some(egress_link));
         let waiting_after_dequeue = self.switch_queue_bytes[state_slot][queue_slot];
         let carried = {
             let Some(int) = self.switch_states[state_slot].queues[queue_slot].int_state_mut()
@@ -1170,6 +1181,56 @@ impl TransitionState<'_> {
         }
         Ok(())
     }
+}
+
+/// One egress queue of a switch and the link it feeds.
+#[derive(Clone, Copy)]
+struct SwitchPort {
+    state_slot: usize,
+    queue_slot: usize,
+    egress_link: LinkId,
+}
+
+/// The packet a port has put into service, the LP it goes to, the PFC control frame and record its
+/// departure from the queue caused, and the round-robin record. A malformed route is an error only
+/// after the control and completion children.
+struct ServedPacket {
+    packet: PacketDescriptor,
+    target: Result<NodeId, ExecutionError>,
+    update: pfc::threshold::Update,
+    row: Option<crate::MechanismTransitionRecord>,
+}
+
+/// The ingress counters of a PFC monitor. Without one, `none`.
+#[inline(always)]
+fn ingresses_mut<'a, const HPCC: bool>(
+    control: &'a mut Option<SwitchLinkControl>,
+    none: &'a mut [crate::PfcIngressState; 0],
+) -> &'a mut [crate::PfcIngressState] {
+    match SwitchLinkControl::pfc_in_mut::<HPCC>(control) {
+        Some(pfc) => &mut pfc.ingresses,
+        None => none,
+    }
+}
+
+/// WFQ checks that the packet it serves has a finish tag. The other disciplines check nothing.
+#[inline(always)]
+fn wfq_selected(
+    scheduler: &SchedulerKind,
+    payload: PayloadId,
+    node: NodeId,
+) -> Result<(), ExecutionError> {
+    match scheduler {
+        SchedulerKind::WeightedFairQueue(wfq) => {
+            wfq::selected(&wfq.packet_finish_times, payload, node)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether data of `flow` that leaves by `egress` is at the first switch of its route.
+fn leaves_first_switch(flow: &crate::FlowDescriptor, egress: Option<LinkId>) -> bool {
+    flow.route.len() > 1 && Some(flow.route[1]) == egress
 }
 
 /// The queue a completion commits to, its WFQ clock rate (zero for the other disciplines), the next
@@ -1198,6 +1259,69 @@ fn credit_trial(
     queue: &crate::SwitchQueueState,
     node: NodeId,
 ) -> Result<Option<PacketDescriptor>, ExecutionError> {
+    let packets = waiting_packets(store, queue)?;
+    let mut candidate = queue.scheduler.clone();
+    match scheduler_select_position(&mut candidate, &packets, node)? {
+        Some((position, _)) => Ok(Some(packets[position])),
+        None => Ok(None),
+    }
+}
+
+/// Under WFQ, tags an admitted packet and puts it at its rank. Other disciplines do nothing.
+#[inline(always)]
+fn rank(
+    queue: &mut crate::SwitchQueueState,
+    packet: PacketDescriptor,
+    now: u64,
+    rate_bps: u64,
+    node: NodeId,
+) -> Result<(), ExecutionError> {
+    if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
+        wfq::enqueue::<wfq::Exact>(wfq, &mut queue.queue, packet, now, rate_bps, node)?;
+    }
+    Ok(())
+}
+
+/// Puts an admitted packet at its place in the queue.
+#[inline(always)]
+fn join(
+    queue: &mut crate::SwitchQueueState,
+    place: queue::Place,
+    packet: PacketDescriptor,
+    now: u64,
+    rate_bps: u64,
+    node: NodeId,
+) -> Result<(), ExecutionError> {
+    let waiting = &mut queue.queue;
+    match place {
+        queue::Place::Tail => queue::Waiting::append(waiting, packet.id),
+        queue::Place::At(position) => {
+            queue::Waiting::put(waiting, position, packet.id);
+        }
+        queue::Place::Ranked => rank(queue, packet, now, rate_bps, node)?,
+    }
+    Ok(())
+}
+
+/// The choice of a round-robin discipline without a PFC monitor: every waiting packet.
+#[inline(always)]
+fn unpaused_packets(
+    store: &PacketStore<ResidentPacket>,
+    queue: &crate::SwitchQueueState,
+) -> Result<pfc::order::Eligible, ExecutionError> {
+    pfc::order::candidates(
+        &queue.queue,
+        None::<&[BTreeSet<NodeId>; 8]>,
+        |id| resident_packet(store, id),
+        |_, _| Ok(0),
+    )
+}
+
+/// The packets that wait in a queue, in queue order.
+fn waiting_packets(
+    store: &PacketStore<ResidentPacket>,
+    queue: &crate::SwitchQueueState,
+) -> Result<Vec<PacketDescriptor>, ExecutionError> {
     let (left, right) = queue.queue.as_slices();
     let mut packets = Vec::new();
     let mut missing = None;
@@ -1213,13 +1337,9 @@ fn credit_trial(
         }
         i += 1;
     }
-    if let Some(id) = missing {
-        return Err(ExecutionError::UnknownPacket(id));
-    }
-    let mut candidate = queue.scheduler.clone();
-    match scheduler_select_position(&mut candidate, &packets, node)? {
-        Some((position, _)) => Ok(Some(packets[position])),
-        None => Ok(None),
+    match missing {
+        Some(id) => Err(ExecutionError::UnknownPacket(id)),
+        None => Ok(packets),
     }
 }
 

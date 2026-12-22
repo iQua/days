@@ -162,12 +162,16 @@ private theorem inactive :
   simp only [pfc.host.phase_one, lift, bind_ok, skip, uncurry]
   rfl
 
+/-- The caller's class lookup, already answered. -/
+def dataClass : core.ops.function.FnOnce U8 Unit (core.result.Result U8 ExecutionError) where
+  call_once p _ := ok (.Ok p)
+
 def Gated (s : Sender) : Prop :=
   s.before = stateRow asserted emptyIndex original sender ∧
   ∃ before step row out,
     TickPrefix (single original) 0#usize original tick sender true before controller none ∧
-    pfc.host.tick OrderedSet.ops PositionSet.ops PhysicalQueue.flows original.flow 0#usize
-      original pausedSender (some ⟨asserted, emptyIndex, none⟩) [source] =
+    pfc.host.tick OrderedSet.ops PositionSet.ops dataClass 0#usize
+      original pausedSender (some ⟨asserted, emptyIndex, none⟩) source.priority =
       ok (.Ok (some step), parked, some ⟨asserted, out, none⟩) ∧
     step.record tick parked pausedSender (some before) = ok row ∧
     row.bind traceRow = s.rows.head? ∧ Observed out parked pausedSender s.parked ∧
@@ -175,7 +179,7 @@ def Gated (s : Sender) : Prop :=
 
 private theorem gated : Gated captured.sender := by
   obtain ⟨before, dc, advance, result, t, out, pre, run, _, phase, _, effect, inv⟩ :=
-    tick_refines (flows := PhysicalQueue.flows) (image := [source]) (parent := tick)
+    tick_refines (data := dataClass) (key := source.priority) (parent := tick)
       laws ctrl initial start ⟨rfl, rfl, rfl⟩ (by simp [Host.activeAt, stages])
       rfl (by decide) rfl (fun _ due => False.elim ((Nat.not_lt_of_ge notDue) due)) true
   rw [inactive, ok.injEq, Prod.mk.injEq] at phase
