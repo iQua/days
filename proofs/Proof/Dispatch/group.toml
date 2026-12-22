@@ -76,6 +76,9 @@ imports = [
   "Proof.Dispatch.Assembly",
   "Proof.Dispatch.SwitchLands",
   "Proof.Dispatch.SwitchLanding",
+  "Proof.Dispatch.SwitchAdmit",
+  "Proof.Dispatch.SwitchPlace",
+  "Proof.Dispatch.SwitchArrive",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -630,4 +633,8 @@ results = [
   "DispatchProof.Model.Lands.lawful",
   "DispatchProof.Model.Lands.Call.moves",
   "DispatchProof.SwitchReady.lands_handles",
+  "DispatchProof.SwitchArrive.taken_at",
+  "DispatchProof.SwitchArrive.sp_place",
+  "DispatchProof.SwitchArrive.stamp_joins",
+  "DispatchProof.SwitchArrive.bare_touched",
 ]

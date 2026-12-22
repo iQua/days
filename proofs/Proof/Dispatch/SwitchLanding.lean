@@ -2,7 +2,6 @@ import Proof.Dispatch.SwitchLands
 import Proof.Dispatch.SwitchReadyArm
 import Proof.Dispatch.PacketEnd
 import Proof.Dispatch.HostJoin
-import Proof.Dispatch.Split
 
 /-! # The arm `switch_remote_arrival` at D1g's interface
 
@@ -82,29 +81,11 @@ structure Touched (image : SimulationImage (family (Role H))) (course : Course) 
   behind : ∀ wfq, wfqOf l.rest = some wfq → wfq.last_updated_ns.val ≤ a.key.time_ns.val
   lines : Lines l.rest N.cursor (l.waiting (seenIn x R.queue))
 
-/-! ## One part for each kind of packet
+/-! ## The arm -/
 
-The arm is `Arm.split` of three parts, by two predicates on the event. Each part is
-`lands_handles` for the driver `d.only`, with its own `Landings`. -/
-
-/-- The event brings a pause frame. -/
-def Pauses (content : Nat → Nat → Option Content) (a : Raw) : Prop :=
-  ∃ time packet header, content a.payload.val a.target.val = some (time, packet) ∧ packet.kind = .Pfc header
-
-/-- The event brings a credit return. -/
-def Repays (content : Nat → Nat → Option Content) (a : Raw) : Prop :=
-  ∃ time packet header, content a.payload.val a.target.val = some (time, packet) ∧ packet.kind = .CreditReturn header
-
-/-- The routes of one part. -/
-theorem _root_.DispatchProof.Completion.Routes.only {A Y : Type} {d : Driver A Rust Y} {arm : model.TransitionHandler}
-    {call' : Rust → RustTime.image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
-      Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)}
-    (routes : Routes d arm call') (p : Raw → Prop) : Routes (d.only p) arm call' :=
-  fun ran => routes (Driver.only_ran ran).2
-
-/-- **The arm `switch_remote_arrival`**, or the part of it that handles one kind of packet,
-    for any protocol that supplies its effect. `arrived` says that an arriving packet of
-    the service lane still has the path that the run chose for it. -/
+/-- **The arm `switch_remote_arrival`** for any protocol that supplies its effect.
+    `arrived` says that an arriving packet of the service lane still has the path that the
+    run chose for it. -/
 theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.SimulationImage}
     {hosts : Rust → List (Row H)} {SPRAY : Bool}
     {image : SimulationImage (family (Role H))} {landing : Landings (Role H)}
