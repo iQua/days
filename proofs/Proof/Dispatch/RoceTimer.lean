@@ -69,7 +69,7 @@ private theorem recheck_clocked {g : image.FlowGeneratorState} {r : image.RoceGe
   follow
   all_goals exact ⟨rfl, rfl, rfl⟩
 
-private theorem added {now rto d : U64} {o : Option U64} {e : scalar.ExecutionError} {res} (sum : lift (U64.checked_add now rto) = ok o)
+private theorem summed {now rto d : U64} {o : Option U64} {e : scalar.ExecutionError} {res} (sum : lift (U64.checked_add now rto) = ok o)
     (some' : core.option.Option.ok_or o e = ok res)
     (go : core.result.Result.Insts.CoreOpsTry.branch res = ok (.Continue d)) : d.val = now.val + rto.val := by
   cases res with
@@ -108,14 +108,14 @@ private theorem acknowledge_rearms {g : image.FlowGeneratorState} {r : image.Roc
        first
          | exact ⟨rfl, .inr (.inr ⟨on, old, .inr ⟨by assumption, rfl⟩⟩)⟩
          | exact ⟨rfl, .inr (.inr ⟨on, old, .inl ⟨by assumption, rfl,
-             added ‹lift (U64.checked_add now r.rto_ns) = ok _› ‹core.option.Option.ok_or _ _ = ok _› (by assumption)⟩⟩)⟩
+             summed ‹lift (U64.checked_add now r.rto_ns) = ok _› ‹core.option.Option.ok_or _ _ = ok _› (by assumption)⟩⟩)⟩
          | (have kept : Clocked _ _ := restart_clocked _ ‹scalar.restart_roce_pacer _ _ _ _ _ = ok _›
             first
               | (refine Rearms.then (t := ⟨_, none, none⟩) ?_ kept rfl rfl
                  exact ⟨rfl, .inr (.inr ⟨on, old, .inr ⟨by assumption, rfl⟩⟩)⟩)
               | (refine Rearms.then (t := ⟨_, some _, none⟩) ?_ kept rfl rfl
                  exact ⟨rfl, .inr (.inr ⟨on, old, .inl ⟨by assumption, rfl,
-                   added ‹lift (U64.checked_add now r.rto_ns) = ok _› ‹core.option.Option.ok_or _ _ = ok _› (by assumption)⟩⟩)⟩)))
+                   summed ‹lift (U64.checked_add now r.rto_ns) = ok _› ‹core.option.Option.ok_or _ _ = ok _› (by assumption)⟩⟩)⟩)))
 
 /-- **The timers of a reaction**, for a pair that has sent `g.bytes_emitted` bytes. -/
 theorem rearmed {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator} {node : event.NodeId}
@@ -187,7 +187,7 @@ theorem Reacts.swap {node : event.NodeId} {stop : U64} {cls : U8} {packet : imag
       (out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
       ((emits a seq (asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns)).filter
         fun child => child.kind == .retransmissionTimeout) := by
-  obtain ⟨r0, g1, g2, una, answer, kind, note, react, _, _⟩ := run
+  obtain ⟨r0, g1, g2, una, answer, kind, note, react, _⟩ := run
   obtain rfl : r = r0 := by simpa using P.before.symm.trans kind
   have count : g1.bytes_emitted = g.bytes_emitted := by
     unfold scalar.qp.note_feedback at note

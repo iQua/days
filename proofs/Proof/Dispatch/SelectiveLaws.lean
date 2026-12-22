@@ -42,10 +42,10 @@ theorem selective_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, came, kind, has, chosen,
-    nodes, port, arrive, respond, carries, rfl, rfl⟩ := one
-  obtain ⟨p', h', sel', i', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', came',
-    kind', has', chosen', nodes', port', arrive', respond', carries', rfl, rfl⟩ := two
+  obtain ⟨p, h, sel, i, r, q, count, busy, arrival, answer, ready, total, next, sourced, wake, out, j, ms, c, came, kind, has,
+    chosen, nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p', h', sel', i', r', q', count', busy', arrival', answer', ready', total', next', sourced', wake', out', j',
+    ms', c', came', kind', has', chosen', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')
@@ -60,6 +60,8 @@ theorem selective_data_once {sent : Sent}
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq, and_true] at same
   obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ := same
   obtain rfl := returned_once carries carries'
+  obtain rfl := Option.some.inj (slot.symm.trans slot')
+  obtain ⟨rfl, rfl⟩ := starts.once starts'
   exact ⟨rfl, rfl⟩
 
 /-- **Selective data is the step of the specification's receiver.** An answer carries the
@@ -132,8 +134,8 @@ theorem SelectiveReacts.once {node : event.NodeId} {net : image.SimulationImage}
     {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {out out' : SelectiveReaction}
     (one : SelectiveReacts node net packet said sel pfc position g a out)
     (two : SelectiveReacts node net packet said sel pfc position g a out') : out = out' := by
-  obtain ⟨f, r, s, back, res, r1, s1, look, kind, found, react, leaves, stored, token, timers⟩ := one
-  obtain ⟨f', r', s', back', res', r1', s1', look', kind', found', react', leaves', stored', token', timers'⟩ := two
+  obtain ⟨f, r, s, back, res, r1, s1, look, kind, found, react, leaves, stored, token, timers, over⟩ := one
+  obtain ⟨f', r', s', back', res', r1', s1', look', kind', found', react', leaves', stored', token', timers', over'⟩ := two
   obtain rfl : f = f' := by simpa using look.symm.trans look'
   obtain rfl : r = r' := by simpa using kind.symm.trans kind'
   have same := found.symm.trans found'
@@ -152,8 +154,8 @@ theorem selective_feedback_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, said, position, i, g, out, came, kind, index, first, gen, reacts, rfl, rfl⟩ := one
-  obtain ⟨p', said', position', i', g', out', came', kind', index', first', gen', reacts', rfl, rfl⟩ := two
+  obtain ⟨p, said, position, i, g, out, c, ms, came, kind, index, first, gen, reacts, step, rfl, rfl⟩ := one
+  obtain ⟨p', said', position', i', g', out', c', ms', came', kind', index', first', gen', reacts', step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : said = said' := by
     have := kind.symm.trans kind'
@@ -162,6 +164,7 @@ theorem selective_feedback_once {sent : Sent}
   obtain rfl : position = position' := by simpa using first.symm.trans first'
   obtain rfl := Option.some.inj (gen.symm.trans gen')
   obtain rfl := reacts.once reacts'
+  obtain ⟨rfl, rfl⟩ := step.once step'
   exact ⟨rfl, rfl⟩
 
 /-- The pair is in the domain of the specification, after its rate controller has caught up. -/

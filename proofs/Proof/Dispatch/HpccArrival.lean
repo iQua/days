@@ -1,5 +1,6 @@
 import Proof.Dispatch.HpccFeedback
 import Proof.Dispatch.FeedbackArrival
+import Proof.Dispatch.StagePair
 
 /-! # HPCC feedback, as a case of `host_remote_arrival`
 
@@ -22,22 +23,27 @@ def HpccSays (kind : image.PacketKind) (header : image.RoceAckHeader) (nack : Bo
   kind = if nack then .HpccNack header else .HpccAck header
 
 /-- **What HPCC feedback does to its host.** `carried` is the INT record that the packet
-    brought. The first pair of the packet's flow reacts, and no packet joins the queue. -/
+    brought. The first pair of the packet's flow reacts, and no packet joins the queue.
+    If this ends the pair, the stages that were waiting for it start. -/
 def hpccReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet header nack hops position i g out, Brings sent a packet ∧ HpccSays packet.kind header nack ∧
+    ∃ packet header nack hops position i g out c ms, Brings sent a packet ∧ HpccSays packet.kind header nack ∧
       carried a.payload.val a.target.val = some hops ∧
       input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧
       HpccReacts a.target input.privateState.rest.net packet header nack hops input.privateState.rest.state.pfc position g a out ∧
-      plan = { rest := { input.privateState.rest with state := { input.privateState.rest.state with
+      PairFollows input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective out.ended packet
+        ⟨input.privateState.rest.state.generators.set position out.generator, input.privateState.rest.state.stages,
+          input.privateState.rest.state.next_payload_seq, i.index, noCauses⟩ ms c ∧
+      plan = withStarts
+             { rest := { input.privateState.rest with state := { input.privateState.rest.state with
                   generators := input.privateState.rest.state.generators.set position out.generator
                   pfc := out.pfc } }
                wake := input.privateState.wake, waiting := input.privateState.waiting
                join := ⟨false, [], [], [], input.serviceQueue⟩
-               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } ∧
+               ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } i c ms ∧
       timer = out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩
 
 /-- **`host_remote_arrival` sends HPCC feedback to its handler**, in a run with HPCC. -/
@@ -105,7 +111,9 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (bounded : Bounded net fits)
+    (given : Fits image net reached)
+    (begin' : Starting image net course fix.identity reached)
+    (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -119,8 +127,8 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have ran' := ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, spoken⟩ := case
-  obtain ⟨s, s', i, g, position, hops, cursor, out, F⟩ := hpcc_fed real.whole real.store
-    (fun t at' => given.unstaged there t (List.mem_of_getElem? at')) (hpcc_routed real.store stored spoken ran)
+  obtain ⟨x1, mid, s, s', i, g, position, hops, cursor, out, F, follow⟩ := hpcc_fed real.whole real.store
+    (hpcc_routed real.store stored spoken ran)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brings := F.brings
   have others' := F.records
@@ -142,7 +150,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
     rw [flows]
-    exact edged_here run bounded there stored (by
+    exact edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by
       unfold HpccSays at spoken
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, spoken]))
     (by unfold grid; rw [P.before])
@@ -159,6 +167,18 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     split
     · rename_i waits; exact others' p fun eq => away (eq ▸ waits)
     · rfl
+  -- The stages that start after the reaction.
+  have host1 : (states x1.hosts)[n.state_slot.val]? = some s' := by
+    rw [F.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp F.host).1]
+  have index1 : (indices x1.hosts)[n.state_slot.val]? = some i := by
+    rw [show indices x1.hosts = indices x.hosts from congrArg Prod.fst F.indices]; exact F.index
+  have senders : s'.generators.val.map fixedOf = s.generators.val.map fixedOf := by
+    rw [F.row, show (s.generators.set position out.generator).val = s.generators.val.set position.val out.generator by simp]
+    exact set_view F.generator fixedOf fixed
+  obtain ⟨c, ms, last, step, T⟩ := followed (F.whole.trans real.whole) F.store own host1 index1
+    (begin'.sound still F.host F.index senders (by rw [F.row]) rfl) follow
+  have step := step
+  rw [F.net, own, F.row] at step
   have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =
       { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with state := erase s' } := by
     simp only [row, records, flows_of F.generator (show s'.generators = _ by rw [F.row]) P.flow]
@@ -168,24 +188,25 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     unfold HpccSays at spoken
     cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> rw [spoken] <;> rfl
   have does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
-    includes ⟨e.descriptor, header, nack, hops, position, i, g, { out with pfc := unrecorded out.pfc },
+      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a (withStarts _ i c ms) _ :=
+    includes ⟨e.descriptor, header, nack, hops, position, i, g, { out with pfc := unrecorded out.pfc }, c, ms,
       (brought run there live.1 call stored).1, spoken, brought_record run there live.1 call mem owner kindN F.host brings,
-      F.index, F.first, F.generator, own ▸ F.reacts, rfl, rfl⟩
+      F.index, F.first, F.generator, own ▸ F.reacts, step, rfl, rfl⟩
   obtain ⟨others, old', new⟩ := one_timer (sel := s.roce_selective) (given.distinct still inside) F.generator P.flow
-  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (ops := ops) (rows := rows)
+  have keeps := T.keeps.timers
+  simp only [boardOf, F.row] at keeps
+  refine staging (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran' (s := s) (s' := s')
+    owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' (s := s) (s1 := s')
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
-      by rw [F.row]; exact count⟩ empty batch wires ?_
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      by rw [F.row]; exact count⟩ T index1 senders empty (by rw [F.row]; exact batch) wires ?_
     (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
-      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) rfl
-      (.still (congrArg (·.stages.val) F.row) rfl)) ?_
-    F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
+      (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) (indexed := .still (by rw [F.row]; rfl) rfl)) ?_
+    F.released (fun _ => feedback_starts once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
-      (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_
+      (host_state mem kindN sync F.host) does keeps T.begins others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
     exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩

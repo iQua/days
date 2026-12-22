@@ -1,4 +1,5 @@
 import Proof.Dispatch.Releases
+import Proof.Dispatch.StageFits
 import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.TcpTimeoutArm
 import Proof.Dispatch.SwitchPauseArm
@@ -35,6 +36,14 @@ theorem Ensues.once {net : image.SimulationImage} {node : event.NodeId} {now : U
   · exact absurd ‹_› some2
   · exact absurd none' some'
   · exact one.once two
+
+/-- **The stages that start in one event**, for the packets that they make. -/
+theorem Ensues.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
+    (all : Ensues net node now sel b ms c) (sound : Sound b) :
+    ∀ p ∈ ms.filterMap Begun.packet, Begets b.senders.val b.stages.val p.kind p.flow := by
+  rcases all with ⟨_, rfl, _⟩ | ⟨_, all⟩
+  · simp
+  · exact all.begets sound
 
 /-- What a stage message of `size` bytes does to the counters of its host. -/
 abbrev counted (rest : Kept) (slot : stage_index.HostStageSlot) (flow : event.FlowId) (size : U64) (node : event.NodeId) :=
@@ -106,6 +115,7 @@ structure Told (x y z : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : 
     ⟨s.generators, keptStages stages, s.next_payload_seq, index, causes⟩ ms c
   keeps : Keeps' s.roce_selective (boardOf s i noCauses) c
   begins : AllBegin x.image node.id s.generators.val s.next_payload_seq ms c.next
+  begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   row : Rewritten x y node.state_slot.val (c.host s last) { i with index := c.index }
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)
   stored : Holds' z y a (ms.filterMap Begun.packet)
@@ -192,7 +202,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
       have := same empty
       simp_all
     exact ⟨z, s, i, stages, index, causes, boardOf s1 i1 causes, [], s.next_origin_seq,
-      ⟨host, slot, counts', .inl ⟨none', rfl, rfl⟩, K, .nil, R1, ends,
+      ⟨host, slot, counts', .inl ⟨none', rfl, rfl⟩, K, .nil, by simp, R1, ends,
         ⟨store1, by simp, fun _ _ => rfl, by simp⟩, [], .nil _ _, by simp [emits], rfl⟩⟩
   · rename_i no
     have some' : causes.causes.val ≠ [] := by
@@ -222,7 +232,8 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     obtain ⟨R3, same3⟩ := (traced (R2.whole (R1.whole whole))).rewritten host2 slot2
     have R := (R1.trans R2).trans R3
     refine ⟨z, s, i, stages, index, causes, c, ms, last,
-      ⟨host, slot, counts', .inr ⟨some', opens⟩, K.trans K2, begins, R, ends, ?_, W⟩⟩
+      ⟨host, slot, counts', .inr ⟨some', opens⟩, K.trans K2, begins, fun p inside =>
+        (opens.begets sound1 p inside).earlier K.rests K.fixed K.planned, R, ends, ?_, W⟩⟩
     have eq : packets y = packets x2 := by rw [packets, packets, same3]
     exact ⟨by rw [same3]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
       fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
@@ -288,10 +299,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -404,7 +412,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   have identity : ∀ p ∈ ps, fix.identity p.id.val = some (factsOf p) := fun p inside =>
     have now : (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := by
       change (packets y p.id.val).map _ = _; rw [entry p inside]; rfl
-    run.made there called _ _ now (unissued p inside) (sized there called _ _ now (unissued p inside))
+    run.made there called _ _ now (unissued p inside) (sized _ (start_fits timers still T.host (T.begets p inside)))
   have deferred : ∀ p ∈ ps, Deferred (kindOf p.kind) := by
     intro p inside
     obtain ⟨_, _, _, _, _, _, which, _⟩ := issue.2 p inside
@@ -576,7 +584,8 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   case fit =>
     intro p inside e at'
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyLater p).mp inside)
-    exact sized there called _ _ (by simp [reads, at']) (unissued q is)
+    obtain rfl := Option.some.inj ((entry q is).symm.trans at')
+    exact sized _ (start_fits timers still T.host (T.begets q is))
 
 /-- **A stage message** is the step `noticeReplies`, on the shipped `host_remote_arrival`, in every
     run, at a host whose stages have no TCP sender. `replies` is the step of the whole arm. -/
@@ -591,10 +600,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, noticeReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
@@ -619,7 +625,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
       plain := by obtain rfl := Option.some.inj (here.symm.trans host); exact plain }) (notify_routed real.store stored notice ran')
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  refine launching owned ids distinct nodes small listed tokens starts sized run filled buf held rest' sync wf live mem owner
+  refine launching owned ids distinct nodes small listed tokens starts timers sized run filled buf held rest' sync wf live mem owner
     role ran T empty (by rw [listed.packet identity]; simp [factsOf, notice, kindOf]) (includes ?_)
   exact ⟨e.descriptor, i, stages, index, causes, c, ms, (brought run there live.1 kindA stored).1, notice,
     by obtain rfl := Option.some.inj (here.symm.trans T.host); exact plain, T.slot,
