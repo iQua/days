@@ -5185,6 +5185,13 @@ impl OfFlow for crate::RoceSelectiveReceiverState {
     }
 }
 
+impl OfFlow for crate::SwiftReceiverState {
+    #[inline(always)]
+    fn flow(&self) -> FlowId {
+        self.flow
+    }
+}
+
 /// The position of `flow` in a table that is sorted by flow.
 #[inline(always)]
 fn flow_position<T: OfFlow>(items: &[T], flow: FlowId) -> Option<usize> {

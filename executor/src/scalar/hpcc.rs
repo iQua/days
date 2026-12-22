@@ -162,39 +162,47 @@ fn allocate(
     Ok(id)
 }
 
-/// Check host-link PFC / credit gate before crediting an HPCC pacing tick.
-pub(super) fn park_on_link_gate(
+/// Parks a queue pair whose host link is paused for its class or out of credit. Returns whether it
+/// did.
+#[allow(clippy::len_zero)] // The proofs model the length of a set.
+#[inline(always)]
+pub(super) fn gate_tick(
     position: usize,
-    class: u8,
+    network: &SimulationImage,
+    flow: FlowId,
     generator: &mut FlowGeneratorState,
     sender: &HpccGenerator,
-    pfc: Option<&mut crate::HostPfcState>,
-) -> bool {
-    let Some(port) = pfc else {
-        return false;
+    link: &mut Option<Box<crate::HostPfcState>>,
+) -> Result<bool, ExecutionError> {
+    let Some(link) = link else {
+        return Ok(false);
     };
-    let blocked = if let Some(credit) = port.credit_state().copied() {
-        let needed = if sender.next_psn < sender.pacer.total_bytes {
-            let wire = packet_wire_bytes(sender, sender.next_psn).unwrap_or(u64::MAX);
-            credit.packet_units(wire)
-        } else {
-            0
-        };
-        credit.available_credits < needed
-    } else if port.is_pfc() {
-        port.is_paused(usize::from(class))
-    } else {
-        false
+    let Some((controllers, parked, credit)) = link.link_tick_parts_mut::<true>() else {
+        return Ok(false);
+    };
+    let class = usize::from(image_flow_priority(network, flow)?);
+    let unsent = sender.next_psn < sender.pacer.total_bytes;
+    let blocked = match credit {
+        Some(credit) => {
+            let needed = if unsent {
+                let wire = packet_wire_bytes(sender, sender.next_psn).unwrap_or(u64::MAX);
+                credit.packet_units(wire)
+            } else {
+                0
+            };
+            credit.available_credits < needed
+        }
+        None => controllers[class].len() != 0,
     };
     if !blocked {
-        return false;
+        return Ok(false);
     }
-    if sender.next_psn < sender.pacer.total_bytes && sender.snd_una < sender.pacer.total_bytes {
-        port.pause_parked[usize::from(class)].insert(position);
+    if unsent && sender.snd_una < sender.pacer.total_bytes {
+        parked[class].insert(position);
     }
     settle_sender(generator, sender, GeneratorStatus::Blocked);
     generator.kind = FlowGeneratorKind::Hpcc(*sender);
-    true
+    Ok(true)
 }
 
 pub(super) struct TickOutcome {
