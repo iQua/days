@@ -2321,7 +2321,16 @@ impl<'image> TransitionState<'image> {
         if !sf.routed {
             return None;
         }
-        let choice = self.spray.as_deref()?.packets.get(&packet.id)?.value;
+        let runtime = self.spray.as_deref()?;
+        let choice = match runtime.packets.get(&packet.id) {
+            Some(entry) => entry.value,
+            // An observer can ask for the hop at which a Full run just dropped the packet.
+            None => {
+                (runtime.departed.iter().rev())
+                    .find(|choice| choice.payload == packet.id)?
+                    .value
+            }
+        };
         let fabric = &image_spray.fabric;
         let src_sw = fabric.host_switch[sf.src_slot as usize];
         let dst_sw = fabric.host_switch[sf.dst_slot as usize];

@@ -11,11 +11,12 @@ use days_executor::partition::{
     PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
 };
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, Event, FlowDescriptor, FlowGeneratorState, HostState,
-    MechanismTransitionRecord, ObservationMode, PacketDescriptor, PacketKind, PayloadId,
-    RoceAckHeader, RunResult, SimulationImage, SprayImage, SprayPacketChoice, SwitchQueueState,
-    SwitchState, fifo_transitions_csv, observed_route, run_cpu_with_observations,
-    run_scalar_with_observations, validate,
+    Backend, CaptureRequest, ChunkGranularity, CpuConfig, Event, FlowDescriptor,
+    FlowGeneratorState, HostState, MechanismTransitionRecord, ObservationMode, PacketDescriptor,
+    PacketKind, PayloadId, RoceAckHeader, RunResult, SimulationImage, SprayImage,
+    SprayPacketChoice, SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route,
+    run_cpu_with_observations, run_scalar_with_certificate_capture, run_scalar_with_observations,
+    validate,
 };
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -658,6 +659,11 @@ ack_size_bytes = 64
         total_ordinals > 36,
         "retransmissions must advance send_ordinal beyond 36, saw {total_ordinals}"
     );
+
+    // The certificate capture asks for the hop of a packet that the switch has just dropped.
+    let (captured, _) = run_scalar_with_certificate_capture(&image, None, CaptureRequest::both())
+        .expect("certificate capture of a lossy sprayed run");
+    assert_eq!(captured.summary, full.summary);
 
     // Cut mid-flight while packets are in transit and retries are pending.
     let cut = run_scalar_with_observations(&image, Some(10_000), ObservationMode::Summary)
