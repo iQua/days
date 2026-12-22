@@ -1,4 +1,5 @@
 import Proof.Dispatch.StageLanding
+import Proof.Dispatch.StageFits
 
 /-! # The stages that an event starts
 
@@ -36,6 +37,15 @@ theorem Ensues.queued {net : image.SimulationImage} {node : event.NodeId} {now :
   rcases one with ⟨_, rfl, rfl⟩ | ⟨_, opens⟩
   · exact ⟨rfl, rfl⟩
   · exact opens.queued
+
+/-- **The stages that start in one event**, for the packets that they make. -/
+theorem Ensues.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
+    (all : Ensues net node now sel b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
+    ∀ p ∈ ms.filterMap Begun.packet, Begets b.senders.val b.stages.val p.kind p.flow := by
+  rcases all with ⟨_, rfl, _⟩ | ⟨_, all⟩
+  · simp
+  · exact all.begets sound low counted unreleased
 
 /-- A sender that has begun does not start again. -/
 theorem Openings.stays {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
@@ -125,6 +135,7 @@ structure StageStarts (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : 
   follows : Ensues x.image node.id a.key.time_ns s.roce_selective (boardOf x s i causes) ms c
   keeps : Keeps' s.roce_selective (boardOf x s i causes) c
   begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
+  begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   timers : (armedIn s.roce_selective c.senders.val).Perm (armedIn s.roce_selective s.generators.val ++ ms.flatMap Begun.armed)
   stays : ∀ {p : Nat} {g : image.FlowGeneratorState} {t}, s.generators.val[p]? = some g → g.kind = .Tcp t →
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
@@ -147,7 +158,7 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     ∃ c ms q last, StageStarts x y node a s i causes c ms q last before out := by
   rcases rest with ⟨none', rfl, rfl⟩ | ⟨some', ordinal, z, work, act, traced, rfl⟩
   · exact ⟨boardOf _ s i causes, [], s.queue, s.next_origin_seq,
-      { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, timers := by simp [boardOf], stays := fun at' _ _ => at'
+      { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, begets := by simp, timers := by simp [boardOf], stays := fun at' _ _ => at'
         row := .refl host index, port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
         writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, quiet := fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ }⟩
   · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N, quiet⟩ :=
@@ -157,7 +168,8 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     obtain ⟨R', same'⟩ := (traced (R.whole supplied.whole)).rewritten host2 slot2
     have eq : packets y = packets z := by rw [packets, packets, same'.1]
     refine ⟨c, ms, q, last,
-      { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, row := R.trans R', port := port.trans (same'.port rfl rfl rfl rfl).symm
+      { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, begets := opens.begets supplied.sound supplied.low supplied.counted supplied.unreleased
+        row := R.trans R', port := port.trans (same'.port rfl rfl rfl rfl).symm
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
           fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩

@@ -20,12 +20,18 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.option.Option.ok_or lift
 
+/-- **The acknowledgment that ends a pair**, with the time at which its packet was sent and the bytes of
+    the packet. The window reached the last byte in this call. -/
+def pairEnded (before after total : U64) (ack : U64 × U64 × U64) : Option (U64 × U64 × U64) :=
+  if before.val < total.val ∧ total.val ≤ after.val then some ack else none
+
 /-- What the feedback leaves of a pair, and what it asks for. -/
 structure Reaction where
   generator : image.FlowGeneratorState
   sender : image.RoceGenerator
   pfc : Option image.HostPfcState
   timers : scalar.qp.Timers
+  ended : Option (U64 × U64 × U64)
 
 /-- **The reaction of one pair to its feedback.** It is counted. The controller applies
     its instants up to now, the window moves, and the echo cuts the rate. Then the pair's
@@ -38,7 +44,9 @@ def Reacts (node : event.NodeId) (stop : U64) (cls : U8) (packet : image.PacketD
     scalar.qp.feedback g1 r node a packet header nack stop false =
       ok (.Ok (out.timers, none, una), g2, out.sender) ∧
     scalar.host.response nack header = ok answer ∧
-    scalar.host.link_respond pfc a cls answer position g2 out.sender none = ok (none, out.pfc, out.generator)
+    scalar.host.link_respond pfc a cls answer position g2 out.sender none = ok (none, out.pfc, out.generator) ∧
+    out.ended = pairEnded una out.sender.snd_una out.sender.pacer.total_bytes
+      (header.acknowledgment, header.echoed_sent_time_ns, core.convert.num.FromU64U32.from header.acknowledged_bytes)
 
 /-! ## The trace flag changes only the records -/
 
@@ -446,7 +454,17 @@ theorem complete_unstaged {x y : Rust} {node : image.NodeDescriptor} {ack : imag
     cases same run
     exact ⟨rfl, entry (some (s, i)), rfl, stay, kept⟩
 
-/-- **What one successful call does to the run.** `out` is the pair's reaction. -/
+/-- **The last part of the shipped feedback arrivals.** If the pair has `ended`, the stages that wait
+    for its flow count it, and the ready ones start. `StagePair.lean` says what this does. -/
+def AfterPair (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (ack : image.PacketDescriptor)
+    (ended : Option (U64 × U64 × U64)) (mid out : Children) : Prop :=
+  match ended with
+  | none => y = x ∧ out = mid
+  | some (number, origin, bytes) => ∃ causes0 x1 causes, scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes0 ∧
+      scalar.host.TransitionState.complete_pair x node ack number origin bytes causes0 = ok (.Ok (), x1, causes) ∧
+      scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, out)
+
+/-- **What one successful call does to the run**, without its last part (`AfterPair`). `out` is the pair's reaction. -/
 structure Feeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor)
     (header : image.RoceAckHeader) (nack : Bool) (blank children : Children) (s s' : image.HostState)
     (i : stage_index.HostStageSlot) (g : image.FlowGeneratorState) (position : Usize) (cls : U8)
@@ -498,7 +516,9 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
       scalar.qp.timers node.id a out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
         s.next_origin_seq blank = ok (.Ok (), cursor, children) ∧
-      settled.token = out.sender.pacing_timer_payload ∧ settled.superseded_ns = out.timers.superseded_ns := by
+      settled.token = out.sender.pacing_timer_payload ∧ settled.superseded_ns = out.timers.superseded_ns ∧
+      out.ended = (if settled.completed then some (header.acknowledgment, header.echoed_sent_time_ns,
+        core.convert.num.FromU64U32.from header.acknowledged_bytes) else none) := by
   unfold scalar.host.TransitionState.roce_feedback at run
   obtain ⟨r, look, run⟩ := bound run
   cases r with
@@ -570,14 +590,17 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
     obtain ⟨hs, put, index, state⟩ := L.back { SourceTick.view s g x.packets with
       generator := g3, pfc := pfc
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
-    refine ⟨s, i, g, position, flow.priority, cursor, ⟨g3, r', pfc, timers⟩, L.state, L.index, L.first,
-      L.generator, priority, ⟨r, g1, g2, una, answer, kind, note, quiet, answered, respond⟩, records,
+    refine ⟨s, i, g, position, flow.priority, cursor, ⟨g3, r', pfc, timers, pairEnded una r'.snd_una r'.pacer.total_bytes
+        (header.acknowledgment, header.echoed_sent_time_ns, core.convert.num.FromU64U32.from header.acknowledged_bytes)⟩, L.state, L.index, L.first,
+      L.generator, priority, ⟨r, g1, g2, una, answer, kind, note, quiet, answered, respond, rfl⟩, records,
       ⟨r, kind, ended.kind, flow'.trans (noted.trans stay).flow, ended.bytes.trans (noted.trans stay).bytes, keep,
         ended.done, fun idle => (ended.just idle).imp_right (noted.trans stay).idle,
         g1, g2, node.id, a, packet, header, nack, _, _, rfl, quiet⟩, ?_⟩
-    split at run <;>
-      (cases same run
-       exact ⟨⟨hs, put, index, state⟩, sent, rfl, rfl⟩)
+    split at run <;> rename_i less <;> cases same run <;> refine ⟨⟨hs, put, index, state⟩, sent, rfl, rfl, ?_⟩
+    · have less : una.val < r'.pacer.total_bytes.val := less
+      simp only [pairEnded, less, true_and, decide_eq_true_eq]; rfl
+    · have less : ¬una.val < r'.pacer.total_bytes.val := less
+      simp [pairEnded, less]
   all_goals cases same run
 
 /-- Releasing a timer adds one request to the run's list. -/
@@ -603,11 +626,11 @@ theorem superseded {x y : Rust} {node : event.NodeId} {token : event.PayloadId} 
 theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
     {header : image.RoceAckHeader} {nack : Bool} {blank children : Children} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
     (run : scalar.host.TransitionState.host_roce_feedback_arrival x node a packet header nack blank =
       ok (.Ok (), y, children)) :
-    ∃ s s' i g position cls cursor out,
-      Feeds x y node a packet header nack blank children s s' i g position cls cursor out := by
+    ∃ x1 mid s s' i g position cls cursor out,
+      Feeds x x1 node a packet header nack blank mid s s' i g position cls cursor out ∧
+      AfterPair false x1 y node a packet out.ended mid children := by
   unfold scalar.host.TransitionState.host_roce_feedback_arrival at run
   obtain ⟨⟨r, x1⟩, ends, run⟩ := bound run
   cases r with
@@ -629,40 +652,30 @@ theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image
   cases same again
   try dsimp only at run
   obtain ⟨s, i, g, position, cls, cursor, out, host, index, first, generator, priority, reacts, records, own,
-    ⟨hs, rfl, kept, state⟩, sent, token, released⟩ := roce_fed (node1.trans whole) feed
+    ⟨hs, rfl, kept, state⟩, sent, token, released, over⟩ := roce_fed (node1.trans whole) feed
   obtain ⟨x3, supersede, run⟩ := bound run
   obtain ⟨b, _, run⟩ := bound run
   obtain ⟨v, _, run⟩ := bound run
   obtain ⟨ts, rfl, asked⟩ := superseded supersede
   rw [token, released] at asked
-  -- The completion of a pair that is no stage changes only the shape of the host store.
-  have last : children = kids ∧ ∃ hs', y = { x1 with
-      hosts := hs', superseded_timers := ts, mechanism_transitions := v } ∧ states hs' = states hs ∧
-      layout hs' = layout hs := by
-    split at run
+  refine ⟨{ x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := v }, kids, s,
+    { s with generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }, i, g, position, cls,
+    cursor, out, ?_, ?_⟩
+  · rw [hosts1] at host index state kept
+    rw [image1] at priority reacts
+    exact ⟨host, index, first, generator, priority, reacts, records, own, rfl, state, kept, switches1, node1, image1,
+      ledger1, flag1, store', drop, paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+  · rw [over]
+    cases done : outcome.completed <;> simp only [done, Bool.false_eq_true, ite_true, ite_false] at run ⊢
+    · cases same run; exact ⟨rfl, rfl⟩
     · obtain ⟨causes, blank', run⟩ := bound run
-      obtain ⟨n, _, run⟩ := bound run
+      obtain ⟨n, bytes, run⟩ := bound run
+      cases same bytes
       obtain ⟨⟨r2, x4, causes'⟩, complete, run⟩ := bound run
       cases r2 with
       | Err e => simp at run
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-      obtain ⟨rfl, hs', rfl, states', indices'⟩ := complete_unstaged
-        (x := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := v })
-        (node1.trans whole) (fun t at' => by
-        have at' : (states hs)[node.state_slot.val]? = some t := at'
-        rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at'
-        cases at'
-        exact unstaged s (hosts1 ▸ host)) complete
-      obtain ⟨rfl, rfl⟩ := no_cause blank' run
-      exact ⟨rfl, hs', rfl, states', indices'⟩
-    · cases same run
-      exact ⟨rfl, hs, rfl, rfl, rfl⟩
-  obtain ⟨rfl, hs', rfl, states', indices'⟩ := last
-  rw [hosts1] at host index state kept
-  rw [image1] at priority reacts
-  exact ⟨s, _, i, g, position, cls, cursor, out, host, index, first, generator, priority, reacts, records, own, rfl,
-    states'.trans state, indices'.trans kept, switches1, node1, image1, ledger1, flag1, store', drop,
-    paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+      exact ⟨causes, x4, causes', blank', complete, run⟩
 
 end DispatchProof.HostArm

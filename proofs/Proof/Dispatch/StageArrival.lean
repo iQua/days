@@ -79,6 +79,7 @@ structure Told (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : im
     ⟨s.generators, keptStages stages, s.next_payload_seq, index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s⟩ ms c
   keeps : Keeps' s.roce_selective (boardOf x s i noCauses) c
   begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
+  begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   landed : Landed x y node.state_slot.val a s (c.host s q last) (ms.flatMap Begun.burst) (ms.filterMap Begun.packet)
     (some { i with index := c.index })
   port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last)
@@ -171,11 +172,12 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   have lane1 : SPRAY = false ∨ (boardOf z s1 i1 causes).Plain := lane.imp id fun plain =>
     Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 lane1 (stage_releases run5)
-  have L := landed (z := z) (ps := []) host whole R1.moved ⟨rfl, rfl, rfl⟩ (Nat.le_refl _) rfl ends ⟨store1, by simp, fun _ _ => rfl, by simp⟩
-    (fun _ => rfl) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
+  have L := landed (z := z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends ⟨store1, by simp, fun _ _ => rfl, by simp⟩
+    (fun _ => rfl) (rs := []) (by simp) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
     (.of (R1.trans S.row).others.2.1 (R1.trans S.row).others.2.2.2.2.2.2.1)
   refine ⟨s, i, stages, index, causes, c, ms, q, last,
-    { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins, landed := by simpa using L, port := S.port
+    { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins
+      begets := fun p inside => (S.begets p inside).earlier K.rests K.fixed K.planned, landed := by simp only [List.nil_append] at L; exact L, port := S.port
       notes := S.notes, writes := S.writes, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
       quiet := fun plain => (S.quiet (Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K)).2.2.2.1 }⟩
   have := S.follows
@@ -235,10 +237,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -286,22 +285,24 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   have unissued : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet, ¬Below image (counters payloads) before p.id.val :=
     fun p inside => new_id mem hostKind sync T.host ((minted p inside).1.trans owner.symm) (minted p inside).2.1
   obtain ⟨_, _, enters, _⟩ := T.landed.stock
+  have fitting : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet, Edges.Fits net (factsOf p) := fun p inside =>
+    (List.mem_append.mp inside).elim (T.begins.windows_fit still (OneSender.single lone) T.host p) fun inside => start_fits timers still T.host (T.begets p inside)
   have stored : ∀ p ∈ ms.flatMap Begun.burst ++ ms.filterMap Begun.packet,
       (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := fun p inside => by
     change (packets y p.id.val).map _ = _; rw [(enters p inside).2]; rfl
   have timed : ∀ p ∈ ms.filterMap Begun.packet, Deferred (image.packetIdentity p.id.val).kind := fun p inside => by
     have inside := List.mem_append_right (ms.flatMap Begun.burst) inside
     rw [listed.packet (run.made there called _ _ (stored p inside) (unissued p inside)
-      (sized there called _ _ (stored p inside) (unissued p inside)))]
-    exact (T.landed.own p inside).2.2
+      (sized _ (fitting p inside)))]
+    exact ((T.landed.own p inside).resolve_left (by simp)).2.2
   obtain ⟨rings, brought⟩ := starts_ring (image := image) T.begins
     (fun t ⟨g, inside, is⟩ => tokens.here still (List.mem_of_getElem? T.host) inside is) timed
   have mark : (reindexed x.hosts n.state_slot.val (some { i with index := c.index }))[n.state_slot.val]? = some { i with index := c.index } := by
     rw [reindexed_at, T.slot]; rfl
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct listed starts
-    (fun p inside => sized there called _ _ (stored p inside) (unissued p inside)) lane run filled buf held rest' sync wf live mem owner rfl role ran
+    (fun p inside => sized _ (fitting p inside)) (lane.imp_right fun none' => by simp [none']) run filled buf held rest' sync wf live mem owner rfl role ran
     (req := none) (timer := none) T.landed empty T.writes rfl rings brought ?_ ?_ ?_ trivial (by simp [T.timers]) (fun same' _ => data_effect silent same')
-    minted ?_
+    minted (echoes := false) (by simp) (by simp) (.inl rfl) ?_
   · intro j h other host g inside g' inside' flow
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
@@ -309,7 +310,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl
   · exact T.notes.segments still lone.single T.host
   · intro R N l records
-    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port records
+    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl)
     have line : l = c.port.queue := by
       have start : l = HostArm.line a.key.time_ns (portIn (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)).queue
           (ms.flatMap Begun.burst) := rfl
@@ -337,10 +338,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, noticeReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
@@ -367,7 +365,7 @@ theorem stage_notice {image : SimulationImage (family (Role Kept))} {HPCC SPRAY 
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
   have quiet : SPRAY = false ∨ ms.flatMap Begun.burst = [] := plain.imp id fun plain => T.quiet (by
     obtain rfl := Option.some.inj (here.symm.trans T.host); exact plain)
-  refine launching owned ids distinct nodes small listed tokens lone starts sized run filled buf held rest' sync wf live mem owner
+  refine launching owned ids distinct nodes small listed tokens lone starts timers sized run filled buf held rest' sync wf live mem owner
     role ran T empty quiet (by rw [listed.packet identity]; simp [factsOf, notice, kindOf]) (includes ?_)
   exact ⟨e.descriptor, i, stages, index, causes, c, ms, (brought run there live.1 kindA stored).1, notice, T.slot,
     own ▸ T.counts, by rw [port_in]; have := T.follows; rw [own] at this; exact this, rfl, rfl⟩

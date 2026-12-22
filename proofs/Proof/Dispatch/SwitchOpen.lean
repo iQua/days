@@ -18,7 +18,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec
 open Model Completion SwitchArm SwitchReady
 open HostArm (Known pathsOf)
 
-variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selected}
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
 /-- A port that sends nothing. It fills the part of a port that the other half defines. -/
 def closed : Port (Role HostArm.Kept) where
@@ -45,7 +45,6 @@ theorem Setting.port_eq (r : Setting HeapT M A Y) :
     assume of each port. -/
 structure Switching (r : Setting HeapT M A Y) : Prop where
   plain : r.HPCC = false
-  calls : Routes r.d .SwitchTxReady (SwitchReady.step r.HPCC r.SPRAY)
   /-- The flag of the driver says whether the image has a sprayed fabric. -/
   sprayed : r.net.spray.isSome = r.SPRAY
   ported : r.good = Ported r.image r.net
@@ -113,7 +112,6 @@ theorem Switching.remains (o : Switching r) {kept : Kept} {seen : List Seen} {pa
     which runs the arm is proved. -/
 structure Receiving (r : Setting HeapT M A Y) : Prop where
   spray : r.SPRAY = false
-  calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY)
   /-- The validator checks both classes of a flow. -/
   classes : SwitchArrive.Classed r.net
   /-- The validator refuses a port with link control whose link starts at another LP. -/
@@ -122,7 +120,7 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
 /-- **`switch_tx_ready` is an arm of every run without HPCC**: FIFO, static priority, WFQ, DRR
     and WRR, each without link control, with PFC and with credits. Per-packet spraying may
     be on or off. -/
-theorem switch_ready {m : Machine r selected} (s : MachineState Rows) (given : Accepted r)
+theorem switch_ready {m : Machine r} (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
     (wired : InRun r.d r.image r.facts r.course r.values .SwitchTxReady (Serves r.image r.port) r.During →
       HostArm.Wired r.image r.net (pathsOf r.values.chosen) r.course (Known r.During)) :
@@ -130,7 +128,7 @@ theorem switch_ready {m : Machine r selected} (s : MachineState Rows) (given : A
   refine .of_arm (Serves.protocol m.ids m.oracle) (Serves.lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
   have moded : ∀ {x s}, r.During x s → x.spray.isSome = r.SPRAY := fun there => (still there).sprays.trans o.sprayed
-  have calls : Routes r.d .SwitchTxReady (SwitchReady.step false r.SPRAY) := o.plain ▸ o.calls
+  have calls : Routes r.d .SwitchTxReady (SwitchReady.step false r.SPRAY) := o.plain ▸ Into.switch_ready m.enters
   have wired := wired run
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
@@ -144,7 +142,7 @@ theorem switch_ready {m : Machine r selected} (s : MachineState Rows) (given : A
 
 /-- **`switch_remote_arrival` is an arm of every run without HPCC and without spraying**:
     the five disciplines, each without link control, with PFC and with credits. -/
-theorem switch_arrival {m : Machine r selected} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
+theorem switch_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
     (p : Receiving r) :
     Proves m choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings r.values.content)) := by
@@ -152,7 +150,7 @@ theorem switch_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
   have calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival false false) := by
     have calls : Routes r.d .SwitchRemoteArrival
-        (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) := p.calls
+        (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) := Into.switch_arrival m.enters
     rwa [o.plain, p.spray] at calls
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)

@@ -84,14 +84,14 @@ theorem Holds'.perm {x y : Rust} {a : Raw} {l m : List image.PacketDescriptor} (
     state before the starts. Before them the arrival queued the segments `ps`. -/
 theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s s1 : image.HostState}
     {i1 : stage_index.HostStageSlot} {b c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global}
-    {last : U64} {ps : List image.PacketDescriptor}
+    {last : U64} {ps rs : List image.PacketDescriptor}
     (host : (states x.hosts)[slot]? = some s) (whole : x.local_node = none)
-    (R1 : HostMoved x x1 slot s1 i1) (calm : s1.in_service = s.in_service ∧ s1.departed_packets = s.departed_packets ∧ s1.pfc = s.pfc)
+    (R1 : HostMoved x x1 slot s1 i1) (calm : s1.in_service = s.in_service ∧ s1.departed_packets = s.departed_packets)
     (grows : s.next_payload_seq.val ≤ s1.next_payload_seq.val) (flows : sends s1 = sends s)
     (ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)) (H1 : Holds' z x1 a ps)
     (line1 : (∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val) →
       (TcpBurst.portOf (sends s1) x1 s1).queue = line a.key.time_ns (TcpBurst.portOf (sends s1) z s).queue ps)
-    (own1 : ∀ p ∈ ps, p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data)
+    (answers : ∀ r ∈ rs, r ∈ ps) (own1 : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data)
     (aside1 : ∀ keep : event.FlowId → Bool, (∀ g ∈ s.generators.val, keep g.flow = false) →
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
     (senders : b.senders = s1.generators) (port : b.port = TcpBurst.portOf (sends s1) x1 s1)
@@ -100,7 +100,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
     (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments)
     (paths : KeepsPaths x y) :
-    Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) := by
+    Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) rs := by
   have R := R1.trans R2.moved
   obtain ⟨o1, o2, o3, o4, o5, o7⟩ := R.others
   have H := (H1.trans H2).perm (m := (ps ++ ms.flatMap Begun.burst) ++ ms.filterMap Begun.packet)
@@ -111,7 +111,7 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
     exact List.any_eq_true.mpr ⟨g, by rw [← senders]; exact inside, by simp [eq]⟩
   have windows := begins.windows
   refine ⟨host, R.hosts, Prod.ext R.slots R.form, ⟨o3, o4, o5⟩, o1.trans whole, o2, ?_, o7, H.store,
-    ⟨packets z, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, paths, ?_, calm.1, calm.2.1, calm.2.2⟩
+    ⟨packets z, ends, H.fresh, H.kept, fun apart => ?_⟩, H.distinct, fun r is => List.mem_append_left _ (answers r is), ?_, ?_, fun p mem => (begins.minted.2 p mem).elim fun _ ⟨_, _, _, _, _, which, _⟩ => which, paths, ?_, calm.1, calm.2⟩
   · intro keep off
     refine (N.aside keep fun g mem _ _ => ?_).trans (aside1 keep off)
     have : sends s g.flow = true := by rw [← flows]; exact List.any_eq_true.mpr ⟨g, mem, by simp⟩
@@ -126,20 +126,19 @@ theorem landed {x z x1 y : Rust} {slot : Nat} {a : Raw} {node : event.NodeId} {s
   · intro p mem
     rcases List.mem_append.mp mem with mem | mem
     · rcases List.mem_append.mp mem with mem | mem
-      · obtain ⟨unmarked, mine, data⟩ := own1 p mem
-        exact ⟨unmarked, mine, .inl data⟩
+      · exact (own1 p mem).imp_right fun ⟨unmarked, mine, data⟩ => ⟨unmarked, mine, .inl data⟩
       · obtain ⟨_, unmarked, g, inside, t, _, _, flow, _, header, kind, _⟩ := windows p mem
-        exact ⟨unmarked, sender ⟨g, inside, flow.symm⟩, .inl (by rw [kind]; rfl)⟩
+        exact .inr ⟨unmarked, sender ⟨g, inside, flow.symm⟩, .inl (by rw [kind]; rfl)⟩
     · obtain ⟨_, _, _, _, _, _, which, unmarked, mine⟩ := begins.minted.2 p mem
-      refine ⟨unmarked, sender mine, ?_⟩
+      refine .inr ⟨unmarked, sender mine, ?_⟩
       rcases which with k | k <;> rw [k]
       · exact .inl rfl
       · exact .inr rfl
   · intro p mem
     rcases List.mem_append.mp mem with mem | mem
-    · exact (own1 p mem).2.2
+    · exact (own1 p mem).imp_right (·.2.2)
     · obtain ⟨_, _, g, inside, t, _, _, flow, _, header, kind, _⟩ := windows p mem
-      rw [kind]; rfl
+      exact .inr (by rw [kind]; rfl)
   · exact grows.trans begins.minted.1
 
 /-- **The events of the starts**, for the run. `tokens` says that the token of a sender's pacer is no packet. -/
