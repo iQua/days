@@ -4241,6 +4241,16 @@ fn place_static_ownership<'image>(
         .collect::<Vec<Vec<CpuLp<'image>>>>();
 
     match config.static_partition {
+        // Reuse the sole worker's vector. Result assembly consumes LPs in this
+        // order, which affects peak memory even when there is only one owner.
+        _ if workers == 1 && !foreign_owner => {
+            let mut lps = lps;
+            if config.static_partition == StaticPartitionPolicy::RouteLoad {
+                let load = route_offered_load(image);
+                lps.sort_unstable_by_key(|lp| (std::cmp::Reverse(load[lp.lp_slot]), lp.node.id));
+            }
+            owned[0] = lps;
+        }
         StaticPartitionPolicy::Modulo => {
             for lp in lps {
                 owned[lp.lp_slot % workers].push(lp);
@@ -4330,13 +4340,87 @@ fn place_static_ownership<'image>(
     ))
 }
 
+/// Charge one sprayed flow to every hop it may take. The source sends the full rate; each
+/// later hop carries an equal share of it.
+#[allow(clippy::too_many_arguments)]
+fn charge_sprayed_flow(
+    image: &SimulationImage,
+    spray: &crate::SprayImage,
+    flow_slot: usize,
+    flow: &crate::FlowDescriptor,
+    rate: u128,
+    hops: &mut Vec<(crate::LinkId, Option<crate::LinkId>)>,
+    seen: &mut BTreeSet<crate::LinkId>,
+    offered_load: &mut [u128],
+) {
+    let Some(sf) = spray.flows.get(flow_slot).filter(|sf| sf.routed) else {
+        return;
+    };
+    let Some(&src_sw) = spray.fabric.host_switch.get(sf.src_slot as usize) else {
+        return;
+    };
+    let Some(&dst_sw) = spray.fabric.host_switch.get(sf.dst_slot as usize) else {
+        return;
+    };
+    let m = crate::spray::candidate_count(
+        spray.fabric.kind,
+        spray.fabric.param_a,
+        spray.fabric.param_b,
+        src_sw,
+        dst_sw,
+    )
+    .max(1);
+    let share = rate.div_ceil(u128::from(m));
+    hops.clear();
+    seen.clear();
+    crate::spray::collect_pair_forward_hops(
+        &spray.fabric,
+        sf.src_slot as usize,
+        sf.dst_slot as usize,
+        hops,
+    );
+    for &(link_id, _) in hops.iter() {
+        if !seen.insert(link_id) {
+            continue;
+        }
+        let Ok(link_slot) = usize::try_from(link_id.0) else {
+            continue;
+        };
+        let Some(link) = image.links.get(link_slot).filter(|link| link.id == link_id) else {
+            continue;
+        };
+        let Some(lp_slot) = node_slot(image, link.source) else {
+            continue;
+        };
+        let weight = if link.source == flow.source {
+            rate
+        } else {
+            share
+        };
+        offered_load[lp_slot] = offered_load[lp_slot].saturating_add(weight);
+    }
+}
+
 /// Image-only packet-rate estimate. Topology structure never enters this calculation: a flow
 /// contributes its generator rate to every LP that owns an egress link on its declared route.
 pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
-    const RATE_SCALE: u128 = 1_u128 << 64;
-
-    let mut flow_rates = vec![0_u128; image.flows.len()];
+    // Validation gives each flow at most one generator. Charge its route
+    // directly and skip timer-only flows with no egress link.
+    let mut offered_load = vec![0_u128; image.nodes.len()];
+    let mut sprayed = image
+        .spray
+        .as_deref()
+        .map(|spray| (spray, Vec::new(), BTreeSet::new()));
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
+        let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
+            continue;
+        };
+        let Some(flow) = image.flows.get(flow_slot) else {
+            continue;
+        };
+        if flow.id != generator.flow || flow.route.is_empty() {
+            continue;
+        }
         let interval_ns = match generator.kind {
             FlowGeneratorKind::Constant(constant) => constant.interval_ns,
             FlowGeneratorKind::Tcp(tcp) => {
@@ -4351,87 +4435,25 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
                 image.stop_time_ns.max(1).div_ceil(packets)
             }
         };
-        let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
-            continue;
-        };
-        let Some(rate) = flow_rates.get_mut(flow_slot) else {
-            continue;
-        };
-        if image
-            .flows
-            .get(flow_slot)
-            .is_none_or(|flow| flow.id != generator.flow)
-            || interval_ns == 0
-        {
+        if interval_ns == 0 {
             continue;
         }
-        *rate = rate.saturating_add(RATE_SCALE.div_ceil(u128::from(interval_ns)));
-    }
-
-    let mut offered_load = vec![0_u128; image.nodes.len()];
-    if let Some(spray) = image.spray.as_deref() {
-        let mut hops = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (flow_slot, flow) in image.flows.iter().enumerate() {
-            let rate = flow_rates.get(flow_slot).copied().unwrap_or(0);
-            let Some(sf) = spray.flows.get(flow_slot) else {
-                continue;
-            };
-            if !sf.routed {
-                continue;
-            }
-            let Some(&src_sw) = spray.fabric.host_switch.get(sf.src_slot as usize) else {
-                continue;
-            };
-            let Some(&dst_sw) = spray.fabric.host_switch.get(sf.dst_slot as usize) else {
-                continue;
-            };
-            let m = crate::spray::candidate_count(
-                spray.fabric.kind,
-                spray.fabric.param_a,
-                spray.fabric.param_b,
-                src_sw,
-                dst_sw,
-            )
-            .max(1);
-            let share = rate.div_ceil(u128::from(m));
-            hops.clear();
-            seen.clear();
-            crate::spray::collect_pair_forward_hops(
-                &spray.fabric,
-                sf.src_slot as usize,
-                sf.dst_slot as usize,
-                &mut hops,
+        // ceil(2^64 / d) = floor((2^64 - 1) / d) + 1. Widen before
+        // adding one so that the 1 ns rate is representable.
+        let rate = u128::from(u64::MAX / interval_ns) + 1;
+        if let Some((spray, hops, seen)) = &mut sprayed {
+            charge_sprayed_flow(
+                image,
+                spray,
+                flow_slot,
+                flow,
+                rate,
+                hops,
+                seen,
+                &mut offered_load,
             );
-            for &(link_id, _) in &hops {
-                if !seen.insert(link_id) {
-                    continue;
-                }
-                let Ok(link_slot) = usize::try_from(link_id.0) else {
-                    continue;
-                };
-                let Some(link) = image.links.get(link_slot).filter(|link| link.id == link_id)
-                else {
-                    continue;
-                };
-                let Some(lp_slot) = node_slot(image, link.source) else {
-                    continue;
-                };
-                let weight = if link.source == flow.source {
-                    rate
-                } else {
-                    share
-                };
-                offered_load[lp_slot] = offered_load[lp_slot].saturating_add(weight);
-            }
-        }
-        return offered_load;
-    }
-    for flow in &image.flows {
-        let Ok(flow_slot) = usize::try_from(flow.id.0) else {
             continue;
-        };
-        let rate = flow_rates.get(flow_slot).copied().unwrap_or(0);
+        }
         for link_id in &flow.route {
             let Ok(link_slot) = usize::try_from(link_id.0) else {
                 continue;
@@ -5706,7 +5728,7 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
 #[test]
 fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     let mut image = target_interleaved_outbox_image();
-    let intervals = [1_u64, 4, 1];
+    let intervals = [1_u64, 3, 1];
     image.host_states[0].generators = intervals
         .into_iter()
         .enumerate()
@@ -5736,11 +5758,23 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
 
     let loads = route_offered_load(&image);
     let scale = 1_u128 << 64;
-    assert_eq!(loads[NodeId(0).0 as usize], 2 * scale + scale / 4);
-    assert_eq!(loads[NodeId(1).0 as usize], scale / 4);
+    let third = scale.div_ceil(3);
+    assert_eq!(loads[NodeId(0).0 as usize], 2 * scale + third);
+    assert_eq!(loads[NodeId(1).0 as usize], third);
     assert_eq!(loads[NodeId(2).0 as usize], 2 * scale);
     assert_eq!(loads[NodeId(3).0 as usize], 0);
     assert_eq!(loads[NodeId(4).0 as usize], 0);
+
+    // Result assembly consumes LPs in owner order. Even a single owner must
+    // retain descending load and break ties by node ID.
+    let lps = build_lps(&image, ObservationMode::Summary).unwrap();
+    let config = CpuConfig {
+        workers: 1,
+        static_partition: StaticPartitionPolicy::RouteLoad,
+        ..CpuConfig::default()
+    };
+    let (_, placement) = partition_static_ownership(lps, &image, config).unwrap();
+    assert_eq!(placement.owner_slots, [0, 2, 1, 3, 4]);
 }
 
 /// The coordinator copies a reply on every worker wake, so its size matters on every round.

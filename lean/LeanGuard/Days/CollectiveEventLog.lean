@@ -2,6 +2,7 @@ import DaysExecutor.Event
 import LeanGuard.Days.Collective.Tree
 import LeanGuard.Days.Collective.Hierarchy
 import LeanGuard.Days.Collective.Broadcast
+import LeanGuard.Days.Collective.Nvls
 import LeanGuard.Days.Collective.SeededMatrix
 import LeanGuard.Shared.Check
 import LeanGuard.Shared.Csv
@@ -23,6 +24,7 @@ def parseAlgorithm : String → Except String Collective.Algorithm
   | "recursive_allgather" => pure .recursiveAllGather
   | "hierarchical_allreduce" => pure .hierarchicalAllReduce
   | "broadcast" => pure .broadcast
+  | "nvls_allreduce" => pure .nvlsAllReduce
   | other => throw s!"invalid collective algorithm: '{other}'"
 
 def parsePhase : String → Except String Collective.Phase
@@ -49,6 +51,7 @@ def parseChannelPolicy : String → Except String Collective.ChannelPolicy
   | "recursive" => pure .recursive
   | "hierarchy" => pure .hierarchy
   | "broadcast" => pure .broadcast
+  | "nvls" => pure .nvls
   | other => throw s!"invalid channel policy: '{other}'"
 
 def parseCarrier : String → Except String Collective.Carrier
@@ -360,6 +363,7 @@ def isCompletion (row : Row) : Bool :=
       row.stageKind.isTransport &&
         (match algorithm with
           | .allToAll | .sendRecv | .treeAllReduce | .broadcast => true
+          | .nvlsAllReduce => phase == .broadcast
           | .hierarchicalAllReduce => phase == .allGather && row.step == row.hierarchy.steps
           | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
               phase == algorithm.lastPhase && row.step == row.groupSize.log2
@@ -486,6 +490,7 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
       | .allToAll =>
           sends = .allPairs && row.channel = 0 && (chunk = .uniformFloor || chunk = .seeded)
       | .broadcast => sends = .broadcast && chunk = .equalRemainderLast
+      | .nvlsAllReduce => sends = .nvls && chunk = .equalRemainderLast
       | .treeAllReduce => sends = .tree && chunk = .equalRemainderLast
       | .hierarchicalAllReduce => sends = .hierarchy && chunk = .equalRemainderLast
       | .recursiveAllReduce | .recursiveReduceScatter | .recursiveAllGather =>
@@ -505,7 +510,8 @@ private def checkCarrier (row : Row) (algorithm : Collective.Algorithm) :
   let notify := row.stageKind = .notify
   require row.srcLine (row.declaredTotalBytes > 0)
     "declared collective total must be positive"
-  if row.chunkPolicy != some .seeded && algorithm != .treeAllReduce && algorithm != .broadcast then
+  if row.chunkPolicy != some .seeded && algorithm != .treeAllReduce &&
+      algorithm != .broadcast && algorithm != .nvlsAllReduce then
     require row.srcLine (row.groupSize ≤ row.declaredTotalBytes)
       (if tcp then "TCP collective declared total must cover every rank"
         else "RoCE collective declared total must cover every rank")
@@ -548,7 +554,8 @@ private def checkPartition (row : Row) (algorithm : Collective.Algorithm) (phase
       -- A channel's message size and owner rotation depend on the channel count and ring order,
       -- checked per collective by `checkCoverage` and `checkChannelRings`.
       pure ()
-  | false, _, some .recursive | false, _, some .hierarchy | false, _, some .broadcast =>
+  | false, _, some .recursive | false, _, some .hierarchy | false, _, some .broadcast
+  | false, _, some .nvls =>
     pure () -- checked by schedule
   | false, _, _ =>
       -- A seeded pair's bytes come from a routing matrix this checker does not re-derive.
@@ -567,7 +574,7 @@ private def checkPartition (row : Row) (algorithm : Collective.Algorithm) (phase
               row.chunkOffsetBytes = 0 && row.chunkBytes = row.declaredTotalBytes
           | _, _ => row.chunkOffsetBytes = 0 && row.chunkBytes > 0)
         "collective chunk does not match its chunk policy"
-  if algorithm.isExchange || algorithm == .broadcast then
+  if algorithm.isExchange || algorithm == .broadcast || algorithm == .nvlsAllReduce then
     pure () -- predecessor shape and bytes checked in checkTransportRow
   else if algorithm == .treeAllReduce then
     -- Fan-in and external waits are derived together in checkExchanges.
@@ -671,6 +678,23 @@ def broadcastRow (row : Row) (phase : Collective.Phase) : Bool :=
     else row.localPredecessors.isEmpty && row.inboundPredecessors.length == 1 &&
       row.inboundPredecessorBytes == row.chunkBytes
 
+/-- The compute slot belongs to the private timer group. Only the two
+sets of n−1 notifications appear under the collective's own ID. -/
+def nvlsRow (row : Row) (phase : Collective.Phase) : Bool :=
+  let n := row.groupSize
+  let k := row.groupStages / (2 * (n-1))
+  Collective.legalPosition .nvlsAllReduce phase n row.rank row.step &&
+    row.stageKind == .notify && row.intervalNs < row.durationNs &&
+    row.collectiveId < 2^30 && n ≤ row.channel && row.channel < 2^32 &&
+    k > 0 && k * (2*n-1) < 2^32 && row.groupStages == k * (2 * (n-1)) &&
+    0 < row.chunkBytes && row.chunkOffsetBytes + row.chunkBytes ≤ row.declaredTotalBytes &&
+    if phase == .reduce then
+      !(row.localPredecessors.isEmpty && row.inboundPredecessors.isEmpty) &&
+        row.inboundPredecessors.isEmpty == (row.inboundPredecessorBytes == 0)
+    else
+      row.localPredecessors.length == 1 && row.inboundPredecessors.isEmpty &&
+        row.inboundPredecessorBytes == 0
+
 def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Collective.Phase) :
     Except String Unit := do
   if algorithm.isRecursive then
@@ -682,6 +706,9 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
   else if algorithm == .broadcast then
     require row.srcLine (broadcastRow row phase)
       "invalid broadcast position, stripe or predecessors"
+  else if algorithm == .nvlsAllReduce then
+    require row.srcLine (nvlsRow row phase)
+      "invalid NVLS notification, stripe or predecessors"
   else
     require row.srcLine
       (Collective.legalPosition algorithm phase row.groupSize row.rank row.step)
@@ -989,12 +1016,14 @@ def LookupIndex.entryLookups (index : LookupIndex) : EntryLookups :=
     completionsAt := fun key => index.completionsAt.getD key 0
     completionsInto := fun key => index.completionsInto.getD key 0 }
 
-/-- Only a logged broadcast can justify the absence of local waits
+/-- A logged broadcast or multicast can justify the absence of local waits
 at a ring or all-to-all entry. The group checks enforce complete exits. -/
 def terminalEntry (lookups : EntryLookups) (row : Row) : Bool :=
   row.inboundPredecessors.any fun id =>
     (lookups.flow? id).any fun src =>
-      src.algorithm == some .broadcast && src.targetNode == row.nodeId
+      (src.algorithm == some .broadcast ||
+        src.algorithm == some .nvlsAllReduce && src.collectivePhase == some .broadcast) &&
+        src.targetNode == row.nodeId
 
 /-- A compute stage or collective root follows whole groups matched by host. Their ranks
 may differ. Local predecessors complete on the stage's host, and inbound predecessors
@@ -1004,7 +1033,7 @@ all pairs from and to the rank in an all-to-all, or the send at the sender and d
 at the receiver in a send/recv. Check groups in order of first logged predecessor. -/
 def checkEntryPredecessors (lookups : EntryLookups) (row : Row) : Except String Unit := do
   if row.localPredecessors.isEmpty && row.algorithm.any (fun a => a.isRing || a == .allToAll) then
-    require row.srcLine (terminalEntry lookups row) "entry has no logged broadcast delivery"
+    require row.srcLine (terminalEntry lookups row) "entry has no logged broadcast or multicast delivery"
   let compute := row.stageKind = .compute
   let mut localCounts : Std.HashMap GroupId Nat := ∅
   let mut inboundCounts : Std.HashMap GroupId Nat := ∅
@@ -1072,6 +1101,10 @@ def checkTransportPredecessors (index : LookupIndex) (row : Row) (phase : Collec
     requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
       "broadcast predecessor stage did not activate earlier"
     return
+  if row.algorithm == some .nvlsAllReduce then
+    requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
+      "NVLS parent did not activate earlier"
+    return
   if row.algorithm == some .treeAllReduce then
     requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
       "tree predecessor stage did not activate earlier"
@@ -1133,7 +1166,10 @@ def checkTransportPredecessors (index : LookupIndex) (row : Row) (phase : Collec
 
 /-- A compute stage follows whole groups (`checkEntryPredecessors`); its cause released earlier. -/
 def checkComputePredecessors (index : LookupIndex) (row : Row) : Except String Unit := do
-  checkEntryPredecessors index.entryLookups row
+  -- NVLS timers mix external waits with private contributions. Their
+  -- exact external entry is checked in checkNvlsGroup.
+  if (Collective.Nvls.timerGroup row.collectiveId).isNone then
+    checkEntryPredecessors index.entryLookups row
   match row.cause with
   | .localCompletion =>
       requireEarlierRelease row (index.activatedByFlow.get? row.causeFlowId)
@@ -1751,6 +1787,7 @@ def checkCoverage (rows : List Row) : Except String Unit := do
           if seeded then pairs
           -- checkExchanges identifies the ungated leaves absent from a complete log.
           else if algorithm == .treeAllReduce then tally.stages
+          else if algorithm == .nvlsAllReduce then row.groupStages / 2 + tally.roots
           -- A sparse predecessor can leave only some of the first exchanges ungated.
           else if algorithm == .hierarchicalAllReduce then
             row.hierarchy.count - row.groupSize + tally.roots
@@ -1764,6 +1801,7 @@ def checkCoverage (rows : List Row) : Except String Unit := do
       | .tcp, some algorithm | .roce, some algorithm | .notify, some algorithm =>
           if seeded then pairs
           else if algorithm == .hierarchicalAllReduce then row.hierarchy.count
+          else if algorithm == .nvlsAllReduce then row.groupStages
           else Collective.expectedActivationCountOf algorithm row.groupSize tally.channels true
       | _, _ => row.groupSize
     require row.srcLine (row.groupStages = imageStages)
@@ -2073,6 +2111,104 @@ private def checkBroadcastGroup (index : LookupIndex) (localHosts : Std.HashMap 
       exits := { exits with roles := exits.roles.insert flow (group, src, some dst), counts }
   return exits
 
+/-- Every multicast is gated. The first one locates the whole group,
+including any gathers with no progress row. The first head cycle and
+stripe width suffice to reproduce all active intervals. Unused heads
+and the physical rate are checked against the full declaration. -/
+private def checkNvlsGroup (index : LookupIndex) (sample : Row) (members : List Row)
+    (exits : ExchangeExits) : Except String ExchangeExits := do
+  let n := sample.groupSize
+  let k := sample.groupStages / (2 * (n - 1))
+  let gid := sample.collectiveId
+  require sample.srcLine (k * (n - 1) ≤ members.length) "missing NVLS multicast stages"
+  let mut down := Collective.maxU64 + 1
+  for row in members do
+    if row.collectivePhase == some .broadcast then down := min down row.flowId
+  let first ← requireSome sample.srcLine "first NVLS multicast" (index.byFlow.get? down)
+  let base := down - k*n
+  require first.srcLine (k*n ≤ down && base + k*(2*n-1) ≤ Collective.maxU64 + 1)
+    "NVLS flow range exceeds u64"
+  let mut hosts := Array.replicate n first.nodeId
+  for i in [1:n] do
+    let dst ← requireSome first.srcLine "NVLS recipient" (index.byFlow.get? (down+i-1))
+    hosts := hosts.set! (Collective.Nvls.peer first.rank i) dst.targetNode
+  let mut heads := #[]
+  let mut seen : Std.HashSet Nat := ∅
+  for j in [0:k] do
+    let r ← requireSome first.srcLine "NVLS stripe" (index.byFlow.get? (down+j*(n-1)))
+    if seen.contains r.rank then break
+    heads := heads.push r.rank
+    seen := seen.insert r.rank
+  let p : Collective.Nvls.Layout := ⟨n, first.declaredTotalBytes, heads, first.chunkBytes,
+    1, first.channel⟩
+  require first.srcLine (p.fits && p.stripes == k && p.placed hosts &&
+    Collective.Nvls.distinct hosts.toList ∅) "inconsistent NVLS heads, partition or placement"
+  let mut exits := exits
+  let mut logged := 0
+  let mut entries : Std.HashMap Nat (Collective.Recursive.Waits Nat) := ∅
+  let mut services : Std.HashMap Nat Nat := ∅
+  let mut durations : Std.HashMap (Nat × Nat) Nat := ∅
+  for s in p.stages do
+    let j := s.stripe
+    let h := p.head j
+    let flow := base + p.ordinal s
+    let rank := p.source s
+    let src := hosts[rank]!
+    let dst := hosts[p.target s]!
+    let (off, bytes) := p.bounds j
+    let fanout ← requireSome first.srcLine "NVLS multicast" (index.byFlow.get? (down+j*(n-1)))
+    let delay := fanout.durationNs
+    let mut entry : Collective.Recursive.Waits Nat := ([],[],0)
+    if let some row := index.byFlow.get? flow then
+      let actual := (row.localPredecessors, row.inboundPredecessors, row.inboundPredecessorBytes)
+      entry ← requireSome row.srcLine "exact NVLS prerequisites" (p.entry? s base actual)
+      require row.srcLine (row.nodeId == src && row.targetNode == dst)
+        "NVLS stage disagrees with its rank"
+      match s with
+      | .timer _ =>
+        let share := 1 + (k - 1 - j % heads.size) / heads.size
+        require row.srcLine (row.isCompute && row.collectiveId == Collective.Nvls.timerId gid j &&
+          row.groupSize == 1 && row.durationNs > 1 &&
+          durations.getD (bytes,share) row.durationNs == row.durationNs)
+          "NVLS head timer identity or duration mismatch"
+        durations := durations.insert (bytes,share) row.durationNs
+      | .gather _ r | .multicast _ r =>
+        let ph := if s.entry then Collective.Phase.reduce else .broadcast
+        require row.srcLine (sameGroup sample row && row.rank == rank &&
+          row.collectivePhase == some ph && row.channel == p.width + j &&
+          row.step == Collective.Nvls.step h r && row.chunkOffsetBytes == off &&
+          row.chunkBytes == bytes && row.durationNs == delay && (s.entry || row.key == fanout.key) &&
+          services.getD bytes delay == delay) "NVLS notification disagrees with its stripe"
+        services := services.insert bytes delay
+        logged := logged + 1
+      if s.entry then
+        checkEntryPredecessors index.entryLookups
+          {row with inboundPredecessors := entry.2.1, inboundPredecessorBytes := entry.2.2}
+        for id in entry.2.1 do
+          if !index.byFlow.contains id && index.causeKinds.get? id == some .roce then
+            exits := { exits with silent := exits.silent.insert id }
+    else
+      let .gather .. := s | throw "missing NVLS timer or result"
+    if s.entry then
+      require first.srcLine (entries.getD rank entry == entry)
+        "NVLS stripes disagree on their rank's external entry"
+      entries := entries.insert rank entry
+    if let .gather .. := s then
+      let arrived ← requireSome first.srcLine "NVLS input delivery" (index.delivered.get? flow)
+      require arrived.srcLine (arrived.flowId == base + p.ordinal (.timer j) &&
+        arrived.causeKind == .notify && arrived.causeCollectiveId == some gid &&
+        arrived.causeTotalBytes == bytes && arrived.causeDelayNs == delay)
+        "NVLS contribution did not reach the head at its service delay"
+    require first.srcLine (!exits.roles.contains flow) "overlapping NVLS groups"
+    let roles := if s.entry then (none,none) else (some src, some dst)
+    exits := { exits with roles := exits.roles.insert flow (gid,roles) }
+    if !s.entry then
+      for node in [src,dst] do
+        let counts := exits.counts
+        exits := { exits with counts := counts.insert (gid,node) (counts.getD (gid,node) 0 + 1) }
+  require first.srcLine (logged == members.length) "unexpected NVLS stage"
+  return exits
+
 /-- Every noninitial exchange logs its release. Even with absent first sends
 there are at least as many logged stages as ranks, except for a single round
 on two ranks. In that case one row already identifies both endpoints. -/
@@ -2143,12 +2279,15 @@ RoCE senders whose MTU must come from their inbound packets. -/
 def checkExchanges (index : LookupIndex) : Except String (Std.HashSet Nat) := do
   let mut groups : Std.HashMap Nat (List Row) := ∅
   let mut broadcast := false
+  let mut timers : List Row := []
   for (_, row) in index.byFlow do
     if row.algorithm == some .broadcast then broadcast := true
+    if row.isCompute && (Collective.Nvls.timerGroup row.collectiveId).isSome then
+      timers := row :: timers
     if row.algorithm == some .treeAllReduce || row.algorithm == some .broadcast ||
-        row.algorithm.any (·.isExchange) then
+        row.algorithm == some .nvlsAllReduce || row.algorithm.any (·.isExchange) then
       groups := groups.insert row.collectiveId (row :: groups.getD row.collectiveId [])
-  if groups.isEmpty then return ∅
+  if groups.isEmpty && timers.isEmpty then return ∅
   -- A successor may be the only row that identifies an ungated root's host.
   let mut localHosts : Std.HashMap Nat Nat := ∅
   if broadcast then
@@ -2161,18 +2300,27 @@ def checkExchanges (index : LookupIndex) : Except String (Std.HashSet Nat) := do
     let sample :: _ := members | continue
     if sample.algorithm == some .treeAllReduce then
       exits ← checkTreeGroup index sample members exits
+    else if sample.algorithm == some .nvlsAllReduce then
+      hasExchange := true
+      exits ← checkNvlsGroup index sample members exits
     else if sample.algorithm == some .broadcast then
       hasExchange := true
       exits ← checkBroadcastGroup index localHosts sample members exits
     else
       hasExchange := true
       exits ← checkExchangeGroup index sample members exits
+  for timer in timers do
+    let group := Collective.Nvls.timerGroup timer.collectiveId
+    require timer.srcLine ((exits.roles.get? timer.flowId).map Prod.fst == group)
+      "orphan NVLS timer"
   for (_, row) in index.byFlow do
     let mut counts : Std.HashMap Nat Nat := ∅
     for (inbound, ids) in [(false, row.localPredecessors), (true, row.inboundPredecessors)] do
       for flow in ids do
         let some (group, src, dst) := exits.roles.get? flow | continue
-        if !row.isCompute && row.collectiveId == group then continue
+        if row.isCompute then
+          if Collective.Nvls.timerGroup row.collectiveId == some group then continue
+        else if row.collectiveId == group then continue
         require row.srcLine ((if inbound then dst else src) == some row.nodeId)
           (if hasExchange then "exchange exit wait has the wrong role or host"
             else "tree exit wait has the wrong role or host")

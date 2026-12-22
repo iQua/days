@@ -1211,6 +1211,17 @@ fn a_seeded_all_to_all_image_names_its_matrix() {
     }
 }
 
+#[test]
+fn a_seeded_matrix_cannot_hide_in_an_image_without_collectives() {
+    let mut plain = compile_config("configs/leanguard/fifo_pfc.toml").unwrap();
+    assert!(plain.host_states.iter().all(|host| host.stages.is_empty()));
+    let seeded = lower("seeded", &fixtures()[8].1);
+    assert!(!seeded.seeded_all_to_alls.is_empty());
+    plain.seeded_all_to_alls = seeded.seeded_all_to_alls;
+    let error = days_executor::validate(&plain, days_executor::Backend::Scalar).unwrap_err();
+    assert!(error.to_string().contains("seeded all-to-all matrices"));
+}
+
 /// A compute stage may join a TCP ring and a RoCE all-to-all. Scalar runs the join,
 /// but the certificate's single packet size and interval cannot describe both inbound
 /// transports, so the CSV writer must reject it.

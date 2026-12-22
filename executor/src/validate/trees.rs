@@ -175,6 +175,12 @@ fn exit_weight(stage: &CollectiveStageIdentity) -> u64 {
         || matches!(stage.algorithm, Algorithm::HierarchicalAllReduce)
     {
         if is_completion_stage(*stage) { 2 } else { 0 }
+    } else if matches!(stage.algorithm, Algorithm::NvlsAllReduce) {
+        if matches!(stage.phase, Phase::Broadcast) {
+            1
+        } else {
+            0
+        }
     } else if matches!(stage.algorithm, Algorithm::TreeAllReduce)
         && matches!(stage.phase, Phase::Reduce)
     {
@@ -202,6 +208,7 @@ fn ordinary_entry(stage: &CollectiveStageIdentity) -> bool {
         | Algorithm::RecursiveReduceScatter
         | Algorithm::RecursiveAllGather => super::recursive::entry(stage),
         Algorithm::TreeAllReduce => false,
+        Algorithm::NvlsAllReduce => matches!(stage.phase, Phase::Reduce),
         Algorithm::AllToAll | Algorithm::SendRecv => true,
         Algorithm::RingAllReduce | Algorithm::HierarchicalAllReduce => {
             stage.step == 1 && matches!(stage.phase, Phase::ReduceScatter)
@@ -373,6 +380,21 @@ pub(super) fn exits(
 ) -> Result<(), ValidationError> {
     use crate::{StageOperation, StageRole};
     check_runs(image, index)?;
+    // A private reduction is inside the operation it serves. Treating
+    // it as an independent operation would introduce a false cycle.
+    let group_of = |role| {
+        if let StageRole::Compute(c) = role {
+            if let Some(id) = super::nvls::owner(c.compute_id) {
+                if partitions
+                    .get(&id)
+                    .is_some_and(|p| p.shape.algorithm == Algorithm::NvlsAllReduce)
+                {
+                    return StageOperation::Collective(id);
+                }
+            }
+        }
+        operation(role)
+    };
     let mut groups = BTreeMap::<StageOperation, (usize, BTreeSet<StageOperation>)>::new();
     let mut starts = BTreeMap::<StageOperation, BTreeSet<usize>>::new();
     let mut receivers = BTreeMap::<StageOperation, BTreeSet<usize>>::new();
@@ -399,7 +421,8 @@ pub(super) fn exits(
             // Broadcast has already bound every rank to a distinct host,
             // including a terminal that has no sender row in this stripe.
             // Only the counts are needed for its per-host exit check.
-            let path = c.algorithm == Algorithm::Broadcast;
+            let path = c.algorithm == Algorithm::Broadcast
+                || (c.algorithm == Algorithm::NvlsAllReduce && c.phase == Phase::Broadcast);
             if weight != 0 {
                 add(host_index, if path { 0 } else { c.rank }, weight)?;
             }
@@ -428,13 +451,13 @@ pub(super) fn exits(
         let mut entries = BTreeMap::new();
         let mut seen = BTreeMap::<u64, u64>::new();
         for stage in host.stages.iter().flatten() {
-            let to = operation(stage.role);
+            let to = group_of(stage.role);
             // The root alone imports group dependencies. Relays wait
             // exclusively for the preceding delivery on their channel.
             let relay = matches!(stage.role, StageRole::Collective(c) if c.algorithm == Algorithm::Broadcast && c.step != 1);
             if !relay
                 && !starts.entry(to).or_default().insert(host_index)
-                && matches!(stage.role, StageRole::Compute(_))
+                && matches!(to, StageOperation::Compute(_))
             {
                 return Err(ValidationError::new("compute ranks share a host"));
             }
@@ -460,7 +483,16 @@ pub(super) fn exits(
                     .and_then(|g| g.stage)
                     .ok_or_else(|| ValidationError::new("missing stage predecessor"))?
                     .role;
-                let from = operation(role);
+                let from = group_of(role);
+                if matches!(role, StageRole::Compute(_))
+                    && matches!(from, StageOperation::Collective(_))
+                    && (from != to
+                        || !matches!(stage.role, StageRole::Collective(c) if c.phase==Phase::Broadcast))
+                {
+                    return Err(ValidationError::new(
+                        "private NVLS timer used outside its multicast",
+                    ));
+                }
                 if from == to {
                     if entry {
                         return Err(ValidationError::new("an entry depends on its own group"));

@@ -181,9 +181,7 @@ fn valid_image() -> SimulationImage {
     }
 }
 
-#[test]
-fn service_horizon_includes_stop_and_events_past_stop_on_every_backend() {
-    use days_executor::{RunImage, ValidatedImage};
+fn two_preloaded_flows() -> SimulationImage {
     let mut pair = valid_image();
     let mut second = pair.initial_packets[0];
     second.id = PayloadId(3);
@@ -197,6 +195,28 @@ fn service_horizon_includes_stop_and_events_past_stop_on_every_backend() {
     arrival.key.origin_seq = 1;
     pair.initial_events.push(arrival);
     pair.host_states[0].next_origin_seq = 2;
+    pair
+}
+
+#[test]
+fn a_flow_without_a_generator_allows_only_one_preloaded_arrival() {
+    let mut image = two_preloaded_flows();
+    validate(&image, Backend::Scalar).unwrap();
+    image.initial_packets[1].flow = FLOW;
+    image.flows.pop();
+    let error = validate(&image, Backend::Scalar).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("without a generator has 2 PacketArrival inputs"),
+        "{error}"
+    );
+}
+
+#[test]
+fn service_horizon_includes_stop_and_events_past_stop_on_every_backend() {
+    use days_executor::{RunImage, ValidatedImage};
+    let pair = two_preloaded_flows();
 
     // Each packet needs 2 + 6 ns. Both routes fit individually on both
     // sides of the boundary, even when the last arrival is past the stop.
@@ -835,6 +855,29 @@ fn node_link_and_event_ids_must_be_unique_and_in_range() {
     assert_eq!(
         rejection(&duplicate_event, Backend::Scalar),
         "duplicate event key EventKey { time_ns: 0, phase: 0, origin_node: NodeId(0), origin_seq: 0 } at initial event 1"
+    );
+}
+
+#[test]
+fn device_sizing_resolves_preloaded_switch_packets_in_queue_order() {
+    let mut image = two_preloaded_flows();
+    // The first packet is in service from 2 to 8 ns, the second queued at 4 ns.
+    let cut = days_executor::run_scalar(&image, Some(5)).unwrap();
+    image.host_states = cut.host_states;
+    image.switch_states = cut.switch_states;
+    image.initial_packets = cut.resident_packets;
+    image.initial_events = cut.pending_events;
+    validate(&image, Backend::Scalar).unwrap();
+    assert_eq!(image.switch_states[0].queues[0].queue.len(), 1);
+    days_executor::size_default_device_plan(&image).unwrap();
+    image.switch_states[0].queues[0]
+        .queue
+        .extend([PayloadId(9), PayloadId(6)]);
+    assert_eq!(
+        days_executor::size_default_device_plan(&image)
+            .unwrap_err()
+            .to_string(),
+        "switch queue references missing initial packet PayloadId(9)"
     );
 }
 
