@@ -92,7 +92,7 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
       ok (.Ok (), y)) :
     Settled x y ∧ Inv y.packets ∧
       StoreSpec.drop (entries x) packet.id.val false = .ok (entries y) ∧
-      ∃ z, z.spray = x.spray ∧ z.packets = y.packets ∧ KeepsPaths z y := by
+      KeepsPaths x y := by
   unfold scalar.host.TransitionState.deliver at run
   obtain ⟨⟨r, z⟩, log, run⟩ := bound run
   cases r with
@@ -100,7 +100,7 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
   | Ok u =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   have log := noted ends log
-  have sprayed : z.spray = x.spray := by obtain ⟨_, _, _, _, _, rfl⟩ := log; rfl
+  have sprayed : z.spray = x.spray ∧ z.image = x.image := by obtain ⟨_, _, _, _, _, rfl⟩ := log; exact ⟨rfl, rfl⟩
   -- The store's step does not depend on spraying.
   have split : ∃ w, scalar.TransitionState.mark_terminal_mode false z packet.id = ok (.Ok (), w) ∧
       (Inv w.packets → KeepsPaths w y) ∧ ∃ choices, y = { w with spray := choices } := by
@@ -125,7 +125,8 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
     exact dropped look gone drop
   obtain ⟨w, mark, keeps, choices, rfl⟩ := split
   obtain ⟨⟨ps, rfl⟩, inv', step⟩ := SourceTick.retired (log.packets ▸ inv) mark
-  refine ⟨⟨z, log, ps, choices, rfl⟩, inv', ?_, { z with packets := ps }, sprayed, rfl, keeps inv'⟩
+  refine ⟨⟨z, log, ps, choices, rfl⟩, inv', ?_,
+    (keeps inv').around sprayed.2 sprayed.1 rfl rfl rfl⟩
   simpa only [entries, log.packets] using step
 
 /-- **An answer joins the queue** (`send_reply`). The packet enters the store with

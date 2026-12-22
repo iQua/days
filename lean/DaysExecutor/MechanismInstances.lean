@@ -1,4 +1,3 @@
-import DaysExecutor.SchedulerInstances
 import DaysExecutor.WireWitness
 import DaysExecutor.TimerWitness
 
@@ -10,7 +9,7 @@ Supported-abstraction obligations for the Days mechanism vocabulary.
 These statements intentionally cover only facts represented by the frozen executor model: canonical
 event placement, role support, packet mark/control typing, and conservative conflict coverage. The
 concrete DRR/WRR counters, RED average/counter, rate credit, and PFC pause-eligibility state are not
-fields of `OrderedQueueStateFamily`; no concrete transition-refinement claim is made here.
+modelled here; no concrete transition-refinement claim is made here.
 -/
 
 @[simp] theorem markEcn_is_marked (packet : PacketDescriptor) :

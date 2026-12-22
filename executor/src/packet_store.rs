@@ -18,7 +18,8 @@
 //! to shifted copies of one lattice, so linear probing can produce long runs even as the packet
 //! count falls. At a 7/8 load limit one such workload averaged 8.1 probes per lookup. A 1/2
 //! limit kept the average near one probe. The trade-off is earlier growth allocations and
-//! 32 to 64 bytes of index space per resident packet instead of 18 to 37.
+//! 32 to 64 bytes of index space per resident packet instead of 18 to 37. Growth stops at 2^31
+//! buckets, so a store holds at most 2^30 packets; the insertion of one more panics.
 //!
 //! **Exactness.** The store answers point lookups only and has no iteration API; the one way out
 //! is `into_sorted`, which consumes it and returns the packets in ascending payload order, the
@@ -45,6 +46,9 @@ const FIRST_BUCKETS: usize = 64;
 /// `bucket_of`'s shift for `FIRST_BUCKETS` buckets: 64 minus their log2. Each growth step doubles
 /// the buckets and lowers the shift by one.
 const FIRST_SHIFT: u32 = 58;
+/// The largest index that still doubles (2^30 buckets), so an index has at most 2^31 buckets and
+/// a slab at most 2^30 packets.
+const LARGEST_GROWN: usize = 0x4000_0000;
 /// A bucket's slot when the bucket holds no packet; never a slot number.
 const EMPTY: u32 = u32::MAX;
 /// The end of the slab's free list.
@@ -206,6 +210,10 @@ impl<V> Slab<V> {
 
     /// Doubles the index and re-places every bucket in index order; the slab does not move.
     fn grow(&mut self) {
+        assert!(
+            self.buckets.len() <= LARGEST_GROWN,
+            "a packet store holds at most 2^30 packets"
+        );
         let buckets = self.buckets.len() * 2;
         let old = std::mem::replace(&mut self.buckets, vec![EMPTY_BUCKET; buckets]);
         self.shift -= 1;
@@ -254,11 +262,8 @@ impl<V> Slab<V> {
             self.grow();
         }
         let slot = if self.free == NO_SLOT {
+            // At most 2^30 packets (`grow`), so the slot number fits.
             let slot = self.slots.len();
-            assert!(
-                slot < EMPTY as usize,
-                "fewer than 2^32 - 1 resident packets"
-            );
             self.slots.push(Slot::Full(value));
             slot as u32
         } else {

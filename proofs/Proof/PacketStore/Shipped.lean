@@ -35,8 +35,8 @@ def storeView : packet_store.PacketStore scalar.ResidentPacket →
   | .Small l => lookup payloadOf l.val
   | .Large s => slabMap s
 
-/-- Room for one more payload: at most `2^30` packets, so that index sizes and their
-doubling stay machine words. -/
+/-- Room for one more payload: at most `2^30` packets, the store's own limit (`Slab::grow`), so
+that index sizes and their doubling stay machine words. -/
 def storeRoom : packet_store.PacketStore scalar.ResidentPacket → Prop
   | .Small _ => True
   | .Large s => s.len.val < 2 ^ 30

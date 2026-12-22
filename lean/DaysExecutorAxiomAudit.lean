@@ -4,10 +4,10 @@ import Lean.Util.Path
 
 /-!
 Audit every kernel declaration from the DaysExecutor modules, including private proofs and
-declarations outside the DaysExecutor namespace. Keep the five original closure sizes separately.
+declarations outside the DaysExecutor namespace. Keep the closure sizes of the four main results separately.
 THEOREM_ROOT gives each non-private theorem's type and transitive axioms. PREDICATE gives the
 bodies of named propositions so premises packaged inside definitions such as RunComposition
-and AcceptedModel are visible alongside the signatures.
+and ReplayAssumptions are visible alongside the signatures.
 -/
 
 open Lean Lean.Elab
@@ -18,8 +18,7 @@ def familyRoots : Array Name := #[
   ``DaysExecutor.remoteLowerBound_proved,
   ``DaysExecutor.roundSerializability_proved,
   ``DaysExecutor.runComposition_proved,
-  ``DaysExecutor.decisionPointScope_proved,
-  ``DaysExecutor.intraRoundReordering_proved
+  ``DaysExecutor.canonicalSerial_reorder
 ]
 
 /-- A source added without an import must fail the audit, even if no audited theorem uses it. -/
@@ -61,7 +60,7 @@ run_cmd do
     let closure := declarations.filter (graph.closure root).contains
     familyClosure := familyClosure ∪ closure
     logInfo m!"ROOT_COUNT root={root} declarations={closure.toArray.size}"
-  logInfo m!"FIVE_ROOT_UNION declarations={familyClosure.toArray.size}"
+  logInfo m!"ROOT_UNION declarations={familyClosure.toArray.size}"
 
   let mut axiomUnion := NameSet.empty
   let mut axiomDecls : Nat := 0
