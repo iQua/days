@@ -87,8 +87,8 @@ theorem Arriving.comes (o : Arriving r) {arm : model.TransitionHandler} {body : 
   · cases is
   · rename_i alive
     cases is
-    obtain ⟨data, first, within⟩ := o.begins there pending kindA stored
-    refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first, within⟩
+    obtain ⟨data, first, _⟩ := o.begins there pending kindA stored
+    refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first⟩
     change (r.values.content a.payload.val a.target.val).map _ = _
     rw [show r.values.content a.payload.val a.target.val = _ from fixed]
     rfl
