@@ -90,6 +90,7 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   obtain ⟨s, i⟩ := p
   obtain ⟨_, got, step⟩ := bound step
   cases same ((gate_read _).symm.trans got)
+  rw [← gate_unrecorded] at step
   obtain ⟨⟨r, left, held, count⟩, serve, step⟩ := bound step
   have both := same step
   injection both with res state
