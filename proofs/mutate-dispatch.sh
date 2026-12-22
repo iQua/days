@@ -109,6 +109,11 @@ mutate timers-taken executor/src/scalar.rs Into.take \
 mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
   '                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)' \
   '                self.dispatch_host_pacing_timer::<HPCC, false>(node, parent, children)' ''
+# Each call of the dispatcher starts from an empty buffer.
+mutate children-kept executor/src/scalar.rs Routed.enters \
+  '        children.clear();' '' ''
+mutate timers-kept executor/src/scalar.rs Routed.takes \
+  '        timers.clear();' '' ''
 # A Go-back-N timeout acts on an armed timer only.
 mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
   '        if !qp::live_timeout(generator, &roce, parent) {' \
