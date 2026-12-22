@@ -144,6 +144,7 @@ structure StageStarts (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : 
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last before out (ms.flatMap Begun.ops)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  issued : (boardOf x s i causes).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
   /-- Without a TCP stage no segment joins the queue. -/
   quiet : (boardOf x s i causes).Plain → q = s.queue ∧ y.tcp_sent_segments = x.tcp_sent_segments ∧
     c.port = TcpBurst.portOf (sends s) x s ∧ ms.flatMap Begun.burst = [] ∧ ms.flatMap Begun.armed = [] ∧
@@ -160,7 +161,7 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
   · exact ⟨boardOf _ s i causes, [], s.queue, s.next_origin_seq,
       { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, begets := by simp, timers := by simp [boardOf], stays := fun at' _ _ => at'
         row := .refl host index, port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
-        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, quiet := fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ }⟩
+        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, issued := id, quiet := fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ }⟩
   · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N, quiet⟩ :=
       launched (work := workFrom node a causes before) supplied owner host index lane act
     obtain ⟨K, _, begins, timers⟩ := opens.kept supplied.sound supplied.low supplied.counted supplied.unreleased
@@ -173,7 +174,8 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
           fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
-        writes := W, notes := by rw [same'.2]; exact N, quiet := fun plain => ?_ }⟩
+        writes := W, notes := by rw [same'.2]; exact N, quiet := fun plain => ?_
+        issued := opens.issued supplied.sound supplied.low supplied.counted supplied.unreleased }⟩
     obtain ⟨one, two⟩ := quiet plain
     exact ⟨one, same'.2.trans two, opens.bare plain supplied.sound supplied.low supplied.counted supplied.unreleased⟩
 
@@ -269,7 +271,8 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     (K : Keeps' s.roce_selective { boardOf x s i noCauses with port := port } c)
     (index : (indices x.hosts)[slot]? = some i) (mark : marks[slot]? = some { i with index := c.index })
     (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : s'.roce_selective = s.roce_selective)
-    (receivers : receiversOf s' = receiversOf s) :
+    (receivers : receiversOf s' = receiversOf s)
+    (ids : (boardOf x s i noCauses).Ids x.image.nodes.val.length → ∀ g ∈ s'.generators.val, IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g) :
     Renewed (row sentBits (indices x.hosts) ledger x.image slot s).rest (row sentBits marks ledger' x.image slot s').rest where
   rests := by
     intro j g there idle
@@ -300,6 +303,7 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     change ∀ r ∈ (receiversOf s').roce, _
     rw [receivers]; exact all
   replies := congrArg (·.fixed) receivers
+  issued _ := ids
 
 /-- The starts keep the table of segments within the flows of the run. -/
 theorem _root_.DispatchProof.TcpLedger.Logs.notes {s : image.HostState} {l l' : TcpLedger.Table} {ps : List image.PacketDescriptor}

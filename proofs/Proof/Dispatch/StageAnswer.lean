@@ -35,6 +35,7 @@ structure EndStarts (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : im
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last mid out (ms.flatMap Begun.ops)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
   /-- Without a TCP stage no segment joins the queue. -/
   quiet : (boardOf x s i noCauses).Plain → ms.flatMap Begun.burst = []
 
@@ -66,6 +67,7 @@ theorem StageStarts.after {x x1 y : Rust} {node : image.NodeDescriptor} {a : Raw
         fun id other => by rw [← stored]; exact S.holds.kept id other, S.holds.distinct⟩
       writes := S.writes
       notes := by rw [← ledger]; exact S.notes
+      issued := by have := S.issued; rw [R.others.2.1] at this; exact this
       quiet := fun plain => (S.quiet (Board.Plain.kept plain K)).2.2.2.1 }
 
 /-- The starts of a call that counted before. -/
@@ -81,7 +83,8 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
     {net net' : image.SimulationImage} {slot : Nat} {s : image.HostState} {i : stage_index.HostStageSlot} {x : Rust} {c : Board}
     {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
     (R : Renewed before (row sentBits is ledger net slot s).rest) (K : Keeps' s.roce_selective (boardOf x s i noCauses) c)
-    (old : is[slot]? = some i) (new : is'[slot]? = some { i with index := c.index }) :
+    (old : is[slot]? = some i) (new : is'[slot]? = some { i with index := c.index }) (grows : before.payloads ≤ s.next_payload_seq.val)
+    (ids : (boardOf x s i noCauses).Ids before.net.nodes.val.length → c.Ids before.net.nodes.val.length) :
     Renewed before (row sentBits is' ledger' net' slot (c.host s q last)).rest where
   rests j g at' idle := by
     obtain ⟨g1, at1, flow1, idle1⟩ := R.rests j g at' idle
@@ -108,14 +111,9 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
     simp only [othersOf, row, old, Option.map_some]
   received := R.received
   replies := R.replies
+  issued _ all := ids (R.issued grows all)
 
-/-- **An id that the counter of a host has not reached yet** is none of the start, and no timer of its senders has it. -/
-def Young (image : SimulationImage (family (Role Kept))) (reached : Reached Kept) : Prop :=
-  ∀ {x s h} {m : NodeDescriptor} {p : Nat}, reached x s → m ∈ image.nodes → m.kind = .host →
-    (states x.hosts)[m.stateSlot]? = some h → p % image.nodes.length = m.id → h.next_payload_seq.val ≤ p / image.nodes.length →
-    p ∉ initialPayloadIds image ∧ ∀ g ∈ h.generators.val, ∀ timer, armedOf h.roce_selective g = some timer → timer.token.payload ≠ p
-
-/-- **What the start of a stage needs of the run.** All but `starts` and `young` are facts about the image. -/
+/-- **What the start of a stage needs of the run.** All but `starts` and `opening` are facts about the image. -/
 structure Starting (SPRAY : Bool) (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) (course : Course)
     (identity : Nat → Option SwitchArm.Facts) (reached : Reached Kept) : Prop where
   nodes : net.nodes.val.length = image.nodes.length
@@ -130,7 +128,9 @@ structure Starting (SPRAY : Bool) (image : SimulationImage (family (Role Kept)))
   starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
     (states x.hosts)[m.stateSlot]? = some h → identity p = some f → Deferred f.kind →
     TcpTimeout.sends h f.flow = true → m.id ∈ course p
-  young : Young image reached
+  pinned : Pinned image net
+  /-- The LPs issued the ids that the image names. -/
+  opening : ∀ {x s}, reached x s → ∀ p ∈ initialPayloadIds image, Below image (counters payloads) s p
 
 /-- Which stages have a TCP sender does not change with the flows and the plans of a host. -/
 theorem NoTcpStage.kept {s s' : RustTime.image.HostState} (plain : NoTcpStage s)
@@ -346,6 +346,23 @@ structure NewSegments (image : SimulationImage (family (Role Kept))) (st : RoleS
   new : ∀ q ∈ ps, q.id.val ∉ st.wireCopies ∧ q.id.val ∉ initialPayloadIds image ∧ q.id.val ∉ (armedAt st).map fun entry => entry.2.token.payload
   waits : ∀ q ∈ ps, q.id.val ∈ queue
 
+/-- The timer of a TCP sender has the id of its attempt, and any other timer has the token of its pair. -/
+theorem armed_token {sel : Option RustTime.roce_selective.HostSelectiveRoceState} {g : RustTime.image.FlowGeneratorState} {timer : ArmedTimer}
+    (armed : armedOf sel g = some timer) :
+    (∃ t e, g.kind = .Tcp t ∧ t.active_timer = some e ∧ timer.token.payload = e.attempt.val) ∨
+      ∃ token, tokenIn (fixedOf g) = some token ∧ timer.token.payload = token.val := by
+  have one {token : event.PayloadId} {d : U64} {on : Bool} (armed : pinned token d on = some timer) : timer.token.payload = token.val := by
+    unfold pinned at armed
+    split at armed
+    · cases armed; rfl
+    · cases armed
+  unfold armedOf at armed
+  cases kind : g.kind <;> simp only [kind, reduceCtorEq] at armed
+  case Tcp t =>
+    obtain ⟨e, is, rfl⟩ := Option.map_eq_some_iff.mp armed
+    exact .inl ⟨t, e, rfl, is, rfl⟩
+  all_goals exact .inr ⟨_, by simp only [fixedOf, kind, tokenIn], one armed⟩
+
 /-- The id of a new segment is none that the host uses for a timer or holds. -/
 theorem new_segments {SPRAY : Bool} {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {course : Course}
     {identity : Nat → Option SwitchArm.Facts} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -365,9 +382,9 @@ theorem new_segments {SPRAY : Bool} {image : SimulationImage (family (Role Kept)
   refine ⟨data, fun q is => ?_, waits⟩
   obtain ⟨home, above⟩ := minted q is
   have there := sync.valid.2.2.2.2.2.2.2.2.2
-  obtain ⟨first, young⟩ := begin'.young there declared kindM host home above
-  refine ⟨fun wired => ?_, first, fun timed => ?_⟩
-  · refine new_id declared kindM sync host home above (sync.valid.2.2.2.2.2.2.2.1.held m declared _ ?_)
+  have young := new_id declared kindM sync host home above
+  refine ⟨fun wired => ?_, fun first => young (begin'.opening there _ first), fun timed => ?_⟩
+  · refine young (sync.valid.2.2.2.2.2.2.2.1.held m declared _ ?_)
     have here := host_state declared kindM sync host
     obtain ⟨id, k, slot⟩ := m
     cases kindM
@@ -377,7 +394,13 @@ theorem new_segments {SPRAY : Bool} {image : SimulationImage (family (Role Kept)
     obtain ⟨g, sender, shown⟩ := List.mem_filterMap.mp inside
     obtain ⟨timer', armed, both⟩ := Option.map_eq_some_iff.mp shown
     cases both
-    exact young g sender timer armed eq
+    -- The timer of a TCP sender has the id of an attempt, and any other timer has a token of the image.
+    have own := List.mem_of_getElem? host
+    rcases armed_token armed with ⟨t, e, kind, is, same⟩ | ⟨token, is, same⟩
+    · have low := ((at_host still.issued host g sender t kind).2.2 e is).2
+      rw [begin'.nodes, ← same, eq] at low
+      exact absurd above (Nat.not_le.mpr low)
+    · exact young (eq ▸ same ▸ begin'.opening there _ (begin'.pinned.here still own sender is))
 
 /-- **The first part of an arrival**, before any stage starts. The packet ended, and the packets `ps` joined the queue.
     `rs` are those of them that answer the arriving packet. The others are segments. -/
@@ -597,7 +620,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) (rs := rs) (echoes := echoes) (req := req) (timer := timer)
     (ops := ops ++ ms.flatMap Begun.ops) (last := last)
     owned ids distinct listed begin'.starts fit lane run (fun there => given.filled (run.still there)) buf held rest' sync wf live mem owner shape role ran
-    L empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps F.slot slot2) ?segments request
+    L empty (first.trans T.writes) rfl ?rings ?brought ?lone (renewed.starts T.keeps F.slot slot2 F.grows (by have := T.issued; rw [F.moved.others.2.1] at this; exact this)) ?segments request
     (by rw [released']; exact released) (releases ?news) ?minted sound echo (.inr ?records) ?does
   case rings =>
     intro o inside

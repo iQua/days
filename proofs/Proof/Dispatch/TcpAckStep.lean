@@ -160,9 +160,10 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
   timers : y.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
   /-- Either the acknowledgment asks for nothing, or `prepare` made the plan. -/
   plans : (note.request = none ∧ g2 = g' ∧ timer = none) ∨
-    ∃ (source : scalar.tcp.Source) (choice : Option (U64 × U64)) (fill reserved : Bool) (c v c' v' : U64)
-      (plan : scalar.TcpSendPlan), note.request ≠ none ∧ source.now = a.key.time_ns ∧ plan.timer = timer ∧
-      scalar.tcp.prepare source g' c v choice fill reserved = ok (.Ok plan, g2, c', v')
+    ∃ (nodes : U64) (r : scalar.tcp.Request) (choice : Option (U64 × U64)) (v v' : U64) (plan : scalar.TcpSendPlan),
+      note.request = some r ∧ nodes.val = x.image.nodes.val.length ∧ plan.timer = timer ∧
+      scalar.tcp.prepare { node := a.target, nodes := nodes, flow := packet.flow, now := a.key.time_ns } g' s.next_payload_seq v
+        choice r.fill r.reserved = ok (.Ok plan, g2, s'.next_payload_seq, v')
   /-- The segments are recorded, and lie within the flow. -/
   logs : ∀ g t, s.generators.val[position.val]? = some g → g.flow = packet.flow → g.kind = .Tcp t →
     Counted s.roce_selective g' → fixedOf g' = fixedOf g → (Idle g → note.request = none) →
@@ -307,7 +308,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
         writes := A.writes
         timers := by rw [timers]; exact cancels
-        plans := .inr ⟨_, _, _, _, _, _, _, _, plan, by rw [asks]; simp, rfl, rfl, prepares⟩
+        plans := .inr ⟨_, r, _, _, _, plan, asks, size, rfl, prepares⟩
         logs := fun g t at' flow kind counted fixed silent within => by
           obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed kind
           have old := cleared.within (within _ g t at' kind)

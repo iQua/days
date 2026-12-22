@@ -46,6 +46,10 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g
   heard : Heard im
   unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
+  /-- A TCP sender that waits for its next departure, or that has data in flight, has an attempt with an
+      issued id, and only a sender that waits for an acknowledgment has a timer. -/
+  issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
+    HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g
   marks : Marking im
   /-- No TCP segment is empty. -/
   full : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val
@@ -83,6 +87,7 @@ variable {H M A X Y : Type} [Ord M] {c : Containers H M A} {d : Driver A State Y
 /-- **The state that `new` returns is the first state of the run.** -/
 theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : Decodes SPRAY im x) (h : Imports bits im c' net)
     (owned : ExactStateOwnership net) (ids : UniqueNodeIds net) (keys : UniqueEventKeys net.initialEvents)
+    (ours : ∀ p ∈ initialPayloadIds net, ∃ q ∈ im.initial_packets.val, q.id.val = p)
     (reserved : InitialOriginSequencesReserved net) {t : Tables d net} (tabled : Wiring.Tabled d net im t)
     (decoded : Wiring.Decoded net im via)
     (reuse : Reuses d (reads SPRAY im fits payloads).timers clear) {q last : Queue H M} {y₀ : Y} {final : State}
@@ -106,8 +111,8 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     obtain ⟨q, mem, id, facts⟩ := start.identity held
     exact ⟨q, image_packet mem, id, facts⟩
   have residual := h.residual p.one owned keys p.marks p.owners reserved
-  refine Stage.start reuse start.unused.timers calls memory init rep ?_ ?_ (fun e me => ?_)
-    (start.still p.few (fun s host g sends => (p.asked s host g sends).counted) (fun s host r mem => p.heard.edged host mem) p.unreleased
+  refine Stage.start reuse start.unused.timers calls memory init rep ?_ ?_ ?_ (fun e me => ?_)
+    (start.still p.few (fun s host g sends => (p.asked s host g sends).counted) (fun s host r mem => p.heard.edged host mem) p.unreleased p.issued
       (start.segments p.sequenced p.full))
     (h.booked owned p.one positions outside single named) (fun p' t held => ?_)
     (start.waits h owned p.one p.stands outside positions.served choices) ids marks
@@ -119,6 +124,9 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   · intro p' held
     obtain ⟨t, is⟩ := Option.ne_none_iff_exists'.mp held
     obtain ⟨q, mq, id, _⟩ := packet is
+    exact id ▸ h.below owned p.one positions mq
+  · intro p' mem
+    obtain ⟨q, mq, id⟩ := ours p' mem
     exact id ▸ h.below owned p.one positions mq
   · exact h.gone owned p.one positions claims outside single named me
       ⟨_, List.getElem_mem (p.targets e me), p.nodes _ _ (List.getElem?_eq_getElem (p.targets e me))⟩
@@ -177,7 +185,8 @@ theorem Passed.run (p : Passed im via) (start : Starts im mode x) (choices : Dec
   have reserved := runImage_reserved h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.ids p.tokens
     p.named checked counts
   have static := h.static nodes valid t p.one owned p.marks p.owners reserved
-  refine ⟨static, p.stage start choices h owned static.1.1 static.1.2.2.2.1 reserved tabled decoded reuse calls
+  refine ⟨static, p.stage start choices h owned static.1.1 static.1.2.2.2.1
+    (fun _ mem => runImage_named h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.tokens p.named mem) reserved tabled decoded reuse calls
     memory init rep rfl (fun e me => ?_) marks⟩
   rw [marks]
   exact start.bits me

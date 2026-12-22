@@ -623,6 +623,63 @@ theorem Openings.kept {net : image.SimulationImage} {node : event.NodeId} {now :
     · rw [List.flatMap_cons, ← List.append_assoc]
       exact timers'.trans (timers.append_right _)
 
+/-- **The host issued the ids that its TCP senders hold**, for the tables `b` of the host. `nodes` is the number of LPs. -/
+def Board.Ids (nodes : Nat) (b : Board) : Prop := ∀ g ∈ b.senders.val, IdsIssued nodes b.next.val g
+
+theorem Begins.grows {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {g : image.FlowGeneratorState}
+    {seq : U64} {m : Begun} (B : Begins net node flow now g seq m) : seq.val ≤ m.next.val := by
+  cases B with
+  | nothing _ next => rw [next]
+  | packet _ _ _ next => omega
+  | pace _ _ next => rw [next]
+  | window _ _ next => omega
+
+/-- **One release keeps the ids of the TCP senders issued.** A TCP sender starts with ids of the host's counter. -/
+theorem Opens.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
+    (one : Opens net node now sel b c m) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
+    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
+  have grows : b.next.val ≤ c.next.val := by
+    obtain ⟨_, _, _, _, _, _, begins⟩ := one.kept sound low counted unreleased
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next⟩ := one
+    rw [next]; exact begins.grows
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
+  have flow : g.flow = cause.flow := by
+    have := first_position_of first
+    rw [refresh_table refresh] at this
+    exact sound.finds rfl this at2
+  have here : place.val = position.val := sound.sole at2 wait (flow.trans ((cause_taken sound.keyed take).1 _ rfl))
+  rw [here] at at2
+  obtain rfl := Option.some.inj (at2.symm.trans wait)
+  have waits := ready_waits ready wait
+  have mine := old g (List.mem_of_getElem? at2)
+  intro k mem
+  rw [senders, alloc.vec.Vec.set_val_eq] at mem
+  rcases List.mem_or_eq_of_mem_set mem with there | rfl
+  · exact (old k there).later grows
+  · rw [next] at grows ⊢
+    cases start with
+    | plain run _ =>
+      intro t is
+      obtain ⟨t', kind⟩ := tcp_fixed (opened_kept run).1 is
+      rw [opened_tcp kind] at run; cases run
+    | window kind B _ =>
+      obtain ⟨nodes, plan, many, prepares, _⟩ := B.plans
+      have := TcpIssued.planned (x := { node := node, nodes := nodes, flow := cause.flow, now := now }) (by change _ < nodes.val; rw [many]; exact low)
+        kind (TcpIssued.unreserved (by rw [waits]; simp)) grows (by change IdsIssued nodes.val _ _; rw [many]; exact mine) prepares
+      change IdsIssued nodes.val _ _ at this
+      rw [many] at this; exact this
+
+theorem Openings.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
+    (all : Openings net node now sel b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
+    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
+  induction all with
+  | done _ => exact old
+  | more one _ ih =>
+    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
+    exact ih sound1 (K.counted counted) (K.unreleased unreleased) (one.issued sound low counted unreleased old)
+
 /-- **Starts without TCP** leave the sending side of the host, and arm no timer. -/
 theorem Openings.bare {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
     (all : Openings net node now sel b ms c) (plain : b.Plain) (sound : Sound b) (low : node.val < net.nodes.val.length)

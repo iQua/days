@@ -228,13 +228,12 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       Counted s.roce_selective g2 ∧ fixedOf g2 = fixedOf g' ∧
       ∃ t2, g2.kind = .Tcp t2 ∧ ((tm = none ∧ t2.active_timer = t1.active_timer) ∨
         ∃ e, tm = some e ∧ t1.active_timer = none ∧ t2.active_timer = some e ∧ a.key.time_ns.val < e.deadline_ns.val) := by
-    rcases O.plans with ⟨_, rfl, rfl⟩ | ⟨source, choice, fill, reserved, c, v, c', v', plan, asks, now, rfl, prepares⟩
+    rcases O.plans with ⟨_, rfl, rfl⟩ | ⟨nodes', r, choice, v, v', plan, asks, _, rfl, prepares⟩
     · exact ⟨rfl, fun _ => rfl, counted1, rfl, t1, kind1, .inl ⟨rfl, rfl⟩⟩
     · obtain ⟨counted2, fixed2⟩ := TcpCounts.prepared counted1 prepares
       have rto := ((TcpCounts.counted_tcp kind1).mp counted1).1.rto
       have times := TcpCounts.timed kind1 rto prepares
-      rw [now] at times
-      exact ⟨(TcpMade.prepared prepares).2, fun none' => absurd none' asks, counted2, fixed2, times⟩
+      exact ⟨(TcpMade.prepared prepares).2, fun none' => absurd (asks.symm.trans none') (by simp), counted2, fixed2, times⟩
   obtain ⟨flow2, idle2, counted2, fixed2, t2, kind2, times⟩ := flow2
   obtain ⟨gs, count', v, line', pending, seq, shape⟩ := O.shape
   have minted : ∀ p ∈ ps, p.id.val % image.nodes.length = a.target.val ∧
@@ -288,6 +287,15 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have senders1 : b.senders = s.generators.set position g' := C.ended.senders
   have K2 := Keeps'.sender (sel := s.roce_selective) (b := b) (position := position) (g := g') (g' := g2) (by rw [senders1]; exact there1) fixed2
     (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent)
+  -- The acknowledgment keeps the ids of the sender issued, and so does its plan.
+  have issued2 : IdsIssued x.image.nodes.val.length s.next_payload_seq.val g → IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g2 := by
+    intro old
+    obtain ⟨old1, reserved⟩ := TcpIssued.acked H valid old
+    rcases O.plans with ⟨_, rfl, _⟩ | ⟨nodes', r, choice, v, v', plan, asks, many, _, prepares⟩
+    · exact old1.later O.grows
+    · rw [← many] at old1 low ⊢
+      exact TcpIssued.planned (x := { node := a.target, nodes := nodes', flow := e.descriptor.flow, now := a.key.time_ns })
+        low kind1 (reserved r asks) O.grows old1 prepares
   let i' : stage_index.HostStageSlot := { i with index := b.index }
   have senders2 : s'.generators = b.senders.set position g2 := by
     rw [O.sender, senders1]
@@ -372,7 +380,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       exact causes (by rw [show b = _ from same']; rfl)
     obtain ⟨all, some2, _, _⟩ := H.finished done
     have acked : t2.highest_ack = t1.highest_ack ∧ t2.total_bytes = t1.total_bytes := by
-      rcases O.plans with ⟨_, rfl, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, _, prepares⟩
+      rcases O.plans with ⟨_, rfl, _⟩ | ⟨_, _, _, _, _, _, _, _, _, prepares⟩
       · cases kind1.symm.trans kind2; exact ⟨rfl, rfl⟩
       · obtain ⟨v, is, acked⟩ := (TcpCounts.prepared_acked counted1 prepares).2.2 _ kind1
         cases kind2.symm.trans is
@@ -415,7 +423,11 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl)
+  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) fun old k inside => ?_
+    rw [show s'.generators.val = _ from writes] at inside
+    rcases List.mem_or_eq_of_mem_set inside with there | rfl
+    · exact (old k there).later O.grows
+    · exact issued2 (old g sender)
   · cases sup : note.superseded with
     | none => simp [freed, sup, Request]
     | some t => simp [freed, sup, Request, MatchesRequest, cancelled, own, TimerToken.payload]; rfl

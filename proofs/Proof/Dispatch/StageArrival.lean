@@ -84,6 +84,7 @@ structure Told (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : im
     (some { i with index := c.index })
   port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q last)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
   quiet : NoTcpStage s → ms.flatMap Begun.burst = []
   writes : Writes a s.next_origin_seq last blank out (ms.flatMap Begun.ops)
   timers : y.superseded_timers = x.superseded_timers
@@ -169,7 +170,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   refine ⟨s, i, stages, index, causes, c, ms, q, last,
     { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins
       begets := fun p inside => (S.begets p inside).earlier K.rests K.fixed K.planned, landed := by simp only [List.nil_append] at L; exact L, port := S.port
-      notes := S.notes, writes := S.writes, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
+      notes := S.notes, writes := S.writes, issued := S.issued, timers := (R1.trans S.row).others.2.2.2.2.2.1, follows := ?_
       quiet := fun plain => (S.quiet (Board.Plain.kept (b := boardOf x s i noCauses) (fun _ _ _ _ one two => plain one two) K)).2.2.2.1 }⟩
   have := S.follows
   unfold boardOf at this
@@ -298,7 +299,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl
+  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl rfl rfl T.issued
   · exact T.notes.segments still lone.single T.host
   · intro R N l records
     have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl)

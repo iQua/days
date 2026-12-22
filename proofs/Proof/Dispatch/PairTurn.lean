@@ -433,7 +433,7 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
   have flow' := (ticked run).flow
   have away : ∀ {j other}, j ≠ position.val → k.state.generators.val[j]? = some other → other.flow ≠ g.flow :=
     fun ne there same => ne ((alone index first there).mp (same.trans own))
-  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp => ?_)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
@@ -460,6 +460,6 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
       obtain rfl := Option.some.inj (at'.symm.trans there)
       exact absurd tcp plain
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
-      exact Option.some.inj (there.symm.trans now) ▸ unsent
+      exact Option.some.inj (there.symm.trans now) ▸ .same
 
 end DispatchProof.HostArm

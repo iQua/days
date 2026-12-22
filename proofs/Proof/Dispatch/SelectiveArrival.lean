@@ -631,7 +631,7 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
   have list : s'.generators.val = s.generators.val.set position.val out.generator := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ ((congrArg recorded sel).trans P.records) rfl receivers
-    (fun i g0 g1 old now tcp unsent => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+    (fun i g0 g1 old now tcp => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -663,7 +663,7 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
       exact tcp.elim fun _ kind => nomatch roce.symm.trans kind
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
-      exact unsent
+      exact .same
 
 /-- The packet of the event is selective feedback, at a host with selective records. -/
 def SelectiveFeedback (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=

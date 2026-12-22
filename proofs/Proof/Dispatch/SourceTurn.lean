@@ -591,7 +591,7 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
     cases stepped with
     | stale same => rw [same]; exact c
     | step _ _ _ keeps => exact keeps sel c
-  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp => ?_)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
@@ -614,10 +614,10 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
       obtain rfl := Option.some.inj ((List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1).symm.trans now)
       obtain ⟨t, is⟩ := tcp
       cases stepped with
-      | stale same => rw [same]; exact unsent
+      | stale same => rw [same]; exact .same
       | step _ _ _ _ untcp => exact absurd is (untcp t)
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
-      exact Option.some.inj (there.symm.trans now) ▸ unsent
+      exact Option.some.inj (there.symm.trans now) ▸ .same
 
 /-- **A timer whose flow has no sender here** leaves everything as it was. -/
 theorem quiet_turn {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : image.HostState}

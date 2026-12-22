@@ -25,8 +25,8 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
-  /-- A new packet id is none of the start, and no timer has it. -/
-  young : Young r.image r.During
+  /-- No new packet has the id of a timer token. -/
+  pinned : Pinned r.image r.net
   /-- A selective pair has no Go-back-N feedback and no Go-back-N receiver in the image. -/
   separate : Edges.Separate r.net
   /-- The sender of a compute stage has packets of 0 bytes. -/
@@ -61,7 +61,8 @@ theorem remote_arrival {m : Machine r} {choice : Choice Rows}
     OneSender.lone given.one⟩
   have begin' : Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
     { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, lane := .inl o.plain.spray, timers := o.timers
-      starts := fun there => mapped.opener listed (still there), young := o.young }
+      starts := fun there => mapped.opener listed (still there), pinned := o.pinned
+      opening := run.opening }
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
       r.replies .host input a plan timer := fun i _ _ _ _ does => ⟨i, does⟩
   have each : ∀ i : Kind, HandlesCase m.buffer r.image (Answers r.image (r.replies)) r.values.marks .HostRemoteArrival
