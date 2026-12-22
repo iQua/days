@@ -78,3 +78,28 @@ neighbor lists. [Mutation tests](../../mutate-shortest.sh)
 rerun extraction and require the affected theorem to fail. See
 the [manifest](group.toml) for the named results. The [audit](../../Audit.lean.in)
 prints each result's axioms.
+
+## LeanGuard checker bridge
+
+[Guard.lean](Guard.lean) and [GuardRoute.lean](GuardRoute.lean) bridge the
+routing part of `lean/LeanGuard/Days/EcmpEventLog.lean` against `ShortestSpec`.
+The fabric check, reverse search and hop lookup in Guard.lean also serve the
+SimAI and fat-tree bridges.
+
+- **Domain of agreement.** `shortest_path` manifests on a declared graph whose
+  switch links carry no tagged torus ports (`UntaggedSwitchLinks`), with
+  `checkFlowSets m = .ok ()` and flow IDs `0, 1, ...`. There,
+  `computeFlowRoutes_shortestPath_iff` states that `computeFlowRoutes` succeeds
+  exactly when every routed flow joins attached hosts on connected switches.
+  It then stores a path that is `Shortest` in both directions, with the hops of
+  that path's links, and nothing for the other flows.
+- **Recorded remainder.** The specification accepts any shortest path. The
+  checker fixes one by its search order, so it can refuse a different shortest
+  path. Tagged torus ports are outside the domain. The later comparison of each
+  logged row with these routes (`checkRoutes`, `checkRows`) is not restated.
+  `checkRows_hop_optimal` only shows that the distances it compares are exact.
+- **Evidence.** No committed certificate uses this policy, so
+  [GuardWitness.lean](GuardWitness.lean) uses the captured CI chain of the
+  [kernel instance](Witness.lean): `chain_routes` derives the stored hops of
+  both flows, and `disconnected_witness` shows the refusal across a cut.
+  `./proofs/mutate-bridges.sh ecmp` stores the forward path backwards.

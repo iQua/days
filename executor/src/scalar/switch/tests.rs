@@ -33,7 +33,9 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
         ("switch_credit_remote_arrival", 0),
         ("switch_tx_ready", 1),
     ] {
-        let (_, tail) = source.split_once(&format!("fn {name}(")).unwrap();
+        let (_, tail) = source
+            .split_once(&format!("fn {name}<const SPRAY: bool>("))
+            .unwrap();
         let (body, _) = tail.split_once("\n    }").unwrap();
         if name != "switch_credit_remote_arrival" {
             assert_eq!(body.matches("switch_slot_and_state(").count(), 1, "{name}");
@@ -83,7 +85,9 @@ fn completion_resolves_its_queue_by_the_packet_in_service() {
 #[test]
 fn pfc_arrival_reuses_the_egress_walk() {
     let source = include_str!("../switch.rs");
-    let (_, tail) = source.split_once("fn switch_remote_arrival(").unwrap();
+    let (_, tail) = source
+        .split_once("fn switch_remote_arrival<const SPRAY: bool>(")
+        .unwrap();
     let (arrival, _) = tail.split_once("\n    }").unwrap();
     assert!(arrival.contains("hop.incoming"));
     assert!(!arrival.contains("self.flow("));
@@ -286,7 +290,9 @@ fn service_uses_the_selected_packet_when_the_wakeup_names_another() {
         queue.queue.push_back(selected);
         let mut state = TransitionState::new(&image, ObservationMode::Full).unwrap();
         let mut children = vec![];
-        state.switch_tx_ready(node, wakeup, &mut children).unwrap();
+        state
+            .switch_tx_ready::<false>(node, wakeup, &mut children)
+            .unwrap();
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].kind, EventKind::TxComplete);
         assert_eq!(children[0].key.time_ns, wakeup.key.time_ns + 2);
@@ -313,7 +319,7 @@ fn bad_next_hop_is_reported_only_after_the_completion_child() {
         let mut state = TransitionState::new(&image, ObservationMode::Summary).unwrap();
         let mut children = vec![];
         let error = state
-            .switch_tx_ready(node, event, &mut children)
+            .switch_tx_ready::<false>(node, event, &mut children)
             .unwrap_err();
         if exhausted {
             assert_eq!(error, ExecutionError::OriginSequenceOverflow(node.id));

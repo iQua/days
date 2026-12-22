@@ -1,0 +1,994 @@
+//! Semantic, refusal, checkpoint, backend-parity, and layout-budget tests for R26
+//! per-packet spraying (`[routing] policy = "Spray"`).
+
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use days::scenario::compile_config_with_route_workers;
+use days::topos::route::RouteWorkers;
+use days_executor::partition::{
+    PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
+};
+use days_executor::{
+    Backend, CaptureRequest, ChunkGranularity, CpuConfig, Event, FlowDescriptor,
+    FlowGeneratorState, HostState, MechanismTransitionRecord, ObservationMode, PacketDescriptor,
+    PacketKind, PayloadId, RoceAckHeader, RunResult, SimulationImage, SprayImage,
+    SprayPacketChoice, SwitchQueueState, SwitchState, fifo_transitions_csv, observed_route,
+    run_cpu_with_observations, run_scalar_with_certificate_capture, run_scalar_with_observations,
+    validate,
+};
+
+static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
+
+fn lower(toml: &str) -> Result<SimulationImage, days::scenario::CompileError> {
+    let id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("packet_spraying_{}_{id}.toml", std::process::id()));
+    fs::write(&path, toml).expect("write temporary scenario TOML");
+    let res = compile_config_with_route_workers(&path, RouteWorkers::serial());
+    let _ = fs::remove_file(&path);
+    res
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn fingerprint(value: &impl std::fmt::Debug) -> (usize, u64) {
+    let rendered = format!("{value:#?}");
+    (rendered.len(), fnv1a64(rendered.as_bytes()))
+}
+
+fn strip_diagnostics(mut run: RunResult) -> RunResult {
+    run.diagnostics = None;
+    run
+}
+
+fn run_all_backends(image: &SimulationImage, label: &str) -> RunResult {
+    validate(image, Backend::Scalar).unwrap_or_else(|e| panic!("{label}: scalar validate: {e}"));
+    let scalar = run_scalar_with_observations(image, None, ObservationMode::Summary)
+        .unwrap_or_else(|e| panic!("{label}: scalar run: {e}"));
+    let cpu1 = run_cpu_with_observations(
+        image,
+        None,
+        CpuConfig {
+            workers: 1,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap_or_else(|e| panic!("{label}: cpu-1 run: {e}"))
+    .result;
+    let cpu4 = run_cpu_with_observations(
+        image,
+        None,
+        CpuConfig {
+            workers: 4,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap_or_else(|e| panic!("{label}: cpu-4 run: {e}"))
+    .result;
+    assert_eq!(
+        fingerprint(&cpu1),
+        fingerprint(&scalar),
+        "{label}: cpu-1 fingerprint mismatch"
+    );
+    assert_eq!(cpu1, scalar, "{label}: cpu-1 state mismatch");
+    assert_eq!(
+        fingerprint(&cpu4),
+        fingerprint(&scalar),
+        "{label}: cpu-4 fingerprint mismatch"
+    );
+    assert_eq!(cpu4, scalar, "{label}: cpu-4 state mismatch");
+
+    let cpu4_dyn = run_cpu_with_observations(
+        image,
+        None,
+        CpuConfig {
+            workers: 4,
+            granularity: ChunkGranularity::Fixed(2),
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap_or_else(|e| panic!("{label}: cpu-4 dynamic run: {e}"))
+    .result;
+    let cpu4_cls = run_cpu_with_observations(
+        image,
+        None,
+        CpuConfig {
+            workers: 4,
+            granularity: ChunkGranularity::Fixed(2),
+            straggler_threshold_events: Some(2),
+            dedicated_straggler_workers: 1,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap_or_else(|e| panic!("{label}: cpu-4 classified run: {e}"))
+    .result;
+    assert_eq!(
+        fingerprint(&cpu4_dyn),
+        fingerprint(&scalar),
+        "{label}: cpu-4 dynamic fingerprint mismatch"
+    );
+    assert_eq!(cpu4_dyn, scalar, "{label}: cpu-4 dynamic state mismatch");
+    assert_eq!(
+        fingerprint(&cpu4_cls),
+        fingerprint(&scalar),
+        "{label}: cpu-4 classified fingerprint mismatch"
+    );
+    assert_eq!(cpu4_cls, scalar, "{label}: cpu-4 classified state mismatch");
+
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        validate(image, Backend::Metal).unwrap_or_else(|e| panic!("{label}: metal validate: {e}"));
+        let metal = days_executor::run_metal_with_observations(
+            image,
+            None,
+            days_executor::MetalConfig::default(),
+            ObservationMode::Summary,
+        )
+        .unwrap_or_else(|e| panic!("{label}: metal run: {e}"))
+        .result;
+        assert_eq!(
+            fingerprint(&metal),
+            fingerprint(&scalar),
+            "{label}: metal fingerprint mismatch"
+        );
+        assert_eq!(
+            strip_diagnostics(metal),
+            strip_diagnostics(scalar.clone()),
+            "{label}: metal state mismatch"
+        );
+    }
+
+    #[cfg(feature = "cuda")]
+    {
+        validate(image, Backend::Cuda).unwrap_or_else(|e| panic!("{label}: cuda validate: {e}"));
+        let cuda = days_executor::run_cuda_with_observations(
+            image,
+            None,
+            days_executor::CudaConfig::default(),
+            ObservationMode::Summary,
+        )
+        .unwrap_or_else(|e| panic!("{label}: cuda run: {e}"))
+        .result;
+        assert_eq!(
+            fingerprint(&cuda),
+            fingerprint(&scalar),
+            "{label}: cuda fingerprint mismatch"
+        );
+        assert_eq!(
+            strip_diagnostics(cuda),
+            strip_diagnostics(scalar.clone()),
+            "{label}: cuda state mismatch"
+        );
+    }
+
+    check_full_observation(image, label);
+    scalar
+}
+
+/// A Full run records the choice of every data packet that moved. Every backend agrees, the
+/// recorded path contains each switch queue the packet entered, and the packet and FIFO exports
+/// follow that path instead of `FlowDescriptor::route`.
+fn check_full_observation(image: &SimulationImage, label: &str) {
+    let scalar = run_scalar_with_observations(image, None, ObservationMode::Full)
+        .unwrap_or_else(|e| panic!("{label}: full scalar run: {e}"));
+    for workers in [1, 4] {
+        let config = CpuConfig {
+            workers,
+            ..CpuConfig::default()
+        };
+        let cpu = run_cpu_with_observations(image, None, config, ObservationMode::Full)
+            .unwrap_or_else(|e| panic!("{label}: full cpu-{workers} run: {e}"))
+            .result;
+        assert_eq!(cpu, scalar, "{label}: full cpu-{workers} state mismatch");
+    }
+    let spray = image.spray.as_deref().map(|spray| (image.seed, spray));
+    let route = |payload: PayloadId| {
+        let packet = scalar.observed_packets.iter().find(|p| p.id == payload);
+        observed_route(&image.flows, spray, &scalar, packet.unwrap())
+    };
+    for departure in &scalar.departures {
+        assert!(!route(departure.payload).is_empty(), "{label}: no path");
+    }
+    for record in &scalar.diagnostics.as_ref().unwrap().mechanism_transitions {
+        if let MechanismTransitionRecord::Fifo(record) = record {
+            let path = route(record.packet.payload);
+            assert!(
+                path.iter()
+                    .any(|link| image.links[link.0 as usize].source == record.node),
+                "{label}: {:?} entered {:?} outside its recorded path {path:?}",
+                record.packet.payload,
+                record.node
+            );
+        }
+    }
+    fifo_transitions_csv(&scalar, image).unwrap_or_else(|e| panic!("{label}: FIFO export: {e}"));
+
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let metal = days_executor::run_metal_with_observations(
+            image,
+            None,
+            days_executor::MetalConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_or_else(|e| panic!("{label}: full metal run: {e}"))
+        .result;
+        assert_eq!(
+            strip_diagnostics(metal),
+            strip_diagnostics(scalar.clone()),
+            "{label}: full metal state mismatch"
+        );
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let cuda = days_executor::run_cuda_with_observations(
+            image,
+            None,
+            days_executor::CudaConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_or_else(|e| panic!("{label}: full cuda run: {e}"))
+        .result;
+        assert_eq!(
+            strip_diagnostics(cuda),
+            strip_diagnostics(scalar.clone()),
+            "{label}: full cuda state mismatch"
+        );
+    }
+    let _ = strip_diagnostics;
+}
+
+fn fat_tree_k6_spray_toml(routing_block: &str, flow_block: &str) -> String {
+    format!(
+        r#"
+seed = 42
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 6
+hosts_per_edge = 1
+
+[switch]
+port_rate = 100000000000
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "None"
+propagation_ns = 100
+
+{routing_block}
+
+{flow_block}
+"#
+    )
+}
+
+fn rail_psws3_spray_toml(routing_block: &str, flow_block: &str) -> String {
+    format!(
+        r#"
+seed = 77
+duration = 0.0005
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 1
+psws = 3
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 100000000000
+nvlink_rate_bps = 400000000000
+link_delay_ns = 100
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 256
+discipline = "FIFO"
+drop = "TailDrop"
+
+{routing_block}
+
+{flow_block}
+"#
+    )
+}
+
+#[test]
+fn spray_preserves_hot_struct_size_budgets() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(std::mem::size_of::<HostState>(), 224);
+        assert_eq!(std::mem::size_of::<FlowGeneratorState>(), 352);
+        assert_eq!(std::mem::size_of::<FlowDescriptor>(), 80);
+        assert_eq!(std::mem::size_of::<PacketDescriptor>(), 64);
+        assert_eq!(std::mem::size_of::<PacketKind>(), 32);
+        assert_eq!(std::mem::size_of::<Event>(), 56);
+        assert_eq!(std::mem::size_of::<RoceAckHeader>(), 24);
+        assert_eq!(std::mem::size_of::<SwitchState>(), 64);
+        assert_eq!(std::mem::size_of::<SwitchQueueState>(), 496);
+    }
+    // Static policies must never allocate `SprayImage` (`image.spray == None`).
+    let flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    for static_routing in [
+        "[routing]\npolicy = \"ShortestPath\"",
+        "[routing]\npolicy = \"FatTreeEcmp\"",
+    ] {
+        let img =
+            lower(&fat_tree_k6_spray_toml(static_routing, flow)).expect("static routing lowers");
+        assert!(
+            img.spray.is_none(),
+            "static image must not allocate SprayImage"
+        );
+        let run = run_scalar_with_observations(&img, None, ObservationMode::Summary).unwrap();
+        assert!(
+            run.spray.is_none(),
+            "static run must not allocate SprayRunState"
+        );
+    }
+}
+
+#[test]
+fn fat_tree_k6_non_power_of_two_all_modes_disperse_and_match_backends() {
+    // k=6 FatTree: width = 3 (non-power-of-two), cross-pod fanout m = 9 (edge 0 -> edge 3).
+    let flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 18000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    for (name, routing) in [
+        (
+            "random",
+            "[routing]\npolicy = \"Spray\"\nspray = \"random\"",
+        ),
+        (
+            "permute",
+            "[routing]\npolicy = \"Spray\"\nspray = \"permute\"",
+        ),
+        (
+            "ecmp",
+            "[routing]\npolicy = \"Spray\"\nspray = \"ecmp\"\nentropy_count = 9",
+        ),
+        (
+            "feedback",
+            "[routing]\npolicy = \"Spray\"\nspray = \"feedback\"\nentropy_count = 9\nhold_ns = 5000\nsaturated_pct = 100",
+        ),
+    ] {
+        let toml = fat_tree_k6_spray_toml(routing, flow);
+        let image = lower(&toml).unwrap_or_else(|e| panic!("k6 {name} lowering failed: {e}"));
+        let run = run_all_backends(&image, &format!("k6_{name}"));
+        assert_eq!(
+            run.summary.received_packets, 18,
+            "k6 {name}: expected all 18 packets delivered"
+        );
+        // Check that multiple distinct core/agg switch ports actually carried departures.
+        let active_switch_lps = run
+            .switch_states
+            .iter()
+            .filter(|s| s.departed_packets > 0)
+            .count();
+        assert!(
+            active_switch_lps > 5,
+            "k6 {name}: packets must spread across multiple equal-cost paths, saw only {active_switch_lps} active switch LPs"
+        );
+        if name == "permute" {
+            // k=6 FatTree: leaves=18, agg=18 (switches 18..36), cores=9 (switches 36..45).
+            // Two full epochs of 9 packets must visit every one of the 9 cores exactly twice.
+            let mut core_hits = [0_u64; 9];
+            for s in &run.switch_states {
+                if (36..45).contains(&s.physical_switch) {
+                    core_hits[(s.physical_switch - 36) as usize] += s.departed_packets;
+                }
+            }
+            assert_eq!(
+                core_hits, [2; 9],
+                "permute over 2 epochs of m=9 must visit every core exactly twice"
+            );
+        }
+    }
+}
+
+fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationImage {
+    let spray = original.spray.as_deref().map(|orig| {
+        let state = cut
+            .spray
+            .as_deref()
+            .expect("spray run result must carry SprayRunState");
+        Box::new(SprayImage {
+            config: orig.config,
+            fabric: orig.fabric.clone(),
+            flows: state.flows.clone(),
+            packet_choices: state.packet_choices.clone(),
+        })
+    });
+    SimulationImage {
+        stop_time_ns: original.stop_time_ns,
+        nodes: original.nodes.clone(),
+        host_states: cut.host_states.clone(),
+        switch_states: cut.switch_states.clone(),
+        flows: original.flows.clone(),
+        initial_packets: cut.resident_packets.clone(),
+        links: original.links.clone(),
+        channels: original.channels.clone(),
+        initial_events: cut.pending_events.clone(),
+        seed: original.seed,
+        stage_joins: original.stage_joins.clone(),
+        seeded_all_to_alls: original.seeded_all_to_alls.clone(),
+        stage_streams: original.stage_streams.clone(),
+        spray,
+    }
+}
+
+#[test]
+fn feedback_mode_penalizes_expires_and_bypasses_when_all_paths_saturated() {
+    // Rail fabric with psws=3 (non-power-of-two), ECN marking at tiny threshold so packets
+    // get marked when two flows converge on the receiver ASW downlink, driving feedback
+    // penalization, cursor skips, saturation bypass (all 3 EVs blocked), and expiry.
+    let toml = r#"
+seed = 101
+duration = 0.001
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 1
+psws = 3
+gpu_type = "H100"
+nic_rate_bps = 10000000000
+uplink_rate_bps = 10000000000
+nvlink_rate_bps = 400000000000
+link_delay_ns = 100
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 64000
+ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
+
+[routing]
+policy = "Spray"
+spray = "feedback"
+entropy_count = 3
+hold_ns = 50000
+saturated_pct = 100
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 40000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 2.0
+max_rate_gbps = 10.0
+cnp_interval_ns = 100
+g = 0.0625
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[1, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 40000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 2.0
+max_rate_gbps = 10.0
+cnp_interval_ns = 100
+g = 0.0625
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+"#;
+    let image = lower(toml).expect("feedback DCQCN rail scenario lowers");
+    let full = run_all_backends(&image, "rail_feedback_dcqcn");
+    assert_eq!(full.summary.received_packets, 80);
+
+    // Cut mid-run while penalties are live, verify feedback state is populated, then resume.
+    let cut = run_scalar_with_observations(&image, Some(15_000), ObservationMode::Summary)
+        .expect("mid-run feedback cut");
+    let cut_spray = cut.spray.as_deref().expect("cut carries SprayRunState");
+    assert!(
+        cut_spray
+            .flows
+            .iter()
+            .filter_map(|f| f.feedback.as_ref())
+            .any(|fb| fb.fifo_count > 0),
+        "expected live penalized EVs at mid-run cut"
+    );
+    let resumed_img = checkpoint_from(&image, &cut);
+    validate(&resumed_img, Backend::Scalar).expect("feedback checkpoint validates");
+    let resumed = run_all_backends(&resumed_img, "rail_feedback_dcqcn_resumed");
+    assert_eq!(resumed.host_states, full.host_states);
+    assert_eq!(resumed.switch_states, full.switch_states);
+    assert_eq!(resumed.spray, full.spray);
+}
+
+#[test]
+fn selective_roce_retry_across_checkpoint_cut_matches_uninterrupted() {
+    // Tiny switch buffer (capacity = 2) with 3 converging selective RoCE flows forces drops
+    // and retransmissions; cut mid-flight and resume to prove exact checkpoint + retry parity.
+    let toml = r#"
+seed = 202
+duration = 0.002
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 4
+nics_per_asw = 1
+psws = 3
+gpu_type = "H100"
+nic_rate_bps = 10000000000
+uplink_rate_bps = 10000000000
+nvlink_rate_bps = 400000000000
+link_delay_ns = 100
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 2
+discipline = "FIFO"
+drop = "TailDrop"
+
+[routing]
+policy = "Spray"
+spray = "feedback"
+entropy_count = 3
+hold_ns = 10000
+saturated_pct = 67
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 8000
+ack_every_packets = 1
+duplicate_ack = true
+ack_size_bytes = 64
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 8000
+ack_every_packets = 1
+duplicate_ack = true
+ack_size_bytes = 64
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[2, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 32
+retry_limit = 16
+retransmit_timeout_ns = 8000
+ack_every_packets = 1
+duplicate_ack = true
+ack_size_bytes = 64
+"#;
+    let image = lower(toml).expect("lossy selective RoCE rail scenario lowers");
+    let full = run_all_backends(&image, "selective_roce_retry_full");
+    assert!(
+        full.summary.dropped_packets > 0,
+        "expected drops forcing retransmissions"
+    );
+    assert_eq!(
+        full.summary.received_packets, 36,
+        "selective recovery must deliver all 36 segments despite drops"
+    );
+    let full_spray = full.spray.as_deref().expect("spray state");
+    let total_ordinals: u64 = full_spray.flows.iter().map(|f| f.send_ordinal).sum();
+    assert!(
+        total_ordinals > 36,
+        "retransmissions must advance send_ordinal beyond 36, saw {total_ordinals}"
+    );
+
+    // The certificate capture asks for the hop of a packet that the switch has just dropped.
+    let (captured, _) = run_scalar_with_certificate_capture(&image, None, CaptureRequest::both())
+        .expect("certificate capture of a lossy sprayed run");
+    assert_eq!(captured.summary, full.summary);
+
+    // Cut mid-flight while packets are in transit and retries are pending.
+    let cut = run_scalar_with_observations(&image, Some(10_000), ObservationMode::Summary)
+        .expect("cut run");
+    let cut_img = checkpoint_from(&image, &cut);
+    validate(&cut_img, Backend::Scalar).expect("checkpoint image validates");
+    let resumed = run_all_backends(&cut_img, "selective_roce_retry_resumed");
+    assert_eq!(resumed.host_states, full.host_states);
+    assert_eq!(resumed.switch_states, full.switch_states);
+    assert_eq!(resumed.spray, full.spray);
+    assert_eq!(resumed.pending_events, full.pending_events);
+}
+
+#[test]
+fn spray_with_dctcp_pfc_and_credit_matches_backends() {
+    // 1. DCTCP + feedback spray on FatTree k=4.
+    let dctcp = r#"
+seed = 303
+duration = 0.001
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 64000
+ecn = { kmin_bytes = 1000, kmax_bytes = 1000, pmax = 1 }
+
+[link]
+mode = "None"
+propagation_ns = 100
+
+[routing]
+policy = "Spray"
+spray = "feedback"
+entropy_count = 4
+hold_ns = 20000
+saturated_pct = 75
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 20000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "DCTCP"
+"#;
+    let img_dctcp = lower(dctcp).expect("DCTCP spray lowers");
+    let run_dctcp = run_all_backends(&img_dctcp, "dctcp_feedback_spray");
+    assert!(run_dctcp.summary.received_packets > 0);
+
+    // 2. PFC + permute spray on FatTree k=4.
+    let pfc = r#"
+seed = 304
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+propagation_ns = 100
+[link.pfc]
+xoff = [8000, 0, 0, 0, 0, 0, 0, 0]
+xon = [4000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [64000, 0, 0, 0, 0, 0, 0, 0]
+host_links = true
+
+[routing]
+policy = "Spray"
+spray = "permute"
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 16000
+arr_dist = { type = "Uniform", low = 0.0000005, high = 0.0000005 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    let img_pfc = lower(pfc).expect("PFC spray lowers");
+    let run_pfc = run_all_backends(&img_pfc, "pfc_permute_spray");
+    assert_eq!(run_pfc.summary.received_packets, 16);
+
+    // 3. Credit + permute spray on FatTree k=4.
+    let credit = r#"
+seed = 305
+duration = 0.0005
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 100
+[link.credit]
+initial_credits = 8
+unit_bytes = 1000
+coalesce_units = 1
+
+[routing]
+policy = "Spray"
+spray = "permute"
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 4]]
+[flow.traffic]
+initial_delay = 0.0
+size = 16000
+arr_dist = { type = "Uniform", low = 0.0000005, high = 0.0000005 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    let img_credit = lower(credit).expect("Credit spray lowers");
+    let run_credit = run_all_backends(&img_credit, "credit_permute_spray");
+    assert_eq!(run_credit.summary.received_packets, 16);
+}
+
+#[test]
+fn spray_validator_refuses_corrupted_cuts_and_partitioned_runs() {
+    let flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 9000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    let toml = fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"Spray\"\nspray = \"feedback\"\nentropy_count = 9\nhold_ns = 5000\nsaturated_pct = 100",
+        flow,
+    );
+    let image = lower(&toml).expect("valid feedback k6 image");
+
+    // Partitioned CPU (partitions = 2) must explicitly reject spray images.
+    let part_err = run_partitioned(
+        &image,
+        None,
+        &PartitionedConfig {
+            kinds: vec![
+                PartitionKind::Cpu {
+                    config: CpuConfig::default(),
+                },
+                PartitionKind::Cpu {
+                    config: CpuConfig::default(),
+                },
+            ],
+            policy: PartitionPolicy::Lpt,
+            hint: None,
+            round_records: false,
+            timing: false,
+            cross_channel_capacity: None,
+        },
+        ObservationMode::Summary,
+    );
+    assert!(
+        part_err.is_err(),
+        "partitioned execution must explicitly reject spray images"
+    );
+
+    // Cut mid-flight while at least one packet is live in the network.
+    let cut = run_scalar_with_observations(&image, Some(1_150), ObservationMode::Summary)
+        .expect("mid-flight cut");
+    let cut_img = checkpoint_from(&image, &cut);
+    assert!(
+        !cut_img.spray.as_ref().unwrap().packet_choices.is_empty(),
+        "expected at least one live packet choice at cut"
+    );
+    validate(&cut_img, Backend::Scalar).expect("uncorrupted cut validates");
+
+    // 1. Missing live packet choice -> refused.
+    let mut missing = cut_img.clone();
+    missing.spray.as_mut().unwrap().packet_choices.clear();
+    assert!(validate(&missing, Backend::Scalar).is_err());
+
+    // 2. Out-of-range packet choice -> refused.
+    let mut oor = cut_img.clone();
+    oor.spray.as_mut().unwrap().packet_choices[0].value = 9;
+    assert!(validate(&oor, Backend::Scalar).is_err());
+
+    // 3. Extra un-injected packet choice -> refused.
+    let mut extra = cut_img.clone();
+    extra
+        .spray
+        .as_mut()
+        .unwrap()
+        .packet_choices
+        .push(SprayPacketChoice {
+            payload: PayloadId(999_999),
+            value: 0,
+        });
+    assert!(validate(&extra, Backend::Scalar).is_err());
+
+    // 4. Broken feedback FIFO (count mismatch) -> refused.
+    let mut bad_fifo = cut_img.clone();
+    bad_fifo.spray.as_mut().unwrap().flows[0]
+        .feedback
+        .as_mut()
+        .unwrap()
+        .fifo_count = 1;
+    assert!(validate(&bad_fifo, Backend::Scalar).is_err());
+
+    // 5. Missing candidate channel from forward union -> refused.
+    let mut missing_chan = image.clone();
+    missing_chan.channels.pop();
+    assert!(validate(&missing_chan, Backend::Scalar).is_err());
+}
+
+#[test]
+fn rail_psws3_non_power_of_two_selective_roce_sprays_and_matches_backends() {
+    let routing = r#"
+[routing]
+policy = "Spray"
+spray = "permute"
+"#;
+    let flow = r#"
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 24000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 8
+retransmit_timeout_ns = 20000
+ack_every_packets = 1
+duplicate_ack = true
+ack_size_bytes = 64
+"#;
+    let toml = rail_psws3_spray_toml(routing, flow);
+    let image = lower(&toml).expect("rail psws=3 selective spray lowers");
+    let run = run_all_backends(&image, "rail_psws3_selective_permute");
+    assert_eq!(run.summary.received_packets, 24);
+}
+
+#[test]
+fn spray_refuses_gbn_roce_and_invalid_options() {
+    let gbn_flow = r#"
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 8000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 20000
+"#;
+    let gbn_toml = fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"Spray\"\nspray = \"permute\"",
+        gbn_flow,
+    );
+    assert!(
+        lower(&gbn_toml).is_err(),
+        "Go-Back-N RoCE QP must be refused under policy = Spray"
+    );
+
+    let udp_flow = r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+"#;
+    for bad_routing in [
+        "[routing]\npolicy = \"Spray\"",
+        "[routing]\npolicy = \"Spray\"\nspray = \"ecmp\"\nentropy_count = 0",
+        "[routing]\npolicy = \"Spray\"\nspray = \"ecmp\"\nentropy_count = 65537",
+        "[routing]\npolicy = \"Spray\"\nspray = \"random\"\nentropy_count = 4",
+        "[routing]\npolicy = \"Spray\"\nspray = \"feedback\"\nentropy_count = 4\nhold_ns = 0\nsaturated_pct = 100",
+        "[routing]\npolicy = \"Spray\"\nspray = \"feedback\"\nentropy_count = 4\nhold_ns = 1000\nsaturated_pct = 0",
+        "[routing]\npolicy = \"Spray\"\nspray = \"feedback\"\nentropy_count = 4\nhold_ns = 1000\nsaturated_pct = 101",
+        "[routing]\npolicy = \"Spray\"\nspray = \"ecmp\"\nentropy_count = 4\nhold_ns = 1000",
+        "[routing]\npolicy = \"ShortestPath\"\nspray = \"random\"",
+    ] {
+        let toml = fat_tree_k6_spray_toml(bad_routing, udp_flow);
+        assert!(
+            lower(&toml).is_err(),
+            "expected refusal for invalid routing config:\n{bad_routing}"
+        );
+    }
+}

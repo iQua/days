@@ -814,7 +814,12 @@ pub fn size_default_device_plan(
 
     let words = PlanDimensions {
         control: CONTROL_WORDS,
-        params: PARAM_WORDS,
+        params: if image.spray.is_some() {
+            // Metal places `PARAM_SPRAY_OFFSET` at 40 (41 words) and CUDA at 36 (37 words).
+            PARAM_WORDS.max(41)
+        } else {
+            PARAM_WORDS
+        },
         generator_rows: flow_count.max(1),
         routes: distinct_route_words(image)?,
         fel_slots: fallback_fel_event_slots,
@@ -1306,7 +1311,9 @@ fn packed_tcp_state_words(
     } else {
         0
     };
-    [stage_words, roce_region_words(image)?]
+    let spray_words = crate::device_spray::spray_region_words(image)
+        .ok_or_else(|| sizing_error("spray region overflows usize"))?;
+    [stage_words, roce_region_words(image)?, spray_words]
         .into_iter()
         .try_fold(packed, |total, words| {
             total
@@ -1853,6 +1860,70 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
+    if image.spray.is_some() && packet_kind.is_data() {
+        let mut hops = Vec::new();
+        let sf = &image.spray.as_deref().unwrap().flows[flow_index];
+        if sf.routed {
+            crate::spray::collect_pair_forward_hops(
+                &image.spray.as_deref().unwrap().fabric,
+                sf.src_slot as usize,
+                sf.dst_slot as usize,
+                &mut hops,
+            );
+        }
+        for &(link_id, next_link) in &hops {
+            let target = next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
+            let target_slot = target.0 as usize;
+            let burst = flow_link_fel_bound(
+                image,
+                context,
+                flow_index,
+                packet_count,
+                packet_kind,
+                link_id,
+            );
+            crate::stage_sizing::charge(
+                capacities.fel,
+                capacities.fel_charges,
+                capacities.group,
+                target_slot,
+                crate::stage_sizing::charge_class(packet_kind),
+                burst,
+            );
+            if image.nodes[target_slot].kind == NodeKind::Switch {
+                capacities.aggregate_queue_packets[target_slot] =
+                    capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
+                capacities.minimum_queue_packet_bytes[target_slot] = capacities
+                    .minimum_queue_packet_bytes[target_slot]
+                    .min(context.minimum_packet_sizes[flow_index][0]);
+                let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
+                    .queues
+                    .first();
+                let contribution = if queue.is_some_and(|queue| {
+                    matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_))
+                }) {
+                    let link = image.links[link_id.0 as usize];
+                    horizon_queue_packet_bound(
+                        packet_count,
+                        context.lookahead,
+                        flow_link_serialization_ns(
+                            image,
+                            context,
+                            flow_index,
+                            packet_kind,
+                            link_id,
+                        ),
+                        link.propagation_ns,
+                    )
+                } else {
+                    packet_count
+                };
+                capacities.queue[target_slot] =
+                    capacities.queue[target_slot].saturating_add(contribution);
+            }
+        }
+        return;
+    }
     let (route, terminal) = match packet_kind {
         PacketKind::Data | PacketKind::TcpData(_) | PacketKind::RoceData(_) => {
             (flow.route.as_slice(), flow.target)
@@ -2074,9 +2145,69 @@ fn derived_channel_stream_capacities(
     let channels = packet_channel_indices(image);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
+    let mut spray_hops = Vec::new();
     for (flow_index, flow) in image.flows.iter().enumerate() {
         let feedback_count = context.feedback_counts[flow_index];
         let data_count = context.data_counts[flow_index];
+        if let Some(spray) = image.spray.as_deref() {
+            if data_count != 0 && spray.flows[flow_index].routed {
+                let sf = &spray.flows[flow_index];
+                spray_hops.clear();
+                crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut spray_hops,
+                );
+                for &(link_id, next_link) in &spray_hops {
+                    let target =
+                        next_link.map_or(flow.target, |next| image.links[next.0 as usize].source);
+                    let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
+                        sizing_error(format!(
+                            "no stream classification for link {link_id:?} to node {target:?}"
+                        ))
+                    })?;
+                    packet_counts[channel] = packet_counts[channel].saturating_add(data_count);
+                    let serialization = flow_link_serialization_ns(
+                        image,
+                        context,
+                        flow_index,
+                        PacketKind::Data,
+                        link_id,
+                    );
+                    minimum_serialization[channel] = Some(
+                        minimum_serialization[channel]
+                            .map_or(serialization, |current| current.min(serialization)),
+                    );
+                }
+            }
+            if feedback_count != 0 {
+                for (step, link_id) in flow.reverse_route.iter().enumerate() {
+                    let target = flow
+                        .reverse_route
+                        .get(step + 1)
+                        .map_or(flow.source, |next| image.links[next.0 as usize].source);
+                    let channel = channels.get(&(*link_id, target)).copied().ok_or_else(|| {
+                        sizing_error(format!(
+                            "no stream classification for link {link_id:?} to node {target:?}"
+                        ))
+                    })?;
+                    packet_counts[channel] = packet_counts[channel].saturating_add(feedback_count);
+                    let serialization = flow_link_serialization_ns(
+                        image,
+                        context,
+                        flow_index,
+                        PacketKind::Feedback,
+                        *link_id,
+                    );
+                    minimum_serialization[channel] = Some(
+                        minimum_serialization[channel]
+                            .map_or(serialization, |current| current.min(serialization)),
+                    );
+                }
+            }
+            continue;
+        }
         for (route, terminal, packet_count, packet_kind) in [
             (
                 flow.route.as_slice(),
@@ -2255,7 +2386,37 @@ pub(crate) fn inbound_producers(
             inbound[target].insert(producer);
         }
     }
-    for flow in &image.flows {
+    let mut spray_hops = Vec::new();
+    for (flow_index, flow) in image.flows.iter().enumerate() {
+        if let Some(spray) = image.spray.as_deref() {
+            let sf = &spray.flows[flow_index];
+            if sf.routed {
+                spray_hops.clear();
+                crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut spray_hops,
+                );
+                for &(link_id, next_link) in &spray_hops {
+                    let producer = image.links[link_id.0 as usize].source.0;
+                    let target = next_link
+                        .map_or(flow.target, |next| image.links[next.0 as usize].source)
+                        .0 as usize;
+                    inbound[target].insert(producer);
+                }
+            }
+            for (step, link_id) in flow.reverse_route.iter().enumerate() {
+                let producer = image.links[link_id.0 as usize].source.0;
+                let target = flow
+                    .reverse_route
+                    .get(step + 1)
+                    .map_or(flow.source, |next| image.links[next.0 as usize].source)
+                    .0 as usize;
+                inbound[target].insert(producer);
+            }
+            continue;
+        }
         for (route, terminal) in [
             (flow.route.as_slice(), flow.target),
             (flow.reverse_route.as_slice(), flow.source),
@@ -2570,7 +2731,8 @@ mod tests {
             seed: 0,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         };
 
         // Already-estimated finite TCP packets: 2 * (1 + 8) = 18.
@@ -2770,7 +2932,8 @@ mod tests {
             seed: 1,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 

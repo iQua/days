@@ -1498,13 +1498,35 @@ pub(crate) fn derived_observation_capacities(
             capacities[flow.source.0 as usize].saturating_add(data_count);
         capacities[flow.target.0 as usize] =
             capacities[flow.target.0 as usize].saturating_add(feedback_count);
-        add_route_observation_capacities(
-            image,
-            &flow.route,
-            flow.target,
-            data_count,
-            &mut capacities,
-        );
+        if let Some(spray) = image.spray.as_deref() {
+            let sf = &spray.flows[index];
+            if sf.routed && data_count != 0 {
+                let mut hops = Vec::new();
+                crate::spray::collect_pair_forward_hops(
+                    &spray.fabric,
+                    sf.src_slot as usize,
+                    sf.dst_slot as usize,
+                    &mut hops,
+                );
+                for &(link_id, next_link) in &hops {
+                    let producer = image.links[link_id.0 as usize].source.0 as usize;
+                    capacities[producer] =
+                        capacities[producer].saturating_add(data_count.saturating_mul(2));
+                    let target = next_link
+                        .map_or(flow.target, |next| image.links[next.0 as usize].source)
+                        .0 as usize;
+                    capacities[target] = capacities[target].saturating_add(data_count);
+                }
+            }
+        } else {
+            add_route_observation_capacities(
+                image,
+                &flow.route,
+                flow.target,
+                data_count,
+                &mut capacities,
+            );
+        }
         add_route_observation_capacities(
             image,
             &flow.reverse_route,
@@ -1647,7 +1669,8 @@ mod tests {
             seed: 1,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         };
         let context = PlannerCapacityContext::new(
             &image,

@@ -120,3 +120,27 @@ all 72 flows to match. [Mutation tests](../../mutate-fattree.sh) and
 require the affected theorem to fail.
 The [manifest](group.toml) registers the witness check and the named
 results; the [audit](../../Audit.lean.in) prints each result's axioms.
+
+## LeanGuard checker bridge
+
+[Guard.lean](Guard.lean) bridges the fat-tree branch of
+`lean/LeanGuard/Days/EcmpEventLog.lean` against `FatTreeSpec`: the semantic flow
+hash, `verifyFabric` and `computeFlowRoutes`.
+
+- **Domain of agreement.** Fat-tree manifests that pass `verifyFabric`, with
+  `checkFlowSets m = .ok ()`, flow IDs `0, 1, ...`, declared endpoints and, on
+  every routed flow, traffic fields whose flags are 0 or 1
+  (`AdmittedFatTreeFlows`). There, `computeFlowRoutes_fatTree_agrees` states
+  that `computeFlowRoutes` and `Tree.routesFrom` both succeed and that every
+  stored flow has the hops of the specification's forward and reversed links.
+  `fatTreeFlowHash_iff` states the hash agreement for every transport and key.
+- **Recorded remainder.** `verifyFabric` refuses a manifest with a host on an
+  aggregation or core switch even when no routed flow uses it, and the
+  specification accepts it (`offEdge_unrouted_remainder`). `verifyFabric` does
+  not check the builder's 32-bit limits. The comparison of each logged row with
+  the stored routes (`checkRoutes`, `checkRows`) is not restated.
+- **Evidence.** [GuardWitness.lean](GuardWitness.lean) holds the manifest of the
+  committed CI certificate `ecmp_fattree_short_compiled_executor_accept` and
+  derives all seven flows' hops in both directions through the bridge. A changed
+  core switch is refused. `./proofs/mutate-bridges.sh ecmp` changes the hash bits
+  that choose the core.

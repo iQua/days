@@ -331,10 +331,32 @@ aggregation_to_core_ns = 4000
 
 ```toml
 [routing]
-policy = "ShortestPath" # or "FatTreeEcmp", "SimAiEcmp"
+policy = "ShortestPath" # or "FatTreeEcmp", "SimAiEcmp", "Spray"
 ```
 
 `ShortestPath` is the default. `FatTreeEcmp` selects a deterministic equal-cost FatTree route from semantic flow identity. It requires a switch graph that is a k-ary fat tree: the FatTree builder's, or a custom graph with exactly its switches and cables in any order and orientation. Any other graph is refused before any flow. Every routed flow's hosts must attach to edge switches; the first routed flow in flow order that does not is refused. The edge switch picks aggregation switch `h mod (k/2)` of its pod, and across pods that switch picks core `⌊h / 2^32⌋ mod (k/2)` of its row; feedback follows the reversed path. `SimAiEcmp` requires Spectrum-X; see [SimAI ECMP](#simai-ecmp).
+
+### Per-packet spraying
+
+`Spray` chooses an equal-cost path for each data packet instead of each flow. It follows Ultra Ethernet 1.0.2 §§3.6.16.3 and 3.6.16.4 and requires a FatTree or Spectrum-X topology.
+
+```toml
+[routing]
+policy = "Spray"
+spray = "feedback"    # or "random", "permute", "ecmp"
+entropy_count = 16    # "ecmp" and "feedback" only, 1 to 65536
+hold_ns = 20000       # "feedback" only
+saturated_pct = 80    # "feedback" only, 1 to 100
+```
+
+- `random` draws a path from a seeded hash of the flow and the packet's send ordinal.
+- `permute` uses every path once before it repeats one, in a seeded order that changes after each pass.
+- `ecmp` applies the same order to `entropy_count` entropy values and hashes the value at each switch, so two values can share a path.
+- `feedback` does the same, but skips a value for `hold_ns` after a congestion mark on a packet that carried it. When at least `saturated_pct` percent of the values are held, it ignores the holds.
+
+Every choice depends only on the scenario seed, the flow and its sends, so all engines give the same result. Each retransmission is a new send and gets its own choice. Acknowledgements and other feedback keep one fixed return path.
+
+RoCE flows need `recovery = "selective"` under `Spray`, because Go-Back-N treats reordered packets as losses. Partitioned runs, the viewer and the LeanGuard ECMP manifest do not support `Spray` and refuse it.
 
 Do not combine root `[routing]` with per-flow `routing` or `path`, or with `flow_set.routing`. Collective lowering derives its own deterministic routes.
 

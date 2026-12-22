@@ -129,6 +129,9 @@ fn packet_links(image: &SimulationImage, lps: &[Lp]) -> Result<Vec<Link>, String
 }
 
 fn routes(image: &SimulationImage, links: &[Link]) -> Result<Vec<Route>, String> {
+    if image.has_spray() {
+        return Err("the viewer draws one route per flow and does not support Spray".to_owned());
+    }
     let mut positions = vec![None; image.links.len()];
     for (i, link) in links.iter().enumerate() {
         positions[link.id as usize] = Some(index(i)?);

@@ -270,3 +270,31 @@ pub(in crate::scalar) fn candidates<'a>(
     }
     Ok(Eligible { slots, packets })
 }
+
+/// Variant of [`candidates`] used only by per-packet spraying (`SPRAY = true`), where a packet's
+/// incoming link depends on its committed per-packet path choice (`PacketDescriptor`), not only
+/// `(flow, kind)`. Never called on static images.
+#[cold]
+pub(in crate::scalar) fn candidates_by_packet<'a>(
+    queue: &impl host::Queue,
+    sets: Option<&[impl reception::Controllers; 8]>,
+    packet: impl Fn(PayloadId) -> Result<PacketDescriptor, ExecutionError>,
+    flow: impl Fn(FlowId) -> Result<&'a crate::FlowDescriptor, ExecutionError>,
+    incoming: impl Fn(PacketDescriptor) -> Result<Option<LinkId>, ExecutionError>,
+) -> Result<Eligible, ExecutionError> {
+    let (left, right) = queue.slices();
+    let mut slots = Vec::new();
+    let mut packets = Vec::new();
+    let mut position = 0;
+    while position < left.len() + right.len() {
+        let d = packet(at(left, right, position))?;
+        let f = flow(d.flow)?;
+        let priority = usize::from(f.packet_priority(d.kind));
+        if open(sets, priority) {
+            slots.push((position, priority, incoming(d)?));
+            packets.push(d);
+        }
+        position += 1;
+    }
+    Ok(Eligible { slots, packets })
+}
