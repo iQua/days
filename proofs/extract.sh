@@ -20,10 +20,12 @@ fi
 
 mkdir -p target
 scratch=$(mktemp -d "$PWD/target/extract.XXXXXXXX")
-trap 'rm -rf "$scratch"' EXIT
+background=
+trap 'if [[ -n $background ]]; then kill -- "-$background" 2> /dev/null || true; fi; rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="$PWD/target/cargo"
 
-extract() {
+# Rust to LLBC. Cargo runs one of these at a time.
+charon_group() {
   local dir="Proof/$1" package entry
   local args=()
   read -r package < "$dir/roots"
@@ -45,6 +47,11 @@ extract() {
   # `has_errors` is the file's last field; reading the tail avoids jq's nesting-depth limit,
   # which large crates exceed (jq 1.7 in CI). Any other ending fails closed.
   [[ $(tail -c 32 "$scratch/$1.llbc") == *'"has_errors":false}' ]] || { echo "Charon reported errors (or an unexpected LLBC ending) for $1" >&2; exit 1; }
+}
+
+# LLBC to Lean.
+aeneas_group() {
+  local dir="Proof/$1"
   aeneas -sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
@@ -72,9 +79,28 @@ extract() {
 }
 
 python3 -I groups.py extract > "$scratch/groups"
+# Aeneas takes longer for Time than all other groups need together, so it runs beside them. It has
+# its own process group, which the trap above stops: nothing outlives this script.
+crate=$(awk '$1 == "Time" { print $2 }' "$scratch/groups")
+charon_group Time "$crate" < /dev/null
+set -m
+aeneas_group Time < /dev/null > "$scratch/Time.log" 2>&1 &
+background=$!
+set +m
 while read -r group crate types; do
-  extract "$group" "$crate" < /dev/null
+  if [[ $group != Time ]]; then
+    charon_group "$group" "$crate" < /dev/null
+    aeneas_group "$group" < /dev/null
+  fi
 done < "$scratch/groups"
+status=0
+wait "$background" || status=$?
+background=
+cat "$scratch/Time.log"
+if [[ $status != 0 ]]; then
+  echo "FAIL extraction of Proof/Time (exit $status)" >&2
+  exit 1
+fi
 
 # Endpoints needs the fresh executor declarations, regardless of directory order.
 python3 -I ./share-types.py "$scratch/Proof/Time/Types.lean" "$scratch/Proof/Seeded/Types.lean" \
