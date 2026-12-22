@@ -43,6 +43,8 @@ if [[ $selected == all || $selected == slab ]]; then
             index = (index + 2) & mask;' ''
   mutate grow-shift "$store" Index.grow_spec \
     'self.shift -= 1;' 'self.shift -= 2;' ''
+  mutate grow-limit "$store" Index.grow_full \
+    'LARGEST_GROWN: usize = 0x4000_0000;' 'LARGEST_GROWN: usize = 0x8000_0000;' ''
   mutate free-head "$store" Slab.slab_remove \
     'self.free = slot;' 'self.free = NO_SLOT;' ''
 fi
