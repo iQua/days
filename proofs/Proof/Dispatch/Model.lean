@@ -6,10 +6,8 @@ import Proof.Dispatch.Egress
 Rust keeps the Scalar run in one `TransitionState` (`executor/src/scalar.rs`).
 This file states how that storage decodes to the scheduling model, and what
 a handler arm owes once its Rust writes are known. It is stated over a
-`Storage` record because the extracted `HostState` and `SwitchState` name
-library containers (`VecDeque`, `BTreeMap`, `BTreeSet`, `Ratio`, `BigUint`)
-that have no Lean model yet. Stage 2 supplies one `Storage` from the
-extracted fields by name.
+`Storage` record of named projections. `SwitchArm.lean` gives the projections
+of the extracted `SwitchState`.
 
 Field map of `TransitionState`:
 
@@ -35,11 +33,18 @@ namespace DispatchProof.Model
 
 open Aeneas Aeneas.Std RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 
-/-- What the decoding reads of one `ResidentPacket`: its CE bit and its
-    `source_time_ns`, which orders a host's queue. -/
+/-- What the decoding reads of one `ResidentPacket`: its CE bit, its
+    `source_time_ns`, which orders a host's queue, and its descriptor, by
+    which disciplines and controls choose. -/
 structure Resident where
   marked : Bool
   stamp : Option Nat
+  packet : image.PacketDescriptor
+
+/-- One packet as a queue's policies see it. -/
+abbrev Seen := Option (Option Nat × image.PacketDescriptor)
+
+def Resident.seen (r : Resident) : Option Nat × image.PacketDescriptor := (r.stamp, r.packet)
 
 /-- One role state of either kind. A switch LP owns exactly one queue. -/
 structure Row (T : Type) where
@@ -50,12 +55,14 @@ structure Row (T : Type) where
   cursor : Nat
   rest : T
 
-/-- The private part. `stamps` lists the source times along the queue. -/
+/-- The private part. `waiting` and `serving` are the packets of the queue
+    and of the wire, in order. -/
 structure Private (T : Type) where
   wake : Bool
   departed : Nat
   cursor : Nat
-  stamps : List (Option Nat)
+  waiting : List Seen
+  serving : List Seen
   rest : T
 
 variable {X : Type} {R : NodeKind → Type}
@@ -75,7 +82,8 @@ def decode {k : NodeKind} (t : Nat → Option Resident) (r : Row (R k)) :
     RoleState (family R) k where
   privateState :=
     { wake := r.wake, departed := r.departed, cursor := r.cursor
-      stamps := r.queue.map fun p => (t p).bind Resident.stamp, rest := r.rest }
+      waiting := r.queue.map fun p => (t p).map Resident.seen
+      serving := r.busy.toList.map fun p => (t p).map Resident.seen, rest := r.rest }
   serviceQueue := r.queue
   committedService := r.busy.toList
   marked := r.wire.filter fun p => (t p).any Resident.marked
@@ -83,13 +91,16 @@ def decode {k : NodeKind} (t : Nat → Option Resident) (r : Row (R k)) :
 /-- The decoding reads the table only at the row's own wire copies. -/
 theorem decode_congr {k : NodeKind} {t u : Nat → Option Resident} (r : Row (R k))
     (same : ∀ p ∈ r.wire, t p = u p) : decode t r = decode u r := by
-  have stamps : (r.queue.map fun p => (t p).bind Resident.stamp) =
-      r.queue.map fun p => (u p).bind Resident.stamp :=
+  have waiting : (r.queue.map fun p => (t p).map Resident.seen) =
+      r.queue.map fun p => (u p).map Resident.seen :=
     List.map_congr_left fun p mem => by rw [same p (List.mem_append_left _ mem)]
+  have serving : (r.busy.toList.map fun p => (t p).map Resident.seen) =
+      r.busy.toList.map fun p => (u p).map Resident.seen :=
+    List.map_congr_left fun p mem => by rw [same p (List.mem_append_right _ mem)]
   have marks : (r.wire.filter fun p => (t p).any Resident.marked) =
       r.wire.filter fun p => (u p).any Resident.marked :=
     List.filter_congr fun p mem => by rw [same p mem]
-  simp only [decode, stamps, marks]
+  simp only [decode, waiting, serving, marks]
 
 /-- `next_origin_seq`, read from the role state. -/
 def origin {k : NodeKind} (st : RoleState (family R) k) : Nat := st.privateState.cursor
@@ -220,17 +231,18 @@ theorem Wrote.cursor (owned : ExactStateOwnership image) (ids : UniqueNodeIds im
             observedPackets := [], departures := [], arrivals := [], decisions := [] })
     owned (range.decoded ids) ((wrote.range range).decoded ids) mem advanced wrote.arena
 
-/-- What a protocol row supplies to the shared completion body. `eligible`
-    says whether the port has a packet it may serve next (the PFC, credit and
-    discipline rows). `finish` is the discipline's own completion step: the
+/-- What a protocol row supplies to the shared completion body. `token` is
+    the payload a wake would name, if the port has a packet it may serve next
+    (the PFC, credit and discipline rows): the completed packet at a host,
+    the next eligible one at a switch. `finish` is the discipline's own completion step: the
     WFQ clock, and the identity elsewhere. -/
 structure Discipline (R : NodeKind → Type) where
-  eligible : (k : NodeKind) → R k → List Nat → Bool
-  finish : (k : NodeKind) → R k → Raw → R k
+  token : (k : NodeKind) → R k → Raw → List Nat → List Seen → Option Nat
+  finish : (k : NodeKind) → R k → List Seen → Raw → R k
 
 /-- The private state after a completion that reserves a wake or not. -/
 def completed {T : Type} (p : Private T) (rest : T) (reserve : Bool) : Private T :=
-  { p with wake := p.wake || reserve, departed := p.departed + 1
+  { p with serving := [], wake := p.wake || reserve, departed := p.departed + 1
            cursor := p.cursor + (if reserve then 1 else 0), rest := rest }
 
 /-- The port facts a completion starts from: the queue holds distinct packets
@@ -249,23 +261,25 @@ structure Holds {k : NodeKind} (image : SimulationImage (family R)) (st : RoleSt
     the two when the call's cursor is the stored one. -/
 def Completes (image : SimulationImage (family R)) (disc : Discipline R) : Body (family R) :=
   fun h n a mark input seq rows req r =>
-    ∃ (p : Private (R n.kind)) (q marks : List Nat) (reserve : Bool),
+    ∃ (p : Private (R n.kind)) (q marks : List Nat) (next : Option U64) (reserve : Bool),
       n ∈ image.nodes ∧ n.id = a.target.val ∧ a.kind = .TxComplete ∧
-      handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧ seq.val < U64.max ∧
+      handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧
+      (reserve = true → seq.val < U64.max) ∧
       input = ⟨p, q, [a.payload.val], marks⟩ ∧ marks.contains a.payload.val = mark ∧
       Holds image input a.payload.val ∧
-      reserve = (!p.wake && disc.eligible n.kind p.rest q) ∧
-      rows = (if reserve then [Host.wake a seq] else []) ∧ req = none ∧
+      next.map (·.val) = disc.token n.kind p.rest a q p.waiting ∧ reserve = (!p.wake && next.isSome) ∧
+      rows = (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []) ∧
+      req = none ∧
       r = (Egress.finishFrame image n p
-        { completed p (disc.finish n.kind p.rest a) reserve with
-          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark).result
+        { completed p (disc.finish n.kind p.rest p.serving a) reserve with
+          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark (next.getD a.payload)).result
 
 variable {disc : Discipline R}
 
 /-- The body stores the advanced cursor. -/
 theorem Completes.advances : Advances (Completes image disc) origin := by
   rintro h n a mark input seq rows req r
-    ⟨p, q, marks, reserve, _, _, _, _, _, _, _, _, _, _, rfl, _, rfl⟩
+    ⟨p, q, marks, next, reserve, _, _, _, _, _, _, _, _, _, _, _, rfl, _, rfl⟩
   change seq.val + _ = _
   cases reserve <;> simp
 
@@ -282,9 +296,10 @@ theorem Completes.determinate_at {h : model.TransitionHandler} {n : NodeDescript
     {req req' : Option scalar.SupersededTimer} {r r' : TransitionResult (family R) n.kind}
     (left : Completes image disc h n a mark input seq rows req r)
     (right : Completes image disc h n a mark input seq rows' req' r') : r = r' := by
-  obtain ⟨p, q, marks, reserve, _, _, _, _, _, _, same, _, _, rfl, _, _, rfl⟩ := left
-  obtain ⟨p', q', marks', reserve', _, _, _, _, _, _, same', _, _, rfl, _, _, rfl⟩ := right
+  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, same, _, _, named, rfl, _, _, rfl⟩ := left
+  obtain ⟨p', q', marks', next', reserve', _, _, _, _, _, _, same', _, _, named', rfl, _, _, rfl⟩ := right
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj (same.symm.trans same')
+  obtain rfl := Option.map_injective (fun _ _ => UScalar.eq_of_val_eq) (named.trans named'.symm)
   rfl
 
 /-- D1d's `Determinate`, for the F2 and F3 premises of these two arms. -/
@@ -299,9 +314,9 @@ theorem Completes.effects {h : model.TransitionHandler} {n : NodeDescriptor} {a 
     (call : Completes image disc h n a mark input seq rows req r)
     (machine : MachineState (family R)) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
-  obtain ⟨p, q, marks, reserve, _, owner, done, _, _, _, rfl, snapshot, holds, _, _, _, rfl⟩ := call
+  obtain ⟨p, q, marks, next, reserve, _, owner, done, _, _, _, rfl, snapshot, holds, _, _, _, _, rfl⟩ := call
   exact Egress.finished image n p _ q marks a seq reserve mark done owner holds.unique
-    holds.absent holds.marks snapshot (oracle _).1 machine
+    holds.absent holds.marks snapshot (oracle _).1 machine _
 
 /-- The ordered batch: at most one same-instant wake. -/
 theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}
@@ -311,8 +326,9 @@ theorem Completes.returned {h : model.TransitionHandler} {n : NodeDescriptor} {a
     ∃ blank last out, Returned (Completes image disc) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by
   have keep := call
-  obtain ⟨p, q, marks, reserve, _, owner, done, branch, phase, room, _, _, _, _, rfl, rfl, rfl⟩ := call
-  obtain ⟨last, out, _, batch⟩ := Host.issue a seq Plain.blank reserve phase room
+  obtain ⟨p, q, marks, next, reserve, _, owner, done, branch, phase, room, _, _, _, _, _, rfl, rfl, rfl⟩ :=
+    call
+  obtain ⟨last, out, batch⟩ := Host.woken a (next.getD a.payload) seq Plain.blank reserve phase room
     (by change 0 < Usize.max; scalar_tac)
   refine ⟨Plain.blank, last, out, owner, ?_, keep, rfl, batch, ?_, trivial⟩
   · refine (handler_iff ..).mpr ?_
@@ -323,7 +339,7 @@ theorem Completes.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWel
     Laws image (Completes image disc) := by
   refine ⟨ids, oracle, ?_, ?_⟩
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
-    obtain ⟨p, q, marks, reserve, member, owner, _, _, _, _, _, _, _, _, _, _, rfl⟩ :=
+    obtain ⟨p, q, marks, _, reserve, member, owner, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ :=
       returned.called
     intro child mem
     simp only [Egress.finishFrame] at mem
@@ -332,7 +348,7 @@ theorem Completes.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWel
       exact ⟨n, member, owner.symm, by cases n.kind <;> trivial⟩
     · contradiction
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
-    obtain ⟨p, q, marks, reserve, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := returned.called
+    obtain ⟨p, q, marks, _, reserve, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := returned.called
     have keyId := fun i => (oracle i).1
     simp [Egress.finishFrame, ownedEventReference, ownedInServiceReference, keyId]
 

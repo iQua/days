@@ -109,6 +109,15 @@ def remove (q : VecDeque T A) (i : Usize) : Result (Option T × VecDeque T A) :=
   | none => ok (none, q)
   | some x => ok (some x, ⟨q.contents.eraseIdx i.val, moved (2 + i.val) q.ring q.contents.length⟩)
 
+/-- `insert` panics past the end. -/
+def insert (q : VecDeque T A) (i : Usize) (x : T) : Result (VecDeque T A) :=
+  if i.val ≤ q.contents.length then
+    ok ⟨q.contents.insertIdx i.val x, moved (2 + Usize.max + i.val) q.ring q.contents.length⟩
+  else fail .panic
+
+/-- The length is a word. A longer queue cannot exist, so it has no length. -/
+def len (q : VecDeque T A) : Result Usize := UScalar.tryMk .Usize q.contents.length
+
 /-- The contents, cut at the wrap point. A slice cannot exceed the address
     space, so a longer queue, which cannot exist, has no slices. -/
 def as_slices (q : VecDeque T A) : Result (Slice T × Slice T) :=

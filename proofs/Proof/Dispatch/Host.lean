@@ -19,10 +19,27 @@ open PfcControl.Reception
 def wake (a : event.Event) (seq : U64) : Recorded :=
   ⟨⟨⟨a.key.time_ns, 2#u16, a.target, seq⟩, a.target, .TxReady, a.payload⟩, none, false⟩
 
+/-- A phase-one completion may emit one phase-two wake, for any payload. -/
+theorem woken (a : event.Event) (token seq : U64) (before : Children) (reserve : Bool)
+    (phase : a.key.phase.val = 1) (room : reserve = true → seq.val < U64.max)
+    (space : before.val.length < Usize.max) :
+    ∃ last out, Batch a seq before
+      (if reserve then [wake { a with payload := token } seq] else []) last out := by
+  cases reserve with
+  | false => exact ⟨seq, before, .nil ..⟩
+  | true =>
+    have later : key a.key < key (wake { a with payload := token } seq).event.key := by
+      refine Or.inr ⟨rfl, Or.inl ?_⟩
+      change a.key.phase.val < 2
+      omega
+    obtain ⟨last, out, wrote⟩ := (can_write a (wake { a with payload := token } seq).event seq before).mpr
+      ⟨room rfl, space, rfl, rfl, rfl, later⟩
+    exact ⟨last, out, .cons wrote (.nil ..)⟩
+
 /-- A phase-one completion issuing a phase-two wake preserves the
     completed payload. Selection belongs to the later ready handler. -/
 theorem issue (a : event.Event) (seq : U64) (before : Children) (reserve : Bool)
-    (phase : a.key.phase.val = 1) (room : seq.val < U64.max)
+    (phase : a.key.phase.val = 1) (room : reserve = true → seq.val < U64.max)
     (space : before.val.length < Usize.max) :
     ∃ last out, pfc.host.Completion.issue reserve a (.Ok ()) seq before = ok (.Ok (), last, out) ∧
       Batch a seq before (if reserve then [wake a seq] else []) last out := by
@@ -35,7 +52,7 @@ theorem issue (a : event.Event) (seq : U64) (before : Children) (reserve : Bool)
       change a.key.phase.val < 2
       omega
     obtain ⟨last, out, wrote⟩ := (can_write a (wake a seq).event seq before).mpr
-      ⟨room, space, rfl, rfl, rfl, later⟩
+      ⟨room rfl, space, rfl, rfl, rfl, later⟩
     have send := PfcControl.Switch.emit_eq a (wake a seq).event seq before
     rw [wrote.1] at send
     refine ⟨last, out, ?_, .cons wrote (.nil ..)⟩
@@ -69,7 +86,7 @@ theorem complete (q : Q) (a : event.Event) (pending : Bool) (departed seq : U64)
       q a (some a.payload) pending departed packets image head
   obtain ⟨next, reserve, agrees, rfl, rfl, readyEq, countEq⟩ :=
     QueueRole.completed_agrees (drops := 0#u64) same fits step
-  obtain ⟨last, out, issueCall, batch⟩ := issue a seq before reserve phase room space
+  obtain ⟨last, out, issueCall, batch⟩ := issue a seq before reserve phase (fun _ => room) space
   exact ⟨by rw [kind]; rfl, next, reserve, ready, count, last, out, agrees, call, readyEq,
     countEq, issueCall, batch⟩
 

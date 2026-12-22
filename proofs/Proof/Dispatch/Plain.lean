@@ -146,7 +146,7 @@ theorem returned {h p ce seq rows req}
     rfl
   | @complete _ a pending reserve flag mark q departed count seq last blank out marks
       member host kind owner unique absent valid snapshot empty phase room complete issue =>
-    obtain ⟨_, _, ran, batch⟩ := Host.issue p seq blank reserve phase room
+    obtain ⟨_, _, ran, batch⟩ := Host.issue p seq blank reserve phase (fun _ => room)
       (by rw [empty]; change 0 < Usize.max; scalar_tac)
     cases ok_injective (issue.symm.trans ran)
     refine ⟨blank, last, out, owner, ?_, keep, empty, batch, ?_, trivial⟩
