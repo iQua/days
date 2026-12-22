@@ -54,10 +54,11 @@ def Kept.payloads (k : Kept) : Nat := k.state.next_payload_seq.val
 def payloads (st : RoleState (family (Role Kept)) .host) : Nat := st.privateState.rest.payloads
 
 /-- One host LP. -/
-def row (indices : List stage_index.HostStageSlot) (ledger : Ledger) (net : image.SimulationImage)
+def row (sentBits : SentBits) (indices : List stage_index.HostStageSlot) (ledger : Ledger) (net : image.SimulationImage)
     (slot : Nat) (s : image.HostState) : Row Kept where
   queue := s.queue.contents.map (·.val)
   busy := s.in_service.map (·.val)
+  sent := (s.in_service.map (·.val)).any (sentBits .host slot)
   wake := s.tx_ready_pending
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
@@ -81,13 +82,16 @@ def indices : scalar.HostStore → List stage_index.HostStageSlot
   | .TableSwift s => s.tables.indices.val
 
 /-- **The host rows of the run.** -/
-def hosts (x : Rust) : List (Row Kept) :=
-  (states x.hosts).mapIdx (row (indices x.hosts) x.tcp_sent_segments x.image)
+def hosts (sentBits : SentBits) (x : Rust) : List (Row Kept) :=
+  (states x.hosts).mapIdx (row sentBits (indices x.hosts) x.tcp_sent_segments x.image)
+
+/-- The storage of a run, with these host rows. -/
+scoped notation "hostStorage " bits:max => storage bits (hosts bits)
 
 /-- The host rows read three fields of the run only. -/
-theorem hosts_agree (x y : Rust) (h : x.hosts = y.hosts)
+theorem hosts_agree {sentBits : SentBits} (x y : Rust) (h : x.hosts = y.hosts)
     (l : x.tcp_sent_segments = y.tcp_sent_segments) (n : x.image = y.image) :
-    hosts x = hosts y := by simp only [hosts, h, l, n]
+    hosts sentBits x = hosts sentBits y := by simp only [hosts, h, l, n]
 
 /-- One borrow of a host: what it lends, and what storing `s` and `i` leaves. -/
 structure Entered (store : scalar.HostStore) (slot : Usize) (s : image.HostState)
@@ -147,10 +151,10 @@ theorem entered {store : scalar.HostStore} {slot : Usize} {s : image.HostState}
       · simp at run
     · simp at run
 
-variable {x y : Rust} {slot : Usize} {s s' : image.HostState}
+variable {sentBits : SentBits} {x y : Rust} {slot : Usize} {s s' : image.HostState}
 
 theorem row_at (here : (states x.hosts)[slot.val]? = some s) :
-    (hosts x)[slot.val]? = some (row (indices x.hosts) x.tcp_sent_segments x.image slot.val s) := by
+    (hosts sentBits x)[slot.val]? = some (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s) := by
   rw [hosts, List.getElem?_mapIdx, here]; rfl
 
 /-- **A host arm writes its own row.** The stage index, the TCP ledger and
@@ -158,8 +162,8 @@ theorem row_at (here : (states x.hosts)[slot.val]? = some s) :
 theorem hosts_set (own : states y.hosts = (states x.hosts).set slot.val s')
     (index : indices y.hosts = indices x.hosts)
     (ledger : y.tcp_sent_segments = x.tcp_sent_segments) (net : y.image = x.image) :
-    hosts y = (hosts x).set slot.val
-      (row (indices x.hosts) x.tcp_sent_segments x.image slot.val s') := by
+    hosts sentBits y = (hosts sentBits x).set slot.val
+      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot.val s') := by
   simp only [hosts, own, index, ledger, net]
   apply List.ext_getElem?
   intro i
