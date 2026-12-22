@@ -99,8 +99,8 @@ def ownerOf (g : Gen) : Slice image.HostState :=
   Slice.from [{
     egress_link := 0#u64, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false
     generators := alloc.vec.Vec.from [g] (by scalar_tac), stages := alloc.vec.Vec.new _
-    tcp_receivers := alloc.vec.Vec.new _, dcqcn_receivers := none, roce_receivers := none
-    roce_selective := none, pfc := none, next_origin_seq := 0#u64, next_payload_seq := 0#u64
+    tcp_receivers := Slice.from [] (by simp), dcqcn_receivers := none, roce_receivers := none
+    roce_selective := none, swift_receivers := none, pfc := none, next_origin_seq := 0#u64, next_payload_seq := 0#u64
     sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }]
     (by scalar_tac)
 
