@@ -168,7 +168,7 @@ theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostSta
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
-/-- **A packet that `fits` starts and ends at packet boundaries of its flow.** -/
+/-- **A new packet, which `fits`, ends at a packet boundary of its flow.** -/
 def Bounded (net : image.SimulationImage) (fits : SwitchArm.Facts → Prop) : Prop :=
   ∀ t, fits t → ∀ n, t.edge = some n → Edged net t.flow n
 
@@ -189,6 +189,19 @@ theorem edge_here {net : image.SimulationImage} {x : Rust} (still : Still net x)
   simp only [fixedOf] at eq
   cases old : g0.kind <;> cases now : g.kind <;> rw [old, now] at eq <;>
     first | rfl | (cases eq; done) | (simp at eq; simp [eq])
+
+/-- **A stored packet ends at a packet boundary of its flow.** It is one of the image, or the
+    run made it and then it `fits`. -/
+theorem edged_here {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
+    {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
+    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {body : Body (family (Role Kept))}
+    {arm : model.TransitionHandler} {course : Course} {reached : Reached Kept}
+    (run : InRun d image (reads SPRAY net fits payloads) course fix arm body reached) (bounded : Bounded net fits)
+    {x : Rust} {s : MachineState (family (Role Kept))} (there : reached x s) {p : Nat}
+    {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (stored : packets x p = some e) {n : Nat}
+    (ends : (factsOf e.descriptor).edge = some n) : Edged net e.descriptor.flow n :=
+  (run.fits there p (factsOf e.descriptor) (by change (packets x p).map _ = _; rw [stored]; rfl)).elim
+    (fun given => given.2 n ends) fun fresh => bounded _ fresh n ends
 
 /-- The search of an arm finds a sender of the flow. -/
 theorem found_flow {x : Rust} {net : image.SimulationImage} (still : Still net x) {slot : Nat} {s : image.HostState}

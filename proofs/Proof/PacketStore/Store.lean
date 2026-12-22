@@ -251,6 +251,20 @@ theorem store_insert (hR : Reads R pid) (t : packet_store.PacketStore V) (I : St
         simp [packet_store.PacketStore.insert, hR v, c, gm, hv, new, none_back, loop, ins, absent,
           storeMap]
 
+/-- **A returned insertion had room**, for the shipped `insert` on every packet type: the
+premise `room` of `store_insert`. -/
+theorem store_insert_room (hR : Reads R pid) (t : packet_store.PacketStore V)
+    (I : StoreInv pid t) (v : V) {r : Option V × packet_store.PacketStore V}
+    (ran : packet_store.PacketStore.insert R C t v = ok r) :
+    storeMap pid t (pid v).val = none → Room t := by
+  intro absent
+  cases t with
+  | Small l => trivial
+  | Large s =>
+    simp only [packet_store.PacketStore.insert, hR v, bind_ok] at ran
+    obtain ⟨_, call, -⟩ := returned ran
+    exact slab_insert_room s I (pid v) v call absent
+
 theorem store_contains (hR : Reads R pid) (t : packet_store.PacketStore V) (I : StoreInv pid t)
     (p : event.PayloadId) :
     packet_store.PacketStore.contains_key R C t p = ok (storeMap pid t p.val).isSome := by

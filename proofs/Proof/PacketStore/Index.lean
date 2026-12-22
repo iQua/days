@@ -1009,7 +1009,19 @@ theorem grow_spec {V : Type} (s : packet_store.Slab V) (I : Index s.buckets.val 
       · rintro ⟨j, hj, -⟩; simp at hj)
     vl
   refine ⟨N, sh, ?_, shv', IN, lN, cN, hN⟩
-  simp only [packet_store.Slab.grow, mul, fe, sub, bind_ok, core.mem.replace]
+  have fits : alloc.vec.Vec.len s.buckets ≤ packet_store.LARGEST_GROWN := by
+    rw [UScalar.le_equiv, alloc.vec.Vec.len_val]
+    simp only [packet_store.LARGEST_GROWN, alloc.vec.Vec.length]; scalar_tac
+  simp only [packet_store.Slab.grow, massert, fits, ite_true, mul, fe, sub, bind_ok,
+    core.mem.replace]
   exact run
+
+/-- An index of more than `2^30` buckets does not double: the growth fails. -/
+theorem grow_full {V : Type} (s : packet_store.Slab V) (full : 2 ^ 30 < s.buckets.val.length) :
+    ∃ e, packet_store.Slab.grow s = fail e := by
+  have over : ¬ alloc.vec.Vec.len s.buckets ≤ packet_store.LARGEST_GROWN := by
+    rw [UScalar.le_equiv, alloc.vec.Vec.len_val]
+    simp only [packet_store.LARGEST_GROWN, alloc.vec.Vec.length]; scalar_tac
+  exact ⟨_, by simp only [packet_store.Slab.grow, massert, over, ite_false, bind_fail]; rfl⟩
 
 end StoreProof

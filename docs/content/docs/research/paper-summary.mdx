@@ -31,9 +31,9 @@ checkers is summarized in
 
 ## Days: proofs and byte identity
 
-The claim for Days is structural. Five Lean theorems about the execution
+The claim for Days is structural. Four Lean theorems about the execution
 machinery (`lean/DaysExecutor*`) license safe-horizon rounds and
-intra-round reordering. The corpus gate then checks every backend against
+reordering. The corpus gate then checks every backend against
 them: the CPU pool and each compiled device backend must reproduce the
 global Scalar reference's complete result byte for byte (device-omitted
 diagnostics excluded) on every corpus fixture.
