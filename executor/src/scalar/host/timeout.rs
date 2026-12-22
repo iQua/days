@@ -256,8 +256,17 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let flow = self.packet(parent.payload)?.flow;
-        let host = self.host_state(node)?;
-        if selective::find_sender(&host.roce_selective, flow).is_some() {
+        let recorded = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, state))) => selective::find_sender(state.selective, flow).is_some(),
+            Ok(None) => {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        if recorded {
             return self.host_roce_selective_timeout(node, parent, flow, children);
         }
         self.host_roce_timeout(node, parent, children)
