@@ -11,7 +11,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (Wired Listed pathsOf)
+open HostArm (Known Wired Listed pathsOf)
 
 /-- Whether the port serves the head of its queue. -/
 def byHead (kept : Kept) : Bool :=
@@ -135,7 +135,7 @@ theorem bare_arm {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.Simula
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course) (listed : Listed image fix.identity)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity)) (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) bare other)) reached)
     (buf : TimerBuffer d (view (storage fix.sent hosts) image

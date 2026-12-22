@@ -281,7 +281,7 @@ theorem feedback_effect {image : SimulationImage (family (Role Kept))} {replies 
       ((armedIn plan.rest.state.roce_selective plan.rest.state.generators.val).lookup flow) timer
       ((emits a seq plan.ops).filter fun child => child.kind == .retransmissionTimeout))
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {r : TransitionResult (family (Role Kept)) m.kind}
-    (called : Answers image replies h m a mark input seq rows req r) : FeedbackTimerEffect image m (wire a mark) input r := by
+    (called : Replied image replies h m a mark input seq rows req r) : FeedbackTimerEffect image m (wire a mark) input r := by
   subst named
   obtain ⟨id, k, slot⟩ := m
   cases host

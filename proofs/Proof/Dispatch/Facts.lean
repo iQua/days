@@ -613,6 +613,10 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
     exact real.idle p e stored (by simpa using ended) k R row waits
   simp [content, stored, live]
 
+/-- A packet of the image. It ends at a packet boundary. -/
+def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
+  (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -625,7 +629,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
   identity y p := (packets y p).map fun e => factsOf e.descriptor
   queued t := t.travels
-  given t := ∀ n, t.edge = some n → Edged net t.flow n
+  given := Given net
   fits := fits
   chosen := chosenPath SPRAY
   stored {x p} chosen := by

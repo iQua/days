@@ -364,7 +364,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
 theorem roce_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (rooms : Rooms) (bounded : Bounded net fits) (receives : ReceivesAtEdges)
+    (bounded : Bounded net fits) (receives : ReceivesAtEdges)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
@@ -444,7 +444,7 @@ theorem roce_data
     obtain ⟨id, counter⟩ := shape
     obtain ⟨taken, mark, kind', flow⟩ := reply_made made
     have M : Made x a e.descriptor t s₁ reply := ⟨by rw [taken, id, nodes, own], counter, mark, kind', flow⟩
-    exact answered (SPRAY := SPRAY) (hops := none) rooms owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
+    exact answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
 
 end

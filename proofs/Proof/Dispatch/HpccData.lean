@@ -300,7 +300,7 @@ variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Ty
 theorem hpcc_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY))
-    (rooms : Rooms) (bounded : Bounded net fits) (receives : ReceivesAtEdges)
+    (bounded : Bounded net fits) (receives : ReceivesAtEdges)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
@@ -387,7 +387,7 @@ theorem hpcc_data
     simp only [answer, Option.map_some] at does moves
     obtain ⟨id, counter, mark, kind', flow⟩ := shape
     have M : Made x a e.descriptor t s₁ reply := ⟨by rw [id, nodes], counter, mark, kind', flow⟩
-    exact answered (SPRAY := SPRAY) (hops := some hops) rooms owned ids distinct listed returns sized run given buf held rest' sync
+    exact answered (SPRAY := SPRAY) (hops := some hops) owned ids distinct listed returns sized run given buf held rest' sync
       wf live mem owner rfl role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears moves does
 
 end

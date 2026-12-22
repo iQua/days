@@ -53,7 +53,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : replies .host (before.localState ⟨id, .host, place⟩) a plan timer)
     (request : Request req (wire a (marks a)) timer)
-    (timed : ∀ {seq rows req r}, r.supersededTimer = timer → Answers image replies h ⟨id, .host, place⟩ a (marks a)
+    (timed : ∀ {seq rows req r}, r.supersededTimer = timer → Replied image replies h ⟨id, .host, place⟩ a (marks a)
       (before.localState ⟨id, .host, place⟩) seq rows req r → TimerUpdateValid image ⟨id, .host, place⟩
         (project marks a) (before.localState ⟨id, .host, place⟩) r before.pending)
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
@@ -124,7 +124,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     rw [List.getElem?_eq_getElem (range _ mem)] at at3
     rw [Option.some.inj at3, E.start]
   have first : seq.val = before.nextOriginSeq id := start.trans (congrFun sync.cursor id)
-  have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
+  have replied : Replied image replies h mid a (marks a) (before.localState mid) seq rows req result :=
     ⟨(before.localState mid).privateState, R.queue, R.busy, (before.localState mid).marked, _, _, plan, timer,
       { member := mem, owner := owner, host := rfl, branch := role, remote := remote
         request := request, event := event, read := by rw [here]; rfl
@@ -133,6 +133,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
           rw [here] at this; exact this
         valid := sound.marks mid mem, does := does, joins := settled.joins
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
+  have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
+    ⟨replied, (timed rfl replied).1⟩
   have later : ∀ row ∈ rows, a.key.time_ns.val ≤ row.event.key.time_ns.val ∧
       row.event.key.origin_node.val = id ∧ seq.val ≤ row.event.key.origin_seq.val := by
     intro row inside
@@ -164,7 +166,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
           have idle : x.superseded_timers.val = [] := sync.valid.1
           rw [idle, List.nil_append])) settled.stores settled.moves⟩
     · intro r inside; exact fine r (E.switches ▸ inside)
-    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed rfl body)).wire settled.keeps
+    · exact sound.step wf.1 ids mem live.1 owner (body.effects before (timed rfl replied)).wire settled.keeps
     · refine ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, fun c inside => ?_⟩
       rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
       obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside

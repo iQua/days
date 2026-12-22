@@ -331,7 +331,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
 theorem selective_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (rooms : Rooms) (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
+    (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
       ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
@@ -406,7 +406,7 @@ theorem selective_data
     have M : Made x a e.descriptor t s₁ { e.descriptor with
         id := answer.payload, size_bytes := answer.bytes, ecn_marked := false, kind := .RoceSelectiveAck answer.header } :=
       ⟨by rw [id, nodes, own], counter, rfl, rfl, rfl⟩
-    exact answered (SPRAY := SPRAY) (hops := none) rooms owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
+    exact answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
 
 end
