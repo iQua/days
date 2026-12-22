@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostAnswer
 import Proof.Dispatch.HostArm
+import Proof.Dispatch.HostLogs
 import Proof.Dispatch.PacketEnd
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.Line
@@ -648,7 +649,8 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       (r.kind = .Data ∨ r.kind = .StageNotify) ∧ a.target.val ∈ course r.id.val := by simp)
     (once : (later.map (·.id.val)).Nodup ∧ ∀ r ∈ reply, r.id.val ∉ later.map (·.id.val) := by simp)
     (brings : rows.filterMap (bringsOf (later.map (·.id.val))) = later.map (·.id.val) := by simp [bringsOf_nil])
-    (logged : Logged x shown a ends reply.toList) :
+    (logged : Logged x shown a ends reply.toList)
+    (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   obtain ⟨_, range, real, fine, sound', on, ticking, issued, lining, there⟩ := sync.valid
@@ -845,7 +847,27 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
         · refine .inr ⟨fun waits => ?_, gone.away, stays⟩
           rcases List.mem_append.mp (order.mem_iff.mp waits) with waited | isNew
           · exact gone.away mid mem (by rw [here]; exact waited)
-          · exact older (List.mem_append_left _ isNew) }
+          · exact older (List.mem_append_left _ isNew)
+      over := fun p other was => by
+        have older : p ∉ every := fun inside => other ((onlyFresh p).mpr inside)
+        by_contra alive
+        obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp alive
+        obtain ⟨e', stored, is⟩ := Option.bind_eq_some_iff.mp now
+        rw [stay p older] at stored
+        split at is
+        · cases is
+        · rename_i living
+          obtain ⟨e, before', was', _⟩ := gone.lasts p e' stored (by simpa using living)
+          exact content_alive before' was' was }
+  have finished : content shown a.payload.val = none := by
+    by_contra alive
+    obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp alive
+    obtain ⟨e', stored, is⟩ := Option.bind_eq_some_iff.mp now
+    rw [stay _ fun isNew => by
+      obtain ⟨r, is, eq⟩ := all.mp isNew
+      exact (fresh r is).2 eq] at stored
+    rw [gone.over e' stored] at is
+    cases is
   have waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table shown p).map Resident.seen := by
     change l.2 = l.1.map _
     rw [← queue.1]; exact queue.2.symm
@@ -855,6 +877,11 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     refine List.nodup_append.mpr ⟨by cases reply <;> simp [new], once.1, fun p one q two eq => ?_⟩
     obtain ⟨r, is, rfl⟩ := mine.mp one
     exact once.2 r is (eq ▸ two)
+  have unissued : ∀ r ∈ made, ¬Below image (counters payloads) before r.id.val := fun r is below => by
+    obtain ⟨home, low, _⟩ := issue r is
+    have := below mid mem (show mid.id = _ from owner.trans home.symm)
+    rw [here] at this
+    exact absurd this (Nat.not_lt.mpr low)
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
@@ -862,14 +889,11 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths
     (fun p now => (noted_kept F.paths (run.still there).choosing now).imp_right fun ⟨id, eq, r, is, who⟩ =>
       order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
-    (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records next ?books
+    (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records now finished
+    (E.logs (ps := []) (fun p inside => by obtain ⟨r, is, rfl⟩ := all.mp ((onlyFresh p).mp inside); exact unissued r is)
+      (by rw [F.ledger]; exact .refl _ _) fun _ none' => nomatch none') next ?books
   case books =>
     have made' : ∀ r ∈ reply.toList, r ∈ made := fun r is => List.mem_append_left _ is
-    have unissued : ∀ r ∈ made, ¬Below image (counters payloads) before r.id.val := fun r is below => by
-      obtain ⟨home, low, _⟩ := issue r is
-      have := below mid mem (show mid.id = _ from owner.trans home.symm)
-      rw [here] at this
-      exact absurd this (Nat.not_lt.mpr low)
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_) (fun r is => ?_)
       (fun r is => ⟨_, _, entry r (made' r is)⟩) real.store logged
     · obtain ⟨r, is, rfl⟩ := mine.mp isNew
@@ -930,11 +954,19 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     · exact (sound _ (by simpa using is)).2.2.1
     · obtain ⟨_, _, _, _, fit, _⟩ := starts _ is; exact fit
   case laters =>
-    intro row _ _ inside e stored
+    intro row _ _ inside
     obtain ⟨r, is, eq⟩ := List.mem_map.mp (show row.event.payload.val ∈ later.map (·.id.val) from inside)
-    rw [← eq] at stored
-    obtain rfl := Option.some.inj ((entry r (List.mem_append_right _ is)).symm.trans stored)
-    obtain ⟨_, _, _, _, _, which, _⟩ := starts r is; exact which
+    have isNew : r ∈ made := List.mem_append_right _ is
+    obtain ⟨_, _, _, _, fit, which, _⟩ := starts r is
+    refine ⟨?_, fun e stored => ?_⟩
+    · rw [← eq, listed.packet (makes _ (factsOf r) (by change (packets shown r.id.val).map _ = _; rw [entry r isNew]; rfl) (unissued r isNew) fit)]
+      change Deferred (kindOf r.kind)
+      rcases which with k | k <;> rw [k]
+      · exact .inl rfl
+      · exact .inr rfl
+    · rw [← eq] at stored
+      obtain rfl := Option.some.inj ((entry r isNew).symm.trans stored)
+      exact which
   case shows =>
     intro p old
     by_cases eq : p = a.payload.val
@@ -1021,6 +1053,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inr ((rings row inside).2.2.imp_left fun ⟨timer, token⟩ => ⟨timer, .inl token⟩)⟩) renewed request released
     releases (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [F.records])) ?_ (logged := logged)
+    (now := no_wakes wires fun row inside is => by rcases (rings row inside).2.2 with ⟨k, _⟩ | k <;> rw [is] at k <;> cases k)
   intro R N l new
   have wake : N.wake = R.wake := by have := congrArg Row.wake port; exact this
   rw [wake]

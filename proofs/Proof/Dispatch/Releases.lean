@@ -776,6 +776,30 @@ theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now 
       rw [List.flatMap_cons, Begun.ops, List.filterMap_append, List.filterMap_append, none', same' f silent, List.append_nil,
         show (m :: ms).filterMap Begun.op = m.op.toList ++ ms.filterMap Begun.op by cases eq : m.op <;> simp [eq], List.filterMap_append]
 
+/-- **The wake of a first window is due at once.** -/
+theorem AllBegin.due {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
+    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    ∀ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady → o.time_ns = now := by
+  induction h with
+  | nil => intro o inside; cases inside
+  | @cons g seq m ms last flow own live one rest ih =>
+    intro o inside is
+    rw [List.flatMap_cons] at inside
+    refine (List.mem_append.mp inside).elim (fun inside => ?_) fun inside => ih o inside is
+    unfold Begun.ops Begun.op at inside
+    cases one with
+    | nothing child _ bare => rw [child, bare.2.1] at inside; cases inside
+    | packet child _ _ _ _ _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
+    | pace child _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
+    | @window t timer ready _ made _ _ _ _ =>
+      rw [made] at inside
+      cases timer <;> cases ready <;> simp [windowOf, ringing] at inside
+      · subst inside; rfl
+      · subst inside; cases is
+      · rcases inside with rfl | rfl
+        · cases is
+        · rfl
+
 /-- The packets of the starts: those of first windows, and those of timers. -/
 theorem made_perm (ms : List Begun) :
     (ms.flatMap Begun.made).Perm (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet) := by

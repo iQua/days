@@ -49,6 +49,7 @@ imports = [
   "Proof.Dispatch.TcpSend",
   "Proof.Dispatch.TcpJoins",
   "Proof.Dispatch.HostJoin",
+  "Proof.Dispatch.HostLogs",
   "Proof.Dispatch.TcpMade",
   "Proof.Dispatch.TcpCounts",
   "Proof.Dispatch.TcpInside",

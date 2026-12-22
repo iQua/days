@@ -432,7 +432,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
-    (ends := none) (logged := ⟨e, stored', .silent F.silent⟩)
+    (ends := none) (logged := ⟨e, stored', .silent F.silent⟩) (now := restartOps_due)
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := F.rings row inside
     refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩

@@ -23,6 +23,10 @@ structure Ended (image : SimulationImage (family (Role H))) (before : MachineSta
   /-- Its entry as an LP decodes it stays, or no LP holds it. -/
   moved : ∀ q, (m q).map resident = (packets x q).map resident ∨
     ∀ n ∈ image.nodes, q ∉ (before.localState n).wireCopies
+  /-- The packet itself ended, and a packet that ended before stays ended. -/
+  over : ∀ e', m p = some e' → e'.resident.terminal = true
+  lasts : ∀ q e', m q = some e' → e'.resident.terminal = false → ∃ e, packets x q = some e ∧ e.resident.terminal = false ∧
+    e.sourceTime = e'.sourceTime ∧ e.descriptor = e'.descriptor
   /-- The packet waits nowhere. -/
   away : ∀ n ∈ image.nodes, p ∉ (before.localState n).serviceQueue
 
@@ -43,7 +47,23 @@ theorem ended {S : Storage Rust (Role H)} {image : SimulationImage (family (Role
   | some r =>
   rw [old] at step
   obtain rfl := Except.ok.inj step
-  refine ⟨fun q e' now => ?_, fun q => ?_, away⟩
+  have own : ∀ e', StoreSpec.settle (packets x) e.payload { r with resident := r.resident.drop } false e.payload = some e' →
+      e'.resident.terminal = true := by
+    intro e' now
+    unfold StoreSpec.settle at now
+    split at now
+    · simp [StoreSpec.Map.erase] at now
+    · simp only [StoreSpec.Map.put, if_true, Option.some.injEq] at now
+      subst now; rfl
+  have other : ∀ q, q ≠ e.payload → StoreSpec.settle (packets x) e.payload { r with resident := r.resident.drop } false q = packets x q := by
+    intro q ne
+    unfold StoreSpec.settle
+    split <;> simp [StoreSpec.Map.erase, StoreSpec.Map.put, ne]
+  refine ⟨fun q e' now => ?_, fun q => ?_, own, fun q e' now alive => ?_, away⟩
+  rotate_right
+  · by_cases eq : q = e.payload
+    · subst eq; rw [own e' now] at alive; cases alive
+    · rw [other q eq] at now; exact ⟨e', now, alive, rfl, rfl⟩
   · unfold StoreSpec.settle at now
     by_cases eq : q = e.payload
     · subst eq

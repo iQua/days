@@ -180,7 +180,9 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
       (s'.pfc = s.pfc → N.rest.records = R.rest.records) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         { rest := N.rest, wake := N.wake, waiting := l.2
           join := ⟨false, ps.map (·.id.val), qs.map (·.id.val), if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } timer)
-    (logged : Logged x shown a ends ps) :
+    (logged : Logged x shown a ends ps)
+    (now : ∀ o ∈ ops, o.kind = .TxReady → o.time_ns = a.key.time_ns)
+    (adds : TcpLedger.Adds x.tcp_sent_segments shown.tcp_sent_segments ps) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   obtain ⟨_, range, real, fine, sound', on, ticking, issued, lining, there⟩ := sync.valid
@@ -351,7 +353,27 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
         · refine .inr ⟨fun waits => ?_, gone.away, stays⟩
           rcases List.mem_append.mp (order.mem_iff.mp waits) with waited | isNew
           · exact gone.away mid mem (by rw [here]; exact waited)
-          · exact older (by simp only [new, both, List.map_append]; exact List.mem_append_left _ isNew) }
+          · exact older (by simp only [new, both, List.map_append]; exact List.mem_append_left _ isNew)
+      over := fun p other was => by
+        have older : p ∉ new := fun inside => other ((onlyNew p).mpr inside)
+        by_contra alive
+        obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp alive
+        obtain ⟨e', stored, is⟩ := Option.bind_eq_some_iff.mp now
+        rw [stay p older] at stored
+        split at is
+        · cases is
+        · rename_i living
+          obtain ⟨e, before', was', _⟩ := gone.lasts p e' stored (by simpa using living)
+          exact content_alive before' was' was }
+  have finished : content shown a.payload.val = none := by
+    by_contra alive
+    obtain ⟨u, now⟩ := Option.ne_none_iff_exists'.mp alive
+    obtain ⟨e', stored, is⟩ := Option.bind_eq_some_iff.mp now
+    rw [stay _ fun isNew => by
+      obtain ⟨q, is, eq⟩ := mine.mp isNew
+      exact foreign q is eq] at stored
+    rw [gone.over e' stored] at is
+    cases is
   have waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table shown p).map Resident.seen := by
     change l.2 = l.1.map _
     rw [← queue.1]; exact queue.2.symm
@@ -385,7 +407,9 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by rw [exact_new]; exact F.distinct) ?counted ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records next ?books
+    drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records now finished
+    (E.logs (fun p inside => by obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside); exact unissued q is) adds
+      fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next ?books
   case books =>
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_)
       (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store logged
@@ -456,11 +480,17 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     cases at'
     exact sized q is
   case laters =>
-    intro r _ _ inside e' stored'
+    intro r _ _ inside
     obtain ⟨q, is, eq⟩ := List.mem_map.mp (show r.event.payload.val ∈ qs.map (·.id.val) from inside)
-    rw [← eq, entry q (List.mem_append_right _ is)] at stored'
-    obtain rfl := Option.some.inj stored'
-    exact F.later q is
+    refine ⟨?_, fun e' stored' => ?_⟩
+    · rw [← eq, listed.packet (identity q (List.mem_append_right _ is))]
+      change Deferred (kindOf q.kind)
+      rcases F.later q is with k | k <;> rw [k]
+      · exact .inl rfl
+      · exact .inr rfl
+    · rw [← eq, entry q (List.mem_append_right _ is)] at stored'
+      obtain rfl := Option.some.inj stored'
+      exact F.later q is
   case shows =>
     intro p old
     by_cases eq : p = a.payload.val

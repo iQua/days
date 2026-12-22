@@ -285,6 +285,15 @@ def wakes (a : Raw) : Option (image.PacketDescriptor × Bool) → List scalar.Ch
   | some (r, true) => [⟨a.target, .TxReady, r.id, a.key.time_ns⟩]
   | _ => []
 
+/-- The wake of an answer is due at once. -/
+theorem wakes_due {a : Raw} {out : Option (image.PacketDescriptor × Bool)} :
+    ∀ o ∈ wakes a out, o.kind = .TxReady → o.time_ns = a.key.time_ns := by
+  intro o inside _
+  unfold wakes at inside
+  split at inside
+  · obtain rfl := List.mem_singleton.mp inside; rfl
+  · cases inside
+
 /-- The data packet ended, and the host has no answer. -/
 theorem Taken.silent {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
     {mark : Option stage_index.HostStageSlot} (T : Taken x y slot packet s s' mark) (whole : x.local_node = none) (named : packet.id = a.payload)
@@ -743,6 +752,7 @@ theorem replying
     batch wires (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
     renewed trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted sound echo' records
     (by intro R N l new; exact Eq.mpr (congrArg (fun plan => replies .host _ a plan none) plan) does) (logged := logged)
+    (now := wakes_due)
 
 /-- **The call of a receiver that answers.** The packet ended in `w`, and `send_reply` queued
     the answer. -/

@@ -241,10 +241,26 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
     empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
-    ?queued ?records stays
+    ?queued ?records M.does.due_now ?holds ?logs stays
     ⟨ps, M.books, ?books⟩
+  case holds =>
+    rintro _ ((is | is) | books)
+    · change kind a.kind = _ at is; rw [kindA] at is; cases is
+    · change kind a.kind = _ at is; rw [kindA] at is; cases is
+    · have is : kind a.kind = _ := books.1
+      rw [kindA] at is; cases is
+  case logs =>
+    refine seats.logs (fun p inside => by
+      rw [news] at inside; obtain ⟨q, is, rfl⟩ := List.mem_map.mp inside; exact unissued q is) M.adds
+      fun q inside => ⟨⟨_, M.enters q inside, rfl⟩, ?_⟩
+    rw [M.join]
+    exact M.order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem inside))
   case apart =>
-    refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩
+    refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩, fun p old gone => ?_⟩
+    rotate_right
+    · rw [news] at old
+      unfold content at gone ⊢
+      rw [show packets shown p = packets x p from M.kept p old]; exact gone
     · rw [news] at old
       exact congrArg (Option.map resident) (M.kept p old)
     · rw [news] at old
