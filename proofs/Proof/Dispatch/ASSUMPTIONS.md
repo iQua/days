@@ -522,9 +522,9 @@ handler bodies remains open.
      (`Noted`). For an initial packet `noted` gives this from the
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
-     function that builds it: constant, rate, DCQCN, TCP, RoCE, selective
-     and HPCC data, and their replies. Swift is not extracted yet. An arm
-     still owes three facts about the run: a RoCE or HPCC packet starts
+     function that builds it: constant, rate, DCQCN, TCP, RoCE, selective,
+     HPCC and Swift data, and their replies. An arm
+     still owes three facts about the run: a RoCE, HPCC or Swift packet starts
      at a packet boundary, a segment that TCP repeats is not empty, and
      the sender of a new data packet is not `Finished`, because the
      validator asks for the channels of every other sender. `Sizes`
