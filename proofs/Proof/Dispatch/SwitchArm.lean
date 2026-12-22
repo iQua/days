@@ -45,13 +45,15 @@ variable {image : SimulationImage (family (Role H))}
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
     {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
+    {T : Type} {describe : RustTime.image.PacketDescriptor → T} {identity : Nat → Option T}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
-    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete (Completes image disc) reached)
+    (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete (Completes image disc)
+      (counters payloads) (fixed describe) identity reached)
     (supplied : Supplied hosts disc good)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
@@ -292,6 +294,7 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
 theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {marks : Mark} {course : Course}
     {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
+    {T : Type} {describe : RustTime.image.PacketDescriptor → T} {identity : Nat → Option T}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       x.image = y.image → hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
@@ -299,7 +302,8 @@ theorem ports_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rus
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (run : InRun d image marks (storage hosts).timers (bit hosts) .SwitchTxComplete
-      (Completes image (ports host)) reached)
+      (Completes image (ports host))
+      (counters payloads) (fixed describe) identity reached)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)))
     (held : buf.held = (storage hosts).timers)
     (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts (fun _ => True) course payloads reached)) :

@@ -116,7 +116,8 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
   obtain ⟨cf, again, record⟩ := bound record
   cases same again
   obtain ⟨x4, ended, choices, rfl⟩ := finish_mode finish
-  obtain ⟨e, stored, rfl, sending, ⟨ps, rfl⟩, inv, view⟩ := finished (by exact real.whole) (by exact real.store) ended
+  obtain ⟨e, stored, rfl, sending, ⟨ps, rfl⟩, inv, view⟩ :=
+    finished (by exact real.whole) (by exact real.store) ended
   obtain ⟨a, b, d, m, rfl⟩ := departure record
   have E2 := entered reenter
   have old := E2.state
@@ -178,12 +179,13 @@ variable {image : SimulationImage (family (Role Kept))}
     switch arm's, with the shipped host rows. -/
 theorem finishing_arm {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {marks : Mark}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
+    {T : Type} {describe : RustTime.image.PacketDescriptor → T} {identity : Nat → Option T}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete HPCC SPRAY))
     (run : InRun d image marks (storage hosts).timers (bit hosts) .HostTxComplete
-      (Completes image (ports (finishing HPCC))) reached)
+      (Completes image (ports (finishing HPCC))) (counters payloads) (fixed describe) identity reached)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
     (held : buf.held = (storage hosts).timers)
     (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :

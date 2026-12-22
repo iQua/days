@@ -329,8 +329,10 @@ handler bodies remains open.
    - `reached`: a fact of the run that a state alone does not determine.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)):
      the events that its call emits are marked as the state after the call
-     stores their packets, and the state after the call occurs in the run
-     too. `Stage.inRun` proves `InRun` for every successful run of the
+     stores their packets, a stored packet has the identity that the run
+     stored first for its id, and the state after the call occurs in the run
+     too. For the last fact the arm owes `Stores`: it changes no stored
+     identity, and it makes new ids with its own counter. `Stage.inRun` proves `InRun` for every successful run of the
      driver, for any protocol. The marks are read from the run's log
      (`tag`), which holds Rust values only and exists before any arm is
      proved (`Drive.recover`, `Calls.remark`). `Reuses` is its premise

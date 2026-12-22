@@ -113,6 +113,12 @@ def bit (hosts : Rust → List (Row H)) (y : Rust) (e : Raw) : Bool :=
     ((storage hosts).table y e.payload.val).any Resident.marked
   | _ => false
 
+/-- What `describe` reads of the stored packet `p`. The run fixes it for each id,
+    so `describe` must not read the CE bit or a header field that a later
+    transmission stamps. -/
+def fixed {T : Type} (describe : RustTime.image.PacketDescriptor → T) (y : Rust) (p : Nat) : Option T :=
+  (packets y p).map fun e => describe e.descriptor
+
 /-! ## One completion, in rows -/
 
 /-- Whether this completion reserves a wake. -/
@@ -152,6 +158,19 @@ variable {k : NodeKind} {slot : Nat} {a : Raw} {R N : Row (Role H k)}
   {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {seq : U64} {out : Children}
   (E : Released (storage hosts) x y slot a R N next e seq out)
 include E
+
+/-- A completion stores no new packet and changes no descriptor. -/
+theorem Released.keeps {T : Type} (describe : RustTime.image.PacketDescriptor → T) (p : Nat) (t : T)
+    (held : fixed describe y p = some t) : fixed describe x p = some t := by
+  unfold fixed at held ⊢
+  rw [E.table] at held
+  by_cases here : p = a.payload.val
+  · subst here
+    simp only [ite_true] at held
+    split at held
+    · cases held
+    · rw [E.stored]; exact held
+  · simpa [here] using held
 
 /-- **The shared packet table.** No other LP decodes a packet this one drops. -/
 theorem Released.others (real : Real (storage hosts) x) (j : NodeKind) (i : Nat)
@@ -248,6 +267,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     {h : model.TransitionHandler} {m : NodeDescriptor} {a : Raw} {children : Children}
     {R N : Row (Role H m.kind)} {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
     {seq : U64}
+    {T : Type} {describe : RustTime.image.PacketDescriptor → T}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
@@ -274,6 +294,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
       seq.val = before.nextOriginSeq m.id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (storage hosts).timers y = req.toList →
+      Stores image (counters payloads) (fixed describe) x y before m r.nextState →
       reached y (materializeScalarResult image m (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Completes image disc) marks before x y m h a children
       seq rows req r := by
@@ -381,7 +402,8 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     exact stateN.cursor owned ids range mem E.after
   · rw [rest']
     refine ⟨stateN.range range, E.real real, fine, ?_, ?_, ?_, ?_, lining.step (written ▸ lined),
-      stays body cursor batch marked' (E.timers.trans sync.valid.1)⟩
+      stays body cursor batch marked' (E.timers.trans sync.valid.1)
+        ⟨by rw [read, ← written]; exact counts, fun p t now => .inl (E.keeps describe p t now)⟩⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
