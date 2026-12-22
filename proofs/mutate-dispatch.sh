@@ -458,3 +458,7 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
 mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
   'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
   'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''
+# A queue pair records the packet that it sends, not the one that the timer names.
+mutate record-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
+  '        record::sourced(self, node.id, data)' \
+  '        record::sourced(self, node.id, packet)' ''
