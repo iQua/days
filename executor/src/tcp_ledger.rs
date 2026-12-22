@@ -93,17 +93,17 @@ pub(crate) fn initial_non_tcp_orphan_packets(image: &SimulationImage) -> Vec<Pac
         .collect()
 }
 
-pub(crate) fn seed_image(image: &SimulationImage) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    seed_packets(image, image.initial_packets.iter().copied())
+pub(crate) fn seed_image(
+    network: &SimulationImage,
+) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
+    seed_packets(network, &network.initial_packets)
 }
 
 pub(crate) fn seed_packets(
-    image: &SimulationImage,
-    packets: impl IntoIterator<Item = PacketDescriptor>,
+    network: &SimulationImage,
+    packets: &[PacketDescriptor],
 ) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    let mut packets = packets.into_iter();
-    let mut generators = image.host_states.iter().flat_map(|state| &state.generators);
-    seed(|| packets.next(), || generators.next())
+    seed(packets, &network.host_states)
 }
 
 /// The outer map owns one ordered segment queue per flow.
@@ -140,30 +140,46 @@ impl Flows for TcpSegmentLedger {
 }
 
 /// Both whole-image and owner-local import use the same ordered passes.
-fn seed<'a, L: Flows>(
-    mut packet: impl FnMut() -> Option<PacketDescriptor>,
-    generator: impl FnMut() -> Option<&'a crate::FlowGeneratorState>,
+fn seed<L: Flows>(
+    packets: &[PacketDescriptor],
+    hosts: &[crate::HostState],
 ) -> Result<L, TcpSegmentConflict> {
     let mut segments = L::new();
-    while let Some(p) = packet() {
-        seed_segment(&mut segments, p)?;
+    let mut i = 0;
+    while i < packets.len() {
+        seed_segment(&mut segments, packets[i])?;
+        i += 1;
     }
-    normalize_image(&mut segments, generator)?;
+    normalize_image(&mut segments, hosts)?;
     Ok(segments)
 }
 
-fn normalize_image<'a>(
+fn normalize_image(
     segments: &mut impl Flows,
-    mut generator: impl FnMut() -> Option<&'a crate::FlowGeneratorState>,
+    hosts: &[crate::HostState],
 ) -> Result<(), TcpSegmentConflict> {
     // Do not scan all generators per LP on TCP-free images.
     if segments.is_empty() {
         return Ok(());
     }
-    while let Some(g) = generator() {
-        if let FlowGeneratorKind::Tcp(tcp) = g.kind {
-            acknowledge_segments(segments, g.flow, tcp.highest_ack)?;
+    let mut slot = 0;
+    while slot < hosts.len() {
+        acknowledge_host(segments, &hosts[slot].generators)?;
+        slot += 1;
+    }
+    Ok(())
+}
+
+fn acknowledge_host(
+    segments: &mut impl Flows,
+    generators: &[crate::FlowGeneratorState],
+) -> Result<(), TcpSegmentConflict> {
+    let mut i = 0;
+    while i < generators.len() {
+        if let FlowGeneratorKind::Tcp(tcp) = &generators[i].kind {
+            acknowledge_segments(segments, generators[i].flow, tcp.highest_ack)?;
         }
+        i += 1;
     }
     Ok(())
 }
@@ -235,9 +251,10 @@ impl Segments for BTreeMap<u64, PacketDescriptor> {
     }
     #[inline]
     fn first_from(&self, sequence: u64) -> Option<(u64, &PacketDescriptor)> {
-        self.range(sequence..)
-            .next()
-            .map(|(&sequence, packet)| (sequence, packet))
+        match self.range(sequence..).next() {
+            Some((&sequence, packet)) => Some((sequence, packet)),
+            None => None,
+        }
     }
 }
 

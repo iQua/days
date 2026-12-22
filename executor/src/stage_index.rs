@@ -176,51 +176,75 @@ impl std::fmt::Debug for KeyedList {
     }
 }
 
-/// The `(flow, position)` list of a table whose flows `flows` yields in table order.
-fn by_flow(flows: impl ExactSizeIterator<Item = FlowId>) -> KeyedList {
-    let mut entries = flows.enumerate().map(|(position, flow)| (flow, position));
-    if entries.len() <= 1 {
-        return entries
-            .next()
-            .map_or_else(KeyedList::default, |entry| KeyedList::One([entry]));
+/// The `(flow, position)` list of a table with `count` entries; `flow` reads the flow of one.
+fn by_flow(count: usize, flow: impl Fn(usize) -> FlowId) -> KeyedList {
+    if count == 1 {
+        return KeyedList::One([(flow(0), 0)]);
     }
-    let mut entries = entries.collect::<Vec<_>>();
+    let mut entries = Vec::with_capacity(count);
+    let mut position = 0;
+    while position < count {
+        entries.push((flow(position), position));
+        position += 1;
+    }
     // Positions are unique, so the unstable sort is deterministic.
     entries.sort_unstable();
     KeyedList::Many(entries)
 }
 
+/// Appends `position` to the successors of each predecessor flow.
+fn list_successors(
+    successors: &mut BTreeMap<FlowId, Vec<usize>>,
+    predecessors: crate::StagePredecessors,
+    joins: &[FlowId],
+    position: usize,
+) {
+    if let crate::StagePredecessors::One(flow) = predecessors {
+        list_successor(successors, flow, position);
+    }
+    let run = predecessors.join_run(joins);
+    let mut i = 0;
+    while i < run.len() {
+        list_successor(successors, run[i], position);
+        i += 1;
+    }
+}
+
+fn list_successor(
+    successors: &mut BTreeMap<FlowId, Vec<usize>>,
+    predecessor: FlowId,
+    position: usize,
+) {
+    successors.entry(predecessor).or_default().push(position);
+}
+
 impl HostStageIndex {
     /// `joins` is the image's `stage_joins`, which holds the predecessor runs of join stages.
     pub(crate) fn build(state: &HostState, joins: &[FlowId]) -> Self {
-        // The stage views are created at the first stage record, so a host without stages builds
-        // none.
-        let mut stage_views: Option<Box<StageViews>> = None;
-        for position in 0..state.generators.len() {
-            let Some(dependencies) = state.stage_dependencies(position) else {
-                continue;
-            };
-            let views = stage_views.get_or_insert_with(Box::default);
-            for predecessor in dependencies.local.iter(joins) {
-                views
-                    .local_successors
-                    .entry(predecessor)
-                    .or_default()
-                    .push(position);
+        // Empty views allocate nothing, and a host without stages drops them unboxed.
+        let mut views = StageViews::default();
+        let mut staged = false;
+        let mut position = 0;
+        while position < state.generators.len() {
+            let record = state.stage(position);
+            if let Some(stage) = record {
+                let after = stage.dependencies;
+                list_successors(&mut views.local_successors, after.local, joins, position);
+                list_successors(
+                    &mut views.inbound_successors,
+                    after.inbound,
+                    joins,
+                    position,
+                );
+                views.releasable.refresh(position, record);
+                staged = true;
             }
-            for predecessor in dependencies.inbound.iter(joins) {
-                views
-                    .inbound_successors
-                    .entry(predecessor)
-                    .or_default()
-                    .push(position);
-            }
-            views.releasable.refresh(position, state.stage(position));
+            position += 1;
         }
         Self {
-            generators_by_flow: by_flow(state.generators.iter().map(|generator| generator.flow)),
-            receivers_by_flow: by_flow(state.tcp_receivers.iter().map(|receiver| receiver.flow)),
-            stage_views,
+            generators_by_flow: by_flow(state.generators.len(), |i| state.generators[i].flow),
+            receivers_by_flow: by_flow(state.tcp_receivers.len(), |i| state.tcp_receivers[i].flow),
+            stage_views: if staged { Some(Box::new(views)) } else { None },
             probe: StageScanProbe::default(),
         }
     }
@@ -849,7 +873,7 @@ mod tests {
     fn first_position_matches_the_first_table_owner() {
         use crate::FlowId;
         for table in [&[][..], &[3], &[3, 1, 3, 5, 1], &[5, 5, 5]] {
-            let entries = super::by_flow(table.iter().copied().map(FlowId));
+            let entries = super::by_flow(table.len(), |i| FlowId(table[i]));
             for id in 0..=6 {
                 assert_eq!(
                     entries.first_position(FlowId(id)),

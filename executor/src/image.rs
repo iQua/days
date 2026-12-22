@@ -832,12 +832,14 @@ impl StagePredecessors {
         match self {
             Self::None => &[],
             Self::One(_) => &[],
-            Self::Join { first, count } => usize::try_from(first)
-                .ok()
-                .and_then(|first| {
-                    joins.get(first..first.checked_add(usize::try_from(count).ok()?)?)
-                })
-                .unwrap_or(&[]),
+            Self::Join { first, count } => {
+                let end = first as usize + count as usize;
+                if end <= joins.len() {
+                    &joins[first as usize..end]
+                } else {
+                    &[]
+                }
+            }
         }
     }
 
