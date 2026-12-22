@@ -8,8 +8,8 @@ packets that join the queue (feedback, and what an acknowledgment releases), and
 the events to send. A call may also release one sender's timer. The protocol half
 of the arm is proved here once.
 
-`Timed` is a premise of the protocol half. It speaks of the timers of all flows of the
-LP and of the machine's pending events, and it says something only for feedback. -/
+For feedback, `TimerUpdateValid` is a premise of `Answers.effects`. It speaks of the timers
+of all flows of the LP and of the machine's pending events. The run supplies it. -/
 
 namespace DispatchProof.Model
 
@@ -128,21 +128,28 @@ theorem Answers.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellF
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
 
-/-- **What an arrival owes the timers.** For feedback: the released timer is the one that
-    the flow had, and it is pending. For every other packet it is trivial. -/
-def Timed (image : SimulationImage (family R)) (replies : Replies R) : Prop :=
-  ∀ {h n a mark seq rows req r} {s : MachineState (family R)}, MachineWellFormed image s →
-    wire a mark ∈ s.pending → Answers image replies h n a mark (s.localState n) seq rows req r →
-      TimerUpdateValid image n (wire a mark) (s.localState n) r s.pending
+/-- The arriving packet is not feedback, and no timer is released. Only feedback can
+    release a sender's timer. -/
+def Untimed (image : SimulationImage (family R)) (replies : Replies R) : Prop :=
+  ∀ {h n a mark input seq rows req r}, Answers image replies h n a mark input seq rows req r →
+    (image.packetIdentity a.payload.val).kind ≠ .feedback ∧ r.supersededTimer = none
 
-/-- **The protocol half of `Arm`.** -/
+/-- **The protocol half of `Arm`**, for packets that are not feedback. For feedback use
+    `Answers.effects`: `Protocol.effects` speaks of every well-formed machine, and
+    `MachineWellFormed` does not say that the timer to release is pending. -/
 theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
-    (timed : Timed image replies) : Protocol image (Answers image replies) where
+    (untimed : Untimed image replies) : Protocol image (Answers image replies) where
   laws := Answers.laws ids oracle
   emit := Answers.returned
-  effects tr s wf live eq := by
+  effects tr s _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
-    subst eq
-    exact Answers.effects ret.called s (timed wf live ret.called)
+    obtain ⟨other, silent⟩ := untimed ret.called
+    refine Answers.effects ret.called s ⟨?_, ?_, ?_⟩
+    · unfold FeedbackTimerEffect
+      dsimp only
+      rw [if_neg (fun both => other both.2.2)]
+      exact silent
+    · rw [silent]; rfl
+    · rw [silent]; intro stale mem; cases mem
 
 end DispatchProof.Model
