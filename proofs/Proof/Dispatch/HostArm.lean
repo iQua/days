@@ -80,6 +80,9 @@ def hostPort (HPCC : Bool) (carried : Carried) (via : Paths) (other : Port (Role
     | .host => fun kept seen i v => HPCC = true → ∀ p, seen[i]?.join = some p → reply p.2.kind = true →
         carried v.payload.val v.target.val = kept.records v.payload.val
     | .switch => other.hands .switch
+  ahead k := match k with
+    | .host => fun _ _ _ _ _ => none
+    | .switch => other.ahead .switch
 
 /-! ## `Real` after the call -/
 
@@ -411,9 +414,9 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       children.val = rows.map Recorded.event →
       decode (R := Role Kept) (k := .host) ((hostStorage fix.sent).table shown) N = r.nextState →
       N.cursor = seq.val + rows.length →
-      (∀ {i : Nat} {v : Service} {d' arr nxt : U64}, v.parent = a →
+      (∀ {i : Nat} {v : Service} {arr nxt : U64}, v.parent = a →
         (before.localState mid).serviceQueue[i]? = some v.payload.val →
-        r.children = (servicePair v d' arr nxt).map Recorded.wire →
+        (v.arrival arr nxt).wire ∈ r.children →
         Next course v.payload.val mid.id v.target.val) →
       (∀ row ∈ rows, fix.marks row.event = row.marked) →
       (∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
@@ -430,7 +433,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     · change Model.arena (hostStorage fix.sent) shown = _
       rw [stateN.arena, written]; rfl
     · exact stateN.cursor owned ids range mem advanced
-    · have travels := body.travels course forwards
+    · have travels := body.travels course forwards mem
       have wire := body.effects before
       have grows : payloads (before.localState mid) ≤ payloads r.nextState := by
         rw [← written, input]
@@ -444,7 +447,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
         exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
           fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
-          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts, grows, keeps.copies, on, issued,
+          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts,
+          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued,
           on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
@@ -452,7 +456,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
-            (fun p => .inl (congrFun T.content p)) alive) moves⟩
+            (fun p => .inl (congrFun T.content p)) alive fun c inside timer => body.untimed c inside timer.1) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
@@ -470,7 +474,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     · rw [tables, after]
       simp only [decode, idleFrame, spent, p, bits, busyR, Option.toList_none]
     · rw [after, first]; rfl
-    · intro i v _ _ _ _ _ none''
+    · intro i v _ _ _ _ none''
       simp [idleFrame, servicePair] at none''
   | @serve i payload e link target arrival departure last via' _ pick at'' after stored named store table
       source choice path arrives departs send handed records =>
@@ -551,12 +555,12 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       simp only [servicePair, List.mem_cons, List.not_mem_nil, or_false] at inside
       rcases inside with rfl | rfl <;> exact markS
     have leaves : Leaves (k := mid.kind) image (portOf HPCC fix other) a seq0 p R.queue bits i v
-        departure arrival nxt :=
-      { parent := rfl, first := rfl, hop := rfl, at' := atR
+        departure arrival nxt none :=
+      { parent := rfl, hop := rfl, at' := atR
         packet := ⟨e.sourceTime, { e.descriptor with ecn_marked := false }, waitI, rfl, by
           change pathVia R.rest.net (via e.descriptor.id) R.rest.state.egress_link _ = _
           exact (forwarded rfl rfl).trans (by rw [opened, ← onNet]; exact path)⟩
-        marked := rfl, sent := ⟨_, _, wireless ▸ sent⟩, routed := routed, handed := hands' }
+        marked := rfl, sent := ⟨_, _, _, .nil _ _, wireless ▸ sent⟩, routed := routed, handed := hands' }
     refine finish (seq := seq0) (rows := servicePair v departure arrival nxt)
       (r := (serveFrame image mid p
         (started p ((portOf HPCC fix other).start .host p.rest p.waiting i a) i seq0.val) R.queue bits i v
@@ -566,7 +570,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     · rw [show (portOf HPCC fix other).pick mid.kind p.rest a R.queue p.waiting = some i by
         change serves HPCC R.rest.net R.rest.state.pfc _ = some i
         rw [opened, ← onNet]; exact pick]
-      exact ⟨v, departure, arrival, nxt, leaves, rfl, rfl⟩
+      exact ⟨v, departure, arrival, nxt, leaves,
+        fun _ mem => (nomatch (show _ ∈ (none : Option Recorded) from mem)), rfl, rfl⟩
     · rw [grown, empty]; rfl
     · rw [tables, after]
       have old' : bits = R.queue.filter fun i => ((hostStorage fix.sent).table x i).any Resident.marked := by
@@ -592,13 +597,14 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       exact congrArg (fun q => (⟨q, R.queue.eraseIdx i, [payload.val], remark bits payload.val⟩ :
         RoleState (family (Role Kept)) .host)) both.symm
     · rw [after]; exact count
-    · intro _ v' _ _ _ _ found same'
+    · intro _ v' _ _ _ found same'
       have eq : v'.payload = v.payload ∧ v'.target = v.target := by
-        have := congrArg (fun l => (l[1]?).map fun c => (c.payload, c.target)) same'
-        simp only [serveFrame, servicePair, List.map_cons, List.map_nil, List.getElem?_cons_succ,
-          List.getElem?_cons_zero, Option.map_some, Option.some.injEq] at this
-        obtain ⟨one, two⟩ := Prod.mk.inj this
-        exact ⟨(UScalar.eq_of_val_eq one).symm, (UScalar.eq_of_val_eq two).symm⟩
+        simp only [serveFrame, Option.toList_none, List.nil_append, servicePair, List.map_cons, List.map_nil,
+          List.mem_cons, List.not_mem_nil, or_false] at same'
+        rcases same' with eq | eq
+        · cases congrArg DaysExecutor.Event.kind eq
+        · exact ⟨UScalar.eq_of_val_eq (congrArg DaysExecutor.Event.payload eq),
+            UScalar.eq_of_val_eq (congrArg DaysExecutor.Event.target eq)⟩
       rw [eq.1, eq.2]
       exact forwards
     · intro m declared p

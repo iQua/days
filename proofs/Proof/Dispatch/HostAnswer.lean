@@ -49,6 +49,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       r.event.payload.val = a.payload.val → r'.event.payload.val = a.payload.val → r = r')
     (starts : ∀ p ∈ plan.join.fresh ++ plan.join.later, id ∈ course p)
     (booked : Booked image (counters payloads) before)
+    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ u.2.ecn_marked = false)
     (empty : blank.val = []) (batch : Batch a seq blank rows last children)
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : replies .host (before.localState ⟨id, .host, place⟩) a plan timer)
@@ -61,9 +62,12 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
     (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
-      Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ Unused image before p)
+      Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ ¬Below image (counters payloads) before p ∨
+      (plan.join.stays = true ∨ Books image (wire a false) ∧
+        ∀ r ∈ rows, Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
@@ -114,10 +118,16 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     change kind _ = kind row.event.kind at two
     rw [← one, two]
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
-    (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked mem owner
+    (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event (by simp [remote]) (by simp [stays]) (by simp [stays]) order grows new counted
-    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought own again phases starts (by simp [stays]) after
-    wires.symm still paths renewed flag ledger shows fit queued' records
+    (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought own again phases
+    (fun r inside is => by
+      obtain ⟨_, _, k | ⟨k, _⟩ | k | ⟨_, later⟩⟩ := own r inside
+      · rw [is] at k; cases k
+      · rw [is] at k; cases k
+      · rw [is] at k; cases k
+      · rw [soon] at later; cases later) starts (by simp [stays]) after
+    wires.symm still paths renewed flag form ledger shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

@@ -386,7 +386,7 @@ structure HpccFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet
   row : s' = { s with generators := s.generators.set position out.generator, pfc := out.pfc
                       next_origin_seq := cursor }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  indices : indices y.hosts = indices x.hosts
+  indices : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -440,7 +440,7 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
       HpccReacts node.id x.image packet header nack hops (unrecorded s.pfc) position g a
         { out with pfc := unrecorded out.pfc } ∧
       (∀ q, q ≠ packet.id.val → recordIn (recordsOf out.pfc) q = recordIn (recordsOf s.pfc) q) ∧
-      (∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      (∃ hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
       scalar.qp.timers node.id a out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
@@ -564,7 +564,7 @@ theorem hpcc_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
   rw [token, released] at asked
   -- The completion of a pair that is no stage changes only the shape of the host store.
   have last : children = kids ∧ ∃ hs', y = { x1 with hosts := hs', superseded_timers := ts } ∧ states hs' = states hs ∧
-      indices hs' = indices hs := by
+      layout hs' = layout hs := by
     split at run
     · simp only [lift, bind_ok] at run
       cases sum : U64.checked_add (core.convert.num.FromU64U32.from header.acknowledged_bytes) bytes with

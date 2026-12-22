@@ -215,6 +215,7 @@ structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescr
   renewed : HostArm.Renewed (HostArm.row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h).rest
     (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest
   flag : y.has_selective_roce = x.has_selective_roce
+  form : HostArm.tabled y.hosts = HostArm.tabled x.hosts
   sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
   wake : h2.tx_ready_pending = plan.wake
   rest : (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2).rest = plan.rest
@@ -349,7 +350,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      renewed := ?_, flag := flagY, sorted := ledgerY ▸ sortedY
+      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, sorted := ledgerY ▸ sortedY
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
@@ -444,7 +445,7 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
-        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl, flag := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
+        does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl, flag := rfl, form := rfl, sorted := sorted, wake := rfl, rest := rfl, waiting := rfl
         sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm

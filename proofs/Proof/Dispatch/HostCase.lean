@@ -116,11 +116,11 @@ structure Fits (image : SimulationImage (family (Role Kept))) (net : RustTime.im
   arenas : ∀ k, (image.stateArena k).length = match k with
     | .host => net.host_states.val.length
     | .switch => net.switch_states.val.length
-  /-- The token of a queue pair is no data packet, for RoCE and for HPCC. -/
+  /-- The token of a queue pair is no packet for later, for RoCE and for HPCC. -/
   tokens : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ r, g.kind = .Roce r →
-    (image.packetIdentity r.pacing_timer_payload.val).kind ≠ .data
+    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind
   hpcc_tokens : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Hpcc q →
-    (image.packetIdentity q.pacing_timer_payload.val).kind ≠ .data
+    ¬Deferred (image.packetIdentity q.pacing_timer_payload.val).kind
   /-- No two senders of a host have the same flow. -/
   lone : ∀ h ∈ net.host_states.val, (h.generators.val.map (·.flow)).Nodup
   /-- No flow of the run is a stage of a collective. -/
@@ -148,12 +148,12 @@ theorem Fits.distinct {image : SimulationImage (family (Role Kept))} {net : Rust
   rw [flows, ← same, ← flows]
   exact given.lone h0 first
 
-/-- A pair keeps its token, so the token of a reached state is no data packet either. -/
+/-- A pair keeps its token, so the token of a reached state is none either. -/
 theorem Fits.token {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
     (sender : g ∈ h.generators.val) {r : RustTime.image.RoceGenerator} (roce : g.kind = .Roce r) :
-    (image.packetIdentity r.pacing_timer_payload.val).kind ≠ .data := by
+    ¬Deferred (image.packetIdentity r.pacing_timer_payload.val).kind := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here
@@ -171,7 +171,7 @@ theorem Fits.hpcc_token {image : SimulationImage (family (Role Kept))} {net : Ru
     {reached : Reached Kept} {x : Rust} (given : Fits image net reached) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {g : RustTime.image.FlowGeneratorState}
     (sender : g ∈ h.generators.val) {q : hpcc.HpccGenerator} (hpcc : g.kind = .Hpcc q) :
-    (image.packetIdentity q.pacing_timer_payload.val).kind ≠ .data := by
+    ¬Deferred (image.packetIdentity q.pacing_timer_payload.val).kind := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here
@@ -291,13 +291,13 @@ theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageS
 
 /-- What a call keeps that writes no sender, of the selective records: the senders, and the
     flow and the ACK size of each receiver. -/
-def heard (selective : Option roce_selective.HostSelectiveRoceState) :
+def senderSide (selective : Option roce_selective.HostSelectiveRoceState) :
     Option (Slice roce_selective.RoceSelectiveSenderState) × Option (List event.FlowId × List (event.FlowId × U64)) :=
   (selective.map (·.senders), recorded selective)
 
 /-- The lookup of a sender reads only the senders. -/
 theorem sought {selective selective' : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {o back}
-    (eq : heard selective' = heard selective)
+    (eq : senderSide selective' = senderSide selective)
     (run : scalar.selective.find_sender_mut selective' flow = ok (o, back)) :
     ∃ back', scalar.selective.find_sender_mut selective flow = ok (o, back') := by
   have eq : selective'.map (·.senders) = selective.map (·.senders) := congrArg Prod.fst eq
@@ -323,7 +323,7 @@ theorem sought {selective selective' : Option roce_selective.HostSelectiveRoceSt
       exact ⟨_, rfl⟩
 
 theorem Counted.heard {selective selective' : Option roce_selective.HostSelectiveRoceState}
-    {g : image.FlowGeneratorState} (same : HostArm.heard selective' = HostArm.heard selective) (counted : Counted selective g) :
+    {g : image.FlowGeneratorState} (same : HostArm.senderSide selective' = HostArm.senderSide selective) (counted : Counted selective g) :
     Counted selective' g := by
   unfold Counted at counted ⊢
   cases kind : g.kind <;> rw [kind] at counted <;> try exact counted
@@ -335,7 +335,7 @@ theorem Counted.heard {selective selective' : Option roce_selective.HostSelectiv
     boundaries, and they keep their flows and the sizes of their replies. -/
 structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Prop where
   senders : s'.generators = s.generators
-  selective : heard s'.roce_selective = heard s.roce_selective
+  selective : senderSide s'.roce_selective = senderSide s.roce_selective
   received : (∀ r ∈ (receiversOf s).roce, Edged net r.flow r.expected_psn.val) →
     ∀ r ∈ (receiversOf s').roce, Edged net r.flow r.expected_psn.val
   replies : (receiversOf s').fixed = (receiversOf s).fixed
@@ -343,7 +343,7 @@ structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Pro
 /-- A call that writes no receiver either. -/
 theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (senders : s'.generators = s.generators)
     (selective : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s) : Reception net s s' :=
-  ⟨senders, congrArg heard selective, by rw [receivers]; exact id, by rw [receivers]⟩
+  ⟨senders, congrArg senderSide selective, by rw [receivers]; exact id, by rw [receivers]⟩
 
 theorem Reception.renewed {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s') :
@@ -373,7 +373,7 @@ structure Alone (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (s s' 
     (ops : List scalar.ChildEmission) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -412,7 +412,7 @@ structure Answering (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
     (reply : Option image.PacketDescriptor) (ops : List scalar.ChildEmission) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -601,7 +601,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     { old := old
       own := by
         change hosts sentBits shown = (hosts sentBits x).set n.state_slot.val N
-        simp only [hosts, F.hosts, F.slots, F.ledger, F.net]
+        simp only [hosts, F.hosts, layout_indices F.slots, F.ledger, F.net]
         refine List.ext_getElem? fun j => ?_
         simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
         by_cases at' : n.state_slot.val = j
@@ -661,8 +661,8 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
-    ?echo ?brought ?own ?again ?starts (run.booked there) empty batch wires does request
-    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag
+    ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
+    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).ledger) ?shows ?fit ?queued ?records next
   case order => simpa [plan, Join.own] using order
   case counted =>

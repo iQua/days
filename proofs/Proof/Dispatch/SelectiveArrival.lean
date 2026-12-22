@@ -308,7 +308,7 @@ structure SelectiveFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (p
   row : s' = { s with generators := s.generators.set position out.generator, pfc := out.pfc
                       roce_selective := out.selective, next_origin_seq := cursor }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  indices : indices y.hosts = indices x.hosts
+  indices : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -335,7 +335,7 @@ theorem selective_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {
       s.generators.val[position.val]? = some g ∧
       SelectiveReacts node.id x.image packet said s.roce_selective (unrecorded s.pfc) position g a
         { out with pfc := unrecorded out.pfc } ∧ recordsOf out.pfc = recordsOf s.pfc ∧
-      (∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      (∃ hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
           generators := s.generators.set position out.generator, pfc := out.pfc, roce_selective := out.selective
           next_origin_seq := cursor }) ∧
@@ -456,7 +456,7 @@ private theorem unmarked {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescri
   obtain ⟨rows, _, run⟩ := bound run
   -- The completion of a pair that is no stage changes only the shape of the host store.
   have last : children = kids ∧ ∃ hs', y = { x1 with hosts := hs', superseded_timers := ts, mechanism_transitions := rows } ∧
-      states hs' = states hs ∧ indices hs' = indices hs := by
+      states hs' = states hs ∧ layout hs' = layout hs := by
     cases over : outcome.completed_stage with
     | none =>
       rw [over] at run
@@ -666,7 +666,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have P : SelectiveReacted s.roce_selective g a out :=
     ⟨P.flow, P.fixed, P.records, P.idle, P.counted, P.others, P.kept, P.token, P.swap⟩
   obtain ⟨q, kindq, token⟩ := P.token
-  have other : (image.packetIdentity out.token.val).kind ≠ .data := by
+  have other : ¬Deferred (image.packetIdentity out.token.val).kind := by
     rw [token]; exact given.token still inside sender kindq
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   -- A packet that waits here keeps its INT record.

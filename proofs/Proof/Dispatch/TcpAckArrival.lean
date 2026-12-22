@@ -101,7 +101,7 @@ theorem credit_effect {image : SimulationImage (family (Role Kept))} {replies : 
       ∃ t, tm = some t ∧ mid = none ∧ next = some t ∧ a.key.time_ns.val < t.deadline_ns.val)
     {h : model.TransitionHandler} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family (Role Kept)) m.kind}
-    (call : Answers image replies h m a mark (before.localState m) seq rows req r) :
+    (call : Model.Replied image replies h m a mark (before.localState m) seq rows req r) :
     FeedbackTimerEffect image m (wire a mark) (before.localState m) r := by
   obtain ⟨id, k, slot⟩ := m
   cases host

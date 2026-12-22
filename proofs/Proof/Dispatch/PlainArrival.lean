@@ -124,7 +124,7 @@ theorem tallied {x y : Rust} {node : image.NodeDescriptor} {expected : event.Nod
     (run : tally x node expected flow = ok (.Ok how, y)) :
     how = .Delivered ∧ ∃ (s : image.HostState) (count : U64) (hs : scalar.HostStore),
       (states x.hosts)[node.state_slot.val]? = some s ∧ count.val = s.received_packets.val + 1 ∧
-      y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
       states hs = (states x.hosts).set node.state_slot.val { s with received_packets := count } := by
   unfold tally at run
   obtain ⟨r, _, run⟩ := bound run
@@ -156,9 +156,7 @@ theorem tallied {x y : Rust} {node : image.NodeDescriptor} {expected : event.Nod
   refine ⟨rfl, s, count, put (some ({ s with received_packets := count }, i)), at' ▸ E.state, ?_,
     by simp only [whole], ?_, ?_⟩
   · have := (U64.checked_add_bv_spec s.received_packets 1#u64); rw [sum] at this; exact this.2.1
-  · rw [E.indexed]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
-    rw [← eq, List.set_getElem_self]
+  · exact E.kept _
   · rw [E.stored, at']
 
 private theorem counted {x y : Rust} {node : image.NodeDescriptor} {flow : image.FlowDescriptor}

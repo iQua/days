@@ -376,9 +376,9 @@ theorem selective_data
   have hears : Reception net t s₁ := by
     obtain ⟨flow, size⟩ := selective_fixed arrive
     refine ⟨rfl, ?_, fun all => all, rfl⟩
-    change heard (some _) = heard t.roce_selective
+    change senderSide (some _) = senderSide t.roce_selective
     rw [has]
-    simp only [heard, recorded, Option.map_some, Slice.set_val_eq]
+    simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   -- The protocol, for any host state that differs from `s₁` in its queue and its event cursor.
   have does : ∀ s' : RustTime.image.HostState, s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →

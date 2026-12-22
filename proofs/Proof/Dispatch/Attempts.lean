@@ -24,7 +24,7 @@ open TcpSend (Leave Enter ledger fifo issues)
     observations. -/
 structure Left' (x y : Rust) (slot : Nat) (h : image.HostState) : Prop where
   whole : ∃ packets hs, Recorded { x with packets := packets, hosts := hs } y ∧
-    states hs = (states x.hosts).set slot h ∧ indices hs = indices x.hosts
+    states hs = (states x.hosts).set slot h ∧ layout hs = layout x.hosts
 
 private theorem set_here {l : List image.HostState} {slot : Nat} {h : image.HostState} (at' : l[slot]? = some h) :
     l.set slot h = l := by
@@ -130,7 +130,7 @@ structure Attempted (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow :
     generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced
     queue := q, tx_ready_pending := pending, next_origin_seq := seq }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val h'
-  slots : indices y.hosts = indices x.hosts
+  slots : layout y.hosts = layout x.hosts
   other : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
     y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
     y.superseded_timers = x.superseded_timers ∧ y.spray = x.spray ∧ y.has_selective_roce = x.has_selective_roce
@@ -223,7 +223,7 @@ theorem attempted {x v y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow :
         change (states hs').set _ _ = _
         rw [state']; change ((states hs).set _ _).set _ _ = _
         rw [state, List.set_set, List.set_set]; rfl
-      slots := (congrArg (fun z : Rust => indices z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
+      slots := (congrArg (fun z : Rust => layout z.hosts) eq2).trans (slots2.trans (slots'.trans slots))
       other := by rw [eq2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       segments := by rw [eq2]
       store := by rw [eq2]; exact inv'
