@@ -121,7 +121,11 @@ fn slice(random: &mut Random) -> Value {
         sorted.sort_unstable();
         let (mut joined, mut rest) = (words.clone(), sorted.to_vec());
         joined.append(&mut rest);
-        json!([words, sorted, joined, rest])
+        let mut first = words.first().copied();
+        if let Some(word) = first.as_mut() {
+            *word += 1;
+        }
+        json!([words, sorted, joined, rest, first])
     });
     steps.collect()
 }
