@@ -53,6 +53,10 @@ def erase (q : image.SwitchQueueState) : image.SwitchQueueState :=
     pfcOf (unrecorded control) = pfcOf control := by
   rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
 
+@[simp] theorem unrecorded_isSome (control : Option image.SwitchLinkControl) :
+    (unrecorded control).isSome = control.isSome := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+
 @[simp] theorem creditOf_unrecorded (control : Option image.SwitchLinkControl) :
     creditOf (unrecorded control) = creditOf control := by
   rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
@@ -322,6 +326,14 @@ theorem advanced_keeps {q q' : image.SwitchQueueState} {packet : image.PacketDes
   split at step
   · obtain ⟨_, _, rfl⟩ := step; exact ⟨rfl, rfl, rfl, rfl⟩
   · subst step; exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem advanced_link {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor}
+    {now rate : U64} {node : event.NodeId} (step : Advanced q packet now rate node q') :
+    q'.egress_link = q.egress_link := by
+  unfold Advanced at step
+  split at step
+  · obtain ⟨_, _, rfl⟩ := step; rfl
+  · subst step; rfl
 
 variable (E : Effect x y node parent before out slot s s' q q' next e rate)
 include E

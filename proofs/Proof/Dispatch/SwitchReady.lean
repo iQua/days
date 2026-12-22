@@ -488,6 +488,10 @@ def servesHead (kind : image.SwitchQueueState) : Bool :=
   | .WeightedRoundRobin _ => false
   | _ => true
 
+/-- A queue that is not served at its head has no service order. -/
+theorem unsorted {q : RustTime.image.SwitchQueueState} (fair : servesHead q = false) : Unsorted q.scheduler := by
+  cases h : q.scheduler <;> simp_all [servesHead, Unsorted]
+
 /-- No PFC, no credits, and a discipline that serves the head. -/
 def Plain (kept : Kept) : Prop :=
   ∀ q, kept.queues = [q] → pfcOf q.pfc = none ∧ creditOf q.pfc = none ∧ servesHead q = true

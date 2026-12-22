@@ -22,7 +22,7 @@ def portPackets (q : image.SwitchQueueState) : List event.PayloadId := q.queue.c
 
 /-- **What the validator checks of a WFQ port.** The clock is valid and not ahead of a
     pending event. Each packet of the port has a finish tag, and the clock counts each once
-    in the class of its flow. -/
+    in the class of its flow. The waiting packets are in the order of their tags. -/
 structure Paced (im : Image) : Prop where
   valid : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w → WfqProof.Valid w
   tagged : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
@@ -32,6 +32,8 @@ structure Paced (im : Image) : Prop where
       ∀ k < w.weights.val.length, (WfqProof.clock w).activePackets.getD k 0 = ds.countP fun d => WfqProof.classId w d = k
   behind : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
     ∀ e ∈ im.initial_events.val, w.last_updated_ns.val ≤ e.key.time_ns.val
+  ordered : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    WfqSpec.Ordered (WfqProof.tags Library.tag w.packet_finish_times) (q.queue.contents.map UScalar.val)
 
 /-- What an LP of the image sees of packets that the image stores. -/
 theorem seen_packets : ∀ {ids : List event.PayloadId}, (∀ p ∈ ids, ∃ q ∈ imported im, q.id = p) →
