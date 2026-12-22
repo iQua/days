@@ -101,7 +101,6 @@ def Refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDes
 theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDescriptor)
     (g : FlowGeneratorState) (r : RateGenerator) (seq sourced : U64) (due : Due g r parent)
     (den : 0 < r.rate_denominator.val)
-    (token : packet.size_bytes.val = (rspec r).head g.bytes_emitted.val)
     (room : r.credit_quanta.val +
       2 * (r.rate_numerator_bits_per_second.val * r.pacing_interval_ns.val) ≤ U128.max) :
     ∃ res g' seq' sourced',
@@ -110,13 +109,14 @@ theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
       | .Ok (some t) => Refines node nc stop parent packet g r seq sourced t g' seq' sourced'
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
-          e = .CounterOverflow node := by
+          e = .CounterOverflow node ∨
+          ¬ Next packet r g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   obtain ⟨res, g', seq', sourced', hrun, hres⟩ :=
-    rate_composes node nc stop parent packet g r seq sourced due token
+    rate_composes node nc stop parent packet g r seq sourced due
   refine ⟨res, g', seq', sourced', hrun, ?_⟩
   rcases res with (_ | t) | e
   · exact hres
-  · obtain ⟨scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc, hg', hrec⟩ := hres
+  · obtain ⟨token, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc, hg', hrec⟩ := hres
     obtain ⟨-, hst, -, ht⟩ := due
     subst hg'
     have hfit := fits_iff r den packet.size_bytes.val r.credit_quanta.val
@@ -131,7 +131,7 @@ theorem rate_refines (node : NodeId) (nc stop : U64) (parent : Event) (packet : 
     have hgain := gain_eq r den
     rw [← htv] at hgain
     obtain ⟨hp2, hb2, hf2, hr2, hfb2, hk2, hsucc⟩ := hsucc
-    have hhead : (rspec r).head g.bytes_emitted.val = packet.size_bytes.val := token.symm
+    have hhead : (rspec r).head g.bytes_emitted.val = packet.size_bytes.val := Eq.symm token
     cases hE : t.emitted
     · rw [hE] at hem hc' hcount
       have hno : ¬ (8 * ((rspec r).head g.bytes_emitted.val : ℚ) ≤

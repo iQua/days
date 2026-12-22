@@ -24,11 +24,6 @@ structure Comes (x : Rust) (brings : Raw → Seen) (marks : Mark) (course : Cour
   data : kindOf e.descriptor.kind = .data
   marked : e.descriptor.ecn_marked = marks a
   first : (course a.payload.val).head? = some a.target.val
-  /-- A first segment does not go beyond the bytes of its flow. The validator checks its
-      size, and `tcp::initial` its sequence number. -/
-  within : ∀ header, e.descriptor.kind = .TcpData header → ∀ l ∈ senders x, ∀ g ∈ l, g.flow = e.descriptor.flow →
-    ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
-      t.next_sequence.val + e.descriptor.size_bytes.val ≤ t.total_bytes.val
 
 /-- The run fixed the arriving descriptor and its CE bit. -/
 theorem Comes.whole {x : Rust} {brings : Raw → Seen} {marks : Mark} {course : Course} {a : Raw}
@@ -75,11 +70,6 @@ private theorem constant_kind {node : event.NodeId} {count stop seq seq' : U64} 
 
 /-- **A source keeps what the run says of the senders.** -/
 theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
-    (named : ∀ {position g}, st.privateState.rest.finds d.flow (some position) →
-      st.privateState.rest.state.generators.val[position.val]? = some g → g.flow = d.flow)
-    (within : ∀ header, d.kind = .TcpData header → ∀ g ∈ st.privateState.rest.state.generators.val, g.flow = d.flow →
-      ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
-        t.next_sequence.val + d.size_bytes.val ≤ t.total_bytes.val)
     (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g) :
     b.state.roce_selective = st.privateState.rest.state.roce_selective ∧
       receiversOf b.state = receiversOf st.privateState.rest.state ∧
@@ -104,8 +94,7 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
     exact ⟨rfl, rfl, one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) (by
       unfold Counted; rw [kind']; trivial)⟩
   | tcp found kind generator first _ _ prepares _ stored _ =>
-    have whole := within _ kind _ (List.mem_of_getElem? generator) (named found generator)
-    obtain ⟨one', same'⟩ := TcpCounts.initial whole (counted _ (List.mem_of_getElem? generator)) first
+    obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
     exact ⟨rfl, rfl, one generator stored (same''.trans same') two⟩
 
@@ -404,10 +393,6 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
     obtain ⟨selective, receivers, fixed', counted⟩ := (E.sources sentBits).renewed
-      (fun {q g} found at' => by
-        obtain ⟨i, index, look⟩ := found
-        exact indexed ⟨i, (index_host sentBits table h).symm.trans index, look⟩ at')
-      (fun header kind g inside => came.within header kind _ (List.mem_of_getElem? sendersAt) g inside)
       (still.counted.row (bits := sentBits) oldR)
     rw [← E.erased] at selective receivers fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers

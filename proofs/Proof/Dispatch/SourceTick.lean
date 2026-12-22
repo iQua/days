@@ -383,8 +383,6 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
     (hostAt : t.states.val[node.state_slot.val]? = some h)
     (generatorAt : h.generators.val[position.val]? = some g)
     (due : DcqcnProof.TickDue g d parent) (admitted : DcqcnProof.Admitted g d x.image.stop_time_ns)
-    (token : packet.size_bytes.val =
-      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val))
     (run : scalar.host.TransitionState.dcqcn_tick x node parent packet position record before =
       ok (.Ok (some tick), y, record', out)) :
     ∃ h' g' count full seq sourced port,
@@ -400,7 +398,7 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
   obtain rfl := Option.some.inj (hostAt.symm.trans host0)
   obtain rfl := Option.some.inj (generatorAt.symm.trans generator0)
   obtain ⟨res, a, b, c, r, ran, result⟩ := DcqcnProof.tick_refines node.id count x.image.stop_time_ns
-    full parent packet g d h.next_payload_seq h.sourced_packets record due admitted token
+    full parent packet g d h.next_payload_seq h.sourced_packets record due admitted
   rw [ticked] at ran
   simp only [ok.injEq, Prod.mk.injEq] at ran
   obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := ran

@@ -33,6 +33,12 @@ pub(super) fn initial(
     {
         return Err(unexpected);
     }
+    source::next_packet(
+        packet,
+        sender.mss_bytes,
+        sender.total_bytes,
+        sender.next_sequence,
+    )?;
     generator.packets_emitted = add(node, generator.packets_emitted, 1)?;
     generator.bytes_emitted = add(node, generator.bytes_emitted, packet.size_bytes)?;
     sender.next_sequence = add(node, sender.next_sequence, packet.size_bytes)?;
