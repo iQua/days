@@ -22,6 +22,7 @@ imports = [
   "Proof.Dispatch.Sound",
   "Proof.Dispatch.SourceTick",
   "Proof.Dispatch.SourceStore",
+  "Proof.Dispatch.Arrival",
   "Proof.Dispatch.Course",
   "Proof.Dispatch.Fresh",
   "Proof.Dispatch.Route",
@@ -306,5 +307,8 @@ results = [
   "DispatchProof.SourceTick.retired",
   "DispatchProof.SourceTick.stored_tick",
   "DispatchProof.SourceTick.roce_stored",
+  "DispatchProof.Arrival.constant_departed",
+  "DispatchProof.Arrival.port_viewed",
+  "DispatchProof.Arrival.preloaded_departed",
   "DispatchProof.Model.Completes.travels",
 ]

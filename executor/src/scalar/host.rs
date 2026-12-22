@@ -179,86 +179,84 @@ impl TransitionState<'_> {
     pub(super) fn host_packet_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        let (_, index) = self.host_parts_mut(node)?;
-        let generator_index = index.first_generator(packet.flow);
-        self.set_source_time(event.payload, event.key.time_ns)?;
-        let Some(generator_index) = generator_index else {
-            return self.host_preloaded_packet_arrival::<SPRAY>(node, event, packet, children);
+        let packet = self.source_packet(parent.payload, parent.key.time_ns)?;
+        let Some(position) = self.source_position(node, packet.flow)? else {
+            return self.host_preloaded_packet_arrival::<SPRAY>(node, parent, packet, children);
         };
         if let PacketKind::TcpData(header) = packet.kind {
-            return self.host_tcp_initial_send::<SPRAY>(
-                node,
-                event,
-                packet,
-                header,
-                generator_index,
-                children,
-            );
+            return self
+                .host_tcp_initial_send::<SPRAY>(node, parent, packet, header, position, children);
         }
-        let (next_packet, schedule_ready) = {
-            let stop_time_ns = self.image.stop_time_ns;
-            let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
-            let (state, _) = self.host_parts_mut(node)?;
-            let HostView {
-                mut generators,
-                next_payload_seq,
-                sourced_packets,
-                in_service,
-                tx_ready_pending,
-                ..
-            } = state;
-            let next_packet = source::constant(
-                node.id,
-                node_count,
-                stop_time_ns,
-                event,
-                packet,
-                &mut generators[generator_index],
-                next_payload_seq,
-            )?;
-            let schedule_ready =
-                source::inject(node.id, sourced_packets, *in_service, tx_ready_pending)?;
-            (next_packet, schedule_ready)
-        };
+        self.host_constant_arrival::<SPRAY>(node, parent, packet, position, children)
+    }
+
+    /// A constant-rate source's packet leaves, and its next packet enters the store.
+    // Its own function, so that the extracted dispatch on the packet's kind holds one call per kind.
+    #[inline(always)]
+    fn host_constant_arrival<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        position: usize,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
-            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
         }
-        self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-
         record::sourced(self, node.id, packet)?;
-        if let Some((next_packet, next_departure_ns)) = next_packet {
-            self.insert_packet(next_packet, Some(next_departure_ns))?;
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::PacketArrival,
-                    payload: next_packet.id,
-                    time_ns: next_departure_ns,
-                },
-                children,
-            )?;
+        match next {
+            Some((next, departure_ns)) => self.insert_packet(next, Some(departure_ns)),
+            None => Ok(()),
         }
-        if schedule_ready {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload: event.payload,
-                    time_ns: event.key.time_ns,
-                },
-                children,
-            )?;
-        }
+    }
 
-        Ok(())
+    /// A constant-rate source's departure in its host's own state. Returns its next packet and
+    /// when that leaves.
+    // The library model of `?` drops the borrow that the view holds.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn constant_departure(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        position: usize,
+        children: &mut Vec<Event>,
+    ) -> Result<Option<(PacketDescriptor, u64)>, ExecutionError> {
+        let stop_time_ns = self.image.stop_time_ns;
+        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let state = match self.source_mut(node, position) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
+        let next = source::constant(
+            node.id,
+            node_count,
+            stop_time_ns,
+            parent,
+            packet,
+            state.generator,
+            state.next_payload_seq,
+        )?;
+        *state.sourced_packets = state
+            .sourced_packets
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        let arrival = next.map(|(next, time_ns)| ChildEmission {
+            target: node.id,
+            kind: EventKind::PacketArrival,
+            payload: next.id,
+            time_ns,
+        });
+        depart(
+            state.port, node.id, parent, &packet, true, arrival, children,
+        )?;
+        Ok(next)
     }
 
     fn activate_ready_collectives<const SPRAY: bool>(
@@ -561,70 +559,86 @@ impl TransitionState<'_> {
     fn host_tcp_initial_send<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         packet: PacketDescriptor,
         header: TcpDataHeader,
         generator_index: usize,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        self.tcp_initial(node, parent.key.time_ns, packet, header, generator_index)?;
+        if let Err(conflict) = crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
         {
-            let (mut state, _) = self.host_parts_mut(node)?;
-            tcp::initial(
-                node.id,
-                event.key.time_ns,
-                packet,
-                header,
-                &mut state.generators[generator_index],
-                state.sourced_packets,
-            )?;
+            return Err(tcp_segment_conflict_error(conflict));
         }
-        crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
-            .map_err(tcp_segment_conflict_error)?;
         if SPRAY {
-            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
         }
-        self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
+        self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
         let plan =
-            self.prepare_tcp_attempts(node, packet.flow, event.key.time_ns, tcp::Request::START)?;
-        self.install_tcp_attempts::<SPRAY>(node, event, plan, children)
+            self.prepare_tcp_attempts(node, packet.flow, parent.key.time_ns, tcp::Request::START)?;
+        self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)
     }
 
+    /// The host's own part of a TCP sender's first segment.
+    // The library model of `?` drops the borrow that the view holds.
+    #[allow(clippy::question_mark)]
+    fn tcp_initial(
+        &mut self,
+        node: NodeDescriptor,
+        now_ns: u64,
+        packet: PacketDescriptor,
+        header: TcpDataHeader,
+        position: usize,
+    ) -> Result<(), ExecutionError> {
+        let state = match self.source_mut(node, position) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
+        tcp::initial(
+            node.id,
+            now_ns,
+            packet,
+            header,
+            state.generator,
+            state.sourced_packets,
+        )
+    }
+
+    /// The departure of a packet that no source at this host generates.
     fn host_preloaded_packet_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         packet: PacketDescriptor,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let schedule_ready = {
-            let state = self.host_state_mut(node)?;
-            source::inject(
-                node.id,
-                &mut state.sourced_packets,
-                state.in_service,
-                &mut state.tx_ready_pending,
-            )?
-        };
+        self.preloaded_departure(node, parent, &packet, children)?;
         if SPRAY && packet.kind.is_data() {
-            self.spray_commit_injection(packet.flow, packet.id, event.key.time_ns)?;
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
         }
-        self.enqueue_source_packet(node, &packet, event.key.time_ns)?;
-        record::sourced(self, node.id, packet)?;
-        if schedule_ready {
-            self.emit_from_host(
-                node,
-                event,
-                ChildEmission {
-                    target: node.id,
-                    kind: EventKind::TxReady,
-                    payload: event.payload,
-                    time_ns: event.key.time_ns,
-                },
-                children,
-            )?;
-        }
-        Ok(())
+        record::sourced(self, node.id, packet)
+    }
+
+    /// The host's own part of a preloaded packet's departure.
+    // The library model of `?` drops the borrow that the port holds.
+    #[allow(clippy::question_mark)]
+    #[inline(always)]
+    fn preloaded_departure(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let (port, sourced) = match self.port_mut(node) {
+            Ok(port) => port,
+            Err(error) => return Err(error),
+        };
+        *sourced = sourced
+            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        depart(port, node.id, parent, packet, true, None, children)
     }
 
     pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool>(
