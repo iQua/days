@@ -927,7 +927,13 @@ fn run_owned_static_cpu_with_observations(
             let drain = tap.worker(shard.worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    owned_worker_loop(
+                    // The one choice between the static and the sprayed worker of this run.
+                    let run = if shard.has_spray {
+                        owned_worker_loop::<true>
+                    } else {
+                        owned_worker_loop::<false>
+                    };
+                    run(
                         shard,
                         command_rx,
                         worker_ingress,
@@ -2386,7 +2392,7 @@ fn receive_classified_or_abort<T>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn owned_worker_loop<'image>(
+fn owned_worker_loop<'image, const SPRAY: bool>(
     mut shard: WorkerShard<'image>,
     commands: Receiver<OwnedWorkerCommand>,
     ingress: StaticOwnerIngress,
@@ -2451,7 +2457,7 @@ fn owned_worker_loop<'image>(
                 let measure_lp_wall = observation_mode == ObservationMode::Full
                     || round.is_multiple_of(WALL_CLOCK_SAMPLE_ROUNDS);
                 #[rustfmt::skip]
-                let drain = shard.drain_owned_round(
+                let drain = shard.drain_owned_round::<SPRAY>(
                     exclusive_horizon_ns, config.max_outbox_events_per_lp,
                     config.fault_injection, round,
                     placement,
@@ -2491,7 +2497,7 @@ fn owned_worker_loop<'image>(
                         }
                     };
                     let envelopes = std::mem::replace(&mut shard.outboxes[owner], next);
-                    if shard.has_spray && !shard.spray_outboxes[owner].is_empty() {
+                    if SPRAY && !shard.spray_outboxes[owner].is_empty() {
                         let choices = std::mem::take(&mut shard.spray_outboxes[owner]);
                         // A closed channel also fails the send of the batch below.
                         let _ = route
@@ -5767,49 +5773,7 @@ fn indexed_frontier_updates_remove_and_reinsert_without_stale_entries() {
 
 impl<'image> WorkerShard<'image> {
     #[allow(clippy::too_many_arguments)]
-    fn drain_owned_round(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        outbox_capacity: Option<usize>,
-        fault: Option<CpuFaultInjection>,
-        round: u64,
-        placement: &StaticPlacement,
-        straggler_threshold_events: Option<u64>,
-        measure_lp_wall: bool,
-        records: CpuRoundRecords,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
-    ) -> Result<OwnedRoundDrain, ExecutionError> {
-        if self.has_spray {
-            self.drain_owned_round_mode::<true>(
-                exclusive_horizon_ns,
-                outbox_capacity,
-                fault,
-                round,
-                placement,
-                straggler_threshold_events,
-                measure_lp_wall,
-                records,
-                #[cfg(feature = "viz")]
-                tap,
-            )
-        } else {
-            self.drain_owned_round_mode::<false>(
-                exclusive_horizon_ns,
-                outbox_capacity,
-                fault,
-                round,
-                placement,
-                straggler_threshold_events,
-                measure_lp_wall,
-                records,
-                #[cfg(feature = "viz")]
-                tap,
-            )
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn drain_owned_round_mode<const SPRAY: bool>(
+    fn drain_owned_round<const SPRAY: bool>(
         &mut self,
         exclusive_horizon_ns: u128,
         outbox_capacity: Option<usize>,

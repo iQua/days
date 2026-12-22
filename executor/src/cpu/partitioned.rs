@@ -141,7 +141,7 @@ pub(crate) fn run_cpu_partition(
             let drain = tap.worker(worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    owned_worker_loop(
+                    owned_worker_loop::<false>(
                         shard,
                         command_rx,
                         worker_ingress,

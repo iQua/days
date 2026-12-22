@@ -22,7 +22,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 71,
+        count: 68,
         purpose: "CPU worker and merge specializations (including const-SPRAY drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
