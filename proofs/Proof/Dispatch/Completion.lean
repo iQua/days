@@ -187,13 +187,13 @@ theorem emitted {parent : event.Event} {next : Option event.PayloadId} {cursor l
       · simp only [proposal, Host.wake] at step; rw [step] at run; simp at run
     · simp only [proposal, Host.wake] at step; rw [step] at run; simp at run
 
-abbrev idle := scalar.switch.TransitionState.switch_tx_complete.closure.Insts.CoreOpsFunctionFnOnceTupleResultTupleExecutionError
+abbrev idle (SPRAY : Bool) := scalar.switch.TransitionState.switch_tx_complete.closure.Insts.CoreOpsFunctionFnOnceTupleResultTupleExecutionError SPRAY
 
 /-- A port that completes held the parent's packet. It releases it, counts it
     and keeps at most one pending wake. -/
-theorem port {parent : event.Event} {next busy left token : Option event.PayloadId}
+theorem port {SPRAY : Bool} {parent : event.Event} {next busy left token : Option event.PayloadId}
     {pending held : Bool} {departed count : U64}
-    (run : scalar.pfc.egress.complete idle parent next busy pending departed () =
+    (run : scalar.pfc.egress.complete (idle SPRAY) parent next busy pending departed () =
       ok (.Ok token, left, held, count)) :
     busy = some parent.payload ∧ token = (if pending then none else next) ∧ left = none ∧
       held = (pending || next.isSome) ∧ count.val = departed.val + 1 := by
@@ -218,10 +218,51 @@ theorem port {parent : event.Event} {next busy left token : Option event.Payload
         (obtain ⟨rfl, rfl, rfl, rfl⟩ := run; simpa using add.2.1)
   · simp at run
 
+/-- Finishing may also drop the packet's path choice, when the run sprays. -/
+theorem finish_mode {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
+    {packet : image.PacketDescriptor}
+    (run : scalar.TransitionState.finish_transmission_mode SPRAY x node payload =
+      ok (.Ok packet, y)) :
+    ∃ z, scalar.TransitionState.finish_transmission x node payload = ok (.Ok packet, z) ∧
+      ∃ choices, y = { z with spray := choices } := by
+  unfold scalar.TransitionState.finish_transmission_mode at run
+  obtain ⟨⟨r, z⟩, finish, run⟩ := bound run
+  cases r with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok packet' =>
+  obtain ⟨cf, again, run⟩ := bound run
+  cases same again
+  cases SPRAY with
+  | false => cases same run; exact ⟨_, finish, _, rfl⟩
+  | true =>
+  obtain ⟨o, _, run⟩ := bound (m := packet_store.PacketStore.get _ _ _ _) run
+  cases gone : core.option.Option.is_none o with
+  | false => simp only [gone] at run; cases same run; exact ⟨_, finish, _, rfl⟩
+  | true =>
+  simp only [gone, ite_true] at run
+  obtain ⟨w, drop, run⟩ := bound run
+  cases same run
+  refine ⟨z, finish, ?_⟩
+  unfold scalar.TransitionState.drop_spray_choice at drop
+  obtain ⟨full, _, drop⟩ := bound drop
+  cases kind : z.spray with
+  | none => simp only [kind] at drop; cases same drop; exact ⟨_, rfl⟩
+  | some runtime =>
+  simp only [kind] at drop
+  obtain ⟨⟨o, ps⟩, _, drop⟩ := bound drop
+  cases o with
+  | none => cases same drop; exact ⟨_, rfl⟩
+  | some entry =>
+  cases full with
+  | true => obtain ⟨v, _, drop⟩ := bound drop; cases same drop; exact ⟨_, rfl⟩
+  | false => cases same drop; exact ⟨_, rfl⟩
+
 /-- What the arm runs after the discipline's own step, on the queue `queue`
     as that step left it. The extracted arm repeats this text per discipline;
     `arm_split` checks each copy against it. -/
-def rest (x : Rust) (probe : scalar.PfcServiceProbe) (slot : Usize)
+def rest (SPRAY : Bool) (x : Rust) (probe : scalar.PfcServiceProbe) (slot : Usize)
     (state : image.SwitchState) (putState : image.SwitchState → alloc.vec.Vec image.SwitchState)
     (queue : image.SwitchQueueState)
     (putQueue : image.SwitchQueueState → alloc.vec.Vec image.SwitchQueueState)
@@ -230,7 +271,7 @@ def rest (x : Rust) (probe : scalar.PfcServiceProbe) (slot : Usize)
     Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event) := do
   let (r2, o, b, i) ←
     scalar.pfc.egress.complete
-      scalar.switch.TransitionState.switch_tx_complete.closure.Insts.CoreOpsFunctionFnOnceTupleResultTupleExecutionError
+      (idle SPRAY)
       parent next queue.in_service queue.tx_ready_pending
       state.departed_packets ()
   let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
@@ -279,13 +320,13 @@ def rest (x : Rust) (probe : scalar.PfcServiceProbe) (slot : Usize)
 def freed (queue : image.SwitchQueueState) (next : Option event.PayloadId) : image.SwitchQueueState :=
   { queue with in_service := none, tx_ready_pending := queue.tx_ready_pending || next.isSome }
 
-theorem rest_effect {x y : Rust} {probe : scalar.PfcServiceProbe} {slot : Usize}
+theorem rest_effect {SPRAY : Bool} {x y : Rust} {probe : scalar.PfcServiceProbe} {slot : Usize}
     {state : image.SwitchState} {putState : image.SwitchState → alloc.vec.Vec image.SwitchState}
     {queue : image.SwitchQueueState}
     {putQueue : image.SwitchQueueState → alloc.vec.Vec image.SwitchQueueState}
     {node : event.NodeId} {packet : image.PacketDescriptor} {parent : event.Event}
     {next : Option event.PayloadId} {before out : alloc.vec.Vec event.Event}
-    (run : rest x probe slot state putState queue putQueue node packet parent next before =
+    (run : rest SPRAY x probe slot state putState queue putQueue node packet parent next before =
       ok (.Ok (), y, out)) :
     queue.in_service = some parent.payload ∧
     ∃ (count last : U64) (z : Rust) (stored : image.SwitchState)
@@ -336,19 +377,20 @@ def Advanced (queue : image.SwitchQueueState) (packet : image.PacketDescriptor) 
 /-- **The shipped arm, taken apart.** A successful `switch_tx_complete`
     finishes the transmission, reads its decision, advances the discipline
     and runs `rest`. -/
-theorem arm_split {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem arm_split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event}
-    (run : scalar.switch.TransitionState.switch_tx_complete x node parent before =
+    (run : scalar.switch.TransitionState.switch_tx_complete SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ packet x' c state putState queue putQueue queue',
-      scalar.TransitionState.finish_transmission x node.id parent.payload = ok (.Ok packet, x') ∧
+      scalar.TransitionState.finish_transmission_mode SPRAY x node.id parent.payload =
+        ok (.Ok packet, x') ∧
       scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
       alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState)
         x'.switch_states c.state_slot = ok (state, putState) ∧
       alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchQueueState)
         state.queues c.queue_slot = ok (queue, putQueue) ∧
       Advanced queue packet parent.key.time_ns c.rate_bps node.id queue' ∧
-      rest x' x'.pfc_service_probe c.state_slot state putState queue' putQueue node.id packet parent
+      rest SPRAY x' x'.pfc_service_probe c.state_slot state putState queue' putQueue node.id packet parent
         c.next before = ok (.Ok (), y, out) := by
   unfold scalar.switch.TransitionState.switch_tx_complete at run
   obtain ⟨⟨r, x'⟩, finish, run⟩ := bound run
