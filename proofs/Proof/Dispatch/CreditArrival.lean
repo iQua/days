@@ -425,9 +425,9 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := rings row inside
-    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => ⟨.inl timer, fun ⟨_, data⟩ => ?_⟩⟩
+    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, ?_⟩⟩
     obtain ⟨g, sender, token⟩ := R.tokens t mem'
-    exact tokens.here still (List.mem_of_getElem? F.host) sender token (payload ▸ data)
+    exact payload ▸ tokens.here still (List.mem_of_getElem? F.host) sender token
   · intro R' N l new
     refine includes ⟨e.descriptor, header, bare, credit, bare1, candidate, s.in_service, ready, wake, positions, left,
       after, records, timers, (brought run there live.1 call stored').1, credits, ?_, own ▸ refund, ?_, ?_, F.claim,

@@ -1,6 +1,6 @@
 import Proof.Dispatch.Initial
 import Proof.Dispatch.Lawful
-import Proof.Dispatch.Into
+import Proof.Dispatch.Routed
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.SwitchArm
 
@@ -66,9 +66,9 @@ end Setting
 variable {r : Setting HeapT M A Y}
 
 /-- **What the driver and the image owe**, apart from the arms and the start.
-    `selected` is the shipped `dispatch_selected`. -/
-structure Machine (r : Setting HeapT M A Y) (selected : Into.Selected) : Prop where
-  enters : Into.Enters r.d selected
+    `Into.shipped` is `dispatch_selected` with the two flags of the run. -/
+structure Machine (r : Setting HeapT M A Y) : Prop where
+  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)
   takes : Into.Takes r.d
   nodes : r.d.nodes.val.map descriptor = r.image.nodes
   stop : r.d.stop.val = r.image.stopTimeNs
@@ -79,18 +79,16 @@ structure Machine (r : Setting HeapT M A Y) (selected : Into.Selected) : Prop wh
   /-- The marks of the events are those of the log. -/
   marks : r.c.marks = r.values.marks
 
-variable {selected : Into.Selected}
-
 namespace Machine
 
-theorem ids (m : Machine r selected) : UniqueNodeIds r.image := m.static.1
+theorem ids (m : Machine r) : UniqueNodeIds r.image := m.static.1
 
-theorem owned (m : Machine r selected) : ExactStateOwnership r.image := m.static.2.1
+theorem owned (m : Machine r) : ExactStateOwnership r.image := m.static.2.1
 
-theorem reuse (m : Machine r selected) : Reuses r.d r.facts.timers Into.emptied := Into.reuses m.enters m.takes
+theorem reuse (m : Machine r) : Reuses r.d r.facts.timers Into.emptied := Into.reuses m.enters m.takes
 
 /-- Taking the timers out changes nothing that the invariant reads. -/
-theorem keeps_emptied (m : Machine r selected) (y : Rust) (s : MachineState Rows) :
+theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     r.Keeps (Into.emptied y) s ↔ r.Keeps y s := by
   have real : Real (hostStorage r.values.sent) (Into.emptied y) ↔ Real (hostStorage r.values.sent) y :=
     ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle⟩,
@@ -105,7 +103,7 @@ theorem keeps_emptied (m : Machine r selected) (y : Rust) (s : MachineState Rows
     (and_congr Iff.rfl (and_congr Iff.rfl stage))))))
 
 /-- The timer buffer, the same for all arms. -/
-noncomputable def buffer (m : Machine r selected) : TimerBuffer r.d r.shape :=
+noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
   Model.buffer r.d fun {y prev out z} run => by
     rw [m.takes] at run
     obtain ⟨rfl, handed⟩ := Into.take run
@@ -117,7 +115,7 @@ end Machine
     and it handles its calls in every state of this run. An arm may use `InRun`, and
     has the common buffer. `choice` is the packet that a port serves next, the same
     function for all arms. -/
-structure Proves (m : Machine r selected) (choice : Choice Rows) (arm : model.TransitionHandler) (body : Body Rows) :
+structure Proves (m : Machine r) (choice : Choice Rows) (arm : model.TransitionHandler) (body : Body Rows) :
     Prop where
   protocol : Protocol r.image body
   lawful : Lawful r.image choice body
@@ -125,7 +123,7 @@ structure Proves (m : Machine r selected) (choice : Choice Rows) (arm : model.Tr
     HandlesAt m.buffer r.image body r.values.marks arm
 
 /-- An arm that is stated with `Arm`. -/
-theorem Proves.of_arm {m : Machine r selected} {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
+theorem Proves.of_arm {m : Machine r} {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
     (protocol : Protocol r.image body) (lawful : Lawful r.image choice body)
     (arm' : InRun r.d r.image r.facts r.course r.values arm body r.During →
       Arm m.buffer r.image body r.values.marks arm) : Proves m choice arm body :=
@@ -141,7 +139,7 @@ structure Whole (r : Setting HeapT M A Y) (q last : Queue HeapT M) (y : Y) (fina
 
 /-- **The run of the shipped driver, from its nine arms.** Each arm keeps the one
     invariant, so the union of their bodies does. -/
-theorem assembled (m : Machine r selected) {choice : Choice Rows} {arms : model.TransitionHandler → Body Rows}
+theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.TransitionHandler → Body Rows}
     (each : ∀ h, Proves m choice h (arms h)) {q last : Queue HeapT M} {y : Y} {final : Rust}
     {s : MachineState Rows} (w : Whole r q last y final s) :
     Lawful r.image choice (Dispatched arms) ∧

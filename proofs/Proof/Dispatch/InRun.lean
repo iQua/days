@@ -234,6 +234,18 @@ def Coming (m : NodeDescriptor) (p : Nat) (e : Raw) : Prop :=
 /-- A timer with the payload `p`. -/
 def Clocked (p : Nat) (e : Raw) : Prop := e.kind = .PacingTimer ∧ e.payload.val = p
 
+/-- **The identity that the run gives the id `p`**: the first packet that it stores
+    for `p`, if this packet is loaded at the start or fits. Every state of a run stores
+    only such packets (`Stage.identified`). So the kind of an id says where it comes from,
+    before any arm is proved: no handler makes a timer token, so each token is loaded. -/
+noncomputable def identified (reads : Reads S X T V W) (x : X) (log : List (Visit H M X)) (p : Nat) : Option T :=
+  open Classical in (first reads.identity x log p).filter fun t => reads.identity x p = some t ∨ reads.fits t
+
+theorem identified_iff {reads : Reads S X T V W} {x : X} {log : List (Visit H M X)} {p : Nat} {t : T} :
+    identified reads x log p = some t ↔
+      first reads.identity x log p = some t ∧ (reads.identity x p = some t ∨ reads.fits t) := by
+  simp [identified, Option.filter_eq_some_iff]
+
 /-- **The values of one run**, read from its log. -/
 noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S) (x : X) (events : List Raw)
     (log : List (Visit H M X)) : Fixed T V W where
@@ -241,7 +253,7 @@ noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S)
   sent k i p :=
     let m := (image.nodes.find? fun m => m.kind = k ∧ m.stateSlot = i).getD ⟨0, k, i⟩
     pick (Leaving m p) (reads.mark · p) x events log
-  identity := first reads.identity x log
+  identity := identified reads x log
   chosen := first reads.chosen x log
   carried p id :=
     let m := (image.nodes.find? fun m => m.id = id).getD ⟨id, .host, 0⟩
@@ -281,7 +293,7 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   initial : ∀ e ∈ events, key e.key ∈ s.allocatedKeys
   booked : Booked image reads.counter s
   waits : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue,
-    ∃ t, first reads.identity x₀ log p = some t ∧ reads.queued t
+    ∃ t, identified reads x₀ log p = some t ∧ reads.queued t
   flying : ∀ b ∈ s.pending, Arrives b → ∀ m ∈ image.nodes, m.id = b.target →
     reads.record x m b.payload = (valuesOf reads image x₀ events log).carried b.payload m.id
   comes : ∀ b ∈ s.pending, Arrives b → ∃ c, reads.content x b.payload = some c ∧
@@ -478,7 +490,12 @@ theorem Stage.timers (stage : Stage c d image clear reads course x₀ events log
     (v := ⟨q, mid, y, a, out⟩) (fun e' old => never e' (.inl old))
     (fun u inside e' old => never e' (.inr ⟨u, inside, old⟩)) mem ⟨kind, rfl⟩
 
-/-- **The identity of a packet that this call makes** is the one that the run fixes. -/
+/-- The run gives a stored packet the identity that it has. -/
+theorem Stage.identified (stage : Stage c d image clear reads course x₀ events log x s) {p : Nat} {t : T}
+    (held : reads.identity x p = some t) : DispatchProof.identified reads x₀ log p = some t :=
+  identified_iff.mpr ⟨stage.known p t held, (stage.fits p t held).imp_left (·.1)⟩
+
+/-- **The identity of a packet that this call makes** is the first that the run stores. -/
 theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x s)
     (reuse : Reuses d reads.timers clear) (nodes : d.nodes.val.map descriptor = image.nodes)
     (stop : d.stop.val = image.stopTimeNs) (ids : UniqueNodeIds image)
@@ -646,7 +663,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · subst eq
       rcases stores.queued p (here ▸ waits) with old | ⟨⟨t, held, may⟩, _⟩
       · exact stage.waits _ declared p old
-      · exact ⟨t, known p t held, may⟩
+      · exact ⟨t, identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩, may⟩
     · exact stage.waits m declared p (away m eq ▸ waits)
   · -- A sent packet finds the record that the call leaves. No call touches the record of another arriving packet.
     have sent : ∀ b ∈ r.children, Arrives b → ∀ m ∈ image.nodes, m.id = b.target →
@@ -817,7 +834,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     rw [init.2.2.2.2.2.2.1, ← same, List.map_map]
     exact List.mem_map.mpr ⟨e, mem, rfl⟩
   · obtain ⟨⟨t, held, may⟩, _⟩ := waits m mem p queued
-    exact ⟨t, known p t held, may⟩
+    exact ⟨t, identified_iff.mpr ⟨known p t held, .inl held⟩, may⟩
   · intro b mem came m declared home
     have pending := initial b mem
     rw [← same] at pending
@@ -863,9 +880,9 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
     (reached : X → MachineState S → Prop) : Prop where
   /-- A stored packet has the identity that the run fixed for its id. -/
   known : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → fix.identity p = some t
-  /-- So has a packet that this call makes. -/
+  /-- So has a packet that this call makes, if it fits. -/
   made : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
-    ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → fix.identity p = some t
+    ∀ p t, reads.identity y p = some t → ¬Below image reads.counter s p → reads.fits t → fix.identity p = some t
   /-- A timer that the call releases is pending. The arm says which one it is. -/
   released : ∀ {x y s n a old out req} {r : TransitionResult S (descriptor n).kind}, reached x s →
     Call d image fix.marks reads.timers x y s n arm a old out → reads.timers y = req.toList →
@@ -958,9 +975,9 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     (marks : c.marks = (valuesOf reads image x₀ events log).marks) (arm : model.TransitionHandler) :
     InRun d image reads course (valuesOf reads image x₀ events log) arm body
       (Stage c d image clear reads course x₀ events log) where
-  known stage := stage.known
-  made stage call p t held new :=
-    stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new
+  known stage _ _ held := stage.identified held
+  made stage call p t held new fits :=
+    identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new, .inr fits⟩
   released stage call pushed request update := by
     rw [← marks] at call request update ⊢
     exact stage.released reuse nodes stop protocol.laws.ids call pushed request update

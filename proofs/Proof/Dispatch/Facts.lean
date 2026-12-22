@@ -130,10 +130,11 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 /-! ### What a call keeps of the senders -/
 
 /-- The transport of a sender, with the packet of its timers, the size of its packets
-    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
+    and its bytes in all. `lead` is the time that a stage message of a constant source
+    takes to its target. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
     is the congestion control that the flow selects. -/
 inductive Transport where
-  | constant (size : U64)
+  | constant (size lead : U64)
   | rate (size total : U64)
   | dcqcn (size total : U64)
   | tcp (dctcp : Bool) (mss total : U64)
@@ -144,7 +145,7 @@ inductive Transport where
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
   (g.flow, match g.kind with
-    | .Constant c => .constant c.packet_size_bytes
+    | .Constant c => .constant c.packet_size_bytes c.first_departure_ns
     | .Rate r => .rate r.packet_size_bytes r.total_bytes
     | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
@@ -273,8 +274,14 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   within : sent ≤ total
   all : done → total ≤ acked
 
+/-- **The timer of a selective pair runs while a packet is in flight**, if the pair has retries
+    left. Its timeout is positive. -/
+def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Prop :=
+  0 < r.rto_ns.val ∧
+    (s.exhausted = false → (s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val))
+
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
-    packets there. The others start each packet at a packet boundary. A RoCE or HPCC
+    packets there, and has a timer while one is in flight. The others start each packet at a packet boundary. A RoCE or HPCC
     sender that is done sends nothing, because it never goes below `snd_una`. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
@@ -292,7 +299,7 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
-          Counts (Idle g) s.high_ord.val s.una_ord.val total.val
+          Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
@@ -762,6 +769,10 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
 def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
   (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
 
+/-- What a pacing timer carries for later: data or a stage message, with a clear CE bit. -/
+def ForLater (u : Content) : Prop :=
+  u.2.ecn_marked = false ∧ (u.2.kind = .Data ∨ u.2.kind = .StageNotify)
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -784,7 +795,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
-  bare u := u.2.ecn_marked = false
+  bare := ForLater
   present {x p c} at' := by
     obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
     simp [stored]
