@@ -1,0 +1,4 @@
+scalar::TransitionState::host_dcqcn_pacing_timer
+scalar::TransitionState::host_rate_pacing_timer
+scalar::TransitionState::host_roce_pacing_timer
+scalar::TransitionState::tick_owner
