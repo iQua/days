@@ -683,9 +683,10 @@ handler bodies remains open.
      ACK or NACK, if there is one. The host keeps no selective receiver for
      the flow. The last two kinds share what an answer does to the host
      ([AnswerCase.lean](AnswerCase.lean)): its id is new, it joins the
-     queue, and it wakes the transmitter if the port is free. Not proved
-     yet for these two: that the state and the event fix the step, and that
-     it is the step of the protocol's specification.
+     queue, and it wakes the transmitter if the port is free.
+     [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and the
+     event fix both steps, and that they are those of the DCQCN and of the
+     RoCE specification (`dcqcn_data_spec`, `roce_data_spec`).
 
    **Not proved yet:** all other packets: data of TCP and HPCC, feedback
    of TCP and HPCC, selective RoCE, pause frames, credits and stage
@@ -724,6 +725,8 @@ handler bodies remains open.
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
    - `sized`, for the same two: a packet with a new id `fits`.
+   - `roce_data_spec` needs a valid receiver before the call
+     (`validReceiverState`). The run does not supply this yet.
 
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC

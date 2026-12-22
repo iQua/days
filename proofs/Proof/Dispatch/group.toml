@@ -54,6 +54,7 @@ imports = [
   "Proof.Dispatch.PlainArrival",
   "Proof.Dispatch.DcqcnData",
   "Proof.Dispatch.RoceData",
+  "Proof.Dispatch.ReceiverLaws",
   "Proof.Dispatch.TcpPlan",
 ]
 checks = [
@@ -409,6 +410,10 @@ results = [
   "DispatchProof.HostArm.cnp_once",
   "DispatchProof.HostArm.dcqcn_data",
   "DispatchProof.HostArm.roce_data",
+  "DispatchProof.HostArm.dcqcn_data_once",
+  "DispatchProof.HostArm.dcqcn_data_spec",
+  "DispatchProof.HostArm.roce_data_once",
+  "DispatchProof.HostArm.roce_data_spec",
   "DispatchProof.HostArm.once",
   "DispatchProof.HostArm.Reacts.spec",
   "DispatchProof.Model.Joins.effects",
