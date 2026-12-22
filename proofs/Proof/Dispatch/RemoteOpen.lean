@@ -1,11 +1,11 @@
 import Proof.Dispatch.Mapped
 import Proof.Dispatch.HostReplies
+import Proof.Dispatch.StageCourse
 
 /-! # The remote arrival at a host in the assembly
 
-`remote_arrival` gives `Open.remoteArrival` from the proved packet kinds (`Kind`). `rest`
-is the step of the packet kinds that have no case yet, and `Remote` lists what the arm
-still needs. -/
+`remote_arrival` gives `Open.remoteArrival` from the packet kinds (`Kind`). `Remote` lists what
+the arm still needs. -/
 
 namespace DispatchProof.Assembly
 
@@ -15,21 +15,16 @@ open Model Completion SwitchArm HostArm
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selected}
 
 /-- The step of the arm in this run. -/
-noncomputable def Setting.replies (r : Setting HeapT M A Y) (rest : Replies (Role HostArm.Kept)) : Replies (Role HostArm.Kept) :=
-  hostReplies r.HPCC r.values.content r.values.carried rest
+noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role HostArm.Kept) :=
+  hostReplies r.HPCC r.values.content r.values.carried
 
 /-- **What `host_remote_arrival` still needs.** `plain` says for which runs the arm is proved. -/
-structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) : Prop where
+structure Remote (r : Setting HeapT M A Y) : Prop where
   plain : First r
   calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY)
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
-  /-- The token of a queue pair is no packet for later, for RoCE and for HPCC. -/
-  tokens : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Roce q →
-    ¬Deferred (r.image.packetIdentity q.pacing_timer_payload.val).kind
-  hpcc_tokens : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ q, g.kind = .Hpcc q →
-    ¬Deferred (r.image.packetIdentity q.pacing_timer_payload.val).kind
   /-- No flow of the run is a stage of a collective. -/
   unstaged : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ o ∈ h.stages.val, o = none
   bounded : Bounded r.net r.fits
@@ -44,10 +39,6 @@ structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) :
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
-  others : Remaining r.HPCC r.values.content rest
-  /-- The packets of a kind without a case. -/
-  left : InRun r.d r.image r.facts r.course r.values .HostRemoteArrival (Answers r.image (r.replies rest)) r.During →
-    HandlesCase m.buffer r.image (Answers r.image (r.replies rest)) r.values.marks .HostRemoteArrival (Leftover r.HPCC)
 
 /-- The senders of one host have different flows. -/
 theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.SimulationImage} (one : OneSender net) :
@@ -60,19 +51,22 @@ theorem _root_.DispatchProof.HostArm.OneSender.lone {net : RustTime.image.Simula
   exact Nat.ne_of_lt less (one at' at' (List.getElem?_eq_getElem inside) (List.getElem?_eq_getElem inside') eq).2
 
 /-- **The arm of a remote arrival at a host**, for `Open.remoteArrival`. -/
-theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : Replies (Role HostArm.Kept)}
+theorem remote_arrival {m : Machine r selected} {choice : Choice Rows}
     (given : Accepted r) (listed : Listed r.image r.values.identity)
-    {t : Tables r.d r.image} (mapped : Mapped r t) (o : Remote m rest) :
-    Proves m choice .HostRemoteArrival (Answers r.image (r.replies rest)) := by
-  have once : ∀ {k input a plan plan' timer timer'}, r.replies rest k input a plan timer →
-      r.replies rest k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once o.others
+    {t : Tables r.d r.image} (mapped : Mapped r t) (tcpless : r.Tcpless) (o : Remote r) :
+    Proves m choice .HostRemoteArrival (Answers r.image (r.replies)) := by
+  have once : ∀ {k input a plan plan' timer timer'}, r.replies k input a plan timer →
+      r.replies k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once
   refine ⟨Answers.protocol m.ids m.oracle, Answers.lawful once, fun run => ?_⟩
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
-  have fits : Fits r.image r.net r.During := ⟨given.arenas, o.tokens, o.hpcc_tokens, OneSender.lone given.one, o.unstaged⟩
+  have fits : Fits r.image r.net r.During := ⟨given.arenas,
+    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
+    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenOf, fixedOf, kind]),
+    OneSender.lone given.one, o.unstaged⟩
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
-      r.replies rest .host input a plan timer := fun i _ _ _ _ does => .inl ⟨i, does⟩
-  have each : ∀ i : Kind, HandlesCase m.buffer r.image (Answers r.image (r.replies rest)) r.values.marks .HostRemoteArrival
+      r.replies .host input a plan timer := fun i _ _ _ _ does => ⟨i, does⟩
+  have each : ∀ i : Kind, HandlesCase m.buffer r.image (Answers r.image (r.replies)) r.values.marks .HostRemoteArrival
       (i.case r.HPCC) := by
     intro i x shown before n h a old children slot
     cases i with
@@ -113,7 +107,13 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits o.bounded m.buffer rfl rfl this case
+    | pause => exact pause_frame m.owned m.ids m.distinct o.calls listed (includes .pause) run fits given.steady m.buffer rfl rfl
+    | credit => exact credit_return m.owned m.ids m.distinct o.calls listed (includes .credit) run fits given.steady m.buffer rfl rfl
+    | notice =>
+      exact stage_notice m.owned m.ids m.distinct o.calls given.count given.small listed given.steady given.one
+        (fun there => mapped.opener listed (still there)) o.sized (includes .notice) run
+        (fun there => given.filled (still there)) m.buffer rfl rfl
   intro x shown before n h a old children slot
-  exact arrivals o.calls m.buffer each (o.left run)
+  exact arrivals o.calls m.buffer each (mapped.still listed run) (fun there mem => tcpless there mem)
 
 end DispatchProof.Assembly

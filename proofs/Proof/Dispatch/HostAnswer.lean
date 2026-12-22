@@ -17,7 +17,7 @@ variable {sentBits : SentBits} {x y : Rust} {R N : Row Kept} {seq : U64}
 
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows
     `Seats.shown`. New here are an echo, which may carry the event's bit, and the
-    released timer `req`. `timed` comes from the run (`InRun.released`). No packet of the call arrives here later. -/
+    released timer `req`. `timed` comes from the run (`InRun.released`). No row is the arrival of a new packet at its source: a later packet comes with a timer. -/
 theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Role Kept)}
     {good : SwitchArm.Kept → Prop} {marks : Mark} {course : Course} {reached : Reached Kept}
     {h : model.TransitionHandler} {a : Raw} {children blank : Children} {last : U64} {rows : List Recorded}
@@ -35,7 +35,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) before.pending)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (role : handler h = (.host, kind a.kind)) (event : EventMarkValid image (wire a (marks a)))
-    (remote : a.kind = .RemoteArrival) (stays : plan.join.stays = false) (soon : plan.join.later = [])
+    (remote : a.kind = .RemoteArrival) (stays : plan.join.stays = false) (soon : ∀ r ∈ rows, r.event.kind ≠ .PacketArrival)
     (order : plan.join.queue.Perm (R.queue ++ plan.join.own a ++ plan.join.fresh))
     (grows : R.rest.payloads ≤ N.rest.payloads) (new : (plan.join.fresh ++ plan.join.later).Nodup)
     (counted : ∀ p ∈ plan.join.fresh ++ plan.join.later, p % image.nodes.length = id ∧
@@ -126,7 +126,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · rw [is] at k; cases k
-      · rw [soon] at later; cases later) starts (by simp [stays]) (.none own) after
+      · exact absurd is (soon r inside)) starts (by simp [stays]) (.none own) after
     wires.symm still paths renewed flag form ledger shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
@@ -161,7 +161,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
     · exact quiet _ (by simp [k]) (by simp [k]) (by simp [k])
-    · rw [soon] at brings; cases brings
+    · exact absurd k (soon row inside)
   refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
   · rw [held]
     exact timers

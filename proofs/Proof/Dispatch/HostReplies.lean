@@ -1,7 +1,11 @@
 import Proof.Dispatch.ArrivalLaws
+import Proof.Bisect
+import Proof.Dispatch.CreditLaws
 import Proof.Dispatch.HpccLaws
+import Proof.Dispatch.PauseLaws
 import Proof.Dispatch.ReceiverLaws
 import Proof.Dispatch.SelectiveLaws
+import Proof.Dispatch.StageLaws
 import Proof.Dispatch.TcpAckArrival
 
 /-! # The packet kinds of `host_remote_arrival` together
@@ -9,10 +13,9 @@ import Proof.Dispatch.TcpAckArrival
 Each packet kind has its own step (`…Replies`) and its own theorem (`HandlesCase`). The
 arm needs one step for all of them. `hostReplies` is that step. The packet that the run
 brings and the state of the host choose the kind (`Kind.takes`), so the step stays a
-function (`hostReplies_once`). `arrivals` makes the arm from its cases.
-
-`rest` is the step of the packet kinds that have no case yet. It goes away with the last
-of them. -/
+function (`hostReplies_once`). Every packet has a kind (`Kind.every`), except the token of a
+timer and a stage message at a host with a TCP stage. No token arrives, because it has no
+course. `arrivals` makes the arm from its cases. -/
 
 namespace DispatchProof.HostArm
 
@@ -24,10 +27,10 @@ variable {sentBits : SentBits} {HPCC : Bool}
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- The packet kinds of `host_remote_arrival` that have a case. -/
+/-- The packet kinds of `host_remote_arrival`. -/
 inductive Kind
   | plain | dcqcn | tcpData | tcpAck | roceData | plainFeedback | cnp | roceFeedback | selectiveData | selectiveFeedback
-  | hpccData | hpccFeedback
+  | hpccData | hpccFeedback | pause | credit | notice
 
 /-- The step of each kind. HPCC packets have their own step only in a run with HPCC. -/
 def Kind.replies (HPCC : Bool) (sent : Sent) (carried : Carried) : Kind → Replies (Role Kept)
@@ -43,6 +46,9 @@ def Kind.replies (HPCC : Bool) (sent : Sent) (carried : Carried) : Kind → Repl
   | .selectiveFeedback => selectiveReplies sent
   | .hpccData => fun k input a plan timer => HPCC = true ∧ hpccDataReplies sent carried k input a plan timer
   | .hpccFeedback => fun k input a plan timer => HPCC = true ∧ hpccReplies sent carried k input a plan timer
+  | .pause => pauseReplies sent
+  | .credit => creditReplies sent
+  | .notice => noticeReplies sent
 
 /-- **Which packet is of this kind**, at a host in this state. -/
 def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → RustTime.image.HostState → Prop
@@ -60,6 +66,9 @@ def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → Rust
   | .selectiveFeedback, p, s => (∃ said : SelectiveSaid, p.kind = said.kind) ∧ s.roce_selective ≠ none
   | .hpccData, p, _ => HPCC = true ∧ ∃ header, p.kind = .HpccData header
   | .hpccFeedback, p, _ => HPCC = true ∧ ∃ header nack, HpccSays p.kind header nack
+  | .pause, p, _ => ∃ header, p.kind = .Pfc header
+  | .credit, p, _ => ∃ header, p.kind = .CreditReturn header
+  | .notice, p, s => p.kind = .StageNotify ∧ NoTcpStage s
 
 /-- A packet is of one kind only. -/
 theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : RustTime.image.HostState}
@@ -131,6 +140,9 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     exact ⟨p, came, ⟨said, kind⟩, reacts.has⟩
   | hpccData => obtain ⟨on, p, header, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, kind⟩
   | hpccFeedback => obtain ⟨on, p, header, nack, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, on, header, nack, kind⟩
+  | pause => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
+  | credit => obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
+  | notice => obtain ⟨p, _, _, _, _, _, _, came, kind, plain, _⟩ := does; exact ⟨p, came, kind, plain⟩
 
 /-- The state and the event fix the step of each kind. -/
 theorem Kind.once {sent : Sent} {carried : Carried} (i : Kind) {k input a plan plan' timer timer'}
@@ -148,51 +160,32 @@ theorem Kind.once {sent : Sent} {carried : Carried} (i : Kind) {k input a plan p
   | selectiveFeedback => exact selective_feedback_once one two
   | hpccData => exact hpcc_data_once one.2 two.2
   | hpccFeedback => exact hpcc_feedback_once one.2 two.2
+  | pause => exact pause_once one two
+  | credit => exact credit_once one two
+  | notice => exact notice_once two one
 
 theorem Kind.host {sent : Sent} {carried : Carried} {i : Kind} {input a plan timer} :
     ¬i.replies HPCC sent carried .switch input a plan timer := by
   cases i <;> first | exact id | exact And.right
 
-/-- **What an arriving packet does to a host**: the step of its kind. `rest` is the step of
-    the kinds that have no case yet. -/
-def hostReplies (HPCC : Bool) (sent : Sent) (carried : Carried) (rest : Replies (Role Kept)) : Replies (Role Kept) :=
-    fun k input a plan timer => (∃ i : Kind, i.replies HPCC sent carried k input a plan timer) ∨ rest k input a plan timer
-
-/-- What the step of the other kinds owes: it is a function, and it takes no packet of a kind
-    that has a case. -/
-structure Remaining (HPCC : Bool) (sent : Sent) (rest : Replies (Role Kept)) : Prop where
-  once : ∀ {k input a plan plan' timer timer'}, rest k input a plan timer → rest k input a plan' timer' →
-    plan = plan' ∧ timer = timer'
-  apart : ∀ {input a plan timer}, rest .host input a plan timer →
-    ∃ p, Brings sent a p ∧ ∀ i : Kind, ¬i.takes HPCC p input.privateState.rest.state
+/-- **What an arriving packet does to a host**: the step of its kind. -/
+def hostReplies (HPCC : Bool) (sent : Sent) (carried : Carried) : Replies (Role Kept) :=
+    fun k input a plan timer => ∃ i : Kind, i.replies HPCC sent carried k input a plan timer
 
 /-- **The state and the event fix the step of the arm.** -/
-theorem hostReplies_once {sent : Sent} {carried : Carried} {rest : Replies (Role Kept)} (others : Remaining HPCC sent rest)
-    {k input a plan plan' timer timer'} (one : hostReplies HPCC sent carried rest k input a plan timer)
-    (two : hostReplies HPCC sent carried rest k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem hostReplies_once {sent : Sent} {carried : Carried} {k input a plan plan' timer timer'}
+    (one : hostReplies HPCC sent carried k input a plan timer) (two : hostReplies HPCC sent carried k input a plan' timer') :
+    plan = plan' ∧ timer = timer' := by
+  obtain ⟨i, one⟩ := one
+  obtain ⟨j, two⟩ := two
   cases k with
-  | switch =>
-    rcases one with ⟨i, one⟩ | one
-    · exact absurd one Kind.host
-    · rcases two with ⟨i, two⟩ | two
-      · exact absurd two Kind.host
-      · exact others.once one two
+  | switch => exact absurd one Kind.host
   | host =>
-  rcases one with ⟨i, one⟩ | one <;> rcases two with ⟨j, two⟩ | two
-  · obtain ⟨p, came, takes⟩ := Kind.brings one
+    obtain ⟨p, came, takes⟩ := Kind.brings one
     obtain ⟨q, came2, takes2⟩ := Kind.brings two
     obtain rfl := came.once came2
     obtain rfl := Kind.takes_once takes takes2
     exact i.once one two
-  · obtain ⟨p, came, takes⟩ := Kind.brings one
-    obtain ⟨q, came2, none'⟩ := others.apart two
-    obtain rfl := came.once came2
-    exact absurd takes (none' i)
-  · obtain ⟨p, came, takes⟩ := Kind.brings two
-    obtain ⟨q, came2, none'⟩ := others.apart one
-    obtain rfl := came.once came2
-    exact absurd takes (none' j)
-  · exact others.once one two
 
 /-- The event brings a packet of this kind. The cases of the arm use these predicates. -/
 def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor → Raw → Prop
@@ -208,11 +201,107 @@ def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor �
   | .selectiveFeedback => SelectiveFeedback
   | .hpccData => fun x n a => HPCC = true ∧ HpccData x n a
   | .hpccFeedback => fun x n a => HPCC = true ∧ HpccFeedback x n a
+  | .pause => Pauses
+  | .credit => Repays
+  | .notice => Notifies
 
-/-- The event brings a packet of a kind that has no case yet. -/
-def Leftover (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
-  ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
-    ∀ i : Kind, ¬i.takes HPCC e.descriptor s
+/-- **The search of a flow in a table returns.** -/
+theorem position_total {T : Type} {inst : scalar.OfFlow T} (reads : ∀ t, ∃ f, inst.flow t = ok f) (items : Slice T)
+    (flow : event.FlowId) : ∃ found, scalar.flow_position inst items flow = ok found ∧
+      ∀ p, found = some p → p.val < items.val.length := by
+  have loop : ∀ n : Nat, ∀ low high : Usize, high.val - low.val = n → low.val ≤ high.val → high.val ≤ items.val.length →
+      ∃ l : Usize, scalar.flow_position_loop inst items flow low high = ok (flow, l) ∧ l.val ≤ items.val.length := by
+    intro n
+    induction n using Nat.strong_induction_on with
+    | _ n ih =>
+    intro low high size order inside
+    rw [scalar.flow_position_loop]
+    by_cases more : low < high
+    · obtain ⟨d, half, mid, next, sub, div, add, inc, least, most, after⟩ := Protocols.midpoint (lo := low) (hi := high) more
+      obtain ⟨t, at', _⟩ := Protocols.success (Slice.index_usize_spec items mid (by scalar_tac))
+      obtain ⟨f, is⟩ := reads t
+      simp only [more, ite_true, sub, div, add, at', is, bind_ok, bind_tc_ok]
+      split
+      · simp only [inc, bind_ok, bind_tc_ok]
+        exact ih _ (by omega) next high rfl (by omega) inside
+      · exact ih _ (by omega) low mid rfl least (by omega)
+    · simp only [more, ite_false]
+      exact ⟨low, rfl, by omega⟩
+  obtain ⟨l, run, bounded⟩ := loop _ 0#usize (Slice.len items) rfl (by simp) (by simp)
+  unfold scalar.flow_position
+  simp only [run, bind_ok, bind_tc_ok, uncurry]
+  by_cases more : l < Slice.len items
+  · obtain ⟨t, at', _⟩ := Protocols.success (Slice.index_usize_spec items l (by simpa using more))
+    obtain ⟨f, is⟩ := reads t
+    simp only [more, ite_true, at', is, bind_ok, bind_tc_ok, event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
+    by_cases same : f = flow
+    · refine ⟨some l, by simp [same], fun p is => ?_⟩
+      cases is; simpa using more
+    · exact ⟨none, by simp [same], by simp⟩
+  · exact ⟨none, by simp only [more, ite_false], by simp⟩
+
+/-- **Every packet has a kind**, except the token of a timer and a stage message at a host with
+    a TCP stage. -/
+theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : RustTime.image.HostState) :
+    (∃ i : Kind, i.takes HPCC p s) ∨ kindOf p.kind = .rocePacingTimer ∨ p.kind = .StageNotify ∧ ¬NoTcpStage s := by
+  cases kind : p.kind with
+  | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer => exact .inr (.inl rfl)
+  | StageNotify =>
+    by_cases plain : NoTcpStage s
+    · exact .inl ⟨.notice, kind, plain⟩
+    · exact .inr (.inr ⟨rfl, plain⟩)
+  | Data =>
+    refine .inl ?_
+    cases has : s.dcqcn_receivers with
+    | none => exact ⟨.plain, by rw [kind]; trivial, fun _ rs is => by rw [has] at is; cases is⟩
+    | some rs =>
+      obtain ⟨found, run, _⟩ := position_total (inst := image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow)
+        (fun t => ⟨t.flow, rfl⟩) rs p.flow
+      cases found with
+      | none => exact ⟨.plain, by rw [kind]; trivial, fun _ rs' is => by rw [has] at is; cases is; exact run⟩
+      | some position => exact ⟨.dcqcn, kind, rs, position, has, run⟩
+  | RoceData header =>
+    refine .inl ?_
+    cases has : s.roce_selective with
+    | none => exact ⟨.roceData, ⟨header, kind⟩, fun sel is => by rw [has] at is; cases is⟩
+    | some sel =>
+      obtain ⟨found, run, inside⟩ := position_total
+        (inst := roce_selective.RoceSelectiveReceiverState.Insts.Days_executorScalarOfFlow)
+        (fun t => ⟨t.flow, rfl⟩) sel.receivers p.flow
+      cases found with
+      | none => exact ⟨.roceData, ⟨header, kind⟩, fun sel' is => by rw [has] at is; cases is; exact run⟩
+      | some position =>
+        exact ⟨.selectiveData, ⟨header, kind⟩, sel, position, _, has, run, List.getElem?_eq_getElem (inside _ rfl)⟩
+  | TcpData header => exact .inl ⟨.tcpData, header, kind⟩
+  | TcpAck header => exact .inl ⟨.tcpAck, header, kind⟩
+  | DcqcnCnp header => exact .inl ⟨.cnp, header, kind⟩
+  | Pfc header => exact .inl ⟨.pause, header, kind⟩
+  | CreditReturn header => exact .inl ⟨.credit, header, kind⟩
+  | RoceAck header => exact .inl ⟨.roceFeedback, header, false, kind⟩
+  | RoceNack header => exact .inl ⟨.roceFeedback, header, true, kind⟩
+  | SwiftData header => exact .inl ⟨.plain, by rw [kind]; trivial, fun data => by rw [kind] at data; cases data⟩
+  | Feedback | SwiftAck header | SwiftNack header | SwiftResourceNack header =>
+    exact .inl ⟨.plainFeedback, by change Tallied HPCC _ p.kind; rw [kind]; trivial⟩
+  | RoceSelectiveAck header =>
+    cases has : s.roce_selective with
+    | none => exact .inl ⟨.plainFeedback, by change Tallied HPCC _ p.kind; rw [kind, has]; rfl⟩
+    | some sel => exact .inl ⟨.selectiveFeedback, ⟨.ack header, kind⟩, by simp [has]⟩
+  | RoceSelectiveNack header =>
+    cases has : s.roce_selective with
+    | none => exact .inl ⟨.plainFeedback, by change Tallied HPCC _ p.kind; rw [kind, has]; rfl⟩
+    | some sel => exact .inl ⟨.selectiveFeedback, ⟨.nack header, kind⟩, by simp [has]⟩
+  | HpccData header =>
+    cases HPCC with
+    | false => exact .inl ⟨.plain, by rw [kind]; rfl, fun data => by rw [kind] at data; cases data⟩
+    | true => exact .inl ⟨.hpccData, rfl, header, kind⟩
+  | HpccAck header =>
+    cases HPCC with
+    | false => exact .inl ⟨.plainFeedback, by change Tallied false _ p.kind; rw [kind]; rfl⟩
+    | true => exact .inl ⟨.hpccFeedback, rfl, header, false, kind⟩
+  | HpccNack header =>
+    cases HPCC with
+    | false => exact .inl ⟨.plainFeedback, by change Tallied false _ p.kind; rw [kind]; rfl⟩
+    | true => exact .inl ⟨.hpccFeedback, rfl, header, true, kind⟩
 
 theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {s : RustTime.image.HostState}
@@ -233,6 +322,9 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
   | selectiveFeedback => obtain ⟨⟨said, kind⟩, has⟩ := takes; exact ⟨e, said, s, stored, kind, host, has⟩
   | hpccData => obtain ⟨on, header, kind⟩ := takes; exact ⟨on, e, header, stored, kind⟩
   | hpccFeedback => obtain ⟨on, header, nack, kind⟩ := takes; exact ⟨on, e, header, nack, stored, kind⟩
+  | pause => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
+  | credit => obtain ⟨header, kind⟩ := takes; exact ⟨e, header, stored, kind⟩
+  | notice => exact ⟨e, s, stored, host, takes.1, takes.2⟩
 
 /-- A successful arrival finds its packet. -/
 theorem arrival_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
@@ -245,13 +337,16 @@ theorem arrival_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
   | Err e => simp at run
   | Ok p => obtain ⟨e, stored, _⟩ := packet_read store read; exact ⟨e, stored⟩
 
-/-- **The arm from its cases.** -/
+/-- **The arm from its cases.** `tokens` says that the token of a timer goes nowhere, and
+    `tcpless` that no stage has a TCP sender. -/
 theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} {marks : Mark} {body : Body (family (Role Kept))}
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (each : ∀ i : Kind, HandlesCase buf image body marks .HostRemoteArrival (i.case HPCC))
-    (left : HandlesCase buf image body marks .HostRemoteArrival (Leftover HPCC)) :
+    (tokens : ∀ {x s} {p : Nat} {e}, reached x s → packets x p = some e → kindOf e.descriptor.kind = .rocePacingTimer →
+      course p = [])
+    (tcpless : ∀ {x s h}, reached x s → h ∈ states x.hosts → NoTcpStage h) :
     HandlesAt buf image body marks .HostRemoteArrival := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
@@ -272,9 +367,12 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {
     | none =>
       have gone : (hosts sentBits x)[n.state_slot.val]? = none := by rw [hosts, List.getElem?_mapIdx, here]; rfl
       exact absurd ((List.getElem?_map ..).trans (congrArg (Option.map _) gone)) some'
-  by_cases takes : ∃ i : Kind, i.takes HPCC e.descriptor s
-  · obtain ⟨i, takes⟩ := takes
-    exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran
-  · exact left rfl ⟨e, s, stored, host, not_exists.mp takes⟩ sync wf live mem owner role call read ran
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  rcases Kind.every HPCC e.descriptor s with ⟨i, takes⟩ | token | ⟨_, staged⟩
+  · exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran
+  · have on := (sync.valid.2.2.2.2.2.1.flying _ live.1 (.inl (congrArg EventProof.kind (arrives role)))).1
+    rw [show course _ = [] from tokens there stored token] at on
+    cases on
+  · exact absurd (tcpless there (List.mem_of_getElem? host)) staged
 
 end DispatchProof.HostArm
