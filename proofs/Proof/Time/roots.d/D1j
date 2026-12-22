@@ -17,3 +17,4 @@ validate::structure::state_slots
 validate::senders::timer_token
 validate::packet_route
 validate::packet_terminal
+validate::hpcc::packet

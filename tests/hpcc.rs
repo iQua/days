@@ -880,6 +880,35 @@ int_bytes_per_hop = 8
             "flow FlowId(0) HPCC has an invalid HpccPacingTimer token packet"
         );
     }
+
+    // 2f. A reply names a packet boundary that the receiver has reached.
+    let mut bad_reply = (1..60)
+        .map(|step| run_scalar(&quiet_img, Some(step * 1000)).expect("the prefix runs"))
+        .map(|cut| checkpoint_from(&quiet_img, &cut))
+        .find(|image| {
+            image.initial_packets.iter().any(
+                |packet| matches!(packet.kind, PacketKind::HpccAck(header) if header.acknowledgment > 1),
+            )
+        })
+        .expect("a reply is in flight at some cut");
+    validate(&bad_reply, Backend::Scalar).expect("the cut validates");
+    let (id, header) = bad_reply
+        .initial_packets
+        .iter_mut()
+        .find_map(|packet| match &mut packet.kind {
+            PacketKind::HpccAck(header) if header.acknowledgment > 1 => Some((packet.id, header)),
+            _ => None,
+        })
+        .expect("the reply");
+    header.acknowledgment -= 1;
+    assert_eq!(
+        validate(&bad_reply, Backend::Scalar)
+            .expect_err("a reply between two boundaries must be refused")
+            .to_string(),
+        format!(
+            "HPCC feedback packet {id:?} of flow FlowId(0) violates frontier/wire-size invariants"
+        )
+    );
 }
 
 /// HPCC runs over Go-Back-N. One queue pair cannot combine it with selective recovery, and one

@@ -4,7 +4,9 @@
 use crate::hpcc::{
     self, HpccConfig, HpccGenerator, HpccHistoryEntry, HpccPacketInt, HpccSenderHistory,
 };
-use crate::{FlowGeneratorState, GeneratorStatus, PayloadId, RoceReceiverState};
+use crate::{
+    FlowGeneratorState, GeneratorStatus, PacketDescriptor, PacketKind, PayloadId, RoceReceiverState,
+};
 
 /// Validate immutable HPCC configuration and route-derived wire overhead / pacing interval.
 #[allow(clippy::too_many_arguments)]
@@ -237,4 +239,49 @@ pub(crate) fn live_int_matches(
         i += 1;
     }
     false
+}
+
+/// What is wrong with a resident HPCC packet.
+pub(super) enum PacketRefusal {
+    Data,
+    Reply,
+    NoReceiver,
+}
+
+/// A resident data packet carries one packet of its flow's bytes. A reply names a packet boundary
+/// that the receiver has reached. `peer` gives the receiver's frontier and reply size.
+pub(super) fn packet(
+    packet: &PacketDescriptor,
+    sender: &HpccGenerator,
+    peer: impl FnOnce() -> Option<(u64, u64)>,
+) -> Result<(), PacketRefusal> {
+    let (mtu, total) = (sender.pacer.mtu_bytes, sender.pacer.total_bytes);
+    match packet.kind {
+        PacketKind::HpccData(header) => {
+            let payload = u64::from(header.payload_bytes);
+            if payload == 0
+                || header.psn >= total
+                || !header.psn.is_multiple_of(mtu)
+                || payload != hpcc::packet_payload_bytes(mtu, total, header.psn)
+            {
+                return Err(PacketRefusal::Data);
+            }
+            match payload.checked_add(sender.int_wire_bytes) {
+                Some(wire) if wire == packet.size_bytes => {}
+                _ => return Err(PacketRefusal::Data),
+            }
+        }
+        PacketKind::HpccAck(header) | PacketKind::HpccNack(header) => {
+            let (expected, size) = peer().ok_or(PacketRefusal::NoReceiver)?;
+            if !super::roce_boundary(header.acknowledgment, mtu, total)
+                || header.acknowledgment > expected
+                || packet.size_bytes != size
+                || u64::from(header.acknowledged_bytes) > mtu
+            {
+                return Err(PacketRefusal::Reply);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

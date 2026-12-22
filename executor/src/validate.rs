@@ -7600,51 +7600,35 @@ fn validate_hpcc_state(
     // 4. Validate every resident HPCC packet descriptor.
     for p in &image.initial_packets {
         match p.kind {
-            PacketKind::HpccData(header) => {
+            PacketKind::HpccData(_) | PacketKind::HpccAck(_) | PacketKind::HpccNack(_) => {
+                let data = p.kind.is_data();
                 let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
+                    let what = if data { "HpccData" } else { "HPCC feedback" };
                     ValidationError::new(format!(
-                        "HpccData packet {:?} belongs to non-HPCC flow {:?}",
+                        "{what} packet {:?} belongs to non-HPCC flow {:?}",
                         p.id, p.flow
                     ))
                 })?;
-                let payload = u64::from(header.payload_bytes);
-                let expected_payload = crate::hpcc::packet_payload_bytes(
-                    sender.pacer.mtu_bytes,
-                    sender.pacer.total_bytes,
-                    header.psn,
-                );
-                if payload == 0
-                    || header.psn >= sender.pacer.total_bytes
-                    || !header.psn.is_multiple_of(sender.pacer.mtu_bytes)
-                    || payload != expected_payload
-                    || payload.checked_add(sender.int_wire_bytes) != Some(p.size_bytes)
-                {
-                    return Err(ValidationError::new(format!(
-                        "HpccData packet {:?} of flow {:?} violates PSN/wire-size invariants",
-                        p.id, p.flow
-                    )));
-                }
-            }
-            PacketKind::HpccAck(header) | PacketKind::HpccNack(header) => {
-                let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "HPCC feedback packet {:?} belongs to non-HPCC flow {:?}",
-                        p.id, p.flow
-                    ))
+                hpcc::packet(p, &sender, || {
+                    let flow = flow(image, p.flow).expect("validated flow");
+                    roce_receiver(image, flow)
+                        .map(|receiver| (receiver.expected_psn, receiver.ack_size_bytes))
+                })
+                .map_err(|refusal| {
+                    ValidationError::new(match refusal {
+                        hpcc::PacketRefusal::Data => format!(
+                            "HpccData packet {:?} of flow {:?} violates PSN/wire-size invariants",
+                            p.id, p.flow
+                        ),
+                        hpcc::PacketRefusal::Reply => format!(
+                            "HPCC feedback packet {:?} of flow {:?} violates frontier/wire-size invariants",
+                            p.id, p.flow
+                        ),
+                        hpcc::PacketRefusal::NoReceiver => {
+                            format!("HPCC feedback packet {:?} has no receiver", p.id)
+                        }
+                    })
                 })?;
-                let f = flow(image, p.flow).expect("validated flow");
-                let receiver = roce_receiver(image, f).ok_or_else(|| {
-                    ValidationError::new(format!("HPCC feedback packet {:?} has no receiver", p.id))
-                })?;
-                if header.acknowledgment > receiver.expected_psn
-                    || p.size_bytes != receiver.ack_size_bytes
-                    || u64::from(header.acknowledged_bytes) > sender.pacer.mtu_bytes
-                {
-                    return Err(ValidationError::new(format!(
-                        "HPCC feedback packet {:?} of flow {:?} violates frontier/wire-size invariants",
-                        p.id, p.flow
-                    )));
-                }
             }
             PacketKind::HpccPacingTimer => {
                 let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
