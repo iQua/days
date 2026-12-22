@@ -305,5 +305,6 @@ results = [
   "DispatchProof.SourceTick.entered",
   "DispatchProof.SourceTick.retired",
   "DispatchProof.SourceTick.stored_tick",
+  "DispatchProof.SourceTick.roce_stored",
   "DispatchProof.Model.Completes.travels",
 ]
