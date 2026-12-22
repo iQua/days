@@ -115,6 +115,17 @@ theorem graph_observations {body : Body S}
   rintro n e input r ⟨a, m, b, rfl, ret⟩
   exact keys ret.called
 
+/-- F4's three premises, per call. -/
+theorem graph_decided {image : SimulationImage S} {body : Body S}
+    (decided : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
+      Decided image n (wire a mark) input r) :
+    ActualServiceStartDiscipline (graph body) ∧ ServiceDecisionTraceComplete (graph body) ∧
+      ServiceDecisionEmissionsMatch image (graph body) := by
+  refine ⟨?_, ?_, ?_⟩ <;> rintro n e input r ⟨a, m, b, rfl, ret⟩
+  · exact (decided ret.called).once
+  · exact (decided ret.called).complete
+  · exact (decided ret.called).carried
+
 /-- F1's premise on channels, per call. The channels of a call do not
     depend on the machine, so its effects in any one machine suffice. -/
 theorem graph_certified {image : SimulationImage S} {body : Body S} (machine : MachineState S)
