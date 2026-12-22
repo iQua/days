@@ -1,4 +1,4 @@
-import Proof.Dispatch.Accepted
+import Proof.Dispatch.Mapped
 import Proof.Dispatch.TcpTimeoutArm
 
 /-! # The host timeout in the assembly
@@ -25,10 +25,6 @@ structure Timing (r : Setting HeapT M A Y) : Prop where
   /-- A live timeout keeps what the run says of its queue pair. -/
   spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
     g.flow = flow → Counted sel g → Spares sel g new
-  /-- Data of a flow passes the host of the flow's sender. -/
-  starts : ∀ {x s h} {m : NodeDescriptor} {p f}, r.During x s → m ∈ r.image.nodes → m.kind = .host →
-    (states x.hosts)[m.stateSlot]? = some h → r.values.identity p = some f → f.kind = .data →
-    TcpTimeout.sends h f.flow = true → m.id ∈ r.course p
   /-- A new packet has a size that the validator's channel check covers. -/
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRetransmissionTimeout a old out →
@@ -36,7 +32,8 @@ structure Timing (r : Setting HeapT M A Y) : Prop where
 
 /-- **The arm of the host timeout**, for `Open.timeout`. -/
 theorem retransmission {m : Machine r selected} {choice : Choice Rows} (s : MachineState Rows)
-    (given : Accepted r) (listed : Listed r.image r.values.identity) (o : Timing r) :
+    (given : Accepted r) (listed : Listed r.image r.values.identity) 
+    {t : Tables r.d r.image} (mapped : Mapped r t) (o : Timing r) :
     Proves m choice .HostRetransmissionTimeout (Timeout r.image) := by
   refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (host_timeouts_lawful s)
     fun run => ?_
@@ -46,6 +43,7 @@ theorem retransmission {m : Machine r selected} {choice : Choice Rows} (s : Mach
   rw [facts] at run sized
   exact host_timeouts m.owned m.ids m.oracle m.distinct given.count o.calls o.tokens listed o.spares
     (fun there => o.plain.tabled (still there)) given.one
-    given.small (fun there => given.filled (still there)) o.starts sized run m.buffer rfl rfl
+    given.small (fun there => given.filled (still there))
+    (fun there => mapped.sender listed (still there)) sized run m.buffer rfl rfl
 
 end DispatchProof.Assembly

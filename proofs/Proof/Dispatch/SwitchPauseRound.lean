@@ -792,7 +792,7 @@ theorem paused_arm {A Y : Type} {d : Driver A Rust Y}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity)) (listed : Listed image fix.identity)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known reached)) (listed : Listed image fix.identity)
     (controls : Controls image net course fits)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) (controlled (pathsOf fix.chosen)) other)) reached)

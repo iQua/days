@@ -297,7 +297,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     (starts : Starts policy good)
     (frames : Frames image net course fits policy good)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity))
+    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) policy other)) reached)
@@ -632,9 +632,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     rw [onNet] at linked onward
     obtain ⟨peer, forwards, channel⟩ := wired.onward agrees onward (by
       rw [here]
-      exact ⟨_, run.known trace _ _ (by
-        change (packets x payload.val).map _ = _
-        rw [stored]; rfl)⟩) (by rw [here]; exact lane)
+      exact ⟨x, before, trace, by rw [stored]; simp⟩) (by rw [here]; exact lane)
     have ours : link.source = a.target := source.trans here'
     have routed : Routed image v :=
       { source := ours, declared := wired.link _ _ linked, peer := peer
