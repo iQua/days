@@ -21,17 +21,14 @@ def Due (g : FlowGeneratorState) (r : RateGenerator) (parent : Event) : Prop :=
 def Next (packet : PacketDescriptor) (r : RateGenerator) (g : FlowGeneratorState) : Prop :=
   packet.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)
 
-/-- **The step checks that packet itself.** So a tick that ends has the next packet. -/
+/-- So a tick that ends has the next packet. -/
 theorem next_packet_spec (packet : PacketDescriptor) (r : RateGenerator) (g : FlowGeneratorState) :
-    (Next packet r g → source.next_packet packet r g.bytes_emitted = ok (.Ok ())) ∧
-      (¬ Next packet r g → source.next_packet packet r g.bytes_emitted =
+    (Next packet r g →
+        source.next_packet packet r.packet_size_bytes r.total_bytes g.bytes_emitted = ok (.Ok ())) ∧
+      (¬ Next packet r g → source.next_packet packet r.packet_size_bytes r.total_bytes g.bytes_emitted =
         ok (.Err (.InconsistentSourcePacket packet.flow packet.id))) := by
-  have left := saturating r.total_bytes g.bytes_emitted
-  have least := core.cmp.impls.OrdU64.min_val r.packet_size_bytes (core.num.U64.saturating_sub r.total_bytes g.bytes_emitted)
-  rw [left] at least
-  unfold source.next_packet
-  constructor <;> intro next <;>
-    simp_all [Next, lift, UScalar.eq_equiv]
+  rw [next_packet_checks]
+  exact ⟨fun next => if_pos next, fun other => if_neg other⟩
 
 /-- The typed observation of a tick. -/
 def record (node : NodeId) (stop : U64) (parent : Event) (packet : PacketDescriptor)
