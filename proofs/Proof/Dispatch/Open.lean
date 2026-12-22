@@ -131,9 +131,9 @@ theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s :
       HostArm.ready_handles m.owned m.ids m.distinct (Into.host_ready m.enters)
         (wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))) o.listed run m.buffer rfl rfl⟩
   | .HostTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
-      finishing_arm m.owned m.ids m.oracle m.distinct (Into.host_done m.enters) run m.buffer rfl rfl
+      finishing_arm m.owned m.ids m.oracle m.distinct o.listed.packet (Into.host_done m.enters) run m.buffer rfl rfl
   | .SwitchTxComplete => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun run =>
-      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains (Into.switch_done m.enters) run m.buffer rfl rfl
+      ports_arm (finishing r.HPCC) hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (Into.switch_done m.enters) run m.buffer rfl rfl
   | .HostPacketArrival => packet_arrival s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>

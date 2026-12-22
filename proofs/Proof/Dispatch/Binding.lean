@@ -29,7 +29,9 @@ structure View (S : StateFamily) (X : Type) where
     whole run hold for a table that is true everywhere. -/
 def recording : NodeKind × EventKind → Bool
   | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
+  | (.host, .txComplete) => true
   | (.switch, .txReady) => true
+  | (.switch, .txComplete) => true
   | _ => false
 
 structure Synced (image : SimulationImage S) (v : View S X) (x : X) (s : MachineState S) : Prop where
