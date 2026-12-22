@@ -394,7 +394,7 @@ abbrev Timeout (image : SimulationImage (family (Role Kept))) : Body (family (Ro
 /-- **The arm of `HostRetransmissionTimeout` for RoCE and TCP together**, on the
     shipped dispatcher: Go-back-N, selective repeat, HPCC and TCP, in any mix that the
     validator accepts (`apart`). With spraying no host has a TCP sender (`plain`). Runs with
-    Swift are in `swift_timeouts`, without TCP. -/
+    Swift are in `swift_host_timeouts`. -/
 theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
@@ -424,15 +424,15 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Timeout image) fix.marks .HostRetransmissionTimeout := by
   refine Arm.split ?_ ?_
-  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed spares
-      (run.only fun on call => .inl ⟨on, call⟩) (buf.only _) held rest'
+  · refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real _ ran => ?_) listed spares
+      (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
     obtain ⟨e, stored, token⟩ := tokens there live.1 due on
     obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (fun hpcc => (run.still there).flag.trans (apart hpcc)) ran
     exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf, Deferred]⟩, same, ran⟩
   · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) plain tabled one small filled
-      starts sized (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
+      starts sized (run.only fun _ _ off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
     refine ⟨blank, empty, dispatched_tcp real (HPCC := HPCC) (fun e stored token => off ?_) ran⟩

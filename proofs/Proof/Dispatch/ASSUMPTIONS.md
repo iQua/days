@@ -209,8 +209,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
 - D1n binds `HostRetransmissionTimeout` for Go-back-N, selective repeat,
   HPCC, Swift and TCP. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
   shipped `dispatch_host_retransmission_timeout`: `token_timeouts` covers
-  runs without Swift and TCP, for both values of `HPCC` and `SPRAY`, and
-  `swift_timeouts` covers runs with Swift. [Alarm.lean](Alarm.lean) is the
+  runs without Swift and TCP, for both values of `HPCC` and `SPRAY`.
+  `swift_host_timeouts` in [SwiftTimeoutArm.lean](SwiftTimeoutArm.lean) covers
+  runs with Swift, also with TCP. [Alarm.lean](Alarm.lean) is the
   body of an event that only sends timers. A stale timeout changes nothing.
   `roceQp_refines`, `selectiveQp_refines`, `hpccQp_refines` and
   `swiftQp_refines` give a live one its meaning in each protocol's
