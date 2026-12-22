@@ -613,14 +613,16 @@ handler bodies remains open.
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
-     It is one premise with one name for all nine arms. `Into.routes`
-     proves it for each arm from `Enters`: `dispatch_into` calls the
-     selected arm with a cleared buffer. `Takes` says the same of
-     `take_timers_into`, whose inner function `take_superseded_timers`
-     is extracted and proved (`Into.take`). The two methods share one
-     `impl`, which extracts only when all nine arms do. `Enters` and
-     `Takes` go away then. A run with Swift calls its own dispatcher,
-     which needs an `Enters` of its own.
+     It is one premise with one name for all nine arms.
+     [Routed.lean](Routed.lean) proves it for each of the nine arms from
+     the extracted `dispatch_selected` and from `Enters`: `dispatch_into`
+     clears the buffer and calls `dispatch_selected`. `Takes` says the
+     same of `take_timers_into`, whose inner function
+     `take_superseded_timers` is extracted and proved (`Into.take`). The
+     two methods share one `impl`, which also calls the dispatcher of
+     Swift. It extracts only when the handlers of Swift do. `Enters` and
+     `Takes` stay premises until then. A run with Swift needs an `Enters`
+     of its own.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -1023,9 +1025,8 @@ handler bodies remains open.
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. There `kinds` is the step of the packet kinds without a case, and
    `left` is their case. What remains besides them:
-   - *The driver:* `Enters` and `Takes`, and for each arm the shipped
-     function that it calls (`Routes`). They hold by definition once
-     `dispatch_selected` is extracted.
+   - *The driver:* `Enters` and `Takes`. The shipped function that each
+     arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      that no packet visits an LP twice, and `Accepted`: the lengths of the
      tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))

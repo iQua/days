@@ -17,9 +17,8 @@ open Model Completion
 
 variable {H : Type} {sentBits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
 
-/-- `dispatch_into` clears its buffer and calls the arm. `dispatch_selected`
-    extracts only when all nine arms do, so until then this is a premise,
-    the same for each arm. -/
+/-- `dispatch_into` clears its buffer and calls the arm. `Routed.lean` proves
+    this for each arm from `Into.Enters`. -/
 def Routes {A Y : Type} (d : Driver A Rust Y) (arm : model.TransitionHandler)
     (step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)) : Prop :=

@@ -81,6 +81,7 @@ imports = [
   "Proof.Dispatch.Walks",
   "Proof.Dispatch.Unreleased",
   "Proof.Dispatch.Into",
+  "Proof.Dispatch.Routed",
   "Proof.Dispatch.TcpTimeout",
   "Proof.Dispatch.FeedbackArrival",
   "Proof.Dispatch.ArrivalLaws",
