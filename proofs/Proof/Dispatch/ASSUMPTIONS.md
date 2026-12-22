@@ -1468,9 +1468,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      `host_remote_arrival` and `switch_remote_arrival`.
      The bodies state what their events record. At an arrival at a host
      `Plan.ends` says how the packet ends. The record is proved for plain
-     data and feedback, for congestion notifications and for TCP. A pause
-     frame, a credit return and a stage message leave no record. The other
-     transports are open.
+     data and feedback, for congestion notifications, for TCP and for Swift. A
+     pause frame, a credit return and a stage message leave no record. RoCE
+     and HPCC are open.
      So `SameMachineResult` in F2, F3 and F5 compares two results of the
      model. For the state and the pending events this is also the engine's
      result; for the summary, the retained packets and the rows in
