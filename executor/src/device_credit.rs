@@ -678,7 +678,8 @@ pub(crate) mod tests {
             seed: 7,
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
-            stage_streams: Vec::new(),
+            stage_streams: Box::default(),
+            spray: None,
         }
     }
 

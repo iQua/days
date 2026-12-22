@@ -295,6 +295,11 @@ pub fn run_partitioned(
     #[cfg(feature = "viz")] observer: Option<&mut crate::viz::VizObserver>,
 ) -> Result<PartitionedRun, PartitionError> {
     let partitions = config.kinds.len();
+    if partitions > 1 && image.has_spray() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support per-packet spraying",
+        )));
+    }
     if partitions == 1 {
         // Zero cost when unused: the one partition owns every LP, so no policy runs.
         let map = PartitionMap::single(image.nodes.len());

@@ -100,9 +100,9 @@ const MECHANISM_READS: [&str; 5] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-/// Elide the unselected arms of the DAYS_CREDIT and DAYS_SELECTIVE preprocessor guards
-/// (supporting nested guards). Keep line numbers intact so diagnostics match original lines.
-fn preprocess_flags(source: &str, credit: bool, selective: bool) -> String {
+/// Elide the unselected arms of the DAYS_CREDIT, DAYS_SELECTIVE, and DAYS_SPRAY preprocessor
+/// guards (supporting nested guards). Keep line numbers intact so diagnostics match original lines.
+fn preprocess_flags(source: &str, credit: bool, selective: bool, spray: bool) -> String {
     let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
     for line in source.lines() {
@@ -122,6 +122,14 @@ fn preprocess_flags(source: &str, credit: bool, selective: bool) -> String {
             }
             "#if !DAYS_SELECTIVE" => {
                 stack.push(Some(!selective));
+                true
+            }
+            "#if DAYS_SPRAY" => {
+                stack.push(Some(spray));
+                true
+            }
+            "#if !DAYS_SPRAY" => {
+                stack.push(Some(!spray));
                 true
             }
             _ if trimmed.starts_with("#if") => {
@@ -148,7 +156,7 @@ fn preprocess_flags(source: &str, credit: bool, selective: bool) -> String {
 }
 
 fn link_control(source: &str, credit: bool) -> String {
-    preprocess_flags(source, credit, false)
+    preprocess_flags(source, credit, false, false)
 }
 
 fn kernels() -> [(&'static str, String, &'static str); 4] {
@@ -361,7 +369,7 @@ fn non_credit_builds_exclude_link_credit_code() {
 fn non_selective_builds_exclude_selective_recovery_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
         for credit in [false, true] {
-            let filtered = preprocess_flags(&source, credit, false);
+            let filtered = preprocess_flags(&source, credit, false, false);
             for (index, line) in filtered.lines().enumerate() {
                 for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
                     assert!(
@@ -371,6 +379,41 @@ fn non_selective_builds_exclude_selective_recovery_code() {
                         "{backend}:{}: {token} visible without DAYS_SELECTIVE (credit={credit})",
                         index + 1
                     );
+                }
+            }
+        }
+    }
+}
+
+/// Non-spray builds must see zero per-packet spraying symbols so existing Plain,
+/// Mechanisms, Partitioned, Credit, Selective, and Selective+Credit modules pay zero
+/// instructions, registers, or spills (decision 1097).
+#[test]
+fn non_spray_builds_exclude_spray_code() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for credit in [false, true] {
+            for selective in [false, true] {
+                let filtered = preprocess_flags(&source, credit, selective, false);
+                for (index, line) in filtered.lines().enumerate() {
+                    for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    {
+                        assert!(
+                            ![
+                                "spray_",
+                                "SPRAY_",
+                                "PK_SPRAY_",
+                                "P_SPRAY_",
+                                "pk_has_spray",
+                                "pk_spray_val",
+                                "pk_with_spray",
+                                "SFB_",
+                            ]
+                            .iter()
+                            .any(|prefix| token.starts_with(prefix)),
+                            "{backend}:{}: {token} visible without DAYS_SPRAY (credit={credit}, selective={selective})",
+                            index + 1
+                        );
+                    }
                 }
             }
         }
@@ -419,18 +462,21 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // Mechanisms, partitioned, credit, selective, and selective+credit all use `days_round_mechanisms`.
+    // Mechanisms, partitioned, credit, selective, selective+credit, spray, and spray+credit
+    // all use `days_round_mechanisms`.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 5\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 7\n#error"
     ));
-    assert!(
-        CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5)")
-    );
-    assert!(
-        CUDA.contains("#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5)")
-    );
+    assert!(CUDA.contains(
+        "#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7)"
+    ));
+    assert!(CUDA.contains(
+        "#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)"
+    ));
+    assert!(CUDA.contains("#define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)"));
     assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
     assert!(METAL.contains("#ifndef DAYS_SELECTIVE\n#define DAYS_SELECTIVE 0\n#endif"));
+    assert!(METAL.contains("#ifndef DAYS_SPRAY\n#define DAYS_SPRAY 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
         .expect("the plain module's branch");
@@ -461,6 +507,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("3", "days_cuda_kernels_credit.fatbin"),
         ("4", "days_cuda_kernels_selective.fatbin"),
         ("5", "days_cuda_kernels_selective_credit.fatbin"),
+        ("6", "days_cuda_kernels_spray.fatbin"),
+        ("7", "days_cuda_kernels_spray_credit.fatbin"),
     ] {
         assert!(
             build.contains(&format!("\"{module}\"")) && build.contains(fatbin),
@@ -475,6 +523,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
         "\"/days_cuda_kernels_credit.fatbin\"",
         "\"/days_cuda_kernels_selective.fatbin\"",
         "\"/days_cuda_kernels_selective_credit.fatbin\"",
+        "\"/days_cuda_kernels_spray.fatbin\"",
+        "\"/days_cuda_kernels_spray_credit.fatbin\"",
     ] {
         assert_eq!(
             cuda_host.matches(fatbin).count(),

@@ -307,6 +307,16 @@ CPU-1 and CPU-16 exercise the same backend.
   The proof covers the checked output, including minimum hop count and
   disconnection. Search success, tie order, worker scheduling and physical
   link encoding are outside it.
+- [Per-packet spraying](Proof/Spray/ASSUMPTIONS.md) has zero known
+  counterexamples for seeded hash folding, affine permutation bijectivity
+  and per-epoch uniqueness, epoch-cache equivalence, feedback-mode FIFO
+  expiration/penalization/skip/saturation laws, structured FatTree and
+  SpectrumX Rail path decoding, union-channel completeness, Go-Back-N
+  RoCE refusal, sorted live packet-choice lookup, and LeanGuard step
+  agreement. Link-table physical wiring (`validate_fabric_links`),
+  lowering table assembly, host/switch event wiring, and GPU kernels
+  remain outside the symbolic Rust-to-Lean proof and are verified by
+  multi-backend parity tests, real-run witnesses, and mutations.
 
 ## Known gaps
 
