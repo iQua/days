@@ -6,6 +6,25 @@ import Proof.Dispatch.Completion
 the Rust state, and `Effect` is what one completion does to it. The names stay
 in the namespace of the arm, `SwitchArm.lean`. -/
 
+namespace DispatchProof.HostArm
+
+open RustTime DaysExecutor
+
+/-- The model's kind of a packet. A credit return is a control frame of its link, and
+    each timer token has the pinned kind. Header fields that a transmission may
+    stamp are left out. -/
+def kindOf : image.PacketKind → PacketKind
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
+  | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
+  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
+  | .StageNotify => .stageNotify
+  | .Feedback | .TcpAck _ | .DcqcnCnp _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
+  | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
+  | .HpccNack _ => .feedback
+
+end DispatchProof.HostArm
+
 namespace DispatchProof.SwitchArm
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
