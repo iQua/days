@@ -406,4 +406,159 @@ theorem recorded_slice {keep : event.FlowId → Bool} {l l' : Table} {flow : eve
     scalar.tcp.record_attempts ledger (slice keep l) ps = ok (.Ok (), slice keep l') :=
   attempted_slice ps own on _ l 0#usize rfl (by simp) sorted run
 
+/-! ## Acknowledged segments
+
+`acknowledge_segments` borrows the flow's segments, takes the acknowledged bytes away,
+and drops the flow's entry when none is left. -/
+
+private theorem others_filter (k : event.FlowId) : ∀ es : List (event.FlowId × V),
+    Entries.others ok event.FlowId.Insts.CoreCmpOrd.cmp k es = ok (es.filter (·.1.val ≠ k.val))
+  | [] => rfl
+  | (t, w) :: es => by
+    simp only [Entries.others, bind_ok, compared, others_filter k es]
+    by_cases eq : k.val = t.val
+    · simp [eq]
+    · have other : compare k.val t.val ≠ .eq := fun h => eq (Nat.compare_eq_eq.mp h)
+      cases c : compare k.val t.val <;> simp_all [eq_comm]
+
+private theorem found (k : event.FlowId) : ∀ es : List (event.FlowId × V),
+    ∃ o, Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp k es = ok o
+  | [] => ⟨_, rfl⟩
+  | (t, w) :: es => by
+    obtain ⟨o, rest⟩ := found k es
+    simp only [Entries.find, bind_ok, compared, rest]
+    cases compare k.val t.val <;> exact ⟨_, rfl⟩
+
+private theorem removed (l : Table) (flow : event.FlowId) :
+    ledger.remove_flow l flow = ok ⟨l.entries.filter (·.1.val ≠ flow.val)⟩ := by
+  change alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow
+    l flow = _
+  unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow
+    alloc.collections.btree.map.BTreeMap.remove Entries.remove
+  obtain ⟨o, look⟩ := found flow l.entries
+  have look : Entries.find core.borrow.Borrow.Blanket.borrow event.FlowId.Insts.CoreCmpOrd.cmp flow l.entries = ok o := look
+  have rest : Entries.others core.borrow.Borrow.Blanket.borrow event.FlowId.Insts.CoreCmpOrd.cmp flow l.entries = _ :=
+    others_filter flow l.entries
+  simp only [look, rest, bind_ok, uncurry]
+
+/-- The shipped loan of one flow's segments. -/
+local notation "lent" => alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_mut
+
+/-- What an acknowledgment borrows: nothing, or the flow's segments with their place. -/
+private theorem borrowed (l : Table) (flow : event.FlowId) :
+    (lent l flow = ok (none, fun _ => l) ∧ ∀ e ∈ l.entries, e.1.val ≠ flow.val) ∨
+    ∃ before w after back, lent l flow = ok (some w, back) ∧ l.entries = before ++ (flow, w) :: after ∧
+      ∀ v, back (some v) = ⟨before ++ (flow, v) :: after⟩ := by
+  unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_mut
+    alloc.collections.btree.map.BTreeMap.get_mut
+  rcases split flow l.entries with ⟨look, absent⟩ | ⟨before, w, after, look, eq⟩
+  · have look : Entries.split core.borrow.Borrow.Blanket.borrow event.FlowId.Insts.CoreCmpOrd.cmp flow l.entries = _ := look
+    exact .inl ⟨by simp only [look, bind_ok], absent⟩
+  · have look : Entries.split core.borrow.Borrow.Blanket.borrow event.FlowId.Insts.CoreCmpOrd.cmp flow l.entries = _ := look
+    refine .inr ⟨before, w, after, fun
+      | none => l
+      | some v => ⟨before ++ (flow, v) :: after⟩, by
+        simp only [look, bind_ok]; congr; funext v; cases v <;> rfl, eq, fun _ => rfl⟩
+
+/-- **`acknowledge_segments` changes the segments of its flow only.** -/
+theorem acknowledged {l l' : Table} {flow : event.FlowId} {ack : U64} {r} (sorted : Ordered l.entries)
+    (run : tcp_ledger.acknowledge_segments ledger l flow ack = ok (r, l')) :
+    Aside flow l.entries l'.entries ∧ Ordered l'.entries := by
+  unfold tcp_ledger.acknowledge_segments at run
+  rcases borrowed l flow with ⟨none', absent⟩ | ⟨before, w, after, back, lend, eq, put⟩
+  · simp only [none', bind_ok] at run
+    cases same run
+    exact ⟨Aside.refl flow l.entries, sorted⟩
+  · simp only [lend, bind_ok] at run
+    obtain ⟨⟨r1, v⟩, _, run⟩ := bound run
+    have old : l = ⟨before ++ (flow, w) :: after⟩ := by cases l; exact congrArg _ eq
+    have swap : Aside flow l.entries (back (some v)).entries ∧ Ordered (back (some v)).entries := by
+      rw [put, old]; exact ⟨swapped w v, ordered_swap v (eq ▸ sorted)⟩
+    obtain ⟨c, _, run⟩ := bound run
+    cases c with
+    | Break e =>
+      obtain ⟨_, _, run⟩ := bound run
+      cases same run
+      exact swap
+    | Continue u =>
+    obtain ⟨b, _, run⟩ := bound run
+    split at run
+    · simp only [show ∀ l, alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow l flow = _ from fun l => removed l flow, bind_ok] at run
+      cases same run
+      refine ⟨swap.1.trans fun keep off => ?_, swap.2.filter _⟩
+      rw [List.filter_filter]
+      refine List.filter_congr fun e _ => ?_
+      by_cases eq : e.1 = flow
+      · simp [eq, off]
+      · simp [show ¬e.1.val = flow.val from fun h => eq (UScalar.eq_of_val_eq h)]
+    · cases same run
+      exact swap
+
+/-- **The host's part gives the same answer.** -/
+theorem acknowledged_slice {keep : event.FlowId → Bool} {l l' : Table} {flow : event.FlowId} {ack : U64} {r}
+    (on : keep flow = true) (sorted : Ordered l.entries)
+    (run : tcp_ledger.acknowledge_segments ledger l flow ack = ok (r, l')) :
+    tcp_ledger.acknowledge_segments ledger (slice keep l) flow ack = ok (r, slice keep l') := by
+  unfold tcp_ledger.acknowledge_segments at run ⊢
+  dsimp only at run ⊢
+  rcases borrowed l flow with ⟨none', absent⟩ | ⟨before, w, after, back, lend, eq, put⟩
+  · have none2 : lent (slice keep l) flow = ok (none, fun _ => slice keep l) := by
+      rcases borrowed (slice keep l) flow with ⟨it, _⟩ | ⟨b, w, a, _, _, eq, _⟩
+      · exact it
+      · -- An entry of the part is an entry of the table, which has none.
+        exact absurd rfl (absent (flow, w) (List.mem_filter.mp
+          (show (flow, w) ∈ (slice keep l).entries by rw [eq]; simp)).1)
+    simp only [none', none2, bind_ok] at run ⊢
+    cases same run; rfl
+  · have below : ∀ e ∈ before, e.1.val < flow.val := by
+      intro e mem
+      rw [eq] at sorted
+      exact (List.pairwise_append.mp sorted).2.2 e mem (flow, w) List.mem_cons_self
+    obtain ⟨back', lend', put'⟩ : ∃ back', lent (slice keep l) flow = ok (some w, back') ∧
+        ∀ v, back' (some v) = slice keep (back (some v)) := by
+      have part : (slice keep l).entries = before.filter (keep ·.1) ++ (flow, w) :: after.filter (keep ·.1) := by
+        simp only [slice, eq, List.filter_append, List.filter_cons, on, ite_true]
+      have look := split_at (w := w) (after := after.filter (keep ·.1)) (before.filter (keep ·.1))
+        fun e mem => below e (List.mem_filter.mp mem).1
+      rw [← part] at look
+      unfold alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.queue_mut
+        alloc.collections.btree.map.BTreeMap.get_mut
+      have look : Entries.split core.borrow.Borrow.Blanket.borrow event.FlowId.Insts.CoreCmpOrd.cmp flow
+        (slice keep l).entries = _ := look
+      refine ⟨fun
+        | none => slice keep l
+        | some v => ⟨before.filter (keep ·.1) ++ (flow, v) :: after.filter (keep ·.1)⟩, by
+          simp only [look, bind_ok]; congr; funext v; cases v <;> rfl,
+        fun v => ?_⟩
+      rw [put]
+      simp only [slice, List.filter_append, List.filter_cons, on, ite_true]
+    simp only [lend, bind_ok] at run
+    simp only [lend', bind_ok]
+    obtain ⟨⟨r1, v⟩, step, run⟩ := bound run
+    simp only [step, bind_ok, uncurry] at run ⊢
+    obtain ⟨c, branch, run⟩ := bound run
+    simp only [branch, bind_ok] at run ⊢
+    cases c with
+    | Break e =>
+      dsimp only at run ⊢
+      obtain ⟨r2, back2, run⟩ := bound run
+      simp only [back2, bind_ok] at run ⊢
+      cases same run
+      rw [put']
+    | Continue u =>
+    dsimp only at run ⊢
+    obtain ⟨b, empty, run⟩ := bound run
+    simp only [empty, bind_ok] at run ⊢
+    cases b with
+    | true =>
+      simp only [ite_true, show ∀ l, alloc.collections.btree.map.BTreeMapFlowIdBTreeMapU64PacketDescriptorGlobalGlobal.Insts.Days_executorTcp_ledgerFlowsBTreeMapU64PacketDescriptorGlobal.remove_flow
+        l flow = _ from fun l => removed l flow, bind_ok] at run ⊢
+      cases same run
+      simp only [put', slice]
+      rw [List.filter_comm]
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run ⊢
+      cases same run
+      rw [put']
+
 end DispatchProof.TcpLedger

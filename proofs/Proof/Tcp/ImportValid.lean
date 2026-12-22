@@ -32,18 +32,17 @@ theorem seeded_valid (c : Contract ops view read) (l : L) (g : Gen) (s : Sender)
   exact ⟨⟨iff.mp run.symm,good.keys,good.pos⟩,good.edge⟩
 
 /-- Checked admission implies the queue condition used by every caller.
-This version consumes the real extractor's iterator and successful result. -/
-theorem import_valid {P T : Type} {pk : Next P D} {n : Next T Generator} {p : P} {t : T}
-    (c : Contract ops view read) (l : L) (g : Gen) (s : Sender)
-    {gs : List Gen} {ps : List Packet} (kind : g.kind = .Tcp s)
-    (owners : Reads n t gs) (wire : Reads pk p ps)
-    (mem : g ∈ gs) (unique : (gs.map image.FlowGeneratorState.flow).Nodup)
-    (v : Valid s) (facts : SourceImage g s ps)
-    (seed : tcp_ledger.seed ops pk n p t = ok (.Ok l))
+This version consumes the shipped import and its successful result. -/
+theorem import_valid (c : Contract ops view read) (l : L) (g : Gen) (s : Sender)
+    {hosts : Slice image.HostState} {ps : Slice Packet} (kind : g.kind = .Tcp s)
+    (mem : g ∈ owned hosts.val)
+    (unique : ((owned hosts.val).map image.FlowGeneratorState.flow).Nodup)
+    (v : Valid s) (facts : SourceImage g s ps.val)
+    (seed : tcp_ledger.seed ops ps hosts = ok (.Ok l))
     (cover : validate.tcp.cover ops l g.flow s = ok (.Ok ())) :
     Tiled s.highest_ack.val s.next_sequence.val (reservedSize s g.next_emission)
       (content view read l g.flow) := by
-  obtain ⟨r, run, eq⟩ := seed_image c owners wire
+  obtain ⟨r, run, eq⟩ := seed_image c ps hosts
   rw [seed, ok.injEq] at run
   subst r
   exact seeded_valid c l g s kind mem unique v facts eq cover

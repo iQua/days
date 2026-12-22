@@ -12,13 +12,16 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 - **The index.** `Index.lean`: the probe-run invariant on `2^k` buckets (`Index`), the lookup
   (`find_loop_spec`), the first empty bucket of a run (`place_loop_spec`, `place_spec`), the
   backward-shift deletion (`Shift`, `Shift.stay`, `Shift.move`, `Shift.finish`,
-  `remove_loop_spec`, with the hole's test read as cyclic distances) and growth (`grow_loop_spec`, `grow_spec`), including the multiply-shift hash
-  (`bucket_of_spec`) and the masked arithmetic (`masked_sub`).
+  `remove_loop_spec`, with the hole's test read as cyclic distances) and growth
+  (`grow_loop_spec`, `grow_spec`, and `grow_full` for its refusal above `2^30` buckets),
+  including the multiply-shift hash (`bucket_of_spec`) and the masked arithmetic
+  (`masked_sub`).
 - **The slab.** `Slab.lean`: `SlabInv` (the index, one occupied bucket per packet, full slots
   of the bucket's payload, distinct slots, and the free list as a chain of distinct vacant
   slots with `slots.length = len + chain length ≤ 2^30`) and `slab_get`, `slab_get_mut`,
   `slab_insert` (replacement, growth, slot reuse and push) and `slab_remove` (free-list push
-  and backward shift) against `slabMap`.
+  and backward shift) against `slabMap`. `slab_insert_room`: an insertion of an absent payload
+  that returned had fewer than `2^30` packets before it.
 - **The shipped store.** `Store.lean`: `StoreInv` holds of the new store, promotion at the
   seventeenth payload (`insert_loop_spec`) and release when a slab empties keep it, and the
   shipped `Store` impl meets `StoreOps` (`packet_store_ops`, `shipped_store_is_map`).
@@ -42,10 +45,15 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 - A write through `get_mut` keeps the packet's payload. The callers (`residency::{start,
   finish,terminal}`, `record::marked`, `TransitionState::set_source_time`) change only the
   transmitter count, the terminal flag, the source time and the congestion bit (reviewed).
-- A store holds at most `2^30` packets (the `room` of an insertion; `shipped_eq_reference`
-  counts insertions). The slab numbers slots in 32 bits and stops at `2^32 − 1`; the proof's
-  bound keeps the index doubling within a 32-bit `usize` as well. The largest measured store
-  (E6 UDP 60%) holds 1,667,684 packets.
+- An insertion of a new payload needs a store of fewer than `2^30` packets (`Room`), in the
+  theorems that say that a call returns; `shipped_eq_reference` counts insertions. The code has
+  the same limit: `Slab::grow` refuses to double an index of more than `2^30` buckets, so a store
+  never holds more than `2^30` packets (`SlabInv.cap`), slot numbers fit in 32 bits and the
+  doubling fits in a 32-bit `usize`. For a call that returned the premise therefore holds
+  (`store_insert_room`, `shipped_insert_room`, `shipped_enter_room`), and
+  `shipped_insert_returned` and `shipped_enter_returned` do not have it. Replacing the packet of
+  a present payload never needs room. The largest measured store (E6 UDP 60%) holds 1,667,684
+  packets.
 - `partitioned` is `TransitionState::local_node.is_some()` (reviewed wiring).
 
 ## Not covered

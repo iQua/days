@@ -544,8 +544,6 @@ theorem slab_insert {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : 
     obtain ⟨L, ch, nd, slen⟩ := S1.free
     rw [len1] at slen
     have cap1 := S1.cap
-    have emp : (UScalar.cast .Usize packet_store.EMPTY).val = 4294967295 := by
-      rw [cast_u32, empty_val]
     simp only [add1, mul2, bind_ok, lift, prep]
     rcases chain_head ch with ⟨f0, rfl⟩ | ⟨L', rfl, flt, nxt, hf, rest⟩
     · -- No free slot: push a new one.
@@ -575,11 +573,8 @@ theorem slab_insert {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : 
           have := congrArg UScalar.val len1; rw [vv]; simp [sl]; omega⟩
         (by rw [vv]; simp; omega)
       refine ⟨s2, ?_, S2, by rw [m2, m1], by have := congrArg UScalar.val len1; rw [l2']; simp [absent]; omega⟩
-      have ma : alloc.vec.Vec.len s1.slots < UScalar.cast .Usize packet_store.EMPTY := by
-        rw [UScalar.lt_equiv, alloc.vec.Vec.len_val, emp]; simp only [alloc.vec.Vec.length, sl]
-        omega
       rw [fN] at step
-      simp only [absent, massert, fN, push, ma, decide_true, Bool.or_true, ite_true, bind_ok]
+      simp only [absent, fN, push, ite_true, bind_ok]
       exact step
     · -- Reuse the first free slot.
       have fl : s1.free.val < 2 ^ 30 := by omega
@@ -603,9 +598,40 @@ theorem slab_insert {V : Type} {pid : V → U64} (s : packet_store.Slab V) (S : 
         (by rw [vv, List.length_set]; exact cap1)
       refine ⟨s2, ?_, S2, by rw [m2, m1],
         by have := congrArg UScalar.val len1; rw [l2']; simp [absent]; omega⟩
-      simp only [absent, massert, fN, decide_false, decide_not, Bool.not_false, Bool.true_or,
-        ite_true, ite_false, bind_ok, vindex_mut s1.slots _ fl', gf, core.mem.replace]
+      simp only [absent, fN, ite_false, bind_ok, vindex_mut s1.slots _ fl', gf, core.mem.replace,
+        uncurry]
       exact step
+
+/-- **A returned insertion had room.** If `insert` returned and the payload was absent, the slab
+held fewer than `2^30` packets: a slab of `2^30` has `2^31` buckets, all it may have, and one
+packet more would need the index to double, which fails (`grow_full`). -/
+theorem slab_insert_room {V : Type} {pid : V → U64} (s : packet_store.Slab V)
+    (S : SlabInv pid s) (p : U64) (v : V) {r : Option V × packet_store.Slab V}
+    (ran : packet_store.Slab.insert s p v = ok r) (absent : slabMap s p.val = none) :
+    s.len.val < 2 ^ 30 := by
+  by_contra full
+  have big := S.index.big
+  have cnt := S.count
+  have half := S.index.half
+  obtain ⟨o, run, spec⟩ := find_spec s S.index p
+  unfold packet_store.Slab.insert at ran
+  rw [run] at ran
+  cases o with
+  | some j =>
+    obtain ⟨hj, oj, pj⟩ := spec
+    obtain ⟨w, -, -, mw, -⟩ := slot_read S j hj oj
+    rw [pj, absent] at mw; cases mw
+  | none =>
+    obtain ⟨l1, add1, l1v⟩ := succ_usize s.len (by scalar_tac)
+    obtain ⟨l2, mul2, l2v⟩ := Protocols.success
+      (Usize.mul_spec (x := l1) (y := 2#usize) (by simp; scalar_tac))
+    have l2v' : l2.val = (s.len.val + 1) * 2 := by simp at l2v; omega
+    have g : l2 > alloc.vec.Vec.len s.buckets := by
+      rw [gt_iff_lt, UScalar.lt_equiv, alloc.vec.Vec.len_val, l2v']
+      simp only [alloc.vec.Vec.length]; omega
+    obtain ⟨e, stop⟩ := grow_full s (by omega)
+    simp only [bind_ok, add1, mul2, g, ite_true, stop, bind_fail] at ran
+    simp at ran
 
 end StoreProof
 

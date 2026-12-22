@@ -134,7 +134,7 @@ pub(super) struct PaceOut {
 pub(super) fn pace(
     node: NodeId,
     node_count: u64,
-    event: Event,
+    parent: Event,
     flow: FlowId,
     stop_time_ns: u64,
     full: bool,
@@ -144,7 +144,7 @@ pub(super) fn pace(
     next_payload_seq: &mut u64,
     sourced_packets: &mut u64,
 ) -> Result<PaceOut, ExecutionError> {
-    let now_ns = event.key.time_ns;
+    let now_ns = parent.key.time_ns;
     let fcwnd_before = sender.fcwnd_q16;
     let ncwnd_before = sender.ncwnd_q16;
     let mut bytes_emitted = generator.bytes_emitted;
@@ -161,7 +161,7 @@ pub(super) fn pace(
         now_ns,
         link_blocked,
     )
-    .map_err(|r| refusal_error(r, node, flow, event.payload))?;
+    .map_err(|r| refusal_error(r, node, flow, parent.payload))?;
 
     let data = match step.emitted {
         Some(emission) => {
@@ -182,7 +182,7 @@ pub(super) fn pace(
     let record = if full {
         Some(crate::MechanismTransitionRecord::Swift(Box::new(
             SwiftTransitionRecord {
-                key: event.key,
+                key: parent.key,
                 node,
                 flow,
                 kind: SwiftTransitionKind::Pace,
@@ -407,20 +407,15 @@ pub(super) fn receive_data(
     *received_packets = received_packets
         .checked_add(1)
         .ok_or(ExecutionError::CounterOverflow(node))?;
-    let reply = match step.feedback {
+    let (reply, schedule_ready) = match step.feedback {
         Some(fb) => {
             let id = allocate(node, node_count, next_payload_seq, sourced_packets)?;
-            Some(feedback_packet(
-                id,
-                packet.flow,
-                receiver.ack_size_bytes,
-                fb.kind,
-                fb.header,
-            ))
+            let reply =
+                feedback_packet(id, packet.flow, receiver.ack_size_bytes, fb.kind, fb.header);
+            (Some(reply), idle && !*tx_ready_pending)
         }
-        None => None,
+        None => (None, false),
     };
-    let schedule_ready = reply.is_some() && idle && !*tx_ready_pending;
     if schedule_ready {
         *tx_ready_pending = true;
     }
@@ -522,37 +517,46 @@ pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
 
 /// Whether a single host state owns any Swift generator or Swift receiver.
 pub(super) fn host_has_swift(state: &HostState) -> bool {
-    state.swift_receivers.is_some()
-        || state
-            .generators
-            .iter()
-            .any(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)))
+    if state.swift_receivers.is_some() {
+        return true;
+    }
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        if matches!(state.generators[pos].kind, FlowGeneratorKind::Swift(_)) {
+            return true;
+        }
+        pos += 1;
+    }
+    false
 }
 
 /// Config-time Swift scaling tables for one host's generators, computed once at construction.
 pub(super) fn build_host_swift_tables(state: &HostState) -> Vec<Option<SwiftScaleTable>> {
-    state
-        .generators
-        .iter()
-        .map(|generator| match generator.kind {
+    let mut tables = Vec::with_capacity(state.generators.len());
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        tables.push(match state.generators[pos].kind {
             FlowGeneratorKind::Swift(sender) => Some(crate::swift::build_scale_table(
                 sender.min_cwnd_q16,
                 sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
                 sender.flow_scale_ns,
             )),
             _ => None,
-        })
-        .collect()
+        });
+        pos += 1;
+    }
+    tables
 }
 
 /// Generator positions of Swift senders on one host, computed once at construction.
 pub(super) fn host_swift_positions(state: &HostState) -> Vec<usize> {
-    state
-        .generators
-        .iter()
-        .enumerate()
-        .filter_map(|(pos, generator)| {
-            matches!(generator.kind, FlowGeneratorKind::Swift(_)).then_some(pos)
-        })
-        .collect()
+    let mut positions = Vec::new();
+    let mut pos = 0;
+    while pos < state.generators.len() {
+        if matches!(state.generators[pos].kind, FlowGeneratorKind::Swift(_)) {
+            positions.push(pos);
+        }
+        pos += 1;
+    }
+    positions
 }

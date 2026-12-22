@@ -361,6 +361,7 @@ structure Moved (sentBits : SentBits) (hosts : Rust → List (Row H)) (x y : Rus
   whole : y.local_node = x.local_node
   net : y.image = x.image
   spray : y.spray = x.spray
+  calm : HostArm.Calm x y
   records : ∀ n p, HostArm.held y n p = HostArm.held x n p
 
 /-- What a discipline does for a token: the queue position of the packet that
@@ -444,6 +445,7 @@ theorem moved_of {hosts : Rust → List (Row H)} {x y : Rust} {slot : Nat} {s s'
     (hosts' : y.hosts = x.hosts) (segments : y.tcp_sent_segments = x.tcp_sent_segments)
     (timers : y.superseded_timers = x.superseded_timers) (whole : y.local_node = x.local_node)
     (net : y.image = x.image) (spray : y.spray = x.spray)
+    (calm : HostArm.Calm x y)
     (records : ∀ p, recordIn (recordsOf (s'.queues.val.head?.bind (·.pfc))) p =
       recordIn (recordsOf (s.queues.val.head?.bind (·.pfc))) p) :
     Moved sentBits hosts x y slot (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s)
@@ -474,6 +476,7 @@ theorem moved_of {hosts : Rust → List (Row H)} {x y : Rust} {slot : Nat} {s s'
   whole := whole
   net := net
   spray := spray
+  calm := calm
   records n p := HostArm.held_switch read states hosts' fun _ _ => records p
 
 /-! ## Ports that serve their head -/
@@ -868,7 +871,7 @@ theorem started_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Po
       some payload.val := by rw [queueR, List.getElem?_map, F.at']; rfl
   refine ⟨_, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
     (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
-      F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl
+      F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩
       fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.records])
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice ?_
@@ -984,7 +987,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨nothing, s', states, one, shape, rfl, written⟩ := effect
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
+      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>

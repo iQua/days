@@ -121,6 +121,14 @@ theorem Took.table (T : Took sentBits SPRAY hosts policy x y node parent before 
   · rw [same]
   · rw [was, now]; rfl
 
+/-- The packets that the store shows as running stay as they are, but for the control packet. -/
+theorem Took.content (T : Took sentBits SPRAY hosts policy x y node parent before out slot R N) {p : Nat}
+    (old : ¬Added policy x y node parent R p) : SwitchArm.content y p = SwitchArm.content x p := by
+  unfold SwitchArm.content
+  rcases (T.entry p).resolve_left old with ⟨same, _⟩ | ⟨_, e, was, now⟩
+  · rw [same]
+  · rw [was, now]; rfl
+
 /-- The call changes no descriptor. -/
 theorem Took.same (T : Took sentBits SPRAY hosts policy x y node parent before out slot R N) {p : Nat}
     (old : ¬Added policy x y node parent R p)
@@ -477,9 +485,10 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       (∀ p, Added policy x shown n a R p →
         ∃ f, framed (switchPort (pathsOf fix.chosen) policy other) before mid a seq = some f ∧
           p = f.wire.payload ∧ p / image.nodes.length < N.cursor) →
+      (∀ c ∈ r.children, Arrives c → SwitchArm.content shown c.payload ≠ none) →
       ∃ seq rows req r, Shown buf image (Serves image (switchPort (pathsOf fix.chosen) policy other)) fix.marks before x shown mid
         .SwitchTxReady a children seq rows req r := by
-    intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins'
+    intro seq rows r body started batch marked written advanced good' clock' behind' lined' forwards joins joins' alive
     refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
@@ -515,7 +524,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · exact absurd (List.mem_append_left _ here) (unused.1 mid mem)
         · obtain ⟨mod, div⟩ := numbered (joins f is).1
           rw [← eq]; exact unissued mod div.ge
-      have quiet : senders shown = senders x := by unfold senders; rw [M.hosts]
+      have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, M.new⟩)) M.calm
       have still := run.still trace
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
         { grows := grows
@@ -530,7 +539,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
               exact .inr ⟨mod, by change counters payloads (before.localState mid) ≤ _; rw [counts, div], by change _ < counters payloads r.nextState; rw [cursorR]; exact low, (allowed sent source path).fits⟩
             · obtain ⟨e, before', alike⟩ := T.same new e' stored
               exact .inl (Option.map_eq_some_iff.mpr ⟨e, before', alike.facts.symm⟩)
-          still := ⟨M.net.trans still.1, (KeepsPaths.of M.net M.spray).choosing still.2.1, quiet ▸ still.2.2⟩
+          still := still.quiet M.net (.of M.net M.spray) quiet
           chosen := by
             intro p w chose stored
             obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
@@ -540,9 +549,16 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
               rintro ⟨_, _, _, _, _, _, _, _, _, _, _, none, _⟩
               exact was (by change (packets x p).map _ = _; rw [none]; rfl)
             obtain ⟨e, before', alike⟩ := T.same old e' now
-            exact (chosen_kept M.net still.2.1 (.of M.net M.spray) real'.store before' now alike).trans chose
+            exact (chosen_kept M.net still.choosing (.of M.net M.spray) real'.store before' now alike).trans chose
           queued := fun p waits => .inl (old p waits)
-          records := fun m _ p => .inl (M.records m p) }
+          records := fun m _ p => .inl (M.records m p)
+          content := by
+            intro p
+            by_cases new : Added policy x shown n a R p
+            · obtain ⟨mod, div⟩ := numbered new
+              exact .inr (.inr (.inr (issued.fresh (unissued mod div.ge))))
+            · exact .inl (T.content new)
+          sends := alive }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
@@ -555,6 +571,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · exact good'
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨clock', behind', body.later⟩
+  have T' := T
   cases T with
   | idle _ _ nothing after same none' =>
     have silent' : ∀ p, ¬Added policy x shown n a R p := by
@@ -567,6 +584,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     refine finish (seq := seq) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
       (seqEq.trans start) ?_ (by simp) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ (fun p new => absurd new (silent' p))
+      fun c inside => absurd inside List.not_mem_nil
     · rw [show (switchPort (pathsOf fix.chosen) policy other).pick mid.kind p.rest a R.queue p.waiting = none from nothing]
       exact ⟨rfl, rfl⟩
     · rw [none', empty]; rfl
@@ -677,7 +695,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       (r := (serveFrame image mid p (started p (policy.start p.rest p.waiting i a) i cursor.val)
         R.queue bits i v departure arrival nxt (frame.map (·.1))).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
-      (started'.symm.trans start) grown ?_ ?_ cursorN ?_ ?_ ?_ ?_ ?_ ?_ ?_
+      (started'.symm.trans start) grown ?_ ?_ cursorN ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · rw [picked]
       refine ⟨v, departure, arrival, nxt, ?_⟩
       dsimp only
@@ -807,5 +825,19 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         split at now
         · rename_i eq; rw [eq, stored] at none; cases none
         · rw [none] at now; cases now
+    · intro c inside _
+      have inside : c ∈ ((frame.map (·.1)).toList ++ servicePair v departure arrival nxt).map Recorded.wire := by
+        simpa only [serveFrame, List.map_append] using inside
+      obtain ⟨g, held', rfl⟩ := List.mem_map.mp inside
+      rcases List.mem_append.mp held' with inside | inside
+      · obtain ⟨⟨f, d⟩, is, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp inside)
+        obtain ⟨_, entered, _⟩ := control f d is
+        change SwitchArm.content shown f.event.payload.val ≠ none
+        simp [SwitchArm.content, entered]
+      · have eq : g.wire.payload = payload.val := by
+          simp only [servicePair, List.mem_cons, List.not_mem_nil, or_false] at inside
+          rcases inside with rfl | rfl <;> rfl
+        rw [eq, T'.content fun new => apart _ new .switch R oldRow (List.mem_append_left _ (List.mem_of_getElem? at''))]
+        exact SwitchArm.content_waits real (k := .switch) (R := R) oldRow (List.mem_of_getElem? at'') stored
 
 end DispatchProof.SwitchReady

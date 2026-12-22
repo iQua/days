@@ -164,7 +164,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     subst after
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl quiet⟩
+      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl quiet⟩
     rw [shape]
     simp [row, lone, one, erase]
   unfold scalar.switch.TransitionState.switch_credit_tx_ready at run

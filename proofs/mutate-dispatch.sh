@@ -12,6 +12,22 @@ mutate local-slot executor/src/scalar.rs Local.local_slot_self \
 mutate header-order executor/src/validate/structure.rs Admitted.header_facts \
   '    if index > 0 && current.key <= events[index - 1].key {' \
   '    if index > 0 && current.key < events[index - 1].key {' ''
+# A run must start with the TCP segments that are on a wire.
+mutate wire-segments executor/src/scalar.rs Started.import_loop \
+  '        if !matches!(packet.kind, PacketKind::TcpData(_)) || live.contains_key(&packet.id) {' \
+  '        if !matches!(packet.kind, PacketKind::TcpData(_)) || !live.contains_key(&packet.id) {' ''
+# A CPU LP must hold the switch state its own descriptor names.
+mutate local-switch executor/src/scalar.rs Started.new_local_starts \
+  '                state.switch_states = vec![network.switch_states[slot].clone()];' \
+  '                state.switch_states = vec![network.switch_states[0].clone()];' ''
+# A packet in flight must not wait anywhere.
+mutate waiting-owner executor/src/validate/ownership.rs Owners.check_events_loop \
+  '                    if owner.waiting {' \
+  '                    if !owner.waiting {' ''
+# A port may have one pending completion, not several.
+mutate two-completions executor/src/validate/placement.rs Placed.port \
+  '        Some(payload) if service.completions == 1 && service.payload == payload => Ok(()),' \
+  '        Some(payload) if service.completions >= 1 && service.payload == payload => Ok(()),' ''
 # A switch wakes for the packet it may serve next, not for the one that completed.
 mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
   '        egress::Suffix::Wake(next).emit(' \
@@ -23,6 +39,26 @@ mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
 # A route may not come back to a physical node that it has left.
 mutate route-revisit executor/src/validate/route.rs Route.hop \
   '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''
+# Under PFC a completion may pass over a head whose class is paused.
+mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
+  '                (first.map(|(_, payload)| payload), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' \
+  '                (first.and(queue.queue.front().copied()), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
+# A host port wakes only if PFC or the credits let a packet follow.
+mutate host-control executor/src/scalar/host.rs HostComplete.effect \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+            move |id| resident_packet(packets, id),' \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&None),
+            move |id| resident_packet(packets, id),' ''
+# A packet keeps its sprayed path while the packet table holds it.
+mutate spray-drop executor/src/scalar.rs Completion.finish_mode \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY && self.packets.get(&payload).is_none() {' \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY {' ''
 # Both ends of a link must be declared.
 mutate link-source executor/src/validate/structure.rs LinkTable.links_loop_facts \
   '        if node_at(nodes, link.source).is_none() {' \
@@ -33,14 +69,6 @@ mutate channel-zero executor/src/validate/channel.rs Channel.channel_passed \
 # A host pair with stage notifies has one direct channel, not several.
 mutate lane-count executor/src/validate/channel.rs Channel.accept_found \
   '        if count != 1 {' '        if count == 0 {' ''
-# Under PFC a completion may pass over a head whose class is paused.
-mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
-  '                (first.map(|(_, payload)| payload), reads)
-            }
-            Some(crate::SwitchLinkControl::PfcInt(both)) => {' \
-  '                (first.and(queue.queue.front().copied()), reads)
-            }
-            Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
 # The arrival follows the completion by the propagation delay of the host's link.
 mutate host-departure executor/src/scalar/host.rs HostReady.took \
   '            departure: departure_time_ns,' '            departure: arrival_time_ns,' ''
@@ -66,6 +94,41 @@ mutate last-packet executor/src/scalar/source.rs Sizes.successor \
 # An ACK has the size that the receiver declares, not that of the data.
 mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
   '        size_bytes: receiver.ack_size_bytes,' '        size_bytes: packet.size_bytes,' ''
+# A Swift ACK has the size that the receiver declares.
+mutate swift-ack-size executor/src/scalar/swift.rs Sizes.swift_answer \
+  'feedback_packet(id, packet.flow, receiver.ack_size_bytes, fb.kind, fb.header);' \
+  'feedback_packet(id, packet.flow, packet.size_bytes, fb.kind, fb.header);' ''
 # The superseded timers move out of the state, not into it.
 mutate timers-taken executor/src/scalar.rs Into.take \
   '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''
+# A Go-back-N timeout acts on an armed timer only.
+mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
+  '        if !qp::live_timeout(generator, &roce, parent) {' \
+  '        if qp::live_timeout(generator, &roce, parent) {' ''
+# An HPCC timeout arms the next one.
+mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
+  '        if !keep_parked {
+            unpark(state.pfc, class, position);
+        }
+        qp::timers(
+            node.id,
+            parent,
+            parent.payload,
+            tick_ns,
+            Some(deadline),' \
+  '        if !keep_parked {
+            unpark(state.pfc, class, position);
+        }
+        qp::timers(
+            node.id,
+            parent,
+            parent.payload,
+            tick_ns,
+            None,' ''
+# A Swift timeout belongs to the pair that its token names.
+mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung \
+  '
+            || sender.pacing_timer_payload != parent.payload' '' ''
+# A TCP timeout repeats one segment and sends no new data.
+mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
+  '                fill: false,' '                fill: true,' ''
