@@ -18,7 +18,7 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
 
-variable {sentBits : SentBits}
+variable {sentBits : SentBits} {HPCC : Bool}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
@@ -130,8 +130,8 @@ inductive Kind
   | plain | dcqcn | tcpData | roceData | plainFeedback | cnp | roceFeedback
 
 /-- The step of each kind. -/
-def Kind.replies (sent : Sent) : Kind → Replies (Role Kept)
-  | .plain => plainReplies sent
+def Kind.replies (HPCC : Bool) (sent : Sent) : Kind → Replies (Role Kept)
+  | .plain => plainReplies HPCC sent
   | .dcqcn => dcqcnReplies sent
   | .tcpData => tcpDataReplies sent
   | .roceData => roceDataReplies sent
@@ -140,8 +140,8 @@ def Kind.replies (sent : Sent) : Kind → Replies (Role Kept)
   | .roceFeedback => roceReplies sent
 
 /-- **Which packet is of this kind**, at a host in this state. -/
-def Kind.takes : Kind → RustTime.image.PacketDescriptor → RustTime.image.HostState → Prop
-  | .plain, p, s => p.kind = .Data ∧ Unwatched s.dcqcn_receivers p.flow
+def Kind.takes (HPCC : Bool) : Kind → RustTime.image.PacketDescriptor → RustTime.image.HostState → Prop
+  | .plain, p, s => PlainKind HPCC p.kind ∧ (p.kind = .Data → Unwatched s.dcqcn_receivers p.flow)
   | .dcqcn, p, s => p.kind = .Data ∧ ∃ rs position, s.dcqcn_receivers = some rs ∧
       scalar.flow_position image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow rs p.flow = ok (some position)
   | .tcpData, p, _ => ∃ header, p.kind = .TcpData header
@@ -152,25 +152,25 @@ def Kind.takes : Kind → RustTime.image.PacketDescriptor → RustTime.image.Hos
 
 /-- A packet is of one kind only. -/
 theorem Kind.takes_once {i j : Kind} {p : RustTime.image.PacketDescriptor} {s : RustTime.image.HostState}
-    (one : i.takes p s) (two : j.takes p s) : i = j := by
+    (one : i.takes HPCC p s) (two : j.takes HPCC p s) : i = j := by
   cases i <;> cases j <;> first
     | rfl
     | (obtain ⟨_, free⟩ := one
-       obtain ⟨_, rs, position, has, first⟩ := two
-       have := (free rs has).symm.trans first
+       obtain ⟨data, rs, position, has, first⟩ := two
+       have := (free data rs has).symm.trans first
        simp at this)
     | (obtain ⟨_, free⟩ := two
-       obtain ⟨_, rs, position, has, first⟩ := one
-       have := (free rs has).symm.trans first
+       obtain ⟨data, rs, position, has, first⟩ := one
+       have := (free data rs has).symm.trans first
        simp at this)
     | (exfalso
        simp only [Kind.takes, Says] at one two
-       grind)
+       grind [PlainKind])
 
 /-- The step of a kind is about a packet of this kind. -/
 theorem Kind.brings {sent : Sent} {i : Kind} {input : RoleState (family (Role Kept)) .host} {a : Raw} {plan : Plan Kept}
-    {timer : Option ArmedTimer} (does : i.replies sent .host input a plan timer) :
-    ∃ p, Brings sent a p ∧ i.takes p input.privateState.rest.state := by
+    {timer : Option ArmedTimer} (does : i.replies HPCC sent .host input a plan timer) :
+    ∃ p, Brings sent a p ∧ i.takes HPCC p input.privateState.rest.state := by
   cases i with
   | plain => obtain ⟨p, _, came, kind, free, _⟩ := does; exact ⟨p, came, kind, free⟩
   | dcqcn =>
@@ -185,8 +185,8 @@ theorem Kind.brings {sent : Sent} {i : Kind} {input : RoleState (family (Role Ke
   | roceFeedback => obtain ⟨p, header, nack, _, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, nack, kind⟩
 
 /-- The state and the event fix the step of each kind. -/
-theorem Kind.once {sent : Sent} (i : Kind) {k input a plan plan' timer timer'} (one : i.replies sent k input a plan timer)
-    (two : i.replies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem Kind.once {sent : Sent} (i : Kind) {k input a plan plan' timer timer'} (one : i.replies HPCC sent k input a plan timer)
+    (two : i.replies HPCC sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases i with
   | plain => exact plain_once one two
   | dcqcn => exact dcqcn_once one two
@@ -196,26 +196,26 @@ theorem Kind.once {sent : Sent} (i : Kind) {k input a plan plan' timer timer'} (
   | cnp => exact cnp_once one two
   | roceFeedback => exact HostArm.once one two
 
-theorem Kind.host {sent : Sent} {i : Kind} {input a plan timer} : ¬i.replies sent .switch input a plan timer := by
+theorem Kind.host {sent : Sent} {i : Kind} {input a plan timer} : ¬i.replies HPCC sent .switch input a plan timer := by
   cases i <;> exact id
 
 /-- **What an arriving packet does to a host**: the step of its kind. `rest` is the step of
     the kinds that have no case yet. -/
-def hostReplies (sent : Sent) (rest : Replies (Role Kept)) : Replies (Role Kept) := fun k input a plan timer =>
-  (∃ i : Kind, i.replies sent k input a plan timer) ∨ rest k input a plan timer
+def hostReplies (HPCC : Bool) (sent : Sent) (rest : Replies (Role Kept)) : Replies (Role Kept) := fun k input a plan timer =>
+  (∃ i : Kind, i.replies HPCC sent k input a plan timer) ∨ rest k input a plan timer
 
 /-- What the step of the other kinds owes: it is a function, and it takes no packet of a kind
     that has a case. -/
-structure Remaining (sent : Sent) (rest : Replies (Role Kept)) : Prop where
+structure Remaining (HPCC : Bool) (sent : Sent) (rest : Replies (Role Kept)) : Prop where
   once : ∀ {k input a plan plan' timer timer'}, rest k input a plan timer → rest k input a plan' timer' →
     plan = plan' ∧ timer = timer'
   apart : ∀ {input a plan timer}, rest .host input a plan timer →
-    ∃ p, Brings sent a p ∧ ∀ i : Kind, ¬i.takes p input.privateState.rest.state
+    ∃ p, Brings sent a p ∧ ∀ i : Kind, ¬i.takes HPCC p input.privateState.rest.state
 
 /-- **The state and the event fix the step of the arm.** -/
-theorem hostReplies_once {sent : Sent} {rest : Replies (Role Kept)} (others : Remaining sent rest)
-    {k input a plan plan' timer timer'} (one : hostReplies sent rest k input a plan timer)
-    (two : hostReplies sent rest k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem hostReplies_once {sent : Sent} {rest : Replies (Role Kept)} (others : Remaining HPCC sent rest)
+    {k input a plan plan' timer timer'} (one : hostReplies HPCC sent rest k input a plan timer)
+    (two : hostReplies HPCC sent rest k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch =>
     rcases one with ⟨i, one⟩ | one
@@ -241,8 +241,8 @@ theorem hostReplies_once {sent : Sent} {rest : Replies (Role Kept)} (others : Re
   · exact others.once one two
 
 /-- The event brings a packet of this kind. The cases of the arm use these predicates. -/
-def Kind.case : Kind → Rust → RustTime.image.NodeDescriptor → Raw → Prop
-  | .plain => PlainData
+def Kind.case (HPCC : Bool) : Kind → Rust → RustTime.image.NodeDescriptor → Raw → Prop
+  | .plain => PlainData HPCC
   | .dcqcn => DcqcnData
   | .tcpData => TcpData
   | .roceData => RoceData
@@ -251,14 +251,14 @@ def Kind.case : Kind → Rust → RustTime.image.NodeDescriptor → Raw → Prop
   | .roceFeedback => Feedback
 
 /-- The event brings a packet of a kind that has no case yet. -/
-def Leftover (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
+def Leftover (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ (states x.hosts)[n.state_slot.val]? = some s ∧
-    ∀ i : Kind, ¬i.takes e.descriptor s
+    ∀ i : Kind, ¬i.takes HPCC e.descriptor s
 
 theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {s : RustTime.image.HostState}
     (stored : packets x a.payload.val = some e) (host : (states x.hosts)[n.state_slot.val]? = some s)
-    (takes : i.takes e.descriptor s) : i.case x n a := by
+    (takes : i.takes HPCC e.descriptor s) : i.case HPCC x n a := by
   cases i with
   | plain => exact ⟨e, s, stored, takes.1, host, takes.2⟩
   | dcqcn => obtain ⟨kind, rs, position, has, first⟩ := takes; exact ⟨e, s, rs, position, stored, kind, host, has, first⟩
@@ -269,7 +269,7 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
   | roceFeedback => obtain ⟨header, nack, kind⟩ := takes; exact ⟨e, header, nack, stored, kind⟩
 
 /-- A successful arrival finds its packet. -/
-theorem arrival_stored {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
+theorem arrival_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     ∃ e, packets x a.payload.val = some e := by
@@ -280,12 +280,12 @@ theorem arrival_stored {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
   | Ok p => obtain ⟨e, stored, _⟩ := packet_read store read; exact ⟨e, stored⟩
 
 /-- **The arm from its cases.** -/
-theorem arrivals {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
+theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} {marks : Mark} {body : Body (family (Role Kept))}
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
-    (each : ∀ i : Kind, HandlesCase buf image body marks .HostRemoteArrival i.case)
-    (left : HandlesCase buf image body marks .HostRemoteArrival Leftover) :
+    (each : ∀ i : Kind, HandlesCase buf image body marks .HostRemoteArrival (i.case HPCC))
+    (left : HandlesCase buf image body marks .HostRemoteArrival (Leftover HPCC)) :
     HandlesAt buf image body marks .HostRemoteArrival := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
@@ -306,7 +306,7 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     | none =>
       have gone : (hosts sentBits x)[n.state_slot.val]? = none := by rw [hosts, List.getElem?_mapIdx, here]; rfl
       exact absurd ((List.getElem?_map ..).trans (congrArg (Option.map _) gone)) some'
-  by_cases takes : ∃ i : Kind, i.takes e.descriptor s
+  by_cases takes : ∃ i : Kind, i.takes HPCC e.descriptor s
   · obtain ⟨i, takes⟩ := takes
     exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran
   · exact left rfl ⟨e, s, stored, host, not_exists.mp takes⟩ sync wf live mem owner role call read ran

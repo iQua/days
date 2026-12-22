@@ -698,6 +698,8 @@ handler bodies remains open.
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
      data of a source without a transport, at a host that keeps no DCQCN
      receiver for its flow. The host counts the packet.
+     The case also covers data that has no branch in the run: Swift data, and
+     HPCC data in a run without HPCC.
    - *Plain feedback* (`plain_feedback`,
      [FeedbackArrival.lean](FeedbackArrival.lean)): the source of the flow
      counts it. If the host has no source of the flow, the host counts it.

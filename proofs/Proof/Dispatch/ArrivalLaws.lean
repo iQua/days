@@ -101,9 +101,9 @@ theorem once {sent : Sent}
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain data.** -/
-theorem plain_once {sent : Sent}
-    {k input a plan plan' timer timer'} (one : plainReplies sent k input a plan timer)
-    (two : plainReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem plain_once {HPCC : Bool} {sent : Sent}
+    {k input a plan plan' timer timer'} (one : plainReplies HPCC sent k input a plan timer)
+    (two : plainReplies HPCC sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>
