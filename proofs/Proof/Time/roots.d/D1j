@@ -7,3 +7,14 @@ validate::placement::service_events
 validate::placement::positions
 validate::placement::leaving
 validate::placement::one_transmission
+validate::tcp::positive_timeouts
+validate::tcp::emitted
+validate::tcp::status
+validate::tcp::armed
+validate::swift::validate_sender_state
+validate::senders::sender_flow
+validate::structure::state_slots
+validate::senders::timer_token
+validate::packet_route
+validate::packet_terminal
+validate::hpcc::packet
