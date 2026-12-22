@@ -422,7 +422,7 @@ handler bodies remains open.
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: a condition on the configuration of the switch queues.
-     `ports_arm` needs none. Other arms may.
+     `ports_arm` works with any that a completion keeps. Other arms need more.
    - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
      pending completion names a packet in service here, with its CE bit.
      An LP holds a packet at most once. An arriving packet is not there
@@ -696,6 +696,25 @@ handler bodies remains open.
      `UnsoundReorderingCounterexampleShape` shows that the key order at
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
+
+   **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
+   takes what each arm proves (`Proves`) and gives the `Execution` of the
+   shipped driver and `Lawful` for all arms together. All arms use one
+   invariant, one timer buffer and one `choice`. `host_tx_ready`,
+   `host_tx_complete` and `switch_tx_complete` are plugged in. The other six
+   are fields of `Open`. What remains besides them:
+   - *The driver:* `Enters` and `Takes`, and for each arm the shipped
+     function that it calls (`Routes`). They hold by definition once
+     `dispatch_selected` is extracted.
+   - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
+     `Wired`, and that no packet visits an LP twice.
+   - *The model image and the run:* `Listed`, and that the marks of the
+     events are those of the log. The marks can be read from the log,
+     because the log is the same for any marks (`logged`). The packets of the
+     model image must be read from the log too. No theorem builds this
+     image yet.
+   - *The start:* `Synced` and `Represents` for the first state.
+   - *Storage:* `StorageOK` at each call of the log.
 
    The older forms follow. They go away once every arm has `Lawful`.
    F1 derives empty-outbox readiness and constant global bounds from

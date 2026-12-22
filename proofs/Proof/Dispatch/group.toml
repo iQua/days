@@ -48,6 +48,7 @@ imports = [
   "Proof.Dispatch.Into",
   "Proof.Dispatch.TimeoutRoute",
   "Proof.Dispatch.TcpPlan",
+  "Proof.Dispatch.Assembly",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -316,6 +317,8 @@ results = [
   "DispatchProof.SwitchArm.Ticking.step",
   "DispatchProof.SwitchArm.least_first",
   "DispatchProof.SwitchArm.ports_arm",
+  "DispatchProof.Assembly.assembled",
+  "DispatchProof.Assembly.Open.assembled",
   "DispatchProof.SwitchArm.Witness.admitted",
   "DispatchProof.SwitchArm.Witness.observed",
   "DispatchProof.SwitchArm.Witness.passes_over",
