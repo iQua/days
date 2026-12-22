@@ -47,6 +47,18 @@ mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
   '                (first.and(queue.queue.front().copied()), reads)
             }
             Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
+# A host port wakes only if PFC or the credits let a packet follow.
+mutate host-control executor/src/scalar/host.rs HostComplete.effect \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+            move |id| resident_packet(packets, id),' \
+  '            crate::HostPfcState::link_control_parts::<HPCC>(&None),
+            move |id| resident_packet(packets, id),' ''
+# A packet keeps its sprayed path while the packet table holds it.
+mutate spray-drop executor/src/scalar.rs Completion.finish_mode \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY && self.packets.get(&payload).is_none() {' \
+  '        let packet = self.finish_transmission(node, payload)?;
+        if SPRAY {' ''
 # Both ends of a link must be declared.
 mutate link-source executor/src/validate/structure.rs LinkTable.links_loop_facts \
   '        if node_at(nodes, link.source).is_none() {' \
@@ -85,3 +97,34 @@ mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
 # The superseded timers move out of the state, not into it.
 mutate timers-taken executor/src/scalar.rs Into.take \
   '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''
+# A Go-back-N timeout acts on an armed timer only.
+mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
+  '        if !qp::live_timeout(generator, &roce, parent) {' \
+  '        if qp::live_timeout(generator, &roce, parent) {' ''
+# An HPCC timeout arms the next one.
+mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
+  '        if !keep_parked {
+            unpark(state.pfc, class, position);
+        }
+        qp::timers(
+            node.id,
+            parent,
+            parent.payload,
+            tick_ns,
+            Some(deadline),' \
+  '        if !keep_parked {
+            unpark(state.pfc, class, position);
+        }
+        qp::timers(
+            node.id,
+            parent,
+            parent.payload,
+            tick_ns,
+            None,' ''
+# A Swift timeout belongs to the pair that its token names.
+mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung \
+  '
+            || sender.pacing_timer_payload != parent.payload' '' ''
+# A TCP timeout repeats one segment and sends no new data.
+mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
+  '                fill: false,' '                fill: true,' ''

@@ -230,6 +230,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   whole : y.local_node = x.local_node
   hosts : y.hosts = x.hosts
   segments : y.tcp_sent_segments = x.tcp_sent_segments
+  flag : y.has_selective_roce = x.has_selective_roce
   timers : y.superseded_timers = x.superseded_timers
   bytes : y.switch_queue_bytes = x.switch_queue_bytes
   orders : y.switch_pfc_orders = x.switch_pfc_orders
@@ -268,7 +269,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       queues := by simp [writeQueue, lone, zero], physical := rfl, arrived := rfl, dropped := rfl
       departed := counted, states := by simp [writeHeld, writeState], send := send
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
-      segments := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
+      segments := rfl, flag := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
       paths := (chosen inv).around rfl rfl rfl rfl rfl }⟩
 
 section Counting
