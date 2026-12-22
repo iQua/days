@@ -310,5 +310,11 @@ results = [
   "DispatchProof.Arrival.constant_departed",
   "DispatchProof.Arrival.port_viewed",
   "DispatchProof.Arrival.preloaded_departed",
+  "DispatchProof.Arrival.stamped",
+  "DispatchProof.Arrival.positioned",
+  "DispatchProof.Arrival.preloaded_stored",
+  "DispatchProof.Arrival.constant_stored",
+  "DispatchProof.Arrival.tcp_started",
+  "DispatchProof.Arrival.arrived",
   "DispatchProof.Model.Completes.travels",
 ]
