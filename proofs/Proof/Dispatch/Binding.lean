@@ -28,7 +28,7 @@ structure View (S : StateFamily) (X : Type) where
     line is added for each event whose handler is done. The statements about the records of a
     whole run hold for a table that is true everywhere. -/
 def recording : NodeKind × EventKind → Bool
-  | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
+  | (.host, .packetArrival) | (.host, .pacingTimer) | (.host, .retransmissionTimeout) => true
   | (.host, .txComplete) => true
   | (.switch, .txReady) => true
   | (.switch, .txComplete) => true

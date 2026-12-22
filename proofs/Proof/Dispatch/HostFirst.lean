@@ -94,7 +94,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   | tcp q found' header' kind' run =>
   obtain rfl := position' found'
   obtain rfl := image.PacketKind.TcpData.inj (kind.symm.trans kind')
-  obtain ⟨s1, seeded, sprayer1, b1, c, w, plan, first, seed, injects1, wait, log, prepare, install⟩ := TcpSend.started run
+  obtain ⟨s1, seeded, sprayer1, b1, c, w, plan, first, seed, injects1, wait, log, books1, prepare, install⟩ := TcpSend.started run
   -- The sender charges the segment.
   obtain ⟨h0, h1, g, g1, v1, at0, generatorAt, initial, ⟨⟨gens1, rfl⟩, set1⟩, states1, rfl, put1⟩ :=
     charged (x := { x with packets := ps }) whole table first
@@ -216,7 +216,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     packets := ps, hosts := retable x.hosts { t with states := states3 }, tcp_sent_segments := sent, spray := sprayer1, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
   simp only [retable_retable] at install
-  obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, injects2, wake, batch, wires, all⟩ :=
+  obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, injects2, books2, wake, batch, wires, all⟩ :=
     TcpSend.installs (x := z) (t := { t with states := states3 }) whole (tableOf_retable _ _) at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
@@ -315,7 +315,8 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl⟩, draws := injects1.join (ps := [e.descriptor]) (qs := plan.packets.val) injects2 rfl rfl rfl rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
+    { other := ⟨rfl, rfl, rfl, rfl⟩, draws := injects1.join (ps := [e.descriptor]) (qs := plan.packets.val) injects2 rfl rfl rfl rfl
+      books := .trans (es := [.sourced e.descriptor]) (y := z) (books1.frame rfl rfl) books2, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
       rows := ⟨states', by simp only [z, retable_retable], ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1

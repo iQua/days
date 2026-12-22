@@ -611,7 +611,7 @@ theorem plain_feedback
       (g' := { g with feedback := { g.feedback with arrivals := total } })
       (given.distinct (run.still there) (List.mem_of_getElem? host)) generator rfl
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-      owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+      owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
@@ -627,7 +627,7 @@ theorem plain_feedback
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)) a _ _ :=
       includes ⟨e.descriptor, i, total, _, sent, plain, index, .inr ⟨first, more, rfl⟩, rfl, rfl⟩
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-      owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+      owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
@@ -677,7 +677,7 @@ theorem cnp_arrival
     (given.distinct (run.still there) (List.mem_of_getElem? Q.host)) generator flow
   obtain ⟨before', after'⟩ := cut_unarmed s.roce_selective react
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
     (renewed_one generator rfl rfl fixed over (counted _) rfl (feedback_waits react)) trivial (by rw [Q.timers]; simp)
     (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)

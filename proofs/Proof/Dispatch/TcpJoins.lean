@@ -173,14 +173,14 @@ theorem installs {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {pare
       q.contents.Perm (h.queue.contents ++ plan.packets.val.map (·.id)) ∧
       (plan.packets.val.map (·.id.val)).Nodup ∧
       (∀ p ∈ plan.packets.val, entries x p.id.val = none) ∧
-      DrawsAll x y (drawing SPRAY plan.packets.val) ∧
+      DrawsAll x y (drawing SPRAY plan.packets.val) ∧ Completion.Wrote (plan.packets.val.map .sourced) x y ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
       rows.map Recorded.wire = emits parent h.next_origin_seq.val (issues parent plan.timer ready) ∧
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
-  obtain ⟨q, sent, inv', order, distinct, absent, after, injects⟩ := left _ whole table hostAt inv leave
+  obtain ⟨q, sent, inv', order, distinct, absent, after, injects, books⟩ := left _ whole table hostAt inv leave
   obtain ⟨packets, states, sprayer, kept, set⟩ := sent
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=
@@ -193,7 +193,7 @@ theorem installs {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {pare
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send
   refine ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
-    inv', after, order, distinct, absent, (injects.after rfl rfl), wake, batch, wires, all⟩
+    inv', after, order, distinct, absent, (injects.after rfl rfl), books.frame rfl rfl, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
 end DispatchProof.TcpSend

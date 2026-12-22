@@ -199,7 +199,7 @@ def withStarts (first : Plan Kept) (slot : stage_index.HostStageSlot) (c : Board
     join := { first.join with
       fresh := first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val)
       later := (ms.filterMap Begun.packet).map (·.id.val), queue := c.port.queue.1 }
-    ops := first.ops ++ ms.flatMap Begun.ops }
+    ops := first.ops ++ ms.flatMap Begun.ops, ends := first.ends }
 
 /-! ## What the run says of the host after both -/
 

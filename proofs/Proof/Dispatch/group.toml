@@ -56,6 +56,7 @@ imports = [
   "Proof.Dispatch.HostFirst",
   "Proof.Dispatch.ArrivalArm",
   "Proof.Dispatch.HostReply",
+  "Proof.Dispatch.HostRecords",
   "Proof.Dispatch.Course",
   "Proof.Dispatch.Genesis",
   "Proof.Dispatch.Owners",

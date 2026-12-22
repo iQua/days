@@ -512,6 +512,19 @@ theorem notes_sourced {classify : Trace.Classify} : ∀ ds : List RustTime.image
     unfold Ledger.notes at this ⊢
     rw [List.map_cons, List.foldr_cons, this]; rfl
 
+/-- **The descriptors that a call records are those of the model.** `ds` are the packets that join, the run fixed
+    their identities, and each has the CE bit that the model gives it. -/
+theorem joined_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
+    (listed : Listed image identity) {j : Join} {a : Raw} {mark : Bool} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
+    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
+    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = j.bit a mark marks d.id.val) :
+    ds.map (Trace.descriptor kindOf) = j.sourced image a mark marks := by
+  unfold Join.sourced
+  rw [← ids, List.map_map]
+  refine List.map_congr_left fun d inside => ?_
+  obtain ⟨known, bit⟩ := each d inside
+  simp only [Function.comp, recordOf, ← bit, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, factsOf]
+
 /-- **The descriptors that the call records are those of the model.** `ds` are the packets that
     join, and the run fixed their identities. An event without a CE bit gives none to them. -/
 theorem sourced_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
@@ -519,12 +532,9 @@ theorem sourced_same {image : SimulationImage (family (Role Kept))} {identity : 
     (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
     (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = false ∧ d.id.val ∉ marks) :
     ds.map (Trace.descriptor kindOf) = j.sourced image a false marks := by
-  unfold Join.sourced
-  rw [← ids, List.map_map]
-  refine List.map_congr_left fun d inside => ?_
+  refine joined_same listed ids fun d inside => ?_
   obtain ⟨known, plain, away⟩ := each d inside
-  have bit : j.bit a false marks d.id.val = false := by simp [Join.bit, away]
-  simp only [Function.comp, recordOf, bit, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, plain, factsOf]
+  exact ⟨known, by simp [Join.bit, away, plain]⟩
 
 /-- A host sends no completion. -/
 theorem own_calm {j : Join} {a : Raw} {r : Recorded} (own : j.Own image a r) : r.wire.kind ≠ .txComplete := by
@@ -713,9 +723,10 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       obtain ⟨stays', rfl⟩ : plan.join.stays = true ∧ p = a.payload.val := by
         unfold Join.own at mine; split at mine <;> simp_all
       have bit := (arrives stays').2
-      change ((packets y a.payload.val).map resident).any Resident.marked = marks a at bit
-      rw [show packets y a.payload.val = some e' from now] at bit
-      have bit : marks a = true := bit.symm.trans on
+      obtain ⟨e0, was, _, stays'', _⟩ := E.kept _ old e' now
+      change ((packets x a.payload.val).map resident).any Resident.marked = marks a at bit
+      rw [show packets x a.payload.val = some e0 from was] at bit
+      have bit : marks a = true := bit.symm.trans (stays''.symm.trans on)
       exact ⟨_, inside, rfl, by simp [recordOf, PacketIdentity.toDescriptor, Join.bit, bit, mine]⟩
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []

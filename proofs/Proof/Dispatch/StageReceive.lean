@@ -123,7 +123,7 @@ theorem received {S : Bool}
     {out : Option (RustTime.image.PacketDescriptor × Bool)} {f : RustTime.image.FlowDescriptor} {echoes : Bool}
     {hops : Option Hops} {i : stage_index.HostStageSlot} {progress : scalar.InboundProgress}
     {stages : stage_index.ProbedTable (Option RustTime.image.CollectiveStage)} {index : stage_index.HostStageIndex}
-    {causes : scalar.PendingCauses}
+    {causes : scalar.PendingCauses} {ends : Option scalar.ArrivalDisposition}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -148,12 +148,13 @@ theorem received {S : Bool}
     (does : ∀ s' ms c, s' = { t₀ with queue := s'.queue, next_origin_seq := s'.next_origin_seq, stages := keptStages stages } →
       let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
-      let first := settles input a (erase s') s'.tx_ready_pending out echoes hops
+      let first := settles input a (erase s') s'.tx_ready_pending out echoes hops none ends
       Arrived x.image a.target a.key.time_ns t₀.roce_selective packet.flow progress
         { boardAfter input first i with stages := t.stages } ms c →
       replies .host input a (withStarts first i c ms) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
-      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp) :
+      (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
+    (logged : recording (.host, .remoteArrival) = true → Logged x x1 a ends (out.map (·.1)).toList := by nofun) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -232,18 +233,18 @@ theorem received {S : Bool}
     (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val t)
   have line := answered_line F mem kindN owner sync live.1 call fun r is => ⟨(shown1 r is).1, (shown1 r is).2.1⟩
   have arrived : Arrived x.image a.target a.key.time_ns t₀.roce_selective packet.flow progress
-      { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops) i with stages := t.stages } ms c := by
+      { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i with stages := t.stages } ms c := by
     refine ⟨stages, index, causes, ?_, ?_⟩
-    · have senders : (boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops) i).senders = t.generators := gens'
+    · have senders : (boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i).senders = t.generators := gens'
       dsimp only
       rw [senders, ← own]; exact counts
     have := S.follows
     rw [F.net, own, sel] at this
-    have board := F.board (sentBits := sentBits) (marks := indices x.hosts) (first := settles input a (erase s') s'.tx_ready_pending out echoes hops) (i := i') (causes := causes)
+    have board := F.board (sentBits := sentBits) (marks := indices x.hosts) (first := settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) (i := i') (causes := causes)
       line (by rw [gens']) rfl rfl rfl rfl
     rw [← board] at this
-    have same' : boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops) i' causes =
-        { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops) i with stages := keptStages stages, index := index, causes := causes } := by
+    have same' : boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i' causes =
+        { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i with stages := keptStages stages, index := index, causes := causes } := by
       unfold boardAfter; rw [← plans]; rfl
     rwa [same'] at this
   refine receiving (SPRAY := SPRAY) (mark := some i') listed returns run owned sync wf live mem owner shape role ran F stays sends
@@ -269,8 +270,8 @@ theorem received {S : Bool}
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
     renewed trivial (by rw [timers]; simp) (fun _ _ _ _ _ silent _ => data_effect other silent) minted sound echo' records
     (Eq.mpr (congrArg (fun plan => replies .host _ a (withStarts plan i' c ms) none) plan)
-      (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i')) i' c ms) none from
-        does s' ms c (by rw [row']) arrived))
+      (show replies .host _ a (withStarts (settles _ a (erase s') s'.tx_ready_pending out echoes hops (some i') ends) i' c ms) none from
+        does s' ms c (by rw [row']) arrived)) logged
 
 end
 

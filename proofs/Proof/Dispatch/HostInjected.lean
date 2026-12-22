@@ -63,6 +63,8 @@ structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) 
     y.switch_states = x.switch_states ∧ y.superseded_timers = x.superseded_timers
   /-- Only a TCP sender sends more. -/
   draws : DrawsAll x y (drawing SPRAY (e.descriptor :: b.fresh))
+  /-- The packet that arrives is recorded first, and then each new segment. -/
+  books : Completion.Wrote ((e.descriptor :: b.fresh).map .sourced) x y
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
   flag : y.has_selective_roce = x.has_selective_roce
   /-- The new segments are recorded, and lie within the flow. -/
@@ -236,7 +238,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   cases case with
   | tcp position found header kind run => exact absurd kind (plain position header found)
   | preloaded none' run =>
-    obtain ⟨w1, w2, leave, inject, kept⟩ := preloaded_stored (by rw [data_kind, data]; rfl) run
+    obtain ⟨w1, w2, leave, inject, kept, books⟩ := preloaded_stored (by rw [data_kind, data]; rfl) run
     obtain ⟨h, port, sourced, hostAt, count, went, states, rfl, set⟩ :=
       preloaded_departed (x := { x with packets := ps }) whole table owner reads leave
     obtain ⟨sprayer, rfl, draws⟩ := inject.draws
@@ -255,7 +257,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     refine ⟨h, _, ⟨{ erase h with sourced_packets := sourced },
       (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [], [],
       sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := Draws.injects (draws rfl rfl rfl rfl), tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := Draws.injects (draws rfl rfl rfl rfl), books := books.frame rfl rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := rfl, ledger := rfl, aside := .inl rfl
         sources := fun sb => by
@@ -273,7 +275,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     obtain ⟨sprayer, rfl, draws⟩ := inject.draws
     obtain ⟨h, h', g, g', nodes, seq, sourced, port, hostAt, generatorAt, size, step, count, went, stored', states, rfl,
       set⟩ := constant_departed (x := { x with packets := ps }) whole table owner reads leave
-    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, inv2, table'⟩ := enter rfl inv'
+    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, books, inv2, table'⟩ := enter rfl inv'
     obtain ⟨⟨generators, eq⟩, set'⟩ := stored'
     obtain ⟨i, indexAt, looked⟩ := found
     obtain ⟨issue, flow, _⟩ := minted step
@@ -342,7 +344,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     refine ⟨h, h', ⟨erase h', (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [],
       (next.map (·.1.id.val)).toList, (arriving a.target next).toList ++
         sourceWake (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := Draws.injects (draws rfl rfl rfl rfl), tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl⟩, draws := Draws.injects (draws rfl rfl rfl rfl), books := books.frame rfl rfl, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun _ _ _ => .inl ⟨rfl, rfl⟩
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inl rfl
         sources := fun sb => ?_
