@@ -294,6 +294,7 @@ results = [
   "DispatchProof.Completion.departure_wrote",
   "DispatchProof.Completion.arrival_wrote",
   "DispatchProof.Completion.decided_wrote",
+  "DispatchProof.SwitchArrive.noted",
   "DispatchProof.Trace.observed",
   "DispatchProof.Probe.ack_loop",
   "DispatchProof.Probe.ack_result",
