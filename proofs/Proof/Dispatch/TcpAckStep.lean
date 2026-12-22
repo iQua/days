@@ -149,7 +149,7 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
   /-- Either the acknowledgment asks for nothing, or `prepare` made the plan. -/
   plans : (note.request = none ∧ g2 = g' ∧ timer = none) ∨
     ∃ (source : scalar.tcp.Source) (choice : Option (U64 × U64)) (fill reserved : Bool) (c v c' v' : U64)
-      (plan : scalar.TcpSendPlan), source.now = a.key.time_ns ∧ plan.timer = timer ∧
+      (plan : scalar.TcpSendPlan), note.request ≠ none ∧ source.now = a.key.time_ns ∧ plan.timer = timer ∧
       scalar.tcp.prepare source g' c v choice fill reserved = ok (.Ok plan, g2, c', v')
   minted : ∀ p ∈ ps, p.id.val % x.image.nodes.val.length = a.target.val ∧
     s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
@@ -281,7 +281,7 @@ theorem advanced (rooms : Rooms) {brings : Raw → image.PacketDescriptor → Pr
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
         rows := ⟨rows, batch, wires, rings⟩
         timers := by rw [timers]; exact cancels
-        plans := .inr ⟨_, _, _, _, _, _, _, _, plan, rfl, rfl, prepares⟩
+        plans := .inr ⟨_, _, _, _, _, _, _, _, plan, by rw [asks]; simp, rfl, rfl, prepares⟩
         minted := minted
         step := ?_ }
     · refine A.hosts.trans ?_
