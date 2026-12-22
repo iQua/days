@@ -1,5 +1,7 @@
 import Proof.Dispatch.Lanes
+import Proof.Dispatch.RunStart
 import Proof.Dispatch.Segments
+import Proof.Dispatch.Senders
 
 /-! # The state that `new` returns is the first state of a run
 
@@ -48,6 +50,14 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   /-- No TCP segment is empty. -/
   full : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val
   few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
+  slots : validate.structure.state_slots im.nodes.deref im.host_states.len im.switch_states.len = ok (.Ok ())
+  tokens : Tokens im
+  /-- A timer token has no bytes. -/
+  zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0
+  named : ∀ e ∈ im.initial_events.val, e.kind ≠ .RetransmissionTimeout → ∃ q ∈ im.initial_packets.val, q.id = e.payload
+  reserved : ∃ next : event.NodeId → U64,
+    Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
+      ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d
 
 variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c' : Caches}
   {net : SimulationImage (family (Role HostArm.Kept))}
@@ -115,5 +125,59 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     exact ⟨⟨q, mq, facts⟩, fun n ends => facts ▸ p.fit.edged p.sequenced mq (by rw [← ends, ← facts]; rfl)⟩
   · obtain ⟨q, mq, id, _⟩ := start.recorded p.tables some'
     exact ⟨id ▸ h.below owned p.one positions mq, start.unrecorded h p.claims p.tables p.packets some'⟩
+
+/-! ## The run of the model image -/
+
+section Run
+
+variable {sides : Sides} {facts : SwitchArm.Facts → Prop} {via : Wiring.Choices}
+
+theorem Passed.exact (p : Passed im via) : Slots.Exact .Host im.nodes.val im.host_states.val.length ∧
+    Slots.Exact .Switch im.nodes.val im.switch_states.val.length := by
+  simpa [slice_val] using Slots.state_slots p.slots
+
+theorem Passed.ids (p : Passed im via) : (im.nodes.val.map (·.id.val)).Nodup := by
+  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
+    refine List.ext_getElem (by simp) fun i h _ => ?_
+    simp only [List.getElem_map, List.getElem_range]
+    exact p.nodes i _ (List.getElem?_eq_getElem (by simpa using h))
+  rw [this]; exact List.nodup_range
+
+/-- The model image of the run is the Rust image. -/
+theorem Passed.imports (p : Passed im via) (start : Starts im mode x) {log : List (Visit H M State)} :
+    Imports (valuesAt SPRAY facts im x log).sent im (caches x) (imageAt sides SPRAY facts im x log) :=
+  start.imports p.one (completions_match p.services p.nodes p.targets p.one).2 p.exact.1 p.exact.2 p.ids p.tokens p.zero
+
+/-- **The run of the model image starts in the state that `new` returns, and the image is
+    well formed.** What is left are the calls, the queue and its model, and the tables of
+    routes and links. -/
+theorem Passed.run (p : Passed im via) (start : Starts im mode x) (choices : Decodes SPRAY im x)
+    (nodes : d.nodes = im.nodes.deref) (valid : Validated d im.initial_events.deref)
+    {t : Tables d (imageAt sides SPRAY facts im x log)}
+    (tabled : Wiring.Tabled d (imageAt sides SPRAY facts im x log) im t)
+    (decoded : Wiring.Decoded (imageAt sides SPRAY facts im x log) im via)
+    (reuse : Reuses d (reads SPRAY im facts payloads).timers clear) {q last : Queue H M} {y₀ : Y} {final : State}
+    {old₀ : Children} {ts : Timers} (calls : Calls c d q x y₀ old₀ ts log last final)
+    (memory : ∀ visit ∈ log, StorageOK c visit)
+    (init : InitialMachine (imageAt sides SPRAY facts im x log) (prepared (imageAt sides SPRAY facts im x log) fallback))
+    (rep : Represents c (imageAt sides SPRAY facts im x log) q (prepared (imageAt sides SPRAY facts im x log) fallback))
+    (marks : c.marks = (valuesAt SPRAY facts im x log).marks) :
+    (StaticImageWellFormed (imageAt sides SPRAY facts im x log) ∧
+      InitialEventsRoleCorrect (imageAt sides SPRAY facts im x log)) ∧
+    Stage c d (imageAt sides SPRAY facts im x log) clear (reads SPRAY im facts payloads)
+      (Wiring.courseOf (imageAt sides SPRAY facts im x log) im via) x im.initial_events.val log x
+      (prepared (imageAt sides SPRAY facts im x log) fallback) := by
+  have h := p.imports (sides := sides) (SPRAY := SPRAY) (facts := facts) start (log := log)
+  have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
+  obtain ⟨next, ⟨checked⟩, counts⟩ := p.reserved
+  have reserved := runImage_reserved h owned p.one (p.positions h (Wiring.wired tabled decoded).distinct) p.ids p.tokens
+    p.named checked counts
+  have static := h.static nodes valid t p.one owned p.marks p.owners reserved
+  refine ⟨static, p.stage start choices h owned static.1.1 static.1.2.2.2.1 reserved tabled decoded reuse calls
+    memory init rep rfl (fun e me => ?_) marks⟩
+  rw [marks]
+  exact start.bits me
+
+end Run
 
 end DispatchProof.Start

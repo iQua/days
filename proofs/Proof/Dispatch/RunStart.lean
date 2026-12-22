@@ -45,7 +45,9 @@ theorem Starts.names (start : Starts im mode x) {d : Packet} (mem : d ∈ import
 
 /-- **A packet in service has the mark of the image**: its completion is an event of the
     image, so the run reads its mark in the first state. -/
-theorem Starts.busy (start : Starts im mode x) (positions : Positions im course) (one : OneQueue im)
+theorem Starts.busy (start : Starts im mode x) (one : OneQueue im)
+    (served : ∀ d ∈ im.nodes.val, ∀ p, (p, false) ∈ heldAt im d → ∃ e ∈ im.initial_events.val,
+      e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p)
     (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
     (switches : Slots.Exact .Switch im.nodes.val im.switch_states.val.length) :
     ∀ k, ∀ r ∈ imageRows (valuesAt SPRAY fits im x log).sent im (caches x) k, ∀ p, r.busy = some p →
@@ -78,7 +80,7 @@ theorem Starts.busy (start : Starts im mode x) (positions : Positions im course)
   obtain ⟨rfl, rfl⟩ : role d.kind = k ∧ d.state_slot.val = i := by
     have := List.find?_some found; exact of_decide_eq_true this
   have holds : (p, false) ∈ heldAt im d := by rw [row_at one at']; simp [serves]
-  obtain ⟨e, me, kind, target, payload⟩ := positions.served d own p holds
+  obtain ⟨e, me, kind, target, payload⟩ := served d own p holds
   rw [bit]
   have self : (nodesOnly im).nodes.find? (fun m => m.kind = role d.kind ∧ m.stateSlot = d.state_slot.val) =
       some (descriptor d) := found
@@ -89,13 +91,15 @@ theorem Starts.busy (start : Starts im mode x) (positions : Positions im course)
   simp only [initial, imageTable, Option.any_map, Function.comp_def]
 
 /-- **The model image of the run is the Rust image.** -/
-theorem Starts.imports (start : Starts im mode x) (positions : Positions im course) (one : OneQueue im)
+theorem Starts.imports (start : Starts im mode x) (one : OneQueue im)
+    (served : ∀ d ∈ im.nodes.val, ∀ p, (p, false) ∈ heldAt im d → ∃ e ∈ im.initial_events.val,
+      e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p)
     (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
     (switches : Slots.Exact .Switch im.nodes.val im.switch_states.val.length)
     (ids : (im.nodes.val.map (·.id.val)).Nodup) (tokens : Tokens im)
     (zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0) :
     Imports (valuesAt SPRAY fits im x log).sent im (caches x) (imageAt sides SPRAY fits im x log) :=
-  runImage_imports ids (fun _ => start.names) (start.busy positions one hosts switches) tokens zero
+  runImage_imports ids (fun _ => start.names) (start.busy one served hosts switches) tokens zero
 
 /-- **Each timer token of the model is loaded**, for `Setting.Tokens`. `plain` says that the
     image has no token of another protocol. -/
@@ -112,6 +116,17 @@ theorem Starts.tokens (start : Starts im mode x)
   change content x p = _
   have stored : SwitchArm.packets x p = some e := stored
   simp [content, stored, live]
+
+/-- The mark of an initial event is the CE bit of its packet in the image. -/
+theorem Starts.bits (start : Starts im mode x) {e : FelProof.Live.Raw} (mem : e ∈ im.initial_events.val) :
+    (valuesAt SPRAY fits im x log).marks e = bitOf im e := by
+  refine (pick_initial (P := (· = e)) (value := ((reads SPRAY im fits payloads).bit · e)) mem rfl).trans ?_
+  have table : (packets x e.payload.val).any (·.descriptor.ecn_marked) =
+      (imageTable im e.payload.val).any Resident.marked := by
+    rw [start.table]
+    simp only [initial, imageTable, Option.any_map, Function.comp_def]
+  unfold Reads.bit bitOf
+  cases e.kind <;> first | exact table | rfl
 
 /-! ## The origin counters -/
 

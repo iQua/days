@@ -388,14 +388,30 @@ handler bodies remains open.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters
    are reserved (`runImage_reserved`) and that it is well formed
-   (`Imports.static`). Beside the checks below it asks for three checks whose
-   text in `validate.rs` is not extracted:
+   (`Imports.static`).
+
+   **The first state of a run.** `Passed.run` ([Launch.lean](Launch.lean))
+   joins all facts of the start: the state that `new` returns is the first
+   state of the run of this model image (`Stage`), and the image is well
+   formed. It takes the calls of the run, the event queue with its model, and
+   the tables of routes and links. All its premises about the image are the
+   fields of `Passed`. Some fields are extracted checks that did not refuse;
+   the others are facts that the text of `validate.rs` checks and that is not
+   extracted. Of the second kind, and not in the list below, are:
 
    - `zero`: a timer token has no bytes.
    - `named`: each event other than a retransmission timeout names a packet of
      the image (`validate_events`).
-   - `plain`, in a run without HPCC and Swift: each timer token of the image is
-     a RoCE one, because its sender owns it.
+   - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
+     notice arrives at the target of its flow, a PFC or credit frame arrives at
+     the LP that sends on the controlled link, and no token arrives
+     (`validate_events`; [Lanes.lean](Lanes.lean)).
+   - `claims`: a pending pacing timer carries a token, or an unmarked packet
+     that is plain data or a stage notice (`validate_events`,
+     `validate_generators`).
+
+   `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
+   each timer token of the image is a RoCE one, because its sender owns it.
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. `Starts` says that
