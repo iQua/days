@@ -115,6 +115,16 @@ structure Loaded (im : Image) (mode : scalar.ObservationMode) (packets : List Pa
   resident : ∀ p ∈ sends, p ∈ packets.map (·.id)
   unused : Unused x
 
+/-- **How `derive_switch_queues` derives the byte counters and the class orders**: from the
+    packets of each queue. Without a queue that starts paused there is no class order. -/
+def Derived (x : State) : Prop :=
+  ∃ (owners : Slice (Option event.NodeId)) (bytes : alloc.vec.Vec (alloc.vec.Vec U64))
+    (paused : alloc.vec.Vec (Usize × Usize)),
+    scalar.switch_bytes x.packets owners x.switch_states.deref (alloc.vec.Vec.new (Usize × Usize)) =
+      ok (.Ok bytes, paused) ∧ alloc.vec.Vec.into_boxed_slice alloc.alloc.Global bytes = ok x.switch_queue_bytes ∧
+    (x.switch_pfc_orders = none ∨ ∃ map, x.switch_pfc_orders = some map ∧
+      scalar.class_orders x.image x.packets x.switch_states.deref paused.deref = ok (.Ok map))
+
 /-- **The Scalar engine's state over `im`.** -/
 structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop extends
     Loaded im mode (imported im) (hostSends im.host_states.val ++ switchSends im.switch_states.val)
@@ -131,6 +141,7 @@ structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop
     stage_index.HostStageSlot.build s im.stage_joins.deref = ok i
   /-- The packet store is proved for at most 2^30 path choices. -/
   sprayed : (∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) → Sprayed im x
+  derived : Derived x
 
 /-- **One CPU LP's state over `im`**: the role state its descriptor names, at
     slot zero, and the packets `resident` that its owner hands it. -/
