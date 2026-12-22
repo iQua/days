@@ -303,6 +303,7 @@ results = [
   "DispatchProof.Model.Serves.travels",
   "DispatchProof.Model.Serves.keeps",
   "DispatchProof.Model.Serves.issues",
+  "DispatchProof.HostArm.readied",
   "DispatchProof.HostArm.took",
   "DispatchProof.HostArm.Took.real",
   "DispatchProof.HostArm.ready_handles",

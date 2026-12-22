@@ -341,11 +341,15 @@ handler bodies remains open.
    **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
    what every successful call of the extracted arm does to the Rust state
    (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
-   (`ready_handles`). Both cover host ports without PFC or credit, in runs
-   without HPCC and per-packet spraying. [Serve.lean](Serve.lean) has the
-   body `Serves`, which both `tx_ready` arms share, with its laws, effects
-   and the obligations `Keeps`, `Travels` and `Issues`. The premises that
-   remain are:
+   (`ready_handles`). Both cover every host port, with and without PFC and
+   credits, in runs without HPCC and per-packet spraying.
+   [HostPick.lean](HostPick.lean) states which packet the port serves
+   (`serves`): under PFC the first one whose class is not paused, with
+   credits the head if they pay for all of it. `readied` reads that off a
+   successful call, so no premise on classes or credits is needed.
+   [Serve.lean](Serve.lean) has the body `Serves`, which both `tx_ready`
+   arms share, with its laws, effects and the obligations `Keeps`,
+   `Travels` and `Issues`. The premises that remain are:
 
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route reaches the
@@ -356,8 +360,7 @@ handler bodies remains open.
      one that the arm gives it, and the stored packets agree with the
      image's packet table. A state alone does not determine either fact,
      so this is a premise on the states of one run (`traced`).
-   - Every host is `Open`: it has no link control, and its row is on the
-     run's image.
+   - The row of every host is on the run's image (part of `HostInv`).
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

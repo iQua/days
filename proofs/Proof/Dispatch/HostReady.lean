@@ -1,4 +1,4 @@
-import Proof.Dispatch.HostState
+import Proof.Dispatch.HostPick
 import Proof.Dispatch.Serve
 import Proof.Dispatch.SwitchArm
 import Proof.Dispatch.Target
@@ -6,8 +6,8 @@ import Proof.Dispatch.Route
 
 /-! # What `host_tx_ready` does to the real state
 
-`Took` states the effect of one successful call at a host port without PFC or
-credit, in a run without HPCC and spraying. -/
+`Took` states the effect of one successful call at any host port: without link
+control, under PFC or with credits. The run has no HPCC and no spraying. -/
 
 namespace DispatchProof.HostArm
 
@@ -91,7 +91,7 @@ private theorem position_from (left : Nat) : ∀ {route : Slice event.LinkId} {l
     intro route link i j size run fits
     rw [scalar.link_position_loop.eq_def] at run
     have past : ¬ i < Slice.len route := by simp; omega
-    simp only [past, if_false] at run
+    simp only [past, ite_false] at run
     cases same run
     have : route.val.drop i.val = [] := List.drop_eq_nil_iff.mpr (by omega)
     simp [this]
@@ -100,7 +100,7 @@ private theorem position_from (left : Nat) : ∀ {route : Slice event.LinkId} {l
     rw [scalar.link_position_loop.eq_def] at run
     have inside : i.val < route.val.length := by omega
     have here : i < Slice.len route := by simpa using inside
-    simp only [here, if_true] at run
+    simp only [here, ite_true] at run
     obtain ⟨li, read, run⟩ := bound run
     obtain ⟨t, differ, run⟩ := bound run
     have read := DispatchProof.Route.slice_at read
@@ -108,10 +108,10 @@ private theorem position_from (left : Nat) : ∀ {route : Slice event.LinkId} {l
     rw [List.drop_eq_getElem_cons inside, read]
     rw [ids_ne differ] at run
     by_cases h : li = link
-    · simp only [h, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, if_false] at run
+    · simp only [h, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true, ite_false] at run
       cases same run
       simp [h]
-    · simp only [ne_eq, h, not_false_eq_true, decide_true, if_true] at run
+    · simp only [ne_eq, h, not_false_eq_true, decide_true, ite_true] at run
       obtain ⟨k, step, run⟩ := bound run
       have next := DispatchProof.Route.next_step step
       have rest := ih (by omega) run (by omega)
@@ -196,13 +196,13 @@ theorem target_found {x : Rust} {packet : image.PacketDescriptor} {egress : even
   | true =>
     obtain ⟨inside, found⟩ := next_found run
     rw [forward_of data] at found
-    simp only [if_true, Bool.false_eq_true, if_false, alloc.vec.Vec.deref, Slice.from_val]
+    simp only [ite_true, Bool.false_eq_true, ite_false, alloc.vec.Vec.deref, Slice.from_val]
       at inside found ⊢
     exact (if_pos inside).trans found
   | false =>
     obtain ⟨inside, found⟩ := next_found run
     rw [forward_of data] at found
-    simp only [if_true, Bool.false_eq_true, if_false, alloc.vec.Vec.deref, Slice.from_val]
+    simp only [ite_true, Bool.false_eq_true, ite_false, alloc.vec.Vec.deref, Slice.from_val]
       at inside found ⊢
     exact (if_pos inside).trans found
 
@@ -263,19 +263,23 @@ structure Framed (x y : Rust) (slot : Usize) (s s' : image.HostState) : Prop whe
   whole : y.local_node = x.local_node
   net : y.image = x.image
 
-/-- What a token does at a host port without control. -/
+/-- What a token does at a host port. -/
 inductive Took (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
     (before out : alloc.vec.Vec event.Event) (slot : Usize) (s s' : image.HostState) : Prop
-  | idle (frame : Framed x y slot s s') (free : s.in_service = none) (empty : s.queue.contents = [])
-      (left : s'.queue.contents = [])
+  | idle (frame : Framed x y slot s s') (free : s.in_service = none)
+      (pick : serves false x.image s.pfc (seenOf x s.queue.contents) = none)
+      (left : s'.queue.contents = s.queue.contents)
       (after : s' = { s with queue := s'.queue, in_service := none, tx_ready_pending := false })
       (packets : y.packets = x.packets) (none : out = before)
-  | serve {payload : event.PayloadId} {rest : List event.PayloadId}
+  | serve {i : Nat} {payload : event.PayloadId}
       {e : StoreSpec.Entry image.PacketDescriptor} {link : image.LinkDescriptor}
       {target : event.NodeId} {arrival departure : U64}
       (frame : Framed x y slot s s') (free : s.in_service = none)
-      (head : s.queue.contents = payload :: rest) (left : s'.queue.contents = rest)
+      (pick : serves false x.image s.pfc (seenOf x s.queue.contents) = some i)
+      (at' : s.queue.contents[i]? = some payload)
+      (left : s'.queue.contents = s.queue.contents.eraseIdx i)
       (after : s' = { s with queue := s'.queue, in_service := some payload, tx_ready_pending := false
+                             pfc := billed false (seenAt x payload) s.pfc
                              next_origin_seq := s'.next_origin_seq })
       (stored : packets x payload.val = some e) (named : e.descriptor.id = payload)
       (store : StoreProof.StoreInv StoreProof.payloadOf y.packets)
@@ -303,15 +307,20 @@ private theorem targeted {payload : event.PayloadId} {d a cursor last : U64} {pa
     cases r <;> simp [core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
 
-/-- The selection at a port without control takes the head. -/
-theorem service {x y : Rust} {node : image.NodeDescriptor} {slot : Usize}
+/-- **The selection.** The port serves the packet that `serves` names, and pays
+    for it if it has credits. -/
+theorem service {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {slot : Usize}
     {chosen : Option (event.LinkId × event.PayloadId)}
-    (open_ : ∀ s, (states x.hosts)[slot.val]? = some s → s.pfc = none)
-    (run : scalar.host.TransitionState.host_service false x node slot = ok (.Ok chosen, y)) :
-    ∃ s q, s.in_service = none ∧ q.contents = s.queue.contents.tail ∧
-      chosen = s.queue.contents.head?.map (fun p => (s.egress_link, p)) ∧
-      Framed x y slot s { s with queue := q, in_service := s.queue.contents.head?
-                                 tx_ready_pending := false } ∧ y.packets = x.packets := by
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : scalar.host.TransitionState.host_service HPCC x node slot = ok (.Ok chosen, y)) :
+    ∃ s q, s.in_service = none ∧ y.packets = x.packets ∧
+      match serves HPCC x.image s.pfc (seenOf x s.queue.contents) with
+      | none => chosen = none ∧ q.contents = s.queue.contents ∧
+          Framed x y slot s { s with queue := q, in_service := none, tx_ready_pending := false }
+      | some i => ∃ id, s.queue.contents[i]? = some id ∧ q.contents = s.queue.contents.eraseIdx i ∧
+          chosen = some (s.egress_link, id) ∧
+          Framed x y slot s { s with queue := q, in_service := some id, tx_ready_pending := false
+                                     pfc := billed HPCC (seenAt x id) s.pfc } := by
   unfold scalar.host.TransitionState.host_service at run
   obtain ⟨⟨o, back⟩, enter, run⟩ := bound run
   cases o with
@@ -319,47 +328,62 @@ theorem service {x y : Rust} {node : image.NodeDescriptor} {slot : Usize}
   | some pair =>
   obtain ⟨s, i⟩ := pair
   have E := entered enter
-  have none' := open_ s E.state
   have kept : (indices x.hosts).set slot.val i = indices x.hosts := by
     obtain ⟨fits, rfl⟩ := List.getElem?_eq_some_iff.mp E.index
     exact List.set_getElem_self fits
+  have framed : ∀ {t : image.HostState}, y = { x with hosts := back (some (t, i)) } →
+      Framed x y slot s t := by
+    rintro t rfl
+    exact { read := E.state, states := E.stored _ _
+            indices := by rw [← kept, ← E.indexed]
+            segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
+            whole := rfl, net := rfl }
   -- With the state in constructor form, the match on its control reduces.
   cases s with
   | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
-  dsimp only at none'
-  subst none'
-  obtain ⟨⟨r, q, busy, token, c⟩, ready, run⟩ := bound run
-  cases same run
-  cases serving with
-  | some id => simp [scalar.pfc.host.ready, core.option.Option.is_some] at ready
+  cases pfc with
   | none =>
-  simp only [scalar.pfc.host.ready, core.option.Option.is_some, Option.isSome_none,
-    Bool.false_eq_true, if_false] at ready
-  obtain ⟨⟨first, q'⟩, pop, ready⟩ := bound ready
-  have pop : waiting.contents.head? = first ∧ q'.contents = waiting.contents.tail := by
-    simp [alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue,
-      alloc.collections.vec_deque.VecDequePayloadIdGlobal.Insts.Days_executorScalarPfcHostQueue.pop,
-      alloc.collections.vec_deque.VecDeque.pop_front] at pop
-    exact ⟨pop.1, by rw [← pop.2]⟩
-  obtain ⟨rfl, tail⟩ := pop
-  refine ⟨.mk link waiting none wake f1 f2 f3 f4 f5 f6 f7 none f8 f9 f10 f11 f12, q, rfl, ?_⟩
-  cases head : waiting.contents.head? with
-  | none =>
-    rw [head] at ready
-    cases same ready
-    refine ⟨tail, by simp only [head, Option.map_none], ?_, rfl⟩
-    exact { read := E.state, states := E.stored _ _
-            indices := by rw [← kept, ← E.indexed]
-            segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
-            whole := rfl, net := rfl }
-  | some id =>
-    rw [head] at ready
-    cases same ready
-    refine ⟨tail, by simp only [head, Option.map_some], ?_, rfl⟩
-    exact { read := E.state, states := E.stored _ _
-            indices := by rw [← kept, ← E.indexed]
-            segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
-            whole := rfl, net := rfl }
+    obtain ⟨⟨r, q, busy, token, c⟩, ready, run⟩ := bound run
+    cases same run
+    obtain ⟨rfl, rfl, R⟩ := readied store (by funext id; rfl) (fun f k => rfl) ready
+    refine ⟨.mk link waiting none wake f1 f2 f3 f4 f5 f6 f7 none f8 f9 f10 f11 f12, q, rfl, rfl, ?_⟩
+    change match choice x.image none none (seenOf x waiting.contents) with | none => _ | some i => _
+    unfold Readied at R
+    split at R
+    · rename_i which
+      rw [which]
+      obtain ⟨rfl, tail, rfl, _⟩ := R
+      exact ⟨rfl, tail, framed rfl⟩
+    · rename_i which
+      rw [which]
+      obtain ⟨id, at', tail, rfl, rfl, _⟩ := R
+      exact ⟨id, at', tail, rfl, framed rfl⟩
+  | some control =>
+    obtain ⟨sets, paused, run⟩ := bound run
+    obtain ⟨⟨credit, pay'⟩, lent, run⟩ := bound run
+    obtain ⟨⟨r, q, busy, token, c⟩, ready, run⟩ := bound run
+    cases same run
+    obtain ⟨rfl, rfl, R⟩ := readied store (by funext id; rfl) (fun f k => rfl) ready
+    obtain ⟨gated, unspent, spent⟩ := controlled paused lent x.image (seenOf x waiting.contents)
+    refine ⟨.mk link waiting none wake f1 f2 f3 f4 f5 f6 f7 (some control) f8 f9 f10 f11 f12, q, rfl,
+      rfl, ?_⟩
+    dsimp only
+    rw [gated]
+    unfold Readied at R
+    split at R
+    · rename_i which
+      rw [which]
+      obtain ⟨rfl, tail, rfl, rfl⟩ := R
+      refine ⟨rfl, tail, framed ?_⟩
+      dsimp only at unspent ⊢
+      rw [unspent]
+    · rename_i which
+      rw [which]
+      obtain ⟨id, at', tail, rfl, rfl, rfl⟩ := R
+      refine ⟨id, at', tail, rfl, framed ?_⟩
+      have spent := spent (seenAt x id)
+      dsimp only at spent ⊢
+      rw [spent]
 
 /-- The call as the dispatch interface sees it: Scalar passes no outbound list. -/
 def step (HPCC SPRAY : Bool) (x : Rust) (node : image.NodeDescriptor) (parent : event.Event)
@@ -372,7 +396,6 @@ def step (HPCC SPRAY : Bool) (x : Rust) (node : image.NodeDescriptor) (parent : 
 theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (open_ : ∀ s ∈ states x.hosts, s.pfc = none)
     (run : step false false x node parent before = ok (.Ok (), y, out)) :
     ∃ slot s s', slot.val = node.state_slot.val ∧ Took x y node parent before out slot s s' := by
   unfold step at run
@@ -393,20 +416,18 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
   | Ok chosen =>
   obtain ⟨cf, again, run⟩ := bound run
   cases same again
-  obtain ⟨s, q, idle, tail, rfl, F, kept⟩ :=
-    service (fun s read => open_ s (List.mem_of_getElem? read)) select
+  obtain ⟨s, q, idle, kept, S⟩ := service store select
   have slotted : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   refine ⟨UScalar.cast .Usize node.state_slot, s, ?_⟩
-  cases contents : s.queue.contents with
-  | nil =>
-    simp only [contents, List.head?_nil, Option.map_none] at run
+  cases pick : serves false x.image s.pfc (seenOf x s.queue.contents) with
+  | none =>
+    rw [pick] at S
+    obtain ⟨rfl, tail, F⟩ := S
     cases same run
-    rw [contents] at F tail
-    exact ⟨_, slotted, .idle F idle contents tail rfl kept rfl⟩
-  | cons payload rest =>
-  simp only [contents, List.head?_cons, Option.map_some] at run
-  rw [contents] at F tail
-  simp only [List.head?_cons, List.tail_cons] at F tail
+    exact ⟨_, slotted, .idle F idle pick tail rfl kept rfl⟩
+  | some i =>
+  rw [pick] at S
+  obtain ⟨payload, at', tail, rfl, F⟩ := S
   obtain ⟨r, look, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
@@ -422,7 +443,7 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
   | true => cases same run
   | false =>
   have source := DispatchProof.Route.same_node differ
-  simp only [Bool.false_eq_true, if_false] at run
+  simp only [Bool.false_eq_true, ite_false] at run
   obtain ⟨⟨r, x2⟩, start, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
@@ -454,7 +475,7 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     bind_ok] at run
   obtain ⟨target, aim, run⟩ := bound run
   obtain ⟨⟨r, x3, rest3⟩, int, run⟩ := bound run
-  simp only [scalar.host.TransitionState.send_host_int, Bool.false_eq_true, if_false] at int
+  simp only [scalar.host.TransitionState.send_host_int, Bool.false_eq_true, ite_false] at int
   cases same int
   obtain ⟨cf, again, run⟩ := bound run
   cases same again
@@ -482,12 +503,15 @@ theorem took {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     obtain ⟨fits, rfl⟩ := List.getElem?_eq_some_iff.mp E.index
     exact List.set_getElem_self fits
   refine ⟨{ s with queue := q, in_service := some payload, tx_ready_pending := false
-                   next_origin_seq := last }, slotted, .serve ?_ idle contents tail rfl stored named
+                   pfc := billed false (seenAt x payload) s.pfc
+                   next_origin_seq := last }, slotted, .serve ?_ idle pick at' tail rfl stored named
     inv table source (by simp only [pathOf, link', onward', Option.map_some]) arrives departs send⟩
   exact { read := F.read
           states := by
             have := E.stored { s with queue := q, in_service := some payload
-                                      tx_ready_pending := false, next_origin_seq := last } i
+                                      tx_ready_pending := false
+                                      pfc := billed false (seenAt x payload) s.pfc
+                                      next_origin_seq := last } i
             refine this.trans ?_
             rw [F.states, List.set_set]
           indices := (E.indexed _ i).trans (kept'.trans F.indices)
