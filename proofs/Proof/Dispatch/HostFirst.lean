@@ -62,10 +62,10 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
     (room : ∀ b, Sources (hostOf (fun _ _ _ => false) x node.state_slot.val h) a e.descriptor b →
       TcpSend.size x + b.fresh.length ≤ 2 ^ 30)
-    (indexed : ∀ {q g}, Finds t node.state_slot.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
+    (indexed : ∀ {q g}, SourceTick.Finds t node.state_slot.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
       g.flow = e.descriptor.flow)
     {position : Usize} {header : image.TcpDataHeader}
-    (found : Finds t node.state_slot.val e.descriptor.flow position) (kind : e.descriptor.kind = .TcpData header)
+    (found : SourceTick.Finds t node.state_slot.val e.descriptor.flow position) (kind : e.descriptor.kind = .TcpData header)
     (run : scalar.host.TransitionState.host_packet_arrival false x node a before = ok (.Ok (), y, out)) :
     ∃ h' b, Left x y t node.state_slot.val a e h h' b before out := by
   obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := Arrival.arrived inv whole table run
@@ -79,7 +79,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   have here : packets { x with packets := ps } a.payload.val = some { e with sourceTime := some a.key.time_ns.val } := by
     have := congrFun entries' a.payload.val
     rwa [StoreSpec.Map.put, if_pos rfl] at this
-  have position' : ∀ {q}, Finds t node.state_slot.val e.descriptor.flow q → q = position := by
+  have position' : ∀ {q}, SourceTick.Finds t node.state_slot.val e.descriptor.flow q → q = position := by
     rintro q ⟨i, index, look⟩
     obtain ⟨i', index', look'⟩ := found
     obtain rfl := Option.some.inj (index.symm.trans index')
@@ -160,7 +160,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     obtain ⟨i, lt, rfl⟩ := List.getElem_of_mem mem
     exact (made.each i _ (List.getElem?_eq_getElem lt)).2
   obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
-  obtain ⟨asideR, _⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
+  obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
     (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
   -- The source's part, for any wake that names the head of the queue.
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
@@ -301,7 +301,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
+    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := fun _ => sortedR
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1

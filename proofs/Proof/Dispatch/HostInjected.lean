@@ -60,6 +60,8 @@ structure Left (x y : Rust) (t : scalar.HostTables) (slot : Nat) (a : Raw)
   other : y.local_node = x.local_node ∧ y.image = x.image ∧ y.spray = x.spray ∧
     y.switch_states = x.switch_states ∧ y.superseded_timers = x.superseded_timers
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
+  flag : y.has_selective_roce = x.has_selective_roce
+  sorted : TcpLedger.Ordered x.tcp_sent_segments.entries → TcpLedger.Ordered y.tcp_sent_segments.entries
   rows : ∃ states, y.hosts = .Table { t with states := states } ∧ states.val = t.states.val.set slot h'
   old : t.states.val[slot]? = some h
   erased : erase h' = b.state
@@ -121,7 +123,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     (low : a.target.val < x.image.nodes.val.length)
     (away : ∀ h, t.states.val[node.state_slot.val]? = some h → a.payload ∉ h.queue.contents ∧ Older x a h)
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
-    (plain : ∀ position header, Finds t node.state_slot.val e.descriptor.flow position →
+    (plain : ∀ position header, SourceTick.Finds t node.state_slot.val e.descriptor.flow position →
       e.descriptor.kind ≠ .TcpData header)
     (run : scalar.host.TransitionState.host_packet_arrival false x node a before = ok (.Ok (), y, out)) :
     ∃ h h' b, Left x y t node.state_slot.val a e h h' b before out := by
@@ -229,7 +231,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     refine ⟨h, _, ⟨{ erase h with sourced_packets := sourced },
       (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [], [],
       wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := id
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := rfl, ledger := rfl, aside := .inl rfl
         sources := fun sb => by
@@ -315,7 +317,7 @@ theorem quiet_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     refine ⟨h, h', ⟨erase h', (hostOf (fun _ _ _ => false) x node.state_slot.val h).privateState.rest.segments, [],
       (next.map (·.1.id.val)).toList, (arriving a.target next).toList ++
         wakes (hostOf (fun _ _ _ => false) x node.state_slot.val h) a⟩,
-      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
+      { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, sorted := id
         rows := ⟨states, rfl, set⟩
         old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inl rfl
         sources := fun sb => ?_
