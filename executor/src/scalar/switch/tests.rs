@@ -28,7 +28,8 @@ fn service_steps_stay_inlined() {
         "eligible_packets<",
         "observe_service(",
         "launch<",
-        "admit<",
+        "queued_arrival<",
+        "decide_arrival<",
         "arrival_place(",
     ] {
         assert!(
@@ -42,9 +43,19 @@ fn service_steps_stay_inlined() {
 #[test]
 fn handlers_resolve_each_egress_queue_once() {
     let source = include_str!("../switch.rs");
-    for (name, packets) in [("switch_remote_arrival", 1), ("switch_tx_ready_with", 0)] {
+    let body = |name: &str| {
         let (_, tail) = source.split_once(&format!("fn {name}<")).unwrap();
-        let (body, _) = tail.split_once("\n    }").unwrap();
+        tail.split_once("\n    }").unwrap().0
+    };
+    let arrival = ["switch_remote_arrival", "queued_arrival", "decide_arrival"].map(body);
+    for (name, packets, body) in [
+        ("switch_remote_arrival", 1, arrival.concat()),
+        (
+            "switch_tx_ready_with",
+            0,
+            body("switch_tx_ready_with").into(),
+        ),
+    ] {
         assert_eq!(body.matches("self.switch_port(").count(), 1, "{name}");
         assert_eq!(body.matches("self.packet(").count(), packets, "{name}");
         for lookup in [
