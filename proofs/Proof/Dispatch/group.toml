@@ -256,4 +256,5 @@ results = [
   "DispatchProof.SwitchArm.Witness.admitted",
   "DispatchProof.SwitchArm.Witness.observed",
   "DispatchProof.Sound.step",
+  "DispatchProof.Model.Completes.keeps",
 ]

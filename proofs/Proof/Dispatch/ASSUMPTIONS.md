@@ -241,21 +241,28 @@ handler bodies remains open.
    gives the production `Storage` over the extracted `TransitionState`
    and proves `HandlesAt` for the whole extracted arm (`handles`), and
    `Arm` where every queue is FIFO, static priority, DRR or WRR without
-   PFC or credit (`plain_arm`). `Effect.real` proves that the arm keeps
-   `Real`, the invariant of the Rust state. The premises are:
+   PFC or credit (`plain_arm`). `Inv` is the invariant that all nine
+   arms share. It has three parts, and this arm keeps each of them:
+
+   - `Real`: the Rust state (`Effect.real`).
+   - `Good`: the configuration of the switch queues. In `plain_arm` every
+     switch of the image is plain.
+   - `Sound`: facts of the whole machine ([Sound.lean](Sound.lean)). A
+     pending completion names a packet in service here, with its CE bit.
+     An LP holds a packet at most once. An arriving packet is not there
+     yet. `Sound.step` proves, once for all arms, that `Effects` and the
+     per-arm obligation `Keeps` preserve it. `Completes.keeps` proves
+     `Keeps` for both completion bodies.
+
+   The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
      It is one premise with one name for all nine arms.
      `dispatch_selected` calls every arm, so it extracts only when all
      nine do. The premise goes away then.
-   - `Real` in the initial state. One queue per switch LP is an
-     admission check. Scalar also runs unvalidated images with several
-     queues per switch, which this theorem does not cover.
-   - `Linked`: what the arm reads of the whole machine. The LP's queue
-     is plain, holds distinct packets and not the completed one, its
-     marks name local data, the event's CE bit is the stored one and its
-     key has the completion phase. The transition must keep these facts.
-     No theorem establishes `Linked` for a run yet.
+   - `Inv` in the initial state. One queue per switch LP is an admission
+     check. Scalar also runs unvalidated images with several queues per
+     switch, which this theorem does not cover.
    - `quiet` (a wake carries no mark), `agree` (the host decoding reads
      only the host store and the TCP ledger) and the static image facts.
 
