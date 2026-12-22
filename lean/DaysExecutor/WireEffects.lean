@@ -17,8 +17,21 @@ def MarkableAdmission (image : SimulationImage State) (node : NodeDescriptor)
     (image.packetIdentity p).kind = .data ∧ p ∈ result.nextState.serviceQueue ∧
     (∀ record ∈ result.arrivals, record.arrival.disposition = .admitted)
 
+/-- The echo of a DCTCP receiver (RFC 8257 §3.2): a host that receives a marked
+data packet creates, in the same event, a new feedback packet of the same flow
+with the bit set (`reply` in `executor/src/scalar/tcp.rs`). It is not a congestion mark:
+`MarkableAdmission` covers data at a switch only, and this covers feedback at a
+host only. It permits the echo; that DCTCP requires it belongs to the TCP row. -/
+def EchoedMark (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (before : RoleState State node.kind) (result : TransitionResult State node.kind) (p : PayloadId) : Prop :=
+  node.kind = .host ∧ event.kind = .remoteArrival ∧ event.ecnMarked = true ∧
+    (image.packetIdentity event.payload).kind = .data ∧
+    (image.packetIdentity p).kind = .feedback ∧
+    (image.packetIdentity p).flow = (image.packetIdentity event.payload).flow ∧
+    p ∉ before.wireCopies ∧ p ∈ result.nextState.serviceQueue
+
 /-- A completion and a service arrival carry the selected packet's snapshot.
-PFC, StageNotify and feedback have no local data mark. A timer never inherits
+PFC and StageNotify packets have no mark. A timer never inherits
 one, even when it shares a payload ID with a marked wire attempt
 (executor/src/scalar.rs:2794–2823,5859–5891, cpu.rs:1199–1202,1236–1239). -/
 def emittedMark (before : RoleState State kind) (child : Event) : Bool :=
@@ -44,15 +57,25 @@ def WireEffectsValid (image : SimulationImage State) (node : NodeDescriptor)
     (∀ p ∈ result.nextState.wireCopies, incomingMark event before p = true →
       p ∈ result.nextState.marked) ∧
     (∀ p ∈ result.nextState.marked, incomingMark event before p = true ∨
-      MarkableAdmission image node event result p) ∧
+      MarkableAdmission image node event result p ∨ EchoedMark image node event before result p) ∧
     (∀ child ∈ result.children, child.ecnMarked = emittedMark before child) ∧
     (∀ packet ∈ result.observedPackets,
       packet.ecnMarked = observedMark event before result.nextState packet.id)
 
 instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (result : TransitionResult State node.kind) (p : PayloadId) :
+    Decidable (MarkableAdmission image node event result p) := by
+  unfold MarkableAdmission; infer_instance
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (before : RoleState State node.kind) (result : TransitionResult State node.kind)
+    (p : PayloadId) : Decidable (EchoedMark image node event before result p) := by
+  unfold EchoedMark; infer_instance
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
     (before : RoleState State node.kind) (result : TransitionResult State node.kind) :
     Decidable (WireEffectsValid image node event before result) := by
-  unfold WireEffectsValid EventMarkValid LocalMarksValid MarkableAdmission
+  unfold WireEffectsValid EventMarkValid LocalMarksValid
   infer_instance
 
 /-- The default unmarked case used by the existing concrete scheduler instances. -/
@@ -81,20 +104,26 @@ theorem retained (h : WireEffectsValid image node event before result)
   apply h.2.2.2.2.1 p hmem
   simpa [incomingMark] using hce
 
+/-- A mark that did not come in is a switch's congestion mark or a host's echo. -/
 theorem new_mark (h : WireEffectsValid image node event before result)
     (hmem : p ∈ result.nextState.marked) (hf : incomingMark event before p = false) :
-    MarkableAdmission image node event result p :=
+    MarkableAdmission image node event result p ∨ EchoedMark image node event before result p :=
   (h.2.2.2.2.2.1 p hmem).resolve_left (by simp [hf])
 
 /-- A new transmission attempt cannot copy CE from a sender seed. TCP and RoCE
-allocate new IDs even for retransmissions (scalar.rs:4774–4795,4897–4913,7067–7087). -/
+allocate new IDs even for retransmissions (scalar.rs:4774–4795,4897–4913,7067–7087).
+Only data is meant: a new DCTCP acknowledgment can be marked (`EchoedMark`). -/
 theorem fresh_unmarked (h : WireEffectsValid image node event before result)
+    (data : (image.packetIdentity p).kind = .data)
     (hf : p ∉ before.marked) (hne : event.payload ≠ p) :
     p ∉ result.nextState.marked ∧
       ∀ packet ∈ result.observedPackets, packet.id = p → packet.ecnMarked = false := by
   have incoming : incomingMark event before p = false := by simp [incomingMark, hf, hne]
-  have clear : p ∉ result.nextState.marked :=
-    fun hm => hne (h.new_mark hm incoming).2.2.1
+  have clear : p ∉ result.nextState.marked := by
+    intro hm
+    rcases h.new_mark hm incoming with mark | echo
+    · exact hne mark.2.2.1
+    · exact absurd (data.symm.trans echo.2.2.2.2.1) (by decide)
   refine ⟨clear, ?_⟩
   intro packet hm hp
   rw [h.2.2.2.2.2.2.2 packet hm, observedMark, hp, incoming]
