@@ -176,7 +176,8 @@ def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
 alone. A new ACK or fast retransmit (scalar.rs:3994–4049,4121–4147) or a non-stale
 RoCE ACK/NACK (5022–5052,5158–5199) retires the old arm, even when the new
 deadline and payload coincide. RTOs are positive (validate.rs:2642–2647,
-scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. -/
+scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. Who owns
+a timer's payload is a fact about the state (`senderTimersValid`) and not part of the effect. -/
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
@@ -185,9 +186,7 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let old := image.armedTimer node state packet.flow
     let next := image.armedTimer node result.nextState packet.flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
-    senderTimersValid image node state = true ∧
-      senderTimersValid image node result.nextState = true ∧
-      (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
+    (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
       releasedTcpTimersMatch image node state result.nextState packet.flow
         (if next.isSome then [] else emitted) = true ∧
       if old = next ∧ emitted = [] then result.supersededTimer = none
@@ -212,25 +211,6 @@ instance (image : SimulationImage State) (node : NodeDescriptor)
   unfold TimerUpdateValid FeedbackTimerEffect
   dsimp only
   infer_instance
-
-/-- Every non-trigger arm survives and every additional arm has exactly one emitted
-TCP carrier, independent of the stop time and any pending imported copies. -/
-theorem TimerUpdateValid.otherArms {image : SimulationImage State} {node : NodeDescriptor}
-    {event : Event} {state : RoleState State node.kind}
-    {result : TransitionResult State node.kind} {pending : List Event}
-    (h : TimerUpdateValid image node event state result pending)
-    (hfeedback : node.kind = .host ∧ event.kind = .remoteArrival ∧
-      (image.packetIdentity event.payload).kind = .feedback) :
-    let flow := (image.packetIdentity event.payload).flow
-    let others := fun s => (image.armedTimers node s).filter fun entry => entry.1 != flow
-    let emitted := if (image.armedTimer node result.nextState flow).isSome then []
-      else result.children.filter fun child => child.kind == .retransmissionTimeout
-    (others result.nextState).Perm (others state ++ emitted.map fun child =>
-      ((image.packetIdentity child.payload).flow, ArmedTimer.mk (.tcp child.payload) child.key.timeNs)) := by
-  have effect := h.1
-  simp only [FeedbackTimerEffect, ite_eq_left hfeedback, Bool.and_eq_true, releasedTcpTimersMatch,
-    decide_eq_true_eq] at effect
-  exact effect.2.2.2.1.1
 
 theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDescriptor}
     {event : Event} {state : RoleState State node.kind}
@@ -586,77 +566,9 @@ def TransitionObservationsUseEventKey
     ObservationRecordsUseEventKey event result
 
 /--
-All global transition-safety assumptions used by the safe-horizon statements, collected without
-introducing a runtime certificate; reachable enabledness is stated separately after execution
-reachability is defined. These mirror validation plus dispatch at
-`executor/src/validate.rs:1010-1080` and `executor/src/scalar.rs:638-663,1300-1313`.
--/
-def TransitionAxioms
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  TransitionDeterministic transition ∧
-    TransitionRoleCorrect transition ∧
-    GeneratedEventsRoleCorrect image transition ∧
-    ChildrenAdvanceParent transition ∧
-    ChildrenUseOwnerOrigin transition ∧
-    ChildrenUseCanonicalPhase transition ∧
-    TransitionChildrenHaveUniqueKeys transition ∧
-    OutOfBandEmissionsMatch image transition ∧
-    CertifiedBoundSoundness image transition ∧
-    TransitionDescriptorEffectsCoherent image transition ∧
-    TransitionObservationsUseEventKey transition
-
-/--
-State-dependent choices occur only at the actual `TxReady`, choose at most one packet, and commit
-that transmission non-preemptively, mirroring
-`executor/src/scalar.rs:863-921,1091-1166`.
--/
-def ActualServiceStartDiscipline
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    result.decisions.length ≤ 1 ∧
-      ∀ decision ∈ result.decisions,
-        event.kind = .txReady ∧
-        decision.node = node.id ∧
-        decision.decisionKey = event.key ∧
-        decision.committedNonPreemptively = true
-
-/--
-A transition newly commits exactly one packet by appending it to the role state's intrinsic
-service ledger. Duplicate exclusion is enforced by the committed-service invariant below.
--/
-def SelectionIntroduced
-    (before after : RoleState State kind)
-    (packet : PayloadId) : Prop :=
-  after.committedService = before.committedService ++ [packet]
-
-/-- Exact selection introduction is executable for finite committed-service lists. -/
-instance
-    (before after : RoleState State kind)
-    (packet : PayloadId) :
-    Decidable (SelectionIntroduced before after packet) := by
-  unfold SelectionIntroduced
-  infer_instance
-
-/--
-Every newly committed service packet has exactly the decision record carrying it, and every
-decision record denotes such a newly committed packet. This closes optional metadata for the
-observable ledger; `TxReadySelectionPrivateIrrelevant` separately excludes an earlier reservation
-hidden only in private state.
--/
-def ServiceDecisionTraceComplete
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    ∀ packet,
-      SelectionIntroduced state result.nextState packet ↔
-        ∃ decision ∈ result.decisions, decision.packet = packet
-
-/--
 All completions and exactly the service arrivals carry the decided payloads in order
 (`executor/src/scalar.rs:2801–2824,5866–5891`). A RESUME may precede the service pair.
-PFC and StageNotify obligations are checked separately by `OutOfBandEmissionsMatch`.
+`OutOfBandEmissionsMatch` states the obligations of PFC frames and stage notifies.
 -/
 def ServiceDecisionChildrenMatch
     (image : SimulationImage State)
@@ -688,118 +600,6 @@ theorem ServiceDecisionChildrenMatch.serviceOnly
   simp [ServiceDecisionChildrenMatch, h]
 
 /--
-Every transition has exact bidirectional and cardinality-preserving coverage between recorded
-service decisions and payload-consistent completion and arrival children.
--/
-def ServiceDecisionEmissionsMatch
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    ServiceDecisionChildrenMatch image result
-
-/--
-Committed service has exact, duplicate-free deltas. A successful `TxComplete` must match its
-payload and produces exactly `old.erase payload`. Every other transition appends exactly its
-recorded decision payloads, which is literal list equality when there is no decision and one exact
-append under `ActualServiceStartDiscipline`. Every transition preserves the `Nodup` invariant.
-This mirrors selection and checked completion at
-`executor/src/scalar.rs:876-880,932-940,1123-1127,1193-1200`.
--/
-def CommittedServiceTransitionValid
-    (event : Event)
-    (decisions : List ServiceDecision)
-    (before after : RoleState State kind) : Prop :=
-  (before.committedService.Nodup → after.committedService.Nodup) ∧
-    if event.kind = .txComplete then
-      event.payload ∈ before.committedService ∧
-        after.committedService = before.committedService.erase event.payload
-    else
-      after.committedService =
-        before.committedService ++ decisions.map ServiceDecision.packet
-
-/-- Exact committed-service delta validity is executable for finite transition data. -/
-instance
-    (event : Event)
-    (decisions : List ServiceDecision)
-    (before after : RoleState State kind) :
-    Decidable (CommittedServiceTransitionValid event decisions before after) := by
-  unfold CommittedServiceTransitionValid
-  infer_instance
-
-/--
-Every successful handler preserves the exact committed-service list and its duplicate-free
-invariant until a matching completion, apart from an exactly traced service append.
--/
-def CommittedServiceNonPreemptive
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    CommittedServiceTransitionValid event result.decisions state result.nextState
-
-/--
-Two transition results agree on every externally visible effect of service selection. Replacement
-private bookkeeping may differ, but the public next state, emitted children, packet-store effects,
-summary and observation effects, and decision trace do not. Packet-store effects include exact
-reference acquisitions and consumptions from `executor/src/scalar.rs:1645-1683`.
--/
-def SameServiceSelectionResult
-    (left right : TransitionResult State kind) : Prop :=
-  left.nextState.serviceQueue = right.nextState.serviceQueue ∧
-    left.nextState.committedService = right.nextState.committedService ∧
-    left.children = right.children ∧
-    left.packetReferenceIncrements = right.packetReferenceIncrements ∧
-    left.packetReferenceConsumptions = right.packetReferenceConsumptions ∧
-    left.summaryDelta = right.summaryDelta ∧
-    left.observedPackets = right.observedPackets ∧
-    left.departures = right.departures ∧
-    left.arrivals = right.arrivals ∧
-    left.decisions = right.decisions ∧
-    left.supersededTimer = right.supersededTimer ∧
-    left.nextState.marked = right.nextState.marked
-
-/-- Service-selection result agreement is executable for finite result data. -/
-instance
-    (left right : TransitionResult State kind) :
-    Decidable (SameServiceSelectionResult left right) := by
-  unfold SameServiceSelectionResult
-  infer_instance
-
-/--
-A `TxReady` service choice sees the ordered queue, committed service and their current
-wire marks. The alternate transition must exist for every replacement private state,
-so a relation cannot make this premise vacuous with a private/ledger consistency guard.
-
-An accepted FIFO instance is satisfiable: arrivals mutate `serviceQueue`, and `TxReady` removes its
-head and commits it without consulting private counters or other bookkeeping. The same packet is
-placed in both emitted children, and the commitment remains until its matching `TxComplete`.
--/
-def TxReadySelectionPrivateIrrelevant
-    (transition : TransitionRelation State) : Prop :=
-  ∀ node event state result,
-    transition node event state result →
-    event.kind = .txReady →
-    ∀ privateState,
-      ∃ alternateResult,
-        transition node event
-          { privateState
-            serviceQueue := state.serviceQueue
-            committedService := state.committedService
-            marked := state.marked }
-          alternateResult ∧
-        SameServiceSelectionResult result alternateResult
-
-/-- The service contract constrains scheduling separately from the replay premises. -/
-def CompleteActualServiceStartDiscipline
-    (image : SimulationImage State)
-    (transition : TransitionRelation State) : Prop :=
-  ActualServiceStartDiscipline transition ∧
-    ServiceDecisionTraceComplete transition ∧
-    TxReadySelectionPrivateIrrelevant transition ∧
-    ServiceDecisionEmissionsMatch image transition ∧
-    CommittedServiceNonPreemptive transition
-
-/--
 Every initial event has a supported handler for its target role, mirroring validation before
 `executor/src/scalar.rs:638-650`.
 -/
@@ -815,8 +615,7 @@ Conservative queue-conflict class for all accepted queueing handlers.
 Rust's FIFO, SP, and WFQ arrival, readiness, and completion handlers mutate one discipline-owned
 queue (`executor/src/scalar.rs`), so formal "same-type" ordering must mean a shared queue-conflict
 class rather than literal equality of `EventKind`. This intentionally restricts same-node
-reordering while still permitting same-stage batching across LPs. The SP/WFQ coverage obligations
-are discharged explicitly in `DaysExecutor.SchedulerInstances`.
+reordering while still permitting same-stage batching across LPs.
 -/
 def fifoQueueConflictClass (_kind : EventKind) : Nat :=
   0

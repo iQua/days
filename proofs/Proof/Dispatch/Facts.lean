@@ -680,8 +680,11 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
   have there : StoreProof.storeMap StoreProof.payloadOf y.packets e'.descriptor.id.val ≠ none := by
     obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp now
     rw [here, ← StoreProof.storeView_eq, look]; simp
+  have was : StoreProof.storeMap StoreProof.payloadOf x.packets e'.descriptor.id.val ≠ none := by
+    obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
+    rw [here, ← StoreProof.storeView_eq, look]; simp
   have same : decodes SPRAY y e'.descriptor = decodes SPRAY x e.descriptor := by
-    unfold decodes; rw [paths.path choosing _ there, alike.path x]
+    unfold decodes; rw [paths.path choosing _ there was, alike.path x]
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
     unfold sprays; rw [net, alike.forward, alike.flow]
   unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
