@@ -368,12 +368,34 @@ handler bodies remains open.
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
-   the packets, the pinned timer tokens, and the owners of each packet. It
-   leaves the identity of the packets that the run creates to the run. From
+   the packets that `new` stores, the pinned timer tokens, and the owners of
+   each packet. It leaves the identity of the packets that the run creates to
+   the run. From
    `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
    whose part on packet kinds follows from `may_mark`)
    it proves four of the conditions in `Residual`: `services`, `oracle`,
    `stores` and `marks`.
+
+   **The model image of a run is a definition**, `runImage`
+   ([RunImage.lean](RunImage.lean)), so no theorem assumes that one exists. It
+   takes the identity of a packet from the run's log, if the packet is loaded
+   at the start or fits (`identified`, [InRun.lean](InRun.lean)). No timer
+   token fits, so each timer token of the model is loaded, and this needs no
+   proof about a handler. `Sides` holds what the channel table and the
+   monitors choose. The image says nothing about the TCP segments of a sender
+   (`tcpSegments`, `tcpAttempt`, `tcpMss`), because no proof here reads them:
+   the theorems do not cover the timer ownership of TCP attempts.
+   [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
+   this image satisfies `Imports` (`Starts.imports`), that its origin counters
+   are reserved (`runImage_reserved`) and that it is well formed
+   (`Imports.static`). Beside the checks below it asks for three checks whose
+   text in `validate.rs` is not extracted:
+
+   - `zero`: a timer token has no bytes.
+   - `named`: each event other than a retransmission timeout names a packet of
+     the image (`validate_events`).
+   - `plain`, in a run without HPCC and Swift: each timer token of the image is
+     a RoCE one, because its sender owns it.
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. `Starts` says that
