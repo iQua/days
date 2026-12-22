@@ -166,7 +166,7 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 lane1 (stage_releases run5)
   have L := landed (m := packets z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends (.refl _ a)
     (fun _ => rfl) (rs := []) (by simp) (by simp) (fun _ _ => rfl) rfl rfl S.follows.queued.1 S.begins S.row S.port S.holds S.notes
-    (.of (R1.trans S.row).others.2.1 (R1.trans S.row).others.2.2.2.2.2.2.1)
+    ((KeepsPaths.of (R1.trans S.row).others.2.1 (R1.trans S.row).others.2.2.2.2.2.2.1).weaken fun _ => False.elim)
   refine ⟨s, i, stages, index, causes, c, ms, q, last,
     { host, slot, counts := counts', keeps := K.trans S.keeps, begins := S.begins
       begets := fun p inside => (S.begets p inside).earlier K.rests K.fixed K.planned, landed := by simp only [List.nil_append] at L; exact L, port := S.port

@@ -512,9 +512,7 @@ private theorem echo_settled {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDe
       (y := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := rows }) rfl rfl rfl rfl rfl
     exact ⟨host, index, first, generator, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1, flag1,
       store', drop,
-      ⟨fun before => rest.choosing (keeps.choosing before), fun before d stored was =>
-        (rest.path (keeps.choosing before) d stored was).trans (keeps.path before d was was),
-        rest.sprays.trans keeps.sprays⟩,
+      (keeps.trans rest fun _ _ was => was).weaken fun _ who => who.elim id id,
       sent, by rw [← timers1]; exact asked⟩
   · rw [over]
     cases done : outcome.completed_stage with
@@ -740,7 +738,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     exact set_view F.generator fixedOf P.fixed
   have A : Answering (reply := none) x x1 n.state_slot.val a s s' ops (none : Option stage_index.HostStageSlot) :=
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths.weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩
   have renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val none) x.tcp_sent_segments x.image n.state_slot.val s').rest :=

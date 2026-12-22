@@ -492,7 +492,8 @@ structure Answering (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   stock : Stocked x y a reply later
   queue : Lined y a reply s.queue.contents s'.queue.contents
-  paths : KeepsPaths x y
+  /-- Only the answer may get a path choice. -/
+  paths : KeepsPaths x y (fun p => ∃ r, reply = some r ∧ p = r.id)
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   busy : s'.in_service = s.in_service
   departed : s'.departed_packets = s.departed_packets
@@ -785,7 +786,9 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
-    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
+    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths
+    (fun p now => (noted_kept F.paths (run.still there).choosing now).imp_right fun ⟨id, eq, r, is, who⟩ =>
+      order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records next
   case soon =>
     intro row inside is
@@ -926,7 +929,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     rw [eq]
   refine answering (SPRAY := SPRAY) (reply := none) (echoes := false) (later := []) owned ids distinct run given buf held rest'
     sync wf live mem owner shape role ran
-    ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.flag, F.store, ⟨_, F.ends, by simp, rfl⟩, F.waits, F.paths, F.grows,
+    ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.flag, F.store, ⟨_, F.ends, by simp, rfl⟩, F.waits, F.paths.weaken fun _ => False.elim, F.grows,
       F.busy, F.departed, congrArg Row.cursor port⟩ empty batch wires
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inr ((rings row inside).2.2.imp_left fun ⟨timer, token⟩ => ⟨timer, .inl token⟩)⟩) renewed request released
     releases (by simp) (by simp) (by simp)

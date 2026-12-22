@@ -84,6 +84,39 @@ theorem decoded_sprays {SPRAY : Bool} {x : scalar.TransitionState} {packet : ima
   rw [data, plan]
   simp only [Result.match.ok, Bool.true_and, Option.any_some, at', routed]
 
+/-- **For any other packet the engine decodes that it has no path.** -/
+theorem decoded_plain {SPRAY : Bool} {x : scalar.TransitionState} {packet : image.PacketDescriptor}
+    (plain : (SPRAY && sprays x.image packet) = false) : decodes SPRAY x packet = ok none := by
+  cases SPRAY with
+  | false => rfl
+  | true =>
+  simp only [Bool.true_and] at plain
+  simp only [decodes, ite_true]
+  unfold scalar.TransitionState.spray_decoded_data_path
+  obtain ⟨b, data⟩ : ∃ b, image.PacketKind.is_data packet.kind = ok b := by cases packet.kind <;> exact ⟨_, rfl⟩
+  rw [data, bind_ok]
+  cases b with
+  | false => rfl
+  | true =>
+  have onward : forward packet.kind = true := by unfold forward; rw [data]; rfl
+  rw [sprays, onward, Bool.true_and] at plain
+  simp only [ite_true]
+  cases plan : x.image.spray with
+  | none => rfl
+  | some plan' =>
+  cases runtime : x.spray with
+  | none => rfl
+  | some _ =>
+  rw [plan, Option.any_some] at plain
+  simp only [lift, bind_ok]
+  by_cases inside : (UScalar.cast .Usize packet.flow).val < plan'.flows.val.length
+  · have less : ¬UScalar.cast .Usize packet.flow >= alloc.vec.Vec.len plan'.flows := by simpa [UScalar.le_equiv] using inside
+    rw [List.getElem?_eq_getElem inside, Option.any_some] at plain
+    rw [ite_eq_right less, StoreProof.vindex _ _ inside, bind_ok, plain]
+    rfl
+  · have more : UScalar.cast .Usize packet.flow >= alloc.vec.Vec.len plan'.flows := by simpa [UScalar.le_equiv] using inside
+    rw [ite_eq_left more]
+
 /-! ## The senders -/
 
 /-- The sender records of the hosts, by state slot. -/
@@ -646,7 +679,7 @@ theorem Finds.kept {l m : List image.FlowGeneratorState} {table : Option stage_i
 
 /-- **A call that writes one host keeps `Still`.** -/
 theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
-    (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
+    (still : Still net x) (same : y.image = x.image) (paths : AddsPaths x y)
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (grows : R.rest.payloads ≤ N.rest.payloads) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
@@ -699,7 +732,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
-    (paths : KeepsPaths x y) (quiet : Quiet x y) : Still net y where
+    (paths : AddsPaths x y) (quiet : Quiet x y) : Still net y where
   image := same.trans still.image
   choosing := paths.choosing still.choosing
   sprays := paths.sprays.trans still.sprays
@@ -903,6 +936,18 @@ def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
 def ForLater (u : Content) : Prop :=
   u.2.ecn_marked = false ∧ (u.2.kind = .Data ∨ u.2.kind = .StageNotify)
 
+/-- The sprayer has a choice on record for the packet `p`. -/
+def Noted (x : Rust) (p : Nat) : Prop := ∃ id : U64, id.val = p ∧ drawnFor x id ≠ none
+
+/-- A call that injects no packet records a choice only for its answers. -/
+theorem noted_kept {answers : U64 → Prop} (paths : KeepsPaths x y answers) (choosing : Choosing x) {p : Nat} (now : Noted y p) :
+    Noted x p ∨ ∃ id : U64, id.val = p ∧ answers id := by
+  obtain ⟨id, eq, drawn⟩ := now
+  exact (paths.noted choosing id drawn).imp (fun old => ⟨id, eq, old⟩) fun new => ⟨id, eq, new⟩
+
+theorem noted_same (paths : KeepsPaths x y) (choosing : Choosing x) {p : Nat} (now : Noted y p) : Noted x p :=
+  (noted_kept paths choosing now).resolve_right fun ⟨_, _, new⟩ => new
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -922,6 +967,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     intro none
     rw [Option.map_eq_none_iff] at none
     exact chosen (by simp [chosenPath, none])
+  noted := Noted
   record := held
   blank := none
   content := content
@@ -989,6 +1035,42 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
     unfold sprays; rw [net, alike.forward, alike.flow]
   unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
 
+/-- **A stored packet that has its path keeps it**, also if the call gives other packets theirs. -/
+theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : AddsPaths x y)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
+    {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
+    (now : packets y p = some e') (alike : Alike e'.descriptor e.descriptor) {w : Option spray.DecodedPath}
+    (chose : chosenPath SPRAY x p = some w) : chosenPath SPRAY y p = some w := by
+  have here := stored_id inv now
+  have there : StoreProof.storeMap StoreProof.payloadOf y.packets e'.descriptor.id.val ≠ none := by
+    obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp now
+    rw [here, ← StoreProof.storeView_eq, look]; simp
+  have was : StoreProof.storeMap StoreProof.payloadOf x.packets e'.descriptor.id.val ≠ none := by
+    obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
+    rw [here, ← StoreProof.storeView_eq, look]; simp
+  have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
+    unfold sprays; rw [net, alike.forward, alike.flow]
+  cases plain : SPRAY && sprays x.image e.descriptor with
+  | false =>
+    have plainY : (SPRAY && sprays y.image e'.descriptor) = false := by rw [static]; exact plain
+    simp only [chosenPath, old, now, Option.bind_some, decoded_plain plain, decoded_plain plainY, plainY, plain, Result.match.ok, Bool.false_eq_true, ite_false] at chose ⊢
+    exact chose
+  | true =>
+    simp only [chosenPath, old, now, Option.bind_some, static, plain, ite_true] at chose ⊢
+    have on : SPRAY = true := (Bool.and_eq_true_iff.mp plain).1
+    subst on
+    simp only [decodes, ite_true] at chose ⊢
+    cases run : scalar.TransitionState.spray_decoded_data_path x e.descriptor with
+    | vis e k => rw [run] at chose; simp at chose
+    | div => rw [run] at chose; simp at chose
+    | ret v =>
+      rw [run] at chose
+      cases v with
+      | none => simp at chose
+      | some path =>
+        rw [paths.stays choosing _ path there was ((alike.path x).trans run)]
+        exact chose
+
 variable {image : SimulationImage (family (Role H))} {s : MachineState (family (Role H))} {n : NodeDescriptor}
   {e : Event} {r : TransitionResult (family (Role H)) n.kind}
 
@@ -1023,6 +1105,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     obtain ⟨e', now, _⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' now
     exact (chosen_kept same still.choosing paths inv before now alike).trans chose
+  noted p now := .inl (noted_same paths still.choosing now)
   queued p waiting := .inl (waits p waiting)
   records := records
   content := shows

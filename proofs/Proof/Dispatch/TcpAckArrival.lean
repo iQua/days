@@ -340,7 +340,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have F : FirstPart x y1 n.state_slot.val a s s' i' ps [] :=
     { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
       stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
-      own := fun p is => .inr ((O.own p is).imp_right id), notes := notes, paths := O.paths }
+      own := fun p is => .inr ((O.own p is).imp_right id), notes := notes, paths := O.paths.weaken fun _ => False.elim }
   -- The protocol.
   let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
     (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)

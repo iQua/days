@@ -66,7 +66,8 @@ structure Landed (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState) (p
   own : ∀ p ∈ ps ++ qs, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ Deferred (kindOf p.kind)
   data : ∀ p ∈ ps, p ∈ rs ∨ kindOf p.kind = .data
   later : ∀ p ∈ qs, p.kind = .Data ∨ p.kind = .StageNotify
-  paths : KeepsPaths x y
+  /-- Only an answer gets a path. -/
+  paths : KeepsPaths x y (fun p => ∃ r ∈ rs, p = r.id)
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   busy : s'.in_service = s.in_service
   departed : s'.departed_packets = s.departed_packets
@@ -385,7 +386,8 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by rw [exact_new]; exact F.distinct) ?counted ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records next
+    F.paths (fun p now => (noted_kept F.paths (run.still there).choosing now).imp_right fun ⟨id, eq, r, is, who⟩ =>
+      order.mem_iff.mpr (List.mem_append_right _ (List.mem_map.mpr ⟨r, F.answers r is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records next
   case soon =>
     intro row inside is
     rcases (kinds row inside).2.2 with k | k | ⟨k, _⟩ <;> rw [k] at is <;> cases is

@@ -14,27 +14,32 @@ namespace DispatchProof.SwitchArrive
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchReady
-open HostArm (forward positioned forward_of)
+open HostArm (forward positioned forward_of decodes)
 open ControlFrame (result)
 
 /-! ## The incoming link -/
 
 /-- **The link over which a packet came to LP `node`**, which sends it on over `egress`. It is
-    the link before `egress` on the flow's route. The other two cases walk the route. -/
-def enteredOver (net : image.SimulationImage) (node : event.NodeId) (egress : Option event.LinkId)
-    (f : image.FlowDescriptor) (kind : image.PacketKind) : Option event.LinkId :=
-  let route := if forward kind then f.route.val else f.reverse_route.val
-  let terminal := if forward kind then f.target else f.source
+    the link before `egress` on the flow's route, or on the path `via` that the packet was
+    sprayed on. The other two cases walk the route. -/
+def enteredOver (net : image.SimulationImage) (via : Option spray.DecodedPath) (node : event.NodeId)
+    (egress : Option event.LinkId) (f : image.FlowDescriptor) (kind : image.PacketKind) : Option event.LinkId :=
+  let route := match via with
+    | some path => path.links.val.take path.len.val
+    | none => if forward kind then f.route.val else f.reverse_route.val
+  let terminal := match via with
+    | some _ => f.target
+    | none => if forward kind then f.target else f.source
   match egress with
   | none => ledOver net terminal node route
   | some link =>
     let i := route.idxOf link
     if i = 0 ∨ i = route.length then ledOver net terminal node route else route[i - 1]?
 
-theorem entered {x : Rust} {f : image.FlowDescriptor} {packet : image.PacketDescriptor} {node : event.NodeId}
+theorem entered {SPRAY : Bool} {x : Rust} {f : image.FlowDescriptor} {packet : image.PacketDescriptor} {node : event.NodeId}
     {egress incoming : Option event.LinkId}
-    (run : scalar.TransitionState.packet_ingress false x f packet node egress = ok (.Ok incoming)) :
-    enteredOver x.image node egress f packet.kind = incoming := by
+    (run : scalar.TransitionState.packet_ingress SPRAY x f packet node egress = ok (.Ok incoming)) :
+    ∃ via, decodes SPRAY x packet = ok via ∧ enteredOver x.image via node egress f packet.kind = incoming := by
   have whole : ∀ {path : alloc.vec.Vec event.LinkId} {route : Slice event.LinkId},
       alloc.vec.Vec.index (core.slice.index.SliceIndexRangeFullSlice event.LinkId) path () = ok route →
       route.val = path.val := by
@@ -90,7 +95,27 @@ theorem entered {x : Rust} {f : image.FlowDescriptor} {packet : image.PacketDesc
     · rename_i over
       exact absurd (by simpa [UScalar.le_equiv] using within) over
   unfold scalar.TransitionState.packet_ingress at run
-  simp only [Bool.false_eq_true, ite_false] at run
+  cases SPRAY
+  case' false =>
+    simp only [Bool.false_eq_true, ite_false] at run
+    refine ⟨none, by simp [decodes], ?_⟩
+  case' true =>
+    simp only [ite_true] at run
+    obtain ⟨way, look, run⟩ := bound run
+    refine ⟨way, by simpa only [decodes, ite_true] using look, ?_⟩
+    rcases way with _ | path
+    swap
+    · obtain ⟨n, cut', run⟩ := bound run
+      cases same cut'
+      obtain ⟨route, cut, run⟩ := bound run
+      have cut := cut_links cut
+      unfold enteredOver
+      dsimp only
+      rw [← cut]
+      cases egress with
+      | none => exact unnamed run
+      | some link => exact named run
+  all_goals
   obtain ⟨d, data, run⟩ := bound run
   unfold enteredOver
   rw [forward_of data]

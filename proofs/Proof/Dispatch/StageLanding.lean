@@ -63,17 +63,14 @@ theorem HostMoved.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i 
     exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, g'.trans g⟩
 
 /-- The last part of a call changes no path choice, and stores only new packets. -/
-theorem _root_.DispatchProof.Completion.KeepsPaths.later {x x1 y : Rust} (one : KeepsPaths x x1) (net : y.image = x1.image) (spray : y.spray = x1.spray)
-    (older : ∀ p, packets y p ≠ none → packets x p ≠ none → packets x1 p ≠ none) : KeepsPaths x y := by
-  have two := KeepsPaths.of net spray
+theorem _root_.DispatchProof.Completion.KeepsPaths.later {x x1 y : Rust} {answers : U64 → Prop} (one : KeepsPaths x x1 answers) (net : y.image = x1.image) (spray : y.spray = x1.spray)
+    (older : ∀ p, packets y p ≠ none → packets x p ≠ none → packets x1 p ≠ none) : KeepsPaths x y answers := by
   have seen : ∀ (z : Rust) p, StoreProof.storeMap StoreProof.payloadOf z.packets p ≠ none ↔ packets z p ≠ none := by
     intro z p
     change _ ↔ (StoreProof.storeView z.packets p).map _ ≠ none
     rw [StoreProof.storeView_eq, ne_eq, ne_eq, Option.map_eq_none_iff]
-  refine ⟨fun before => two.choosing (one.choosing before), fun before d stored was => ?_, two.sprays.trans one.sprays⟩
-  have was' : StoreProof.storeMap StoreProof.payloadOf x1.packets d.id.val ≠ none :=
-    (seen _ _).mpr (older _ ((seen _ _).mp stored) ((seen _ _).mp was))
-  exact (two.path (one.choosing before) d stored was').trans (one.path before d was' was)
+  exact (one.trans (.of net spray) fun p stored was => (seen _ _).mpr (older _ ((seen _ _).mp stored) ((seen _ _).mp was))).weaken
+    fun _ who => who.elim id False.elim
 
 /-- **New packets entered the store**, from `m` to `m'`, at the instant of the event. -/
 structure Entered' (m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)) (a : Raw) (made : List image.PacketDescriptor) : Prop where
@@ -132,7 +129,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index })
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
     (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments)
-    (paths : KeepsPaths x y) :
+    (paths : KeepsPaths x y (fun p => ∃ r ∈ rs, p = r.id)) :
     Landed x y slot a s (c.host s1 q last) (ps ++ ms.flatMap Begun.burst) (ms.filterMap Begun.packet) (some { i1 with index := c.index }) rs := by
   have R := R1.trans R2.moved
   obtain ⟨o1, o2, o3, o4, o5, o7⟩ := R.others

@@ -418,7 +418,8 @@ structure FirstPart (x x1 : Rust) (slot : Nat) (a : Raw) (s s1 : image.HostState
   answers : ∀ r ∈ rs, r ∈ ps
   own : ∀ p ∈ ps, p ∈ rs ∨ p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments x1.tcp_sent_segments
-  paths : KeepsPaths x x1
+  /-- Only an answer gets a path. -/
+  paths : KeepsPaths x x1 (fun p => ∃ r ∈ rs, p = r.id)
 
 /-- **The line of the host after the first part**, from what the model's host shows before the call. -/
 theorem FirstPart.line {image : SimulationImage (family (Role Kept))} {good : SwitchArm.Kept → Prop} {course : Course} {reached : Reached Kept}
@@ -706,7 +707,7 @@ theorem Answering.first {x x1 : Rust} {slot : Nat} {a : Raw} {s s1 : image.HostS
     FirstPart x x1 slot a s s1 i reply.toList reply.toList := by
   obtain ⟨m, drops, entered⟩ := F.entered
   exact ⟨F.host, F.moved whole index, index, ⟨F.busy, F.departed⟩, F.grows, ⟨m, drops, entered, F.lined entered⟩, fun _ is => is, fun _ is => .inl is,
-    by rw [F.ledger]; exact .refl _ _, F.paths⟩
+    by rw [F.ledger]; exact .refl _ _, F.paths.weaken fun _ ⟨r, is, who⟩ => ⟨r, by rw [is]; exact List.mem_singleton_self r, who⟩⟩
 
 /-- **The run-level half of an arrival with at most one answer, which may start stages.** `F` is the call without the
     starts, `T` are the starts, and `does` is the protocol of both. -/
