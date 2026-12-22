@@ -1016,33 +1016,13 @@ fn validate_stage_tables(image: &SimulationImage) -> Result<(), ValidationError>
 }
 
 fn validate_node_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    structure::node_ids(&image.nodes).map_err(|refusal| refusal.report(&image.nodes))
+    structure::node_ids(&image.nodes)
+        .map_err(|refusal| refusal.report("node", image.nodes.len(), |index| image.nodes[index].id))
 }
 
 fn validate_link_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    let count = image.links.len() as u64;
-    for (index, link) in image.links.iter().enumerate() {
-        if !seen.insert(link.id) {
-            return Err(ValidationError::new(format!(
-                "duplicate link ID {:?} at descriptor {index}",
-                link.id
-            )));
-        }
-        if link.id.0 >= count {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                link.id
-            )));
-        }
-        if link.id.0 != index as u64 {
-            return Err(ValidationError::new(format!(
-                "link ID {:?} at descriptor {index} does not match dense table index {index}",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::link_ids(&image.links)
+        .map_err(|refusal| refusal.report("link", image.links.len(), |index| image.links[index].id))
 }
 
 fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1141,27 +1121,7 @@ fn invalid_state_slot(node: &NodeDescriptor, arena_len: usize) -> ValidationErro
 }
 
 fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
-    for link in &image.links {
-        if node(image, link.source).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown source node {:?}",
-                link.id, link.source
-            )));
-        }
-        if node(image, link.target).is_none() {
-            return Err(ValidationError::new(format!(
-                "link {:?} names unknown target node {:?}",
-                link.id, link.target
-            )));
-        }
-        if link.rate_bps == 0 {
-            return Err(ValidationError::new(format!(
-                "link {:?} rate_bps must be positive",
-                link.id
-            )));
-        }
-    }
-    Ok(())
+    structure::links(&image.nodes, &image.links).map_err(|refusal| refusal.report(&image.links))
 }
 
 fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(), ValidationError> {
