@@ -1456,10 +1456,10 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
      its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
-     line for each handler for which this is proved: `switch_tx_ready`. **Eight are
-     open:** `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
-     `host_tx_complete`, `host_retransmission_timeout`, `host_remote_arrival`,
-     `switch_remote_arrival` and `switch_tx_complete`.
+     line for each handler for which this is proved: `switch_tx_ready`,
+     `switch_tx_complete` and `host_tx_complete`. **Six are open:**
+     `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
+     `host_retransmission_timeout`, `host_remote_arrival` and `switch_remote_arrival`.
      The bodies state what their events record. One is not finished: at the
      arrival at a host no protocol gives `Plan.ends` yet, the record of the packet that
      arrives.

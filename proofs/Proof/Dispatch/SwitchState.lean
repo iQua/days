@@ -315,6 +315,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   orders : y.switch_pfc_orders = x.switch_pfc_orders
   net : y.image = x.image
   paths : KeepsPaths x y
+  wrote : Completion.Wrote [.departed e.descriptor parent.key] x y
 
 theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
@@ -329,8 +330,9 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store ended
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
-  obtain ⟨busy, count, last, z, held, put, counted, ⟨a, b, d, m, rfl⟩, reread, send, rfl⟩ :=
-    rest_effect tail
+  obtain ⟨busy, count, last, z, held, put, counted, record, reread, send, rfl⟩ := rest_effect tail
+  have wrote := departure_wrote record
+  obtain ⟨a, b, d, m, rfl⟩ := departure record
   obtain ⟨atHeld, writeHeld⟩ := taken reread
   obtain ⟨zero, lone⟩ := lone (real.single state (List.mem_of_getElem? atState)) atQueue
   have fits := (List.getElem?_eq_some_iff.mp atState).1
@@ -349,7 +351,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       departed := counted, states := by simp [writeHeld, writeState], send := send
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
       segments := rfl, flag := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
-      paths := (chosen inv).around rfl rfl rfl rfl rfl }⟩
+      paths := (chosen inv).around rfl rfl rfl rfl rfl, wrote := wrote }⟩
 
 section Counting
 

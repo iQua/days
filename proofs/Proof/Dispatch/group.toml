@@ -291,6 +291,7 @@ results = [
   "DispatchProof.Ledger.Booked.sees",
   "DispatchProof.Ledger.Booked.after",
   "DispatchProof.SwitchArm.Reports.step",
+  "DispatchProof.SwitchArm.departed_booked",
   "DispatchProof.Completion.sourced_wrote",
   "DispatchProof.Completion.departure_wrote",
   "DispatchProof.Completion.arrival_wrote",
