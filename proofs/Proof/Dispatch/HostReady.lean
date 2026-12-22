@@ -355,6 +355,7 @@ structure Framed (x y : Rust) (slot : Usize) (s s' : image.HostState) : Prop whe
   whole : y.local_node = x.local_node
   net : y.image = x.image
   choices : y.spray = x.spray
+  calm : Calm x y
 
 /-- What a call at a host does to the rows and to the fields that no arm of
     this file writes. `N` is the host's row after it. -/
@@ -366,6 +367,7 @@ structure Shifted (sentBits : SentBits) (x y : Rust) (slot : Nat) (N : Row Kept)
   whole : y.local_node = x.local_node
   net : y.image = x.image
   choices : y.spray = x.spray
+  calm : Calm x y
 
 /-- The queue of a row, as the policies see it. -/
 abbrev Row.seen {T : Type} (x : Rust) (R : Row T) : List Seen :=
@@ -463,7 +465,7 @@ theorem service {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {slot :
     exact { read := E.state, states := E.stored _ _
             indices := by rw [← kept, ← E.indexed]
             segments := rfl, switches := rfl, bytes := rfl, orders := rfl, timers := rfl
-            whole := rfl, net := rfl, choices := rfl }
+            whole := rfl, net := rfl, choices := rfl, calm := ⟨rfl, rfl⟩ }
   -- With the state in constructor form, the match on its control reduces.
   cases s with
   | mk link waiting serving wake f1 f2 f3 f4 f5 f6 f7 pfc f8 f9 f10 f11 f12 =>
@@ -713,7 +715,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     cases same run
     obtain ⟨old, own, others⟩ := framed F
     refine ⟨s.next_origin_seq, R, _, old, rfl,
-      ⟨own, others, by rw [F.switches]; exact single, F.timers, F.whole, F.net, F.choices⟩,
+      ⟨own, others, by rw [F.switches]; exact single, F.timers, F.whole, F.net, F.choices, ⟨F.calm.1, F.calm.2⟩⟩,
       .idle free (picks.trans pick) ?_ kept rfl
         (funext fun m => funext fun p => held_host F.read F.states F.switches fun _ _ => rfl)⟩
     simp only [R, row, tail, idle]; rfl
@@ -847,7 +849,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     (by have := E.state; rwa [slotted] at this)
     (by have := E.stored { s4 with next_origin_seq := last } i4; rwa [slotted] at this) (by rfl)
   refine ⟨s4.next_origin_seq, R, _, old, (congrArg Row.cursor at4).symm,
-    ⟨written, switches.trans others, single', F.timers, F.whole, F.net, F.choices⟩,
+    ⟨written, switches.trans others, single', F.timers, F.whole, F.net, F.choices, ⟨F.calm.1, F.calm.2⟩⟩,
     .serve free (picks.trans pick) waits ?_ stored named inv table source choice path arrives departs send ?_ ?_⟩
   · have stamped : row sentBits (indices hs) x1.tcp_sent_segments x1.image node.state_slot.val
         { s4 with next_origin_seq := last } =
