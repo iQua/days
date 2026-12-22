@@ -201,6 +201,7 @@ fn list_successors(
 ) {
     if let crate::StagePredecessors::One(flow) = predecessors {
         list_successor(successors, flow, position);
+        return;
     }
     let run = predecessors.join_run(joins);
     let mut i = 0;
@@ -218,33 +219,37 @@ fn list_successor(
     successors.entry(predecessor).or_default().push(position);
 }
 
-impl HostStageIndex {
-    /// `joins` is the image's `stage_joins`, which holds the predecessor runs of join stages.
-    pub(crate) fn build(state: &HostState, joins: &[FlowId]) -> Self {
-        // Empty views allocate nothing, and a host without stages drops them unboxed.
-        let mut views = StageViews::default();
+impl StageViews {
+    /// The views of the host's stages; `None` if its stage table holds no record.
+    fn build(state: &HostState, joins: &[FlowId]) -> Option<Box<Self>> {
+        let mut views = Self::default();
         let mut staged = false;
         let mut position = 0;
         while position < state.generators.len() {
-            let record = state.stage(position);
-            if let Some(stage) = record {
-                let after = stage.dependencies;
+            if let Some(after) = state.stage_dependencies(position) {
                 list_successors(&mut views.local_successors, after.local, joins, position);
-                list_successors(
-                    &mut views.inbound_successors,
-                    after.inbound,
-                    joins,
-                    position,
-                );
-                views.releasable.refresh(position, record);
+                let inbound = &mut views.inbound_successors;
+                list_successors(inbound, after.inbound, joins, position);
+                views.releasable.refresh(position, state.stage(position));
                 staged = true;
             }
             position += 1;
         }
+        if staged { Some(Box::new(views)) } else { None }
+    }
+}
+
+impl HostStageIndex {
+    /// `joins` is the image's `stage_joins`, which holds the predecessor runs of join stages.
+    pub(crate) fn build(state: &HostState, joins: &[FlowId]) -> Self {
         Self {
             generators_by_flow: by_flow(state.generators.len(), |i| state.generators[i].flow),
             receivers_by_flow: by_flow(state.tcp_receivers.len(), |i| state.tcp_receivers[i].flow),
-            stage_views: if staged { Some(Box::new(views)) } else { None },
+            stage_views: if state.stages.is_empty() {
+                None
+            } else {
+                StageViews::build(state, joins)
+            },
             probe: StageScanProbe::default(),
         }
     }

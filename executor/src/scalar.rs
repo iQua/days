@@ -1950,9 +1950,27 @@ fn import_packets(
     while i < network.initial_packets.len() {
         let packet = network.initial_packets[i];
         if !matches!(packet.kind, PacketKind::TcpData(_)) || live.contains_key(&packet.id) {
-            residency::enter(packets, packet, None)?;
+            load_packet(packets, packet)?;
         }
         i += 1;
+    }
+    Ok(())
+}
+
+/// Makes `descriptor` resident with no transmission in progress. A failed construction is
+/// discarded, so one store access is enough: it need not look for a duplicate first.
+fn load_packet(
+    packets: &mut PacketStore<ResidentPacket>,
+    descriptor: PacketDescriptor,
+) -> Result<(), ExecutionError> {
+    let packet = ResidentPacket {
+        descriptor,
+        source_time_ns: None,
+        transmitters: 0,
+        terminal: false,
+    };
+    if packets.insert(packet).is_some() {
+        return Err(ExecutionError::DuplicatePayload(descriptor.id));
     }
     Ok(())
 }
@@ -1962,7 +1980,7 @@ fn enter_packets(
     mut packet: impl FnMut() -> Option<PacketDescriptor>,
 ) -> Result<(), ExecutionError> {
     while let Some(descriptor) = packet() {
-        residency::enter(packets, descriptor, None)?;
+        load_packet(packets, descriptor)?;
     }
     Ok(())
 }
