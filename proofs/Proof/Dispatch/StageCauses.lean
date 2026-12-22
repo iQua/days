@@ -5,7 +5,8 @@ import Proof.Dispatch.CreditLaws
 
 A delivery that moves the counters of a stage leaves a cause under the flow of that stage's
 sender. A release takes the cause of its sender. `Keyed` says that a cause is found under its
-own flow, so the stage that is ready and the sender that starts belong together. -/
+own flow (`StageProgress.lean`), so the stage that is ready and the sender that starts belong
+together. -/
 
 namespace DispatchProof.HostArm
 
@@ -14,37 +15,6 @@ open Model Completion SwitchArm Sizes
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-
-/-- **A cause is found under its own flow.** -/
-def Keyed (p : scalar.PendingCauses) : Prop :=
-  ∀ k ∈ p.by_flow.val, k.2.val < p.causes.val.length ∧ ∀ c, p.causes.val[k.2.val]? = some (some c) → c.flow = k.1
-
-/-- The empty list of causes. -/
-def noCauses : scalar.PendingCauses := ⟨alloc.vec.Vec.new _, alloc.vec.Vec.new _, false⟩
-
-theorem keyed_none : Keyed noCauses := fun _ mem => by simp [noCauses] at mem
-
-theorem Keyed.push {p q : scalar.PendingCauses} {cause : scalar.PendingCollectiveProgress} (keyed : Keyed p)
-    (run : scalar.PendingCauses.push p cause = ok q) : Keyed q := by
-  unfold scalar.PendingCauses.push at run
-  dsimp only at run
-  obtain ⟨v, one, run⟩ := bound run
-  obtain ⟨v1, two, run⟩ := bound run
-  cases same run
-  have flows := Route.pushed one
-  have slots := Route.pushed two
-  intro k mem
-  dsimp only at mem ⊢
-  rw [flows] at mem
-  rw [slots]
-  rcases List.mem_append.mp mem with old | new
-  · obtain ⟨inside, own⟩ := keyed k old
-    refine ⟨by simp; omega, fun c at' => own c ?_⟩
-    rwa [List.getElem?_append_left inside] at at'
-  · obtain rfl := List.mem_singleton.mp new
-    refine ⟨by simp, fun c at' => ?_⟩
-    simp at at'
-    rw [at']
 
 /-- The search takes the first cause under `flow` and leaves the others. -/
 private theorem take_loop {flow : event.FlowId} {causes after : Slice (Option scalar.PendingCollectiveProgress)}

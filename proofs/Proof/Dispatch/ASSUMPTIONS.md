@@ -658,7 +658,7 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers each packet that the run has recorded.
+     declared channel covers each packet that the run has stored (`Known`).
      `Assembly.wired` ([Open.lean](Open.lean)) derives it from the two parts
      that follow.
      [Wired.lean](Wired.lean) proves the parts on
@@ -684,7 +684,14 @@ handler bodies remains open.
      keep the boundaries of the sender or receiver that they write
      (`Keeps`, `Awaits`), and that a RoCE or HPCC
      sender that is done has nothing to send (`Tally.busy`). An arm gets
-     `Fits` for its new packet with `fits_data` or `fits_reply`. Still
+     `Fits` for its new packet with `fits_data` or `fits_reply`.
+     [Walks.lean](Walks.lean) proves `Covered` for each packet that the
+     run has stored (`covered_run`), from `Given` or `Fits` and the walks
+     of the validator (`Walks`). `Walks` is a premise, because
+     `validate_packets_and_derive_delays` is not extracted. It also asks
+     that each data or feedback packet of the image is live, and it is
+     for runs without spraying. A sprayed packet owes `Noted` itself
+     (`sprayed`). Still
      owed: a segment that TCP repeats is not empty, a packet of selective
      retransmission starts below the end of the transfer (`inside` in
      `selective_new`), and `Single`: a flow has one sender. The validator
@@ -983,19 +990,27 @@ handler bodies remains open.
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
-   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete` and
-   `host_packet_arrival` (`bodies`). The last one holds for runs without HPCC
-   and spraying. `Open` has a field for each of the other five arms, and the
-   premises that the four arms still have. What remains besides them:
+   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete`,
+   `host_packet_arrival`, `host_retransmission_timeout` and
+   `host_remote_arrival` (`bodies`). The last three hold for the runs of
+   `First`. `Open` has a field for each of the other three arms, and the
+   premises that the six arms still have. `Remote`
+   ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
+   host. There `kinds` is the step of the packet kinds without a case, and
+   `left` is their case. What remains besides them:
    - *The driver:* `Enters` and `Takes`, and for each arm the shipped
      function that it calls (`Routes`). They hold by definition once
      `dispatch_selected` is extracted.
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
-     `Wired`, that no packet visits an LP twice, and `Accepted`: the
-     lengths of the tables, and that two hosts do not send the same flow.
+     that no packet visits an LP twice, and `Accepted`: the lengths of the
+     tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))
+     says that the course of each packet is `Wiring.courseOf` of the accepted
+     routes, and that each sender is at the source of its flow
+     (`validate.rs` refuses other images). From it follow the wiring of the
+     links, where data of a flow starts, and where an answer starts.
    - *Arriving packets:* `Arriving` says that a pending arrival at a source
-     is data at the first LP of its course, that data of one flow start at
-     one LP, and that a new packet has a size that `fits`.
+     is data at the first LP of its course, and that a new packet has a size
+     that `fits`.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

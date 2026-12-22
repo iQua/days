@@ -276,7 +276,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
+  refine alone (SPRAY := SPRAY) (mark := none) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
       node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,

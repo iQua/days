@@ -341,6 +341,11 @@ pub enum ExecutionError {
         payload: PayloadId,
         deadline_ns: u64,
     },
+    /// A source's packet does not have the size of its flow's next packet.
+    InconsistentSourcePacket {
+        flow: FlowId,
+        payload: PayloadId,
+    },
     /// A RoCE packet disagrees with its queue pair: data beyond the flow's total, or an ACK or
     /// NACK beyond the bytes the sender has sent.
     InconsistentRocePacket {
@@ -954,6 +959,10 @@ impl fmt::Display for ExecutionError {
             } => write!(
                 formatter,
                 "node {node:?} has no pending retransmission timeout for attempt {payload:?} at {deadline_ns} ns"
+            ),
+            Self::InconsistentSourcePacket { flow, payload } => write!(
+                formatter,
+                "packet {payload:?} does not have the size of the next packet of flow {flow:?}"
             ),
             Self::InconsistentRocePacket { flow, payload } => write!(
                 formatter,

@@ -156,11 +156,13 @@ theorem unlent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.state
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
 
-/-- **What a quiet arrival leaves**: one host row changes, and the packet ends. -/
-structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState) : Prop where
+/-- **What a quiet arrival leaves**: one host row changes, and the packet ends. `mark` is the
+    new stage index of the host, if the call changed it. -/
+structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s' : image.HostState)
+    (mark : Option stage_index.HostStageSlot := none) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  indices : layout y.hosts = layout x.hosts
+  indices : layout y.hosts = relaid x.hosts slot mark
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -174,13 +176,13 @@ structure Taken (x y : Rust) (slot : Nat) (packet : image.PacketDescriptor) (s s
 
 /-- The delivery after a call that changed the hosts, the sprayer's table and the trace only. -/
 theorem quiet {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
-    {how : scalar.ArrivalDisposition} {slot : Nat} {s s' : image.HostState}
+    {how : scalar.ArrivalDisposition} {slot : Nat} {s s' : image.HostState} {mark : Option stage_index.HostStageSlot}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (ends : how = .Delivered ∨ how = .Feedback)
     (host : (states x.hosts)[slot]? = some s)
     (middle : ∃ hs sp trace, w = { x with hosts := hs, spray := sp, mechanism_transitions := trace })
-    (kept : layout w.hosts = layout x.hosts) (state : states w.hosts = (states x.hosts).set slot s')
+    (kept : layout w.hosts = relaid x.hosts slot mark) (state : states w.hosts = (states x.hosts).set slot s')
     (keeps : KeepsPaths x w) (run : scalar.host.TransitionState.deliver SPRAY w node a packet how = ok (.Ok (), y)) :
-    Taken x y slot packet s s' := by
+    Taken x y slot packet s s' mark := by
   obtain ⟨hs, sp, trace, rfl⟩ := middle
   obtain ⟨settled, store', drop, paths⟩ :=
     HostReply.delivered (x := { x with hosts := hs, spray := sp, mechanism_transitions := trace }) ends store run
@@ -496,13 +498,13 @@ def Cnp (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
 
 /-- The host's row after a quiet arrival, for `alone`. -/
 theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} {s s' : image.HostState} {a : Raw}
-    (Q : Taken x y slot packet s s') (whole : x.local_node = none) (named : packet.id = a.payload)
+    {mark : Option stage_index.HostStageSlot} (Q : Taken x y slot packet s s' mark) (whole : x.local_node = none) (named : packet.id = a.payload)
     (records : recordsOf s'.pfc = recordsOf s.pfc) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
     (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.tx_ready_pending = s.tx_ready_pending ∧
       s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq) :
-    Alone sentBits x y slot a s s' [] :=
+    Alone sentBits x y slot a s s' [] mark :=
   ⟨Q.host, Q.hosts, Q.indices, Q.switches, Q.whole.trans whole, Q.net, Q.ledger, Q.flag, Q.store, named ▸ Q.ends, Q.paths,
-    records, grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (DispatchProof.HostArm.indices x.hosts) tcp net slot s').rest, by
+    records, grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
       obtain ⟨queue, busy, wake, departed, cursor⟩ := port
       simp only [row, queue, busy, wake, departed, cursor, List.length_nil, Nat.add_zero]⟩⟩
 
@@ -540,7 +542,7 @@ theorem plain_feedback
   obtain ⟨e, stored, plain⟩ := case
   obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain ran
   obtain ⟨s, i, total, hs, s', which, host, index, rfl, kept, state, does⟩ := feedback_does real.whole plain count
-  have Q := quiet real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
+  have Q := quiet (mark := none) real.store which host ⟨hs, sp, x.mechanism_transitions, rfl⟩ kept state
     (keeps.around rfl rfl rfl rfl rfl) ends
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have sent := (brought run there live.1 call stored).1

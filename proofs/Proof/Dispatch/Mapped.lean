@@ -1,0 +1,84 @@
+import Proof.Dispatch.Accepted
+import Proof.Dispatch.AnswerCase
+
+/-! # Where the packets of a run start
+
+`Mapped` says that the course of each packet is the one that the accepted routes give
+(`Wiring.courseOf`). From it follow all facts about the first LP of a course that the arms
+ask for. -/
+
+namespace DispatchProof.Assembly
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model Completion SwitchArm HostArm
+
+variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
+
+/-- **The courses of the run are those of the accepted routes.** `placed` says that each
+    sender of the image is at the source of its flow. -/
+structure Mapped (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
+  tabled : Wiring.Tabled r.d r.image r.net t
+  decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
+  course : r.course = Wiring.courseOf r.image r.net (pathsOf r.values.chosen)
+  placed : ∀ m ∈ r.image.nodes, m.kind = .host → ∀ h, r.net.host_states.val[m.stateSlot]? = some h →
+    ∀ g ∈ h.generators.val, ∃ f ∈ r.net.flows.deref.val, f.id = g.flow ∧ f.source.val = m.id
+
+variable {t : Tables r.d r.image}
+
+theorem Mapped.wiring (o : Mapped r t) : Wiring.Wired r.image r.net (pathsOf r.values.chosen) r.course := by
+  rw [o.course]; exact Wiring.wired o.tabled o.decoded
+
+/-- Data starts at the source of its flow. -/
+theorem Mapped.head (o : Mapped r t) (listed : Listed r.image r.values.identity) {p : Nat} {u : SwitchArm.Facts}
+    (known : r.values.identity p = some u) (data : u.kind = .data) {f : RustTime.image.FlowDescriptor}
+    (mem : f ∈ r.net.flows.deref.val) (flow : f.id = u.flow) : (r.course p).head? = some f.source.val := by
+  have is := listed.packet known
+  have := Wiring.origin o.tabled o.decoded (p := p) mem (by rw [is, flow]) (by rw [is]; simp only [data]; rfl)
+  rw [o.course, this, is]
+  simp only [data, ite_true]
+
+/-- For `Arriving.starts`. -/
+theorem Mapped.together (o : Mapped r t) (listed : Listed r.image r.values.identity) {p q : Nat} {u v : SwitchArm.Facts}
+    (one : r.values.identity p = some u) (two : r.values.identity q = some v) (same : u.flow = v.flow)
+    (data : u.kind = .data) (data' : v.kind = .data) : (r.course q).head? = (r.course p).head? := by
+  by_cases some' : ∃ f ∈ r.net.flows.deref.val, f.id = u.flow
+  · obtain ⟨f, mem, flow⟩ := some'
+    rw [o.head listed one data mem flow, o.head listed two data' mem (flow.trans same)]
+  · have none' : ∀ {p u}, r.values.identity p = some u → u.kind = .data → (¬∃ f ∈ r.net.flows.deref.val, f.id = u.flow) →
+        r.course p = [] := by
+      intro p u known data off
+      have pick : r.net.flows.deref.val.find? (·.id.val == (r.image.packetIdentity p).flow) = none := by
+        refine List.find?_eq_none.mpr fun f mem eq => off ⟨f, mem, UScalar.eq_of_val_eq ?_⟩
+        rw [listed.packet known] at eq
+        simpa using eq
+      rw [o.course]
+      unfold Wiring.courseOf
+      rw [pick, listed.packet known]
+      simp only [data]
+    rw [none' one data some', none' two data' (same ▸ some')]
+
+/-- For `Timing.starts` and `Remote.starts`. -/
+theorem Mapped.sender (o : Mapped r t) (listed : Listed r.image r.values.identity) {x : Rust} (still : Still r.net x)
+    {h : RustTime.image.HostState} {n : NodeDescriptor} {p : Nat} {f : SwitchArm.Facts} (declared : n ∈ r.image.nodes)
+    (host : n.kind = .host) (at' : (states x.hosts)[n.stateSlot]? = some h) (known : r.values.identity p = some f)
+    (data : f.kind = .data) (sends : TcpTimeout.sends h f.flow = true) : n.id ∈ r.course p := by
+  obtain ⟨g, mem, flow⟩ := List.any_eq_true.mp sends
+  obtain ⟨s, here, g₀, mem₀, own⟩ := source_of still at' mem
+  obtain ⟨d, inside, id, source⟩ := o.placed n declared host s here g₀ mem₀
+  have := o.head listed known data inside (id.trans (own.trans (of_decide_eq_true flow)))
+  exact source ▸ List.mem_of_mem_head? this
+
+/-- The answers of the run start at the target of their flow. -/
+theorem Mapped.returns (o : Mapped r t) (given : Accepted r) (listed : Listed r.image r.values.identity) :
+    HostArm.Returns r.image r.net r.values.identity r.course where
+  nodes := given.count
+  small := given.small
+  starts {q u f} known back found := by
+    obtain ⟨mem, flow⟩ := Wiring.flow_known found
+    have is := listed.packet known
+    have := Wiring.origin o.tabled o.decoded (p := q) mem (by rw [is, flow]) (by rw [is]; simp only [back]; rfl)
+    rw [o.course]
+    refine List.mem_of_mem_head? (this.trans ?_)
+    rw [is]; simp [back]
+
+end DispatchProof.Assembly

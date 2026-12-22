@@ -275,8 +275,39 @@ theorem stage_set {l : Slice (Option image.CollectiveStage)} {position : Usize} 
   · cases same write
     exact ⟨by simp, rfl⟩
 
+/-- **A cause is found under its own flow.** -/
+def Keyed (p : scalar.PendingCauses) : Prop :=
+  ∀ k ∈ p.by_flow.val, k.2.val < p.causes.val.length ∧ ∀ c, p.causes.val[k.2.val]? = some (some c) → c.flow = k.1
+
+/-- The empty list of causes. -/
+def noCauses : scalar.PendingCauses := ⟨alloc.vec.Vec.new _, alloc.vec.Vec.new _, false⟩
+
+theorem keyed_none : Keyed noCauses := fun _ mem => by simp [noCauses] at mem
+
+theorem Keyed.push {p q : scalar.PendingCauses} {cause : scalar.PendingCollectiveProgress} (keyed : Keyed p)
+    (run : scalar.PendingCauses.push p cause = ok q) : Keyed q := by
+  unfold scalar.PendingCauses.push at run
+  dsimp only at run
+  obtain ⟨v, one, run⟩ := bound run
+  obtain ⟨v1, two, run⟩ := bound run
+  cases same run
+  have flows := Route.pushed one
+  have slots := Route.pushed two
+  intro k mem
+  dsimp only at mem ⊢
+  rw [flows] at mem
+  rw [slots]
+  rcases List.mem_append.mp mem with old | new
+  · obtain ⟨inside, own⟩ := keyed k old
+    refine ⟨by simp; omega, fun c at' => own c ?_⟩
+    rwa [List.getElem?_append_left inside] at at'
+  · obtain rfl := List.mem_singleton.mp new
+    refine ⟨by simp, fun c at' => ?_⟩
+    simp at at'
+    rw [at']
+
 /-- **The stages that wait for a flow count a delivery**, from the success of the call. The
-    index only learns which stages can now be released. -/
+    index only learns which stages can now be released, and each new cause is found under its flow. -/
 theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
     (blind : ∀ (s : image.CollectiveStage) bytes, fixed { s with dependencies := { s.dependencies with
       inbound_bytes_received := bytes } } = fixed s)
@@ -286,7 +317,7 @@ theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
     (run : scalar.record_inbound_progress gens stages index inbound progress node causes =
       ok (.Ok (), gens', stages', index', causes')) :
     gens' = gens ∧ Counts' fixed stages.items.val stages'.items.val ∧
-      index'.generators_by_flow = index.generators_by_flow := by
+      index'.generators_by_flow = index.generators_by_flow ∧ (Keyed causes → Keyed causes') := by
   have loop : ∀ (give : Option (alloc.vec.Vec Usize × stage_index.ReleasableStages) → stage_index.HostStageIndex)
       (gens : Slice image.FlowGeneratorState) (inbound : event.FlowId) (progress : scalar.InboundProgress)
       (node : event.NodeId) (successors : alloc.vec.Vec Usize),
@@ -296,13 +327,13 @@ theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
         (releasable : stage_index.ReleasableStages) (i : Usize),
       Holds (scalar.record_inbound_progress_loop give back gens l inbound progress node causes successors releasable i)
         fun res => res.1 = .Ok () → (∀ s, back s = s) → Counts' fixed l.val res.2.2.2.val ∧
-          res.2.1.generators_by_flow = index.generators_by_flow := by
+          res.2.1.generators_by_flow = index.generators_by_flow ∧ (Keyed causes → Keyed res.2.2.1) := by
     intro give gens inbound progress node successors table
     refine scalar.record_inbound_progress_loop.fixpoint_induct give gens inbound progress node successors
       (fun loop => ∀ (back : Slice (Option image.CollectiveStage) → Slice (Option image.CollectiveStage))
         (l : Slice (Option image.CollectiveStage)) causes releasable i, Holds (loop back l causes releasable i)
         fun res => res.1 = .Ok () → (∀ s, back s = s) → Counts' fixed l.val res.2.2.2.val ∧
-          res.2.1.generators_by_flow = index.generators_by_flow) ?_ ?_
+          res.2.1.generators_by_flow = index.generators_by_flow ∧ (Keyed causes → Keyed res.2.2.1)) ?_ ?_
     · repeat' apply Aeneas.DspecInduction.curry_admissible
       repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
     · intro loop step back l causes releasable i res run
@@ -329,7 +360,7 @@ theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
         clear run4
         try simp only [uncurry] at write
         obtain ⟨⟨t, set_back⟩, set, write⟩ := bound write
-        obtain ⟨_, _, write⟩ := bound write
+        obtain ⟨_, push, write⟩ := bound write
         obtain ⟨_, _, write⟩ := bound write
         cases same write
         obtain ⟨items, rfl⟩ := stage_set set
@@ -338,11 +369,11 @@ theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
         try simp only [uncurry] at run5
         obtain ⟨_, _, run6⟩ := bound run5
         intro good keeps
-        obtain ⟨rest, eq⟩ := step _ _ _ _ _ res run6 good (fun s => keeps s)
+        obtain ⟨rest, eq, more⟩ := step _ _ _ _ _ res run6 good (fun s => keeps s)
         rw [items] at rest
-        exact ⟨(Counts'.set was (blind s bytes) rfl).trans rest, eq⟩
+        exact ⟨(Counts'.set was (blind s bytes) rfl).trans rest, eq, fun keyed => more (keyed.push push)⟩
       · cases same run
-        exact fun _ keeps => ⟨by rw [keeps]; exact .refl _, table _⟩
+        exact fun _ keeps => ⟨by rw [keeps]; exact .refl _, table _, id⟩
   unfold scalar.record_inbound_progress at run
   obtain ⟨⟨o, give⟩, look, run1⟩ := bound run
   clear run
@@ -363,14 +394,14 @@ theorem noted {fixed : image.CollectiveStage → image.CollectiveStage}
         obtain ⟨_, _, look⟩ := bound look
         cases same look; exact fun _ => rfl
   cases o with
-  | none => cases same run1; exact ⟨rfl, .refl _, table _⟩
+  | none => cases same run1; exact ⟨rfl, .refl _, table _, id⟩
   | some p =>
   obtain ⟨successors, releasable⟩ := p
   try simp only [uncurry] at run1
   obtain ⟨⟨r, index1, causes1, l'⟩, all, run2⟩ := bound run1
   cases same run2
-  obtain ⟨counts, eq⟩ := loop give gens.items inbound progress node successors table _ stages.items causes releasable 0#usize _ all
+  obtain ⟨counts, eq, keyed⟩ := loop give gens.items inbound progress node successors table _ stages.items causes releasable 0#usize _ all
     rfl (fun _ => rfl)
-  exact ⟨rfl, counts, eq⟩
+  exact ⟨rfl, counts, eq, keyed⟩
 
 end DispatchProof.HostArm

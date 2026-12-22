@@ -36,7 +36,7 @@ def Begun.packet (m : Begun) : Option image.PacketDescriptor := m.child.bind (·
 def Begun.op (m : Begun) : Option scalar.ChildEmission := m.child.map (·.2)
 
 /-- The status of a queue pair that has a selective record comes from that record. -/
-def rearmed (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) (g : image.FlowGeneratorState) :
+def reopened (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) (g : image.FlowGeneratorState) :
     Option image.FlowGeneratorState := do
   let record ← ControlFrame.result (scalar.selective.find_sender sel flow)
   match record, g.kind with
@@ -58,7 +58,7 @@ def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.Flo
     | _ => none
   | some .Roce =>
     match ← ControlFrame.result (scalar.stage.start_roce g node now) with
-    | (some child, g') => (rearmed sel flow g').map fun g'' => ⟨g'', seq, some (none, child)⟩
+    | (some child, g') => (reopened sel flow g').map fun g'' => ⟨g'', seq, some (none, child)⟩
     | _ => none
   | _ => none
 
@@ -507,7 +507,7 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
     obtain ⟨record', find, act10⟩ := bound act9
     clear act9
     have find' : scalar.selective.find_sender s.roce_selective flow = ok record' := find
-    suffices ∃ g2, rearmed s.roce_selective flow g1 = some g2 ∧ plan = .Pace child ∧
+    suffices ∃ g2, reopened s.roce_selective flow g1 = some g2 ∧ plan = .Pace child ∧
         x1 = back1 (.Ok (some (position, { SourceTick.view s g x.packets with generator := g2 }))) by
       obtain ⟨g2, arm, rfl, rfl⟩ := this
       have R := relent (g' := g2) (seq := s.next_payload_seq) L
@@ -515,7 +515,7 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
         .inr ⟨child, rfl, rfl⟩, rfl, R.1, back0 R.2⟩
       simp only [opened, opening', start', arm, Option.bind_some, Option.bind_eq_bind, ControlFrame.result_ok, Option.map_some]
     cases record' with
-    | none => cases same act10; exact ⟨g1, by simp [rearmed, find'], rfl, rfl⟩
+    | none => cases same act10; exact ⟨g1, by simp [reopened, find'], rfl, rfl⟩
     | some q =>
       try dsimp only at act10
       cases kind : g1.kind with
@@ -523,8 +523,8 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
         rw [kind] at act10
         obtain ⟨status, read, act11⟩ := bound act10
         cases same act11
-        exact ⟨_, by simp only [rearmed, find', kind, read, ControlFrame.result_ok, Option.bind_eq_bind, Option.bind_some], rfl, rfl⟩
-      | _ => rw [kind] at act10; cases same act10; exact ⟨g1, by simp [rearmed, find', kind], rfl, rfl⟩
+        exact ⟨_, by simp only [reopened, find', kind, read, ControlFrame.result_ok, Option.bind_eq_bind, Option.bind_some], rfl, rfl⟩
+      | _ => rw [kind] at act10; cases same act10; exact ⟨g1, by simp [reopened, find', kind], rfl, rfl⟩
 
 /-- `y` holds the packets of `made` in addition to those of `x`. -/
 structure Holds' (x y : Rust) (a : Raw) (made : List image.PacketDescriptor) : Prop where

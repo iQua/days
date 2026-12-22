@@ -420,7 +420,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored']; rfl)
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, frame, kindOf]
-  refine answering (SPRAY := SPRAY) (reply := none) (echoes := false)
+  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false)
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,

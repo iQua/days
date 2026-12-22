@@ -131,9 +131,7 @@ theorem Admitted.tick_room {g : FlowGeneratorState} {d : DcqcnGenerator}
 
 theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Event)
     (packet : PacketDescriptor) (g : FlowGeneratorState) (d : DcqcnGenerator) (seq sourced : U64)
-    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop)
-    (token : packet.size_bytes.val =
-      min d.rate.packet_size_bytes.val (d.rate.total_bytes.val - g.bytes_emitted.val)) :
+    (rec : Option dcqcn.DcqcnTransitionRecord) (due : TickDue g d parent) (h : Admitted g d stop) :
     ∃ res g' seq' sourced' rec',
       scalar.dcqcn.tick node nc stop full parent packet g seq sourced rec =
         ok (res, g', seq', sourced', rec') ∧
@@ -141,15 +139,16 @@ theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Eve
       | .Ok (some t) => Refined node nc stop full parent packet g d seq sourced rec t g' seq' sourced' rec'
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
-          e = .CounterOverflow node := by
+          e = .CounterOverflow node ∨
+          ¬ SourceProof.Next packet d.rate g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   have room := h.tick_room due
   obtain ⟨-, hv, hs, den, mirror, bytes, -, -, -, -⟩ := h
   obtain ⟨res, g', seq', sourced', rec', hrun, hres⟩ :=
-    tick_composes node nc stop full parent packet g d seq sourced rec due hv hs token
+    tick_composes node nc stop full parent packet g d seq sourced rec due hv hs
   refine ⟨res, g', seq', sourced', rec', hrun, ?_⟩
   rcases res with (_ | t) | e
   · exact hres
-  · obtain ⟨c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc,
+  · obtain ⟨token, c1, a1, he1, hc1, scale, tick, hsv, htv, c', hroom, hem, hc', g1, g2, hcount, hsucc,
       cF, aF, hF, hcF, hαF, hg', hrec'⟩ := hres
     obtain ⟨-, -, -, ht⟩ := due
     -- The advanced rate is within the controller's range, so the room covers the ticks.
@@ -167,7 +166,7 @@ theorem tick_refines (node : NodeId) (nc stop : U64) (full : Bool) (parent : Eve
       simp only [hle, ↓reduceIte] at room
       simp only [paced]; omega
     have hP := pacer_refines node nc stop parent packet g (paced d.rate c1.current_rate_bps) seq
-      sourced (by simp [paced, den]) ht (by simp [SourceProof.rspec, paced, SourceSpec.Rate.head, token])
+      sourced (by simp [paced, den]) ht (by simpa [SourceProof.rspec, paced, SourceSpec.Rate.head, SourceProof.Next] using token)
       scale tick (by simpa [paced] using hsv) (by simpa [paced] using htv) room2 c' hroom t.emitted hem
       hc' g1 g2 seq' sourced' hcount t.next t.fresh t.terminal hsucc
     have hRat : (pace d.rate).at (state c1).currentRateBps =

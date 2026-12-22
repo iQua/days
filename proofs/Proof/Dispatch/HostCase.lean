@@ -221,7 +221,7 @@ theorem rest_of {indices : List stage_index.HostStageSlot} {ledger : Ledger} {ne
   simp only [row, queue, records, flows]
 
 /-- **A call that rewrites one sender of the host.** -/
-theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} {position : Usize}
     {g g' : image.FlowGeneratorState} (at' : s.generators.val[position.val]? = some g)
     (write : s'.generators = s.generators.set position g') (sel : s'.roce_selective = s.roce_selective)
@@ -229,11 +229,11 @@ theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageS
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
     (waits : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g')
-    (stages : s'.stages = s.stages := by rfl) :
-    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
+    (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl) :
+    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
-  refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) rfl receivers
+  refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds receivers
     (fun i g0 g1 old now tcp unsent => ?_) stages
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
@@ -269,25 +269,27 @@ theorem renewed_one {sentBits : SentBits} {indices : List stage_index.HostStageS
       exact unsent
 
 /-- **What a call owes that writes no sender**: the receivers still expect packet
-    boundaries, and they keep their flows and the sizes of their replies. -/
+    boundaries, and they keep their flows and the sizes of their replies. The stage records
+    may count progress. -/
 structure Reception (net : image.SimulationImage) (s s' : image.HostState) : Prop where
   senders : s'.generators = s.generators
   selective : s'.roce_selective = s.roce_selective
   received : (∀ r ∈ (receiversOf s).roce, Edged net r.flow r.expected_psn.val) →
     ∀ r ∈ (receiversOf s').roce, Edged net r.flow r.expected_psn.val
   replies : (receiversOf s').fixed = (receiversOf s).fixed
-  stages : s'.stages = s.stages := by rfl
+  stages : Progress s.stages.val s'.stages.val := by rfl
 
 /-- A call that writes no receiver either. -/
 theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (senders : s'.generators = s.generators)
     (selective : s'.roce_selective = s.roce_selective) (receivers : receiversOf s' = receiversOf s)
-    (stages : s'.stages = s.stages := by rfl) : Reception net s s' :=
+    (stages : Progress s.stages.val s'.stages.val := by rfl) : Reception net s s' :=
   ⟨senders, selective, by rw [receivers]; exact id, by rw [receivers], stages⟩
 
-theorem Reception.renewed {sentBits : SentBits} {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
-    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s') :
-    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest :=
-  .receives own.senders own.selective rfl own.received own.replies own.stages
+theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
+    {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s')
+    (finds : tableAt indices' slot = tableAt indices slot := by rfl) :
+    Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest :=
+  .receives own.senders own.selective finds own.received own.replies own.stages
 
 /-- The flows of the senders stay, so the host keeps its part of the TCP ledger. -/
 theorem flows_of {s s' : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
@@ -298,12 +300,13 @@ theorem flows_of {s s' : image.HostState} {position : Usize} {g g' : image.FlowG
   rw [write]; simpa using this
 
 /-- **What a call did that took a packet and queued none.** `s` becomes `s'` at one host.
-    The other fields of the port stay. `rows` are the timers that it sent. -/
+    The other fields of the port stay. `ops` are the timers that it sent. `mark` is the new
+    stage index of the host, if the call changed it. -/
 structure Alone (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
-    (ops : List scalar.ChildEmission) : Prop where
+    (ops : List scalar.ChildEmission) (mark : Option stage_index.HostStageSlot := none) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : layout y.hosts = layout x.hosts
+  slots : layout y.hosts = relaid x.hosts slot mark
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -319,7 +322,7 @@ structure Alone (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (s s' 
   busy : s'.in_service = s.in_service
   departed : s'.departed_packets = s.departed_packets
   /-- Nothing of the port changes but the private state and the cursor. -/
-  port : ∀ tcp net, ∃ rest, row sentBits (indices x.hosts) tcp net slot s' =
+  port : ∀ tcp net, ∃ rest, row sentBits (reindexed x.hosts slot mark) tcp net slot s' =
     { row sentBits (indices x.hosts) tcp net slot s with
       cursor := s.next_origin_seq.val + ops.length, rest := rest }
 
@@ -337,12 +340,14 @@ def Lined (y : Rust) (a : Raw) (reply : Option image.PacketDescriptor) (q q' : L
   | some r => q' = SourceTick.placed (fun p => StoreProof.storeView y.packets p.val) r a.key.time_ns q
 
 /-- **What a call did that took a packet and queued at most one answer.** `s` becomes `s'`
-    at one host. The packet in service stays. -/
+    at one host. The packet in service stays. `mark` is the new stage index of the host, if the
+    call changed it. -/
 structure Answering (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
-    (reply : Option image.PacketDescriptor) (ops : List scalar.ChildEmission) : Prop where
+    (reply : Option image.PacketDescriptor) (ops : List scalar.ChildEmission)
+    (mark : Option stage_index.HostStageSlot := none) : Prop where
   host : (states x.hosts)[slot]? = some s
   hosts : states y.hosts = (states x.hosts).set slot s'
-  slots : layout y.hosts = layout x.hosts
+  slots : layout y.hosts = relaid x.hosts slot mark
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = none
@@ -379,7 +384,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
     {x shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s' : RustTime.image.HostState} {ops : List scalar.ChildEmission}
-    {reply : Option RustTime.image.PacketDescriptor} {echoes : Bool}
+    {reply : Option RustTime.image.PacketDescriptor} {echoes : Bool} {mark : Option stage_index.HostStageSlot}
     {rows : List Recorded} {cursor : U64} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
@@ -388,13 +393,13 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (shape : handler arm = (.host, .remoteArrival))
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
-    (F : Answering x shown n.state_slot.val a s s' reply ops) (empty : blank.val = [])
+    (F : Answering x shown n.state_slot.val a s s' reply ops mark) (empty : blank.val = [])
     (batch : Batch a s.next_origin_seq blank rows cursor children)
     (wires : rows.map Recorded.wire = emits a s.next_origin_seq.val ops)
     (rings : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ (row.event.kind = .TxReady ∨
       (row.event.kind = .PacingTimer ∨ row.event.kind = .RetransmissionTimeout) ∧ ¬Books image row.wire))
     (renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest)
+      (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
@@ -409,10 +414,10 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
       (image.packetIdentity r.id.val).kind = .feedback ∧
       (image.packetIdentity r.id.val).flow = (image.packetIdentity a.payload.val).flow)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
-      m = descriptor n ∧ (p ∈ (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').queue ++
+      m = descriptor n ∧ (p ∈ (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').queue ++
         (s.in_service.map (·.val)).toList ∨ Arrives (wire a (fix.marks a)) ∧ a.payload.val = p))
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
-      let N := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s'
+      let N := row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s'
       let l := queueAfter (sentBits := sentBits) x n.state_slot.val a s reply
       let new := reply.toList.map (·.id.val)
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
@@ -438,7 +443,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
   subst kindN place
   let mid : NodeDescriptor := ⟨id, .host, n.state_slot.val⟩
   let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
-  let N := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s'
+  let N := row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s'
   have old : (hosts sentBits x)[n.state_slot.val]? = some R := by
     rw [hosts, List.getElem?_mapIdx, F.host]; rfl
   have state : ∀ m ∈ image.nodes, ((hostStorage sentBits).rows x m.kind)[m.stateSlot]?.map
@@ -531,13 +536,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     { old := old
       own := by
         change hosts sentBits shown = (hosts sentBits x).set n.state_slot.val N
-        simp only [hosts, F.hosts, layout_indices F.slots, F.ledger, F.net]
-        refine List.ext_getElem? fun j => ?_
-        simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
-        by_cases at' : n.state_slot.val = j
-        · subst at'
-          by_cases fits : n.state_slot.val < (states x.hosts).length <;> simp [fits, N]
-        · simp [at']
+        exact hosts_put F.hosts F.slots F.ledger F.net
       switches := by
         change shown.switch_states.val.mapIdx (SwitchArm.row sentBits shown.switch_queue_bytes shown.switch_pfc_orders
           shown.image) = x.switch_states.val.mapIdx (SwitchArm.row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
@@ -590,10 +589,16 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     cases reply <;> simp [plan, new]
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := req)
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
-    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl rfl ?order F.grows single ?counted
+    (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
     (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).ledger) ?shows ?fit ?queued ?records next
+  case soon =>
+    intro row inside is
+    obtain ⟨_, _, wake | ⟨timer | timer, _⟩⟩ := rings row inside
+    · rw [wake] at is; cases is
+    · rw [timer] at is; cases is
+    · rw [timer] at is; cases is
   case order => simpa [plan, Join.own] using order
   case counted =>
     intro p inside
@@ -678,7 +683,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
     {x shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
     {old children blank : Children} {s s' : RustTime.image.HostState} {ops : List scalar.ChildEmission}
-    {rows : List Recorded} {cursor : U64} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
+    {mark : Option stage_index.HostStageSlot} {rows : List Recorded} {cursor : U64} {req : Option scalar.SupersededTimer} {timer : Option ArmedTimer}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
       x before) (wf : MachineWellFormed image before)
     (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
@@ -686,13 +691,13 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (shape : handler arm = (.host, .remoteArrival))
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
-    (F : Alone sentBits x shown n.state_slot.val a s s' ops) (empty : blank.val = [])
+    (F : Alone sentBits x shown n.state_slot.val a s s' ops mark) (empty : blank.val = [])
     (batch : Batch a s.next_origin_seq blank rows cursor children)
     (wires : rows.map Recorded.wire = emits a s.next_origin_seq.val ops)
     (rings : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
       (row.event.kind = .PacingTimer ∨ row.event.kind = .RetransmissionTimeout) ∧ ¬Books image row.wire)
     (renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
-      (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest)
+      (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
@@ -700,15 +705,15 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
       FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
-        { rest := (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest
+        { rest := (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest
           wake := R.wake, waiting := R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen
           join := ⟨false, [], [], [], R.queue⟩, ops := ops } timer) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
-  have port : row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s' =
+  have port : row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s' =
       { row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s with
         cursor := s.next_origin_seq.val + ops.length
-        rest := (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest } := by
+        rest := (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest } := by
     obtain ⟨rest, eq⟩ := F.port x.tcp_sent_segments x.image
     rw [eq]
   refine answering (SPRAY := SPRAY) (reply := none) (echoes := false) owned ids distinct run given buf held rest'
