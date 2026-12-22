@@ -440,6 +440,15 @@ handler bodies remains open.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
      source of its flow (`validate_generators`).
 
+   **What the arms ask of the image.** [StartArms.lean](StartArms.lean) gives
+   three premises of `Open` for this setting. `Launch.covered` gives the
+   declared channels for a run without spraying, from the walks of
+   `validate_packets_and_derive_delays` (`Walks`) and their use in
+   `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
+   `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
+   the flow agree on DCTCP. `validate_generators` checks this, and only its
+   part `validate.tcp.dctcp` is extracted.
+
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.
 
