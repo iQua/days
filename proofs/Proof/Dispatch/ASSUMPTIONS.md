@@ -216,15 +216,16 @@ handler bodies remains open.
   `swift::on_timeout` separately, and `on_timeout_shared` proves that both
   give the same function.
   The premises about the run are `tokens` (a pending timeout names a stored
-  token), `Listed` (a stored packet has its fixed flow), `flagged` (without
-  `has_selective_roce` no host has a selective record) and `apart` (no run
+  token), `Listed` (a stored packet has its fixed flow) and `apart` (no image
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
-  `Acked` is one more premise about the run: a sender with status `Finished`
-  has no data in flight. The validator checks it for the initial state. That
-  every handler keeps it is not proved yet. With it, the timeout of a finished
-  sender is stale (`anyQp_live`), so finished senders stay finished
-  (`Acked.rests`). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  `Still` says that the flag `has_selective_roce` tells whether the image has a
+  selective record, and that a sender with status `Finished` has all its data
+  acknowledged (`Counted`). So the timeout of a finished sender is stale
+  (`anyQp_live`), and finished senders stay finished. `spares` is one more
+  premise, about the four handlers only: a live timeout keeps the fixed parts
+  of the sender and the counters of every sender of the host. It is not proved
+  yet. `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
@@ -509,10 +510,33 @@ handler bodies remains open.
      still send. So the run also keeps `Resting`: a sender that was
      `Finished` at admission stays `Finished`. The validator accepts that
      status only when all data is acknowledged. `Stopped` does not
-     suffice: an ACK can let a stopped Swift sender send again. The arms
-     that change a sender still owe `Resting.set`, and that a `Finished`
-     sender creates no data. A call that keeps the senders proves it
-     with one equation (`senders_kept`).
+     suffice: an ACK can let a stopped Swift sender send again.
+
+     `Still` ([Facts.lean](Facts.lean)) holds every fact about one state of
+     the run that is not in a row. It has three kinds of field. Some parts
+     of the state are never changed: the image, the flow, the transport,
+     the timer packet and the total bytes of each sender (`fixedOf`), the
+     flows with a selective record, the table that finds a sender by its
+     flow, and the lengths of the tables. The senders keep `Resting` and
+     `Counted`: a sender that is done has all its data acknowledged. The
+     table of sent TCP segments keeps the order of the flows. A call that
+     writes no sender proves all of it with one argument (`Quiet`), and a
+     call that writes the senders of one host owes `Renewed`. The final
+     theorem must supply `Still` for the initial state. The timeouts of
+     the queue pairs still take their part of `Renewed` as a premise
+     (`Spares`).
+
+     The run also fixes what a packet holds when it arrives (`content`: its
+     source time and its descriptor). `InRun.comes` says that every pending
+     arrival finds its packet in the store, not ended, with this content
+     and with the CE bit of the event. For it each arm owes one line of
+     `Stores`: it changes only a packet that waits at its LP, arrives
+     there, or is new. Two more fields cost the arms nothing: a packet id
+     that was not yet given out has no HPCC record (`blank`), and a pending
+     event has a valid mark (`valid`).
+
+     Open, lane store-room: a call that stores a new packet needs a free
+     place in the packet store.
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
@@ -633,6 +657,52 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
+   **The arm `host_remote_arrival`, four kinds of packet.** `HandlesCase`
+   is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
+   the kinds together. Four are proved, on the shipped arm, for every host
+   and for runs with and without HPCC and spraying:
+
+   - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
+     a Go-back-N ACK or NACK, with and without PFC.
+     [ArrivalLaws.lean](ArrivalLaws.lean) shows that the state and the event
+     fix this step (`once`, and one such theorem for each kind below), and that its reaction is the one of the RoCE
+     specification (`Reacts.spec`).
+   - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
+     data of a source without a transport, at a host that keeps no DCQCN
+     receiver for its flow. The host counts the packet.
+   - *Plain feedback* (`plain_feedback`,
+     [FeedbackArrival.lean](FeedbackArrival.lean)): the source of the flow
+     counts it. If the host has no source of the flow, the host counts it.
+   - *CNPs* (`cnp_arrival`, same file): the DCQCN source of the flow reacts with
+     `dcqcn::feedback`. `cnp_spec` in `ArrivalLaws.lean` says that this is
+     the reaction of the DCQCN specification, for an admitted source.
+
+   **Not proved yet:** all other packets: data with a DCQCN
+   receiver, data of TCP, RoCE and HPCC, feedback of TCP and
+   HPCC, selective RoCE, pause frames, credits and stage messages. So
+   `HandlesAt` does not hold yet for the arm. The premises are `Routes`,
+   `InRun`, `Listed`, and:
+
+   - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
+     not give. Two are about the image: the state tables have the lengths of
+     the model image's, and the token of a queue pair is not a data packet.
+     The third (`unstaged`) is a limit of these proofs: no flow of the run is
+     a stage of a collective. What an arriving packet holds, that a finished
+     pair has everything acknowledged, and that a pending event is marked
+     only if it may be, all come from the run.
+   - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches
+     has no selective record. A selective pair gets selective feedback, so
+     no run of the engine is outside this, but the handler does not check it.
+     `Counted` needs it: for a pair with a selective record that fact is
+     about the record, which this handler does not write.
+   - `releases`, for RoCE feedback, plain feedback and CNPs: the call satisfies
+     `FeedbackTimerEffect`. This contains that the armed timers of the
+     LP are valid before the call (`senderTimersValid`), which no arm
+     proves yet. That the released timer is pending comes from
+     `InRun.released`.
+   - `Reacts.spec` has the premises of `host_feedback_refines`, about the
+     pair before the call. The run does not supply them yet.
+
    **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
    `Arm` at every port without PFC or credits, in runs without HPCC
    (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
@@ -657,8 +727,8 @@ handler bodies remains open.
    - *`Lawful`* is one lemma per body: its result is determined, its
      observations carry the key of the event, each event for another LP
      has a declared channel, and service starts as `Starts` says.
-     `Serves` and `Completes` have it. The arrivals, the timers and
-     the timeouts still owe it.
+     `Serves`, `Completes` and `Answers` (an arrival at a host) have
+     it. The other arrivals, the timers and the timeouts still owe it.
    - *F1* (`lookahead`): each event that the run sends to another LP
      arrives at least its channel's delay later.
    - *F2 and F3* (`serial_round`, `serial_rounds`) are about rounds of the

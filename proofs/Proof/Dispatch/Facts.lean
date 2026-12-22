@@ -126,19 +126,258 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
   rfl
 
-/-- A call that writes one host row and keeps its senders keeps all senders. -/
-theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
-    (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
-    (same : N.rest.state.generators = R.rest.state.generators) : senders y = senders x := by
-  rw [senders_rows bits, senders_rows bits, own, List.map_set, same]
+/-! ### What a call keeps of the senders -/
+
+/-- The transport of a sender, with the packet of its timers and its bytes in all. -/
+inductive Transport where
+  | constant | rate | dcqcn
+  | tcp (total : U64)
+  | roce (token : event.PayloadId) (mtu total : U64)
+  | hpcc (token : event.PayloadId) (total : U64)
+  | swift (token : event.PayloadId) (total : U64)
+
+/-- **What no call changes of a sender.** -/
+def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
+  (g.flow, match g.kind with
+    | .Constant _ => .constant
+    | .Rate _ => .rate
+    | .Dcqcn _ => .dcqcn
+    | .Tcp t => .tcp t.total_bytes
+    | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
+    | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.total_bytes
+    | .Swift q => .swift q.pacing_timer_payload q.total_bytes)
+
+/-- The flows that have a selective record, `none` for a host without the table. -/
+def recorded (selective : Option roce_selective.HostSelectiveRoceState) : Option (List event.FlowId) :=
+  selective.map fun s => s.senders.val.map (·.flow)
+
+/-- What belongs to the senders of a host besides them: the selective records, and
+    the table that finds a sender by its flow. -/
+def others (x : Rust) : List (Option roce_selective.HostSelectiveRoceState × Option stage_index.KeyedList) :=
+  (states x.hosts).mapIdx fun slot s =>
+    (s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow)
+
+/-- `P` holds for the senders of each host. -/
+structure Each (P : List image.FlowGeneratorState →
+    Option roce_selective.HostSelectiveRoceState × Option stage_index.KeyedList → Prop) (x : Rust) : Prop where
+  at' : ∀ {slot : Nat} {l o}, (senders x)[slot]? = some l → (others x)[slot]? = some o → P l o
+
+/-- `sent` of `total` were sent at least once. A sender that is done has them all
+    acknowledged. -/
+structure Counts (done : Prop) (sent acked total : Nat) : Prop where
+  within : sent ≤ total
+  all : done → total ≤ acked
+
+/-- **The counters of one sender**, for each transport that counts its acknowledged
+    data. A RoCE sender with a selective record counts packets there. -/
+def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
+  match g.kind with
+  | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
+      g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
+      (t.active_timer.isSome → t.highest_ack.val < t.next_sequence.val)
+  | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
+        Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val) ∧
+      ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
+        ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
+          Counts (Idle g) s.high_ord.val s.una_ord.val total.val
+  | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val
+  | .Swift q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val
+  | _ => True
+
+/-- The table finds a sender of the flow that it is asked for. -/
+def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.KeyedList) : Prop :=
+  ∀ {t flow position g}, table = some t → stage_index.KeyedList.first_position t flow = ok (some position) →
+    senders[position.val]? = some g → g.flow = flow
+
+/-- **What a state of the run says besides its rows.** `net` is the run's image. The
+    fields `fixed` to `switches` are parts that no call changes. A call that writes a
+    sender owes `Renewed`. -/
+structure Still (net : image.SimulationImage) (x : Rust) : Prop where
+  image : x.image = net
+  choosing : Choosing x
+  resting : Resting (net.host_states.val.map fun s => s.generators.val) (senders x)
+  /-- A sender that is done has all its data acknowledged. -/
+  counted : Each (fun l o => ∀ g ∈ l, Counted o.1 g) x
+  fixed : (senders x).map (·.map fixedOf) = net.host_states.val.map fun s => s.generators.val.map fixedOf
+  records : (others x).map (recorded ·.1) = net.host_states.val.map fun s => recorded s.roce_selective
+  finds : Each (fun l o => Finds l o.2) x
+  flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
+  switches : x.switch_states.val.length = net.switch_states.val.length
+  /-- The table of sent TCP segments is in the order of the flows. -/
+  ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+
+/-- **The call changes no sender**, and nothing else that `Still` reads. -/
+structure Quiet (x y : Rust) : Prop where
+  senders : senders y = senders x
+  others : others y = others x
+  switches : y.switch_states.val.length = x.switch_states.val.length
+  calm : Calm x y
+
+theorem Quiet.of_hosts {x y : Rust} (same : y.hosts = x.hosts)
+    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y :=
+  ⟨by unfold HostArm.senders; rw [same], by unfold HostArm.others; rw [same], switches, calm⟩
+
+/-- Every switch keeps its row, or one row changes. -/
+theorem switches_kept {bits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
+    (rows : (storage bits hosts).rows y .switch = (storage bits hosts).rows x .switch ∨
+      ∃ slot N, (storage bits hosts).rows y .switch = ((storage bits hosts).rows x .switch).set slot N) :
+    y.switch_states.val.length = x.switch_states.val.length := by
+  have count : ∀ z : Rust, ((storage bits hosts).rows z .switch).length = z.switch_states.val.length :=
+    fun z => List.length_mapIdx
+  rw [← count, ← count]
+  rcases rows with same | ⟨slot, N, same⟩ <;> rw [same]
+  exact List.length_set
+
+theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map fun R =>
+    (R.rest.state.roce_selective, R.rest.index.map fun i => i.index.generators_by_flow) := by
+  unfold others hosts
+  refine List.ext_getElem? fun j => ?_
+  simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+  rfl
+
+/-- The fact for one host row. -/
+theorem Each.row {P} {bits : SentBits} {x : Rust} (each : Each P x) {slot : Nat} {R : Row Kept}
+    (at' : (hosts bits x)[slot]? = some R) :
+    P R.rest.state.generators.val
+      (R.rest.state.roce_selective, R.rest.index.map fun i => i.index.generators_by_flow) :=
+  each.at' (by rw [senders_rows bits, List.getElem?_map, at']; rfl) (by rw [others_rows bits, List.getElem?_map, at']; rfl)
+
+/-- A call that writes one host row owes the fact for that row. -/
+theorem Each.set {P} {bits : SentBits} {x y : Rust} (each : Each P x) {slot : Nat} {N : Row Kept}
+    (own : hosts bits y = (hosts bits x).set slot N)
+    (one : P N.rest.state.generators.val
+      (N.rest.state.roce_selective, N.rest.index.map fun i => i.index.generators_by_flow)) : Each P y := by
+  refine ⟨fun {slot' l o} at' other => ?_⟩
+  rw [senders_rows bits, own, List.getElem?_map] at at'
+  rw [others_rows bits, own, List.getElem?_map] at other
+  obtain ⟨R, now, rfl⟩ := Option.map_eq_some_iff.mp at'
+  rw [now] at other
+  obtain rfl := Option.some.inj other
+  by_cases eq : slot = slot'
+  · subst eq
+    obtain ⟨_, rfl⟩ := List.getElem?_eq_some_iff.mp now
+    simpa using one
+  · rw [List.getElem?_set_ne eq] at now
+    exact each.row now
+
+/-- A new entry that looks like the old one changes no view of the table. -/
+theorem set_view {A B : Type} {l : List A} {slot : Nat} {a b : A} (old : l[slot]? = some a) (f : A → B)
+    (same : f b = f a) : (l.set slot b).map f = l.map f := by
+  rw [List.map_set, same]
   refine List.ext_getElem? fun j => ?_
   rw [List.getElem?_set]
   split
-  · rename_i eq
-    subst eq
-    obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp old
-    simp [inside]
+  · next hit =>
+    subst hit
+    split
+    · rw [List.getElem?_map, old]; rfl
+    · next out => exact absurd (List.getElem?_eq_some_iff.mp old).1 (by simpa using out)
   · rfl
+
+/-- A sender of the host that is done stays at its place, with its flow, and is done. -/
+def Rests (before after : Kept) : Prop :=
+  ∀ (i : Nat) (g : image.FlowGeneratorState), before.state.generators.val[i]? = some g → Idle g →
+    ∃ g' : image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
+
+/-- **What a call owes that writes the senders of a host.** -/
+structure Renewed (before after : Kept) : Prop where
+  rests : Rests before after
+  counted : (∀ g ∈ before.state.generators.val, Counted before.state.roce_selective g) →
+    ∀ g ∈ after.state.generators.val, Counted after.state.roce_selective g
+  fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf
+  records : recorded after.state.roce_selective = recorded before.state.roce_selective
+  index : after.index = before.index
+
+/-- The table still finds the flows, because no flow changes its place. -/
+theorem Finds.kept {l m : List image.FlowGeneratorState} {table : Option stage_index.KeyedList} (finds : Finds l table)
+    (same : m.map fixedOf = l.map fixedOf) : Finds m table := by
+  intro t flow position g is found at'
+  have there := congrArg (·[position.val]?) same
+  simp only [List.getElem?_map, at', Option.map_some] at there
+  obtain ⟨g0, old, eq⟩ := Option.map_eq_some_iff.mp there.symm
+  exact (congrArg Prod.fst eq).symm.trans (finds is found old)
+
+/-- **A call that writes one host keeps `Still`.** -/
+theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
+    (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
+    (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
+    (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (switches : y.switch_states.val.length = x.switch_states.val.length)
+    (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
+  image := same.trans still.image
+  choosing := paths.choosing still.choosing
+  resting := by
+    rw [senders_rows bits, own, List.map_set, ← senders_rows bits]
+    exact Resting.set still.resting (by rw [senders_rows bits, List.getElem?_map, old]; rfl) renewed.rests
+  counted := still.counted.set own (renewed.counted (still.counted.row old))
+  fixed := by
+    rw [← still.fixed, senders_rows bits, senders_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.fixed
+  records := by
+    rw [← still.records, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.records
+  finds := still.finds.set own (by rw [renewed.index]; exact Finds.kept (still.finds.row old) renewed.fixed)
+  flag := flag.trans still.flag
+  switches := switches.trans still.switches
+  ledger := ledger
+
+/-- **A call that changes no sender keeps `Still`.** -/
+theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
+    (paths : KeepsPaths x y) (quiet : Quiet x y) : Still net y where
+  image := same.trans still.image
+  choosing := paths.choosing still.choosing
+  resting := quiet.senders ▸ still.resting
+  counted := ⟨fun at' other => still.counted.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  fixed := quiet.senders ▸ still.fixed
+  records := quiet.others ▸ still.records
+  finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  flag := quiet.calm.flag.trans still.flag
+  switches := quiet.switches.trans still.switches
+  ledger := quiet.calm.ledger ▸ still.ledger
+
+/-- Without the flag no host has a selective record. -/
+theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
+    (off : x.has_selective_roce = false) : ∀ s ∈ states x.hosts, s.roce_selective = none := by
+  intro s mem
+  obtain ⟨slot, inside, rfl⟩ := List.getElem_of_mem mem
+  have here : recorded (states x.hosts)[slot].roce_selective ∈ (others x).map (recorded ·.1) :=
+    List.mem_map_of_mem (List.mem_mapIdx.mpr ⟨slot, inside, rfl⟩)
+  rw [still.records] at here
+  obtain ⟨t, there, eq⟩ := List.mem_map.mp here
+  have none' : t.roce_selective = none := by
+    have := List.any_eq_false.mp (still.flag.symm.trans off) t there
+    simpa using this
+  rw [none'] at eq
+  exact Option.map_eq_none_iff.mp eq.symm
+
+/-- The state tables have as many rows as the image. -/
+theorem Still.lengths {net : image.SimulationImage} {x : Rust} (still : Still net x) :
+    (states x.hosts).length = net.host_states.val.length ∧
+      x.switch_states.val.length = net.switch_states.val.length := by
+  refine ⟨?_, still.switches⟩
+  have := congrArg List.length still.fixed
+  simpa [senders] using this
+
+/-- The search of an arm reads this table. -/
+theorem first_position_of {i next : stage_index.HostStageIndex} {flow : event.FlowId} {position : Option Usize}
+    (found : stage_index.HostStageIndex.first_generator i flow = ok (position, next)) :
+    stage_index.KeyedList.first_position i.generators_by_flow flow = ok position := by
+  unfold stage_index.HostStageIndex.first_generator at found
+  obtain ⟨first, read, found⟩ := success_bind found
+  obtain ⟨_, _, found⟩ := success_bind found
+  cases ok_injective found
+  exact read
+
+/-- A call that writes one host row and keeps its senders changes no sender. -/
+theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
+    (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
+    (same : N.rest.state.generators = R.rest.state.generators ∧
+      N.rest.state.roce_selective = R.rest.state.roce_selective ∧ N.rest.index = R.rest.index)
+    (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y where
+  senders := by rw [senders_rows bits, senders_rows bits, own]; exact set_view old _ (by rw [same.1])
+  others := by rw [others_rows bits, others_rows bits, own]; exact set_view old _ (by rw [same.2.1, same.2.2])
+  switches := switches
+  calm := calm
 
 /-! ## The HPCC record of a packet -/
 
@@ -234,6 +473,32 @@ theorem chosen_decodes {SPRAY : Bool} {p : Nat} {e : StoreSpec.Entry RustTime.im
   | some path => exact Option.some.inj chosen
   | none => split at chosen <;> simp_all
 
+/-- What the store shows of a packet that has not ended. -/
+def content (x : Rust) (p : Nat) : Option Content :=
+  (packets x p).bind fun e => if e.resident.terminal then none else some (e.sourceTime, e.descriptor)
+
+/-- A call that changes no more than the count of transmitters shows the same. -/
+theorem content_kept {p : Nat} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {count : Nat}
+    (stored : packets x p = some e)
+    (table : packets y = fun q => if q = p then
+      some { e with resident := { e.resident with transmitters := count } } else packets x q) :
+    content y = content x := by
+  funext q
+  unfold content
+  rw [table]
+  by_cases eq : q = p
+  · subst eq; simp [stored]
+  · simp [eq]
+
+/-- A packet that waits has not ended. -/
+theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKind} {R : Row (Role H k)}
+    (row : R ∈ S.rows x k) {p : Nat} (waits : p ∈ R.queue) {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
+    (stored : packets x p = some e) : content x p ≠ none := by
+  have live : e.resident.terminal = false := by
+    by_contra ended
+    exact real.idle p e stored (by simpa using ended) k R row waits
+  simp [content, stored, live]
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     `fits` is the condition on the size of a new packet, which the validator's
     channel check needs. -/
@@ -241,8 +506,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts (Option Hops) (Option spray.DecodedPath) where
   timers x := x.superseded_timers.val
-  still x := x.image = net ∧ Choosing x ∧
-    Resting (net.host_states.val.map fun s => s.generators.val) (senders x)
+  still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
   identity y p := (packets y p).map fun e => factsOf e.descriptor
   queued t := t.travels
@@ -253,6 +517,12 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     rw [Option.map_eq_none_iff] at none
     exact chosen (by simp [chosenPath, none])
   record := held
+  blank := none
+  content := content
+  shows {x p c} at' := by
+    obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp at'
+    split at is <;> cases is
+    simp [stored]
   counter := counters payloads
 
 /-- The descriptors of one packet at two times. A call may set the CE bit or stamp
@@ -299,8 +569,11 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
   have there : StoreProof.storeMap StoreProof.payloadOf y.packets e'.descriptor.id.val ≠ none := by
     obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp now
     rw [here, ← StoreProof.storeView_eq, look]; simp
+  have was : StoreProof.storeMap StoreProof.payloadOf x.packets e'.descriptor.id.val ≠ none := by
+    obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
+    rw [here, ← StoreProof.storeView_eq, look]; simp
   have same : decodes SPRAY y e'.descriptor = decodes SPRAY x e.descriptor := by
-    unfold decodes; rw [paths.path choosing _ there, alike.path x]
+    unfold decodes; rw [paths.path choosing _ there was, alike.path x]
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
     unfold sprays; rw [net, alike.forward, alike.flow]
   unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
@@ -314,27 +587,32 @@ variable {image : SimulationImage (family (Role H))} {s : MachineState (family (
 theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {payloads : RoleState (family (Role H)) .host → Nat}
     (still : (reads (H := H) SPRAY net fits payloads).still x) (same : y.image = x.image)
-    (quiet : senders y = senders x) (paths : KeepsPaths x y)
+    (quiet : Quiet x y) (paths : KeepsPaths x y)
     (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
     (old : ∀ p e', packets y p = some e' → ∃ e, packets x p = some e ∧ Alike e'.descriptor e.descriptor)
     (grows : counters payloads (s.localState n) ≤ counters payloads r.nextState)
     (waits : ∀ p ∈ r.nextState.serviceQueue, p ∈ (s.localState n).serviceQueue)
     (records : ∀ m ∈ image.nodes, ∀ p, held y m p = held x m p ∨
       m = n ∧ (p ∈ r.nextState.wireCopies ∨ Arrives e ∧ e.payload = p) ∨
-      ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id) :
+      ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id)
+    (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
+      Arrives e ∧ e.payload = p ∨ Unused image s p)
+    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' stored
     exact .inl (Option.map_eq_some_iff.mpr ⟨e, before, alike.facts.symm⟩)
-  still := ⟨same.trans still.1, paths.choosing still.2.1, quiet ▸ still.2.2⟩
+  still := still.quiet same paths quiet
   chosen p w chose stored := by
     obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
     obtain ⟨e', now, _⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' now
-    exact (chosen_kept same still.2.1 paths inv before now alike).trans chose
+    exact (chosen_kept same still.choosing paths inv before now alike).trans chose
   queued p waiting := .inl (waits p waiting)
   records := records
+  content := shows
+  sends := sends
 
 end DispatchProof.SwitchArm
