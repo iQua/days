@@ -476,6 +476,7 @@ theorem stage_turn (T : StageTicked message x y z node a flow s i op c ms last b
         obtain ⟨one, two, three, _⟩ := numbered q inside
         exact ⟨one, two, three⟩
       paths := by obtain ⟨_, _, _, _, rfl⟩ := others'; exact .of rfl rfl
+      noted := fun p now => .inl (by obtain ⟨_, _, _, _, rfl⟩ := others'; exact now)
       chosen := nofun }
 
 /-- The turn keeps what the run says of the senders and the stages. -/

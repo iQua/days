@@ -402,3 +402,21 @@ mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
         if SPRAY {
             self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# The tick of a rate source injects the packet of the timer.
+mutate spray-tick executor/src/scalar/host.rs SprayTick.stored_tick \
+  '                self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
+            }
+            record::sourced(self, node, packet)?;
+        } else if terminal {' \
+  '                self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;
+            }
+            record::sourced(self, node, packet)?;
+        } else if terminal {' ''
+# The tick of a queue pair injects its new packet, not the token of the timer.
+mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
+  '            self.spray_commit_injection(data.flow, data.id, now)?;' \
+  '            self.spray_commit_injection(data.flow, parent.payload, now)?;' ''
+# The timer of a selective pair keeps the spraying flag.
+mutate spray-selective executor/src/scalar/host.rs Paces.paced \
+  'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
+  'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''

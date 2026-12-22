@@ -465,6 +465,17 @@ def Draws (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescrip
   y.image = x.image ∧ if SPRAY then ∃ w z now, w.image = x.image ∧ w.spray = x.spray ∧
     scalar.TransitionState.spray_commit_injection w d.flow d.id now = ok (.Ok (), z) ∧ y.spray = z.spray else y.spray = x.spray
 
+/-- The part of the call before the injection leaves the sprayer alone. -/
+theorem Draws.before {SPRAY : Bool} {x w y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY w y d)
+    (net : w.image = x.image) (spray : w.spray = x.spray) : Draws SPRAY x y d := by
+  obtain ⟨net', draws⟩ := draws
+  refine ⟨net'.trans net, ?_⟩
+  cases SPRAY with
+  | false => exact Eq.trans draws spray
+  | true =>
+    obtain ⟨v, z, now, netV, sprayV, rest⟩ := draws
+    exact ⟨v, z, now, netV.trans net, sprayV.trans spray, rest⟩
+
 /-- **What it leaves**: the packet has a path, and no other packet gets one or loses one. -/
 structure Drawn (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescriptor) : Prop where
   adds : AddsPaths x y
@@ -500,6 +511,16 @@ theorem Draws.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.Pac
     simpa only [drawnFor, sprayW] using old
   · obtain ⟨path, has⟩ := I.path (by rw [sprayW]; exact on rfl) d rfl rfl (by rw [netW]; simpa using is)
     exact ⟨path, (readY d).trans has⟩
+
+/-- **What the run says of the sprayer** before a call that may inject. -/
+structure Steers (SPRAY : Bool) (x : scalar.TransitionState) : Prop where
+  choosing : Choosing x
+  on : SPRAY = true → x.spray.isSome = true
+  charted : SPRAY = true → ∀ plan, x.image.spray = some plan → Charted plan
+
+theorem Steers.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.PacketDescriptor} (steers : Steers SPRAY x)
+    (draws : Draws SPRAY x y d) (fresh : ¬Noted x d.id.val) : Drawn SPRAY x y d :=
+  draws.drawn steers.choosing steers.on steers.charted fresh
 
 /-- The injection writes only the sprayer. -/
 theorem injection_rest {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}

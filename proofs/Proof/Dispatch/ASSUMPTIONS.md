@@ -1229,9 +1229,10 @@ nine handler bodies for a run without spraying and Swift
      node id is a position in the table. Both are facts about the accepted
      image.
 
-   **The arm `host_pacing_timer`, in runs without Swift and
-   spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
-   `dispatch_host_pacing_timer`. The handler reads the packet of the timer
+   **The arm `host_pacing_timer`, in runs without Swift.**
+   [Paces.lean](Paces.lean) proves `Arm` (`spray_pacing_arm`) for the shipped
+   `dispatch_host_pacing_timer`, with and without spraying. `pacing_arm` is the
+   case without spraying. The handler reads the packet of the timer
    (`paced`), and the policy `Paces` names the shipped step for each packet:
 
    - *A RoCE or an HPCC token* is the tick of a queue pair. Go-back-N, selective repeat,
@@ -1257,6 +1258,19 @@ nine handler bodies for a run without spraying and Swift
      ([StageTurn.lean](StageTurn.lean)) is the policy of both ticks, and
      `stage_turn` the proof. The stages start by the loop that an arriving
      stage message uses (`Openings`).
+
+   *With spraying* a packet gets its path when its source sends it: the packet of
+   the timer of a rate or DCQCN source, the new packet of a selective pair
+   (`stored_tick` and `pair_stored`, [SprayTick.lean](SprayTick.lean)). A timer
+   that ends drops the choice of its packet. *A Go-back-N pair gives its packets no
+   path*, also in a run with spraying. So the arm takes `Recovers`: a RoCE sender
+   without a selective record has no sprayed flow. The validator checks it
+   (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
+   it for each reached state ([Recovers.lean](Recovers.lean)). *Three more premises for
+   a run with spraying:* the image has a sprayer, its choices lead to paths
+   (`Charted`), and no run has both HPCC and spraying. The compiler and the
+   validator refuse that pair only through the Go-back-N rule, because each HPCC
+   pair recovers by Go-back-N and has a RoCE receiver.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP

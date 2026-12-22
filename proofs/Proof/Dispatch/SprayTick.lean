@@ -18,9 +18,16 @@ open Completion SwitchArm
 def Settles (SPRAY : Bool) (w y : Rust) (packet : image.PacketDescriptor) (emitted : Bool) : Prop :=
   if emitted then Draws SPRAY w y packet else KeepsPaths w y ∧ (SPRAY = false → y.spray = w.spray)
 
+/-- The part of the call before the injection leaves the sprayer and the packets alone. -/
+theorem Settles.before {SPRAY : Bool} {x w y : Rust} {d : image.PacketDescriptor} {emitted : Bool} (settles : Settles SPRAY w y d emitted)
+    (net : w.image = x.image) (spray : w.spray = x.spray) (packets : w.packets = x.packets) : Settles SPRAY x y d emitted := by
+  cases emitted with
+  | false => exact ⟨settles.1.around net spray rfl rfl rfl fun _ _ was => packets ▸ was, fun off => (settles.2 off).trans spray⟩
+  | true => exact Draws.before settles net spray
+
 /-- **What `store_tick` does**, with and without spraying. The packets are settled as
     `Token` and `Enters` say, and the choices as `Settles` says. -/
-theorem stored_tick_spray {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : event.Event}
+theorem stored_tick {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : event.Event}
     {packet : image.PacketDescriptor} {emitted terminal : Bool}
     {fresh : Option image.PacketDescriptor} (inv : Inv w.packets) (sent : ∀ f, fresh = some f → emitted = true)
     (run : scalar.host.TransitionState.store_tick SPRAY w node parent packet emitted terminal
@@ -135,7 +142,7 @@ theorem stored_tick_spray {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {par
 /-- **What a queue pair's pacing timer does after `pair_tick`**, for every transport, with and
     without spraying. The packet that the tick sends becomes resident with this instant as
     its source time, and gets its path. -/
-theorem pair_stored_spray {PAIR : U8} {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
+theorem pair_stored {PAIR : U8} {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     {parent : event.Event} {packet : image.PacketDescriptor} {before out : alloc.vec.Vec event.Event}
     (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC SPRAY x node parent packet before =
       ok (.Ok (), y, out)) :

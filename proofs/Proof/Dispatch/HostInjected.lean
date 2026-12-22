@@ -400,4 +400,15 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         rw [kept _ away', StoreSpec.Map.put, if_neg fun eq => ne (UScalar.eq_of_val_eq eq)]
       · rw [kept _ old, StoreSpec.Map.put, if_pos rfl]
 
+/-- An injected packet has the path that the run chooses for it. -/
+theorem _root_.DispatchProof.Completion.Drawn.chosen {SPRAY : Bool} {x y : Rust} {e : StoreSpec.Entry image.PacketDescriptor} {p : Nat}
+    (drawn : Drawn SPRAY x y e.descriptor) (net : y.image = x.image) (now : packets y p = some e) : chosenPath SPRAY y p ≠ none := by
+  unfold chosenPath
+  rw [now, Option.bind_some]
+  cases plain : SPRAY && sprays y.image e.descriptor with
+  | false => simp [decoded_plain plain]
+  | true =>
+    obtain ⟨path, has⟩ := drawn.path (net ▸ plain)
+    simp [has]
+
 end DispatchProof.HostArm
