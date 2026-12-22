@@ -6908,8 +6908,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 .expect("lowered switch LP owns one queue");
             downstream_queue
                 .pfc
-                .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()))
-                .as_pfc_mut()
+                .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()));
+            downstream_queue
+                .pfc_state_mut()
                 .expect("PFC queue holds PFC control state")
                 .ingresses
                 .push(PfcIngressState {
@@ -7024,8 +7025,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         .expect("lowered switch egress owns the controlled link");
                     upstream_queue
                         .pfc
-                        .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()))
-                        .as_credit_mut()
+                        .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()));
+                    upstream_queue
+                        .credit_state_mut()
                         .expect("credit queue holds credit control state")
                         .egress
                         .get_or_insert(egress_state);
@@ -7045,8 +7047,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 .expect("lowered switch LP owns one queue");
             downstream_queue
                 .pfc
-                .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()))
-                .as_credit_mut()
+                .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()));
+            downstream_queue
+                .credit_state_mut()
                 .expect("credit queue holds credit control state")
                 .ingresses
                 .push(CreditIngressState::new(

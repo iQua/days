@@ -231,29 +231,37 @@ impl HostState {
     /// Host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditEgressState> {
-        self.pfc.as_deref().and_then(HostPfcState::credit_state)
+        match self.pfc.as_deref() {
+            Some(link) => link.credit_state(),
+            None => None,
+        }
     }
 
     /// Mutable host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditEgressState> {
-        self.pfc
-            .as_deref_mut()
-            .and_then(HostPfcState::credit_state_mut)
+        match self.pfc.as_deref_mut() {
+            Some(link) => link.credit_state_mut(),
+            None => None,
+        }
     }
 
     /// Host-owned HPCC sender history and live INT prefixes, or `None` on non-HPCC hosts.
     #[inline(always)]
     pub fn hpcc_state(&self) -> Option<&HostHpccState> {
-        self.pfc.as_deref().and_then(HostPfcState::hpcc_state)
+        match self.pfc.as_deref() {
+            Some(link) => link.hpcc_state(),
+            None => None,
+        }
     }
 
     /// Mutable host-owned HPCC sender history and live INT prefixes.
     #[inline(always)]
     pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
-        self.pfc
-            .as_deref_mut()
-            .and_then(HostPfcState::hpcc_state_mut)
+        match self.pfc.as_deref_mut() {
+            Some(link) => link.hpcc_state_mut(),
+            None => None,
+        }
     }
 
     /// Target-owned DCQCN receiver slice (empty when absent).
@@ -409,32 +417,42 @@ pub struct SwitchQueueState {
 impl SwitchQueueState {
     #[inline(always)]
     pub fn pfc_state(&self) -> Option<&PfcQueueState> {
-        self.pfc.as_ref().and_then(SwitchLinkControl::as_pfc)
+        SwitchLinkControl::pfc_in::<true>(&self.pfc)
     }
 
     #[inline(always)]
     pub fn pfc_state_mut(&mut self) -> Option<&mut PfcQueueState> {
-        self.pfc.as_mut().and_then(SwitchLinkControl::as_pfc_mut)
+        SwitchLinkControl::pfc_in_mut::<true>(&mut self.pfc)
     }
 
     #[inline(always)]
     pub fn credit_state(&self) -> Option<&CreditQueueState> {
-        self.pfc.as_ref().and_then(SwitchLinkControl::as_credit)
+        SwitchLinkControl::credit_in::<true>(&self.pfc)
     }
 
     #[inline(always)]
     pub fn credit_state_mut(&mut self) -> Option<&mut CreditQueueState> {
-        self.pfc.as_mut().and_then(SwitchLinkControl::as_credit_mut)
+        SwitchLinkControl::credit_in_mut::<true>(&mut self.pfc)
     }
 
     #[inline(always)]
     pub fn int_state(&self) -> Option<&SwitchIntState> {
-        self.pfc.as_ref().and_then(SwitchLinkControl::as_int)
+        match &self.pfc {
+            Some(SwitchLinkControl::Int(int)) => Some(int),
+            Some(SwitchLinkControl::PfcInt(both)) => Some(&both.int),
+            Some(SwitchLinkControl::CreditInt(both)) => Some(&both.int),
+            _ => None,
+        }
     }
 
     #[inline(always)]
     pub fn int_state_mut(&mut self) -> Option<&mut SwitchIntState> {
-        self.pfc.as_mut().and_then(SwitchLinkControl::as_int_mut)
+        match &mut self.pfc {
+            Some(SwitchLinkControl::Int(int)) => Some(int),
+            Some(SwitchLinkControl::PfcInt(both)) => Some(&mut both.int),
+            Some(SwitchLinkControl::CreditInt(both)) => Some(&mut both.int),
+            _ => None,
+        }
     }
 }
 
@@ -533,62 +551,6 @@ impl SwitchLinkControl {
             Some(Self::Credit(credit)) => Some(credit),
             Some(Self::CreditInt(both)) if HPCC => Some(&mut both.credit),
             _ => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_pfc(&self) -> Option<&PfcQueueState> {
-        match self {
-            Self::Pfc(pfc) => Some(pfc),
-            Self::PfcInt(both) => Some(&both.pfc),
-            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_pfc_mut(&mut self) -> Option<&mut PfcQueueState> {
-        match self {
-            Self::Pfc(pfc) => Some(pfc),
-            Self::PfcInt(both) => Some(&mut both.pfc),
-            Self::Credit(_) | Self::Int(_) | Self::CreditInt(_) => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_credit(&self) -> Option<&CreditQueueState> {
-        match self {
-            Self::Credit(credit) => Some(credit),
-            Self::CreditInt(both) => Some(&both.credit),
-            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_credit_mut(&mut self) -> Option<&mut CreditQueueState> {
-        match self {
-            Self::Credit(credit) => Some(credit),
-            Self::CreditInt(both) => Some(&mut both.credit),
-            Self::Pfc(_) | Self::Int(_) | Self::PfcInt(_) => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_int(&self) -> Option<&SwitchIntState> {
-        match self {
-            Self::Int(int) => Some(int),
-            Self::PfcInt(both) => Some(&both.int),
-            Self::CreditInt(both) => Some(&both.int),
-            Self::Pfc(_) | Self::Credit(_) => None,
-        }
-    }
-
-    #[inline(always)]
-    pub fn as_int_mut(&mut self) -> Option<&mut SwitchIntState> {
-        match self {
-            Self::Int(int) => Some(int),
-            Self::PfcInt(both) => Some(&mut both.int),
-            Self::CreditInt(both) => Some(&mut both.int),
-            Self::Pfc(_) | Self::Credit(_) => None,
         }
     }
 }
