@@ -20,7 +20,7 @@
 //! with a duplicate key still fails with `DuplicateEventKey`, possibly later in the run.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::event::{Event, EventKey, EventKind};
 use crate::scalar::{ExecutionError, SupersededTimer, TimerSearch, remove_superseded_timer};
@@ -57,8 +57,15 @@ impl Ord for Pending {
 /// Container operations used by the two Scalar layouts. See Proof/Fel/ASSUMPTIONS.md.
 /// The heap is a max-heap on Pending, hence a min-heap on EventKey.
 pub(crate) trait PendingHeap {
+    fn with_capacity(capacity: usize) -> Self;
     fn len(&self) -> usize;
     fn into_vec(self) -> Vec<Pending>;
+    /// The pending events in any order, in the heap's own buffer.
+    fn into_events(self) -> Vec<Event>;
+    /// Takes the buffer out and leaves an empty heap.
+    fn take_vec(&mut self) -> Vec<Pending>;
+    /// Heapifies `pending` in its own buffer.
+    fn from_vec(pending: Vec<Pending>) -> Self;
     fn push(&mut self, pending: Pending);
     fn first_key(&self) -> Option<EventKey>;
     fn pop(&mut self) -> Option<Pending>;
@@ -66,12 +73,32 @@ pub(crate) trait PendingHeap {
 
 impl PendingHeap for BinaryHeap<Pending> {
     #[inline]
+    fn with_capacity(capacity: usize) -> Self {
+        BinaryHeap::with_capacity(capacity)
+    }
+    #[inline]
     fn len(&self) -> usize {
         BinaryHeap::len(self)
     }
     #[inline]
     fn into_vec(self) -> Vec<Pending> {
         BinaryHeap::into_vec(self)
+    }
+    #[inline]
+    fn into_events(self) -> Vec<Event> {
+        // `Pending` is `Event` in a transparent wrapper, so this collect reuses the heap's buffer.
+        self.into_vec()
+            .into_iter()
+            .map(|pending| pending.0)
+            .collect()
+    }
+    #[inline]
+    fn take_vec(&mut self) -> Vec<Pending> {
+        std::mem::take(self).into_vec()
+    }
+    #[inline]
+    fn from_vec(pending: Vec<Pending>) -> Self {
+        BinaryHeap::from(pending)
     }
     #[inline]
     fn push(&mut self, pending: Pending) {
@@ -88,12 +115,28 @@ impl PendingHeap for BinaryHeap<Pending> {
 }
 
 pub(crate) trait TimerMap {
+    fn new() -> Self;
+    fn len(&self) -> usize;
+    /// Moves every event to the end of `events`.
+    fn append_to(self, events: &mut Vec<Event>);
     fn insert(&mut self, key: EventKey, value: Event) -> Option<Event>;
     fn first_key(&self) -> Option<EventKey>;
     fn take_first(&mut self) -> Option<Event>;
 }
 
 impl TimerMap for BTreeMap<EventKey, Event> {
+    #[inline]
+    fn new() -> Self {
+        BTreeMap::new()
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        BTreeMap::len(self)
+    }
+    #[inline]
+    fn append_to(self, events: &mut Vec<Event>) {
+        events.extend(self.into_values());
+    }
     #[inline]
     fn insert(&mut self, key: EventKey, value: Event) -> Option<Event> {
         BTreeMap::insert(self, key, value)
@@ -147,6 +190,28 @@ fn pop_heads(
     Ok(Some(item))
 }
 
+/// The sort of a final drain. No two pending events of a valid run have equal keys.
+fn sort_by_key(mut events: Vec<Event>) -> Vec<Event> {
+    events.sort_unstable_by_key(|event| event.key);
+    events
+}
+
+/// Sorts the drained events. Two adjacent equal keys are a duplicate.
+fn sorted(
+    events: Vec<Event>,
+    sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
+) -> Result<Vec<Event>, ExecutionError> {
+    let events = sort(events);
+    let mut next = 1;
+    while next < events.len() {
+        if events[next - 1].key == events[next].key {
+            return Err(ExecutionError::DuplicateEventKey(events[next].key));
+        }
+        next += 1;
+    }
+    Ok(events)
+}
+
 /// The pending events of one CPU LP, popped in ascending `EventKey` order.
 ///
 /// Holds no iteration API: events leave in key order through `pop` and `into_sorted_vec`.
@@ -162,17 +227,26 @@ impl FutureEvents {
     pub(crate) fn new() -> Self {
         Self::default()
     }
-
-    /// A queue for `capacity` events of any kind but retransmission timeouts, allocated once.
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            heap: BinaryHeap::with_capacity(capacity),
-            timers: BTreeMap::new(),
-        }
-    }
 }
 
 impl<H: PendingHeap, M: TimerMap> FutureEvents<H, M> {
+    /// A queue for `capacity` events of any kind but retransmission timeouts, allocated once.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            heap: H::with_capacity(capacity),
+            timers: M::new(),
+        }
+    }
+
+    fn into_sorted_with(
+        self,
+        sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
+    ) -> Result<Vec<Event>, ExecutionError> {
+        let mut events = self.heap.into_events();
+        self.timers.append_to(&mut events);
+        sorted(events, sort)
+    }
+
     #[inline]
     fn needs_promotion(&self, item: Event) -> bool {
         item.kind != EventKind::RetransmissionTimeout
@@ -243,19 +317,7 @@ impl FutureEvents {
     /// The `Vec` is the heap's own buffer and keeps its capacity: a caller that holds it beyond
     /// the drain (the Scalar result) shrinks it.
     pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
-        // `Pending` is `Event` in a transparent wrapper, so this collect reuses the heap's buffer.
-        let mut events = self
-            .heap
-            .into_vec()
-            .into_iter()
-            .map(|pending| pending.0)
-            .collect::<Vec<_>>();
-        events.extend(self.timers.into_values());
-        events.sort_unstable_by_key(|event| event.key);
-        if let Some(pair) = events.windows(2).find(|pair| pair[0].key == pair[1].key) {
-            return Err(ExecutionError::DuplicateEventKey(pair[1].key));
-        }
-        Ok(events)
+        self.into_sorted_with(sort_by_key)
     }
 }
 
@@ -285,34 +347,63 @@ pub(crate) enum ScalarFutureEvents<H = BinaryHeap<Pending>, M = BTreeMap<EventKe
     Radix(Box<RadixFutureEvents<H, M>>),
 }
 
+#[cfg(test)]
 impl ScalarFutureEvents {
-    /// A Scalar queue pre-sized for `capacity` initial events: one flat buffer when `capacity <=
-    /// RADIX_PROMOTION_THRESHOLD`, or the 64-bucket radix heap directly above it.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
-        if capacity > RADIX_PROMOTION_THRESHOLD {
-            Self::Radix(Box::new(RadixFutureEvents::new()))
-        } else {
-            Self::Small(FutureEvents::with_capacity(capacity))
-        }
+        Self::sized(capacity, Self::promotion_buffers)
     }
 
-    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::with_capacity(0)
     }
 
-    /// Allocate the empty replacement and the destination only on promotion.
-    #[inline]
     pub(crate) fn insert(&mut self, item: Event) -> Result<(), ExecutionError> {
         self.insert_with(item, Self::promotion_buffers)
     }
+}
 
+impl ScalarFutureEvents {
+    /// The empty replacement and the empty destination, allocated only on promotion.
     pub(crate) fn promotion_buffers() -> (FutureEvents, Box<RadixFutureEvents>) {
         (FutureEvents::new(), Box::new(RadixFutureEvents::new()))
     }
 }
 
 impl<H: PendingHeap, M: TimerMap> ScalarFutureEvents<H, M> {
+    /// A Scalar queue pre-sized for `capacity` initial events: one flat buffer when `capacity <=
+    /// RADIX_PROMOTION_THRESHOLD`, or the 64-bucket radix heap directly above it.
+    fn sized(
+        capacity: usize,
+        allocate: impl FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+    ) -> Self {
+        if capacity > RADIX_PROMOTION_THRESHOLD {
+            Self::Radix(allocate().1)
+        } else {
+            Self::Small(FutureEvents::with_capacity(capacity))
+        }
+    }
+
+    /// The image's initial events as the run's future-event list. A duplicate key is refused here,
+    /// at the first event in image order that repeats an earlier key, as the ordered map refused
+    /// it.
+    pub(crate) fn load(
+        initial: &[Event],
+        allocate: impl Copy + FnOnce() -> (FutureEvents<H, M>, Box<RadixFutureEvents<H, M>>),
+    ) -> Result<Self, ExecutionError> {
+        let mut keys = BTreeSet::new();
+        let mut events = Self::sized(initial.len(), allocate);
+        let mut read = 0;
+        while read < initial.len() {
+            let item = initial[read];
+            if !keys.insert(item.key) {
+                return Err(ExecutionError::DuplicateEventKey(item.key));
+            }
+            events.insert_with(item, allocate)?;
+            read += 1;
+        }
+        Ok(events)
+    }
+
     /// Promotes a `Small` queue once into a `Radix` queue at floor `0` (so every pending event and
     /// any remaining same-time children of the active dispatch satisfy `time_ns >= last_time_ns`),
     /// then inserts `item`.
@@ -405,9 +496,21 @@ impl<H, M: TimerSearch> ScalarFutureEvents<H, M> {
 impl ScalarFutureEvents {
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
+        self.into_sorted_with(sort_by_key)
+    }
+}
+
+impl<H: PendingHeap, M: TimerMap> ScalarFutureEvents<H, M>
+where
+    RadixFutureEvents<H, M>: RadixStorage,
+{
+    fn into_sorted_with(
+        self,
+        sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
+    ) -> Result<Vec<Event>, ExecutionError> {
         match self {
-            Self::Small(small) => small.into_sorted_vec(),
-            Self::Radix(radix) => (*radix).into_sorted_vec(),
+            Self::Small(small) => small.into_sorted_with(sort),
+            Self::Radix(radix) => (*radix).into_sorted_with(sort),
         }
     }
 }
@@ -464,6 +567,14 @@ impl RadixFutureEvents {
 fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
     debug_assert!(time_ns > last_time_ns);
     (63 - (time_ns ^ last_time_ns).leading_zeros()) as usize
+}
+
+/// Takes the buffer of a bucket out.
+#[inline(always)]
+fn detach(bucket: &mut Vec<Event>) -> Vec<Event> {
+    let mut events = Vec::new();
+    std::mem::swap(bucket, &mut events);
+    events
 }
 
 impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M> {
@@ -558,11 +669,16 @@ impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M> {
     }
 }
 
-/// Storage primitives for a radix read. Only the queue decides whether to pull a bin,
-/// which bin to pull, and how far to advance the floor.
+/// Library operations of a radix read and of the final drain. No capacity can change a result.
 pub(crate) trait RadixStorage {
     fn trailing_zeros(bits: u64) -> u32;
-    fn pull_next_bucket(&mut self, b: usize, new_last: u64);
+    #[expect(clippy::ptr_arg)] // A slice has no capacity.
+    fn capacity(events: &Vec<Event>) -> usize;
+    fn bucket_capacity(&self, b: usize) -> usize;
+    fn reserve_exact(events: &mut Vec<Event>, additional: usize);
+    fn reserve_current(pending: &mut Vec<Pending>, additional: usize);
+    fn truncate(events: &mut Vec<Event>, len: usize);
+    fn shrink_to_fit(events: &mut Vec<Event>);
 }
 
 impl<H: PendingHeap, M: TimerMap> RadixFutureEvents<H, M>
@@ -579,6 +695,119 @@ where
         } else {
             None
         }
+    }
+
+    /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
+    /// events at `new_last` into `current` (reusing its heap buffer via O(k) heapify) and
+    /// scattering the rest into strictly lower buckets `0..b`, which are empty.
+    ///
+    /// Small buckets (`capacity <= MAX_RETAINED_BUCKET_CAPACITY`) keep their buffers in place.
+    /// Large buckets compact their largest destination bucket in place inside the drained buffer
+    /// (when that destination has insufficient capacity) and exact-reserve the remaining
+    /// destinations so empty high-bit capacity does not accumulate across timestamp crossings.
+    #[inline(never)]
+    fn pull_next_bucket(&mut self, b: usize, new_last: u64) {
+        self.bucket_min[b] = u64::MAX;
+        self.non_empty &= !(1_u64 << b);
+        self.last_time_ns = new_last;
+
+        let mut current = self.current.take_vec();
+        let mut drained = detach(&mut self.buckets[b]);
+        if Self::capacity(&drained) <= MAX_RETAINED_BUCKET_CAPACITY {
+            self.scatter_bucket(&mut current, &mut drained, new_last, 64);
+            drained.clear();
+            self.buckets[b] = drained;
+        } else {
+            let mut counts = [0_usize; 64];
+            let mut current_count = 0_usize;
+            let mut read = 0;
+            while read < drained.len() {
+                let time_ns = drained[read].key.time_ns;
+                if time_ns == new_last {
+                    current_count += 1;
+                } else {
+                    counts[bucket_index(time_ns, new_last)] += 1;
+                }
+                read += 1;
+            }
+            let mut keep_dst = 64;
+            let mut keep_count = 0_usize;
+            let mut dst = 0;
+            while dst < b {
+                let count = counts[dst];
+                if count > keep_count && count > self.bucket_capacity(dst) {
+                    keep_count = count;
+                    keep_dst = dst;
+                }
+                dst += 1;
+            }
+            // Nothing is reserved where the capacity suffices.
+            Self::reserve_current(&mut current, current_count);
+            let mut dst = 0;
+            while dst < b {
+                if dst != keep_dst {
+                    Self::reserve_exact(&mut self.buckets[dst], counts[dst]);
+                }
+                dst += 1;
+            }
+            let write = self.scatter_bucket(&mut current, &mut drained, new_last, keep_dst);
+            if keep_dst < 64 {
+                Self::truncate(&mut drained, write);
+                // Shrink when more than twice the capacity in use is held.
+                let capacity = Self::capacity(&drained);
+                if capacity - capacity / 2 > write {
+                    Self::shrink_to_fit(&mut drained);
+                }
+                self.buckets[keep_dst] = drained;
+            }
+        }
+        self.current = H::from_vec(current);
+    }
+
+    /// The pending events in ascending key order.
+    ///
+    /// Reuses the largest bucket's buffer and drops each other bucket as it drains so the drain
+    /// avoids holding a full second copy of all pending events. Returns capacity zero when empty.
+    fn into_sorted_with(
+        mut self,
+        sort: impl FnOnce(Vec<Event>) -> Vec<Event>,
+    ) -> Result<Vec<Event>, ExecutionError> {
+        let mut total = self.current.len() + self.timers.len();
+        let mut largest_bucket = 64;
+        let mut largest_len = 0_usize;
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = Self::trailing_zeros(mask) as usize;
+            mask &= mask - 1;
+            let len = self.buckets[b].len();
+            total += len;
+            if len > largest_len {
+                largest_len = len;
+                largest_bucket = b;
+            }
+        }
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let mut events = if largest_bucket < 64 {
+            let mut largest = detach(&mut self.buckets[largest_bucket]);
+            Self::reserve_exact(&mut largest, total - largest_len);
+            largest
+        } else {
+            Vec::with_capacity(total)
+        };
+        let mut current = self.current.into_events();
+        events.append(&mut current);
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = Self::trailing_zeros(mask) as usize;
+            mask &= mask - 1;
+            // The largest bucket is empty by now.
+            let mut bucket = detach(&mut self.buckets[b]);
+            events.append(&mut bucket);
+        }
+        self.timers.append_to(&mut events);
+        sorted(events, sort)
     }
 
     #[inline(always)]
@@ -627,67 +856,29 @@ impl RadixStorage for RadixFutureEvents {
     fn trailing_zeros(bits: u64) -> u32 {
         bits.trailing_zeros()
     }
-
-    /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
-    /// events at `new_last` into `current` (reusing its heap buffer via O(k) heapify) and
-    /// scattering the rest into strictly lower buckets `0..b`.
-    ///
-    /// Small buckets (`capacity <= MAX_RETAINED_BUCKET_CAPACITY`) keep their buffers in place.
-    /// Large buckets compact their largest destination bucket in place inside the drained buffer
-    /// (when that destination has insufficient capacity) and exact-reserve the remaining
-    /// destinations so empty high-bit capacity does not accumulate across timestamp crossings.
-    #[inline(never)]
-    fn pull_next_bucket(&mut self, b: usize, new_last: u64) {
-        debug_assert!(self.current.is_empty());
-        self.bucket_min[b] = u64::MAX;
-        self.non_empty &= !(1_u64 << b);
-        self.last_time_ns = new_last;
-
-        let mut current = std::mem::take(&mut self.current).into_vec();
-        let mut drained = std::mem::take(&mut self.buckets[b]);
-        if drained.capacity() <= MAX_RETAINED_BUCKET_CAPACITY {
-            self.scatter_bucket(&mut current, &mut drained, new_last, 64);
-            drained.clear();
-            self.buckets[b] = drained;
-        } else {
-            let mut counts = [0_usize; 64];
-            let mut current_count = 0_usize;
-            for event in &drained {
-                let time_ns = event.key.time_ns;
-                if time_ns == new_last {
-                    current_count += 1;
-                } else {
-                    counts[bucket_index(time_ns, new_last)] += 1;
-                }
-            }
-            let mut keep_dst = None;
-            let mut keep_count = 0_usize;
-            for (dst, &count) in counts[..b].iter().enumerate() {
-                if count > keep_count && count > self.buckets[dst].capacity() {
-                    keep_count = count;
-                    keep_dst = Some(dst);
-                }
-            }
-            if current.capacity() < current_count {
-                current.reserve_exact(current_count - current.len());
-            }
-            for (dst, &count) in counts[..b].iter().enumerate() {
-                if count > 0 && Some(dst) != keep_dst && self.buckets[dst].capacity() < count {
-                    debug_assert!(self.buckets[dst].is_empty());
-                    self.buckets[dst].reserve_exact(count);
-                }
-            }
-            let write =
-                self.scatter_bucket(&mut current, &mut drained, new_last, keep_dst.unwrap_or(64));
-            if let Some(dst) = keep_dst {
-                drained.truncate(write);
-                if drained.capacity() > write.saturating_mul(2) {
-                    drained.shrink_to_fit();
-                }
-                self.buckets[dst] = drained;
-            }
-        }
-        self.current = BinaryHeap::from(current);
+    #[inline]
+    fn capacity(events: &Vec<Event>) -> usize {
+        events.capacity()
+    }
+    #[inline]
+    fn bucket_capacity(&self, b: usize) -> usize {
+        self.buckets[b].capacity()
+    }
+    #[inline]
+    fn reserve_exact(events: &mut Vec<Event>, additional: usize) {
+        events.reserve_exact(additional);
+    }
+    #[inline]
+    fn reserve_current(pending: &mut Vec<Pending>, additional: usize) {
+        pending.reserve_exact(additional);
+    }
+    #[inline]
+    fn truncate(events: &mut Vec<Event>, len: usize) {
+        events.truncate(len);
+    }
+    #[inline]
+    fn shrink_to_fit(events: &mut Vec<Event>) {
+        events.shrink_to_fit();
     }
 }
 
@@ -695,55 +886,6 @@ impl<H, M: TimerSearch> RadixFutureEvents<H, M> {
     /// Removes the pending event that carries a superseded timer identity.
     fn remove_superseded_timer(&mut self, timer: SupersededTimer) -> Result<Event, ExecutionError> {
         remove_superseded_timer(&mut self.timers, timer)
-    }
-}
-
-impl RadixFutureEvents {
-    /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
-    ///
-    /// Reuses the largest bucket's buffer and drops each other bucket as it drains so the drain
-    /// avoids holding a full second copy of all pending events. Returns capacity zero when empty.
-    fn into_sorted_vec(mut self) -> Result<Vec<Event>, ExecutionError> {
-        let mut total = self.current.len() + self.timers.len();
-        let mut largest_bucket = None;
-        let mut largest_len = 0_usize;
-        let mut mask = self.non_empty;
-        while mask != 0 {
-            let b = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            let len = self.buckets[b].len();
-            total += len;
-            if len > largest_len {
-                largest_len = len;
-                largest_bucket = Some(b);
-            }
-        }
-        if total == 0 {
-            return Ok(Vec::new());
-        }
-        let mut events = match largest_bucket {
-            Some(b) => {
-                let mut buf = std::mem::take(&mut self.buckets[b]);
-                buf.reserve_exact(total - buf.len());
-                buf
-            }
-            None => Vec::with_capacity(total),
-        };
-        events.extend(self.current.into_vec().into_iter().map(|pending| pending.0));
-        let mut mask = self.non_empty;
-        while mask != 0 {
-            let b = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            if Some(b) != largest_bucket {
-                events.extend(std::mem::take(&mut self.buckets[b]));
-            }
-        }
-        events.extend(self.timers.into_values());
-        events.sort_unstable_by_key(|event| event.key);
-        if let Some(pair) = events.windows(2).find(|pair| pair[0].key == pair[1].key) {
-            return Err(ExecutionError::DuplicateEventKey(pair[1].key));
-        }
-        Ok(events)
     }
 }
 
@@ -928,7 +1070,7 @@ mod tests {
     /// A duplicate key still pending when the run stops is reported by the drain.
     #[test]
     fn a_pending_duplicate_key_is_reported_by_the_drain() {
-        let mut queue = FutureEvents::with_capacity(4);
+        let mut queue = <FutureEvents>::with_capacity(4);
         let duplicate = event(10, 1, EventKind::RemoteArrival);
         queue.insert(event(20, 2, EventKind::TxReady)).unwrap();
         queue.insert(duplicate).unwrap();
@@ -953,7 +1095,7 @@ mod tests {
     #[test]
     fn the_drain_reuses_the_heap_buffer() {
         assert_eq!(FutureEvents::new().into_sorted_vec().unwrap().capacity(), 0);
-        let mut queue = FutureEvents::with_capacity(8);
+        let mut queue = <FutureEvents>::with_capacity(8);
         for seq in 0..8 {
             queue
                 .insert(event(100 - seq, seq, EventKind::TxComplete))
