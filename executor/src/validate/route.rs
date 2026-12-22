@@ -5,7 +5,7 @@
 
 use crate::{
     FlowDescriptor, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, SimulationImage,
-    SwitchState,
+    SwitchState, TimeError,
 };
 
 use super::structure::node_at;
@@ -48,7 +48,7 @@ pub(super) fn location(
     }
 }
 
-fn link_at(links: &[LinkDescriptor], id: LinkId) -> Option<&LinkDescriptor> {
+pub(super) fn link_at(links: &[LinkDescriptor], id: LinkId) -> Option<&LinkDescriptor> {
     let index = id.0 as usize;
     if index as u64 == id.0 && index < links.len() && links[index].id == id {
         Some(&links[index])
@@ -77,6 +77,38 @@ fn direct_target(
     } else {
         terminal
     }
+}
+
+/// Why a hop has no usable delay.
+pub(super) enum HopError {
+    /// The link cannot carry the packet in a representable time.
+    Delay(TimeError),
+    /// `note` refused the hop: the packet's route takes too long.
+    Total,
+}
+
+/// Passes each hop of `path` to `note`: its link, the logical process behind it, and the delay of
+/// `bytes` on the link. A channel for that hop needs a delay no greater than this one.
+pub(super) fn delays(
+    links: &[LinkDescriptor],
+    path: &[LinkId],
+    terminal: NodeId,
+    bytes: u64,
+    note: &mut impl FnMut(LinkId, NodeId, u64) -> bool,
+) -> Result<(), (LinkId, HopError)> {
+    let mut step = 0;
+    while step < path.len() {
+        let link = link_at(links, path[step]).expect("route links were resolved before validation");
+        let delay = match link.delay_ns(bytes) {
+            Ok(delay) => delay,
+            Err(error) => return Err((link.id, HopError::Delay(error))),
+        };
+        if !note(link.id, direct_target(links, path, step, terminal), delay) {
+            return Err((link.id, HopError::Total));
+        }
+        step += 1;
+    }
+    Ok(())
 }
 
 /// One step from `source`: the physical node and the logical process it leads to.

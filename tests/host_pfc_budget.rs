@@ -71,18 +71,26 @@ fn state_allocations(image: &SimulationImage) -> [u64; 3] {
     let copy = image.clone();
     let clone = allocations() - before;
     drop(copy);
-    let before = allocations();
-    let run = run_cpu(
-        image,
-        Some(1),
-        CpuConfig {
-            workers: 1,
-            ..CpuConfig::default()
-        },
-    )
-    .expect("the CPU run succeeds");
-    let cpu = allocations() - before;
-    drop(run);
+    // A coordinator that parks in its reply channel allocates up to three more blocks, depending on
+    // the scheduler. The minimum is the count of a run that never parks.
+    let cpu = (0..64)
+        .map(|_| {
+            let before = allocations();
+            let run = run_cpu(
+                image,
+                Some(1),
+                CpuConfig {
+                    workers: 1,
+                    ..CpuConfig::default()
+                },
+            )
+            .expect("the CPU run succeeds");
+            let count = allocations() - before;
+            drop(run);
+            count
+        })
+        .min()
+        .expect("64 runs");
     let before = allocations();
     let result = run_scalar(image, Some(1)).expect("the Scalar run succeeds");
     let scalar = allocations() - before;

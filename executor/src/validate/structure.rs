@@ -1,44 +1,50 @@
-//! Structural checks on the node table and the initial event headers.
+//! Structural checks on the node, link and flow tables and the initial event headers.
 //!
 //! These run over plain slices and return typed refusals, so the Dispatch
-//! admission proof extracts them (`proofs/Proof/Time/roots.d/D1f`). The
+//! admission proof extracts them (`proofs/Proof/Time/roots.d/{D1f,D1m}`). The
 //! messages are built only on the error path, by `report`.
 
-use crate::{Event, NodeDescriptor, NodeId, event_phase, resolve_transition};
+use std::fmt::Debug;
+
+use crate::{
+    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, event_phase, resolve_transition,
+};
 
 use super::ValidationError;
 
-/// The first descriptor whose ID breaks the dense table, and the rule it breaks.
-pub(super) enum NodeRefusal {
+/// The first descriptor whose ID breaks a dense table, and the rule it breaks.
+pub(super) enum IdRefusal {
     Duplicate(usize),
     OutOfRange(usize),
     Mismatch(usize),
 }
 
-impl NodeRefusal {
-    pub(super) fn report(self, nodes: &[NodeDescriptor]) -> ValidationError {
-        let count = nodes.len() as u64;
+impl IdRefusal {
+    /// `table` names the `count` descriptors, and `id` returns the ID at an index.
+    pub(super) fn report<T: Debug>(
+        self,
+        table: &str,
+        count: usize,
+        id: impl Fn(usize) -> T,
+    ) -> ValidationError {
         ValidationError::new(match self {
             Self::Duplicate(index) => {
-                format!(
-                    "duplicate node ID {:?} at descriptor {index}",
-                    nodes[index].id
-                )
+                format!("duplicate {table} ID {:?} at descriptor {index}", id(index))
             }
             Self::OutOfRange(index) => format!(
-                "node ID {:?} at descriptor {index} is outside dense range 0..{count}",
-                nodes[index].id
+                "{table} ID {:?} at descriptor {index} is outside dense range 0..{count}",
+                id(index)
             ),
             Self::Mismatch(index) => format!(
-                "node ID {:?} at descriptor {index} does not match dense table index {index}",
-                nodes[index].id
+                "{table} ID {:?} at descriptor {index} does not match dense table index {index}",
+                id(index)
             ),
         })
     }
 }
 
 /// Every descriptor's ID equals its position.
-pub(super) fn node_ids(nodes: &[NodeDescriptor]) -> Result<(), NodeRefusal> {
+pub(super) fn node_ids(nodes: &[NodeDescriptor]) -> Result<(), IdRefusal> {
     let count = nodes.len() as u64;
     let mut index = 0;
     while index < nodes.len() {
@@ -47,13 +53,97 @@ pub(super) fn node_ids(nodes: &[NodeDescriptor]) -> Result<(), NodeRefusal> {
         // seen so far are exactly 0..index, and this one repeats one of them iff it is below
         // `index`.
         if id < index as u64 {
-            return Err(NodeRefusal::Duplicate(index));
+            return Err(IdRefusal::Duplicate(index));
         }
         if id >= count {
-            return Err(NodeRefusal::OutOfRange(index));
+            return Err(IdRefusal::OutOfRange(index));
         }
         if id != index as u64 {
-            return Err(NodeRefusal::Mismatch(index));
+            return Err(IdRefusal::Mismatch(index));
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// Every link's ID equals its position, checked as in [`node_ids`].
+pub(super) fn link_ids(links: &[LinkDescriptor]) -> Result<(), IdRefusal> {
+    let count = links.len() as u64;
+    let mut index = 0;
+    while index < links.len() {
+        let id = links[index].id.0;
+        if id < index as u64 {
+            return Err(IdRefusal::Duplicate(index));
+        }
+        if id >= count {
+            return Err(IdRefusal::OutOfRange(index));
+        }
+        if id != index as u64 {
+            return Err(IdRefusal::Mismatch(index));
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// Every flow's ID equals its position, checked as in [`node_ids`].
+pub(super) fn flow_ids(flows: &[FlowDescriptor]) -> Result<(), IdRefusal> {
+    let count = flows.len() as u64;
+    let mut index = 0;
+    while index < flows.len() {
+        let id = flows[index].id.0;
+        if id < index as u64 {
+            return Err(IdRefusal::Duplicate(index));
+        }
+        if id >= count {
+            return Err(IdRefusal::OutOfRange(index));
+        }
+        if id != index as u64 {
+            return Err(IdRefusal::Mismatch(index));
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// The first link with an undeclared endpoint or no rate.
+pub(super) enum LinkRefusal {
+    Source(usize),
+    Target(usize),
+    Rate(usize),
+}
+
+impl LinkRefusal {
+    pub(super) fn report(self, links: &[LinkDescriptor]) -> ValidationError {
+        ValidationError::new(match self {
+            Self::Source(index) => format!(
+                "link {:?} names unknown source node {:?}",
+                links[index].id, links[index].source
+            ),
+            Self::Target(index) => format!(
+                "link {:?} names unknown target node {:?}",
+                links[index].id, links[index].target
+            ),
+            Self::Rate(index) => {
+                format!("link {:?} rate_bps must be positive", links[index].id)
+            }
+        })
+    }
+}
+
+/// Every link joins two declared nodes at a positive rate.
+pub(super) fn links(nodes: &[NodeDescriptor], links: &[LinkDescriptor]) -> Result<(), LinkRefusal> {
+    let mut index = 0;
+    while index < links.len() {
+        let link = &links[index];
+        if node_at(nodes, link.source).is_none() {
+            return Err(LinkRefusal::Source(index));
+        }
+        if node_at(nodes, link.target).is_none() {
+            return Err(LinkRefusal::Target(index));
+        }
+        if link.rate_bps == 0 {
+            return Err(LinkRefusal::Rate(index));
         }
         index += 1;
     }

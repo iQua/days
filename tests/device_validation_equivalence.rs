@@ -3,9 +3,9 @@
 //!
 //! The device time bound uses a subset of the packet service times counted by Scalar, and
 //! event validation already checks the lookups it needs. The combined path must still enforce
-//! every device restriction. All 51 lowered scenarios pass on both devices, so also exercise
-//! four inputs Scalar accepts and devices reject. They cover a zero-delay channel, a queue
-//! above `u32::MAX` packets, a fresh WFQ queue and a noncanonical WFQ checkpoint.
+//! every device restriction. All 53 lowered scenarios pass on both devices, so also exercise
+//! three inputs Scalar accepts and devices reject. They cover a queue above `u32::MAX` packets, a
+//! fresh WFQ queue and a noncanonical WFQ checkpoint.
 //!
 //! Run `cargo test -p days --test device_validation_equivalence` in the default matrix.
 
@@ -88,15 +88,13 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
         skipped, EXPECTED_LEGACY_SKIPS,
         "unexpected lowering skip in validation corpus"
     );
-    assert_eq!(checked, 104, "all 52 current scenarios on both devices");
+    assert_eq!(checked, 106, "all 53 current scenarios on both devices");
 }
 
 /// A lowered image mutated into each device-only refusal class, with the class's name.
 fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/ci/executor_smoke.toml");
     let image = compile_config(&path).expect("the CI smoke lowers");
-    let mut zero_delay = image.clone();
-    zero_delay.channels[0].min_delay_ns = 0;
     let mut wide_queue = image.clone();
     wide_queue.switch_states[0].queues[0].queue_capacity_packets = u64::from(u32::MAX) + 1;
     let mut wfq = image.clone();
@@ -106,7 +104,6 @@ fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     state.finish_times[0] = ExactRational::new_raw(BigUint::from(2_u8), BigUint::from(2_u8));
     noncanonical.switch_states[0].queues[0].scheduler = SchedulerKind::WeightedFairQueue(state);
     vec![
-        ("zero-delay channel", zero_delay),
         ("queue over u32::MAX", wide_queue),
         ("fresh WFQ queue", wfq),
         ("non-canonical WFQ checkpoint", noncanonical),

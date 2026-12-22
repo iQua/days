@@ -4,3 +4,4 @@ scalar::TransitionState::host_roce_pacing_timer
 scalar::TransitionState::tick_owner
 scalar::TransitionState::install_tcp_attempts
 scalar::TransitionState::prepare_tcp_attempts
+scalar::TransitionState::host_packet_arrival

@@ -52,7 +52,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar/switch.rs",
         predicate: r#"feature = "viz""#,
-        count: 4,
+        count: 6,
         purpose: "Observe PFC frames and ECN marks at a switch egress",
     },
     AllowedFeatureGate {
@@ -332,6 +332,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Verify the Scalar stage index and expose counters for stage scans, PFC service and control packet insertion",
     },
     AllowedFeatureGate {
+        path: "scalar.rs",
+        predicate: r#"all(debug_assertions, any(test, feature = "planner-test-hooks"))"#,
+        count: 2,
+        purpose: "Debug builds of the tests check a switch queue's byte counter and class order against its contents after each switch event. No other build compiles the check, so the proofs do not extract it",
+    },
+    AllowedFeatureGate {
         path: "scalar/source.rs",
         predicate: r#"feature = "planner-test-hooks""#,
         count: 3,
@@ -463,7 +469,7 @@ const TIMEOUT_HANDLERS: &[&str] = &[
 
 /// The only function of `scalar/host/timeout.rs` that may scan a host's generator table.
 const TIMEOUT_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
-    scope: "host_retransmission_timeout",
+    scope: "host_tcp_timeout",
     reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
 }];
 
