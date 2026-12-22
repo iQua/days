@@ -43,6 +43,11 @@ def Rowed (x y : Rust) : Prop := ∃ mechanism, y = { x with mechanism_transitio
 
 theorem Rowed.refl (x : Rust) : Rowed x x := ⟨_, rfl⟩
 
+theorem Rowed.trans {x y z : Rust} (a : Rowed x y) (b : Rowed y z) : Rowed x z := by
+  obtain ⟨_, rfl⟩ := a
+  obtain ⟨_, rfl⟩ := b
+  exact ⟨_, rfl⟩
+
 theorem Rowed.recorded {x y : Rust} (h : Rowed x y) : Recorded x y := by
   obtain ⟨_, rfl⟩ := h; exact ⟨_, _, _, _, rfl⟩
 

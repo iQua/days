@@ -82,6 +82,14 @@ theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
 
 end Completion
 
+/-- No completion is pending for an id that no LP has issued. -/
+theorem unissued_free {S : StateFamily} {image : SimulationImage S} {next : Counter S} {s : MachineState S} {p : Nat}
+    (wf : MachineWellFormed image s) (sound : Sound image s) (issued : Issued image next s)
+    (new : ¬Below image next s p) : ∀ b ∈ s.pending, b.kind = .txComplete → b.payload ≠ p := by
+  rintro b mem done rfl
+  obtain ⟨_, n, member, home, _⟩ := wf.2.2.2.1 b mem
+  exact new (issued.held n member _ (List.mem_append_right _ (sound.serving b mem done n member home.symm).1))
+
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (sentBits : SentBits) (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
   ∀ r ∈ (storage sentBits hosts).rows x .switch, good r.rest
@@ -395,7 +403,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
       List.not_mem_nil] at inside
     subst inside; exact told
-  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases on⟩⟩
+  refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases k <;> cases on⟩⟩
   · rw [held, E.timers]; exact (List.append_nil _).symm
   · change Model.arena (storage sentBits hosts) y = _
     rw [stateN.arena, written]; rfl

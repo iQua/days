@@ -1,6 +1,7 @@
 import Proof.Dispatch.Model
 import Proof.Dispatch.Fresh
 import Proof.Dispatch.Clock
+import Proof.Dispatch.Ledger
 
 /-! # The body of the two `tx_ready` arms
 
@@ -364,6 +365,13 @@ theorem ahead_filter {a : Raw} {marks : List Nat} {c : Option Recorded} {rest : 
   cases c with
   | none => rfl
   | some x => simp [passes (control x rfl)]
+
+/-- **The start of a service records nothing.** -/
+theorem Serves.silent (call : Serves image port h n a mark input seq rows req r) : r.notes = {} := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, _, _, _, _, call⟩ := call
+  split at call
+  · obtain ⟨_, rfl⟩ := call; rfl
+  · obtain ⟨s, d, arr, next, _, _, _, rfl⟩ := call; rfl
 
 /-- A service records no departure and no arrival. -/
 theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :
