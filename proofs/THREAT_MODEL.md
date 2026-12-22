@@ -149,8 +149,10 @@ CPU-1 and CPU-16 exercise the same backend.
   transition state for every switch queue (all disciplines, PFC, credits
   and HPCC's telemetry), under named premises. The extraction has debug
   assertions on, so a release build that would fail one is not covered.
-  The other eight handlers, route lookup, checkpoint reconstruction and
-  diagnostic projections remain open.
+  `host_tx_ready` is bound the same way at host ports without PFC or
+  credit, in runs without HPCC and per-packet spraying. The other seven
+  handlers, route lookup, checkpoint reconstruction and diagnostic
+  projections remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

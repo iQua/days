@@ -312,6 +312,27 @@ handler bodies remains open.
      order, where a release build scans the queue, and it compares each
      choice with a scan. The proof does not use that comparison.
 
+   **The arm `host_tx_ready`.** [HostReady.lean](HostReady.lean) proves
+   what every successful call of the extracted arm does to the Rust state
+   (`took`). [HostArm.lean](HostArm.lean) proves `HandlesAt`
+   (`ready_handles`). Both cover host ports without PFC or credit, in runs
+   without HPCC and per-packet spraying. [Serve.lean](Serve.lean) has the
+   body `Serves`, which both `tx_ready` arms share, with its laws, effects
+   and the obligations `Keeps`, `Travels` and `Issues`. The premises that
+   remain are:
+
+   - `Routes`: the outer dispatcher calls this arm. All arms have it.
+   - `Wired`: a packet that leaves over a link of its route reaches the
+     next LP of its course, and a declared channel covers its size. The
+     validator checks the routes and the channels. The proof does not yet
+     connect those checks to this premise.
+   - `Traced`: the CE bit that the run records for each new event is the
+     one that the arm gives it, and the stored packets agree with the
+     image's packet table. A state alone does not determine either fact,
+     so this is a premise on the states of one run (`traced`).
+   - Every host is `Open`: it has no link control, and its row is on the
+     run's image.
+
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.

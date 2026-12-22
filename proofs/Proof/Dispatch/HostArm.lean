@@ -269,7 +269,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kep
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, arm⟩ := routes ran
-  obtain ⟨_, range, ⟨real, fine, sound, on, ticking, issued⟩, opens, trace⟩ := sync.valid
+  obtain ⟨_, range, ⟨real, fine, sound, on, ticking, issued, lining⟩, opens, trace⟩ := sync.valid
   have known : Described image x := facts.stored trace
   have free : ∀ s ∈ states x.hosts, s.pfc = none := by
     intro s inside
@@ -373,7 +373,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kep
     · have travels := body.travels course forwards
       have wire := body.effects before
       rw [rest']
-      refine ⟨stateN.range range, ⟨real', ?_, ?_, ?_, ?_, ?_⟩, ?_, next trace live ran body batch⟩
+      refine ⟨stateN.range range, ⟨real', ?_, ?_, ?_, ?_, ?_, lining.step trivial⟩, ?_, next trace live ran body batch⟩
       · intro r inside; exact fine r (F.switchRows ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire
           (body.keeps on distinct mem owner travels)
