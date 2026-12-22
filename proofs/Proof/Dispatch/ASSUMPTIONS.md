@@ -368,20 +368,100 @@ handler bodies remains open.
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
-   the packets, the pinned timer tokens, and the owners of each packet. It
-   leaves the identity of the packets that the run creates to the run. From
+   the packets that `new` stores, the pinned timer tokens, and the owners of
+   each packet. It leaves the identity of the packets that the run creates to
+   the run. From
    `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
    whose part on packet kinds follows from `may_mark`)
    it proves four of the conditions in `Residual`: `services`, `oracle`,
    `stores` and `marks`.
 
+   **The model image of a run is a definition**, `runImage`
+   ([RunImage.lean](RunImage.lean)), so no theorem assumes that one exists. It
+   takes the identity of a packet from the run's log, if the packet is loaded
+   at the start or fits (`identified`, [InRun.lean](InRun.lean)). No timer
+   token fits, so each timer token of the model is loaded, and this needs no
+   proof about a handler. `Sides` holds what the channel table and the
+   monitors choose. The image says nothing about the TCP segments of a sender
+   (`tcpSegments`, `tcpAttempt`, `tcpMss`), because no proof here reads them:
+   the theorems do not cover the timer ownership of TCP attempts.
+   [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
+   this image satisfies `Imports` (`Starts.imports`), that its origin counters
+   are reserved (`runImage_reserved`) and that it is well formed
+   (`Imports.static`).
+
+   **The first state of a run.** `Passed.run` ([Launch.lean](Launch.lean))
+   joins all facts of the start: the state that `new` returns is the first
+   state of the run of this model image (`Stage`), and the image is well
+   formed. It takes the calls of the run, the event queue with its model, and
+   the tables of routes and links. All its premises about the image are the
+   fields of `Passed`. Some fields are extracted checks that did not refuse;
+   the others are facts that the text of `validate.rs` checks and that is not
+   extracted. Of the second kind, and not in the list below, are:
+
+   - `zero`: a timer token has no bytes.
+   - `named`: each event other than a retransmission timeout names a packet of
+     the image (`validate_events`).
+   - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
+     notice arrives at the target of its flow, a PFC or credit frame arrives at
+     the LP that sends on the controlled link, and no token arrives
+     (`validate_events`; [Lanes.lean](Lanes.lean)).
+   - `claims`: a pending pacing timer carries a token, or an unmarked packet
+     that is plain data or a stage notice (`validate_events`,
+     `validate_generators`).
+
+   **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
+   is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
+   the state that `new` returns has every fact that the arms keep. With
+   `Passed.machine`, `Passed.accepted`, `Driven.mapped` and `Launch.listed`,
+   the theorem `assembled` needs no other fact about the start. Beside `Passed`
+   the premises are:
+
+   - `Driven`: the driver runs this image, its queue has the marks of the run,
+     and the tables of routes, links and sprayed paths are those that the
+     validator accepted.
+   - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
+     and not ahead of a pending event, each packet of the port has a finish
+     tag, and the clock counts each once in its class. The text of
+     `validate_wfq_state` checks this, and it is not extracted.
+   - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
+     and each flow has two classes below 8. The text of `validate_flows` and
+     `validate_packets_and_derive_delays` checks this, and it is not extracted.
+     With it `Starts.lining` proves that each class order agrees with its queue.
+   - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
+     the ECN policy of each switch port is admitted, its link starts at the LP
+     of the port, no port has telemetry, and each PFC or credit monitor is one
+     of those for which the validator ran its lane check (`validate_owned_service_state`,
+     `validate_pfc` and `validate_credit`, which are not extracted). `away`
+     says that no monitor watches the link of its own port. The lane check
+     does not say this. The table of
+     channels is that of the image. With it `Passed.ported` proves the fact
+     `ported` about each port. A run with HPCC keeps `ported` as a premise.
+   - `one` and `placed`: no two senders have one flow, and each sender is at the
+     source of its flow (`validate_generators`).
+
+   **What the arms ask of the image.** [StartArms.lean](StartArms.lean) gives
+   three premises of `Open` for this setting. `Launch.covered` gives the
+   declared channels for a run without spraying, from the walks of
+   `validate_packets_and_derive_delays` (`Walks`) and their use in
+   `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
+   `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
+   the flow agree on DCTCP. `validate_generators` checks this, and only its
+   part `validate.tcp.dctcp` is extracted. `Launch.tokens` and `Passed.steady`
+   give the timer tokens of the queue pairs.
+
+   `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
+   each timer token of the image is a RoCE one, because its sender owns it.
+
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. `Starts` says that
    the ledger is the return of `seed_image`, that each host's index is the
    return of `HostStageSlot::build` for that host, and, for at most `2^30`
-   path choices, that the spraying state holds the image's choices. The
-   theorem says nothing about the contents of the byte counters and the class
-   orders. For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
+   path choices, that the spraying state holds the image's choices.
+   [Restored.lean](Restored.lean) proves that each byte counter is the count of
+   its queue by `restore_queue`, and that each class order is the one that
+   `class_order` builds from its queue, which then starts with a paused class.
+   For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
    hands each LP are an input.
 
    **The facts of a run at its start.** [Opening.lean](Opening.lean) proves

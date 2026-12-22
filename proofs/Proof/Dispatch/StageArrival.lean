@@ -400,7 +400,9 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     exact (gone.moved p).resolve_right fun away => away mid mem wired
   -- The identity that the run fixed for a new packet.
   have identity : ∀ p ∈ ps, fix.identity p.id.val = some (factsOf p) := fun p inside =>
-    run.made there called _ _ (by change (packets y p.id.val).map _ = _; rw [entry p inside]; rfl) (unissued p inside)
+    have now : (reads (H := Kept) SPRAY net fits payloads).identity y p.id.val = some (factsOf p) := by
+      change (packets y p.id.val).map _ = _; rw [entry p inside]; rfl
+    run.made there called _ _ now (unissued p inside) (sized there called _ _ now (unissued p inside))
   have deferred : ∀ p ∈ ps, Deferred (kindOf p.kind) := by
     intro p inside
     obtain ⟨_, _, _, _, _, _, which, _⟩ := issue.2 p inside

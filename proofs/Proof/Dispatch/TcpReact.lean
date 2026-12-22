@@ -276,7 +276,8 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     intro p inside
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)
     obtain ⟨_, data, sender⟩ := F.data q is
-    exact starts there mem rfl F.host (run.made there called _ _ (stored q is) (unissued q is)) data sender
+    exact starts there mem rfl F.host (run.made there called _ _ (stored q is) (unissued q is)
+      (sized q is)) data sender
   case fit =>
     intro p inside e at'
     obtain ⟨q, is, rfl⟩ := mine.mp ((onlyFresh p).mp inside)

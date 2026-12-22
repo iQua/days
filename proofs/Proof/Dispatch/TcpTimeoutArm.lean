@@ -285,7 +285,8 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     rw [news] at inside
     obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp inside
     obtain ⟨_, data, sender⟩ := M.data q drawn
-    exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)) data sender
+    exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)
+      (sized _ (Segments.fits still one.single stateAt M.logs q drawn))) data sender
   case heads =>
     intro r inside is
     obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
