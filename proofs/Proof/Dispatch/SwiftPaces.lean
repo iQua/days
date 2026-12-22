@@ -41,7 +41,6 @@ private theorem undrained {HPCC : Bool} {image : SimulationImage (family (Role K
     obtain ⟨_, _, _, _, _, _, _, _, _, _, finds, at', _⟩ := does
     exact silent finds at'
   | source carries => exact token carries
-  | alone carries => exact token carries
   | compute carries => exact token carries
   | message carries => exact token carries
 

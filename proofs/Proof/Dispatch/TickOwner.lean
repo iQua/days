@@ -12,28 +12,24 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 
 /-- **The owner of a tick**: the kind of source, and its position on the host. -/
-def Kept.owned (k : Kept) (flow : event.FlowId) (found : Option (scalar.TickSource × Usize)) : Prop :=
+def Kept.owned (k : Kept) (flow : event.FlowId) (found : scalar.TickSource × Usize) : Prop :=
   ∃ i owners, k.index = some i ∧ stage_index.HostStageIndex.generators_of i.index flow = ok (owners, i.index) ∧
-    match found with
-    | none => owners.val = []
-    | some (source, position) => (∃ f, owners.val[0]? = some (f, position)) ∧
-        scalar.tick_source owners (alloc.vec.Vec.deref k.state.generators) (alloc.vec.Vec.deref k.state.stages) = ok source
+    (∃ f, owners.val[0]? = some (f, found.2)) ∧
+      scalar.tick_source owners (alloc.vec.Vec.deref k.state.generators) (alloc.vec.Vec.deref k.state.stages) = ok found.1
 
-theorem Kept.owned_once {k : Kept} {flow : event.FlowId} {found found' : Option (scalar.TickSource × Usize)}
+theorem Kept.owned_once {k : Kept} {flow : event.FlowId} {found found' : scalar.TickSource × Usize}
     (one : k.owned flow found) (two : k.owned flow found') : found = found' := by
   obtain ⟨i, owners, index, read, one⟩ := one
   obtain ⟨i', owners', index', read', two⟩ := two
   obtain rfl := Option.some.inj (index.symm.trans index')
   obtain rfl := (Prod.mk.inj (same (read.symm.trans read'))).1
-  rcases found with _ | ⟨source, position⟩ <;> rcases found' with _ | ⟨source', position'⟩
-  · rfl
-  · obtain ⟨⟨_, at'⟩, _⟩ := two; simp only at one; rw [one] at at'; cases at'
-  · obtain ⟨⟨_, at'⟩, _⟩ := one; simp only at two; rw [two] at at'; cases at'
-  · obtain ⟨⟨_, at1⟩, kind1⟩ := one
-    obtain ⟨⟨_, at2⟩, kind2⟩ := two
-    obtain rfl := same (kind1.symm.trans kind2)
-    obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj (at1.symm.trans at2))
-    rfl
+  obtain ⟨source, position⟩ := found
+  obtain ⟨source', position'⟩ := found'
+  obtain ⟨⟨_, at1⟩, kind1⟩ := one
+  obtain ⟨⟨_, at2⟩, kind2⟩ := two
+  obtain rfl := same (kind1.symm.trans kind2)
+  obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj (at1.symm.trans at2))
+  rfl
 
 private theorem indexed {T : Type} {s : Slice T} {i : Usize} {v : T} (read : Slice.index_usize s i = ok v) :
     s.val[i.val]? = some v := by
@@ -127,7 +123,7 @@ theorem owner_first {i : stage_index.HostStageIndex} {flow f : event.FlowId} {ow
 
 /-- **The shipped search** of the owner leaves the state as it was. -/
 theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
-    {found : Option (scalar.TickSource × Usize)} {t : scalar.HostTables} {h : image.HostState}
+    {found : scalar.TickSource × Usize} {t : scalar.HostTables} {h : image.HostState}
     (whole : x.local_node = none) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (run : scalar.TransitionState.tick_owner x node flow = ok (.Ok found, y)) :
     y = x ∧ (rowOf sentBits x node.state_slot.val h).rest.owned flow found := by
@@ -160,14 +156,9 @@ theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescript
     cases same note
     exact (Prod.mk.inj (same search)).2.symm
   subst still
-  obtain ⟨b, empty, run⟩ := bound run
-  have empty : b = owners.val.isEmpty := by
-    rw [← same empty]; cases h : owners.val <;> simp [h]
+  obtain ⟨_, _, run⟩ := bound run
   split at run
-  · rename_i on
-    obtain ⟨eq, rfl⟩ := Prod.mk.inj (same run)
-    cases eq
-    exact ⟨back, i, owners, indexed', search, by rw [on] at empty; simpa using empty.symm⟩
+  · cases (Prod.mk.inj (same run)).1
   · obtain ⟨source, kind, run⟩ := bound run
     obtain ⟨⟨f, position⟩, first, run⟩ := bound run
     obtain ⟨eq, rfl⟩ := Prod.mk.inj (same run)

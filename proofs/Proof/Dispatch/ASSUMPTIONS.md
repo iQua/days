@@ -1423,7 +1423,10 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
      flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
      the host, and the source makes its next packet if it has one
      (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
-   - A data packet of a flow without a sender at this host changes nothing.
+   - *A timer always has a sender that waits for it.* A data packet of a flow without
+     a sender at this host is an error (`UnknownGenerator`), and so is a timer that is not
+     the next tick of its source (`UnexpectedGeneratorEmission`). The validator refuses an image
+     with such a timer, and a run makes none: the source alone writes its next tick.
    - *A data packet of a compute stage* is the end of the compute interval.
      The packet ends, the stages of the host that wait for this flow count it,
      and each stage that is then ready starts (`compute_ended`,

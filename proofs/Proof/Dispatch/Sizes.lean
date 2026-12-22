@@ -244,10 +244,10 @@ local macro "ticked" : tactic => `(tactic| (
 theorem rate {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState} {out : scalar.source.Tick}
     (run : scalar.source.rate node nodes stop parent packet g seq sourced =
-      ok (.Ok (some out), g', seq', sourced')) (fresh : out.fresh = some made) :
+      ok (.Ok out, g', seq', sourced')) (fresh : out.fresh = some made) :
     Able g ∧ ∃ r, g.kind = .Rate r ∧ Next r (g.bytes_emitted.val + packet.size_bytes.val) made := by
   have all : Holds (scalar.source.rate node nodes stop parent packet g seq sourced) fun res =>
-      ∀ out made, res.1 = .Ok (some out) → out.fresh = some made →
+      ∀ out made, res.1 = .Ok out → out.fresh = some made →
         Able g ∧ ∃ r, g.kind = .Rate r ∧
           Next r (g.bytes_emitted.val + packet.size_bytes.val) made := by
     unfold scalar.source.rate
@@ -259,11 +259,11 @@ theorem dcqcn {node : event.NodeId} {nodes stop seq seq' sourced sourced' : U64}
     {parent : event.Event} {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
     {out : scalar.dcqcn.Tick} {record record' : Option dcqcn.DcqcnTransitionRecord}
     (run : scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record =
-      ok (.Ok (some out), g', seq', sourced', record')) (fresh : out.fresh = some made) :
+      ok (.Ok out, g', seq', sourced', record')) (fresh : out.fresh = some made) :
     Able g ∧ ∃ d, g.kind = .Dcqcn d ∧
       Next d.rate (g.bytes_emitted.val + packet.size_bytes.val) made := by
   have all : Holds (scalar.dcqcn.tick node nodes stop full parent packet g seq sourced record) fun res =>
-      ∀ out made, res.1 = .Ok (some out) → out.fresh = some made →
+      ∀ out made, res.1 = .Ok out → out.fresh = some made →
         Able g ∧ ∃ d, g.kind = .Dcqcn d ∧
           Next d.rate (g.bytes_emitted.val + packet.size_bytes.val) made := by
     unfold scalar.dcqcn.tick
