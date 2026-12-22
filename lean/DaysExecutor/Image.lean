@@ -38,6 +38,8 @@ inductive PacketKind where
 Semantic classification of Rust's channel indices. The validator separates PFC monitors and
 notify lanes from routed service (`executor/src/validate.rs:809–813,6238–6280`).
 The PFC link below is the *controlled* link, distinct from the channel's reverse link.
+A credit lane obeys the same endpoint and latency rules, so the Dispatch proof decodes it as
+`pfc` for those conditions only (`proofs/Proof/Dispatch/ChannelTable.lean`).
 -/
 inductive DeliveryLane where
   | service

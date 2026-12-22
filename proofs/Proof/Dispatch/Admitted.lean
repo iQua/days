@@ -1,3 +1,4 @@
+import Proof.Dispatch.Channel
 import Proof.Dispatch.Structure
 
 /-! # Admission from the shipped structural validators: proofs
@@ -7,8 +8,9 @@ header scan checked every initial event: its key exceeds the previous one,
 its origin and target are declared, its phase is canonical and its target's
 role has a handler. On D1c's projections (`Binding.nodes`, `Startup.same`)
 these are five conjuncts of `StaticImageWellFormed` and all of
-`InitialEventsRoleCorrect`. The two link checks give three more: a link's ID
-is its position, its endpoints are declared and its rate is positive. -/
+`InitialEventsRoleCorrect`. The checks of the link and channel tables give
+seven more: a link's ID is its position, its endpoints are declared and its rate
+is positive, and the four conditions of [Channel.lean](Channel.lean). -/
 
 namespace DispatchProof
 
@@ -98,31 +100,6 @@ theorem unique_of_dense {nodes : List Descriptor}
   exact List.nodup_range
 
 /-! ## One event header -/
-
-theorem node_at_some {nodes : Slice Descriptor} {id : event.NodeId} {n : Descriptor}
-    (found : validate.structure.node_at nodes id = ok (some n)) :
-    n ∈ nodes.val ∧ n.id = id := by
-  unfold validate.structure.node_at at found
-  simp only [Slice.len, lift, bind_ok] at found
-  split at found
-  · rename_i below
-    have bound : id.val < nodes.val.length := by
-      have := cast_u64 nodes.len
-      simp only [UScalar.lt_equiv] at below
-      simpa [this] using below
-    have cv := cast_usize id nodes.len (by simpa using bound)
-    obtain ⟨x, get, xv⟩ := Protocols.success
-      (Slice.index_usize_spec nodes (UScalar.cast .Usize id) (by rw [cv]; exact bound))
-    simp only [get, bind_ok, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] at found
-    split at found
-    · rename_i same
-      have : x = n := by simpa using found
-      subst this
-      refine ⟨?_, by simpa using same⟩
-      rw [xv]
-      exact List.getElem_mem _
-    · simp at found
-  · simp at found
 
 theorem le_trait_refines (a b : event.EventKey) :
     core.cmp.PartialOrd.le.trait_default event.EventKey.Insts.CoreCmpPartialOrdEventKey a b =
@@ -329,100 +306,21 @@ theorem headers (marks : Raw → Bool) {d : Driver A X Y} {events : Slice Raw}
     exact ⟨descriptor n, nodes ▸ List.mem_map_of_mem nmem, by simp [project, wire, descriptor, nid],
       supports⟩
 
-/-! ## The link table -/
+/-! ## The link and channel tables -/
 
-theorem link_ids_loop_dense (links : Slice RustTime.image.LinkDescriptor) (count : U64) :
-    ∀ (n : Nat) (i : Usize), links.val.length - i.val = n →
-      validate.structure.link_ids_loop links count i = ok (.Ok ()) →
-      ∀ j (h : j < links.val.length), i.val ≤ j → (links.val[j]).id.val = j := by
-  intro n
-  induction n with
-  | zero =>
-    intro i hn _ j h hj
-    omega
-  | succ n ih =>
-    intro i hn run j h hj
-    have lt : i.val < links.val.length := by omega
-    rw [validate.structure.link_ids_loop] at run
-    simp only [Slice.len, UScalar.lt_equiv, Usize.ofNatCore_val_eq, lt, ↓reduceIte] at run
-    obtain ⟨x, get, xv⟩ := Protocols.success (Slice.index_usize_spec links i lt)
-    simp only [get, bind_ok, lift] at run
-    have c := cast_u64 i
-    split at run
-    · simp at run
-    split at run
-    · simp at run
-    split at run
-    · simp at run
-    rename_i below above differ
-    have same : x.id.val = i.val := by simpa [c] using differ
-    obtain ⟨i1, inc, iv⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
-    have iv' : i1.val = i.val + 1 := by simpa using iv
-    simp only [inc, bind_ok] at run
-    by_cases at_i : j = i.val
-    · subst at_i
-      rw [← xv]; exact same
-    · exact ih i1 (by omega) run j h (by omega)
-
-/-- A successful link-ID check: every link's ID is its position. -/
-theorem link_ids_dense {links : Slice RustTime.image.LinkDescriptor}
-    (ok_ids : validate.structure.link_ids links = ok (.Ok ())) :
-    ∀ j (h : j < links.val.length), (links.val[j]).id.val = j := by
-  unfold validate.structure.link_ids at ok_ids
-  simp only [lift, bind_ok] at ok_ids
-  intro j h
-  exact link_ids_loop_dense links _ _ 0#usize rfl ok_ids j h (by simp)
-
-/-- What the endpoint and rate checks establish about one link. -/
-structure LinkFacts (nodes : List Descriptor) (l : RustTime.image.LinkDescriptor) : Prop where
-  source : ∃ n ∈ nodes, n.id = l.source
-  target : ∃ n ∈ nodes, n.id = l.target
-  rate : 0 < l.rate_bps.val
-
-theorem links_loop_facts (nodes : Slice Descriptor) (links : Slice RustTime.image.LinkDescriptor) :
-    ∀ (n : Nat) (i : Usize), links.val.length - i.val = n →
-      validate.structure.links_loop nodes links i = ok (.Ok ()) →
-      ∀ j (h : j < links.val.length), i.val ≤ j → LinkFacts nodes.val (links.val[j]) := by
-  intro n
-  induction n with
-  | zero =>
-    intro i hn _ j h hj
-    omega
-  | succ n ih =>
-    intro i hn run j h hj
-    have lt : i.val < links.val.length := by omega
-    rw [validate.structure.links_loop] at run
-    simp only [Slice.len, UScalar.lt_equiv, Usize.ofNatCore_val_eq, lt, ↓reduceIte] at run
-    obtain ⟨x, get, xv⟩ := Protocols.success (Slice.index_usize_spec links i lt)
-    simp only [get, bind_ok] at run
-    obtain ⟨s, hs, run⟩ := bind_eq_ok run
-    rcases s with _ | source
-    · simp [core.option.Option.is_none] at run
-    simp only [core.option.Option.is_none] at run
-    obtain ⟨t, ht, run⟩ := bind_eq_ok run
-    rcases t with _ | target
-    · simp at run
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at run
-    split at run
-    · simp at run
-    rename_i rate
-    obtain ⟨i1, inc, iv⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
-    have iv' : i1.val = i.val + 1 := by simpa using iv
-    simp only [inc, bind_ok] at run
-    by_cases at_i : j = i.val
-    · subst at_i
-      rw [← xv]
-      exact ⟨⟨source, node_at_some hs⟩, ⟨target, node_at_some ht⟩, by scalar_tac⟩
-    · exact ih i1 (by omega) run j h (by omega)
-
-/-- What `Tables` establishes about the image's links. -/
-structure Links (image : SimulationImage S) : Prop where
+/-- What `Tables` establishes about the image's links and channels. -/
+structure Connected (image : SimulationImage S) : Prop where
   unique : UniqueLinkIds image
   rates : PositiveLinkRates image
   endpoints : DeclaredLinkEndpoints image
+  routes : UniqueChannelRoutes image
+  bounds : PositiveChannelBounds image
+  channels : DeclaredChannelEndpoints image
+  directed : ChannelsReferenceDirectedLinks image
 
 theorem Tables.facts {d : Driver A X Y} {image : SimulationImage S}
-    (nodes : d.nodes.val.map descriptor = image.nodes) (t : Tables d image) : Links image := by
+    (nodes : d.nodes.val.map descriptor = image.nodes) (ids : UniqueNodeIds image)
+    (t : Tables d image) : Connected image := by
   have dense := link_ids_dense t.ids
   have facts : ∀ l ∈ t.links.val, LinkFacts d.nodes.val l := by
     intro l mem
@@ -434,8 +332,8 @@ theorem Tables.facts {d : Driver A X Y} {image : SimulationImage S}
       ∃ n ∈ image.nodes, n.id = id.val := by
     obtain ⟨n, mem, rfl⟩ := found
     exact ⟨descriptor n, nodes ▸ List.mem_map_of_mem mem, rfl⟩
-  refine ⟨?_, ?_, ?_⟩
-  · unfold UniqueLinkIds
+  have unique : UniqueLinkIds image := by
+    unfold UniqueLinkIds
     rw [← t.linked]
     have : (t.links.val.map TimeProof.link).map LinkDescriptor.id = List.range t.links.val.length := by
       apply List.ext_getElem (by simp)
@@ -444,14 +342,18 @@ theorem Tables.facts {d : Driver A X Y} {image : SimulationImage S}
       exact dense j (by simpa using h)
     rw [this]
     exact List.nodup_range
-  · intro l mem
-    rw [← t.linked] at mem
-    obtain ⟨r, found, rfl⟩ := List.mem_map.mp mem
-    exact (facts r found).rate
-  · intro l mem
+  have endpoints : DeclaredLinkEndpoints image := by
+    intro l mem
     rw [← t.linked] at mem
     obtain ⟨r, found, rfl⟩ := List.mem_map.mp mem
     exact ⟨declared (facts r found).source, declared (facts r found).target⟩
+  have table := t.channels.facts nodes ids t.linked facts
+  refine ⟨unique, ?_, endpoints, table.routes ids unique, table.positive, table.declared endpoints,
+    table.directed⟩
+  intro l mem
+  rw [← t.linked] at mem
+  obtain ⟨r, found, rfl⟩ := List.mem_map.mp mem
+  exact (facts r found).rate
 
 /-- Admission from the shipped validators plus the named residual conjuncts. -/
 theorem admitted {c : Containers H M A} {d : Driver A X Y} {image : SimulationImage S}
@@ -460,10 +362,10 @@ theorem admitted {c : Containers H M A} {d : Driver A X Y} {image : SimulationIm
     (valid : Validated d startup.events) (tables : Tables d image) (rest : Residual image) :
     StaticImageWellFormed image ∧ InitialEventsRoleCorrect image := by
   have h := headers c.marks binding.nodes startup.same valid
-  have l := tables.facts binding.nodes
-  exact ⟨⟨h.nodes, binding.slots, rest.services, h.unique, h.ordered, l.unique, rest.routes,
+  have l := tables.facts binding.nodes h.nodes
+  exact ⟨⟨h.nodes, binding.slots, rest.services, h.unique, h.ordered, l.unique, l.routes,
     h.targets, h.canonical, rest.oracle, rest.stores, rest.reserved, l.rates, l.endpoints,
-    rest.bounds, rest.channels, rest.directed, rest.marks⟩, h.roles⟩
+    l.bounds, l.channels, l.directed, rest.marks⟩, h.roles⟩
 
 /-! ## Connection to D1c's `prepare` and `production` and D1d's pinned run -/
 

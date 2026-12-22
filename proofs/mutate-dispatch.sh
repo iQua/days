@@ -24,6 +24,12 @@ mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
 mutate route-revisit executor/src/validate/route.rs Route.hop \
   '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''
 # Both ends of a link must be declared.
-mutate link-source executor/src/validate/structure.rs Admitted.links_loop_facts \
+mutate link-source executor/src/validate/structure.rs LinkTable.links_loop_facts \
   '        if node_at(nodes, link.source).is_none() {' \
   '        if node_at(nodes, link.target).is_none() {' ''
+# Every service channel has a latency.
+mutate channel-zero executor/src/validate/channel.rs Channel.channel_passed \
+  '    if channel.min_delay_ns == 0 {' '    if channel.min_delay_ns == u64::MAX {' ''
+# A host pair with stage notifies has one direct channel, not several.
+mutate lane-count executor/src/validate/channel.rs Channel.accept_found \
+  '        if count != 1 {' '        if count == 0 {' ''
