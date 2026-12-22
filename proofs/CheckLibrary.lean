@@ -165,6 +165,9 @@ def slice : Step Unit := fun _ step j => do
   let copy ← run what step (BoxSlice.Insts.CoreCloneClone.clone (copied U64) (copied Unit) boxed)
   let sorted ← run what step (core.slice.Slice.sort_unstable (words .U64) copy)
   equal what step (sorted.val.map (·.val)) (← nats (← item j 1))
+  let (joined, rest) ← run what step (alloc.vec.Vec.append Unit ⟨boxed⟩ ⟨sorted⟩)
+  equal what step (joined.val.map (·.val)) (← nats (← item j 2))
+  equal what step (rest.val.map (·.val)) (← nats (← item j 3))
 
 open num_bigint.biguint.BigUint.Insts in
 def natural : Step Unit := fun _ step j => do
