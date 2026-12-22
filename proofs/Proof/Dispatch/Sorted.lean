@@ -1,21 +1,16 @@
 import Proof.Dispatch.Contracts
+import Proof.Fel.Collect
 
-/-! # The sorted export from the library sort and the occupancy word
+/-! # The extracted export returns the pending events in key order
 
-D1c states the final export as `Export`: the drained list is strictly
-key ordered and holds exactly the physically stored events. This module
-derives `Export` from two weaker library facts about `into_sorted_vec`
-(`executor/src/fel.rs`, both variants):
+`into_sorted` runs the extracted `ScalarFutureEvents::into_sorted_with` on a modeled
+queue: the loop over the occupied buckets, the reuse of the largest one, the moves of
+the heap and the timers, and the search for a repeated key. The only premise about it
+is the library sort, `Sorts`.
 
-* the collected vector is a permutation of the drained containers, where
-  the radix drain visits only the bins whose occupancy bit is set
-  (`mask.trailing_zeros()` then `mask &= mask - 1`), and
-* `sort_unstable_by_key(|event| event.key)` leaves keys nondecreasing.
-
-Strictness is not assumed. It follows from the unique keys of the modeled
-pending list, so the adjacent duplicate check never fires on a modeled
-queue. Bins whose bit is clear are empty by the cache invariant, so the
-mask loop loses no stored event. -/
+Strictness is not assumed. It follows from the unique keys of the modeled pending
+list, so the search never finds a repeated key on such a queue. Buckets whose bit is
+clear are empty by the cache invariant, so the loop loses no stored event. -/
 
 namespace DispatchProof
 
@@ -127,13 +122,10 @@ theorem drained_perm {q : Queue H M} {layout : Layout}
     refine (flatMap_filter vacant).trans ((flatMap_congr fun i _ => placed.buffer_perm i).trans ?_)
     exact bins_perm List.nodup_range fun x m => List.mem_range.mpr (placed.bound m)
 
-/-- Discharge D1c's export contract from the library contract. The
-    second conclusion implies that the adjacent duplicate test
-    (`windows(2).find`) finds nothing, so the export returns `Ok` on
-    every modeled queue. -/
+/-- D1c's export contract, and no key twice. -/
 theorem export_of_sort {q : Queue H M} {pending : List Event}
     (model : c.store.models c.marks q pending) {out : List Raw}
-    (sort : SortContract c q out) :
+    (sort : Gathered c q out) :
     Export c q out ∧ out.Pairwise fun a b => key a.key ≠ key b.key := by
   have mem := contains model
   obtain ⟨layout, view, valid⟩ := model
@@ -157,49 +149,185 @@ theorem export_of_sort {q : Queue H M} {pending : List Event}
     rw [eq] at lt
     exact EventKey.lt_irrefl _ lt
 
-/-- The contract is satisfiable on every modeled queue: the canonical
-    pending list itself meets it. -/
-theorem sort_of_model {q : Queue H M} {pending : List Event}
-    (model : c.store.models c.marks q pending) {out : List Raw}
-    (same : out.map (project c.marks) = pending) : SortContract c q out := by
+private theorem take_out {α : Type} {f : Nat → List α} {j : Nat} : ∀ {l : List Nat}, l.Nodup → j ∈ l →
+    (f j ++ l.flatMap fun i => if i = j then [] else f i).Perm (l.flatMap f)
+  | [], _, mem => absurd mem List.not_mem_nil
+  | k :: l, nd, mem => by
+    obtain ⟨out, nd⟩ := List.nodup_cons.mp nd
+    simp only [List.flatMap_cons]
+    by_cases kj : k = j
+    · subst kj
+      have same : (l.flatMap fun i => if i = k then [] else f i) = l.flatMap f :=
+        List.flatMap_congr fun i m => ite_eq_right (by rintro rfl; exact out m)
+      simp [same]
+    · rw [ite_eq_right kj]
+      have tail := take_out (f := f) nd ((List.mem_cons.mp mem).resolve_left fun e => kj e.symm)
+      exact (List.perm_append_comm_assoc ..).trans (tail.append_left _)
+
+private theorem todo (r : Radix H M) : Todo r.non_empty (occupied r) where
+  bits i := by
+    simp only [occupied, List.mem_filter, List.mem_range, and_iff_right_iff_imp]
+    exact BitVec.lt_of_getLsbD
+  sorted := List.pairwise_lt_range.filter _
+
+/-- The raw records that the export collects. -/
+private def raws (c : Containers H M A) : Queue H M → List Raw
+  | .Small s => c.store.hs s.heap ++ c.store.ts s.timers
+  | .Radix r => c.store.hs r.current ++ (occupied r).flatMap (records r.buckets) ++ c.store.ts r.timers
+
+private theorem raws_drained (q : Queue H M) : (raws c q).map (project c.marks) = drained c q := by
+  cases q with
+  | Small => simp [raws, drained]
+  | Radix r =>
+    have same : (fun i => (records r.buckets i).map (project c.marks)) = buffer c.marks r :=
+      funext fun i => (records_buffer c.marks r i).symm
+    simp [raws, drained, List.map_flatMap, same]
+
+/-- **The extracted export returns `Ok`, with every pending event once and in key order.** -/
+theorem into_sorted {T : Type} {sort : Live.Sorter T} {env : T}
+    (order : Sorts sort env) {q : Queue H M} {pending : List Event}
+    (model : c.store.models c.marks q pending) (room : pending.length ≤ Usize.max) :
+    ∃ out, fel.ScalarFutureEvents.into_sorted_with c.store.heap c.store.map c.storage sort q env =
+      ok (.Ok out) ∧ Gathered c q out.val := by
   obtain ⟨layout, view, valid⟩ := model
-  refine ⟨same ▸ ((drained_perm view).trans valid.perm).symm, ?_⟩
-  have strict : pending.Pairwise fun a b => a.key < b.key := valid.valid
-  rw [← same] at strict
-  exact (List.pairwise_map.mp strict).imp fun lt => EventKey.lt_implies_le lt
+  have pairs : (drained c q).Perm pending := (drained_perm view).trans valid.perm
+  have size : (raws c q).length ≤ Usize.max := by
+    rw [← List.length_map (f := project c.marks), raws_drained, pairs.length_eq]
+    exact room
+  have distinct : (keys (raws c q)).Nodup := by
+    rw [← project_keys c.marks, raws_drained]
+    exact (pairs.map Event.key).nodup_iff.mpr (keys_nodup valid.valid)
+  have finish : ∀ v : alloc.vec.Vec Raw, v.val.Perm (raws c q) →
+      ∃ out, fel.sorted sort v env = ok (.Ok out) ∧ Gathered c q out.val := by
+    intro v perm
+    obtain ⟨out, run, same, le⟩ := sorted order v
+      ((perm.map fun a : Raw => key a.key).nodup_iff.mpr distinct)
+    refine ⟨out, run, ?_, le⟩
+    rw [← raws_drained]
+    exact (same.trans perm).map _
+  cases q with
+  | Small s =>
+    simp only [raws, List.length_append] at size finish
+    obtain ⟨v, heap, one⟩ := c.store.collect s.heap (by omega)
+    obtain ⟨w, map, two⟩ := c.store.flush s.timers v (by rw [one.length_eq]; exact size)
+    obtain ⟨out, run, done⟩ := finish w (two.trans (one.append_right _))
+    exact ⟨out, by simp [fel.ScalarFutureEvents.into_sorted_with, fel.FutureEvents.into_sorted_with,
+      heap, map, run], done⟩
+  | Radix r =>
+    simp only [raws, List.length_append] at size finish
+    obtain ⟨n, len, heaped⟩ := c.store.size r.current (by omega)
+    obtain ⟨k, count, timed⟩ := c.store.count r.timers (by omega)
+    obtain ⟨sum, add, val⟩ := Protocols.success
+      (Usize.add_spec (x := n) (y := k) (by omega))
+    obtain ⟨total, b, big, scan, all, largest, le⟩ := count_buckets c.scan r.buckets (occupied r)
+      (occupied r) r.non_empty sum 64#usize 0#usize (todo r) (fun _ h => h)
+      (by simp only [remaining]; omega) (.inl ⟨rfl, rfl⟩) (Nat.zero_le _)
+    simp only [remaining] at all
+    by_cases none : total = 0#usize
+    · have zero : total.val = 0 := by rw [none]; rfl
+      obtain ⟨out, run, done⟩ := finish (alloc.vec.Vec.new Raw) (by
+        have : (c.store.hs r.current ++ (occupied r).flatMap (records r.buckets) ++
+            c.store.ts r.timers) = [] := by
+          apply List.eq_nil_of_length_eq_zero
+          simp only [List.length_append]; omega
+        rw [this]
+        exact .refl _)
+      refine ⟨alloc.vec.Vec.new Raw, ?_, ?_⟩
+      · simp [fel.ScalarFutureEvents.into_sorted_with, fel.RadixFutureEvents.into_sorted_with,
+          len, count, add, scan, none]
+      · have blank : (raws c (.Radix r)) = [] := by
+          apply List.eq_nil_of_length_eq_zero
+          simp only [raws, List.length_append]; omega
+        exact ⟨by rw [← raws_drained, blank]; exact .refl _, List.Pairwise.nil⟩
+    · obtain ⟨v, heap, one⟩ := c.store.collect r.current (by omega)
+      -- the first vector and the buckets that stay behind
+      obtain ⟨a, first, start, rest⟩ : ∃ (a : Array (alloc.vec.Vec Raw) 64#usize) (first : alloc.vec.Vec Raw),
+          (if b < 64#usize then do
+              let (v, back) ← Array.index_mut_usize r.buckets b
+              let (largest, v1) ← fel.detach v
+              let i ← total - big
+              let largest1 ← c.storage.reserve_exact largest i
+              ok (back v1, largest1)
+            else ok (r.buckets, alloc.vec.Vec.with_capacity Raw total)) = ok (a, first) ∧
+          (first.val ++ (occupied r).flatMap (records a)).Perm
+            ((occupied r).flatMap (records r.buckets)) := by
+        rcases largest with ⟨off, _⟩ | ⟨range, mem, long⟩
+        · have no : ¬ b < 64#usize := by rw [UScalar.lt_equiv]; change ¬ b.val < 64; omega
+          exact ⟨r.buckets, _, ite_eq_right no, by simp [alloc.vec.Vec.with_capacity]⟩
+        · have yes : b < 64#usize := (UScalar.lt_equiv ..).mpr range
+          have bound : b.val < r.buckets.val.length := by simpa using range
+          obtain ⟨⟨_,_⟩, get, rfl, rfl⟩ := Protocols.success
+            (Array.index_mut_usize_spec r.buckets b (by simpa using range))
+          obtain ⟨more, sub, left⟩ := Protocols.success
+            (Usize.sub_spec (x := total) (y := big) le)
+          have here := records_at r.buckets bound
+          have grown := c.buffers.reserve (r.buckets.val[b.val]) more
+            (by rw [← here, ← long]; have := total.hBounds; scalar_tac)
+          refine ⟨r.buckets.set b (alloc.vec.Vec.new Raw), r.buckets.val[b.val], ?_, ?_⟩
+          · simp [yes, get, detach, sub, grown]
+          · have same : records (r.buckets.set b (alloc.vec.Vec.new Raw)) =
+                fun i => if i = b.val then [] else records r.buckets i := by
+              funext i
+              rw [records_set _ _ range]; rfl
+            rw [same, ← here]
+            exact take_out (List.nodup_range.filter _) mem
+      have sizes := rest.length_eq
+      rw [List.length_append] at sizes
+      obtain ⟨w, join, joined⟩ := append_ok first v (by rw [one.length_eq]; omega)
+      obtain ⟨u, move, moved⟩ := append_buckets c.scan (occupied r) a w r.non_empty (todo r) (by
+        simp only [remaining, joined, List.length_append, one.length_eq]; omega)
+      obtain ⟨z, map, two⟩ := c.store.flush r.timers u (by
+        rw [moved, joined]
+        simp only [List.length_append, one.length_eq]; omega)
+      obtain ⟨out, run, done⟩ := finish z (by
+        refine two.trans (List.Perm.append_right _ ?_)
+        rw [moved, joined, List.append_assoc]
+        refine (List.perm_append_comm_assoc ..).trans ?_
+        exact one.append rest)
+      refine ⟨out, ?_, done⟩
+      simp only [fel.ScalarFutureEvents.into_sorted_with, fel.RadixFutureEvents.into_sorted_with,
+        len, count, add, scan, none, bind_ok, uncurry, ↓reduceIte]
+      erw [start]
+      simp [heap, join, move, map, run]
 
 variable {X Y : Type} {S : StateFamily} {d : Driver A X Y} {v : View S X}
     {image : SimulationImage S} {body : Body S} {before after : MachineState S}
     {q last : Queue H M} {x final : X} {y : Y}
     {log : List (Visit H M X)} {frames : List (Frame S)}
 
-/-- The completed execution with the final export discharged by the
-    library sort contract on the actual final queue. -/
+/-- The completed execution with the extracted export of its final queue. -/
 theorem Execution.sorted
     (execution : Execution c d image body v q before x y last final log frames after)
-    (init : InitialMachine image before) {out : List Raw} (sort : SortContract c last out) :
-    Completed image (graph body) d.cut before after
-      (log.map (Visit.view c)) (out.map (project c.marks)) :=
-  execution.completed init (export_of_sort execution.pending.model sort).1
+    (init : InitialMachine image before) {T : Type}
+    {sort : Live.Sorter T} {env : T} (order : Sorts sort env) :
+    ∃ out, fel.ScalarFutureEvents.into_sorted_with c.store.heap c.store.map c.storage sort last env =
+        ok (.Ok out) ∧
+      Completed image (graph body) d.cut before after
+        (log.map (Visit.view c)) (out.val.map (project c.marks)) := by
+  obtain ⟨out, run, sort⟩ := into_sorted order execution.pending.model execution.pending.size
+  exact ⟨out, run, execution.completed init (export_of_sort execution.pending.model sort).1⟩
 
-/-- `production` followed by the sorted export: from an admitted image,
-    the extracted loader and a successful driver return, the observed
-    callback batches and the exported suffix are a canonical completed
-    run. The remaining premises are exactly those of `production` and the
-    library sort contract. -/
+/-- `production` followed by the extracted export: from an admitted image,
+    the extracted loader and a successful driver return, the export returns
+    `Ok`, and the observed callback batches with the exported suffix are a
+    canonical completed run. The remaining premises are those of `production`
+    and the library sort. -/
 theorem production_sorted (binding : Binding c d image body v)
     (static : StaticImageWellFormed image) (roles : InitialEventsRoleCorrect image)
     (fallback : (n : NodeDescriptor) → RoleState S n.kind)
     (arena : v.arena x = image.stateArena) (cursor : v.cursor x = image.initialNextOriginSeq)
     (valid : v.valid x (prepared image fallback)) (startup : Startup c image q)
     (memory : LiveStorage c d q x y last final)
-    (ran : execute c d q x y = ok (.Ok (), last, final))
-    {out : List Raw} (sort : SortContract c last out) :
-    ∃ (log : List (Visit H M X)) (after : MachineState S),
+    (ran : execute c d q x y = ok (.Ok (), last, final)) {T : Type}
+    {sort : Live.Sorter T} {env : T} (order : Sorts sort env) :
+    ∃ (log : List (Visit H M X)) (after : MachineState S) (out : alloc.vec.Vec Raw),
+      fel.ScalarFutureEvents.into_sorted_with c.store.heap c.store.map c.storage sort last env =
+        ok (.Ok out) ∧
       Completed image (graph body) d.cut (prepared image fallback) after
-      (log.map (Visit.view c)) (out.map (project c.marks)) := by
+        (log.map (Visit.view c)) (out.val.map (project c.marks)) := by
   obtain ⟨log, _, after, init, execution⟩ :=
     production binding static roles fallback arena cursor valid startup memory ran
-  exact ⟨log, after, execution.sorted init sort⟩
+  obtain ⟨out, run, done⟩ := execution.sorted init order
+  exact ⟨log, after, out, run, done⟩
 
 end DispatchProof

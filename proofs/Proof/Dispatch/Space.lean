@@ -20,10 +20,10 @@ theorem fits_iff_resident {q : Queue H M} {children : Children} {layout : Layout
     layout.contents.length + children.val.length ≤ Usize.max ↔ Resident c q children := by
   rw [Resident, (drained_perm view).length_eq]
 
-/-- `StorageOK` from the pull wrapper contract and the physical bound. -/
+/-- `StorageOK` is the physical bound. -/
 theorem storage_of_resident {visit : Visit H M X}
-    (pull : Configured c visit.queue) (resident : Resident c visit.residual visit.children) :
+    (resident : Resident c visit.residual visit.children) :
     StorageOK c visit :=
-  ⟨pull, fun _ view => (fits_iff_resident view).mpr resident⟩
+  ⟨fun _ view => (fits_iff_resident view).mpr resident⟩
 
 end DispatchProof

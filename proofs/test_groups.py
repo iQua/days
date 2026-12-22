@@ -18,6 +18,7 @@ class Registration(unittest.TestCase):
             group = self.root / "Proof" / name
             group.mkdir(parents=True)
             (group / "roots").write_text("days\nrun\n")
+            (group / "Spec.lean").write_text(f"namespace {name}\ntheorem ok : True := trivial\nend {name}\n")
             (group / "group.toml").write_text(
                 f'crate = "days"\nimports = ["Proof.{name}.Spec"]\n'
                 f'results = ["{name}.ok"]\n'
@@ -48,6 +49,19 @@ class Registration(unittest.TestCase):
         (self.root / "Proof/Alpha/roots").write_text("days\nrun\n")
         (self.root / "Proof/Zulu/group.toml").unlink()
         self.assertIn("Zulu", self.groups("generate", fails=True))
+
+    def test_result_without_a_declaration_fails(self):
+        spec = self.root / "Proof/Alpha/Spec.lean"
+        for source in ("namespace Alpha\ntheorem okay : True := trivial\n", "/-\ntheorem Alpha.ok\n-/\n-- theorem Alpha.ok\n",
+                       "theorem ok : True := trivial\n", "namespace Alpha.Inner\ntheorem ok : True := trivial\n",
+                       "namespace Alpha\nend Alpha\ntheorem ok : True := trivial\n"):
+            spec.write_text(source)
+            self.assertIn("Alpha.ok", self.groups("generate", fails=True))
+            self.assertFalse((self.root / "Audit.lean").exists())
+        for source in ("@[simp] theorem Alpha.ok : True := trivial\n", "namespace Beta\ntheorem _root_.Alpha.ok : True := trivial\n",
+                       "namespace Alpha\nnoncomputable section\nend\nprotected noncomputable def\n    ok := 0\n"):
+            spec.write_text(source)
+            self.groups("generate")
 
     def test_invalid_extraction_destination_fails(self):
         with (self.root / "Proof/Alpha/group.toml").open("a") as manifest:

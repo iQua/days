@@ -1629,3 +1629,117 @@ fn a_swift_sender_is_no_collective_stage() {
         "{refusal}"
     );
 }
+
+/// Six Swift pairs from two hosts to one, on a fabric whose links hold data back.
+fn parking_config(link: &str, discipline: &str, priorities: [u8; 6]) -> String {
+    let mut config = format!(
+        r#"
+seed = 28
+edges = [[0, 2], [1, 2], [2, 3]]
+hosts = [0, 1, 3]
+duration = 0.02
+
+[switch]
+port_rate = 10000000000
+capacity = 256
+discipline = "{discipline}"
+drop = "TailDrop"
+{link}"#
+    );
+    for (pair, priority) in priorities.into_iter().enumerate() {
+        let source = pair / 3;
+        config.push_str(&format!(
+            r#"
+[[flow]]
+flow_type = "RoCE"
+priority = {priority}
+graph = [[{source}, 3]]
+[flow.traffic]
+initial_delay = 0.0
+size = 300000
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.roce]
+congestion_control = "swift"
+feedback_priority = 0
+retransmit_timeout_ns = 1000000
+[flow.traffic.swift]
+base_target_ns = 60000
+hop_ns = 200
+flow_scale_ns = 1000
+min_cwnd_packets = 0.25
+max_cwnd_packets = 16
+initial_cwnd_packets = 12
+ai = 1
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 0.5
+rx_packets = 64
+rx_bytes = 64000
+rx_service_gbps = 10
+rx_target = 16
+"#
+        ));
+    }
+    config
+}
+
+/// The pairs park and restart more than 100 times, and the state is the same on Scalar and on
+/// 1, 4 and 16 CPU workers.
+fn assert_parked_pairs_restart(name: &str, config: &str) {
+    let image = compile_str(name, config).expect("the parking config compiles");
+    let full = assert_scalar_cpu_identical(&image, ObservationMode::Full);
+    let cpu16 = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 16,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Full,
+    )
+    .expect("CPU-16 run succeeds");
+    assert_eq!(full, cpu16.result, "Scalar vs CPU-16 mismatch");
+    let restarts = swift_records(&full)
+        .iter()
+        .filter(|record| record.kind == SwiftTransitionKind::Resume)
+        .count();
+    assert!(
+        restarts > 100,
+        "{name}: only {restarts} parked pairs restarted"
+    );
+}
+
+#[test]
+fn swift_pairs_parked_by_pfc_restart_identically() {
+    let link = r#"
+[link]
+mode = "Pfc"
+propagation_ns = 1000
+
+[link.pfc]
+host_links = true
+xoff = [0, 0, 0, 6000, 6000, 0, 0, 0]
+xon = [0, 0, 0, 3000, 3000, 0, 0, 0]
+pause_quanta = [0, 0, 0, 1, 1, 0, 0, 0]
+buffer_capacity = [0, 0, 0, 100000, 100000, 0, 0, 0]
+"#;
+    let config = parking_config(link, "SP", [3, 4, 3, 3, 4, 3]);
+    assert_parked_pairs_restart("swift_park_pfc", &config);
+}
+
+#[test]
+fn swift_pairs_parked_by_credits_restart_identically() {
+    let link = r#"
+[link]
+mode = "Credit"
+propagation_ns = 2000
+
+[link.credit]
+initial_credits = 4
+unit_bytes = 1000
+coalesce_units = 4
+"#;
+    let config = parking_config(link, "FIFO", [0; 6]);
+    assert_parked_pairs_restart("swift_park_credit", &config);
+}

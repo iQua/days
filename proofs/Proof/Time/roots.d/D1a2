@@ -5,4 +5,5 @@ fel::ScalarFutureEvents::insert_with
 fel::ScalarFutureEvents::remove_superseded_timer
 fel::ScalarFutureEvents::peek_min_time_ns
 fel::ScalarFutureEvents::pop_hot
-scalar::load_events
+fel::ScalarFutureEvents::load
+fel::ScalarFutureEvents::into_sorted_with

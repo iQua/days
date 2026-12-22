@@ -409,6 +409,7 @@ theorem Starts.still (h : Starts im mode x)
     rw [show s.stages = H.stages from congrArg (·.stages) copy.1]
     exact unreleased H (List.mem_of_getElem? here)
   form := h.form
+  lists := h.lists
   issued := by
     refine ⟨fun {slot l o} at' other g mem => ?_⟩
     rw [h.senders, List.getElem?_map] at at'
