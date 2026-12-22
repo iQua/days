@@ -73,6 +73,12 @@ def serveFrame (p new : Private (R n.kind)) (q marks : List Nat) (i : Nat) (s : 
 
 end Frame
 
+/-- **A declared channel covers a packet of `bytes` bytes on the link `l` to `t`**: its
+    delay is at most the packet's. -/
+def Declares (image : SimulationImage (family R)) (l : RustTime.image.LinkDescriptor) (t bytes : Nat) : Prop :=
+  ∃ c ∈ image.channels, c.eventKind = .remoteArrival ∧ c.lane = .service ∧ c.link = l.id.val ∧
+    c.source = l.source.val ∧ c.target = t ∧ c.minDelayNs ≤ linkDelayNs (link l) bytes
+
 /-- What the image must say about a packet that goes on a link: the link is
     declared and leaves this LP, the packet has its declared size and uses the
     service lane, and a channel to the next LP covers it. -/
@@ -82,9 +88,38 @@ structure Routed (image : SimulationImage (family R)) (s : Service) : Prop where
   peer : ∃ peer ∈ image.nodes, s.target.val = peer.id
   bytes : image.payloadBytes s.payload.val = s.bytes.val
   lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service
-  path : ∃ minimum channel,
-    RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum = Result.ok (.Ok channel) ∧
-    TimeProof.serviceChannel channel ∈ image.channels ∧ minimum.val ≤ s.bytes.val
+  path : Declares image s.link s.target.val s.bytes.val
+
+/-- The declared channel certifies the arrival at the next LP. The completion is local.
+    A control frame that goes ahead has a channel of its own. -/
+theorem Routed.certified {image : SimulationImage (family R)} {s : Service} (routed : Routed image s)
+    {before out : Children} {d a next last : U64} (sent : Sent s before d a next last out)
+    (frame : Option Recorded) (mark : Bool)
+    {node : NodeDescriptor} (owner : node.id = s.parent.target.val)
+    (result : TransitionResult (family R) node.kind)
+    (children : result.children = (frame.toList ++ servicePair s d a next).map Recorded.wire)
+    (control : ∀ r ∈ frame, r.wire.target ≠ node.id →
+      ∃ k ∈ image.channels, ChannelCarries image node.id r.wire k ∧ ChannelAdvance image (wire s.parent mark) r.wire k) :
+    RemoteChildrenCertified image node (wire s.parent mark) result := by
+  intro child mem remote
+  rw [children, List.map_append] at mem
+  rcases List.mem_append.mp mem with ahead | mem
+  · obtain ⟨r, here, rfl⟩ := List.mem_map.mp ahead
+    exact control r (Option.mem_toList.mp here) remote
+  simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at mem
+  rcases mem with rfl | rfl
+  · exact (remote owner.symm).elim
+  · obtain ⟨c, declared, event, lane, link', source, target, delay⟩ := routed.path
+    refine ⟨c, declared, ⟨?_, target, event, by rw [lane]; exact routed.lane.symm⟩, ?_⟩
+    · rw [source, owner, routed.source]
+    · unfold ChannelAdvance
+      rw [lane]
+      refine ⟨link s.link, routed.declared, link', source.symm, ?_, ?_⟩
+      · change _ ≤ linkDelayNs _ (image.payloadBytes s.payload.val)
+        rw [routed.bytes]; exact delay
+      · have arrival := ((arrival_iff _ _ _ _).mp sent.1).2
+        change s.parent.key.time_ns.val + c.minDelayNs ≤ a.val
+        exact arrival ▸ Nat.add_le_add_left delay _
 
 /-- **A control frame that goes ahead of a service.** It is a new packet without
     a mark. It goes over a channel of its own to another LP. -/
@@ -196,7 +231,6 @@ theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : 
     rcases List.mem_cons.mp (perm.mem_iff.mp mem) with rfl | rest
     · exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
     · exact List.mem_append_left _ rest
-  obtain ⟨minimum, channel, made, present, size⟩ := routed.path
   refine ⟨?_, ?_, ?_, no_timer f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
   · rw [eventPacketReferences, parent]
     simpa [f, serveFrame, stateReferenceConsumptions, ownedRoleStateReferences] using
@@ -226,9 +260,7 @@ theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : 
         rw [one.plain]
         simp [emittedMark, one.fresh, serveFrame]
       · exact service_marks f.input s d arr next snapshot e pair
-  · exact (service_batch sent c prior made image false routed.declared routed.source
-      routed.bytes routed.lane present size n owner f.result rfl
-      fun x mem _ => (control x mem).channel).2.2.2.2
+  · exact routed.certified sent c false owner f.result rfl fun x mem _ => (control x mem).channel
 
 theorem idled {p : Private (R n.kind)} {q marks : List Nat} {a : Raw}
     (ready : a.kind = .TxReady) (unique : q.Nodup)
@@ -465,6 +497,21 @@ theorem Serves.later (call : Serves image port h n a mark (s.localState n) seq r
 /-- **A service sets no timer.** -/
 theorem Serves.untimed (call : Serves image port h n a mark (s.localState n) seq rows req r) :
     ∀ c ∈ r.children, c.kind ≠ .pacingTimer := by
+  obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, f, rfl, _, _, _, children, _, control, _⟩⟩ := call.shape
+  · intro c mem; rw [none] at mem; cases mem
+  · intro c mem
+    rw [children] at mem
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨x, here, rfl⟩ := List.mem_map.mp mem
+      rw [(control x (Option.mem_toList.mp here)).kind]; simp
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · simp [Service.done, Recorded.wire, wire, kind]
+      · obtain rfl := List.mem_singleton.mp mem
+        simp [Service.arrival, Recorded.wire, wire, kind]
+
+/-- A service brings no packet to its source. -/
+theorem Serves.sourceless (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    ∀ c ∈ r.children, c.kind ≠ .packetArrival := by
   obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, f, rfl, _, _, _, children, _, control, _⟩⟩ := call.shape
   · intro c mem; rw [none] at mem; cases mem
   · intro c mem

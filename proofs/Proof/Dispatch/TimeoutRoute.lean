@@ -104,10 +104,10 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
       | some p =>
       obtain ⟨position, v⟩ := p
       obtain ⟨s, i, g, L, rfl⟩ := lent real.whole borrow
-      obtain ⟨hs, eq, rows, all⟩ := L.untouched
+      obtain ⟨hs, eq, rows, all, form⟩ := L.untouched
       obtain ⟨o, found, run⟩ := bound run
       rw [eq] at run
-      refine ⟨{ x with hosts := hs }, ⟨rows, all, hs, rfl⟩, ?_⟩
+      refine ⟨{ x with hosts := hs }, ⟨rows, all, hs, rfl, form⟩, ?_⟩
       cases o with
       | some sender => exact .selective e' stored (by simpa [core.option.Option.is_some] using run)
       | none =>

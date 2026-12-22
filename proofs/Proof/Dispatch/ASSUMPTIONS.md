@@ -223,22 +223,28 @@ handler bodies remains open.
   `Still` says that the flag `has_selective_roce` tells whether the image has a
   selective record, and that a sender with status `Finished` has all its data
   acknowledged (`Counted`). So the timeout of a finished sender is stale
-  (`anyQp_live`), and finished senders stay finished. `spares` is one more
-  premise, about the four handlers only: a live timeout keeps the fixed parts
-  of the sender and the counters of every sender of the host. It is not proved
-  yet. `timeouts_lawful` gives what F1 to F5 ask of the four arms.
+  (`anyQp_live`), and finished senders stay finished. A live
+  timeout keeps the fixed parts of the sender and the counters of every sender
+  of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
+  repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
   queue at its place, arms the timer and wakes an idle transmitter.
   `Timeouts.refines` says that this is the timeout of the TCP specification.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
-  The TCP half has more premises about reached states, collected in `Ready`:
-  each controller is valid, the index finds each sender, no other host sends the
-  flow, no HPCC runs, and the store has room for one packet. The run says the
-  rest (`Still`): the ledger is sorted, and a sender whose timer is due has data
-  in flight (`flying_of`). The counters and the clock need no premise, because the
-  handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
+  The TCP half asks of the image that each flow has one sender (`OneSender`). The
+  run says the rest (`ready_of`): each controller is valid, the ledger is
+  sorted, a sender whose timer is due has data in flight (`flying_of`), and a new
+  packet has no HPCC record. The counters and the clock need no premise, because
+  the handler returns an error if one overflows (`roomy`). `starts` says that the
+  data of a flow starts at its sender's host.
+  `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
+  form of `Open.timeout`. `Timing` lists what it still needs.
+  It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
+  no spraying and no Swift. In such a run the hosts are in one table (`HostStore::Table`).
+  This is a fact of the run (`Still.form`): each write of a host keeps the form of
+  the store together with the stage indices (`layout`).
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries
@@ -285,8 +291,9 @@ handler bodies remains open.
    (`src/scenario/compile.rs` around 1576), and runs Scalar on that
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
-   `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other five conjuncts are named in
+   `image.initial_events` the loader reads. `ExactStateOwnership` is
+   the premise `Binding.slots`; `Projects.owned` ([Slots.lean](Slots.lean))
+   proves it for the state that `new` returns. The other five conjuncts are named in
    `Residual` and remain premises: committed-service uniqueness, the
    descriptor oracle, packet stores, origin reservations and initial
    marks. Their validators take the whole
@@ -361,18 +368,174 @@ handler bodies remains open.
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
-   the packets, the pinned timer tokens, and the owners of each packet. It
-   leaves the identity of the packets that the run creates to the run. From
+   the packets that `new` stores, the pinned timer tokens, and the owners of
+   each packet. It leaves the identity of the packets that the run creates to
+   the run. From
    `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
    whose part on packet kinds follows from `may_mark`)
    it proves four of the conditions in `Residual`: `services`, `oracle`,
    `stores` and `marks`.
 
+   **The model image of a run is a definition**, `runImage`
+   ([RunImage.lean](RunImage.lean)), so no theorem assumes that one exists. It
+   takes the identity of a packet from the run's log, if the packet is loaded
+   at the start or fits (`identified`, [InRun.lean](InRun.lean)). No timer
+   token fits, so each timer token of the model is loaded, and this needs no
+   proof about a handler. `Sides` holds what the channel table and the
+   monitors choose. The image says nothing about the TCP segments of a sender
+   (`tcpSegments`, `tcpAttempt`, `tcpMss`), because no proof here reads them:
+   the theorems do not cover the timer ownership of TCP attempts.
+   [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
+   this image satisfies `Imports` (`Starts.imports`), that its origin counters
+   are reserved (`runImage_reserved`) and that it is well formed
+   (`Imports.static`).
+
+   **The first state of a run.** `Passed.run` ([Launch.lean](Launch.lean))
+   joins all facts of the start: the state that `new` returns is the first
+   state of the run of this model image (`Stage`), and the image is well
+   formed. It takes the calls of the run, the event queue with its model, and
+   the tables of routes and links. All its premises about the image are the
+   fields of `Passed`. Some fields are extracted checks that did not refuse;
+   the others are facts that the text of `validate.rs` checks and that is not
+   extracted. Of the second kind, and not in the list below, are:
+
+   - `zero`: a timer token has no bytes.
+   - `named`: each event other than a retransmission timeout names a packet of
+     the image (`validate_events`).
+   - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
+     notice arrives at the target of its flow, a PFC or credit frame arrives at
+     the LP that sends on the controlled link, and no token arrives
+     (`validate_events`; [Lanes.lean](Lanes.lean)).
+   - `claims`: a pending pacing timer carries a token, or an unmarked packet
+     that is plain data or a stage notice (`validate_events`,
+     `validate_generators`).
+
+   **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
+   is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
+   the state that `new` returns has every fact that the arms keep. With
+   `Passed.machine`, `Passed.accepted`, `Driven.mapped` and `Launch.listed`,
+   the theorem `assembled` needs no other fact about the start. Beside `Passed`
+   the premises are:
+
+   - `Driven`: the driver runs this image, its queue has the marks of the run,
+     and the tables of routes, links and sprayed paths are those that the
+     validator accepted.
+   - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
+     and not ahead of a pending event, each packet of the port has a finish
+     tag, the clock counts each once in its class, and the packets wait in the
+     order of their tags. The text of `validate_scheduler_state` checks this,
+     and it is not extracted.
+   - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
+     and each flow has two classes below 8. The text of `validate_flows` and
+     `validate_packets_and_derive_delays` checks this, and it is not extracted.
+     Each static-priority queue passed `validate.sp.ordered`, which is extracted.
+     With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
+     is in the service order of its discipline, and that its class order
+     agrees with it.
+   - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
+     the ECN policy of each switch port is admitted, its link starts at the LP
+     of the port, no port has telemetry, and each PFC or credit monitor is one
+     of those for which the validator ran its lane check (`validate_owned_service_state`,
+     `validate_pfc` and `validate_credit`, which are not extracted). `away`
+     says that no monitor watches the link of its own port. The lane check
+     does not say this. The table of
+     channels is that of the image. With it `Passed.ported` proves the fact
+     `ported` about each port. A run with HPCC keeps `ported` as a premise.
+   - `one` and `placed`: no two senders have one flow, and each sender is at the
+     source of its flow. `Passed.single` and `Passed.placed`
+     ([StartArms.lean](StartArms.lean)) prove both from the results of
+     `validate.senders.sender_flow`.
+
+   **What the arms ask of the image.** [StartArms.lean](StartArms.lean) gives
+   premises of `Open` for this setting. `Launch.covered` gives the
+   declared channels for a run without spraying, from the walks of
+   `validate_packets_and_derive_delays` (`Walks`) and their use in
+   `validate_channels` (`Used`). `Passed.nonempty` and `Bound.controlled` use
+   `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
+   the flow agree on DCTCP. `validate_generators` checks this, and
+   `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
+   extracted. `Launch.tokens` and `Passed.steady`
+   give the timer tokens of the queue pairs. `Launch.rooted` gives the link
+   of each switch port from `Linking`.
+
+   **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
+   `Staging`, what the validator checks of a stage with a constant source:
+   a compute stage has one, and the source of a stage without a transport keeps
+   the delay of the channel between its two hosts. The text of
+   `validate_compute_stage`, `validate_notify_timer` and
+   `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
+   is, and with it `Launch.ways` proves the way of each notice. `made`, an
+   argument, says that a notice made in the run belongs to a stage of a
+   collective. `Staging.staffed` has the premise `tcpless`: no stage has a TCP
+   sender. The validator accepts such stages, so this limits the runs.
+
+   `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
+   each timer token of the image is a RoCE one, because its sender owns it.
+
    The byte counters, class orders, stage indices, spraying state and TCP
-   ledger that `new` derives belong to the private state. The theorem carries
-   the first three as they are and says nothing about their contents. For
-   `new_local`, the packets that `build_owned_lps` (`cpu.rs`) hands each LP
-   are an input.
+   ledger that `new` derives belong to the private state. `Starts` says that
+   the ledger is the return of `seed_image`, that each host's index is the
+   return of `HostStageSlot::build` for that host, and, for at most `2^30`
+   path choices, that the spraying state holds the image's choices.
+   [Restored.lean](Restored.lean) proves that each byte counter is the count of
+   its queue by `restore_queue`, and that each class order is the one that
+   `class_order` builds from its queue, which then starts with a paused class.
+   For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
+   hands each LP are an input.
+
+   **The facts of a run at its start.** [Opening.lean](Opening.lean) proves
+   `HostArm.Still` for the state that `new` returns (`Starts.still`): the
+   index finds the senders, the ledger is in order, no path was chosen for a
+   packet that needs none, and the counters of the senders and receivers
+   agree. The counters come from the validator
+   ([Counters.lean](Counters.lean)). [Slots.lean](Slots.lean) proves
+   `ExactStateOwnership`, and [Senders.lean](Senders.lean) proves that no two
+   senders have one flow and that a timer token is no data packet.
+
+   The checks are extracted, and their callers in `validate.rs` are not. So
+   these premises say that a caller ran the check and that it did not refuse:
+
+   - `Asked`: the counter checks of each sender. `validate_generators` skips
+     them for the timers of compute and notify stages. These are `Constant`
+     senders, for which `Asked` claims nothing. For a TCP sender `Asked` has
+     two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
+     `validate_for` checks them (positive sizes, the packet size of the
+     controller, the recovery points and the CUBIC windows), and that text is
+     not extracted. For a selective pair `Asked` names two checks of
+     `selective::validate_sender`: `state`, and `timeout` with the count of the
+     pair's timer events.
+   - `Heard`: the check of each RoCE receiver against the sender of its flow.
+     The validator refuses such a receiver if the sender is not RoCE without
+     selective repeat, or HPCC.
+   - `Sends` and `Tokened`: `sender_flow` for each sender, and the token check
+     with a packet of the image that has the token's id.
+   - `Moded`: `tcp::dctcp` for each TCP sender, with the flow of that sender.
+   - `Fit`: the check of each RoCE and HPCC packet against the sender of its
+     flow, `selective::packet` if the sender has a selective record.
+   - `Sequenced`: `tcp::sequences` for each TCP sender, with an iterator that
+     gives all packets of its flow. `validate_generators` refuses a TCP packet
+     without a TCP sender. So a TCP segment of the image ends within its flow,
+     and so does each recorded segment (`Starts.segments` in
+     [Segments.lean](Segments.lean)). For that the segment must not be empty:
+     `validate_packets_and_derive_delays` refuses `size_bytes == 0`, which is
+     the premise `full`.
+   - `unreleased`, a premise of `Starts.still`: a TCP sender whose stage is not
+     released is `Blocked` and has sent nothing. The compiler builds it so.
+     `tcp::unreleased` checks the counters but not yet the status `Blocked`, so
+     this one is a premise about the image and not about a check.
+   - `Stands`: `validate_payload_egress` for each held packet and
+     `validate_events` for each arrival. A PFC or credit frame of the image has
+     one arrival event, and `validate_events` refuses a completion of one.
+   - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
+     packet's route or its decoded path (`Way`).
+   - `Decodes`: `validate_live_packet_choices` decoded the choice of each
+     waiting packet of a sprayed flow.
+   - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
+     each table of HPCC telemetry records.
+   - `Asked` finds the selective record of a flow with the engine's
+     `find_sender_mut`, a scan. The validator uses `HostState::selective_sender`,
+     a binary search. Both find the same record because the validator requires
+     strictly ascending flows.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for
@@ -466,10 +629,15 @@ handler bodies remains open.
      once for all arms from the per-arm obligation `Issues`. Node ids must
      be below the number of nodes, which `validate::structure::node_ids`
      checks.
-   - `Lining`: at a switch queue with PFC, the class order in
+   - `Lining`: each switch queue is in the service order of its discipline
+     (`InOrder`, [SwitchOrder.lean](SwitchOrder.lean)): by priority under static
+     priority, and by finish tag under WFQ. With PFC, the class order in
      `switch_pfc_orders` lists the queued packets with their classes in
      queue order, and every queued packet has a flow with valid classes
-     ([PfcChoice.lean](PfcChoice.lean)). `Lining.step` proves this once for
+     (`Lines`, [PfcChoice.lean](PfcChoice.lean)). [SwitchOrdered.lean](SwitchOrdered.lean)
+     proves that a join, a start and a completion keep the service order, and that
+     the first packet that may leave is the choice of `SpSpec.select` or
+     `WfqSpec.winner` (`InOrder.served`). `Lining.step` proves `Lining` once for
      all arms from the per-arm obligation `LinedAt`. The extracted code has
      debug assertions on. It stops if a paused FIFO queue has no class
      order, where a release build scans the queue, and it compares each
@@ -508,8 +676,11 @@ handler bodies remains open.
      buffer and `take_timers_into` empties the timer buffer.
      [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
      `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
-     The condition `fits` on the size of a new packet is a parameter. No
-     proof here uses it yet. It is for the channel check of the validator.
+     The condition `fits` on a new packet is a parameter. No proof here
+     uses it yet. It is for the channel check of the validator. A packet
+     of the image does not owe it, because the validator takes such a
+     packet with the size that it has: `Stage.start` asks only that it
+     ends at a packet boundary (`given`).
      That check requires channels only on the routes of senders that can
      still send. So the run also keeps `Resting`: a sender that was
      `Finished` at admission stays `Finished`. The validator accepts that
@@ -521,15 +692,29 @@ handler bodies remains open.
      of the state are never changed: the image, the flow, the transport,
      the timer packet, the packet size and the total bytes of each sender
      (`fixedOf`), the flows with a selective record, the flow and the reply
-     size of each receiver, the table that finds a sender by its flow, and
+     size of each receiver, the table that finds a sender by its flow, the
+     stage records without their progress and release (`planned`), whether
+     the run has a table of path choices (`sprays`), and
      the lengths of the tables. The senders keep `Resting` and `Counted`: a
      sender that is done has all its data acknowledged, and a sender starts
-     each packet at a multiple of its packet size (`Edge`). The RoCE and
+     each packet at a multiple of its packet size (`Edge`). The next
+     packet of a RoCE or HPCC sender is never below the acknowledged
+     data, so a sender that is done sends nothing. A selective pair with
+     retries left has a timer if and only if data is in flight, and its
+     timeout is not 0 (`Timed`). A TCP sender keeps a
+     valid congestion controller (`TcpProof.Host.Valid`), and its kind is
+     in `fixedOf`. A TCP sender whose stage is not released waits and has
+     sent nothing (`Unreleased`). The RoCE and
      HPCC receivers keep the same for the byte that they expect
      (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
-     which it ends or that it acknowledges. The condition `fits` can ask
-     that this is a packet boundary of the flow (`Edged`). The table of sent
-     TCP segments keeps the order of the flows. A call that writes no sender
+     which it ends or that it acknowledges, and for a TCP segment the byte
+     at which it ends. For a packet of the image, this is a packet boundary
+     of the flow, or for TCP at most the last byte (`Edged`), and `fits`
+     can ask the same of a new one. The table of sent
+     TCP segments is in the order of the flows, and each recorded segment
+     has at least one byte and ends within its flow (`Segments`). The
+     calls that write the table prove this with `Segments.logs`; every
+     other call keeps the table. A call that writes no sender
      and no receiver proves all of it with one argument (`Quiet`), and a call
      that writes those of one host owes `Renewed`. The final
      theorem must supply `Still` for the initial state. The timeouts of
@@ -545,8 +730,10 @@ handler bodies remains open.
      that was not yet given out has no HPCC record (`blank`), and a pending
      event has a valid mark (`valid`).
 
-     Open, lane store-room: a call that stores a new packet needs a free
-     place in the packet store.
+     No arm needs a premise on the number of packets. An insertion into the
+     packet store that returned had room for the packet
+     (`StoreProof.shipped_enter_returned`), and an insertion into the
+     sprayer's choices too (`StoreProof.store_insert_room`).
 
      `chosen` is a value of its own because a sprayed packet is stored
      before its path is chosen: the injection chooses it. A finished packet
@@ -593,14 +780,16 @@ handler bodies remains open.
    The premises are:
 
    - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
-     It is one premise with one name for all nine arms. `Into.routes`
-     proves it for each arm from `Enters`: `dispatch_into` calls the
-     selected arm with a cleared buffer. `Takes` says the same of
-     `take_timers_into`, whose inner function `take_superseded_timers`
-     is extracted and proved (`Into.take`). The two methods share one
-     `impl`, which extracts only when all nine arms do. `Enters` and
-     `Takes` go away then. A run with Swift calls its own dispatcher,
-     which needs an `Enters` of its own.
+     It is one premise with one name for all nine arms.
+     [Routed.lean](Routed.lean) proves it for each of the nine arms from
+     the extracted `dispatch_selected` and from `Enters`: `dispatch_into`
+     clears the buffer and calls `dispatch_selected`. `Takes` says the
+     same of `take_timers_into`, whose inner function
+     `take_superseded_timers` is extracted and proved (`Into.take`). The
+     two methods share one `impl`, which also calls the dispatcher of
+     Swift. It extracts only when the handlers of Swift do. `Enters` and
+     `Takes` stay premises until then. A run with Swift needs an `Enters`
+     of its own.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -638,25 +827,53 @@ handler bodies remains open.
    - `Routes`: the outer dispatcher calls this arm. All arms have it.
    - `Wired`: a packet that leaves over a link of its route, or of the path
      that it was sprayed on, reaches the next LP of its course, and a
-     declared channel covers its size. [Wired.lean](Wired.lean) proves the parts on
+     declared channel covers each packet that the run has stored (`Known`).
+     `Assembly.wired` ([Open.lean](Open.lean)) derives it from the two parts
+     that follow.
+     [Wired.lean](Wired.lean) proves the parts on
      links, next LPs and courses (`Wiring.wired`) from the accepted tables.
      Two inputs remain (`Tabled.routes`, `Decoded`): `validate_flows`
-     accepted each route, and a sprayed packet has a decoded path. The
-     arm still uses its own older form of `Wired`, which also says that
-     every LP of the Rust image is declared.
+     accepted each route, and a sprayed packet has a decoded path that
+     starts at the source of its flow. The
+     arm also needs that every LP of the Rust image is declared.
      [Covered.lean](Covered.lean) proves the part on channels
      (`Wiring.covered`) for each packet whose hops the validator noted
      (`Noted`). For an initial packet `noted` gives this from the
      validator's walk of its route with its size. For a packet that the
      run creates, [Sizes.lean](Sizes.lean) proves the size from the
      function that builds it: constant, rate, DCQCN, TCP, RoCE, selective,
-     HPCC and Swift data, and their replies. An arm
-     still owes three facts about the run: a RoCE, HPCC or Swift packet starts
-     at a packet boundary, a segment that TCP repeats is not empty, and
-     the sender of a new data packet is not `Finished`, because the
-     validator asks for the channels of every other sender. `Sizes`
-     proves the last one for constant, rate and DCQCN sources, which
-     check their status, and `tcp_done` for new TCP segments. The
+     HPCC and Swift data, and their replies.
+     [Edges.lean](Edges.lean) connects this to the run. It defines the
+     condition on a new packet (`Fits`): data comes from a sender that was
+     not `Finished` at the start and has at least the size that the
+     validator used, a reply has the size of its receiver, a RoCE or
+     HPCC packet ends at a packet boundary, and a TCP segment ends within
+     its flow. It also proves that the shipped
+     functions for pacing, acknowledgments, timeouts and received data
+     keep the boundaries of the sender or receiver that they write
+     (`Keeps`, `Awaits`), and that a RoCE or HPCC
+     sender that is done has nothing to send (`Tally.busy`). An arm gets
+     `Fits` for its new packet with `fits_data` or `fits_reply`.
+     [Walks.lean](Walks.lean) proves `Covered` for each packet that the
+     run has stored (`covered_run`), from `Given` or `Fits` and the walks
+     of the validator (`Walks`). `Walks` is a premise, because
+     `validate_packets_and_derive_delays` is not extracted. It also asks
+     that each data or feedback packet of the image is live, and it is
+     for runs without spraying. A sprayed packet owes `Noted` itself
+     (`sprayed`). Still
+     owed: a packet of selective
+     retransmission starts below the end of the transfer (`inside` in
+     `selective_new`), and `Single`: a flow has one sender. The validator
+     refuses a second one (`validate_generators`), but this is not proved
+     yet. The validator asks for the reply channel of a sender that was
+     done at the start only if the image has data of the flow. For TCP
+     and DCQCN it now counts only live data, which is less than `Fits`
+     says. The course of a payload (`courseOf`) follows its kind: data
+     and feedback take the route or the sprayed path (`origin` says where
+     they start), a stage notice goes from the source of its flow to the
+     target (`notice`), a PFC or credit frame goes to the LP that sends on
+     the controlled link (`frame`), and a timer token goes nowhere
+     (`roads`). The
      closures that note a hop, and the last loop of `validate_channels`,
      are stated as contracts (`Notebook.Notes`, `Used`).
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
@@ -667,10 +884,18 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, fifteen kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Six are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying:
+   the kinds together. Fifteen are proved, on the shipped arm, for every host
+   and for runs with and without HPCC and spraying (TCP acknowledgments
+   only without spraying). The body `Answers` also states the effect on the timers of the sender's host
+   (`FeedbackTimerEffect`). A case proves it for each call, because it needs
+   facts about the state. So `Answers.protocol` holds for data and feedback.
+   [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
+   step of the whole arm: the packet and the state of the host choose its
+   kind, so the step is a function (`hostReplies_once`). `arrivals` makes the
+   arm from the cases, today without those of HPCC and of selective repeat. Its parameter `rest` is the step of the packets that
+   have no case yet, and `Leftover` is their case.
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.
@@ -680,6 +905,8 @@ handler bodies remains open.
    - *Plain data* (`plain_data`, [PlainArrival.lean](PlainArrival.lean)):
      data of a source without a transport, at a host that keeps no DCQCN
      receiver for its flow. The host counts the packet.
+     The case also covers data that has no branch in the run: Swift data, and
+     HPCC data in a run without HPCC.
    - *Plain feedback* (`plain_feedback`,
      [FeedbackArrival.lean](FeedbackArrival.lean)): the source of the flow
      counts it. If the host has no source of the flow, the host counts it.
@@ -695,55 +922,290 @@ handler bodies remains open.
      ACK or NACK, if there is one. The host keeps no selective receiver for
      the flow. The last two kinds share what an answer does to the host
      ([AnswerCase.lean](AnswerCase.lean)): its id is new, it joins the
-     queue, and it wakes the transmitter if the port is free. Not proved
-     yet for these two: that the state and the event fix the step, and that
-     it is the step of the protocol's specification.
-
+     queue, and it wakes the transmitter if the port is free.
+     [ReceiverLaws.lean](ReceiverLaws.lean) shows that the state and the
+     event fix both steps, and that they are those of the DCQCN and of the
+     RoCE specification (`dcqcn_data_spec`, `roce_data_spec`).
+   - *HPCC data* (`hpcc_data`, [HpccData.lean](HpccData.lean)): the receiver
+     runs the shipped `receive_data`. An answer takes the hops of the data
+     packet with it.
+   - *HPCC feedback* (`hpcc_feedback`, [HpccArrival.lean](HpccArrival.lean)):
+     the pair reacts with `scalar::hpcc::feedback` to the hops that the
+     packet brought. `brought_record` shows that these are the hops that
+     the run fixed for the packet.
+     [HpccLaws.lean](HpccLaws.lean) shows that the state and the event fix
+     both steps. `HpccReacts.spec` says that a pair with unacknowledged data
+     applies the controller of the HPCC specification. `hpcc_data_spec`
+     covers data that arrives in order.
+   - *Selective data* (`selective_data`, [SelectiveData.lean](SelectiveData.lean)):
+     RoCE data at a host that keeps a selective receiver for the flow. The
+     receiver runs the shipped `arrive` and `answer`. The answer is a
+     selective ACK.
+   - *Selective feedback* (`selective_feedback`,
+     [SelectiveArrival.lean](SelectiveArrival.lean)): a selective ACK or NACK.
+     The pair runs the shipped `feedback_ack` or `feedback_nack`, which
+     rewrites its two records ([SelectiveFeedback.lean](SelectiveFeedback.lean)).
+     The records of the other pairs stay (`records_kept`). With and without PFC and spraying.
+     [SelectiveLaws.lean](SelectiveLaws.lean) shows that the state and the
+     event fix both steps, and that they are those of the selective-repeat
+     specification: `selective_data_spec`, `selective_ack_spec` and
+     `selective_nack_spec`. A host without selective records only counts
+     such feedback, as it counts plain feedback (`tallied_feedback`).
    - *TCP data* (`tcp_data`, [TcpArrival.lean](TcpArrival.lean)): the receiver
      runs the shipped `receive` and answers with one ACK. DCTCP and
      per-packet spraying may be on or off. `Acknowledges.refines`
      ([TcpReply.lean](TcpReply.lean)) says that this is the receiver of the
      TCP specification, with its CE echo. It asks that the segment lies in
      the bytes of the flow and that the receiver is in the validator's
-     domain. The step keeps that domain.
+     domain. The step keeps that domain. `tcp_data_once`: the state and the
+     event fix the step.
+   - *TCP acknowledgments* (`tcp_ack`, [TcpAckArrival.lean](TcpAckArrival.lean)):
+     new and duplicate acknowledgments, fast retransmission, and the release
+     and the start of the sender's timer, with and without DCTCP, in runs without
+     per-packet spraying. The sender runs the shipped `feedback`, the
+     ledger drops the acknowledged segments, and `prepare` plans the segments
+     that the sender asks for. `Credits` ([TcpAckStep.lean](TcpAckStep.lean))
+     is this step, and `tcp_ack_once` says that the state and the event fix it.
+     `Credits.refines` ([TcpAckSpec.lean](TcpAckSpec.lean)) says that it is
+     the step of the TCP specification: the window, the recovery, the
+     retry, the new data and the timer. It assumes nothing about overflow, because a call that
+     returned did not overflow (`planned_spec`,
+     [TcpPrepared.lean](TcpPrepared.lean)). `tcp_ack` proves
+     `FeedbackTimerEffect` itself, so it has no premise `releases`. Its own
+     premises are:
+     - `OneSender`: a flow has one sender in the image. The validator checks it.
+     - `Controlled`: in the image, the congestion control of each TCP sender is
+       the one of its flow. The validator checks it (`validate.tcp.dctcp`). That
+       the sender stays in the validator's domain comes from `Counted`.
+     - `armed`: the model image reads the armed timers with `armedTimers`.
+     - `starts`: data starts at the host with its sender.
+     - `once`: the whole relation of the arm is a function. The final theorem
+       needs this as well.
 
-   **Not proved yet:** all other packets: data of HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames, credits and stage
-   messages. So `HandlesAt` does not hold yet for the arm. The premises are
+   - *Credit returns* (`credit_return`, [CreditArrival.lean](CreditArrival.lean)):
+     the credits go back to the counter of the link, the host wakes its
+     transmitter if the credits pay for the first packet, and the parked
+     pairs that can now send leave the parked sets and start again
+     ([Restart.lean](Restart.lean)). It holds for Go-back-N, selective and
+     HPCC pairs. [CreditLaws.lean](CreditLaws.lean) shows that the state
+     and the event fix the step (`credit_once`), and that the counter and
+     the wake-up are those of the credit specification (`credit_spec`),
+     without a further premise. Which pairs start again and how
+     (`Unparks.spec`, `restart_spec`) is proved for a host without
+     selective pairs, from a premise about the state before the call: each
+     parked position holds a Go-back-N pair that matches the
+     specification's view (`Senders`, `PairTable`). The run does not
+     supply it yet.
+
+   - *Pause and resume frames* (`pause_frame`,
+     [PauseArrival.lean](PauseArrival.lean)): the frame enters or leaves
+     the controller set of its class. When it releases the class, the host
+     wakes its transmitter for the first packet whose class is open, and
+     all pairs parked for the class start again. It holds for Go-back-N,
+     selective and HPCC pairs. In [PauseLaws.lean](PauseLaws.lean),
+     `pause_once` shows that the state and the event fix the step, and
+     `command_spec` and `ring_spec` show that the controller sets, the
+     release and the wake-up are those of the PFC specification.
+     `command_spec` takes two facts about the set of the frame's class
+     before the call, which the run does not supply yet: its members are in
+     ascending order (the extracted model of `BTreeSet` is a plain list),
+     and there is room for one more. `resume_spec` reads the restarts as
+     those of the specification, from the same premise about the parked
+     pairs as `restart_spec`.
+
+   - *Stage messages* (`stage_notice`, [StageArrival.lean](StageArrival.lean)):
+     the stages of the host that wait for the flow count the bytes, each
+     stage that is then ready starts, and the message ends. A start is a
+     compute timer, a stage message with its lead time, or a queue pair of
+     Go-back-N, selective RoCE or HPCC. A new packet waits for its timer, and
+     nothing joins the queue. The number of starts has no bound
+     (`Openings`, `launched`, [Releases.lean](Releases.lean)).
+     [StageLaws.lean](StageLaws.lean) relates the step to the stage
+     specification: the counters take one `StageSpec.advance` at each
+     stage that waits (`counted_spec`), a stage starts only with all its
+     inputs (`Opens.spec`), and a timer starts as `StageSpec.start`
+     says (`opened_spec`).
+     - *Limit:* the case (`Notifies`) covers hosts whose stages have no
+       TCP sender. The start of a TCP stage is not in `Openings`.
+     - *The index:* the case speaks of the stages that the index names for
+       the flow (`waiters`) and of the set of ready stages in the index.
+       [StageIndexed.lean](StageIndexed.lean) proves about each call alone
+       that the index agrees with the stage records (`StageIndexed`): the
+       index that a run starts with does (`built_indexed`), and a delivery,
+       a completion and the starts of an event keep it (`counted_indexed`,
+       `completed_indexed`, `Openings.indexed`). With it a message counts at
+       exactly the stages that list the flow among their inputs
+       (`counted_stage`), a search returns the first stage that can start
+       (`ready_first`), and none is left after the starts
+       (`Openings.exhausted`).
+       *Open:* the facts of a run (`Still`) do not carry the agreement, so
+       the case does not use it yet. `counted_stage` and `Tallies.stage` also
+       take as a premise that no stage lists a flow twice, which the
+       validator checks and no theorem here derives.
+     - `nodes`, `small`: the two images have the same number of nodes, and
+       each node id is below it. `sized`: a packet that the call makes fits.
+     - `starts`: data and stage messages start at the host that sends their
+       flow. `Mapped.opener` ([StageCourse.lean](StageCourse.lean)) gives it.
+     - `Tokens` and `OneSender`: facts about the image, as below. The case
+       does not take `Fits`, whose `unstaged` excludes all stages.
+
+   Runs with Swift are outside `Routes` for pause frames and credit
+   returns: their dispatcher calls `host_swift_resume_pfc` or
+   `host_swift_resume_credit` after this handler.
+
+   **Not proved yet:** all other packets, a stage message at a host with
+   a TCP stage, and data or feedback that finishes or advances a stage
+   (`unstaged`). So `HandlesAt` does not hold yet for the arm. The premises are
    `Routes`, `InRun`, `Listed`, and:
 
-   - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
-     not give. Two are about the image: the state tables have the lengths of
-     the model image's, and the token of a queue pair is not a data packet.
-     The third (`unstaged`) is a limit of these proofs: no flow of the run is
+   - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
+     not give. Four are about the image: the state tables have the lengths of
+     the model image's, the timer of a queue pair carries its token, for
+     RoCE and for HPCC, and no two senders of a host have the same flow.
+     The last one (`unstaged`) is a limit of these proofs: no flow of the run is
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
+   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns, pause
+     frames and stage messages: the timer of a queue pair carries its token
+     (`.rocePacingTimer`). A fact about the image, which the final theorem's
+     start must supply. `Fits` has it for RoCE pairs only.
    - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches
      has no selective record. A selective pair gets selective feedback, so
      no run of the engine is outside this, but the handler does not check it.
      `Counted` needs it: for a pair with a selective record that fact is
      about the record, which this handler does not write.
-   - `releases`, for RoCE feedback, plain feedback and CNPs: the call satisfies
-     `FeedbackTimerEffect`. This contains that the armed timers of the
-     LP are valid before the call (`senderTimersValid`), which no arm
-     proves yet. That the released timer is pending comes from
-     `InRun.released`.
+   - `once` and `armed`, for the kinds of feedback. `once` says that the
+     state and the event fix the step of the whole arm. Each kind has this
+     theorem already; the join of the kinds gives it for the arm. `armed`
+     says that the model image reads the armed timers of a host with
+     `armedTimers` ([Armed.lean](Armed.lean)). With both, the cases prove
+     `FeedbackTimerEffect` themselves (`feedback_effect`,
+     [TimerEffect.lean](TimerEffect.lean)): the reaction releases the timer
+     of its own flow or keeps it, it arms at most one new one, and it leaves
+     the timers of the other flows as they were.
+   - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
+     `selective_ack_spec` and `selective_nack_spec` need a valid pair
+     (`InDomain`). The run does not supply these yet.
    - `Reacts.spec` has the premises of `host_feedback_refines`, about the
      pair before the call. The run does not supply them yet.
    - `Bounded`, for RoCE feedback and RoCE data: a packet that `fits` starts
      and ends at packet boundaries of its flow. It becomes a part of the
      definition of `fits`.
-   - `AcksAtEdges` and `ReceivesAtEdges`: the shipped `qp::feedback` and
-     `roce::receive` keep packet boundaries. They are statements about these two
-     functions alone, and will be replaced by their proofs.
-   - `Rooms`, for the two kinds with an answer: an insertion into the packet
-     store, or into the sprayer's choices, that returned had room. The limit
-     of packets in the store proves it when it is merged.
-   - `Returns`, for the same two: three facts about the image. The node
+   - `Returns`, for the kinds with an answer and for TCP acknowledgments: three facts about the image. The node
      tables have the same length, each node id is a position in the table,
      and a feedback packet starts at the declared target of its flow.
-   - `sized`, for the same two: a packet with a new id `fits`.
+   - `sized`, for the kinds with an answer: a packet with a new id `fits`.
+     For TCP acknowledgments, and for the TCP timeout, `sized` is only about
+     the image: what meets `Edges.Fits` also `fits`. `Segments.fits` in
+     [TcpInside.lean](TcpInside.lean) gives `Edges.Fits` for each new segment.
+   - `roce_data_spec` needs a valid receiver before the call
+     (`validReceiverState`). The run does not supply this yet.
+
+   **The arm `host_packet_arrival`, in runs without spraying and without
+   Swift senders.** [ArrivalArm.lean](ArrivalArm.lean) proves `Arm`
+   (`arrival_arm`) for a packet that arrives at its own source.
+   The packet joins the queue of its host, the source makes its next
+   packets, and an idle transmitter wakes up. `Sources`
+   ([HostSource.lean](HostSource.lean)) states what the source does, in terms of the shipped
+   functions, for three kinds of packet:
+
+   - *A preloaded packet* (`preloaded`): the host has no generator for its
+     flow. The host only counts the packet.
+   - *A packet of a constant-rate source* (`constant`): the shipped
+     `source::constant` makes the next packet, if there is one, and its
+     later arrival.
+   - *The first segment of a TCP flow* (`tcp`): the shipped `tcp::initial`
+     charges the segment, `tcp::prepare` makes the other packets of the
+     window, and the sender's timer is armed if there is one.
+     [TcpCounts.lean](TcpCounts.lean) proves what this does to the
+     sender's counters.
+
+   Two kinds of run are **not covered**. With per-packet spraying the
+   handler also chooses a path for each new packet; the statement is
+   about the handler with `SPRAY = false`. A run with a Swift sender keeps its
+   hosts in another store, which `tabled` excludes. The premises that all arms
+   take are `Routes`, `InRun` and `Listed`. The others are:
+
+   - `tabled`: the hosts are in the table store. A new version of the arm
+     will use `attempted`, which holds for every form of the host store.
+   - `lone`: one host has the generators of a flow. The validator checks that
+     each sender is on the host that is the source of its flow. The
+     final theorem takes it from the accepted image.
+   - `filled`: the host and switch tables have the lengths of the model image's
+     tables. The final theorem takes it from the image and from `Still`, because no
+     call changes these lengths.
+   - `comes`: what an arriving packet is (`Comes`): it is stored, it has not
+     ended, it is data, its descriptor and CE bit are those that the run fixed,
+     and its course starts at this host. The final theorem takes most of it
+     from `InRun`.
+   - `full`: no data packet of a TCP flow is empty (`Edges.Nonempty`).
+     `Edges.nonempty` proves it for `Fits`, if no packet of the image is
+     empty. The validator refuses such an image.
+   - `made`: a packet with a new id has the identity that the run fixed for
+     that id. It is `InRun.made`; the final theorem passes it on.
+   - `starts`: the courses of two data packets of one flow start at the same
+     LP. The static rule for courses in [Wired.lean](Wired.lean) will prove it: a course of data
+     starts at the source of its flow.
+   - `sized`: a packet with a new id `fits`. It follows from the proved
+     sizes of what each source makes, once the packet boundaries are
+     proved for the shipped functions.
+   - `nodes` and `small`: the two node tables have the same length, and each
+     node id is a position in the table. Both are facts about the accepted
+     image.
+
+   **The arm `host_pacing_timer`, in runs without HPCC, Swift and
+   spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
+   `dispatch_host_pacing_timer`. The handler reads the packet of the timer
+   (`paced`), and the policy `Paces` names the shipped step for each packet:
+
+   - *A RoCE token* is the tick of a queue pair. Go-back-N, selective repeat,
+     HPCC and Swift have one function for it, `host_pair_timer`.
+     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for Go-back-N and selective
+     repeat. `PairTicks` states what the pair does: at most one new packet,
+     its next tick, and its retransmission timer.
+   - *A data packet* is the tick of the rate or DCQCN source that owns the
+     flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
+     the host, and the source makes its next packet if it has one
+     (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
+   - A data packet of a flow without a sender at this host changes nothing.
+   - *A data packet of a compute stage* is the end of the compute interval.
+     The packet ends, the stages of the host that wait for this flow count it,
+     and each stage that is then ready starts (`compute_ended`,
+     [StageDone.lean](StageDone.lean)).
+   - *A stage message* is the end of its lead time. The packet goes to the
+     host of the next stage over a channel of its own, and the stages here
+     take the same step (`notify_ended`). `StageTicks`
+     ([StageTurn.lean](StageTurn.lean)) is the policy of both ticks, and
+     `stage_turn` the proof. The stages start by the loop that an arriving
+     stage message uses (`Openings`).
+
+   `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
+   effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP
+   sender, as for an arriving stage message. Besides `Routes`,
+   `InRun`, `Listed` and the premises that the arrival has (`tabled`,
+   `filled`, `sized`, `nodes`, `small`), the arm takes:
+
+   - `tokens`: if a pending pacing timer carries the token of a queue pair,
+     the token is stored. For data and stage messages the run gives this
+     (`InRun.begins` and `InRun.carries`).
+   - `steady`: the timer of a queue pair carries its token (`Tokens`).
+     `Start.tokens` proves it from the validator's check.
+   - `staffed` (`Staffed`): no stage has a TCP sender, which is the limit
+     above, and the sender of a compute stage is a constant source. The
+     validator refuses any other.
+   - `ways` (`Ways`): the target of a stage message is another LP on its
+     course, the image declares a channel to it for stage messages, and the
+     delay of the channel is the lead time that the sender of the message
+     has. The validator checks this.
+     These three are facts about the image. No call changes the kind of a
+     sender, its token or its lead time (`fixedOf`), or the role of a stage.
+   - `alone`: a host has one sender for a flow. The validator checks it.
+   - `starts`: the course of a data packet contains the host that has the
+     sender of its flow.
+
+   No configuration in the repository has a rate source. The tick of a rate source is
+   covered by this proof and by unit tests.
 
    **The arm `switch_tx_ready`.** [SwitchPauseRound.lean](SwitchPauseRound.lean)
    proves `Arm` at every port without credits, with and without PFC, in runs
@@ -781,11 +1243,73 @@ handler bodies remains open.
 
    The invariant's `Good` is `Uncredited`: a port without credits. Each monitor
    of a PFC port has a declared control channel to the LP that sends on its
-   link (`Claimed`), and a port with DRR or WRR has no class order. **Not
-   proved yet:** ports with credits, and runs with HPCC.
+   link (`Claimed`), and a port with DRR or WRR has no class order. Ports with credits have their own theorem, `ported_arm`, below. **Not
+   proved yet:** runs with HPCC.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
+   The order of a queue is defined in [SwitchOrder.lean](SwitchOrder.lean).
+   [SwitchOrdered.lean](SwitchOrdered.lean) proves that a join, a start and a
+   completion keep it, and that the first packet that may leave is the choice of
+   `SpSpec.select` or `WfqSpec.winner` (`InOrder.served`). **Not yet used:** the
+   invariant of the arms does not contain the order.
+
+   **Ports with credits.** `ported_arm`
+   ([SwitchSelect.lean](SwitchSelect.lean)) is the same theorem for every
+   port in a run without HPCC: the five disciplines, each without link control,
+   with PFC and with credits. It contains `paused_arm`. At a port with credits
+   (`credited`):
+
+   - The discipline picks a packet as at a port without link control. The packet
+     leaves if the credits of the link out pay for it (`pays`, `affords`).
+     Otherwise the call only spends its token.
+   - A start takes the credits, removes the packet from the monitor of the link
+     over which it came, and may send one frame first that returns the freed
+     credits (`credits`, `returnOf`). The link is the first one of the packet's
+     route, or of its sprayed path, that leads to this LP (`cameOver`; `came`
+     proves that the shipped walk finds it). The body gives the units, the release and
+     the threshold for a return through the shipped `packet_units` and
+     `credit::release`, evaluated. The credit row proves what they do.
+
+   The premises are those of `paused_arm` and one more, `moded`: the run has a
+   spray table exactly if the arm runs with spraying. The credited handler asks the run
+   for it, and the other parts of the arm use their constant. The invariant's
+   `Good` is `Ported`, the same for all arms of a run. It says two things of a port. `Linked`:
+   `Uncredited`, or a port with credits in which each monitor has a declared
+   channel to the LP that sends on its link. `Firm`: the validator accepted the ECN
+   policy, there is no telemetry, and only a FIFO queue with PFC has a class
+   order. The start of the run owes it; the arms and the completion keep it.
+
+   **The arm `switch_remote_arrival`.** `remote_arm`
+   ([SwitchRemote.lean](SwitchRemote.lean)) proves `Arm` at every port, in runs
+   without HPCC and without per-packet spraying, for every packet kind that
+   visits a switch. The body is `landings`:
+
+   - Data or feedback joins the queue or is dropped, as `QueueSpec` decides with
+     tail drop or the ECN ramp. The place is that of the discipline: the end
+     for FIFO, DRR and WRR, `SpSpec.rank` for static priority, and the rank by
+     the stamped tag for WFQ. The byte counter grows by the packet
+     (`bare_touched`, [SwitchArrive.lean](SwitchArrive.lean)).
+   - With PFC the monitor of the incoming link may refuse the packet, and it
+     may send one pause frame before the ready event. At a FIFO port with a class
+     order the packet joins that too (`metered_touched`,
+     [SwitchPfcArrival.lean](SwitchPfcArrival.lean)).
+   - With credits the monitor owes the credits of the packet. An idle port
+     wakes for the packet that goes next, if the credits pay for it
+     (`credited_touched`, [SwitchCreditArrival.lean](SwitchCreditArrival.lean)).
+   - A pause or resume frame changes the paused classes of the port that it names
+     (`paused_took`, [SwitchPaused.lean](SwitchPaused.lean)), and a credit
+     return gives the credits back (`repaid_took`,
+     [SwitchRepaid.lean](SwitchRepaid.lean)). Both frames end here.
+
+   The body uses the shipped functions, evaluated, for the thresholds of PFC and
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
+   premises of its own. `classes`: both classes of a flow are below 8, which the
+   validator checks. `rooted`: in the image, the link out of a port with link
+   control starts at the LP of the port, which the validator checks too. No call
+   changes a link (`Still.switches`, [Facts.lean](Facts.lean)), so this holds in each
+   state (`Rooted.homed`). `roads`: a stage notice and a pacing token do not visit a switch
+   (`Wiring.roads` proves it). **Not proved yet:** HPCC and spraying.
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
@@ -804,8 +1328,13 @@ handler bodies remains open.
      run's result. They do not say that the parallel engines perform
      such rounds.
    - *F4* (`starts`) names the packet by `choice`, and it says only as much as
-     that choice does. The final theorem must fix it to the
-     specification of each discipline.
+     that choice does. At a switch the choice of the run (`Setting.port`) is the
+     specification's: `disciplined` ([SwitchSelect.lean](SwitchSelect.lean)).
+     Under static priority the packet that leaves is `SpSpec.select`, under WFQ
+     `WfqSpec.winner`, and under FIFO the oldest one, each among the packets whose
+     class is not paused. DRR and WRR use `RoundSpec.choose`. The proof uses that
+     each queue is in service order (`Lining`). At a host the choice is that
+     of `hostPort`.
    - *F5* (`reordered`): an order that keeps each cause before its effect,
      and the key order at each LP, can be executed and ends in the
      run's result. It has no premise about commutation.
@@ -816,14 +1345,27 @@ handler bodies remains open.
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
    shipped driver and `Lawful` for all arms together. All arms use one
-   invariant, one timer buffer and one `choice`. `host_tx_ready`,
-   `host_tx_complete` and `switch_tx_complete` are plugged in. The other six
-   are fields of `Open`. What remains besides them:
-   - *The driver:* `Enters` and `Takes`, and for each arm the shipped
-     function that it calls (`Routes`). They hold by definition once
-     `dispatch_selected` is extracted.
+   invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
+   `host_tx_ready`, `host_tx_complete`, `switch_tx_complete`,
+   `host_packet_arrival`, `host_retransmission_timeout` and
+   `host_remote_arrival` (`bodies`). The last three hold for the runs of
+   `First`. `Open` has a field for each of the other three arms, and the
+   premises that the six arms still have. `Remote`
+   ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
+   host. There `kinds` is the step of the packet kinds without a case, and
+   `left` is their case. What remains besides them:
+   - *The driver:* `Enters` and `Takes`. The shipped function that each
+     arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
-     `Wired`, and that no packet visits an LP twice.
+     that no packet visits an LP twice, and `Accepted`: the lengths of the
+     tables, and that a flow has one sender. `Mapped` ([Mapped.lean](Mapped.lean))
+     says that the course of each packet is `Wiring.courseOf` of the accepted
+     routes, and that each sender is at the source of its flow
+     (`validate.rs` refuses other images). From it follow the wiring of the
+     links, where data of a flow starts, and where an answer starts.
+   - *Arriving packets:* `Arriving` says that a pending arrival at a source
+     is data at the first LP of its course, and that a new packet has a size
+     that `fits`.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

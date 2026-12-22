@@ -31,7 +31,7 @@ structure Lent (x : Rust) (slot : Nat) (flow : event.FlowId) (position : Usize) 
   first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
   generator : s.generators.val[position.val]? = some g
   back : ∀ w, ∃ hs, back (.Ok (some (position, w))) = { x with hosts := hs } ∧
-    indices hs = indices x.hosts ∧ states hs = (states x.hosts).set slot (written s position w)
+    layout hs = layout x.hosts ∧ states hs = (states x.hosts).set slot (written s position w)
 
 theorem lent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {position : Usize} {v : scalar.SourceView}
@@ -70,9 +70,7 @@ theorem lent {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
   cases same source
   obtain ⟨generatorAt, generatorPut⟩ := taken generator
   refine ⟨s, i, g, ⟨at' ▸ E.state, at' ▸ E.index, first, generatorAt, fun w => ⟨_, rfl, ?_, ?_⟩⟩, rfl⟩
-  · rw [E.indexed]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
-    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  · exact E.kept _
   · rw [E.stored, at']
     have put : putGenerator w.generator = s.generators.set position w.generator :=
       alloc.vec.Vec.ext _ _ ((generatorPut w.generator).trans (by simp))

@@ -47,20 +47,23 @@ theorem sole {m n : NodeDescriptor} (owned : ExactStateOwnership image) (left : 
   obtain ⟨_, _, _, _, one⟩ := (owned.2 _ _).mp (owned.1 n right)
   exact (one m left same.1 same.2).trans (one n right rfl rfl).symm
 
+/-- **The run has stored the packet `p`**, in a state that it reaches. The premise on
+    channels is only about these packets: what the maker of a packet owes for it
+    (`Reads.fits`) is known once the packet is stored, and not before. -/
+def Known {H : Type} (reached : Reached H) (p : Nat) : Prop := ∃ x s, reached x s ∧ packets x p ≠ none
+
 /-- **What the validator checks of the routes.** A packet that leaves a node
     over a link of its route, or of the path `via` that it was sprayed on, reaches
-    the next LP of its course, and a declared channel covers its size. -/
+    the next LP of its course. A declared channel covers it, if it is `used`. -/
 structure Wired (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage)
-    (via : Paths) (course : Course) : Prop where
+    (via : Paths) (course : Course) (used : Nat → Prop) : Prop where
   nodes : ∀ n ∈ net.nodes.val, descriptor n ∈ image.nodes
   link : ∀ id l, linkOf net id = some l → TimeProof.link l ∈ image.links
   onward : ∀ {d : RustTime.image.PacketDescriptor} {egress : event.LinkId} {l : RustTime.image.LinkDescriptor}
-    {t : U64}, Agrees image d → pathVia net (via d.id) egress d = some (l, t) →
+    {t : U64}, Agrees image d → pathVia net (via d.id) egress d = some (l, t) → used d.id.val →
     (image.packetIdentity d.id.val).kind.deliveryLane = some .service →
     (∃ peer ∈ image.nodes, t.val = peer.id) ∧ Next course d.id.val l.source.val t.val ∧
-      ∃ minimum channel,
-        RustTime.image.RemoteChannel.for_packet_link_to l t minimum = ok (.Ok channel) ∧
-        TimeProof.serviceChannel channel ∈ image.channels ∧ minimum.val ≤ d.size_bytes.val
+      Declares image l t.val d.size_bytes.val
 
 /-- **A host port**: `serves` picks the packet, and a credited port pays for it.
     With HPCC, feedback takes its record to the next LP. `other` is the
@@ -259,7 +262,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostTxReady (step HPCC SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
       (Serves image (portOf HPCC fix other)) reached)
@@ -322,6 +325,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     refine ⟨listed.agrees (by rw [named]; exact identity), by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
     rw [chosen_decodes stored now decoded, named]
     simp only [via, pathsOf, fixed, Option.join_some]
+  have recorded : ∀ {payload : event.PayloadId} {e}, packets x payload.val = some e →
+      Known reached payload.val := fun stored => ⟨x, before, trace, by rw [stored]; simp⟩
   have single : ∀ R, (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue.Nodup := by
     intro R at3
     have := sound.copies _ mem
@@ -336,7 +341,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     intro R i payload e link via' t at3 waits stored named decoded path source
     obtain ⟨agrees, lane, path'⟩ := known at3 waits stored named
     obtain rfl := path' decoded
-    have onward := wired.onward agrees (onNet ▸ path) (by rw [named]; exact lane)
+    have onward := wired.onward agrees (onNet ▸ path) (by rw [named]; exact recorded stored)
+      (by rw [named]; exact lane)
     refine ⟨rfl, ?_⟩
     have next := onward.2.1
     rw [named, source, show n.id.val = id from owner'.trans owner.symm] at next
@@ -440,7 +446,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
         exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
           fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
-          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts, grows, keeps.copies, on, issued,
+          fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts,
+          fun c inside => ⟨fun came => absurd came (body.sourceless c inside), fun came => absurd came (body.untimed c inside)⟩, grows, keeps.copies, on, issued,
           on', issued'⟩
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step trivial,
@@ -448,7 +455,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
             (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
-            (fun p => .inl (congrFun T.content p)) alive) moves⟩
+            (fun p => .inl (congrFun T.content p)) alive fun c inside timer => body.untimed c inside timer.1) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
@@ -486,7 +493,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
           pathVia R.rest.net (via e.descriptor.id) R.rest.state.egress_link e.descriptor := by
       intro d flow kind'; simp only [pathVia, pathOf, onward, flow, kind']
     have here : e.descriptor.id.val = payload.val := by rw [named]
-    obtain ⟨peer, _, channel⟩ := wired.onward agrees (onNet ▸ path) (by rw [here]; exact lane)
+    obtain ⟨peer, _, channel⟩ := wired.onward agrees (onNet ▸ path) (by rw [here]; exact recorded stored)
+      (by rw [here]; exact lane)
     have ours : link.source = a.target := by rw [source]; exact UScalar.eq_of_val_eq owner'
     have linked : linkOf net R.rest.state.egress_link = some link := by
       rw [← onNet]; exact via_link path

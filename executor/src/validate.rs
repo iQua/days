@@ -19,6 +19,7 @@ mod qp;
 mod recursive;
 mod route;
 mod selective;
+mod senders;
 mod source;
 mod sp;
 pub(crate) mod spray;
@@ -875,7 +876,7 @@ fn validate_passes(
     // The image is immutable. Derive the executable residents once, in packet
     // order, and reuse the slice through the last capacity check that needs it.
     let resident_packets = executable_resident_packets(image, &flow_index);
-    let derived_delays = validate_packets_and_derive_delays(image, &flow_index, &resident_packets)?;
+    let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
     let (mut out_of_band_channels, pfc_ingresses, credit_ingresses) =
@@ -1035,47 +1036,9 @@ fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
 }
 
 fn validate_state_ownership(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut host_owners = vec![None; image.host_states.len()];
-    let mut switch_owners = vec![None; image.switch_states.len()];
-
-    for node in &image.nodes {
-        let (owners, arena_len) = match node.kind {
-            NodeKind::Host => (&mut host_owners, image.host_states.len()),
-            NodeKind::Switch => (&mut switch_owners, image.switch_states.len()),
-        };
-        let Ok(slot) = usize::try_from(node.state_slot) else {
-            return Err(invalid_state_slot(node, arena_len));
-        };
-        let Some(owner) = owners.get_mut(slot) else {
-            return Err(invalid_state_slot(node, arena_len));
-        };
-        if let Some(first) = owner {
-            return Err(ValidationError::new(format!(
-                "{:?} state slot {} is owned by both node {first:?} and node {:?}",
-                node.kind, node.state_slot, node.id
-            )));
-        }
-        *owner = Some(node.id);
-    }
-
-    if let Some(slot) = host_owners.iter().position(Option::is_none) {
-        return Err(ValidationError::new(format!(
-            "Host state slot {slot} has no owner node"
-        )));
-    }
-    if let Some(slot) = switch_owners.iter().position(Option::is_none) {
-        return Err(ValidationError::new(format!(
-            "Switch state slot {slot} has no owner node"
-        )));
-    }
-    Ok(())
-}
-
-fn invalid_state_slot(node: &NodeDescriptor, arena_len: usize) -> ValidationError {
-    ValidationError::new(format!(
-        "node {:?} has {:?} state slot {}, but the arena length is {arena_len}",
-        node.id, node.kind, node.state_slot
-    ))
+    let (hosts, switches) = (image.host_states.len(), image.switch_states.len());
+    structure::state_slots(&image.nodes, hosts, switches)
+        .map_err(|refusal| refusal.report(&image.nodes, hosts, switches))
 }
 
 fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
@@ -1232,7 +1195,7 @@ impl pfc::forecast::Transport for TransportFrames<'_> {
         self.cnp.contains(&id)
     }
     fn resident_roce(&self, id: crate::FlowId) -> bool {
-        resident_roce_data(self.image, self.index, id)
+        resident_data(self.image, self.index, id)
     }
     fn reply_size(&self, flow: &FlowDescriptor) -> u64 {
         roce_feedback_max_bytes(self.image, flow)
@@ -2986,29 +2949,26 @@ fn validate_generators(
                 claimed_ticks += usize::from(receiver.drain_armed);
             }
         }
-        let mut previous = None;
         for (index, generator) in staged_generators(state).enumerate() {
-            if previous.is_some_and(|flow| flow >= generator.flow) {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} generator {index} flow {:?} does not advance previous flow {:?}",
-                    owner.id,
-                    generator.flow,
-                    previous.expect("checked Some")
-                )));
-            }
-            previous = Some(generator.flow);
-            let flow = flow(image, generator.flow).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "host node {:?} generator {index} references unknown flow {:?}",
-                    owner.id, generator.flow
-                ))
-            })?;
-            if flow.source != owner.id {
-                return Err(ValidationError::new(format!(
-                    "host node {:?} owns generator for flow {:?}, but the flow source is {:?}",
-                    owner.id, flow.id, flow.source
-                )));
-            }
+            let flow = senders::sender_flow(&image.flows, owner.id, &state.generators, index)
+                .map_err(|refusal| {
+                    ValidationError::new(match refusal {
+                        senders::SenderRefusal::Order => format!(
+                            "host node {:?} generator {index} flow {:?} does not advance previous flow {:?}",
+                            owner.id,
+                            generator.flow,
+                            state.generators[index - 1].flow
+                        ),
+                        senders::SenderRefusal::Unknown => format!(
+                            "host node {:?} generator {index} references unknown flow {:?}",
+                            owner.id, generator.flow
+                        ),
+                        senders::SenderRefusal::Source(flow) => format!(
+                            "host node {:?} owns generator for flow {:?}, but the flow source is {:?}",
+                            owner.id, flow.id, flow.source
+                        ),
+                    })
+                })?;
             if let Some((first, ..)) = owners.insert(
                 flow.id,
                 (
@@ -3053,7 +3013,7 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                if tcp.rto_ns == 0 || tcp.active_timer.is_some_and(|timer| timer.rto_ns == 0) {
+                if !tcp::positive_timeouts(&tcp) {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP retransmission timeout must be positive",
                         flow.id
@@ -3110,41 +3070,9 @@ fn validate_generators(
                         )));
                     }
                 }
+                tcp::status(generator.next_emission.status, &tcp, remaining)
+                    .map_err(|what| ValidationError::new(format!("flow {:?} {what}", flow.id)))?;
                 match generator.next_emission.status {
-                    GeneratorStatus::Scheduled if remaining == 0 => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} has a scheduled emission after its TCP generator finished",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Scheduled if tcp.active_timer.is_some() => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Scheduled with an active retransmission timer",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Finished
-                        if remaining != 0
-                            || tcp.highest_ack != tcp.total_bytes
-                            || tcp.bytes_in_flight != 0 =>
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Finished before all bytes are acknowledged",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Finished if tcp.active_timer.is_some() => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator is Finished with an active retransmission timer",
-                            flow.id
-                        )));
-                    }
-                    GeneratorStatus::Stopped => {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} TCP generator cannot use the open-loop Stopped state",
-                            flow.id
-                        )));
-                    }
                     GeneratorStatus::Blocked
                         if generator.stage.is_some_and(|stage| !stage.activated) =>
                     {
@@ -3221,7 +3149,9 @@ fn validate_generators(
                             )));
                         }
                     }
-                    GeneratorStatus::Scheduled | GeneratorStatus::Finished => {}
+                    GeneratorStatus::Scheduled
+                    | GeneratorStatus::Finished
+                    | GeneratorStatus::Stopped => {}
                 }
                 if flow.reverse_route.is_empty() {
                     return Err(ValidationError::new(format!(
@@ -4995,21 +4925,8 @@ fn validate_blocked_tcp_timer(
     flow: crate::FlowId,
     tcp: crate::TcpGenerator,
 ) -> Result<(), ValidationError> {
-    let timer = tcp.active_timer.ok_or_else(|| {
-        ValidationError::new(format!(
-            "flow {flow:?} TCP generator is Blocked without an active retransmission timer"
-        ))
-    })?;
-    if tcp.bytes_in_flight == 0 {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP generator is Blocked without unacknowledged data"
-        )));
-    }
-    if timer.sequence != tcp.highest_ack || timer.generation != tcp.timer_generation {
-        return Err(ValidationError::new(format!(
-            "flow {flow:?} TCP active retransmission timer is inconsistent with sender state"
-        )));
-    }
+    let timer =
+        tcp::armed(&tcp).map_err(|what| ValidationError::new(format!("flow {flow:?} {what}")))?;
     // The timer attempt identifies its pending event. It can legitimately precede last_attempt:
     // later duplicate ACKs may fill the window without replacing the oldest active timer.
     let state_slot = node(image, owner)
@@ -5149,12 +5066,7 @@ fn least_packet_bytes(bytes: u64, size: u64) -> u64 {
 fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-    resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<DerivedChannelDelays, ValidationError> {
-    // A CE packet already admitted into the image can still create its CNP after the source has
-    // finished producing data.  Its reverse path is therefore live independently of generator
-    // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = live_cnp_flows(image, flow_index, resident_packets);
     let mut derived = DerivedChannelDelays {
         possible: BTreeMap::new(),
         required: BTreeSet::new(),
@@ -5318,7 +5230,9 @@ fn validate_packets_and_derive_delays(
     for state in &image.host_states {
         for generator in staged_generators(state) {
             let flow = flow(image, generator.flow).expect("generator validation established flow");
-            // Only a finished sender stays silent. Feedback can restart a stopped one.
+            // Only a finished sender stays silent. Feedback can restart a stopped one. The reply
+            // channels are required as long as the image has any data of the flow, also data that
+            // can no longer cause a reply: the proofs know only which packets the image has.
             let generator_can_emit = generator.next_emission.status != GeneratorStatus::Finished;
             let (packet_size_bytes, route, terminal) = match generator.kind {
                 FlowGeneratorKind::Constant(constant) => (
@@ -5328,7 +5242,7 @@ fn validate_packets_and_derive_delays(
                 ),
                 FlowGeneratorKind::Tcp(tcp) => {
                     let ack_can_be_emitted =
-                        generator_can_emit || live_tcp_data(image, flow_index, flow.id);
+                        generator_can_emit || resident_data(image, flow_index, flow.id);
                     derived.note_route(
                         image,
                         (&flow.reverse_route, flow.source),
@@ -5351,7 +5265,7 @@ fn validate_packets_and_derive_delays(
                 }
                 FlowGeneratorKind::Dcqcn(dcqcn) => {
                     let cnp_can_be_emitted =
-                        generator_can_emit || live_dcqcn_cnp_flows.contains(&flow.id);
+                        generator_can_emit || resident_data(image, flow_index, flow.id);
                     derived.note_route(
                         image,
                         (&flow.reverse_route, flow.source),
@@ -5374,7 +5288,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Roce(roce) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || roce.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -5392,7 +5306,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Swift(swift) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || swift.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -5410,7 +5324,7 @@ fn validate_packets_and_derive_delays(
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     let feedback_can_be_emitted = generator_can_emit
                         || hpcc_gen.snd_una < generator.bytes_emitted
-                        || resident_roce_data(image, flow_index, flow.id);
+                        || resident_data(image, flow_index, flow.id);
                     let feedback_size = roce_feedback_max_bytes(image, flow);
                     derived.note_route(
                         image,
@@ -6082,7 +5996,7 @@ fn drr_generator_frames(
             roce_future_data_max_bytes(roce),
             if active
                 || roce.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -6093,7 +6007,7 @@ fn drr_generator_frames(
             swift_future_data_max_bytes(swift),
             if active
                 || swift.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -6104,7 +6018,7 @@ fn drr_generator_frames(
             hpcc_future_data_max_bytes(hpcc_gen),
             if active
                 || hpcc_gen.snd_una < generator.bytes_emitted
-                || resident_roce_data(image, flow_index, flow.id)
+                || resident_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
             } else {
@@ -7257,15 +7171,13 @@ fn swift_receiver<'a>(
         .map(|index| &swift.receivers[index])
 }
 
-// A completed sender can still have retransmissions on the wire. Their
-// ACKs need the same reverse channels, DRR allowance and PFC headroom.
-fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
-    index.packets_for_flow(image, flow).any(|packet| {
-        matches!(
-            packet.kind,
-            PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_)
-        )
-    })
+// A completed sender can still have data on the wire. Its replies need the
+// same reverse channels, and for a queue pair the same DRR allowance and
+// PFC headroom.
+fn resident_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
+    index
+        .packets_for_flow(image, flow)
+        .any(|packet| packet.kind.is_data())
 }
 
 /// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK (no CNP).
@@ -7466,11 +7378,7 @@ fn validate_hpcc_generator(
     let Some(token_packet) = packet(image, token) else {
         return Err(invalid("is missing its HpccPacingTimer token packet"));
     };
-    if token_packet.flow != flow.id
-        || token_packet.size_bytes != 0
-        || token_packet.ecn_marked
-        || token_packet.kind != PacketKind::HpccPacingTimer
-    {
+    if !senders::timer_token(&generator, token_packet) {
         return Err(invalid("has an invalid HpccPacingTimer token packet"));
     }
     let total_ticks = pending_ticks_with_payload(pacing_counts, owner, token);
@@ -7692,51 +7600,35 @@ fn validate_hpcc_state(
     // 4. Validate every resident HPCC packet descriptor.
     for p in &image.initial_packets {
         match p.kind {
-            PacketKind::HpccData(header) => {
+            PacketKind::HpccData(_) | PacketKind::HpccAck(_) | PacketKind::HpccNack(_) => {
+                let data = p.kind.is_data();
                 let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
+                    let what = if data { "HpccData" } else { "HPCC feedback" };
                     ValidationError::new(format!(
-                        "HpccData packet {:?} belongs to non-HPCC flow {:?}",
+                        "{what} packet {:?} belongs to non-HPCC flow {:?}",
                         p.id, p.flow
                     ))
                 })?;
-                let payload = u64::from(header.payload_bytes);
-                let expected_payload = crate::hpcc::packet_payload_bytes(
-                    sender.pacer.mtu_bytes,
-                    sender.pacer.total_bytes,
-                    header.psn,
-                );
-                if payload == 0
-                    || header.psn >= sender.pacer.total_bytes
-                    || !header.psn.is_multiple_of(sender.pacer.mtu_bytes)
-                    || payload != expected_payload
-                    || payload.checked_add(sender.int_wire_bytes) != Some(p.size_bytes)
-                {
-                    return Err(ValidationError::new(format!(
-                        "HpccData packet {:?} of flow {:?} violates PSN/wire-size invariants",
-                        p.id, p.flow
-                    )));
-                }
-            }
-            PacketKind::HpccAck(header) | PacketKind::HpccNack(header) => {
-                let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "HPCC feedback packet {:?} belongs to non-HPCC flow {:?}",
-                        p.id, p.flow
-                    ))
+                hpcc::packet(p, &sender, || {
+                    let flow = flow(image, p.flow).expect("validated flow");
+                    roce_receiver(image, flow)
+                        .map(|receiver| (receiver.expected_psn, receiver.ack_size_bytes))
+                })
+                .map_err(|refusal| {
+                    ValidationError::new(match refusal {
+                        hpcc::PacketRefusal::Data => format!(
+                            "HpccData packet {:?} of flow {:?} violates PSN/wire-size invariants",
+                            p.id, p.flow
+                        ),
+                        hpcc::PacketRefusal::Reply => format!(
+                            "HPCC feedback packet {:?} of flow {:?} violates frontier/wire-size invariants",
+                            p.id, p.flow
+                        ),
+                        hpcc::PacketRefusal::NoReceiver => {
+                            format!("HPCC feedback packet {:?} has no receiver", p.id)
+                        }
+                    })
                 })?;
-                let f = flow(image, p.flow).expect("validated flow");
-                let receiver = roce_receiver(image, f).ok_or_else(|| {
-                    ValidationError::new(format!("HPCC feedback packet {:?} has no receiver", p.id))
-                })?;
-                if header.acknowledgment > receiver.expected_psn
-                    || p.size_bytes != receiver.ack_size_bytes
-                    || u64::from(header.acknowledged_bytes) > sender.pacer.mtu_bytes
-                {
-                    return Err(ValidationError::new(format!(
-                        "HPCC feedback packet {:?} of flow {:?} violates frontier/wire-size invariants",
-                        p.id, p.flow
-                    )));
-                }
             }
             PacketKind::HpccPacingTimer => {
                 let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
@@ -8662,23 +8554,18 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             unreachable!("rate, DCQCN, RoCE and collective generators return above")
         };
-        if generator.bytes_emitted > tcp.total_bytes || tcp.next_sequence > tcp.total_bytes {
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP emitted byte state exceeds total bytes {}",
-                generator.flow, tcp.total_bytes
-            )));
-        }
-        if generator.bytes_emitted != tcp.next_sequence {
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP emitted bytes {} do not match next sequence {}",
-                generator.flow, generator.bytes_emitted, tcp.next_sequence
-            )));
-        }
-        return Ok(tcp::remaining(
-            tcp.total_bytes,
-            tcp.next_sequence,
-            tcp.mss_bytes,
-        ));
+        return tcp::emitted(generator.bytes_emitted, &tcp).map_err(|error| {
+            ValidationError::new(match error {
+                tcp::EmittedRefusal::BeyondTotal => format!(
+                    "flow {:?} TCP emitted byte state exceeds total bytes {}",
+                    generator.flow, tcp.total_bytes
+                ),
+                tcp::EmittedRefusal::Sequence => format!(
+                    "flow {:?} TCP emitted bytes {} do not match next sequence {}",
+                    generator.flow, generator.bytes_emitted, tcp.next_sequence
+                ),
+            })
+        });
     };
     source::constant_remaining(generator.generator, constant)
         .map_err(|refusal| ValidationError::new(refusal.message(generator.flow)))

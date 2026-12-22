@@ -6,7 +6,7 @@ import Proof.Dispatch.Queues
 The protocol's part is a `Plan`, as in `Queues`: the new private state, the
 packets that join the queue (feedback, and what an acknowledgment releases), and
 the events to send. A call may also release one sender's timer. The protocol half
-of the arm is proved here once.
+of the arm is proved here once. `Replied` is the body without its effect on the timers.
 
 `TimerUpdateValid` is a premise of `Answers.effects`. The run supplies that the released
 timer is pending. -/
@@ -49,10 +49,17 @@ structure Answered (image : SimulationImage (family R)) (replies : Replies R) (h
   wires : rows.map Recorded.wire = emits a seq.val plan.ops
   result : r = answered image a mark seq.val p busy marks plan timer
 
-def Answers (image : SimulationImage (family R)) (replies : Replies R) : Body (family R) :=
+def Replied (image : SimulationImage (family R)) (replies : Replies R) : Body (family R) :=
   fun h n a mark input seq rows req r =>
     ∃ p q busy marks from' to' plan timer,
       Answered image replies h n a mark input seq rows req r p q busy marks from' to' plan timer
+
+/-- **The body of the arm.** The released timer is the one that the timers of the sender's
+    host call for. An arm proves this for each call, because it needs facts about the state:
+    one sender for each flow of the host, and a due time that was not reached. -/
+def Answers (image : SimulationImage (family R)) (replies : Replies R) : Body (family R) :=
+  fun h n a mark input seq rows req r => Replied image replies h n a mark input seq rows req r ∧
+    FeedbackTimerEffect image n (wire a mark) input r
 
 variable {image : SimulationImage (family R)} {replies : Replies R} {h : model.TransitionHandler}
   {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64} {rows : List Recorded}
@@ -73,7 +80,7 @@ theorem Answers.effects (call : Answers image replies h n a mark input seq rows 
     (machine : MachineState (family R))
     (timers : TimerUpdateValid image n (wire a mark) input r machine.pending) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
-  obtain ⟨p, q, busy, marks, from', to', plan, timer, call⟩ := call
+  obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := call
   obtain ⟨_, owner, host, _, remote, event, rfl, once, valid, _, _, joins, _, wires, rfl⟩ := call
   exact joins.effects owner host (by simp [remote]) once event valid rfl wires.symm rfl rfl machine timers
     (by simp [answered, queued])
@@ -82,7 +89,7 @@ theorem Answers.returned (call : Answers image replies h n a mark input seq rows
     ∃ blank last out, Returned (Answers image replies) n a mark input r
       ⟨h, seq, blank, rows, last, out, req⟩ := by
   have keep := call
-  obtain ⟨p, q, busy, marks, from', to', plan, timer, call⟩ := call
+  obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := call
   obtain ⟨last, out, batch⟩ := call.sent
   have resolved : model.resolve_transition (rustRole n.kind) a.kind = Result.ok (some h) := by
     refine (handler_iff ..).mpr ?_
@@ -97,7 +104,7 @@ theorem Answers.determinate
       replies k input a plan' timer' → plan = plan' ∧ timer = timer') :
     Determinate (Answers image replies) := by
   rintro h n a mark input seq rows rows' req req' r r'
-    ⟨p, q, busy, marks, _, _, plan, _, one⟩ ⟨p', q', busy', marks', _, _, plan', _, two⟩
+    ⟨⟨p, q, busy, marks, _, _, plan, _, one⟩, _⟩ ⟨⟨p', q', busy', marks', _, _, plan', _, two⟩, _⟩
   obtain ⟨rfl, rfl⟩ := once one.does two.does
   have same := one.read.symm.trans two.read
   simp only [RoleState.mk.injEq] at same
@@ -110,44 +117,32 @@ theorem Answers.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellF
     Laws image (Answers image replies) := by
   refine ⟨ids, oracle, ?_, ?_⟩
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩ c mem
-    obtain ⟨p, q, busy, marks, from', to', plan, timer, call⟩ := returned.called
+    obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := returned.called
     rw [call.result] at mem
     replace mem : c ∈ emits a seq.val plan.ops := mem
     rw [← call.wires] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
-    obtain ⟨aim, _, _⟩ := call.joins.children row inside
+    obtain ⟨aim, _, _⟩ := (call.joins.children row inside).here (by simp [call.remote])
     refine ⟨n, call.member, ?_, ?_⟩
     · change row.event.target.val = n.id; rw [aim, call.owner]
     · rw [call.host]
       trivial
   · rintro n e input r ⟨a, mark, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩
-    obtain ⟨p, q, busy, marks, from', to', plan, timer, call⟩ := returned.called
+    obtain ⟨⟨p, q, busy, marks, from', to', plan, timer, call⟩, _⟩ := returned.called
     rw [call.result]
     simp only [answered, queued, List.mem_map]
     refine ⟨?_, fun reference inside => ?_, by simp⟩
     · rintro _ ⟨p, _, rfl⟩; exact congrArg image.packetIdentity (oracle p).1.symm
     · rw [eq_ownedEventReference_of_mem inside]; exact congrArg image.packetIdentity (oracle _).1.symm
 
-/-- The arriving packet is not feedback, and no timer is released. Only feedback can
-    release a sender's timer. -/
-def Untimed (image : SimulationImage (family R)) (replies : Replies R) : Prop :=
-  ∀ {h n a mark input seq rows req r}, Answers image replies h n a mark input seq rows req r →
-    (image.packetIdentity a.payload.val).kind ≠ .feedback ∧ r.supersededTimer = none
-
-/-- **The protocol half of `Arm`**, for packets that are not feedback. For feedback the field
-    `timers` owes `FeedbackTimerEffect` in every state of the model. It needs that the armed
-    timers of the LP are valid before the call, which only a run gives. -/
-theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
-    (untimed : Untimed image replies) : Protocol image (Answers image replies) where
+/-- **The protocol half of `Arm`**, for data and for feedback. -/
+theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
+    Protocol image (Answers image replies) where
   laws := Answers.laws ids oracle
   emit := Answers.returned
   timers tr := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
-    obtain ⟨other, silent⟩ := untimed ret.called
-    unfold FeedbackTimerEffect
-    dsimp only
-    rw [if_neg (fun both => other both.2.2)]
-    exact silent
+    exact ret.called.2
   effects tr s _ _ _ update := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Answers.effects ret.called s update

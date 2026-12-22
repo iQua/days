@@ -163,7 +163,7 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
     (whole : x.local_node = none) (table : x.hosts = .Table t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
-    (inv : Inv x.packets) (small : size x + plan.packets.val.length ≤ 2 ^ 30)
+    (inv : Inv x.packets)
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
       ok (.Ok (), y, out)) :
     ∃ q ready pending seq rows,
@@ -179,7 +179,7 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
       ∀ row ∈ rows, row.event.target = parent.target ∧ row.marked = false ∧
         (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout) := by
   obtain ⟨w, leave, last⟩ := installed run
-  obtain ⟨q, sent, inv', order, distinct, absent, after⟩ := left _ whole table hostAt inv small leave
+  obtain ⟨q, sent, inv', order, distinct, absent, after⟩ := left _ whole table hostAt inv leave
   obtain ⟨packets, states, kept, set⟩ := sent
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=

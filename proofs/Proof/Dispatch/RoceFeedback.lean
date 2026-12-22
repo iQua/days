@@ -391,7 +391,7 @@ theorem complete_unstaged {x y : Rust} {node : image.NodeDescriptor} {ack : imag
     (run : scalar.host.TransitionState.complete_pair x node ack number origin bytes causes =
       ok (.Ok (), y, causes')) :
     causes' = causes ∧ ∃ hs, y = { x with hosts := hs } ∧ states hs = states x.hosts ∧
-      indices hs = indices x.hosts := by
+      layout hs = layout x.hosts := by
   unfold scalar.host.TransitionState.complete_pair at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
   unfold scalar.TransitionState.host_parts_mut at borrow
@@ -422,10 +422,7 @@ theorem complete_unstaged {x y : Rust} {node : image.NodeDescriptor} {ack : imag
     rw [E.stored]
     obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.state
     exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
-  have kept : indices (entry (some (s, i))) = indices x.hosts := by
-    rw [E.indexed]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
-    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  have kept : layout (entry (some (s, i))) = layout x.hosts := E.kept _
   cases o1 with
   | none =>
     cases same run
@@ -466,7 +463,7 @@ structure Feeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : i
   row : s' = { s with generators := s.generators.set position out.generator, pfc := out.pfc
                       next_origin_seq := cursor }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val s'
-  indices : indices y.hosts = indices x.hosts
+  indices : layout y.hosts = layout x.hosts
   switches : y.switch_states = x.switch_states ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧
     y.switch_pfc_orders = x.switch_pfc_orders
   whole : y.local_node = x.local_node
@@ -496,7 +493,7 @@ theorem roce_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
       Reacts node.id x.image.stop_time_ns cls packet header nack (unrecorded s.pfc) position g a
         { out with pfc := unrecorded out.pfc } ∧
       recordsOf out.pfc = recordsOf s.pfc ∧ (∃ r, Reacted g out.generator r out.sender header.acknowledgment.val) ∧
-      (∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧
+      (∃ hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
         states hs = (states x.hosts).set node.state_slot.val { s with
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
       scalar.qp.timers node.id a out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
@@ -641,7 +638,7 @@ theorem fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image
   -- The completion of a pair that is no stage changes only the shape of the host store.
   have last : children = kids ∧ ∃ hs', y = { x1 with
       hosts := hs', superseded_timers := ts, mechanism_transitions := v } ∧ states hs' = states hs ∧
-      indices hs' = indices hs := by
+      layout hs' = layout hs := by
     split at run
     · obtain ⟨causes, blank', run⟩ := bound run
       obtain ⟨n, _, run⟩ := bound run

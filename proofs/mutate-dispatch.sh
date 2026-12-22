@@ -105,6 +105,10 @@ mutate swift-ack-size executor/src/scalar/swift.rs Sizes.swift_answer \
 # The superseded timers move out of the state, not into it.
 mutate timers-taken executor/src/scalar.rs Into.take \
   '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''
+# The dispatcher passes the spraying of the run to the pacing timer.
+mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
+  '                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)' \
+  '                self.dispatch_host_pacing_timer::<HPCC, false>(node, parent, children)' ''
 # A Go-back-N timeout acts on an armed timer only.
 mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
   '        if !qp::live_timeout(generator, &roce, parent) {' \
@@ -136,3 +140,107 @@ mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
   '                fill: false,' '                fill: true,' ''
+# A DCTCP sender sees the CE echo. (A sender without DCTCP never reads it, so
+# dropping `DCTCP &` would change nothing.)
+mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \
+  '                ece: DCTCP & packet.ecn_marked,' '                ece: false,' 'Type mismatch'
+# Without DCTCP a receiver does not echo the CE bit.
+mutate tcp-data-echo executor/src/scalar/host.rs TcpData.tcp_received \
+  '                header.sent_time_ns,
+                DCTCP,' \
+  '                header.sent_time_ns,
+                true,' 'Type mismatch'
+# The timer that an ACK replaces is withdrawn.
+mutate timer-kept executor/src/scalar/host.rs RoceFeedback.fed \
+  '        self.supersede(node.id, settled.token, settled.superseded_ns);
+        pfc::host::publish(
+            self.observation_mode == ObservationMode::Full,
+            rows.controller,
+            rows.sender,
+            &mut self.mechanism_transitions,
+        );
+        if !settled.completed {' \
+  '        self.supersede(node.id, settled.token, None);
+        pfc::host::publish(
+            self.observation_mode == ObservationMode::Full,
+            rows.controller,
+            rows.sender,
+            &mut self.mechanism_transitions,
+        );
+        if !settled.completed {' \
+  'Tactic `rewrite` failed'
+# A host counts each data packet once.
+mutate data-twice executor/src/scalar/host.rs PlainArrival.counted \
+  '            .checked_add(1)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        Ok(ArrivalDisposition::Delivered)' \
+  '            .checked_add(2)
+            .ok_or(ExecutionError::CounterOverflow(node.id))?;
+        Ok(ArrivalDisposition::Delivered)' \
+  'invalid projection'
+# The timer that an HPCC ACK replaces is withdrawn.
+mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
+  '        self.supersede(node.id, settled.token, settled.superseded_ns);
+        if !settled.completed {' \
+  '        self.supersede(node.id, settled.token, None);
+        if !settled.completed {' \
+  'Tactic `rewrite` failed'
+# The timer that a selective ACK replaces is withdrawn.
+mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.unmarked \
+  '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
+  '        self.supersede(node.id, token, None);' \
+  'Tactic `rewrite` failed'
+# A CNP ends at the source.
+mutate cnp-kept executor/src/scalar/host.rs FeedbackArrival.cnp_does \
+  '                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
+            }
+        }
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)' \
+  '                    .push(crate::MechanismTransitionRecord::Dcqcn(row));
+            }
+        }
+        Ok(())' \
+  'Application type mismatch'
+# A CNP wakes a host only if no packet is in service.
+mutate cnp-wake executor/src/scalar/host.rs DcqcnData.dcqcn_does \
+  '                &mut state.sourced_packets,
+                state.in_service,
+                &mut state.tx_ready_pending,
+            )?
+        };
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        match cnp {' \
+  '                &mut state.sourced_packets,
+                None,
+                &mut state.tx_ready_pending,
+            )?
+        };
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        match cnp {' \
+  'Application type mismatch'
+# An ACK wakes a host only if no packet is in service.
+mutate reply-wake executor/src/scalar/host.rs RoceData.roce_data_does \
+  '                state.in_service.is_none(),
+                state.tx_ready_pending,
+            )?
+        };
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if self.observation_mode == ObservationMode::Full {
+            self.mechanism_transitions.push(record);' \
+  '                true,
+                state.tx_ready_pending,
+            )?
+        };
+        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        if self.observation_mode == ObservationMode::Full {
+            self.mechanism_transitions.push(record);' \
+  'Tactic `rewrite` failed'
+# A selective ACK wakes a host only if no packet is in service.
+mutate selective-wake executor/src/scalar/host.rs SelectiveData.selective_data_does \
+  '                state.in_service.is_none(),
+                state.tx_ready_pending,
+                full,' \
+  '                true,
+                state.tx_ready_pending,
+                full,' \
+  'Tactic `rewrite` failed'

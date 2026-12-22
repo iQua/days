@@ -7,7 +7,8 @@
 use std::fmt::Debug;
 
 use crate::{
-    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, event_phase, resolve_transition,
+    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, NodeKind, event_phase,
+    resolve_transition,
 };
 
 use super::ValidationError;
@@ -62,6 +63,105 @@ pub(super) fn node_ids(nodes: &[NodeDescriptor]) -> Result<(), IdRefusal> {
             return Err(IdRefusal::Mismatch(index));
         }
         index += 1;
+    }
+    Ok(())
+}
+
+/// The first node whose state slot is out of range or taken, or else a slot that no node names.
+pub(super) enum SlotRefusal {
+    OutOfRange(usize),
+    Taken { index: usize, first: NodeId },
+    Unowned { kind: NodeKind, slot: usize },
+}
+
+impl SlotRefusal {
+    pub(super) fn report(
+        self,
+        nodes: &[NodeDescriptor],
+        hosts: usize,
+        switches: usize,
+    ) -> ValidationError {
+        ValidationError::new(match self {
+            Self::OutOfRange(index) => {
+                let node = nodes[index];
+                let count = match node.kind {
+                    NodeKind::Host => hosts,
+                    NodeKind::Switch => switches,
+                };
+                format!(
+                    "node {:?} has {:?} state slot {}, but the arena length is {count}",
+                    node.id, node.kind, node.state_slot
+                )
+            }
+            Self::Taken { index, first } => {
+                let node = nodes[index];
+                format!(
+                    "{:?} state slot {} is owned by both node {first:?} and node {:?}",
+                    node.kind, node.state_slot, node.id
+                )
+            }
+            Self::Unowned { kind, slot } => format!("{kind:?} state slot {slot} has no owner node"),
+        })
+    }
+}
+
+/// Record that the node at `index` owns its slot.
+fn claim_slot(
+    owners: &mut [Option<NodeId>],
+    nodes: &[NodeDescriptor],
+    index: usize,
+) -> Result<(), SlotRefusal> {
+    let slot = nodes[index].state_slot as usize;
+    if slot >= owners.len() {
+        return Err(SlotRefusal::OutOfRange(index));
+    }
+    let owner = owners[slot];
+    if let Some(first) = owner {
+        return Err(SlotRefusal::Taken { index, first });
+    }
+    owners[slot] = Some(nodes[index].id);
+    Ok(())
+}
+
+/// The first slot without an owner.
+fn unowned_slot(owners: &[Option<NodeId>]) -> Option<usize> {
+    let mut slot = 0;
+    while slot < owners.len() {
+        if owners[slot].is_none() {
+            return Some(slot);
+        }
+        slot += 1;
+    }
+    None
+}
+
+/// Every slot of the two state arenas, of `hosts` and `switches` entries, has exactly one node.
+pub(super) fn state_slots(
+    nodes: &[NodeDescriptor],
+    hosts: usize,
+    switches: usize,
+) -> Result<(), SlotRefusal> {
+    let mut host_owners = vec![None; hosts];
+    let mut switch_owners = vec![None; switches];
+    let mut index = 0;
+    while index < nodes.len() {
+        match nodes[index].kind {
+            NodeKind::Host => claim_slot(&mut host_owners, nodes, index)?,
+            NodeKind::Switch => claim_slot(&mut switch_owners, nodes, index)?,
+        }
+        index += 1;
+    }
+    if let Some(slot) = unowned_slot(&host_owners) {
+        return Err(SlotRefusal::Unowned {
+            kind: NodeKind::Host,
+            slot,
+        });
+    }
+    if let Some(slot) = unowned_slot(&switch_owners) {
+        return Err(SlotRefusal::Unowned {
+            kind: NodeKind::Switch,
+            slot,
+        });
     }
     Ok(())
 }

@@ -17,9 +17,8 @@ open Model Completion
 
 variable {H : Type} {sentBits : SentBits} {hosts : Rust → List (Row H)} {x y : Rust}
 
-/-- `dispatch_into` clears its buffer and calls the arm. `dispatch_selected`
-    extracts only when all nine arms do, so until then this is a premise,
-    the same for each arm. -/
+/-- `dispatch_into` clears its buffer and calls the arm. `Routed.lean` proves
+    this for each arm from `Into.Enters`. -/
 def Routes {A Y : Type} (d : Driver A Rust Y) (arm : model.TransitionHandler)
     (step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)) : Prop :=
@@ -416,7 +415,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
           rcases came with came | came <;> rw [idle] at came <;> cases came
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
       refine ⟨body.travels course, fun p waits unused => ?_, fun c inside came => ?_, fun c inside timer => ?_, ?_,
-        by rw [read, ← written]; exact counts, body.keeps.copies, on, issued, on', issued'⟩
+        fun c inside => (by constructor <;> intro came <;> rw [(body.shape.2.2.2.2.2 c inside).1] at came <;> cases came), by rw [read, ← written]; exact counts, body.keeps.copies, on, issued, on', issued'⟩
       · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
       · have idle := (body.shape.2.2.2.2.2 c inside).1
         rcases came with came | came <;> rw [idle] at came <;> cases came
@@ -428,9 +427,12 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
         (stores still E.net E.quiet E.paths E.store E.same (by rw [read, ← written]; exact counts)
           (fun p waits => body.shape.2.1 ▸ waits) (fun _ _ _ => .inl (by rw [E.records]))
-          (fun p => .inl (congrFun E.content p)) fun c inside came => absurd came fun came => by
+          (fun p => .inl (congrFun E.content p)) (fun c inside came => absurd came fun came => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
-            rcases came with came | came <;> rw [idle] at came <;> cases came) moves⟩
+            rcases came with came | came <;> rw [idle] at came <;> cases came)
+          fun c inside timer => by
+            have idle := (body.shape.2.2.2.2.2 c inside).1
+            rw [timer.1] at idle; cases idle) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)

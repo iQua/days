@@ -1,4 +1,5 @@
 import Proof.PacketStore.Shipped2
+import Proof.Dispatch.Choices
 import Proof.Dispatch.HostState
 
 /-! # D1j specification: the state a run starts from
@@ -23,7 +24,7 @@ record of it.
 
 namespace DispatchProof.Start
 
-open Aeneas Aeneas.Std RustTime
+open Aeneas Aeneas.Std Result RustTime
 
 abbrev Image := image.SimulationImage
 abbrev State := scalar.TransitionState
@@ -83,6 +84,16 @@ def QueueCopy (a b : image.SwitchQueueState) : Prop :=
 def SwitchCopy (a b : image.SwitchState) : Prop :=
   b = { a with queues := b.queues } ∧ List.Forall₂ QueueCopy a.queues.val b.queues.val
 
+/-- The path choices that an image lists. The last one of a packet counts. -/
+def choices (l : List spray.SprayPacketChoice) : StoreSpec.Map scalar.SprayPacketEntry :=
+  l.foldl (fun m c => m.put c.payload.val ⟨c.payload, c.value⟩) StoreSpec.Map.empty
+
+/-- The spraying state at the start: the image's path choices, or nothing. -/
+def Sprayed (im : Image) (x : State) : Prop := match im.spray with
+  | none => x.spray = none
+  | some plan => ∃ runtime, x.spray = some runtime ∧ StoreProof.StoreInv Completion.choiceOf runtime.packets ∧
+      StoreProof.storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val
+
 /-- Nothing has run yet. -/
 structure Unused (x : State) : Prop where
   timers : x.superseded_timers.val = []
@@ -104,6 +115,16 @@ structure Loaded (im : Image) (mode : scalar.ObservationMode) (packets : List Pa
   resident : ∀ p ∈ sends, p ∈ packets.map (·.id)
   unused : Unused x
 
+/-- **How `derive_switch_queues` derives the byte counters and the class orders**: from the
+    packets of each queue. Without a queue that starts paused there is no class order. -/
+def Derived (x : State) : Prop :=
+  ∃ (owners : Slice (Option event.NodeId)) (bytes : alloc.vec.Vec (alloc.vec.Vec U64))
+    (paused : alloc.vec.Vec (Usize × Usize)),
+    scalar.switch_bytes x.packets owners x.switch_states.deref (alloc.vec.Vec.new (Usize × Usize)) =
+      ok (.Ok bytes, paused) ∧ alloc.vec.Vec.into_boxed_slice alloc.alloc.Global bytes = ok x.switch_queue_bytes ∧
+    (x.switch_pfc_orders = none ∨ ∃ map, x.switch_pfc_orders = some map ∧
+      scalar.class_orders x.image x.packets x.switch_states.deref paused.deref = ok (.Ok map))
+
 /-- **The Scalar engine's state over `im`.** -/
 structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop extends
     Loaded im mode (imported im) (hostSends im.host_states.val ++ switchSends im.switch_states.val)
@@ -111,7 +132,16 @@ structure Starts (im : Image) (mode : scalar.ObservationMode) (x : State) : Prop
   whole : x.local_node = none
   hosts : List.Forall₂ HostCopy im.host_states.val (HostArm.states x.hosts)
   indexed : (HostArm.indices x.hosts).length = (HostArm.states x.hosts).length
+  form : HostArm.Swiftless im → HostArm.tabled x.hosts = true
   switches : List.Forall₂ SwitchCopy im.switch_states.val x.switch_states.val
+  flagged : x.has_selective_roce = im.host_states.val.any (·.roce_selective.isSome)
+  ledger : tcp_ledger.seed_image im = ok (.Ok x.tcp_sent_segments)
+  /-- The index of each host is built from its own senders, receivers and stages. -/
+  built : ∀ (slot : Nat) i s, (HostArm.indices x.hosts)[slot]? = some i → (HostArm.states x.hosts)[slot]? = some s →
+    stage_index.HostStageSlot.build s im.stage_joins.deref = ok i
+  /-- The packet store is proved for at most 2^30 path choices. -/
+  sprayed : (∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) → Sprayed im x
+  derived : Derived x
 
 /-- **One CPU LP's state over `im`**: the role state its descriptor names, at
     slot zero, and the packets `resident` that its owner hands it. -/

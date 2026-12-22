@@ -467,11 +467,7 @@ theorem validate_sender_state_sound (gen : image.FlowGeneratorState) (s : image.
   | some token =>
     dsimp only at htim
     rw [bind_eq_ok_iff] at htim; obtain ⟨_, _, htim⟩ := htim
-    obtain ⟨_, htim⟩ := if_err_ok htim
-    rw [bind_eq_ok_iff] at htim; obtain ⟨_, _, htim⟩ := htim
     obtain ⟨_, htim⟩ := if_else_err_ok htim
-    obtain ⟨_, htim⟩ := if_err_ok htim
-    obtain ⟨_, htim⟩ := if_err_ok htim
     rw [bind_eq_ok_iff] at htim; obtain ⟨_, _, htim⟩ := htim
     obtain ⟨_, htim⟩ := if_err_ok htim
     have ⟨ht1, ht0, hrdl_ok, hrto_cnt⟩ :
