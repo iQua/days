@@ -36,6 +36,7 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
       Siblings im via siblings s1
   stands : Stands im via
   lanes : Lanes im
+  sends : Sends im
   claims : Claims im
   tables : Tabled im
   /-- The owner of an id has made it (`validate.pfc.reserve.origin`). -/

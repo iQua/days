@@ -98,7 +98,8 @@ theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p 
     (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
   intro h host g mem token is
   have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simpa [HostArm.tokenOf, HostArm.fixedOf, tokenOf, kind] using is
+    cases kind : g.kind <;> simp only [HostArm.tokenOf, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+      simpa [tokenOf, kind] using is
   exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1
 
@@ -196,7 +197,7 @@ theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     refine ⟨start.unused.timers, start.range h.toProjects owned, start.real p.one, ?_,
       h.sound owned p.one positions claims outside static.2.2.2.2.2.2.2.2.1 static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
       h.on_course owned p.one positions claims outside static.1, h.ticking owned p.one p.stands paced,
-      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing, stage⟩
+      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing paced, stage⟩
     intro r mem
     rw [start.rows] at mem
     exact ported r mem

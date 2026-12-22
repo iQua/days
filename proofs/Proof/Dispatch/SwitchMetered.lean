@@ -71,6 +71,32 @@ def Homed (net : RustTime.image.SimulationImage) (node : event.NodeId) (kept : K
   ∀ q, kept.queues = [q] → q.pfc.isSome = true →
     ∃ egress l, q.egress_link = some egress ∧ linkOf net egress = some l ∧ l.source = node
 
+/-- **In the image, the link out of each port with link control starts at the LP of the port.** -/
+def Rooted (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) : Prop :=
+  ∀ (id : event.NodeId) (slot : Nat) (s : RustTime.image.SwitchState), (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ image.nodes →
+    net.switch_states.val[slot]? = some s → ∀ q ∈ s.queues.val, q.pfc.isSome = true →
+      ∃ egress l, q.egress_link = some egress ∧ linkOf net egress = some l ∧ l.source = id
+
+/-- **It does so in each state of the run**, because no call changes a link. -/
+theorem Rooted.homed (rooted : Rooted image net) {bits : SentBits} {hosts : Rust → List (Row H)} {x : Rust}
+    (still : HostArm.Still net x) {id : event.NodeId} {slot : Nat} {R : Row Kept}
+    (mem : (⟨id.val, .switch, slot⟩ : NodeDescriptor) ∈ image.nodes)
+    (old : ((storage bits hosts).rows x .switch)[slot]? = some R) : Homed net id R.rest := by
+  intro q one control
+  have here : (HostArm.wires x.switch_states.val)[slot]? = (HostArm.wires net.switch_states.val)[slot]? := by
+    rw [still.switches]
+  have row : (HostArm.wires x.switch_states.val)[slot]? = some (HostArm.wiresOf R.rest.queues) := by
+    rw [HostArm.wires_rows bits hosts, List.getElem?_map]
+    exact congrArg (Option.map fun R : Row Kept => HostArm.wiresOf R.rest.queues) old
+  rw [row, HostArm.wires, List.getElem?_map] at here
+  obtain ⟨s, at', same⟩ := Option.map_eq_some_iff.mp here.symm
+  rw [one] at same
+  obtain ⟨q', own, eq⟩ := List.map_eq_singleton_iff.mp same
+  obtain ⟨link, on⟩ := Prod.mk.inj eq
+  obtain ⟨egress, l, out, look, source⟩ := rooted id slot s mem at' q' (by rw [own]; exact List.mem_singleton_self _)
+    (on.trans control)
+  exact ⟨egress, l, link.symm.trans out, look, source⟩
+
 /-- Every flow has two valid classes. -/
 def Classed (net : RustTime.image.SimulationImage) : Prop :=
   ∀ id f, flowOf net id = some f → f.priority.val < 8 ∧ f.feedback_priority.val < 8
