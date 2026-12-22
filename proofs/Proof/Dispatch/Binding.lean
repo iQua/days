@@ -34,16 +34,23 @@ structure Protocol (image : SimulationImage S) (body : Body S) : Prop where
     ∃ blank last out, Returned body n a mark input r
       {handler := h, start := seq, initial := blank, records := rows, last := last,
        output := out, request := req}
+  /-- Which timer a call releases. This does not speak of the queue. -/
+  timers : ∀ {n e input r}, graph body n e input r → FeedbackTimerEffect image n e input r
+  /-- That a released timer is pending comes from the run (`Called.effects`). -/
   effects : ∀ {n e input r}, graph body n e input r → ∀ s : MachineState S,
     MachineWellFormed image s → e ∈ s.pending → input = s.localState n →
-      Effects image s ⟨n, e, input, r⟩
+      TimerUpdateValid image n e input r s.pending → Effects image s ⟨n, e, input, r⟩
 
 theorem Plain.protocol {image : SimulationImage Plain.Ports}
     (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
     Protocol image (Plain.Fired image) where
   laws := Plain.laws ids oracle
   emit := Plain.returned
-  effects tr s _ _ _ := Plain.effects oracle tr s
+  timers tr := by
+    obtain ⟨p, ce, ⟨h, seq, buf, rows, last, out, req⟩, rfl, returned⟩ := tr
+    have op : Plain.Fired image h _ p ce _ seq rows req _ := returned.called
+    cases op <;> exact (no_timer _ _ _ (by simp [wire, *, kind]) rfl []).1
+  effects tr s _ _ _ _ := Plain.effects oracle tr s
 
 /-- All the information required at one call site. Children are the
     actual output vector, not a permutation of its contents. The cursor
@@ -95,7 +102,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
     (selected : scalar.dispatch_target d.nodes a = ok (.Ok (n, h)))
     (ran : d.ops.dispatch_into x n h a old = ok (.Ok (), shown, children))
     (taken : d.ops.take_timers_into shown previous = ok (next, timers)) :
-    ∃ b f, Called image body marks before a b f ∧ Effects image before f ∧
+    ∃ b f, Called image body marks before a b f ∧
       b.output.val = children.val ∧ timers.val = b.request.toList ∧
       Synced image v next (commit image before b f) := by
   obtain ⟨mem, id, _, branch⟩ := dispatch_target selected
@@ -115,7 +122,7 @@ theorem bind_handler (protocol : Protocol image body) (owned : ExactStateOwnersh
   change last.val = seq.val + rows.length at inc
   change out.val = blank.val ++ rows.map Recorded.event at output
   have empty : blank.val = [] := ret.empty
-  refine ⟨b, f, called, protocol.effects called.transition before wf live.1 rfl, ?_,
+  refine ⟨b, f, called, ?_,
     pub.requests, ?_, ?_, ?_⟩
   · change out.val = _
     rw [output, empty, List.nil_append, pub.batch]

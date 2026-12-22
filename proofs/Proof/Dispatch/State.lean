@@ -22,6 +22,20 @@ structure Effects (image : SimulationImage S) (before : MachineState S) (f : Fra
   wire : WireEffectsValid image f.node f.parent f.input f.result
   channels : RemoteChildrenCertified image f.node f.parent f.result
 
+/-- Only feedback releases a timer. So the event is not the timer itself. -/
+theorem feedback_only {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
+    {input : RoleState S n.kind} {r : TransitionResult S n.kind}
+    (update : FeedbackTimerEffect image n e input r) :
+    r.supersededTimer ≠ none → e.kind ≠ .retransmissionTimeout := by
+  intro some timer
+  exact some (by simpa [FeedbackTimerEffect, timer] using update)
+
+/-- An event that is not an arrival from a link releases no timer. -/
+theorem no_timer {image : SimulationImage S} {n : NodeDescriptor} (e : Event) (input : RoleState S n.kind)
+    (r : TransitionResult S n.kind) (plain : e.kind ≠ .remoteArrival) (none : r.supersededTimer = Option.none)
+    (pending : List Event) : TimerUpdateValid image n e input r pending := by
+  simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
+
 /-- Install the actual cursor from the producer. Packet-bearing children
     acquire holds at their targets, including the sending LP if local. -/
 def commit (image : SimulationImage S) (before : MachineState S) (b : Reply) (f : Frame S) :
