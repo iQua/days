@@ -38,3 +38,4 @@ validate::ports::check
 validate::monitors::pause
 validate::monitors::grants
 scalar::image_has_hpcc
+--include=core::option::_::as_deref
