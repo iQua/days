@@ -45,17 +45,27 @@ impl TransitionState<'_> {
             .map(|resident| resident.descriptor.kind);
         match token {
             Some(PacketKind::RocePacingTimer) => {
-                return if SELECTIVE {
+                if SELECTIVE {
                     self.host_roce_timeout_dispatch_selective(node, parent, children)
                 } else {
                     self.host_roce_timeout(node, parent, children)
-                };
+                }
             }
             Some(PacketKind::HpccPacingTimer) if HPCC => {
-                return self.host_hpcc_timeout(node, parent, children);
+                self.host_hpcc_timeout(node, parent, children)
             }
-            _ => {}
+            _ => self.host_tcp_timeout::<SPRAY>(node, parent, children),
         }
+    }
+
+    /// A TCP retransmission timer: the sender shrinks its window and sends the segment again.
+    #[inline(always)]
+    fn host_tcp_timeout<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         // The library model of `?` drops the borrow that `host_state_mut` returns.
         #[allow(clippy::question_mark)]
         let timed_out = match self.host_state_mut(node) {
