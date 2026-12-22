@@ -549,6 +549,8 @@ struct SourceView<'a> {
     sourced_packets: &'a mut u64,
     /// Egress pause state under host-link PFC, or `None`.
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
+    /// The host's selective-recovery state, or `None`.
+    selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
     port: HostPort<'a>,
 }
 
@@ -2279,19 +2281,6 @@ impl<'image> TransitionState<'image> {
     /// deadline cannot collide with the identity it replaced.
     pub(crate) fn take_superseded_timers(&mut self, sink: &mut Vec<SupersededTimer>) {
         sink.append(&mut self.superseded_timers);
-    }
-
-    /// An imported timeout can become the canonical owner on rearm. In that case
-    /// the later, newly emitted event inherits the import's residue status.
-    #[cfg(debug_assertions)]
-    fn imported_timeout(&self, event: Event) -> bool {
-        self.image.initial_events.iter().any(|initial| {
-            initial.kind == EventKind::RetransmissionTimeout
-                && initial.target == event.target
-                && initial.payload == event.payload
-                && initial.key.time_ns == event.key.time_ns
-                && initial.key <= event.key
-        })
     }
 
     pub(crate) fn install_packet(
@@ -4760,6 +4749,7 @@ fn source_view<'a>(
         next_payload_seq: &mut state.next_payload_seq,
         sourced_packets: &mut state.sourced_packets,
         pfc: &mut state.pfc,
+        selective: &mut state.roce_selective,
         port: HostPort {
             queue: &mut state.queue,
             packets,

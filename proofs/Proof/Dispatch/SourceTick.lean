@@ -238,7 +238,7 @@ theorem departs {look : Look} {parent : event.Event} {packet : image.PacketDescr
 def view (h : image.HostState) (g : image.FlowGeneratorState)
     (packets : packet_store.PacketStore scalar.ResidentPacket) : scalar.SourceView :=
   { generator := g, next_payload_seq := h.next_payload_seq, sourced_packets := h.sourced_packets
-    pfc := h.pfc
+    pfc := h.pfc, selective := h.roce_selective
     port := { queue := h.queue, packets := packets, in_service := h.in_service
               tx_ready_pending := h.tx_ready_pending, next_origin_seq := h.next_origin_seq } }
 
@@ -246,7 +246,8 @@ def view (h : image.HostState) (g : image.FlowGeneratorState)
 structure Stored (h h' : image.HostState) (position : Usize) (v : scalar.SourceView) : Prop where
   fields : ∃ generators, h' = { h with
     generators := generators, next_payload_seq := v.next_payload_seq
-    sourced_packets := v.sourced_packets, pfc := v.pfc, queue := v.port.queue
+    sourced_packets := v.sourced_packets, pfc := v.pfc, roce_selective := v.selective
+    queue := v.port.queue
     tx_ready_pending := v.port.tx_ready_pending, next_origin_seq := v.port.next_origin_seq }
   generators : h'.generators.val = h.generators.val.set position.val v.generator
 
@@ -328,7 +329,7 @@ theorem dcqcn_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.
       Departs look parent packet tick.emitted (next node.id tick.next)
         (view h g x.packets).port port before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
-                             pfc := h.pfc, port := port } ∧
+                             pfc := h.pfc, selective := h.roce_selective, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   unfold scalar.host.TransitionState.dcqcn_tick at run
   obtain ⟨r0, _, run⟩ := bound run
@@ -364,7 +365,8 @@ theorem dcqcn_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   rw [joined] at run
   cases same run
   obtain ⟨h', stored, moved⟩ := put
-    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc, port := port }
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc
+      selective := h.roce_selective, port := port }
   exact ⟨h, h', g, g', count, full, seq, sourced, port, hostAt, generatorAt, ticked, went, stored,
     moved⟩
 
@@ -391,7 +393,7 @@ theorem dcqcn_refines {x y : Rust} {node : image.NodeDescriptor} {parent : event
       Departs look parent packet tick.emitted (next node.id tick.next)
         (view h g x.packets).port port before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
-                             pfc := h.pfc, port := port } ∧
+                             pfc := h.pfc, selective := h.roce_selective, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   obtain ⟨h0, h', g0, g', count, full, seq, sourced, port, host0, generator0, ticked, went, stored,
     moved⟩ := dcqcn_ticked whole table owner reads run
@@ -421,7 +423,7 @@ theorem rate_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.E
       Departs look parent packet tick.emitted (next node.id tick.next)
         (view h g x.packets).port port before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
-                             pfc := h.pfc, port := port } ∧
+                             pfc := h.pfc, selective := h.roce_selective, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   unfold scalar.host.TransitionState.rate_tick at run
   obtain ⟨r0, _, run⟩ := bound run
@@ -456,7 +458,8 @@ theorem rate_ticked {x y : Rust} {node : image.NodeDescriptor} {parent : event.E
   rw [joined] at run
   cases same run
   obtain ⟨h', stored, moved⟩ := put
-    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc, port := port }
+    { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc
+      selective := h.roce_selective, port := port }
   exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, went, stored,
     moved⟩
 
@@ -582,7 +585,8 @@ def Sent (look : Look) (parent : event.Event) (flow : event.FlowId) (step : scal
 private def Tail
     (back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust)
     (position : Usize) (g : image.FlowGeneratorState) (seq sourced : U64)
-    (pfc : Option image.HostPfcState) (port : scalar.HostPort) (rows : scalar.host.RoceRows)
+    (pfc : Option image.HostPfcState) (selective : Option roce_selective.HostSelectiveRoceState)
+    (port : scalar.HostPort) (rows : scalar.host.RoceRows)
     (node : event.NodeId) (parent : event.Event) (flow : event.FlowId) (step : scalar.qp.Tick)
     (before : Children) :
     Result (core.result.Result (Option image.PacketDescriptor) scalar.ExecutionError × Rust ×
@@ -596,6 +600,7 @@ private def Tail
     | none =>
       ok (.Ok none, back (.Ok (some (position,
         { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+          selective := selective
           port := { port with next_origin_seq := cursor } }))), rows, mid)
     | some emission =>
       let data ← scalar.qp.data flow parent.key.time_ns emission
@@ -604,6 +609,7 @@ private def Tail
       let cf ← core.result.Result.Insts.CoreOpsTry.branch r
       let y := back (.Ok (some (position,
         { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+          selective := selective
           port := { after with packets := port.packets, in_service := port.in_service } })))
       match cf with
       | .Continue _ => ok (.Ok (some data), y, rows, out)
@@ -616,21 +622,23 @@ private def Tail
       (Option image.PacketDescriptor) (core.convert.FromSame scalar.ExecutionError) residual
     ok (r, back (.Ok (some (position,
       { generator := g, next_payload_seq := seq, sourced_packets := sourced, pfc := pfc
+        selective := selective
         port := { port with next_origin_seq := cursor } }))), rows, mid)
 
 private theorem tailed {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : image.HostState}
     {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
     {position : Usize} {g : image.FlowGeneratorState} {seq sourced : U64}
-    {pfc : Option image.HostPfcState} {port : scalar.HostPort} {rows rows' : scalar.host.RoceRows}
+    {pfc : Option image.HostPfcState} {selective : Option roce_selective.HostSelectiveRoceState}
+    {port : scalar.HostPort} {rows rows' : scalar.host.RoceRows}
     {node : event.NodeId} {parent : event.Event} {flow : event.FlowId} {step : scalar.qp.Tick}
     {before out : Children} {sent : Option image.PacketDescriptor} {look : Look}
     (owner : node = parent.target) (reads : SourceProof.Reads port.packets look)
     (put : ∀ w, ∃ h', Stored h h' position w ∧ Rehosted x (back (.Ok (some (position, w)))) t slot h')
-    (run : Tail back position g seq sourced pfc port rows node parent flow step before =
+    (run : Tail back position g seq sourced pfc selective port rows node parent flow step before =
       ok (.Ok sent, y, rows', out)) :
     ∃ h', Rehosted x y t slot h' ∧ ∃ after, Sent look parent flow step sent port after before out ∧
       Stored h h' position { generator := g, next_payload_seq := seq, sourced_packets := sourced
-                             pfc := pfc, port := after } := by
+                             pfc := pfc, selective := selective, port := after } := by
   subst owner
   unfold Tail at run
   obtain ⟨⟨r, cursor, mid⟩, timers, run⟩ := bound run
@@ -645,7 +653,7 @@ private theorem tailed {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : im
     simp only [emission] at run
     cases same run
     obtain ⟨h', stored, moved⟩ := put { generator := g, next_payload_seq := seq
-                                        sourced_packets := sourced, pfc := pfc
+                                        sourced_packets := sourced, pfc := pfc, selective := selective
                                         port := { port with next_origin_seq := cursor } }
     exact ⟨h', moved, _, ⟨cursor, _, timers, by simp [emission]⟩, stored⟩
   | some e =>
@@ -667,7 +675,8 @@ private theorem tailed {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : im
     rw [joined] at run
     cases same run
     obtain ⟨h', stored, moved⟩ := put { generator := g, next_payload_seq := seq
-                                        sourced_packets := sourced, pfc := pfc, port := after }
+                                        sourced_packets := sourced, pfc := pfc
+                                        selective := selective, port := after }
     refine ⟨h', moved, _, ⟨cursor, mid, timers, ?_⟩, stored⟩
     simp only [emission]
     exact ⟨_, made, rfl, went⟩
@@ -701,7 +710,8 @@ theorem roce_ticked {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {pa
               ok (.Ok step, g2, roce', seq, sourced) ∧
             Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
             Stored h h' position { generator := g2, next_payload_seq := seq
-                                   sourced_packets := sourced, pfc := pfc, port := port })) := by
+                                   sourced_packets := sourced, pfc := pfc
+                                   selective := h.roce_selective, port := port })) := by
   unfold scalar.host.TransitionState.roce_tick at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨count, _, run⟩ := bound run
@@ -758,17 +768,19 @@ theorem roce_ticked {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {pa
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     -- After the optional trace row both branches send the timers, then the packet.
     have tail : ∀ {rows1 : scalar.host.RoceRows},
-        Tail back position g2 seq sourced pfc (view h g x.packets).port rows1 node.id parent
+        Tail back position g2 seq sourced pfc h.roce_selective (view h g x.packets).port rows1 node.id parent
           packet.flow step before = ok (.Ok sent, y, rows', out) →
         ∃ h', Rehosted x y t node.state_slot.val h' ∧ ∃ port,
           Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
           Stored h h' position { generator := g2, next_payload_seq := seq
-                                 sourced_packets := sourced, pfc := pfc, port := port } :=
+                                 sourced_packets := sourced, pfc := pfc
+                                   selective := h.roce_selective, port := port } :=
       fun run => tailed owner reads put run
     have done : ∃ h', Rehosted x y t node.state_slot.val h' ∧ ∃ port,
         Sent look parent packet.flow step sent (view h g x.packets).port port before out ∧
         Stored h h' position { generator := g2, next_payload_seq := seq
-                               sourced_packets := sourced, pfc := pfc, port := port } := by
+                               sourced_packets := sourced, pfc := pfc
+                                   selective := h.roce_selective, port := port } := by
       cases snap with
       | none => exact tail run
       | some old =>
