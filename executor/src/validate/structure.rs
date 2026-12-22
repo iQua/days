@@ -1,4 +1,4 @@
-//! Structural checks on the node table, the link table and the initial event headers.
+//! Structural checks on the node, link and flow tables and the initial event headers.
 //!
 //! These run over plain slices and return typed refusals, so the Dispatch
 //! admission proof extracts them (`proofs/Proof/Time/roots.d/{D1f,D1m}`). The
@@ -6,7 +6,9 @@
 
 use std::fmt::Debug;
 
-use crate::{Event, LinkDescriptor, NodeDescriptor, NodeId, event_phase, resolve_transition};
+use crate::{
+    Event, FlowDescriptor, LinkDescriptor, NodeDescriptor, NodeId, event_phase, resolve_transition,
+};
 
 use super::ValidationError;
 
@@ -70,6 +72,26 @@ pub(super) fn link_ids(links: &[LinkDescriptor]) -> Result<(), IdRefusal> {
     let mut index = 0;
     while index < links.len() {
         let id = links[index].id.0;
+        if id < index as u64 {
+            return Err(IdRefusal::Duplicate(index));
+        }
+        if id >= count {
+            return Err(IdRefusal::OutOfRange(index));
+        }
+        if id != index as u64 {
+            return Err(IdRefusal::Mismatch(index));
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// Every flow's ID equals its position, checked as in [`node_ids`].
+pub(super) fn flow_ids(flows: &[FlowDescriptor]) -> Result<(), IdRefusal> {
+    let count = flows.len() as u64;
+    let mut index = 0;
+    while index < flows.len() {
+        let id = flows[index].id.0;
         if id < index as u64 {
             return Err(IdRefusal::Duplicate(index));
         }
