@@ -120,7 +120,8 @@ What the proof establishes, and what it does not:
   their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
   prove that two schedules of the modelled transition relation agree. They do not prove that the
   Rust handlers implement that relation. The correspondence is recorded transition by
-  transition as Rust source citations in the Lean comments, and it is not proved. The byte-identity
+  transition as Rust source citations in the Lean comments, and it is proved only for the Scalar
+  handlers that `proofs/Proof/Dispatch` covers. The byte-identity
   tests compare each backend with Scalar, and the LeanGuard certificates check Scalar traces
   against separate protocol semantics; neither compares the Rust handlers with this model.
 - **The compared result is a projection.** It covers each LP's modelled state, its descriptor

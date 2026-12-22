@@ -58,7 +58,7 @@ handler bodies remains open.
   sequence numbers and successful departure are required. Its private
   state is just the wake flag and departure count. The cursor and
   routing choices come from the caller. This partial relation alone
-  does not give determinism or reachable progress for F1–F5.
+  does not give the determinism that F1–F5 need.
 - [Requests.lean](Requests.lean) uses the TCP, Stage and Credit
   results on actual emission paths. TCP issue on an empty vector
   emits an optional later timeout then an optional same-time wake
