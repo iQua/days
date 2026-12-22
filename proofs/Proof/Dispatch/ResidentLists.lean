@@ -5,8 +5,7 @@ import Proof.Dispatch.RunImage
 
 /-! # The two lists of packets at a cut
 
-`mem_gathered` says which packets the model lists at a cut (`gatherResidents`), if no TCP transmission waits for its
-wakeup: the packets that a queue, a link, a timer or a pin holds, and then the sent TCP segments. `named_spread`
+`mem_gathered` says which packets the model lists at a cut (`gatherResidents`): the packets that a queue, a link, a timer or a pin holds, and then the sent TCP segments. `named_spread`
 says that the sent segments of the hosts, one host after the other, and the table of the engine give the same
 segment for each id. -/
 
@@ -62,20 +61,13 @@ theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (
       (if Kept net pending stored held d.id then
           some ((net.packetIdentity d.id).toDescriptor ((bits net pending marked).contains d.id))
         else ((segments.map (·.packet)).find? fun p => p.id = d.id).map (·.toDescriptor false)) = some d := by
-  have ready : tcpReadyTokens net pending = [] := by
-    unfold tcpReadyTokens
-    refine List.filterMap_eq_nil_iff.mpr fun e _ => ?_
-    by_cases is : e.kind = .txReady <;> simp [attempts, is, guard, failure]
   let live := (stored.filter fun p =>
       (held ++ (pending.filter fun e => e.kind == .packetArrival || e.kind == .remoteArrival).map Event.payload).contains p.id ||
         ((net.tcpAttempt p.id).isNone && ((pending.filter fun e => e.kind == .pacingTimer).map Event.payload).contains p.id)) ++
     (pins net).map net.packetIdentity
   have list : gatherResidents net pending stored held marked segments = canonicalizeDescriptors
       (live.map (fun p => p.toDescriptor ((bits net pending marked).contains p.id)) ++
-        (segments.map (·.packet)).map fun p => p.toDescriptor false) := by
-    unfold gatherResidents residentDescriptors
-    simp only [ready, List.map_nil, List.nil_append]
-    rfl
+        (segments.map (·.packet)).map fun p => p.toDescriptor false) := rfl
   have same : ∀ p ∈ live, p = net.packetIdentity p.id := by
     intro p mem
     rcases List.mem_append.mp mem with mem | mem

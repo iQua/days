@@ -926,75 +926,11 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hi
     exact ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl, by simp [hm]⟩
 
-/-- Scalar exports a TCP wakeup descriptor only for an imported ID with its
-sender present. The event itself need not have been imported. A readback pin
-represents a surviving wakeup, never a physical wire placement
-(`tcp_ready_token`, `TcpReadyTokens::finish` and `resumable_packets` in
-`executor/src/scalar.rs`). -/
-def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List PacketIdentity :=
-  pending.filterMap fun e => do
-    guard (e.kind == .txReady)
-    let attempt ← image.tcpAttempt e.payload
-    let p := image.packetIdentity e.payload
-    guard (attempt.imported && p.kind == .data && (image.tcpMss p.flow).isSome)
-    return p
-
-/-- All controls for one (flow, sequence) use one length at the cut.
-A live attempt wins. Otherwise the sender's first unacknowledged segment
-and any intervening wire predecessor determine whether to keep the original
-length or the first acknowledged byte (`TcpReadyTokens::finish` in
-`executor/src/scalar.rs`). -/
-def tcpReadyBytes (image : SimulationImage State) (ready : List PacketIdentity)
-    (wire : List PayloadId) (segments : List TcpSegment) (flow : FlowId) (start : Nat) : Nat :=
-  let sameStart := fun (p : PacketIdentity) =>
-    p.flow == flow && (image.tcpAttempt p.id).any (fun a => a.sequence == start)
-  match (wire.map image.packetIdentity).find? sameStart with
-  | some live => live.sizeBytes
-  | none =>
-    let head := (segments.filter fun s => s.packet.flow == flow).foldl
-      (fun (best : Option TcpSegment) next =>
-        if best.all (fun old => next.sequence < old.sequence) then some next else best) none
-    match head, ready.find? sameStart with
-    | some first, some token =>
-      let acknowledged := first.sequence - start
-      let bytes := token.sizeBytes
-      let later := wire.any fun id =>
-        (image.packetIdentity id).flow == flow && (image.tcpAttempt id).any
-          (fun a => start < a.sequence && a.sequence < first.sequence)
-      if acknowledged = 0 ∨ bytes = acknowledged + first.packet.sizeBytes ∨
-          (acknowledged < min bytes ((image.tcpMss flow).getD 0) ∧ later = true) then bytes
-      else 1
-    | _, _ => 1
-
-def residentIdentity (image : SimulationImage State) (ready : List PacketIdentity)
-    (wire : List PayloadId) (segments : List TcpSegment) (packet : PacketIdentity) :
-    PacketIdentity :=
-  match image.tcpAttempt packet.id with
-  | none => packet
-  | some a =>
-    { packet with sizeBytes := tcpReadyBytes image ready wire segments packet.flow a.sequence }
-
-@[simp] theorem residentIdentity_id (image : SimulationImage State) (ready : List PacketIdentity)
-    (wire : List PayloadId) (segments : List TcpSegment) (packet : PacketIdentity) :
-    (residentIdentity image ready wire segments packet).id = packet.id := by
-  unfold residentIdentity
-  split <;> rfl
-
-/-- All surviving wakeups at one flow and sequence use the same readback
-length, even across distinct IDs. -/
-theorem residentIdentity_same_length (image : SimulationImage State)
-    (ready : List PacketIdentity) (wire : List PayloadId) (segments : List TcpSegment)
-    {left right : PacketIdentity} {a b : TcpAttempt}
-    (hl : image.tcpAttempt left.id = some a) (hr : image.tcpAttempt right.id = some b)
-    (hf : left.flow = right.flow) (hs : a.sequence = b.sequence) :
-    (residentIdentity image ready wire segments left).sizeBytes =
-      (residentIdentity image ready wire segments right).sizeBytes := by
-  simp [residentIdentity, hl, hr, hf, hs]
-
 /-- Resident export follows Scalar (the oracle). Queue, service, arrival and
 non-TCP pacing placements retain a stored packet. A completion has its own
 in-service slot (`service_events` in `executor/src/validate/placement.rs`). Pins contribute
-separately. TCP readback prefers a live copy, then a clear wakeup, then a sender seed.
+separately. A TCP packet is listed from its live copy, else from the sender's segments. A wakeup
+lists nothing: none is pending when a run returns, and `validate` refuses one in an image.
 
 After terminal delivery, neither an ordinary wakeup nor an imported timeout
 naming the same ID restores that packet (`terminal` in `executor/src/scalar/residency.rs`,
@@ -1008,14 +944,13 @@ def gatherResidents (image : SimulationImage State) (pending : List Event)
   let paced := (pending.filter fun e => e.kind == .pacingTimer).map Event.payload
   let live := stored.filter fun p =>
     wire.contains p.id || ((image.tcpAttempt p.id).isNone && paced.contains p.id)
-  let ready := tcpReadyTokens image pending
   residentDescriptors (live ++ pins.map image.packetIdentity)
     (markedPayloads pending (marked ++ pins.filter image.initialCE))
-    (ready.map (residentIdentity image ready wire segments) ++ segments.map TcpSegment.packet)
+    (segments.map TcpSegment.packet)
 
 /-- In the Scalar projection, when only wakeups or timeouts name an absent
-wire copy, the logical owner count is irrelevant. Only a pin, a TCP wakeup
-with its sender or an unacknowledged sender segment can export the ID. -/
+wire copy, the logical owner count is irrelevant. Only a pin or an
+unacknowledged sender segment can export the ID. -/
 theorem gatherResidents_wakeup_only_iff {image : SimulationImage State}
     (horacle : DescriptorOracleWellFormed image) {pending : List Event}
     (stored : List PacketIdentity) {held : List PayloadId} (marked : List PayloadId)
@@ -1025,7 +960,6 @@ theorem gatherResidents_wakeup_only_iff {image : SimulationImage State}
       e.kind = .txReady ∨ e.kind = .retransmissionTimeout) :
     id ∈ (gatherResidents image pending stored held marked segments).map PacketDescriptor.id ↔
       (∃ node ∈ image.nodes, id ∈ image.pinnedPayloads node.id) ∨
-      id ∈ (tcpReadyTokens image pending).map PacketIdentity.id ∨
       ∃ segment ∈ segments, segment.packet.id = id := by
   unfold gatherResidents residentDescriptors
   rw [canonicalizeDescriptors_payload_iff]
