@@ -87,6 +87,7 @@ theorem promotion_loop (item : Raw) (saved : Queue H M) (todo : List Raw)
 structure Vacant (r : Radix H M) : Prop where
   floor : r.last_time_ns.val = 0
   heap : c.hs r.current = []
+  timers : c.ts r.timers = []
   bins : Placed m r []
 
 def Allocates (alloc : Allocate A H M) (env : A) : Prop :=

@@ -3,7 +3,8 @@
 D1a supplies the independent specification and queue model. D1a2 checks
 the bodies of the generic Scalar queue operations against that model.
 D1b verifies the loop that moves the records during both radix pulls.
-D1 remains open. The surrounding allocation and heap adapters are reviewed.
+D1i verifies the whole radix pull, the event loader and the sorted export.
+Only the library containers and the library sort are contracts. D1 remains open.
 
 ## Specification
 
@@ -57,12 +58,11 @@ generic body with static dispatch.
   timeout with an existing timeout key is refused. `insert_with` proves
   success otherwise. `insert_refines` proves preservation for fresh keys.
   `ordinary_insertion` keeps both occurrences even for a repeated key.
-- [Loader.lean](Loader.lean) checks the loop in `load_events` on arbitrary
-  input order, starting with the empty layout selected by capacity. The
-  three callbacks supply the iterator, fresh-key set and queue binding.
-  The last must call the extracted insertion on its captured queue.
-  `load_events` identifies the first repeated key or the canonical result.
-  `loader_duplicate_iff` includes collisions across kinds and payloads.
+- [Loader.lean](Loader.lean) checks `ScalarFutureEvents::load` on arbitrary
+  input order, with its choice of the first layout, its set of seen keys
+  and its insertions. `load_events` identifies the first repeated key or the
+  canonical result. `loader_duplicate_iff` includes collisions across kinds
+  and payloads.
 - [Heads.lean](Heads.lean) checks the two-head merge and the comparisons
   against both remaining heads. A full-key tie chooses the heap.
   `check_duplicate` identifies a repeated minimum under `Choice`, including
@@ -92,13 +92,18 @@ generic body with static dispatch.
   current-time vector or exactly one future vector gains that occurrence.
   Both destination paths update the minimum and occupancy bit. Index 64
   means that no bin reuses the input. The induction covers repeated keys.
-- [Pull.lean](Pull.lean) proves `Buffers` from that loop and the storage
-  operations around it. The placement and lowest-bin premises imply any
-  chosen lower bin is empty. The proof uses the actual detached vector in
-  its own order, proves the final truncate bound, and derives both cache
-  equations even at the largest timestamp. The aggregate number of events
-  in the vectors must fit `usize`. The result `move_of_adapter` supplies the
-  `Move` used in the minimum-pop proof.
+- [Pull.lean](Pull.lean) proves `Buffers` for the extracted
+  `pull_next_bucket`: both array resets, the two buffer policies, the counts,
+  the choice of the reused bucket, the reservations, the scatter loop, the
+  truncation and the new heap. The placement and lowest-bin premises imply any
+  chosen lower bin is empty. No premise says which capacity a vector has, so
+  no buffer policy can change a result. The aggregate number of events
+  in the vectors must fit `usize`. `moves` supplies the `Move` used in the
+  minimum-pop proof.
+- [Collect.lean](Collect.lean) checks the two loops of the sorted export over
+  the occupied buckets, and the search for a repeated key in the sorted vector.
+  `clear_lowest` proves that `mask & (mask - 1)` clears the lowest bit only.
+  `DispatchProof.into_sorted` proves the whole export on them.
 - [Retire.lean](Retire.lean) checks the inclusive range endpoints, actual
   predicate closure, remove call, missing-error fields and all three
   queue delegates. The proof establishes ordered endpoints before
@@ -170,41 +175,16 @@ are explicit.
    overwrites the new one. The nonzero trailing-zero operation has its
    standard bit-vector meaning. Allocation succeeds, and the total number
    of pending events, including a proposed insertion, fits `usize`.
-2. `PullAdapter` describes the unextracted storage wrapper
-   `RadixStorage::pull_next_bucket` (`executor/src/fel.rs` 640–691). It is
-   a concrete `impl` on `BinaryHeap` and `Vec`, so the generic Time
-   extraction does not reach it. Each field maps to a span:
-   - `Detached.cleared` and `floor`: lines 642–644 reset the bit and
-     minimum of bin `b` and set `last_time_ns`.
-   - `Detached.empty` and `src`: line 646 takes the heap's buffer, which
-     is empty by the `debug_assert` and the caller's guard. Line 647
-     detaches bin `b` intact.
-   - `Detached.bins` and `timers`: no other bin or the map is touched
-     before the call.
-   - `Detached.reuse`: either 64 (the small branch, lines 648–651, and the
-     large branch without a candidate) or a `keep_dst` drawn from
-     `counts[..b]` (lines 663–670).
-   - Contents unchanged: the counting loop and both `reserve_exact` calls
-     (lines 653–679) change capacity only.
-   - `Installed.bins`: `drained.clear()` (small) or `truncate(write)` and
-     an optional `shrink_to_fit` then a move to `keep_dst` (lines 682–687)
-     install exactly the loop's retained prefix. A large bin with no
-     candidate is dropped.
-   - `Installed.order` and `heap`: `BinaryHeap::from` at line 690 heapifies
-     the current-time vector.
-   - `Installed.cache_eq`, `floor` and `timers`: nothing after the call
-     writes them.
-   The capacity policy and these bindings remain reviewed.
-   `into_sorted_vec` (lines 245–259 small, 706–747 radix, 407–412
-   dispatch) is reduced to `DispatchProof.SortContract`. Its premise is
-   that the collected vector is a permutation of the heap's
-   `into_vec`, the map's `into_values` and the bins whose occupancy bit
-   is set, all moved by `mem::take`, `extend` and `reserve_exact`, which
-   preserve contents. It also requires `sort_unstable_by_key` to leave
-   keys nondecreasing. Strict order, membership and the absence of an
-   adjacent duplicate are proved (`DispatchProof.export_of_sort`).
-   The constructor capacity choice remains modeled only.
-3. The constructor calls, binding of the loader closures, caller's timer
+2. The radix pull, the loader and the export are extracted. What they still
+   use from the library is stated as contracts of single calls. `Buffered`: a
+   capacity can be any number, a reservation or `shrink_to_fit` keeps the
+   records, and `truncate` keeps the first records. `BitScan`: trailing zeros.
+   `Store`: the conversions between a heap or map and a vector keep every
+   record. `Sorts`: `sort_unstable_by_key` returns the same records with keys
+   that never decrease. `into_sorted_vec` only passes that sort to
+   the extracted body. `RadixFutureEvents::new` and its call in
+   `promotion_buffers` remain a reviewed allocation (item 1).
+3. The constructor calls, caller's timer
    request, cursor reservation, stop and horizon check and ordering of
    effects in `scalar.rs` remain reviewed wiring. The conditional
    [dispatch proof](../Dispatch/ASSUMPTIONS.md) covers successful call
@@ -231,16 +211,17 @@ with a changed payload. The executor FEL unit tests exercise promotion,
 churn, duplicate diagnoses, extreme timestamps and large-bucket reuse.
 
 [Instances.lean](Instances.lean) supplies list implementations of the heap,
-map, search and loader contracts and an empty radix allocation.
+map, search, buffer and sort contracts and an empty radix allocation.
 [LiveWitness.lean](LiveWitness.lean) instantiates the extracted loader on
 all 48 records and the extracted pop and cancellation on that cut. It
 also checks a radix insertion and pop of its first completion, running
-the extracted scatter and discharging `PullAdapter` for this one-bin state.
+the extracted pull.
 The Rust unit test `scatter_updates_the_reused_prefix_and_all_three_destinations`
 covers both buffer policies with a nonempty reused prefix. Changing the first
 completion's payload and reinserting its key triggers the duplicate
 diagnostic at the following pop.
 
 `proofs/mutate-fel.sh` changes the Rust heap comparison, timer kind,
-radix subtraction or reuse comparison in private snapshots. Each change must fail in the
-named theorem of `Primitives.lean` or `Scatter.lean` after fresh extraction.
+radix subtraction or reuse comparison, the kept prefix of a pull, the sum of the
+export's buckets or the loader's refusal in private snapshots. Each change must fail
+in the named theorem after fresh extraction.

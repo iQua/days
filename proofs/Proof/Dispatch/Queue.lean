@@ -13,26 +13,19 @@ open Aeneas.Std.Result
 
 variable {H M A : Type}
 
-/-- The same container contracts hold throughout the run. The adapter
-    supplies detachment and final installation, leaving the data moves
-    and both cache updates to the extracted scatter proof. -/
+/-- The same contracts of the library containers hold throughout the run. -/
 structure Containers (H M A : Type) where
   store : Store H M
   marks : Mark
   storage : Storage H M
   scan : BitScan storage
+  buffers : Buffered storage
   search : Search store.ts
   alloc : Allocate A H M
   env : A
   empty : Allocates store marks alloc env
 
 variable (c : Containers H M A)
-
-/-- Only a hot pop on a radix queue can call the buffer wrapper. -/
-def Configured : Queue H M → Prop
-  | .Small _ => True
-  | .Radix r => ∀ xs, Placed c.marks r xs → Shape (c.store.radix c.marks r xs) →
-      PullAdapter c.store c.marks c.storage r xs
 
 def Check (s : Queue H M) (stop : Nat) (cut : Option Nat) (yes : Bool) : Prop :=
   ∃ t, fel.ScalarFutureEvents.peek_min_time_ns c.store.heap c.store.map c.storage s = ok t ∧
@@ -76,7 +69,8 @@ theorem Retire.unique {c : Containers H M A} {s left right : Queue H M}
 variable {s mid out : Queue H M} {p : List Event} {a : Raw} {q : Layout}
          {stop : Nat} {cut : Option Nat}
 
-theorem movement (setup : Configured c s) (view : c.store.view c.marks s q) (valid : Rep q p)
+/-- The extracted pull moves the records as the model does. -/
+theorem movement (view : c.store.view c.marks s q) (valid : Rep q p)
     (room : p.length ≤ Usize.max) : Movement c.store c.marks c.storage s q := by
   cases s with
   | Small => trivial
@@ -84,8 +78,7 @@ theorem movement (setup : Configured c s) (view : c.store.view c.marks s q) (val
     obtain ⟨xs, placed, rfl⟩ := view
     have size := valid.perm.length_eq.trans_le room
     simp only [Layout.contents, Store.radix, List.length_append, List.length_map] at size
-    exact move_of_adapter c.store c.marks c.storage placed valid.toShape (by change xs.length ≤ _; omega)
-      (setup xs placed valid.toShape)
+    exact moves c.store c.marks c.buffers placed valid.toShape (by change xs.length ≤ _; omega)
 
 theorem stopped (model : c.store.models c.marks s p) (room : p.length ≤ Usize.max)
     (check : Check c s stop cut false) : NoEligibleEvent (FelSpec.Eligible stop cut) p := by
@@ -105,13 +98,13 @@ theorem stopped (model : c.store.models c.marks s p) (room : p.length ≤ Usize.
 
 /-- Keep the floor of the queue returned by the *same* hot pop, since
     the retirement and insertion steps use that physical queue. -/
-theorem selected (setup : Configured c s) (model : c.store.models c.marks s p) (room : p.length ≤ Usize.max)
+theorem selected (model : c.store.models c.marks s p) (room : p.length ≤ Usize.max)
     (check : Check c s stop cut true) (pop : Pop c s a out) :
     p = project c.marks a :: p.tail ∧
     IsLeastEligible (FelSpec.Eligible stop cut) (project c.marks a) p ∧
     ∃ q, c.store.view c.marks out q ∧ Rep q p.tail ∧ q.base ≤ a.key.time_ns.val := by
   obtain ⟨q, view, valid⟩ := model
-  have move := movement c setup view valid room
+  have move := movement c view valid room
   obtain ⟨t, got, result⟩ := Live.eligible c.store c.marks c.storage c.scan s q p view valid room
     move stop cut
   obtain ⟨u, read, guard⟩ := check

@@ -1,4 +1,5 @@
 import Proof.Fel.Loader
+import Proof.Fel.Collect
 import Proof.Fel.Retire
 import Proof.Fel.Select
 
@@ -26,6 +27,12 @@ def heap : fel.PendingHeap L where
   push := fun xs a => ok (place a xs)
   first_key := fun xs => ok (xs.head?.map event.Event.key)
   pop := fun xs => ok (xs.head?, xs.tail)
+  with_capacity := fun _ => ok []
+  into_events := drain
+  take_vec := fun xs => do
+    let v ← drain xs
+    ok (v, [])
+  from_vec := fun v => ok (v.val.foldr place [])
 
 def same (k : event.EventKey) (a : Raw) : Bool := decide (key a.key = key k)
 
@@ -33,6 +40,35 @@ def timers : fel.TimerMap L where
   insert := fun xs k a => ok (xs.find? (same k), place a (xs.eraseP (same k)))
   first_key := fun xs => ok (xs.head?.map event.Event.key)
   take_first := fun xs => ok (xs.head?, xs.tail)
+  new := ok []
+  len := fun xs => do
+    let v ← drain xs
+    ok v.len
+  append_to := fun xs v => drain (v.val ++ xs)
+
+private theorem full (xs : L) (h : xs.length ≤ Usize.max) : drain xs = ok (.from xs h) := by
+  simp [drain, h]
+
+theorem place_perm (a : Raw) (xs : L) : (place a xs).Perm (a :: xs) := by
+  induction xs with
+  | nil => exact .refl _
+  | cons b xs ih =>
+    unfold place
+    split
+    · exact .refl _
+    · exact (ih.cons b).trans (.swap ..)
+
+theorem sorted_perm (xs : L) : (xs.foldr place []).Perm xs := by
+  induction xs with
+  | nil => exact .refl _
+  | cons a xs ih => exact (place_perm a _).trans (ih.cons a)
+
+theorem sorted_order (m : Mark) (xs : L) : Ordered ((xs.foldr place []).map (project m)) := by
+  induction xs with
+  | nil => exact .nil
+  | cons a xs ih =>
+    rw [List.foldr_cons, place_project]
+    exact Ordered.insert ih _
 
 private theorem absent (xs : L) (k : event.EventKey) :
     (∀ b ∈ xs, ¬ same k b) ↔ key k ∉ keys xs := by
@@ -70,6 +106,33 @@ def store : Store L L where
   firstMap := fun _ => rfl
   pop := fun _ => ⟨_, rfl, rfl⟩
   take := fun _ => ⟨_, rfl, rfl⟩
+  room := fun _ => ⟨_, rfl, rfl⟩
+  fresh := ⟨_, rfl, rfl⟩
+  collect := by
+    intro xs h
+    exact ⟨_, full xs h, by simp⟩
+  detach := by
+    intro xs h
+    exact ⟨.from xs h, [], by change (do let v ← drain xs; ok (v, ([] : L))) = _; rw [full xs h]; simp, by simp⟩
+  heapify := fun v => ⟨_, rfl, sorted_perm _, fun m => sorted_order m _⟩
+  count := by
+    intro xs h
+    refine ⟨(alloc.vec.Vec.from xs h).len, ?_, by simp⟩
+    change (do let v ← drain xs; ok v.len) = _
+    rw [full xs h]; simp
+  flush := by
+    intro xs v h
+    exact ⟨_, full _ (by simpa using h), by simp⟩
+
+def sort : Sorter Unit where
+  call_once _ v := drain (v.val.foldr place [])
+
+theorem sorts : Sorts sort () := by
+  intro v
+  have perm := sorted_perm v.val
+  have fits : (v.val.foldr place []).length ≤ Usize.max := by rw [perm.length_eq]; exact v.property
+  refine ⟨_, full _ fits, by simpa using perm, ?_⟩
+  simpa using List.pairwise_map.mp (sorted_order (fun _ => false) v.val)
 
 def search : Search store.ts where
   ops := {
@@ -106,6 +169,8 @@ def zero : Radix L L where
 def allocate : Allocate Unit L L where
   call_once _ _ := ok ({heap := [], timers := []}, zero)
 
+def copy : core.marker.Copy Unit := ⟨core.clone.CloneUnit⟩
+
 theorem empty_bins (m : Mark) : Placed m zero [] := by
   have eq : cache zero = vacant := by
     unfold cache vacant
@@ -120,38 +185,32 @@ theorem empty_bins (m : Mark) : Placed m zero [] := by
   · rw [eq]; exact cached_empty
 
 theorem allocates (m : Mark) : Allocates store m allocate () :=
-  ⟨_, zero, rfl, rfl, rfl, empty_bins m⟩
+  ⟨_, zero, rfl, rfl, rfl, rfl, empty_bins m⟩
 
-private def callback {S X Y : Type} (f : S → X → Result (Y × S)) : core.ops.function.FnMut S X Y where
-  FnOnceInst := { call_once := fun s x => do
-    let (y, _) ← f s x
-    ok y }
-  call_mut := f
-
-def loader (m : Mark) : Loader L (List EventKey) (Queue L L) Unit store m where
-  next := callback fun xs _ => ok (xs.head?, xs.tail)
-  fresh := callback fun xs k => ok (decide (key k ∉ xs), key k :: xs)
-  put := callback fun s a => fel.ScalarFutureEvents.insert_with heap timers allocate s a ()
-  source := id
-  seen := id
-  queue := id
-  alloc := allocate
-  env := ()
-  vacant := allocates m
-  read := fun _ => ⟨_, rfl, rfl⟩
-  check := fun _ _ => ⟨_, rfl, fun _ => .refl _⟩
-  bind := fun _ _ _ out call => ⟨out, call, rfl⟩
-
-def storage (pull : Radix L L → Usize → U64 → Result (Radix L L)) : Storage L L where
+/-- Buffers without spare space. -/
+def storage : Storage L L where
   trailing_zeros := fun w => ok ⟨BitVec.ofNat 32 w.bv.ctz.toNat⟩
-  pull_next_bucket := pull
+  capacity := fun v => ok v.len
+  bucket_capacity := fun _ _ => ok 0#usize
+  reserve_exact := fun v _ => ok v
+  reserve_current := fun v _ => ok v
+  truncate := fun v n => drain (v.val.take n.val)
+  shrink_to_fit := ok
 
-theorem bit_scan (pull : Radix L L → Usize → U64 → Result (Radix L L)) : BitScan (storage pull) := by
+theorem bit_scan : BitScan storage := by
   intro w nz
   have nonzero : w.bv ≠ 0 := mt (UScalar.eq_equiv_bv_eq w 0#u64).mpr nz
   have hi := BitVec.lt_of_getLsbD (ctz_first w.bv nonzero).1
   refine ⟨_, rfl, ?_⟩
   change (BitVec.ofNat 32 w.bv.ctz.toNat).toNat = _
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+
+theorem buffered : Buffered storage where
+  capacity := fun _ => ⟨_, rfl⟩
+  bucket := fun _ _ _ => ⟨_, rfl⟩
+  reserve := fun _ _ _ => rfl
+  current := fun _ _ _ => rfl
+  truncate := fun v n => ⟨_, full _ (by have := v.property; simp), by simp⟩
+  shrink := fun _ => rfl
 
 end FelProof.Live.Lists

@@ -541,7 +541,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
   rcases token with kind | kind | kind
   · obtain ⟨found, PAIR, S, look, route, names, run'⟩ := roce kind
     have token : kindOf e.descriptor.kind = .rocePacingTimer := by rcases kind with is | ⟨_, is⟩ <;> rw [is] <;> rfl
-    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored look names search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored look (names.imp_right .inr) search steers unissued (route.elim .inl fun ⟨off, none', gbn⟩ => by
         cases on : SPRAY with
         | false => exact .inl off
         | true =>

@@ -151,14 +151,14 @@ of the transports, TCP included. All nine bodies are proved for these runs.
 
 - D1e factors four premises into smaller contracts, stated first in
   [Contracts.lean](Contracts.lean). [Sorted.lean](Sorted.lean) derives
-  `Export` from `SortContract`: a permutation of the drained heap, timer
-  map and occupied bins, sorted by nondecreasing key. Strict order is
-  not assumed. It follows from the unique keys of the modeled pending
-  list, so the adjacent duplicate check in `into_sorted_vec` never fires
+  `Export` for the extracted export. `into_sorted` proves that it returns `Ok` with a
+  permutation of the drained heap, timer map and occupied bins, sorted by
+  nondecreasing key. Its only premise about the export is the library sort (`Sorts`).
+  Strict order is not assumed. It follows from the unique keys of the modeled pending
+  list, so the search for a repeated key never fires
   on a modeled queue. Bins with a clear occupancy bit are empty by the
   cache invariant, so the mask loop misses no stored event.
-  `production_sorted` composes this with `production`. `sort_of_model`
-  shows the contract is satisfiable on every modeled queue, and
+  `production_sorted` composes this with `production`, and
   `Tcp.port_sorted` instantiates it on the captured four-event export.
   [Space.lean](Space.lean) restates `StorageOK.fits` on the physical
   containers, with no logical layout. [Adapter.lean](Adapter.lean)
@@ -256,14 +256,13 @@ of the transports, TCP included. All nine bodies are proved for these runs.
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
-   iterator, allocation, bit scan, detached buffers and installation.
-   `LiveStorage` requires the wrapper contract for reached radix pops.
-   After retirement, the physical records of the residual queue plus the
-   child vector must fit `usize` (`Resident`). Export needs only
-   `SortContract`: a permutation of the drained containers with
-   nondecreasing keys. The top-level loader closures, allocation choices,
-   collection inside `into_sorted_vec`, the library sort and the final
-   `shrink_to_fit` are reviewed library adapters.
+   iterator, allocation, bit scan and single calls on vectors.
+   The radix pull, the event loader and the sorted export are extracted and
+   proved. After retirement, the physical records of the residual queue plus the
+   child vector must fit `usize` (`Resident`). The export needs only
+   the contract of the library sort. `Startup` has the event slice, the
+   allocation and the successful return of the loader. The bound on physical memory
+   (`StorageOK.fits`) and the allocation choices are premises.
 2. The supplied image satisfies `StaticImageWellFormed` and
    `InitialEventsRoleCorrect`. The loader slice, node table, stop,
    arena and cursors project to that image. The view has an initial
@@ -480,6 +479,23 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
+
+   **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
+   what the Swift arms of a host ask of the first state.
+   - *The tables of the store.* `HostStore::tables` lists the Swift pairs of each
+     host and computes their delay tables. `built_lists`
+     ([SwiftStore.lean](SwiftStore.lean)) proves what the store then answers, and
+     `Starts.lists` says it with the hosts of the image. No call writes the tables or
+     changes the window limits and the flow scale of a pair, so `Still.placed` and
+     `Still.scaled` give `Placed` and `Scaled` in each state of a run.
+   - *Tokens.* `Passed.swift_tokens` follows from `Tokens`. `Passed.drain_tokens` has
+     the premise `Drained`: the packet of each drain timer is in the image and is a
+     `SwiftDrainTimer` (`validate_receiver_drain`). No call changes that packet.
+   - *Timer packets.* `Launch.swift_loaded`: each is loaded, and is one of RoCE or
+     Swift. `plain` says that the image has no HPCC token; `validate_hpcc_state`
+     refuses an image with HPCC and Swift.
+
+   No run with Swift is joined to `first_run` yet.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:

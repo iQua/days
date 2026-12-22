@@ -116,6 +116,44 @@ private theorem searched {items : Slice roce_selective.RoceSelectiveSenderState}
       · exact ih low middle (by scalar_tac) (by scalar_tac)
     · simp
 
+/-- The engine's own search in a table of records always ends. -/
+theorem search_ends (state : roce_selective.HostSelectiveRoceState) (flow : event.FlowId) :
+    ∃ o, scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
+      state.senders flow = ok o := by
+  obtain ⟨⟨f, low⟩, loop, _⟩ := Protocols.success (searched (items := state.senders) (flow := flow) _ 0#usize
+    (Slice.len state.senders) (Nat.le_refl _) (by simp))
+  unfold scalar.flow_position
+  dsimp only
+  rw [loop, bind_ok]
+  simp only [uncurry]
+  split
+  · rename_i inside
+    obtain ⟨t, read, _⟩ := Protocols.success (Slice.index_usize_spec state.senders low (by simpa [UScalar.lt_equiv] using inside))
+    rw [read, bind_ok]
+    simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok,
+      event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
+    split <;> exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+/-- So the search for a record of the flow always ends. -/
+theorem record_search_ends (sel : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) :
+    ∃ found, scalar.selective.find_sender sel flow = ok found := by
+  cases sel with
+  | none => exact ⟨_, rfl⟩
+  | some state =>
+    obtain ⟨o, search⟩ := search_ends state flow
+    unfold scalar.selective.find_sender
+    dsimp only
+    rw [search, bind_ok]
+    cases o with
+    | none => exact ⟨_, rfl⟩
+    | some position =>
+      obtain ⟨t, at', _⟩ := position_flow search
+      dsimp only
+      unfold Slice.index_usize
+      rw [show state.senders[position]? = some t from at', bind_ok]
+      exact ⟨_, rfl⟩
+
 /-- **A flow without a record**, for the engine's own search. -/
 theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
     (none' : Edges.Unrecorded sel flow) : Bare sel flow := by
@@ -124,23 +162,7 @@ theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {fl
   | some state =>
     unfold Bare scalar.selective.find_sender_mut
     dsimp only
-    have ends : ∃ o, scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
-        state.senders flow = ok o := by
-      obtain ⟨⟨f, low⟩, loop, _⟩ := Protocols.success (searched (items := state.senders) (flow := flow) _ 0#usize
-        (Slice.len state.senders) (Nat.le_refl _) (by simp))
-      unfold scalar.flow_position
-      dsimp only
-      rw [loop, bind_ok]
-      simp only [uncurry]
-      split
-      · rename_i inside
-        obtain ⟨t, read, _⟩ := Protocols.success (Slice.index_usize_spec state.senders low (by simpa [UScalar.lt_equiv] using inside))
-        rw [read, bind_ok]
-        simp only [roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, bind_ok,
-          event.FlowId.Insts.CoreCmpPartialEqFlowId.eq]
-        split <;> exact ⟨_, rfl⟩
-      · exact ⟨_, rfl⟩
-    obtain ⟨o, search⟩ := ends
+    obtain ⟨o, search⟩ := search_ends state flow
     rw [search, bind_ok]
     cases o with
     | none => exact ⟨_, rfl⟩
