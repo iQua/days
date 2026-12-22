@@ -1450,16 +1450,18 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
-   - *What the run says about the records: nothing yet.* The theorem is about
+   - *What a whole run says about the records: nothing yet.* The theorem is about
      the events and the state: hosts, switches, queues, packets and new events.
      It does not say that the summary counters, the retained packets, the
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
-     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
-     line for each handler for which this is proved. **It is empty, so all nine are
-     open:** `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
-     `host_tx_complete`, `host_retransmission_timeout`, `host_remote_arrival`,
-     `switch_remote_arrival`, `switch_tx_ready` and `switch_tx_complete`.
+     its event records. The table `recording` ([Binding.lean](Binding.lean)) says for
+     which handlers this is proved. **Two are done:** `host_pacing_timer` and
+     `host_retransmission_timeout` (each packet that joins the queue is
+     injected once, in order, and nothing else is recorded). **Seven are open:**
+     `host_packet_arrival`, `host_tx_ready`, `host_tx_complete`,
+     `host_remote_arrival`, `switch_remote_arrival`, `switch_tx_ready` and
+     `switch_tx_complete`.
      The bodies state what their events record. One is not finished: at the
      arrival at a host no protocol gives `Plan.ends` yet, the record of the packet that
      arrives.
