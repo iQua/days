@@ -130,11 +130,28 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   whole : y.local_node = x.local_node
   net : y.image = x.image
-  quiet : HostArm.senders y = HostArm.senders x
+  quiet : HostArm.Quiet x y
   paths : KeepsPaths x y
   records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   timers : S.timers y = S.timers x
+
+/-- The completion shows the same packets. One that it drops had ended. -/
+theorem Released.content {k : NodeKind} {S : Storage Rust (Role H)} {x y : Rust} {slot : Nat} {a : Raw}
+    {R N : Row (Role H k)} {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
+    {seq : U64} {out : Children} (E : Released S x y slot a R N next e seq out) :
+    SwitchArm.content y = SwitchArm.content x := by
+  funext q
+  unfold SwitchArm.content
+  rw [E.table]
+  beta_reduce
+  by_cases eq : q = a.payload.val
+  · subst eq
+    rw [if_pos rfl, E.stored]
+    by_cases drop : e.resident.transmitters = 1 ∧ e.resident.terminal = true
+    · rw [if_pos drop]; simp [drop.2]
+    · rw [if_neg drop]; rfl
+  · rw [if_neg eq]
 
 section Rows
 
@@ -410,7 +427,10 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued', lining.step (written ▸ lined),
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
         (stores still E.net E.quiet E.paths E.store E.same (by rw [read, ← written]; exact counts)
-          (fun p waits => body.shape.2.1 ▸ waits) fun _ _ _ => .inl (by rw [E.records])) moves⟩
+          (fun p waits => body.shape.2.1 ▸ waits) (fun _ _ _ => .inl (by rw [E.records]))
+          (fun p => .inl (congrFun E.content p)) fun c inside came => absurd came fun came => by
+            have idle := (body.shape.2.2.2.2.2 c inside).1
+            rcases came with came | came <;> rw [idle] at came <;> cases came) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)

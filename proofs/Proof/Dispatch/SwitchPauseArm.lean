@@ -307,7 +307,7 @@ structure Controls (image : SimulationImage (family (Role H))) (net : RustTime.i
     (course : Course) (fits : SwitchArm.Facts → Prop) : Prop where
   count : net.nodes.val.length = image.nodes.length
   small : ∀ n ∈ image.nodes, n.id < image.nodes.length
-  fits : ∀ flow h, fits ⟨64#u64, flow, .pfc h⟩
+  fits : ∀ flow h, fits ⟨64#u64, flow, .pfc h, none⟩
   course : ∀ {p h egress l}, (image.packetIdentity p).kind = .pfc h → egress.val = h.controlledLink →
     linkOf net egress = some l → l.source.val ∈ course p
 

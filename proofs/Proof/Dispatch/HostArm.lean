@@ -96,6 +96,12 @@ theorem Took.table (T : Took sentBits HPCC SPRAY x y node parent before out seq 
   | idle _ _ _ same => change (packets y p).map _ = _; simp only [packets, same]; rfl
   | serve _ _ _ _ stored _ _ table => exact table_kept stored table p
 
+theorem Took.content (T : Took sentBits HPCC SPRAY x y node parent before out seq R N) :
+    SwitchArm.content y = SwitchArm.content x := by
+  cases T with
+  | idle _ _ _ same => unfold SwitchArm.content; simp only [packets, same]
+  | serve _ _ _ _ stored _ _ table => exact content_kept stored table
+
 /-- The call changes no descriptor and stores no new packet. -/
 theorem Took.same (T : Took sentBits HPCC SPRAY x y node parent before out seq R N) (p : Nat)
     (e' : StoreSpec.Entry RustTime.image.PacketDescriptor) (now : packets y p = some e') :
@@ -388,10 +394,10 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     cases T with
     | idle _ _ after => rw [after]
     | serve _ _ _ after => rw [after]; rfl
-  have quiet : senders shown = senders x := senders_kept oldRow F.own (by
+  have quiet : Quiet x shown := senders_kept oldRow F.own (by
     cases T with
-    | idle _ _ after => rw [after]
-    | serve _ _ _ after => rw [after]; rfl)
+    | idle _ _ after => rw [after]; exact ⟨rfl, rfl⟩
+    | serve _ _ _ after => rw [after]; exact ⟨rfl, rfl⟩) (switches_kept (.inl F.switches)) F.calm
   have waits : p.waiting = Row.seen x R := rfl
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
@@ -409,9 +415,10 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       (∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
         m = mid ∧ (p ∈ r.nextState.wireCopies ∨ Arrives (project fix.marks a) ∧ a.payload.val = p) ∨
         ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id) →
+      (∀ c ∈ r.children, Arrives c → SwitchArm.content shown c.payload ≠ none) →
       ∃ seq rows req r, Shown buf image (Serves image (portOf HPCC fix other)) fix.marks before x shown
         mid .HostTxReady a children seq rows req r := by
-    intro seq rows r body started batch written advanced forwards marked records
+    intro seq rows r body started batch written advanced forwards marked records alive
     refine ⟨seq, rows, none, r, ⟨body, started, batch, marked, ?_, ?_, ?_, ?_⟩⟩
     · rw [held]
       change shown.superseded_timers.val = x.superseded_timers.val ++ []
@@ -440,7 +447,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         next body (started.trans (congrFun sync.cursor id)) batch marked
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (run.still trace) F.net quiet (.of F.net F.choices) real'.store T.same grows
-            (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records) moves⟩
+            (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
+            (fun p => .inl (congrFun T.content p)) alive) moves⟩
       · intro r inside; exact fine r (F.switches ▸ inside)
       · exact sound.step wf.1 ids mem live.1 owner wire.wire keeps
       · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
@@ -448,7 +456,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
   | idle _ pick after same none' records =>
     refine finish (seq := seq0) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
-      start ?_ ?_ ?_ ?_ (by simp) fun _ _ _ => .inl (by rw [records])
+      start ?_ ?_ ?_ ?_ (by simp) (fun _ _ _ => .inl (by rw [records]))
+      fun c inside => absurd inside List.not_mem_nil
     · rw [show (portOf HPCC fix other).pick mid.kind p.rest a R.queue p.waiting = none by
         change serves HPCC R.rest.net R.rest.state.pfc _ = none
         rw [opened, ← onNet]; exact pick]
@@ -548,7 +557,7 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
         (started p ((portOf HPCC fix other).start .host p.rest p.waiting i a) i seq0.val) R.queue bits i v
         departure arrival nxt).result)
       ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, localMarks, rfl, ?_⟩
-      start ?_ ?_ ?_ ?_ marked' ?_
+      start ?_ ?_ ?_ ?_ marked' ?_ ?_
     · rw [show (portOf HPCC fix other).pick mid.kind p.rest a R.queue p.waiting = some i by
         change serves HPCC R.rest.net R.rest.state.pfc _ = some i
         rw [opened, ← onNet]; exact pick]
@@ -596,5 +605,12 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
       · obtain rfl := sole owned declared (wired.nodes n' (onNet ▸ declared')) there
         exact .inr ⟨_, List.mem_cons_of_mem _ (List.mem_singleton_self _), .inl rfl, rfl,
           (congrArg UScalar.val aim).symm⟩
+    · intro c inside _
+      have eq : c.payload = payload.val := by
+        have inside : c ∈ (servicePair v departure arrival nxt).map Recorded.wire := inside
+        simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at inside
+        rcases inside with rfl | rfl <;> rfl
+      rw [eq, content_kept stored table]
+      exact content_waits real (k := .host) (R := R) (List.mem_of_getElem? oldRow) (List.mem_of_getElem? atR) stored
 
 end DispatchProof.HostArm

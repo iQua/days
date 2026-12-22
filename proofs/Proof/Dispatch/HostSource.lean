@@ -1,0 +1,230 @@
+import Proof.Dispatch.HostJoin
+import Proof.Dispatch.Line
+import Proof.Dispatch.TcpMade
+
+/-! # What the arrival of a packet at its source does, as a plan
+
+`host_packet_arrival` puts the packet into the host's queue, lets the flow's source
+make its next packets, and wakes an idle transmitter. `Sources` is the generator's
+part and `Injects` is the plan, for the body `Queues`. Both read the host's state
+only. -/
+
+namespace DispatchProof.HostArm
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
+open Model Completion SwitchArm
+
+/-- A host's state in the model. -/
+abbrev Source := RoleState (family (Role Kept)) .host
+
+/-- The first generator of the flow at this host. -/
+def Kept.finds (k : Kept) (flow : event.FlowId) (found : Option Usize) : Prop :=
+  ∃ i, k.index = some i ∧ stage_index.HostStageIndex.first_generator i.index flow = ok (found, i.index)
+
+/-- The transmitter is free and no wake is under way. -/
+def idle (st : Source) : Bool := st.committedService.isEmpty && !st.privateState.wake
+
+/-- The wake of an idle transmitter by the packet of the event. -/
+def wakes (st : Source) (a : Raw) : List scalar.ChildEmission :=
+  if idle st then [⟨a.target, .TxReady, a.payload, a.key.time_ns⟩] else []
+
+/-- What the source leaves: the host's private state, its part of the TCP ledger, the
+    new packets that wait at once, the ids of those that arrive here later, and the
+    events. -/
+structure Born where
+  state : image.HostState
+  segments : List (event.FlowId × alloc.collections.btree.map.BTreeMap U64
+    image.PacketDescriptor alloc.alloc.Global)
+  fresh : List image.PacketDescriptor
+  later : List Nat
+  ops : List scalar.ChildEmission
+
+/-- The new packets' ids. -/
+def Born.ids (b : Born) : List Nat := b.fresh.map (·.id.val) ++ b.later
+
+/-- **The generator's part.** A packet without a generator here, as for a preloaded
+    flow, is only counted. A constant-rate source makes its next packet, if it has
+    one, with its departure time. A TCP sender charges its first segment, opens its
+    window and arms its timer. Every step is a shipped function. -/
+inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born → Prop
+  | preloaded {v : U64} (alone : st.privateState.rest.finds d.flow none)
+      (count : v.val = st.privateState.rest.state.sourced_packets.val + 1) :
+      Sources st a d ⟨{ st.privateState.rest.state with sourced_packets := v }, st.privateState.rest.segments, [], [],
+        wakes st a⟩
+  | constant {position : Usize} {g g' : image.FlowGeneratorState} {nodes seq v : U64}
+      {generators : alloc.vec.Vec image.FlowGeneratorState} {next : Option (image.PacketDescriptor × U64)}
+      (found : st.privateState.rest.finds d.flow (some position)) (plain : ∀ header, d.kind ≠ .TcpData header)
+      (generator : st.privateState.rest.state.generators.val[position.val]? = some g)
+      (size : nodes.val = st.privateState.rest.net.nodes.val.length)
+      (step : scalar.source.constant a.target nodes st.privateState.rest.net.stop_time_ns a d g
+        st.privateState.rest.state.next_payload_seq = ok (.Ok next, g', seq))
+      (count : v.val = st.privateState.rest.state.sourced_packets.val + 1)
+      (stored : generators.val = st.privateState.rest.state.generators.val.set position.val g') :
+      Sources st a d ⟨{ st.privateState.rest.state with
+        generators := generators, next_payload_seq := seq, sourced_packets := v }, st.privateState.rest.segments, [],
+        (next.map (·.1.id.val)).toList, (Arrival.arriving a.target next).toList ++ wakes st a⟩
+  | tcp {header : image.TcpDataHeader} {position : Usize} {g g1 g2 : image.FlowGeneratorState}
+      {nodes cursor v1 v2 : U64} {seeded sent : TcpLedger.Table} {plan : scalar.TcpSendPlan}
+      {generators : alloc.vec.Vec image.FlowGeneratorState} {ready : Option event.PayloadId}
+      (found : st.privateState.rest.finds d.flow (some position)) (kind : d.kind = .TcpData header)
+      (generator : st.privateState.rest.state.generators.val[position.val]? = some g)
+      (first : scalar.tcp.initial a.target a.key.time_ns d header g st.privateState.rest.state.sourced_packets =
+        ok (.Ok (), g1, v1))
+      (seeds : tcp_ledger.seed_segment TcpSend.ledger ⟨st.privateState.rest.segments⟩ d = ok (.Ok (), seeded))
+      (size : nodes.val = st.privateState.rest.net.nodes.val.length)
+      (prepares : scalar.tcp.prepare { node := a.target, nodes := nodes, flow := d.flow, now := a.key.time_ns } g1
+        st.privateState.rest.state.next_payload_seq v1 none true false = ok (.Ok plan, g2, cursor, v2))
+      (records : scalar.tcp.record_attempts TcpSend.ledger seeded plan.packets.deref = ok (.Ok (), sent))
+      (stored : generators.val = st.privateState.rest.state.generators.val.set position.val g2)
+      (head : ready.map (·.val) = if idle st then
+        (line a.key.time_ns (st.serviceQueue, st.privateState.waiting) (d :: plan.packets.val)).1.head? else none) :
+      Sources st a d ⟨{ st.privateState.rest.state with
+        generators := generators, next_payload_seq := cursor, sourced_packets := v2 }, sent.entries,
+        plan.packets.val, [], TcpSend.issues a plan.timer ready⟩
+
+/-- One result per input. -/
+theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' : Born}
+    (one : Sources st a d b) (two : Sources st a d b') : b = b' := by
+  have look : ∀ {f f'}, st.privateState.rest.finds d.flow f → st.privateState.rest.finds d.flow f' → f = f' := by
+    rintro f f' ⟨i, at', run⟩ ⟨i', at2, run'⟩
+    obtain rfl := Option.some.inj (at'.symm.trans at2)
+    exact (Prod.mk.inj (same (run.symm.trans run'))).1
+  cases one with
+  | preloaded alone count =>
+    cases two with
+    | preloaded _ count' => obtain rfl := UScalar.eq_of_val_eq (count.trans count'.symm); rfl
+    | constant found => cases look alone found
+    | tcp found => cases look alone found
+  | constant found plain generator size step count stored =>
+    cases two with
+    | preloaded alone => cases look alone found
+    | tcp _ kind => exact absurd kind (plain _)
+    | constant found' _ generator' size' step' count' stored' =>
+      obtain rfl := Option.some.inj (look found found')
+      obtain rfl := Option.some.inj (generator.symm.trans generator')
+      obtain rfl := UScalar.eq_of_val_eq (size.trans size'.symm)
+      obtain rfl := UScalar.eq_of_val_eq (count.trans count'.symm)
+      have eq := same (step.symm.trans step')
+      simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+      obtain ⟨rfl, rfl, rfl⟩ := eq
+      obtain rfl : _ = _ := alloc.vec.Vec.ext _ _ (stored.trans stored'.symm)
+      rfl
+  | tcp found kind generator first seeds size prepares records stored head =>
+    cases two with
+    | preloaded alone => cases look alone found
+    | constant _ plain => exact absurd kind (plain _)
+    | tcp found' kind' generator' first' seeds' size' prepares' records' stored' head' =>
+      obtain rfl := Option.some.inj (look found found')
+      obtain rfl := Option.some.inj (generator.symm.trans generator')
+      obtain rfl := UScalar.eq_of_val_eq (size.trans size'.symm)
+      obtain rfl := image.PacketKind.TcpData.inj (kind.symm.trans kind')
+      have eq := same (first.symm.trans first')
+      simp only [Prod.mk.injEq, true_and] at eq
+      obtain ⟨rfl, rfl⟩ := eq
+      have eq := same (seeds.symm.trans seeds')
+      simp only [Prod.mk.injEq, true_and] at eq
+      subst eq
+      have eq := same (prepares.symm.trans prepares')
+      simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := eq
+      have eq := same (records.symm.trans records')
+      simp only [Prod.mk.injEq, true_and] at eq
+      subst eq
+      obtain rfl : _ = _ := alloc.vec.Vec.ext _ _ (stored.trans stored'.symm)
+      obtain rfl := Option.map_injective (fun _ _ => UScalar.eq_of_val_eq) (head.trans head'.symm)
+      rfl
+
+/-- **A source that is not due stays as it is**, at its place and with its flow. An
+    arrival that makes a packet has a generator that is `Scheduled`. -/
+theorem Sources.rests {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born}
+    (step : Sources st a d b) {i : Nat} {g : image.FlowGeneratorState}
+    (here : st.privateState.rest.state.generators.val[i]? = some g)
+    (done : g.next_emission.status ≠ .Scheduled) : b.state.generators.val[i]? = some g := by
+  have others : ∀ {position : Usize} {g₀ g' : image.FlowGeneratorState}
+      {generators : alloc.vec.Vec image.FlowGeneratorState},
+      st.privateState.rest.state.generators.val[position.val]? = some g₀ → g₀.next_emission.status = .Scheduled →
+      generators.val = st.privateState.rest.state.generators.val.set position.val g' →
+      generators.val[i]? = some g := by
+    intro position g₀ g' generators generator due stored
+    rw [stored, List.getElem?_set]
+    split
+    · rename_i eq; subst eq
+      rw [generator] at here
+      exact absurd (Option.some.inj here ▸ due) done
+    · exact here
+  cases step with
+  | preloaded => exact here
+  | constant _ _ generator _ step _ stored => exact others generator (Arrival.minted step).2.2 stored
+  | tcp _ _ generator first _ _ _ _ stored => exact others generator (TcpMade.started first).1 stored
+
+/-- The plan for the packet `d`: it waits here from now on, with its record
+    `carried`, and the new packets `fresh` join after it. -/
+def inject (st : Source) (a : Raw) (d : image.PacketDescriptor) (carried : Option Hops) (b : Born) : Plan Kept :=
+  let p := st.privateState
+  let l := line a.key.time_ns (st.serviceQueue, p.waiting) (d :: b.fresh)
+  { rest := { p.rest with state := b.state, segments := b.segments
+                          records := fun q => if q = a.payload.val then carried else p.rest.records q }
+    wake := p.wake || idle st
+    waiting := l.2
+    join := { stays := true, fresh := b.fresh.map (·.id.val), later := b.later, echo := [], queue := l.1 }
+    ops := b.ops }
+
+/-- **What `host_packet_arrival` plans.** The run fixes with which descriptor
+    (`brings`), CE bit and record (`carried`) each packet arrives. -/
+def Injects (brings : Raw → Seen) (marks : Mark) (carried : Nat → Nat → Option Hops) : Plans (Role Kept)
+  | .host, st, a, plan => ∃ t d b, brings a = some (t, d) ∧ Sources st a { d with ecn_marked := marks a } b ∧
+      plan = inject st a { d with ecn_marked := marks a } (carried a.payload.val a.target.val) b
+  | .switch, _, _, _ => False
+
+theorem Injects.once {brings : Raw → Seen} {marks : Mark} {carried : Nat → Nat → Option Hops} :
+    ∀ {k input a plan plan'}, Injects brings marks carried k input a plan →
+      Injects brings marks carried k input a plan' → plan = plan' := by
+  rintro (_ | _) input a plan plan' one two
+  · obtain ⟨t, d, b, came, step, rfl⟩ := one
+    obtain ⟨t', d', b', came', step', rfl⟩ := two
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj (came.symm.trans came'))
+    obtain rfl := step.once step'
+    rfl
+  · exact one.elim
+
+/-! ## The events -/
+
+theorem batch_append {a : Raw} {s m last : U64} {rs rs' : List Recorded} {before mid out : Children}
+    (one : Batch a s before rs m mid) (two : Batch a m mid rs' last out) : Batch a s before (rs ++ rs') last out := by
+  induction one with
+  | nil => exact two
+  | cons first _ more => exact .cons first (more two)
+
+theorem emits_append (a : Raw) (s : Nat) (xs ys : List scalar.ChildEmission) :
+    emits a s (xs ++ ys) = emits a s xs ++ emits a (s + xs.length) ys := by
+  simp only [emits, List.mapIdx_append, Nat.add_assoc, Nat.add_comm xs.length]
+
+/-- An optional event is a batch of at most one row. -/
+theorem offered {a : Raw} {op : Option scalar.ChildEmission} {seq last : U64} {before out : Children}
+    (offers : SourceTick.Offers a op seq last before out) :
+    ∃ rows, Batch a seq before rows last out ∧ rows.map Recorded.wire = emits a seq.val op.toList ∧
+      rows.map (fun r => (r.event.kind, r.event.payload)) = op.toList.map (fun o => (o.kind, o.payload)) ∧
+      last.val = seq.val + op.toList.length ∧
+      ∀ row ∈ rows, ∃ o ∈ op, row.event.target = o.target ∧ row.event.kind = o.kind ∧
+        row.event.payload = o.payload ∧ row.marked = false := by
+  cases op with
+  | none => obtain ⟨rfl, rfl⟩ := offers; exact ⟨[], .nil _ _, rfl, rfl, rfl, by simp⟩
+  | some op =>
+    obtain ⟨room, count, phase, named, later, grown⟩ := offers
+    have fits : before.val.length < Usize.max := by
+      have bound := out.property
+      rw [grown, List.length_append] at bound
+      simp only [List.length_singleton] at bound
+      omega
+    obtain ⟨last', out', wrote⟩ := (can_write a (stamped a (SourceTick.proposal a op) seq phase) seq before).mpr
+      ⟨room, fits, rfl, rfl, named, later⟩
+    obtain ⟨_, count', grown'⟩ := wrote_spec wrote
+    obtain rfl : last' = last := UScalar.eq_of_val_eq (count'.trans count.symm)
+    obtain rfl : out' = out := alloc.vec.Vec.ext _ _ (grown'.trans grown.symm)
+    refine ⟨[⟨_, none, false⟩], .cons wrote (.nil _ _), ?_, rfl, by simpa using count, fun row mem => ?_⟩
+    · simp only [List.map_singleton, Recorded.wire, EventProof.wire, key, stamped, SourceTick.proposal, named]
+      rfl
+    · obtain rfl := List.mem_singleton.mp mem
+      exact ⟨op, rfl, rfl, rfl, rfl, rfl⟩
+
+end DispatchProof.HostArm

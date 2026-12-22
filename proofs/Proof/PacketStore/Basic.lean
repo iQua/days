@@ -24,4 +24,12 @@ theorem succ_usize (i : Usize) (h : i.val + 1 ≤ Usize.max) :
   obtain ⟨j, add, eq⟩ := Protocols.success (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
   exact ⟨j, add, by simpa using eq⟩
 
+/-- A sequence that returned ran its first call to a value. -/
+theorem returned {α β : Type} {m : Result α} {f : α → Result β} {b : β}
+    (h : (do let a ← m; f a) = ok b) : ∃ a, m = ok a ∧ f a = ok b := by
+  cases m with
+  | ret a => exact ⟨a, rfl, by simpa using h⟩
+  | vis e k => cases e; simp at h
+  | div => simp at h
+
 end StoreProof
