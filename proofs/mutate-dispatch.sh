@@ -433,3 +433,23 @@ mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
 mutate spray-selective executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''
+# The class of a flow's replies is below 8.
+mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
+  '    if flow.feedback_priority > 7 {' '    if flow.feedback_priority > 8 {' ''
+# The link of a switch port starts at the LP of the port.
+mutate foreign-port executor/src/validate/ports.rs TableChecks.ports_homed \
+  '    if link.source != owner.id {' '    if link.source != link.source {' ''
+# The lane check runs for each PFC monitor of a port, also for the first one.
+mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.paused_queue_lanes \
+  '    let mut next = 0;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' \
+  '    let mut next = 1;
+    while next < state.ingresses.len() {
+        let ingress = &state.ingresses[next];
+        let lane = pfc::lane(' ''
+# The reply channels are needed as long as the image has data of the flow.
+mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
+  '        let live = live || caused || data(flow.id);' \
+  '        let live = live || caused || (caused && data(flow.id));' ''
