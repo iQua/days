@@ -1,0 +1,496 @@
+import Proof.Dispatch.Complete
+import Proof.Dispatch.Evaluate
+import Proof.Tcp.BankModel
+
+/-! # One compiled image meets the premises about the image
+
+`first_run` asks for facts about the image. Here they hold together for one image that the compiler
+made: two hosts, a WFQ port with PFC at each switch, a TCP Reno flow and a RoCE flow with DCQCN
+([SmallImage.lean](SmallImage.lean)). Where a premise names a function of the validator, the proof runs
+the extracted function on this image.
+
+The image has no stage, so `Staging` holds there without a case. The premises about a run and about the
+tables of its driver are not covered. -/
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open DispatchProof Model Completion SwitchArm Assembly Start
+open HostArm (kindOf pathsOf)
+
+namespace DispatchProof.Small
+
+/-- Decide a fact about the lists of the image. -/
+local macro "look" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic => `(tactic|
+  simp (config := {maxSteps := 1000000, decide := true, failIfUnchanged := false}) [compiled, vec_val, slice_val', nodes,
+    hosts, switches, flows, packets, links, channels, events, $ls,*] $[$loc]?)
+
+attribute [local congr] lazy
+set_option maxHeartbeats 400000
+
+/-! ## Checks of the validator -/
+
+theorem slots : validate.structure.state_slots compiled.nodes.deref compiled.host_states.len
+    compiled.switch_states.len = ok (.Ok ()) := by
+  evaluate
+
+theorem owners : validate.ownership.unique_payloads compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
+    compiled.initial_events.deref = ok (.Ok ()) := by
+  evaluate
+
+theorem services : validate.placement.service_events compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
+    compiled.initial_events.deref = ok (.Ok ()) := by
+  evaluate
+
+/-- No two events name one packet, so the check asks neither closure. -/
+def never (T : Type) : core.ops.function.Fn Unit T Bool :=
+  ⟨⟨⟨fun _ _ => ok false⟩, fun s _ => ok (false, s)⟩, fun _ _ => ok false⟩
+
+theorem places : validate.placement.positions (never _) (never _) compiled.initial_events.deref () () = ok (.Ok ()) := by
+  evaluate
+
+/-- The first origin number that is free at each node. -/
+def firstFree (n : event.NodeId) : U64 := if n.val = 0 then 2#u64 else 0#u64
+
+theorem latest : validate.pfc.reserve.latest compiled.initial_events.deref compiled.nodes.deref.len =
+    ok ⟨lit [some 1#u64, none, none, none, none, none]⟩ := by
+  evaluate
+
+theorem owned : validate.pfc.reserve.owned compiled.initial_packets.deref compiled.nodes.deref.len =
+    ok ⟨lit [⟨lit [0#u64, 1#u64]⟩, ⟨lit []⟩, ⟨lit []⟩, ⟨lit []⟩, ⟨lit []⟩, ⟨lit []⟩]⟩ := by
+  evaluate
+
+theorem reserved : ∃ next : event.NodeId → U64,
+    Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
+      ∀ d ∈ compiled.nodes.val, (next d.id).val = originAt compiled d := by
+  refine ⟨firstFree, ⟨⟨_, _, latest, owned, ?_⟩⟩, by look [firstFree, originAt]⟩
+  intro n mem
+  look [alloc.vec.Vec.deref] at mem
+  rcases mem with rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    refine ⟨_, _, 6#u64, (0#u128, 0#u128), 0#u64, by look [vlit]; rfl, by look [vlit]; rfl, ?_⟩
+    evaluate [firstFree]
+
+theorem sends : Sends compiled := by
+  intro d md host s ms i inside
+  look [] at md
+  rcases md with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at host ms
+  · subst ms
+    look [] at inside
+    obtain is | is : i = 0#usize ∨ i = 1#usize := by
+      have : i.val = 0 ∨ i.val = 1 := by omega
+      exact this.imp (fun h => UScalar.eq_of_val_eq (by simpa using h)) fun h => UScalar.eq_of_val_eq (by simpa using h)
+    · subst is
+      exact ⟨_, by evaluate; rfl⟩
+    · subst is
+      exact ⟨_, by evaluate; rfl⟩
+  · subst ms
+    look [] at inside
+
+theorem empty_table : Matched compiled (lit []) := by
+  refine ⟨?_, [], by simp, by simp [lit_val], by simp⟩
+  evaluate
+
+theorem tables : Tabled compiled := by
+  constructor
+  · intro s ms
+    look [] at ms
+    exact ⟨_, empty_table, by rcases ms with rfl | rfl <;> simp [lit_val, HostArm.recordsOf]⟩
+  · intro s ms q mq
+    look [] at ms
+    exact ⟨_, empty_table, by
+      rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [lit_val, SwitchArm.recordsOf]⟩
+
+/-! ## The transports -/
+
+theorem asked : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g := by
+  intro s ms g mg
+  look [] at ms
+  rcases ms with rfl | rfl
+  · look [] at mg
+    rcases mg with rfl | rfl <;> unfold Asked <;> dsimp only
+    · refine ⟨3#u64, ?_, ?_, ?_, ?_, by simp, by simp, ?_⟩
+      · evaluate
+      · evaluate
+      · evaluate
+      · evaluate
+      · simp [TcpProof.controlOf, TcpProof.Control.Valid, TcpProof.Control.Admitted, TcpProof.renoOf, TcpProof.Control.smss,
+          TcpProof.Control.phase, TcpProof.Control.recover, TcpProof.phaseOf]
+    · refine ⟨fun _ _ => ?_, fun s back found => ?_⟩
+      · evaluate
+      · simp [scalar.selective.find_sender_mut] at found
+  · look [] at mg
+
+theorem heard : Heard compiled := by
+  intro s ms r mr t mt g mg same
+  look [] at ms mt
+  rcases ms with rfl | rfl <;> look [HostArm.receiversOf] at mr
+  subst mr
+  rcases mt with rfl | rfl <;> look [] at mg
+  rcases mg with rfl | rfl
+  · simp at same
+  · refine ⟨0#u64, ?_⟩
+    evaluate
+
+theorem fit : Fit compiled := by
+  intro q mq s ms g mg same
+  look [] at mq
+  rcases mq with rfl | rfl <;> trivial
+
+theorem sequenced : Sequenced compiled := by
+  refine ⟨?_, ?_⟩
+  · intro q mq s ms g mg same
+    look [] at mq ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mq with rfl | rfl <;> rcases mg with rfl | rfl <;> simp at same ⊢
+    · right
+      refine ⟨_, TcpProof.Bank.Model.iterator _, packets.take 1, packets.take 1, ?_, by simp [packets], ?_⟩
+      · exact TcpProof.Bank.Model.reads _
+      · evaluate [TcpProof.Bank.Model.iterator]
+  · intro q mq h kind
+    look [] at mq ⊢
+    rcases mq with rfl | rfl <;> simp at kind ⊢
+
+/-! ## Lists and tokens -/
+
+theorem flow_ids : (compiled.flows.val.map (·.id.val)).Nodup := by look []
+
+theorem packet_ids : (compiled.initial_packets.val.map (·.id.val)).Nodup := by look []
+
+theorem node_ids : ∀ (i : Nat) (d : image.NodeDescriptor), compiled.nodes.val[i]? = some d → d.id.val = i := by
+  intro i d; look []; rcases i with _|_|_|_|_|_|i <;> simp <;> rintro rfl <;> rfl
+
+theorem link_ids : ∀ j (h : j < compiled.links.val.length), (compiled.links.val[j]).id.val = j := by
+  have : ∀ j (h : j < links.length), (links[j]).id.val = j := by decide
+  intro j h; look [] at h ⊢; exact this j h
+
+theorem targets : ∀ e ∈ compiled.initial_events.val, e.target.val < compiled.nodes.val.length := by look []
+
+theorem one_queue : OneQueue compiled := by unfold OneQueue; look []
+
+theorem lanes : Lanes compiled := by
+  constructor
+  · look []
+    evaluate
+  all_goals look [Brings, kindOf]
+
+theorem claims : Claims compiled := by unfold Claims; look [kindOf]
+
+theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
+    q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
+
+theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
+  look [HostArm.Unreleased]
+
+theorem marking : Marking compiled := by constructor <;> look [kindOf]
+
+theorem full : ∀ q ∈ compiled.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by look []
+
+theorem few : ∀ plan, compiled.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30 := by look []
+
+theorem tokens : Start.Tokens compiled := by unfold Start.Tokens; look [Start.tokenOf, kindOf]
+
+theorem zero : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0 := by look [kindOf]
+
+theorem named : ∀ e ∈ compiled.initial_events.val, e.kind ≠ .RetransmissionTimeout →
+    ∃ q ∈ compiled.initial_packets.val, q.id = e.payload := by look []
+
+theorem separate : Edges.Separate compiled := by
+  constructor <;> look [kindOf, edgeOf, HostArm.receiversOf, Edges.Cumulative, Edges.Unrecorded, HostArm.recorded]
+
+theorem swift : HostArm.Swiftless compiled := by unfold HostArm.Swiftless; look []
+
+theorem ticks : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer := by
+  look [kindOf]
+
+theorem tcpless : ∀ h ∈ compiled.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
+    h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t := by look []
+
+/-! ## Paths -/
+
+theorem stands : Stands compiled fun _ => none := by
+  constructor
+  · intro d md x mx
+    exfalso
+    look [] at md
+    rcases md with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held] at mx
+  · intro e me brings
+    look [] at me
+    rcases me with rfl | rfl
+    · refine ⟨packets[0], by look [], rfl, fun _ =>
+        ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, ?_, by simp [lit_val], .inr ⟨0#usize, ?_⟩⟩⟩
+      · exact ⟨flows[0], by look [], rfl, rfl, by
+          simp [validate.packet_route, flows, packets, alloc.vec.Vec.deref, vec, vslice, vlit, from_lit]⟩
+      · evaluate
+    · simp [Brings] at brings
+  · look [kindOf]
+  · look [kindOf]
+
+theorem flows_of {id : event.FlowId} {f : image.FlowDescriptor} (found : HostArm.flowOf compiled id = some f) :
+    f ∈ flows ∧ f.id = id := by
+  have := Wiring.flow_known found
+  look [alloc.vec.Vec.deref] at this ⊢
+  exact this
+
+theorem flowing : Flowing compiled := by
+  constructor
+  · intro id f found
+    have := (flows_of found).1
+    look [] at this
+    rcases this with rfl | rfl <;> simp
+  · intro q mq
+    look [] at mq
+    rcases mq with rfl | rfl
+    · refine ⟨flows[0], ?_⟩
+      change HostArm.flowOf compiled 0#u64 = _
+      unfold HostArm.flowOf
+      evaluate
+    · refine ⟨flows[1], ?_⟩
+      change HostArm.flowOf compiled 1#u64 = _
+      unfold HostArm.flowOf
+      evaluate
+  · look []
+
+theorem bound : Bound compiled := by
+  constructor
+  · look [kindOf]
+  · intro s ms g mg t kind f found
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> simp at kind
+    subst kind
+    have := Wiring.flow_known (net := compiled) (id := 0#u64) (f := f) (by unfold HostArm.flowOf; rw [found]; rfl)
+    look [alloc.vec.Vec.deref] at this
+    obtain ⟨rfl | rfl, same⟩ := this <;> simp at same
+    evaluate
+
+/-! ## Switches -/
+
+theorem link_of (id : event.LinkId) (l : image.LinkDescriptor) (at' : links[id.val]? = some l) (named : l.id = id) :
+    HostArm.linkOf compiled id = some l := link_found (by look [] ; look [] at at'; exact at') named
+/-- The node, the control channel and the watched link of each PFC monitor. -/
+def monitors : List (Nat × Nat × Nat) := [(2, 9, 5), (3, 6, 0), (4, 8, 3), (5, 7, 1)]
+
+theorem linking : Linking compiled monitors := by
+  constructor
+  · look [QueueRole.Admitted]
+  · look [SwitchReady.intOf]
+  · intro n mn is s at' q mq
+    look [] at mn
+    rcases mn with rfl | rfl | rfl | rfl | rfl | rfl <;> look [] at is at' <;> subst at' <;> look [] at mq <;> subst mq
+    all_goals exact ⟨_, _, rfl, link_of _ _ rfl rfl, rfl⟩
+  · look [watches, pfcOf, creditOf, monitors]
+  · look [watches, pfcOf, creditOf]
+
+theorem staging (marked : image.FlowDescriptor → Bool) : Staging compiled marked := by
+  constructor <;> look []
+
+/-! ## Delays -/
+
+/-- The least delay of a live packet over each hop. -/
+abbrev Hops := List ((event.LinkId × event.NodeId) × U64)
+
+def leastAt (t : Hops) (r : Wiring.Crossing) : Option U64 := (t.find? fun e => e.1 = r).map (·.2)
+
+/-- `delays` keeps the least delay, as the closure of `validate_packets_and_derive_delays` does. -/
+def note (t : Hops) (r : Wiring.Crossing) (d : U64) : Hops :=
+  match leastAt t r with
+  | some m => if m.val ≤ d.val then t else (r, d) :: t
+  | none => (r, d) :: t
+
+def noting : core.ops.function.FnMut Hops (event.LinkId × event.NodeId × U64) Bool :=
+  ⟨⟨fun _ _ => ok true⟩, fun t x => ok (true, note t (x.1, x.2.1) x.2.2)⟩
+
+def notebook : Wiring.Notebook Hops := ⟨leastAt, fun t r => (leastAt t r).isSome = true⟩
+
+theorem note_at (t : Hops) (r s : Wiring.Crossing) (d : U64) : leastAt (note t r d) s = if s = r then
+    some (match leastAt t r with | some m => if m.val ≤ d.val then m else d | none => d) else leastAt t s := by
+  unfold note
+  split
+  · next m is =>
+    split_ifs with le same same
+    · rw [same, is]
+    · rfl
+    · simp [leastAt, same]
+    · simp [leastAt, Ne.symm same]
+  · split_ifs with same
+    · simp [leastAt, same]
+    · simp [leastAt, Ne.symm same]
+
+theorem notes : notebook.Notes noting := by
+  constructor
+  intro t t' l u delay run
+  simp only [noting, ok.injEq, Prod.mk.injEq, true_and] at run
+  subst run
+  refine ⟨⟨fun r m is => ?_, fun r has => ?_⟩, ?_, ?_⟩ <;> dsimp only [notebook] at *
+  · rw [note_at]
+    split_ifs with same
+    · subst same; rw [is]; dsimp only
+      split_ifs with le
+      · exact ⟨m, rfl, le_refl _⟩
+      · exact ⟨delay, rfl, by omega⟩
+    · exact ⟨m, is, le_refl _⟩
+  · rw [note_at]
+    split_ifs
+    · rfl
+    · exact has
+  · rw [note_at]; simp
+  · rw [note_at]
+    simp only [ite_true, Option.some.injEq, exists_eq_left']
+    split
+    · split_ifs with le
+      · exact le
+      · exact le_refl _
+    · exact le_refl _
+
+/-- A table with a smaller delay for each hop was reached later. -/
+theorem later {a b : Hops} (each : ∀ e ∈ a, ∃ m, leastAt b e.1 = some m ∧ m.val ≤ e.2.val) : notebook.Later a b := by
+  constructor
+  · intro r m is
+    simp only [notebook, leastAt, Option.map_eq_some_iff] at is
+    obtain ⟨e, found, rfl⟩ := is
+    have := each e (List.mem_of_find?_eq_some found)
+    have same := List.find?_some found
+    simp only [decide_eq_true_eq] at same
+    rwa [same] at this
+  · intro r has
+    dsimp only [notebook] at has ⊢
+    obtain ⟨m, is⟩ := Option.isSome_iff_exists.mp has
+    simp only [leastAt, Option.map_eq_some_iff] at is
+    obtain ⟨e, found, rfl⟩ := is
+    obtain ⟨m, at', _⟩ := each e (List.mem_of_find?_eq_some found)
+    have same := List.find?_some found
+    simp only [decide_eq_true_eq] at same
+    rw [← same, at']; rfl
+
+/-- What the walks leave at 8 Gb/s: 1 byte forward, the least segment of a TCP sender, and 40 bytes back. -/
+def walkedHops : Hops := [((4#u64, 1#u64), 1#u64), ((3#u64, 4#u64), 1#u64), ((0#u64, 3#u64), 1#u64),
+  ((2#u64, 0#u64), 40#u64), ((5#u64, 2#u64), 40#u64), ((1#u64, 5#u64), 40#u64)]
+
+def forwardHops (n : U64) : Hops := [((4#u64, 1#u64), n), ((3#u64, 4#u64), n), ((0#u64, 3#u64), n)]
+def reverseHops (n : U64) : Hops := [((2#u64, 0#u64), n), ((5#u64, 2#u64), n), ((1#u64, 5#u64), n)]
+
+theorem forward_walk : validate.route.delays noting compiled.links.deref (lit [0#u64, 3#u64, 4#u64]) 1#u64 1#u64 [] =
+    ok (.Ok (), forwardHops 1#u64) := by
+  evaluate [noting, note, leastAt, forwardHops]
+
+theorem reverse_walk (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
+    validate.route.delays noting compiled.links.deref (lit [1#u64, 5#u64, 2#u64]) 0#u64 n [] = ok (.Ok (), reverseHops n) := by
+  rcases is with rfl | rfl
+  · evaluate [noting, note, leastAt, reverseHops]
+  · evaluate [noting, note, leastAt, reverseHops]
+
+theorem forward_walked (flow : event.FlowId) : Wiring.Walked notebook walkedHops compiled flow true 1 := by
+  intro f found
+  refine ⟨lit [0#u64, 3#u64, 4#u64], 1#u64, 1#u64, noting, [], forwardHops 1#u64, ?_,
+    le_refl _, notes, forward_walk, later ?_⟩
+  · have := (flows_of found).1
+    look [] at this
+    rcases this with rfl | rfl <;> look [Wiring.trip, lit_val]
+  · simp [forwardHops, walkedHops, leastAt]
+
+theorem reverse_walked (flow : event.FlowId) (n : U64) (is : n = 40#u64 ∨ n = 64#u64) :
+    Wiring.Walked notebook walkedHops compiled flow false n.val := by
+  intro f found
+  refine ⟨lit [1#u64, 5#u64, 2#u64], 0#u64, n, noting, [], reverseHops n, ?_,
+    le_refl _, notes, reverse_walk n is, later ?_⟩
+  · have := (flows_of found).1
+    look [] at this
+    rcases this with rfl | rfl <;> look [Wiring.trip, lit_val]
+  · rcases is with rfl | rfl <;> simp [reverseHops, walkedHops, leastAt]
+
+theorem walks : Wiring.Walks notebook walkedHops compiled := by
+  constructor
+  · intro q mq travels
+    look [] at mq
+    rcases mq with rfl | rfl
+    · exact (forward_walked _).more (by decide)
+    · simp [factsOf, Facts.travels, kindOf, PacketKind.deliveryLane] at travels
+  · intro s ms g mg _
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> refine (forward_walked _).more ?_ <;> decide
+  · intro s ms row mr _
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.Receivers.fixed, HostArm.recorded] at mr
+    rcases mr with rfl | rfl
+    · exact reverse_walked _ _ (.inl rfl)
+    · exact reverse_walked _ _ (.inr rfl)
+
+/-! ## Weighted fair queues -/
+
+def never_reads : core.ops.function.Fn Unit event.PayloadId event.FlowId :=
+  ⟨⟨⟨fun _ _ => ok 0#u64⟩, fun s _ => ok (0#u64, s)⟩, fun _ _ => ok 0#u64⟩
+
+/-- The clock of a queue that has carried nothing, with the weights 1 and 3. -/
+def idle : Wfq := ⟨vec [1#u64, 3#u64], ⟨0, 1⟩, 0#u64, vec [⟨0, 1⟩, ⟨0, 1⟩], vec [0#u64, 0#u64], ⟨[]⟩⟩
+
+theorem idle_stamped (flow : event.PayloadId → event.FlowId) : Stamped idle [] [] flow := by
+  constructor
+  · evaluate [idle]
+  · simp [idle, WfqProof.Good]
+  · simp [idle, WfqProof.Good, vec_val]
+  · simp [idle, Library.tag]
+  · simp
+  · refine ⟨Unit, never_reads, (), [], lit [0#u64, 0#u64], by simp, rfl, by simp [lit_val, idle, vec_val],
+      ⟨[lit [0#u64, 0#u64]], rfl, ?_, rfl, ?_⟩⟩
+    · rintro a ⟨⟩; simp [lit_val, idle, vec_val]
+    · simp
+  · simp
+
+theorem paced : Paced compiled := by
+  constructor
+  · refine ⟨fun id => if id.val = 0 then 0#u64 else 1#u64, by look [], ?_⟩
+    intro s ms q mq w is
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> exact idle_stamped _
+  · intro s ms q mq w is
+    look [] at ms
+    rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> cases is <;> look []
+
+/-! ## Together -/
+
+theorem approved : Approved compiled where
+  flows := flow_ids
+  packets := packet_ids
+  nodes := node_ids
+  links := link_ids
+  targets := targets
+  one := one_queue
+  owners := owners
+  services := services
+  places := ⟨_, _, never _, never _, (), (), places, fun _ _ => by simp [never]⟩
+  stands := stands
+  lanes := lanes
+  sends := sends
+  claims := claims
+  tables := tables
+  made := made
+  fit := fit
+  sequenced := sequenced
+  asked := asked
+  heard := heard
+  unreleased := unreleased
+  marks := marking
+  full := full
+  few := few
+  slots := slots
+  tokens := tokens
+  zero := zero
+  named := named
+  reserved := reserved
+  bound := bound
+  paced := paced
+  flowing := flowing
+  separate := separate
+  swift := swift
+  unsprayed := rfl
+  ticks := ticks
+  tcpless := tcpless
+
+/-- **The premises of `first_run` about the image hold together** for an image of the compiler. `marked`
+    is the choice of the notified flows; this image has none. -/
+theorem image_premises (marked : image.FlowDescriptor → Bool) : Approved compiled ∧ Linking compiled monitors ∧
+    Staging compiled marked ∧ ∃ (T : Type) (n : Wiring.Notebook T) (notes : T), Wiring.Walks n notes compiled :=
+  ⟨approved, linking, staging marked, _, notebook, walkedHops, walks⟩
+
+end DispatchProof.Small
