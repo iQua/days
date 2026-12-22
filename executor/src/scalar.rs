@@ -529,7 +529,6 @@ struct HostView<'a> {
     next_origin_seq: &'a mut u64,
     packets: &'a PacketStore<ResidentPacket>,
     sourced_packets: &'a mut u64,
-    departed_packets: &'a mut u64,
     received_packets: &'a mut u64,
     /// Egress link owned by this host.
     egress_link: LinkId,
@@ -3131,7 +3130,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             pfc,
             roce_receivers,
@@ -3150,7 +3148,6 @@ impl<'image> TransitionState<'image> {
             next_payload_seq,
             next_origin_seq,
             sourced_packets,
-            departed_packets,
             received_packets,
             egress_link: *egress_link,
             pfc,
@@ -3617,40 +3614,40 @@ impl<'image> TransitionState<'image> {
         packet: PacketDescriptor,
         record: crate::HpccPacketInt,
     ) -> Result<(), ExecutionError> {
+        let inconsistent = ExecutionError::InconsistentRocePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        };
+        let state_slot = self.local_state_slot(target_node)?;
         match target_node.kind {
             NodeKind::Host => {
-                let host = self.host_state_mut(target_node)?;
-                let hpcc = host
-                    .hpcc_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
-                if !crate::hpcc::live_int_insert(&mut hpcc.live_int, record) {
+                let Some((host, _)) = self.hosts.entry_mut(state_slot) else {
+                    return Err(invalid_slot(target_node));
+                };
+                let Some(state) = host.hpcc_state_mut() else {
+                    return Err(inconsistent);
+                };
+                if !crate::hpcc::live_int_insert(&mut state.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
                 Ok(())
             }
             NodeKind::Switch => {
-                let egress_link = self
-                    .packet_hop_at(packet, target_node.id)?
-                    .egress
-                    .map(|l| l.id);
-                let state_slot = self.local_state_slot(target_node)?;
-                let queue = self.switch_states[state_slot]
-                    .queues
-                    .iter_mut()
-                    .find(|q| q.egress_link == egress_link)
-                    .ok_or(ExecutionError::MissingSwitchQueue {
+                let egress_link = self.packet_egress_link(packet, target_node.id)?;
+                let queues = &mut self.switch_states[state_slot].queues;
+                let queue_slot = match egress_link {
+                    Some(link) => egress_slot(queues, link),
+                    None => queues.len(),
+                };
+                if queue_slot >= queues.len() {
+                    return Err(ExecutionError::MissingSwitchQueue {
                         node: target_node.id,
                         egress_link,
-                    })?;
-                let int = queue
-                    .int_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
+                    });
+                }
+                let Some(int) = queues[queue_slot].int_state_mut() else {
+                    return Err(inconsistent);
+                };
                 if !crate::hpcc::live_int_insert(&mut int.live_int, record) {
                     return Err(ExecutionError::DuplicatePayload(packet.id));
                 }
@@ -3767,13 +3764,7 @@ impl<'image> TransitionState<'image> {
             if let Some(decoded) = self.spray_decoded_data_path(packet) {
                 let flow = self.flow(packet.flow)?;
                 let route = &decoded.links[..decoded.len as usize];
-                let Some(index) = route.iter().position(|link| *link == egress) else {
-                    return Err(ExecutionError::FlowRouteMiss {
-                        flow: flow.id,
-                        node: self.link(egress)?.source,
-                    });
-                };
-                return self.route_target(flow, packet.kind, route.get(index + 1).copied());
+                return self.next_lp(flow, packet.kind, route, egress);
             }
         }
         self.packet_remote_target_for(packet, egress)
@@ -3867,13 +3858,31 @@ impl<'image> TransitionState<'image> {
         } else {
             &flow.reverse_route
         };
-        let Some(index) = route.iter().position(|link| *link == egress) else {
+        self.next_lp(flow, packet.kind, route, egress)
+    }
+
+    /// The LP behind `egress` on `route`: the source of the next link, or the packet's endpoint.
+    #[inline(always)]
+    fn next_lp(
+        &self,
+        flow: &crate::FlowDescriptor,
+        kind: PacketKind,
+        route: &[LinkId],
+        egress: LinkId,
+    ) -> Result<NodeId, ExecutionError> {
+        let index = link_position(route, egress);
+        if index >= route.len() {
             return Err(ExecutionError::FlowRouteMiss {
                 flow: flow.id,
                 node: self.link(egress)?.source,
             });
+        }
+        let next = if index + 1 < route.len() {
+            Some(route[index + 1])
+        } else {
+            None
         };
-        self.route_target(flow, packet.kind, route.get(index + 1).copied())
+        self.route_target(flow, kind, next)
     }
 
     #[inline]
@@ -4396,6 +4405,14 @@ fn state_slot(
     }
 }
 
+fn invalid_slot(node: NodeDescriptor) -> ExecutionError {
+    ExecutionError::InvalidStateSlot {
+        node: node.id,
+        kind: node.kind,
+        state_slot: node.state_slot,
+    }
+}
+
 #[inline]
 fn node_descriptor(nodes: &[NodeDescriptor], id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
     match indexed_lookup(nodes, id.0, |node| node.id == id) {
@@ -4738,6 +4755,16 @@ fn sorted_position(ids: &[FlowId], flow: FlowId) -> usize {
         }
     }
     low
+}
+
+/// The position of `link` on the route, or the route's length.
+#[inline(always)]
+fn link_position(route: &[LinkId], link: LinkId) -> usize {
+    let mut position = 0;
+    while position < route.len() && route[position] != link {
+        position += 1;
+    }
+    position
 }
 
 /// The newest path choice recorded for `payload` among the packets that left.

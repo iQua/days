@@ -23,3 +23,17 @@ mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
 # A route may not come back to a physical node that it has left.
 mutate route-revisit executor/src/validate/route.rs Route.hop \
   '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''
+# Under PFC a completion may pass over a head whose class is paused.
+mutate pfc-head executor/src/scalar/switch.rs Completion.decided \
+  '                (first.map(|(_, payload)| payload), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' \
+  '                (first.and(queue.queue.front().copied()), reads)
+            }
+            Some(crate::SwitchLinkControl::PfcInt(both)) => {' ''
+# The arrival follows the completion by the propagation delay of the host's link.
+mutate host-departure executor/src/scalar/host.rs HostReady.took \
+  '            departure: departure_time_ns,' '            departure: arrival_time_ns,' ''
+# A packet goes to the source of the link after the egress on its route.
+mutate next-lp executor/src/scalar.rs HostReady.next_found \
+  '            Some(route[index + 1])' '            Some(route[index])' ''

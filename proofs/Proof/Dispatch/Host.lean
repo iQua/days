@@ -60,7 +60,7 @@ theorem issue (a : event.Event) (seq : U64) (before : Children) (reserve : Bool)
     simp [pfc.host.Completion.issue, core.result.Result.Insts.CoreOpsTry.branch, send]
 
 variable {Q C P F : Type} {ops : pfc.host.Queue Q} {values : Q → List event.PayloadId}
-         (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (flows : FlowRead F)
+         (ctrl : pfc.reception.Controllers C) (read : PacketRead P) (classes : PfcControl.Switch.KindRead F)
 
 /-- Connect the concrete selection, queue state, departure count and the
     exact child vector to QueueSpec and M3 on the successful branch. -/
@@ -76,13 +76,13 @@ theorem complete (q : Q) (a : event.Event) (pending : Bool) (departed seq : U64)
     model.resolve_transition .Host a.kind = ok (some .HostTxComplete) ∧
     ∃ next reserve ready count last out,
       port.complete (fun _ => true) a.payload.val = some (next, reserve) ∧
-      pfc.host.complete ops ctrl read flows a q (some a.payload) pending departed none packets image =
+      pfc.host.complete ops ctrl read classes a q (some a.payload) pending departed none packets image =
         ok (.Ok reserve, none, ready, count) ∧
       ready = next.ready ∧ count.val = next.departed ∧
       pfc.host.Completion.issue reserve a (.Ok ()) seq before = ok (.Ok (), last, out) ∧
       Batch a seq before (if reserve then [wake a seq] else []) last out := by
   obtain ⟨status, busy, ready, count, call, step⟩ :=
-    QueueRole.complete_plain (ctrl := ctrl) (read := read) (flows := flows)
+    QueueRole.complete_plain (ctrl := ctrl) (read := read) (classes := classes)
       q a (some a.payload) pending departed packets image head
   obtain ⟨next, reserve, agrees, rfl, rfl, readyEq, countEq⟩ :=
     QueueRole.completed_agrees (drops := 0#u64) same fits step

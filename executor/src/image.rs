@@ -258,7 +258,7 @@ impl HostState {
     /// Mutable host-owned HPCC sender history and live INT prefixes.
     #[inline(always)]
     pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
-        match self.pfc.as_deref_mut() {
+        match &mut self.pfc {
             Some(link) => link.hpcc_state_mut(),
             None => None,
         }
@@ -766,40 +766,66 @@ impl HostPfcState {
 
     #[inline(always)]
     pub fn hpcc_state_mut(&mut self) -> Option<&mut HostHpccState> {
-        match self.extra.as_deref_mut() {
-            Some(HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. }) => Some(hpcc),
-            _ => None,
+        match &mut self.extra {
+            Some(extra) => match &mut **extra {
+                HostLinkExtra::Hpcc(hpcc) | HostLinkExtra::CreditHpcc { hpcc, .. } => Some(hpcc),
+                HostLinkExtra::Credit(_) => None,
+            },
+            None => None,
         }
     }
 
-    /// Split borrow for host egress `TxReady` when PFC or credit flow control is active. A run
+    /// The paused sets that gate a port's service, or `None` under credits or without link flow
+    /// control. It takes the link's fields, so the credit state stays free to borrow. A run
     /// without HPCC (`HPCC` false) has no HPCC state, so its test compiles away here and below.
     #[inline(always)]
-    pub(crate) fn link_control_parts_mut<const HPCC: bool>(
-        &mut self,
-    ) -> Option<(&[BTreeSet<NodeId>; 8], Option<&mut CreditEgressState>)> {
-        let paused = &self.paused_by_controller;
-        match self.extra.as_deref_mut() {
-            None => Some((paused, None)),
-            Some(HostLinkExtra::Credit(credit)) => Some((paused, Some(credit))),
-            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC => hpcc.link_pfc.then_some((paused, None)),
-            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some((paused, Some(credit))),
-            _ => None,
+    pub(crate) fn paused_in<'a, const HPCC: bool>(
+        paused: &'a [BTreeSet<NodeId>; 8],
+        extra: &Option<Box<HostLinkExtra>>,
+    ) -> Option<&'a [BTreeSet<NodeId>; 8]> {
+        match extra {
+            None => Some(paused),
+            Some(extra) => match &**extra {
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => Some(paused),
+                _ => None,
+            },
+        }
+    }
+
+    /// The egress balance that gates a port's service under credit flow control, or `None`.
+    #[inline(always)]
+    pub(crate) fn credit_in_mut<const HPCC: bool>(
+        extra: &mut Option<Box<HostLinkExtra>>,
+    ) -> Option<&mut CreditEgressState> {
+        match extra {
+            Some(extra) => match &mut **extra {
+                HostLinkExtra::Credit(credit) => Some(credit),
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some(credit),
+                _ => None,
+            },
+            None => None,
         }
     }
 
     /// Split borrow for host egress `TxComplete` when PFC or credit flow control is active.
     #[inline(always)]
+    #[allow(clippy::type_complexity, clippy::question_mark)] // Extract the explicit option branch.
     pub(crate) fn link_control_parts<const HPCC: bool>(
-        &self,
+        link: &Option<Box<Self>>,
     ) -> Option<(&[BTreeSet<NodeId>; 8], Option<CreditEgressState>)> {
-        let paused = &self.paused_by_controller;
-        match self.extra.as_deref() {
+        let link = match link {
+            None => return None,
+            Some(link) => link,
+        };
+        let paused = &link.paused_by_controller;
+        match &link.extra {
             None => Some((paused, None)),
-            Some(HostLinkExtra::Credit(credit)) => Some((paused, Some(*credit))),
-            Some(HostLinkExtra::Hpcc(hpcc)) if HPCC => hpcc.link_pfc.then_some((paused, None)),
-            Some(HostLinkExtra::CreditHpcc { credit, .. }) if HPCC => Some((paused, Some(*credit))),
-            _ => None,
+            Some(extra) => match &**extra {
+                HostLinkExtra::Credit(credit) => Some((paused, Some(*credit))),
+                HostLinkExtra::Hpcc(hpcc) if HPCC && hpcc.link_pfc => Some((paused, None)),
+                HostLinkExtra::CreditHpcc { credit, .. } if HPCC => Some((paused, Some(*credit))),
+                _ => None,
+            },
         }
     }
 
@@ -2173,8 +2199,9 @@ fn canonical_stages(generators: usize, slots: usize, occupied: impl FnOnce() -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        CollectiveStage, FlowDescriptor, HostPfcState, HostState, LinkId, PacketKind,
-        RoceGenerator, RoceReceiverState, StageDependencies,
+        CollectiveStage, CreditEgressState, FlowDescriptor, HostHpccState, HostLinkExtra,
+        HostPfcState, HostState, LinkId, PacketKind, RoceGenerator, RoceReceiverState,
+        StageDependencies,
     };
     use std::collections::VecDeque;
 
@@ -2417,5 +2444,65 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::CreditReturnHeader>(), 16);
         let pfc_host = HostPfcState::default();
         assert!(!format!("{pfc_host:#?}").contains("credit"));
+    }
+
+    /// Service and completion read the link's flow control through different accessors.
+    #[test]
+    fn service_and_completion_read_the_same_link_control() {
+        fn gates<const HPCC: bool>(
+            port: &mut Option<Box<HostPfcState>>,
+        ) -> (bool, Option<CreditEgressState>) {
+            let completion = match HostPfcState::link_control_parts::<HPCC>(port) {
+                Some((_, Some(credit))) => (false, Some(credit)),
+                Some((_, None)) => (true, None),
+                None => (false, None),
+            };
+            let link = port.as_mut().expect("the case has link control");
+            let service = (
+                HostPfcState::paused_in::<HPCC>(&link.paused_by_controller, &link.extra).is_some(),
+                HostPfcState::credit_in_mut::<HPCC>(&mut link.extra).copied(),
+            );
+            assert_eq!(service, completion);
+            service
+        }
+        let credit = CreditEgressState::new(4, 1000);
+        let hpcc = |link_pfc| HostHpccState {
+            link_pfc,
+            ..HostHpccState::default()
+        };
+        // The gates of a run without HPCC, then of a run with it: (paused sets, credit).
+        for (extra, plain, with_hpcc) in [
+            (None, (true, None), (true, None)),
+            (
+                Some(HostLinkExtra::Credit(credit)),
+                (false, Some(credit)),
+                (false, Some(credit)),
+            ),
+            (
+                Some(HostLinkExtra::Hpcc(hpcc(true))),
+                (false, None),
+                (true, None),
+            ),
+            (
+                Some(HostLinkExtra::Hpcc(hpcc(false))),
+                (false, None),
+                (false, None),
+            ),
+            (
+                Some(HostLinkExtra::CreditHpcc {
+                    credit,
+                    hpcc: hpcc(false),
+                }),
+                (false, None),
+                (false, Some(credit)),
+            ),
+        ] {
+            let mut link = Some(Box::new(HostPfcState {
+                extra: extra.map(Box::new),
+                ..HostPfcState::default()
+            }));
+            assert_eq!(gates::<false>(&mut link), plain);
+            assert_eq!(gates::<true>(&mut link), with_hpcc);
+        }
     }
 }

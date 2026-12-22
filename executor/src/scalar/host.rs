@@ -644,27 +644,12 @@ impl TransitionState<'_> {
     pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (state, _) = self.host_parts_mut(node)?;
-        let control = match state.pfc.as_deref_mut() {
-            Some(link) => link.link_control_parts_mut::<HPCC>(),
-            None => None,
-        };
-        let Some((egress_link, payload)) = pfc::host::ready(
-            node.id,
-            state.egress_link,
-            state.queue,
-            state.in_service,
-            state.tx_ready_pending,
-            control,
-            |id| resident_packet(state.packets, id),
-            |flow| image_flow(image, flow),
-        )?
-        else {
+        let slot = self.local_state_slot(node)?;
+        let Some((egress_link, payload)) = self.host_service::<HPCC>(node, slot)? else {
             return Ok(());
         };
 
@@ -678,71 +663,132 @@ impl TransitionState<'_> {
         }
 
         let packet = self.start_transmission(node.id, payload)?;
-        let arrival_time_ns = link.arrival_time_ns(event.key.time_ns, packet.size_bytes)?;
+        let arrival_time_ns = link.arrival_time_ns(parent.key.time_ns, packet.size_bytes)?;
         let departure_time_ns = arrival_time_ns
             .checked_sub(link.propagation_ns)
             .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))?;
 
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
-        if HPCC
-            && matches!(
-                packet.kind,
-                PacketKind::HpccAck(_) | PacketKind::HpccNack(_)
-            )
-        {
-            if let Ok(target_id) = target {
-                self.transfer_host_hpcc_int(node, target_id, packet, hpcc_outbound)?;
-            }
-        }
+        self.send_host_int::<HPCC>(node, &target, packet, hpcc_outbound)?;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
         pfc::egress::Suffix::Service {
             payload,
             departure: departure_time_ns,
             delivery: arrival_time_ns,
             target,
         }
-        .emit(
-            event,
-            &mut self.host_state_mut(node)?.next_origin_seq,
-            children,
-        )
+        .emit(parent, &mut state.next_origin_seq, children)
+    }
+
+    /// Sends the INT prefix of a departing HPCC ACK or NACK ahead of the packet.
+    #[inline(always)]
+    fn send_host_int<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        target: &Result<NodeId, ExecutionError>,
+        packet: PacketDescriptor,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
+        if !HPCC {
+            return Ok(());
+        }
+        match (packet.kind, target) {
+            (PacketKind::HpccAck(_) | PacketKind::HpccNack(_), Ok(target)) => {
+                self.transfer_host_hpcc_int(node, *target, packet, hpcc_outbound)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Spends the host's ready token and puts the packet it selects in service.
+    #[inline(always)]
+    fn host_service<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        slot: usize,
+    ) -> Result<Option<(LinkId, PayloadId)>, ExecutionError> {
+        let image = self.image;
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        match &mut state.pfc {
+            None => pfc::host::ready(
+                node.id,
+                state.egress_link,
+                &mut state.queue,
+                &mut state.in_service,
+                &mut state.tx_ready_pending,
+                None::<&[BTreeSet<NodeId>; 8]>,
+                None,
+                move |id| resident_packet(packets, id),
+                move |flow, kind| flow_class(image, flow, kind),
+            ),
+            Some(link) => pfc::host::ready(
+                node.id,
+                state.egress_link,
+                &mut state.queue,
+                &mut state.in_service,
+                &mut state.tx_ready_pending,
+                crate::HostPfcState::paused_in::<HPCC>(&link.paused_by_controller, &link.extra),
+                crate::HostPfcState::credit_in_mut::<HPCC>(&mut link.extra),
+                move |id| resident_packet(packets, id),
+                move |flow, kind| flow_class(image, flow, kind),
+            ),
+        }
     }
 
     pub(super) fn host_tx_complete<const HPCC: bool, const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let image = self.image;
-        let (state, _) = self.host_parts_mut(node)?;
-        let control = match state.pfc.as_deref() {
-            Some(link) => link.link_control_parts::<HPCC>(),
-            None => None,
+        let slot = self.local_state_slot(node)?;
+        let completion = self.host_completion::<HPCC>(node, slot, parent)?;
+        let departure = self.host_departure::<SPRAY>(node.id, parent);
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
         };
-        let completion = pfc::host::complete(
-            event,
-            state.queue,
-            state.in_service,
-            state.tx_ready_pending,
-            state.departed_packets,
-            control,
-            |id| resident_packet(state.packets, id),
-            |flow| image_flow(image, flow),
-        )?;
-        let departure = self.host_departure::<SPRAY>(node.id, event);
-        let cursor = &mut self.host_state_mut(node)?.next_origin_seq;
-        completion.issue(event, departure, cursor, children)
+        completion.issue(parent, departure, &mut state.next_origin_seq, children)
+    }
+
+    /// Takes the completed packet off the wire and reserves a ready token if a packet may follow.
+    #[inline(always)]
+    fn host_completion<const HPCC: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        slot: usize,
+        parent: Event,
+    ) -> Result<pfc::host::Completion, ExecutionError> {
+        let image = self.image;
+        let packets = &self.packets;
+        let Some((state, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        pfc::host::complete(
+            parent,
+            &state.queue,
+            &mut state.in_service,
+            &mut state.tx_ready_pending,
+            &mut state.departed_packets,
+            crate::HostPfcState::link_control_parts::<HPCC>(&state.pfc),
+            move |id| resident_packet(packets, id),
+            move |flow, kind| flow_class(image, flow, kind),
+        )
     }
 
     #[inline(always)]
     fn host_departure<const SPRAY: bool>(
         &mut self,
         node: NodeId,
-        event: Event,
+        parent: Event,
     ) -> Result<(), ExecutionError> {
-        let packet = self.finish_transmission_mode::<SPRAY>(node, event.payload)?;
-        record::departure(self, node, packet, event.key)
+        let packet = self.finish_transmission_mode::<SPRAY>(node, parent.payload)?;
+        record::departure(self, node, packet, parent.key)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).
@@ -2213,22 +2259,28 @@ impl TransitionState<'_> {
         packet: PacketDescriptor,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
-        let record = {
-            let host = self.host_state_mut(node)?;
-            let hpcc_state =
-                host.hpcc_state_mut()
-                    .ok_or(ExecutionError::InconsistentRocePacket {
-                        flow: packet.flow,
-                        payload: packet.id,
-                    })?;
-            crate::hpcc::live_int_remove(&mut hpcc_state.live_int, packet.id).ok_or(
-                ExecutionError::InconsistentRocePacket {
-                    flow: packet.flow,
-                    payload: packet.id,
-                },
-            )?
+        let Some(record) = self.take_host_int(node, packet.id)? else {
+            return Err(ExecutionError::InconsistentRocePacket {
+                flow: packet.flow,
+                payload: packet.id,
+            });
         };
         self.deliver_hpcc_int(target, packet, record, hpcc_outbound)
+    }
+
+    fn take_host_int(
+        &mut self,
+        node: NodeDescriptor,
+        payload: PayloadId,
+    ) -> Result<Option<crate::HpccPacketInt>, ExecutionError> {
+        let slot = self.local_state_slot(node)?;
+        let Some((host, _)) = self.hosts.entry_mut(slot) else {
+            return Err(invalid_slot(node));
+        };
+        match host.hpcc_state_mut() {
+            Some(state) => Ok(crate::hpcc::live_int_remove(&mut state.live_int, payload)),
+            None => Ok(None),
+        }
     }
 
     /// An HPCC queue pair's pacing tick. Kept cold and out of line so non-HPCC dispatch paths
@@ -4162,3 +4214,6 @@ impl TransitionState<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
