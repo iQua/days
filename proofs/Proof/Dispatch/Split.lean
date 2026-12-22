@@ -85,7 +85,7 @@ theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V 
     (into : ∀ {h n a mark input seq rows req r}, p a → part h n a mark input seq rows req r →
       body h n a mark input seq rows req r) : InRun (d.only p) image reads course fix arm part reached :=
     { known := run.known, made := fun r c => run.made r c.whole.2, released := fun r c => run.released r c.whole.2
-      still := run.still, booked := run.booked, fits := run.fits, waits := run.waits, chosen := run.chosen, flying := run.flying
+      still := run.still, opening := run.opening, booked := run.booked, fits := run.fits, waits := run.waits, chosen := run.chosen, flying := run.flying
       marked := fun r c => run.marked r c.whole.2, quiet := run.quiet, sent := fun r c => run.sent r c.whole.2
       hands := fun r c => run.hands r c.whole.2
       comes := run.comes, carries := run.carries, begins := run.begins

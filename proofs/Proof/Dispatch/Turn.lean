@@ -1,6 +1,8 @@
 import Proof.Dispatch.HostInjected
 import Proof.Dispatch.TimeoutRoute
 import Proof.Dispatch.Edges
+import Proof.Dispatch.Landing
+import Proof.Dispatch.Posted
 
 /-! # A timer event of a source, in rows
 
@@ -21,15 +23,31 @@ variable {sentBits : SentBits}
 /-- The packets that join the queue: the one of the timer, then the new ones. -/
 def joining (own : Option image.PacketDescriptor) (b : Born) : List image.PacketDescriptor := own.toList ++ b.fresh
 
+/-- The event wakes the transmitter. -/
+def waking (o : scalar.ChildEmission) : Bool := match o.kind with
+  | .TxReady => true
+  | _ => false
+
+/-- A pacing or retransmission timer does not wake the transmitter. -/
+theorem waking_timers (a : Raw) (tick deadline : Option U64) : (timerOps a tick deadline).any waking = false := by
+  cases tick <;> cases deadline <;> rfl
+
+theorem waking_next (node : event.NodeId) (n : Option (event.PayloadId × U64)) : (next node n).toList.any waking = false := by
+  cases n <;> rfl
+
+theorem waking_ready (a : Raw) (free : Bool) (data : Option image.PacketDescriptor) :
+    (readyOps a free data).any waking = (free && data.isSome) := by
+  cases free <;> cases data <;> rfl
+
 /-- **The plan of a timer event.** `own` is the packet of the timer, if it joins the
-    queue. The records of HPCC stay, because no packet that joins has one. `mark` is the
-    new stage index of the host, if the tick changed it. -/
+    queue. The records of HPCC stay, because no packet that joins has one. The transmitter wakes if the tick sends
+    `TxReady`. `mark` is the new stage index of the host, if the tick changed it. -/
 def takes (st : Source) (a : Raw) (own : Option image.PacketDescriptor) (b : Born)
     (mark : Option stage_index.HostStageSlot := none) : Plan Kept :=
   let p := st.privateState
   let l := line a.key.time_ns (st.serviceQueue, p.waiting) (joining own b)
-  { rest := { p.rest with state := b.state, index := reindex p.rest.index mark }
-    wake := p.wake || (!(joining own b).isEmpty && idle st)
+  { rest := { p.rest with state := b.state, segments := b.segments, index := reindex p.rest.index mark }
+    wake := p.wake || b.ops.any waking
     waiting := l.2
     join := { stays := own.isSome, fresh := b.fresh.map (·.id.val), later := b.later, echo := [], queue := l.1 }
     ops := b.ops }
@@ -57,6 +75,19 @@ def TickSends (x : Rust) (a : Raw) (own : Option image.PacketDescriptor) (later 
   r.event.kind = .RemoteArrival ∧ r.marked = false ∧ own = none ∧ r.event.payload.val = a.payload.val ∧
     (∃ e, packets x a.payload.val = some e ∧ Deferred (kindOf e.descriptor.kind)) ∧ goes rows r
 
+/-- What a tick did to the state outside the host's row: only the segments of the host `h` changed, and the plan
+    has them. -/
+structure Wrote (x y : Rust) (h : image.HostState) (b : Born) : Prop where
+  flag : y.has_selective_roce = x.has_selective_roce
+  form : tabled y.hosts = tabled x.hosts
+  notes : TcpBurst.Notes h.generators.val x.tcp_sent_segments y.tcp_sent_segments
+  segments : (y.tcp_sent_segments.entries.filter fun s => sends h s.1) = b.segments
+
+/-- A tick that sends no TCP segment. -/
+theorem Calm.wrote {x y : Rust} {h : image.HostState} {b : Born} (calm : Calm x y)
+    (stay : (x.tcp_sent_segments.entries.filter fun s => sends h s.1) = b.segments) : Wrote x y h b :=
+  ⟨calm.flag, calm.form, by rw [calm.ledger]; exact .refl _ _, by rw [calm.ledger]; exact stay⟩
+
 /-- **What the shipped code leaves**: the host `h` at `slot` becomes `h'`, and its sender
     makes `b`. -/
 structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.HostState)
@@ -68,14 +99,13 @@ structure Turn (SPRAY : Bool) (x y : Rust) (slot : Nat) (a : Raw) (h h' : image.
   other : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
     y.superseded_timers = x.superseded_timers
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
-  calm : Calm x y
+  calm : Wrote x y h b
   erased : erase h' = b.state
   flows : h'.generators.val.map (·.flow) = h.generators.val.map (·.flow)
   line : (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (packets y))) =
     line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
       (joining own b)
-  wake : h'.tx_ready_pending = (h.tx_ready_pending ||
-    (!(joining own b).isEmpty && (h.in_service.isNone && !h.tx_ready_pending)))
+  wake : h'.tx_ready_pending = (h.tx_ready_pending || b.ops.any waking)
   busy : h'.in_service = h.in_service
   departed : h'.departed_packets = h.departed_packets
   records : recordsOf h'.pfc = recordsOf h.pfc
@@ -123,9 +153,9 @@ theorem Turn.stays (E : Turn SPRAY x y slot a h h' own b before out mark) : Turn
     · exact no.elim
 
 /-- The row of the host after the call, with its new stage index. -/
-abbrev tickRow (sentBits : SentBits) (x : Rust) (slot : Nat) (h : image.HostState)
+abbrev tickRow (sentBits : SentBits) (x y : Rust) (slot : Nat) (h : image.HostState)
     (mark : Option stage_index.HostStageSlot) : Row Kept :=
-  row sentBits (reindexed x.hosts slot mark) x.tcp_sent_segments x.image slot h
+  row sentBits (reindexed x.hosts slot mark) y.tcp_sent_segments x.image slot h
 
 theorem Turn.queue (E : Turn SPRAY x y slot a h h' own b before out mark token goes) :
     h'.queue.contents.map (·.val) = (takes (hostOf sentBits x slot h) a own b mark).join.queue := by
@@ -134,19 +164,20 @@ theorem Turn.queue (E : Turn SPRAY x y slot a h h' own b before out mark token g
   exact this
 
 /-- The row of the host after the call. -/
-theorem Turn.rows (E : Turn SPRAY x y slot a h h' own b before out mark token goes) :
-    hosts sentBits y = (hosts sentBits x).set slot (tickRow sentBits x slot h' mark) ∧
+theorem Turn.rows (E : Turn SPRAY x y slot a h h' own b before out mark token goes)
+    (lone : ∀ i k, i ≠ slot → (HostArm.states x.hosts)[i]? = some k → ∀ g ∈ k.generators.val, ∀ g' ∈ h.generators.val, g.flow ≠ g'.flow) :
+    hosts sentBits y = (hosts sentBits x).set slot (tickRow sentBits x y slot h' mark) ∧
     (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch := by
   obtain ⟨_, net, switches, _⟩ := E.other
   refine ⟨?_, ?_⟩
-  · exact hosts_put E.states E.index E.calm.ledger net
+  · exact hosts_own E.states E.index net (fun keep off => E.calm.notes.aside keep fun g mem _ _ => off g mem) lone
   · change y.switch_states.val.mapIdx _ = x.switch_states.val.mapIdx _
     rw [switches, E.tables.1, E.tables.2, net]
 
 /-- The private rest of the new row is what the plan says. -/
 theorem Turn.rest (E : Turn SPRAY x y slot a h h' own b before out mark token goes)
     (clear : ∀ p ∈ (joining own b).map (·.id.val), recordIn (recordsOf h.pfc) p = none) :
-    (tickRow sentBits x slot h' mark).rest = (takes (hostOf sentBits x slot h) a own b mark).rest := by
+    (tickRow sentBits x y slot h' mark).rest = (takes (hostOf sentBits x slot h) a own b mark).rest := by
   have flows : (fun f => h'.generators.val.any fun g => decide (g.flow = f)) =
       fun f => h.generators.val.any fun g => decide (g.flow = f) := by
     funext f
@@ -163,18 +194,22 @@ theorem Turn.rest (E : Turn SPRAY x y slot a h h' own b before out mark token go
     by_cases new : q ∈ (joining own b).map (·.id.val)
     · rw [clear q new]; simp
     · exact if_congr (by rw [perm.mem_iff, List.mem_append]; simp [new]) rfl rfl
-  have all : (tickRow sentBits x slot h' mark).rest = ⟨erase h', (reindexed x.hosts slot mark)[slot]?,
-      x.tcp_sent_segments.entries.filter fun s => (fun f => h'.generators.val.any fun g => decide (g.flow = f)) s.1, x.image,
+  have all : (tickRow sentBits x y slot h' mark).rest = ⟨erase h', (reindexed x.hosts slot mark)[slot]?,
+      y.tcp_sent_segments.entries.filter fun s => (fun f => h'.generators.val.any fun g => decide (g.flow = f)) s.1, x.image,
       shown (h'.queue.contents.map (·.val)) (recordsOf h'.pfc)⟩ := rfl
   rw [all, E.erased, flows, records, reindexed_at]
+  have segments := E.calm.segments
+  unfold TcpTimeout.sends at segments
+  rw [segments]
   rfl
 
 /-- **The call in rows.** -/
-theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token goes) (real : Real (hostStorage sentBits) x) (ce : Bool) :
-    Seats sentBits x y slot (rowOf sentBits x slot h) (tickRow sentBits x slot h' mark)
+theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token goes) (real : Real (hostStorage sentBits) x) (ce : Bool)
+    (lone : ∀ i k, i ≠ slot → (HostArm.states x.hosts)[i]? = some k → ∀ g ∈ k.generators.val, ∀ g' ∈ h.generators.val, g.flow ≠ g'.flow) :
+    Seats sentBits x y slot (rowOf sentBits x slot h) (tickRow sentBits x y slot h' mark)
       (takes (hostOf sentBits x slot h) a own b mark).join ce h.next_origin_seq
       (takes (hostOf sentBits x slot h) a own b mark).ops.length := by
-  obtain ⟨rowsY, switchRows⟩ := E.rows (sentBits := sentBits)
+  obtain ⟨rowsY, switchRows⟩ := E.rows (sentBits := sentBits) lone
   obtain ⟨whole, net, switches, _⟩ := E.other
   obtain ⟨_, _, _, _, count, _, _, _, fate⟩ := E.sends
   refine
@@ -183,17 +218,17 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
       absent := fun p mem => (E.absent p mem).1, enter := fun p mem => ?_, kept := fun p old e' now => ?_ }
   · change (hosts sentBits x)[slot]? = _
     rw [hosts, List.getElem?_mapIdx, E.old]; rfl
-  · have busy : (tickRow sentBits x slot h' mark).busy = (rowOf sentBits x slot h).busy := by simp only [rowOf, row, E.busy]
-    have sent : (tickRow sentBits x slot h' mark).sent = (rowOf sentBits x slot h).sent := by simp only [rowOf, row, E.busy]
-    have departed : (tickRow sentBits x slot h' mark).departed = (rowOf sentBits x slot h).departed := by
+  · have busy : (tickRow sentBits x y slot h' mark).busy = (rowOf sentBits x slot h).busy := by simp only [rowOf, row, E.busy]
+    have sent : (tickRow sentBits x y slot h' mark).sent = (rowOf sentBits x slot h).sent := by simp only [rowOf, row, E.busy]
+    have departed : (tickRow sentBits x y slot h' mark).departed = (rowOf sentBits x slot h).departed := by
       simp only [rowOf, row, E.departed]
-    have queue : (tickRow sentBits x slot h' mark).queue = _ := E.queue (sentBits := sentBits)
-    have cursor : (tickRow sentBits x slot h' mark).cursor = _ := count
+    have queue : (tickRow sentBits x y slot h' mark).queue = _ := E.queue (sentBits := sentBits)
+    have cursor : (tickRow sentBits x y slot h' mark).cursor = _ := count
     change _ = ({ rowOf sentBits x slot h with
       queue := (takes (hostOf sentBits x slot h) a own b mark).join.queue
-      wake := (tickRow sentBits x slot h' mark).wake
+      wake := (tickRow sentBits x y slot h' mark).wake
       cursor := h.next_origin_seq.val + b.ops.length
-      rest := (tickRow sentBits x slot h' mark).rest } : Row Kept)
+      rest := (tickRow sentBits x y slot h' mark).rest } : Row Kept)
     dsimp only
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
   · obtain ⟨d, time, at', _, _, _, _, plain⟩ := E.enters p mem
@@ -229,7 +264,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (listed : Listed image fix.identity)
-    (nodes : net.nodes.val.length = image.nodes.length)
+    (nodes : net.nodes.val.length = image.nodes.length) (solo : OneSender net)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (HostArm.states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
@@ -328,7 +363,10 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     exact absurd this (Nat.not_lt.mpr above)
   obtain ⟨rows, last, batch, wires, count, brought, sent, one, fate⟩ := E.sends
   obtain ⟨_, netY, switches, timers⟩ := E.other
-  have seats := E.seats (sentBits := sentBits) real (fix.marks a)
+  have seats := E.seats (sentBits := sentBits) real (fix.marks a) fun i k other at' g inside g' inside' flow => by
+    obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
+    obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
+    exact other (solo.still still at' stateAt atP atQ flow).1
   have identity : ∀ p f, packets x p = some f → fix.identity p = some (factsOf f.descriptor) := fun p f at' =>
     run.known there p _ (by simp [reads, at'])
   have books_of : ∀ {e}, packets x a.payload.val = some e → Deferred (kindOf e.descriptor.kind) →
@@ -385,7 +423,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
-    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.ledger ▸ still.sent) ?shows ?fit ?laters ?joined ?records stays
+    timers still E.paths (fun p now => (E.noted p now).imp_right fun joins => perm.mem_iff.mpr (List.mem_append_right _ joins)) (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.notes.segments still solo.single stateAt) ?shows ?fit ?laters ?joined ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val
@@ -496,8 +534,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
       exact starts there mem rfl stateAt (identity _ e stored) (.inl (by change kindOf e.descriptor.kind = _; rw [eq]; exact data))
         (by change TcpTimeout.sends h e.descriptor.flow = _; rw [eq]; exact E.mine d' d)
   case wake =>
-    change hN.tx_ready_pending = (h.tx_ready_pending || (!(joining own b).isEmpty && idle (hostOf sentBits x n.state_slot.val h)))
-    rw [idle_host]; exact E.wake
+    exact E.wake
   case waiting =>
     change (line _ (_, (hostOf sentBits x n.state_slot.val h).privateState.waiting) _).2 =
       (line _ (_, (hostOf sentBits x n.state_slot.val h).privateState.waiting) _).1.map _

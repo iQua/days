@@ -363,7 +363,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   refine
     { grows := by rw [low, high]; exact grows
       kept := fun p t now => ?_
-      still := still.set (bits := sentBits) E.net paths E.old E.own renewed flag form
+      still := still.set (bits := sentBits) E.net paths E.old E.own renewed grows flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
       noted := fun p now => (noted p now).imp_right fun waits => by rw [after]; exact waits

@@ -201,7 +201,7 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
     obtain ⟨fixed, records, others, mine⟩ := spares step own counted
     rw [result.2]
     refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
-      (fun j g0 g1 there now ⟨t, kind⟩ unsent => ?_)
+      (fun j g0 g1 there now ⟨t, kind⟩ => ?_)
     · have away : position.val ≠ j := by
         rintro rfl
         obtain rfl := Option.some.inj (here.symm.trans there)
@@ -221,7 +221,7 @@ theorem renewed_of {net : image.SimulationImage} {x : Rust} (still : Still net x
         exact anyQp_pair step t kind
       simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_ne away] at now
       obtain rfl := Option.some.inj (there.symm.trans now)
-      exact unsent
+      exact .same
 
 /-- **Which handler ran.** The dispatcher picks one of the four by the token's
     packet and, for RoCE, by the host's selective records. -/

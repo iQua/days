@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostFirst
 import Proof.Dispatch.TcpInside
+import Proof.Dispatch.TcpIssued
 
 /-! # The arm of `host_packet_arrival`
 
@@ -102,6 +103,43 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
     exact ⟨rfl, rfl, rfl, one generator stored (same''.trans same') two⟩
+
+/-- **A departure keeps the ids of the TCP senders issued.** The first segment of a sender leaves with the id that
+    the sender reserved. -/
+theorem Sources.issued {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
+    (low : a.target.val < st.privateState.rest.net.nodes.val.length) (grows : st.privateState.rest.payloads ≤ b.state.next_payload_seq.val)
+    {i : Nat} {g g' : image.FlowGeneratorState} (at' : st.privateState.rest.state.generators.val[i]? = some g)
+    (now : b.state.generators.val[i]? = some g') (tcp : ∃ t, g.kind = .Tcp t)
+    (old : IdsIssued st.privateState.rest.net.nodes.val.length st.privateState.rest.payloads g) :
+    IdsIssued st.privateState.rest.net.nodes.val.length b.state.next_payload_seq.val g' := by
+  cases step with
+  | preloaded => obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
+  | @constant position g1 g2 _ _ _ generators _ _ _ generator _ step _ stored =>
+    change generators.val[i]? = some g' at now
+    rw [stored] at now
+    by_cases here : position.val = i
+    · subst here
+      obtain ⟨c, kind, _⟩ := constant_kind step
+      obtain rfl := Option.some.inj (generator.symm.trans at')
+      exact tcp.elim fun _ is => nomatch kind.symm.trans is
+    · rw [List.getElem?_set_ne here] at now
+      obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
+  | @tcp header position g1 g2 g3 nodes _ _ _ _ _ _ generators _ _ _ generator first _ size prepares _ stored _ =>
+    change generators.val[i]? = some g' at now
+    rw [stored] at now
+    by_cases here : position.val = i
+    · subst here
+      obtain rfl := Option.some.inj (generator.symm.trans at')
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1] at now
+      obtain rfl := Option.some.inj now
+      obtain ⟨one, over, _, kind⟩ := TcpIssued.started first old
+      have := TcpIssued.planned (x := { node := a.target, nodes := nodes, flow := d.flow, now := a.key.time_ns })
+        (by change _ < nodes.val; rw [size]; exact low) kind (TcpIssued.unreserved over) grows
+        (by change IdsIssued nodes.val _ _; rw [size]; exact one) prepares
+      change IdsIssued nodes.val _ _ at this
+      rw [size] at this; exact this
+    · rw [List.getElem?_set_ne here] at now
+      obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
 
 section
 
@@ -341,7 +379,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     rintro q g ⟨i, index, look⟩ at'
     have index' : (indices x.hosts)[slotU.val]? = some i := by rw [table]; exact index
     refine still.finds.at' sendersAt (o := ⟨h.roce_selective, some i.index.generators_by_flow, receiversOf h, h.stages.val,
-      some i.index.stage_views, some i.index.receivers_by_flow⟩) ?_ rfl
+      some i.index.stage_views, some i.index.receivers_by_flow, h.next_payload_seq.val⟩) ?_ rfl
       (first_position_of look) at'
     unfold HostArm.others
     rw [List.getElem?_mapIdx, stateAt, index']; rfl
@@ -466,7 +504,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       (still.counted.row (bits := sentBits) oldR)
     rw [← E.erased] at selective receivers stages fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
-      (fun i g g' at' now _ unsent => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+      (fun i g g' at' now tcp => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made
@@ -474,10 +512,15 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     · intro g inside
       change Counted (erase hN).roce_selective g
       rw [selective]; exact counted g inside
-    · have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [unsent.1]; simp)
-      rw [← E.erased] at made
-      obtain rfl := Option.some.inj (made.symm.trans now)
-      exact unsent
+    · refine ⟨fun unsent => ?_, fun grows old => ?_⟩
+      · have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [unsent.1]; simp)
+        rw [← E.erased] at made
+        obtain rfl := Option.some.inj (made.symm.trans now)
+        exact unsent
+      · have made := (E.sources sentBits).issued (by change a.target.val < x.image.nodes.val.length; rw [lengths, ← owner]; exact low) (by rw [← E.erased]; exact grows) at'
+          (by rw [← E.erased]; exact now) tcp old
+        rw [← E.erased] at made
+        exact made
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting

@@ -104,6 +104,26 @@ theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p 
   exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1
 
+/-- **The image names the token of each queue pair**, for `Remote.pinned`. -/
+theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pinned l.setting.image l.im := by
+  intro h host g mem token is
+  have own : tokenOf g = some token := by
+    cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+      simpa [tokenOf, kind] using is
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp host
+  obtain ⟨⟨id, k, slot⟩, md, is'⟩ := List.mem_filterMap.mp ((p.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1)
+  cases k with
+  | Switch => simp [role] at is'
+  | Host =>
+    obtain rfl : slot.val = i := by simpa using is'
+    have declared : (⟨id.val, .host, slot.val⟩ : NodeDescriptor) ∈ l.im.nodes.val.map descriptor := List.mem_map_of_mem md
+    refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨_, declared, List.mem_append_left _ (List.mem_append_right _ ?_)⟩)
+    change _ ∈ pinsOf l.im id.val
+    unfold pinsOf
+    rw [nodeOf_mem p.ids declared]
+    simp only [at', Option.elim_some]
+    exact List.mem_map_of_mem (List.mem_filterMap.mpr ⟨g, mem, own⟩)
+
 /-- **`Accepted` of the run**, from the image. `one` is the validator's check that no
     two senders have one flow. -/
 theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)

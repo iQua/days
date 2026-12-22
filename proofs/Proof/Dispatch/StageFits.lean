@@ -122,7 +122,6 @@ theorem opened_role {net : image.SimulationImage} {node : event.NodeId} {flow : 
 theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
     (one : Opens net node now sel b c m) (sound : Sound b) {p : image.PacketDescriptor} (made : m.packet = some p) :
     Begets b.senders.val b.stages.val p.kind p.flow := by
-  obtain ⟨_, _, g', _, begins⟩ := one.kept sound
   obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
   obtain ⟨own, keyed⟩ := cause_taken sound.keyed take
   have table := refresh_table refresh
@@ -136,11 +135,15 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
   have inside := (List.getElem?_eq_some_iff.mp at').1
   rw [stages, here] at start
   simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_self inside, Option.join_some] at start
+  cases start with
+  | window _ _ window => rw [show m.packet = none by rw [window]; rfl] at made; cases made
+  | plain start _ =>
   have role : StartedBy p.kind stage.role := opened_role start made
   have named : p.flow = cause.flow := by
     obtain ⟨_, _, _, one⟩ := opened_kept start
     cases one with
     | nothing child _ => simp [Begun.packet, child] at made
+    | window _ window => rw [show m.packet = none by rw [window]; rfl] at made; cases made
     | packet child _ _ _ _ _ own =>
       simp only [Begun.packet, child, Option.bind_some, Option.some.injEq] at made
       exact made ▸ own
@@ -151,17 +154,19 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
 
 /-- **All releases of one event**, for the packets that they make. -/
 theorem Openings.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now sel b ms c) (sound : Sound b) :
+    (all : Openings net node now sel b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
     ∀ p ∈ ms.filterMap Begun.packet, Begets b.senders.val b.stages.val p.kind p.flow := by
   induction all with
   | done => simp
   | more one _ ih =>
     intro p inside
     obtain ⟨m, member, made⟩ := List.mem_filterMap.mp inside
-    obtain ⟨K, sound', _⟩ := one.kept sound
+    obtain ⟨K, sound', _⟩ := one.kept sound low counted unreleased
     rcases List.mem_cons.mp member with rfl | member
     · exact one.begets sound made
-    · exact (ih sound' p (List.mem_filterMap.mpr ⟨m, member, made⟩)).earlier K.rests K.fixed K.planned
+    · exact (ih sound' (K.counted counted) (K.unreleased unreleased) p (List.mem_filterMap.mpr ⟨m, member, made⟩)).earlier
+        K.rests K.fixed K.planned
 
 /-- **Each packet that a start makes meets `Edges.Fits`.** `s` is the host before the call. -/
 theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x : Rust} (still : Still net x) {slot : Nat}
@@ -195,5 +200,26 @@ theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x :
       exact Nat.zero_le _
   · obtain ⟨w, role0⟩ := role0
     exact ⟨h0, mem, i, g0, r0, w, there, there', role0, own0⟩
+
+/-- **Each segment of a first window meets `Edges.Fits`.** `s` is the host before the call, and `l` are its senders
+    before the starts. -/
+theorem AllBegin.windows_fit {net net' : image.SimulationImage} {node : event.NodeId} {now seq last : U64} {ms : List Begun} {x : Rust}
+    (still : Still net x) (single : Edges.Single net) {slot : Nat} {s : image.HostState} (host : (states x.hosts)[slot]? = some s)
+    {l : List image.FlowGeneratorState} (rests : ∀ (i : Nat) (g : image.FlowGeneratorState), s.generators.val[i]? = some g → Idle g →
+      ∃ g' : image.FlowGeneratorState, l[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g')
+    (fixed : l.map fixedOf = s.generators.val.map fixedOf) (begins : AllBegin net' node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst, Edges.Fits net (factsOf q) := by
+  intro q mem
+  obtain ⟨_, _, g, inside, t, kind, busy, flow, full, header, data, ends⟩ := begins.windows q mem
+  obtain ⟨i, there⟩ := List.mem_iff_getElem?.mp inside
+  obtain ⟨g0, here, eq⟩ := same_at fixed there
+  have busy : ¬Idle g0 := fun idle => by
+    obtain ⟨g', at', _, idle'⟩ := rests i g0 here idle
+    obtain rfl := Option.some.inj (there.symm.trans at')
+    exact busy idle'
+  have row : (senders x)[slot]? = some s.generators.val := by unfold senders; rw [List.getElem?_map, host]; rfl
+  refine Edges.fits_data still single row here busy (flow.trans (congrArg Prod.fst eq)) ?_
+  rw [← eq]
+  simp only [fixedOf, kind]
+  exact Edges.tcp_new data full ends
 
 end DispatchProof.HostArm

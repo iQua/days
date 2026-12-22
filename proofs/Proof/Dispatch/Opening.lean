@@ -374,6 +374,7 @@ theorem Starts.still (h : Starts im mode x)
     (received : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).roce,
       HostArm.Edged im r.flow r.expected_psn.val)
     (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val)
+    (issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g)
     (sent : HostArm.Segments im x.tcp_sent_segments) :
     HostArm.Still im x where
   image := h.image
@@ -408,6 +409,17 @@ theorem Starts.still (h : Starts im mode x)
     rw [show s.stages = H.stages from congrArg (·.stages) copy.1]
     exact unreleased H (List.mem_of_getElem? here)
   form := h.form
+  issued := by
+    refine ⟨fun {slot l o} at' other g mem => ?_⟩
+    rw [h.senders, List.getElem?_map] at at'
+    obtain ⟨H, here, rfl⟩ := Option.map_eq_some_iff.mp at'
+    unfold HostArm.others at other
+    rw [List.getElem?_mapIdx] at other
+    obtain ⟨s, there, rfl⟩ := Option.map_eq_some_iff.mp other
+    obtain ⟨H', here', copy⟩ := h.host there
+    cases here.symm.trans here'
+    rw [show s.next_payload_seq = H.next_payload_seq from congrArg (·.next_payload_seq) copy.1]
+    exact issued H (List.mem_of_getElem? here) g mem
   choosing := h.choosing few
   resting := h.senders ▸ HostArm.Resting.refl _
   counted := by
