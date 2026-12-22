@@ -29,6 +29,25 @@ cannot establish that it came from a particular simulation.
   writeback, default insertion, emptiness and removal by flow.
   `TcpProof.MapModel.contract` and `TcpProof.Bank.Model.contract` prove
   both contracts satisfiable. The library and its adapters are trusted.
+- Two hand-written files of Lean definitions for library items:
+  `Proof/Time/TypesExternal.lean` and `Proof/Time/FunsExternal.lean`.
+  `extract.sh` accepts exactly these two and rejects any `days_executor`
+  item among them. They add no axiom. `tests/library_models.rs` runs the
+  models of the four library types against the real types on random
+  operation sequences, which samples this trust without proving it.
+
+  | Library type | Model | Operations |
+  |---|---|---|
+  | `VecDeque` | its contents, and a wrap point of which nothing is known | `push_back`, `pop_front`, `front`, `remove`, `as_slices` |
+  | `BTreeMap` | its entries in ascending key order | `new`, `get`, `get_mut`, `insert`, `remove`, `clone` |
+  | `BTreeSet`, its iterator | its elements in ascending order | `insert`, `remove`, `len`, `iter`, `next` |
+  | `num_bigint::BigUint` | a natural number | `+`, `*`, `-`, `/`, `%`, comparison, `clone`, conversion from words, zero, one, `gcd`, `lcm`, `num-integer` division |
+
+  From core, they define equality and `Debug` of `Option`, comparison
+  and `Debug` of pairs, and equality and `reverse` of `Ordering`.
+  `Debug` output and the parsing of a `BigUint` are not modelled. No
+  extracted function uses either result. The random test does not call
+  `BigUint`'s identities, parity, `lcm` or `div_rem`, or the pairs' `<=`.
 - The specifications. Review their cited standards, papers and Days
   semantics, especially the documented differences from each standard.
 
@@ -75,7 +94,7 @@ CPU-1 and CPU-16 exercise the same backend.
   `num-bigint` operations and conversions as natural-number arithmetic.
   The concrete library and its thin adapter are trusted. The proofs
   check subtraction, division, narrowing and the maximum-rate choice.
-  No external arithmetic templates are trusted. The origin-sequence
+  The pacing bounds use no external arithmetic template. The origin-sequence
   bound at the configured minimum rate and edited pending timers
   beyond stop are documented LOW limits.
 - [Credit flow control](Proof/Credit/ASSUMPTIONS.md) has zero known

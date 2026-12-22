@@ -13,7 +13,7 @@ open LeanGuard.Days.Semantics
 open PfcControl PfcControl.Switch PfcControl.SwitchRole
 open PfcControl.HostRole (Descriptors)
 open PfcControl.Switch.Witness (inputA inputB held incoming sets mask counts trafficOf
-  Service keys fetch route fifo blocked finish empty silent)
+  Service kinds fetch route fifo blocked finish empty silent)
 open PfcControl.Reception (OrderedSet)
 open PfcControl.Reception.Witness.Fifo (flow0 flow1)
 
@@ -50,8 +50,8 @@ private theorem loaded (cursor : U64) (later : (15#u64).val ≤ cursor.val) :
 
 def Released : Prop :=
   ∃ hit reads after,
-    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops keys PhysicalQueue.read
-      PhysicalQueue.flows doneEvent.target exampleService.queue (sets held) none
+    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
+      doneEvent.target exampleService.queue (sets held) none
       exampleService.packets [flow0, flow1] = ok (.Ok (hit, reads)) ∧
     pfc.egress.complete finish doneEvent (hit.map Prod.snd) (some 72#u64) false 4#u64 () =
       ok (.Ok (some 1#u64), none, true, 5#u64) ∧
@@ -63,9 +63,9 @@ def Released : Prop :=
 this instant. The next step still looks up the eligible packet afresh. -/
 theorem released : Released := by
   obtain ⟨i, reads, ⟨status, busy, pending, n⟩, found, run, view, selected⟩ :=
-    finish_monitored (hop := incoming) (lookup := keys) (slot := none) (finish := finish) (ctx := ())
+    finish_monitored (hop := incoming) (classes := kinds) (finish := finish) (ctx := ())
       inserted.2.2.2 (loaded 15#u64 (by decide)) (PhysicalQueue.model _) descriptors.1 (counts held)
-      Storage.bounded_rings rfl doneEvent (some 72#u64) false 4#u64 (fun _ => rfl)
+      Storage.bounded_rings (classified descriptors.1) doneEvent (some 72#u64) false 4#u64 (fun _ => rfl)
   rw [← inserted.2.2.2.first, bypass.1] at selected
   let before := port (mask held) (trafficOf physical) (some 72#u64) false 15#u64
   change SwitchRole.completion before = some 1 at selected
@@ -128,8 +128,8 @@ private theorem drained {b : pfc.egress.Buffer (Slice U64)} {signals : Threshold
 def Served : Prop :=
   pfc.egress.claim ready 14#u64 none true = ok (.Ok (), false) ∧
   ∃ hit reads s rest b signals,
-    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops keys PhysicalQueue.read
-      PhysicalQueue.flows ready.target exampleService.queue (sets held) none
+    pfc.order.first Storage.bounded PhysicalQueue.ops OrderedSet.ops PhysicalQueue.read kinds
+      ready.target exampleService.queue (sets held) none
       exampleService.packets [flow0, flow1] = ok (.Ok (hit, reads)) ∧
     pfc.order.selected fetch route hit exampleService.packets [flow0, flow1] = ok (.Ok (some s)) ∧
     Winner priorities (mask held) physical history s (inputB 1#u64) ∧ s.position.val = 1 ∧
@@ -147,9 +147,9 @@ theorem served : Served := by
   have pre := loaded 16#u64 (by decide)
   obtain ⟨ds, routes, positive⟩ := descriptors
   obtain ⟨hit, reads, out, run, choice, empty, _, picked⟩ :=
-    select_refines (hop := incoming) (lookup := keys) (slot := none) (fetch := fetch)
+    select_refines (hop := incoming) (classes := kinds) (fetch := fetch)
       (route := route) (ctx := exampleService.packets) (links := [flow0, flow1])
-      rep pre (PhysicalQueue.model _) ds (counts held) Storage.bounded_rings rfl ds.packet
+      rep pre (PhysicalQueue.model _) ds (counts held) Storage.bounded_rings (classified ds) ds.packet
       routes ready.target
   cases out with
   | none =>

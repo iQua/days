@@ -34,12 +34,12 @@ def read_enum(text, module, name, repr, *, external):
 
 
 time, seeded, endpoints = map(Path, sys.argv[1:])
-owners = {"Time": time.read_bytes().decode(), "Seeded": seeded.read_bytes().decode()}
+owner = time.read_bytes().decode()
 image_enums = (
-    ("Time", "image", "CollectiveAlgorithm", "u8"),
-    ("Time", "image", "CollectivePhase", "u8"),
-    ("Time", "image", "CollectiveChunkPolicy", "u8"),
-    ("Time", "image", "CollectiveChannelPolicy", "u8"),
+    ("image", "CollectiveAlgorithm", "u8"),
+    ("image", "CollectivePhase", "u8"),
+    ("image", "CollectiveChunkPolicy", "u8"),
+    ("image", "CollectiveChannelPolicy", "u8"),
 )
 
 
@@ -57,10 +57,9 @@ inductive image.StagePredecessors where
         ("image::StagePredecessors", body),
     ):
         marker = f"/-- [days_executor::{name}]\n"
-        source = owners["Time"]
-        if source.count(marker) != 1 or text.count(marker) != 1:
+        if owner.count(marker) != 1 or text.count(marker) != 1:
             sys.exit(f"Expected one declaration of {name}")
-        block, end, _ = source.split(marker)[1].partition("\n\n/-- [days_executor::")
+        block, end, _ = owner.split(marker)[1].partition("\n\n/-- [days_executor::")
         if not end or not block.endswith("\n" + definition) or marker + block + end not in text:
             sys.exit(f"Conflicting declarations of {name}")
     return text.replace(body, """abbrev image.StagePredecessors := RustTime.image.StagePredecessors
@@ -76,18 +75,16 @@ def link(path, enums, *, external):
     if text.count(anchor) != 1:
         sys.exit(f"Expected the Aeneas import in {path}")
     imports = f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\npublic import Proof.Time.RawTypes\n"
-    if external:
-        imports += "public import Proof.Seeded.Types\n"
     text = text.replace(anchor, anchor + imports)
-    for owner, module, name, repr in enums:
-        original, _ = read_enum(owners[owner], module, name, repr, external=False)
+    for module, name, repr in enums:
+        original, _ = read_enum(owner, module, name, repr, external=False)
         imported, body = read_enum(text, module, name, repr, external=external)
         if original != imported or text.count(body) != 1:
             sys.exit(f"Conflicting declarations of days_executor::{module}::{name}")
         # Export the constructors under the alias too, so generated matches resolve.
         space = ("days_executor." if external else "") + f"{module}.{name}"
-        alias = (f"abbrev {space} := Rust{owner}.{module}.{name}\n"
-                 f"namespace {space}\nexport Rust{owner}.{module}.{name} ({' '.join(original[1])})\n"
+        alias = (f"abbrev {space} := RustTime.{module}.{name}\n"
+                 f"namespace {space}\nexport RustTime.{module}.{name} ({' '.join(original[1])})\n"
                  f"end {space}")
         text = text.replace(body, alias)
     if not external and "structure image.StageDependencies where" in text:
@@ -117,7 +114,7 @@ def link_identical_executor_types(path):
             blocks[name] = body
         return blocks
 
-    time_blocks = parse_blocks(owners["Time"])
+    time_blocks = parse_blocks(owner)
     local_blocks = parse_blocks(text)
     imports = (
         f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\n"
@@ -168,14 +165,16 @@ def link_identical_executor_types(path):
     path.write_bytes(text.encode())
 
 
+skew = (("seeded_matrix", "RoutingSkew", "isize"),)
 endpoint_enums = (
     *image_enums,
-    ("Time", "image", "RoceCongestionControl", "u8"),
-    ("Time", "image", "GeneratorStatus", "u8"),
-    ("Time", "event", "EventKind", "u16"),
-    ("Seeded", "seeded_matrix", "RoutingSkew", "isize"),
+    ("image", "RoceCongestionControl", "u8"),
+    ("image", "GeneratorStatus", "u8"),
+    ("event", "EventKind", "u16"),
+    *skew,
 )
 link(endpoints, endpoint_enums, external=True)
+link(seeded, skew, external=False)
 # The same executor stage identity or transport/packet types can also be reached
 # by independent validator roots. Only inspect this run's fresh sibling
 # extractions, as given to Aeneas.

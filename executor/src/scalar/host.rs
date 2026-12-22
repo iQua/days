@@ -609,9 +609,8 @@ impl TransitionState<'_> {
         node: NodeId,
         event: Event,
     ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        record::departure(self, node, packet, event.key)?;
-        self.finish_transmission_mode::<SPRAY>(node, event.payload)
+        let packet = self.finish_transmission_mode::<SPRAY>(node, event.payload)?;
+        record::departure(self, node, packet, event.key)
     }
 
     /// A PFC PAUSE or RESUME at a host's egress (host-link PFC, `hostpfc-design.md` §3.2).

@@ -48,8 +48,24 @@ extract() {
   aeneas -sequential -backend lean -dest "$scratch" -subdir "$dir" -namespace "Rust$1" \
     -split-files -loops-to-rec -all-computable -checks -no-progress-bar "$scratch/$1.llbc"
 
-  # No external templates or omitted functions.
-  if [[ -n $(find "$dir" "$scratch/$dir" -name '*External*' -print) ]]; then
+  # No external templates or omitted functions, except the library models of Time: exactly these
+  # two reviewed files (proofs/THREAT_MODEL.md). Aeneas writes a template for each; Lean fails if
+  # one names an item the model lacks, and the audit fails if a model adds an axiom.
+  local models templates
+  models=$(find "$dir" -name '*External*' -print | LC_ALL=C sort)
+  templates=$(find "$scratch/$dir" -name '*External*' -print | LC_ALL=C sort)
+  if [[ $1 == Time ]]; then
+    if [[ $models != "$dir/FunsExternal.lean"$'\n'"$dir/TypesExternal.lean" ||
+          $templates != "$scratch/$dir/FunsExternal_Template.lean"$'\n'"$scratch/$dir/TypesExternal_Template.lean" ]]; then
+      printf 'Unexpected external definitions in %s:\n%s\n%s\n' "$dir" "$models" "$templates" >&2
+      exit 1
+    fi
+    # Our own code is extracted, never modelled. Only workspace items have a relative source path.
+    if grep -h "^ *Source: '[^/]" "$scratch/$dir"/*External_Template.lean >&2; then
+      echo "Workspace items are external in $dir" >&2
+      exit 1
+    fi
+  elif [[ -n $models$templates ]]; then
     echo "Unexpected external definitions in $dir" >&2
     exit 1
   fi

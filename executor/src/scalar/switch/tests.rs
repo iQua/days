@@ -32,7 +32,6 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
         ("switch_remote_arrival", 1),
         ("switch_credit_remote_arrival", 0),
         ("switch_tx_ready", 1),
-        ("switch_tx_complete", 1),
     ] {
         let (_, tail) = source
             .split_once(&format!("fn {name}<const SPRAY: bool>("))
@@ -44,7 +43,7 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
             assert!(!body.contains("switch_state_mut("), "{name}");
             assert!(!body.contains("emit_from_switch("), "{name}");
         }
-        if matches!(name, "switch_remote_arrival" | "switch_tx_complete") {
+        if name == "switch_remote_arrival" {
             assert!(!body.contains("self.link("), "{name}");
         }
         assert_eq!(
@@ -58,6 +57,29 @@ fn pfc_handlers_resolve_each_egress_queue_once() {
         .unwrap();
     let (sp, _) = tail.split_once("\n    }").unwrap();
     assert!(!sp.contains("switch_state("));
+}
+
+/// A completion finds its queue once, by the packet in service, and reads no route.
+#[test]
+fn completion_resolves_its_queue_by_the_packet_in_service() {
+    let source = include_str!("../switch.rs");
+    let (_, tail) = source.split_once("fn switch_completion(").unwrap();
+    let (body, _) = tail.split_once("\n    }").unwrap();
+    assert_eq!(body.matches("serving_queue(").count(), 1);
+    assert_eq!(body.matches("switch_slot_and_state(").count(), 1);
+    assert!(!body.contains("packet_hop_at"));
+    assert!(!body.contains("self.flow("));
+    let (_, tail) = source.split_once("fn switch_tx_complete").unwrap();
+    let (body, _) = tail.split_once("\n    }").unwrap();
+    assert_eq!(body.matches("self.switch_completion(").count(), 1);
+    for lookup in [
+        "switch_slot_and_state(",
+        "switch_state(",
+        "switch_state_mut(",
+        "self.link(",
+    ] {
+        assert!(!body.contains(lookup), "{lookup}");
+    }
 }
 
 #[test]
