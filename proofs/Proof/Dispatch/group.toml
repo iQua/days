@@ -669,7 +669,7 @@ results = [
   "DispatchProof.Start.Launch.covered",
   "DispatchProof.Start.Passed.single",
   "DispatchProof.Start.Passed.placed",
-  "DispatchProof.Start.Launch.tokens",
+  "DispatchProof.Start.Launch.loaded",
   "DispatchProof.Start.Launch.rooted",
   "DispatchProof.Start.Launch.ways",
   "DispatchProof.Start.Check.input",
