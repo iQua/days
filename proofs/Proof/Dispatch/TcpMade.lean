@@ -1,5 +1,6 @@
 import Proof.Dispatch.Holds
 import Proof.Collective.Admission
+import Proof.Dispatch.Arrival
 
 /-! # The packets of a TCP plan, from the success of the shipped call
 
@@ -146,5 +147,25 @@ theorem prepared {x : scalar.tcp.Source} {g g' : image.FlowGeneratorState}
                 ‹x.data _ _ _ _ = _› ‹_›) _ ‹scalar.tcp.fill_loop _ _ _ _ _ _ = _› (went ‹_›)
               exact cast (by rw [c, p]) full))
   exact all _ run _ rfl
+
+/-- A first segment leaves only from a due sender, which keeps its flow. -/
+theorem started {node : event.NodeId} {now sourced sourced' : U64} {packet : image.PacketDescriptor}
+    {header : image.TcpDataHeader} {g g' : image.FlowGeneratorState}
+    (run : scalar.tcp.initial node now packet header g sourced = ok (.Ok (), g', sourced')) :
+    g.next_emission.status = .Scheduled ∧ g'.flow = g.flow := by
+  have all : Holds (scalar.tcp.initial node now packet header g sourced) fun res => res.1 = .Ok () →
+      g.next_emission.status = .Scheduled ∧ res.2.1.flow = g.flow := by
+    unfold scalar.tcp.initial
+    simp only [SourceProof.ne_status, bind_ok]
+    unwind
+    all_goals first
+      | (intro eq; cases eq; done)
+      | (intro _
+         have flow := flowed ‹scalar.tcp.store _ _ = _›
+         refine ⟨?_, flow⟩
+         have due : ¬decide (SourceProof.status _ ≠ SourceProof.status _) = true := ‹_›
+         revert due
+         cases g.next_emission.status <;> simp [SourceProof.status])
+  exact all _ run rfl
 
 end DispatchProof.TcpMade
