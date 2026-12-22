@@ -506,8 +506,11 @@ handler bodies remains open.
      buffer and `take_timers_into` empties the timer buffer.
      [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
      `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
-     The condition `fits` on the size of a new packet is a parameter. No
-     proof here uses it yet. It is for the channel check of the validator.
+     The condition `fits` on a new packet is a parameter. No proof here
+     uses it yet. It is for the channel check of the validator. A packet
+     of the image does not owe it, because the validator takes such a
+     packet with the size that it has: `Stage.start` asks only that it
+     ends at a packet boundary (`given`).
      That check requires channels only on the routes of senders that can
      still send. So the run also keeps `Resting`: a sender that was
      `Finished` at admission stays `Finished`. The validator accepts that
@@ -522,11 +525,16 @@ handler bodies remains open.
      size of each receiver, the table that finds a sender by its flow, and
      the lengths of the tables. The senders keep `Resting` and `Counted`: a
      sender that is done has all its data acknowledged, and a sender starts
-     each packet at a multiple of its packet size (`Edge`). The RoCE and
+     each packet at a multiple of its packet size (`Edge`). The next
+     packet of a RoCE or HPCC sender is never below the acknowledged
+     data, so a sender that is done sends nothing. A TCP sender keeps a
+     valid congestion controller (`TcpProof.Host.Valid`), and its kind is
+     in `fixedOf`. The RoCE and
      HPCC receivers keep the same for the byte that they expect
      (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
-     which it ends or that it acknowledges. The condition `fits` can ask
-     that this is a packet boundary of the flow (`Edged`). The table of sent
+     which it ends or that it acknowledges. For a packet of the image, this
+     is a packet boundary of the flow (`Edged`), and `fits` can ask the
+     same of a new one. The table of sent
      TCP segments keeps the order of the flows. A call that writes no sender
      and no receiver proves all of it with one argument (`Quiet`), and a call
      that writes those of one host owes `Renewed`. The final
