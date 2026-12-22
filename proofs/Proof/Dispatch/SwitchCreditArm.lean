@@ -1,15 +1,16 @@
 import Proof.Dispatch.SwitchCredit
 
-/-! # The arm `switch_tx_ready` in every run without HPCC
+/-! # `switch_tx_ready` at every port
 
-`switched_arm` covers the five disciplines at ports without link control, with
-PFC and with credits. -/
+`switched_took` covers the five disciplines at ports without link control, with
+PFC and with credits, in runs with and without HPCC. -/
 
 namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf flowOf Paths decodes kindOf Known Wired Listed pathsOf target_via begun)
+open scoped HostArm
 open ControlFrame (result nodes sentOver returnOf creditPacket delivered_return)
 
 /-! ## The publication -/
@@ -41,8 +42,7 @@ theorem published_return {x y : Rust} {slot : Usize} {parent : event.Event} {pla
     exact ⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, write _⟩
   | some plan =>
     obtain ⟨frame, cursor, mid, spoke, wrote, emit, free, kept, table⟩ :=
-      delivered_return (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store
-        publish
+      delivered_return (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store publish
     have spoke' : returnOf x.image (some plan) parent s.next_origin_seq =
         some (frame, creditPacket plan frame.event.payload) := by
       simp only [returnOf, Option.bind_some, spoke, Option.map_some]
@@ -98,21 +98,25 @@ theorem drained_head {HPCC SPRAY : Bool} {kind next : Kind} {left : Library.Ids}
   cases kind <;> cases same serves <;>
     (simp only [scalar.round_robin.drain] at run; exact (same run).symm)
 
+theorem withCredit_same {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
+    (which : creditOf control = some c) : withCredit control c = control := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> rfl
+
 /-! ## The whole call -/
 
-variable {sentBits : SentBits} {SPRAY : Bool} {hosts : Rust → List (Row H)}
+variable {sentBits : SentBits} {HPCC SPRAY : Bool}
   {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
 set_option maxHeartbeats 1000000 in
 /-- **The effect at a credited port.** -/
 theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
-    (good : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Credited image net r.rest)
-    (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x)
+    (good : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Credited HPCC image net r.rest)
+    (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
-    (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
-    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
-    ∃ R N, Took sentBits SPRAY hosts (credited via) x y node parent before out node.state_slot.val R N := by
+    (ahead : Ahead sentBits SPRAY x node) (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
+    (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
+    ∃ R N, Took sentBits HPCC SPRAY (credited via) x y node parent before out node.state_slot.val R N := by
   unfold step at run
   obtain ⟨⟨r, y', out', bag⟩, run, eq⟩ := bound run
   cases same eq
@@ -129,23 +133,21 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
   obtain rfl : s = s0 := Option.some.inj (at'.symm.trans (looked readS))
   obtain rfl : q = q0 := by
     have := looked readQ; rw [lone, zero] at this; simpa using this
-  have old := row_at (sentBits := sentBits) (hosts := hosts) at'
+  have old := row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest.queues = [erase q] := by
     simp [row, lone]
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue =
       q.queue.contents.map (·.val) := by simp [row, lone]
-  obtain ⟨c, is, _⟩ := good _ (home ▸ old) _ queues
+  obtain ⟨c, is, told, _⟩ := good _ (home ▸ old) _ queues
   obtain ⟨unique, named, chose⟩ := single _ (home ▸ old)
-  have which : q.pfc = some (.Credit c) := by
-    change unrecorded q.pfc = _ at is
-    cases h : q.pfc with
-    | none => rw [h] at is; cases is
-    | some c' => rw [h] at is; cases c' <;> simp_all [unrecorded]
+  have which : creditOf q.pfc = some c := (creditOf_unrecorded q.pfc).symm.trans is
+  have known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
   cases link' : q.egress_link with
   | none => rw [link'] at run; cases same run
   | some egress =>
   rw [link'] at run
-  have paid : RustTime.image.SwitchLinkControl.credit_in false q.pfc = ok (some c) := by rw [which]; rfl
+  have paid : RustTime.image.SwitchLinkControl.credit_in HPCC q.pfc = ok (some c) := by
+    rw [credit_read known, which]
   simp only [paid, bind_ok, core.option.Option.is_some, Option.isSome_some, ite_true] at run
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
@@ -159,12 +161,13 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       (credited via).pick (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest
         (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue
         (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue) = none →
-      ∃ R N, Took sentBits SPRAY hosts (credited via) x y node parent before out node.state_slot.val R N := by
+      ∃ R N, Took sentBits HPCC SPRAY (credited via) x y node parent before out node.state_slot.val R N := by
     intro states s' one shape written after free quiet nothing
     subst after
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl quiet⟩
+      real.single rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl quiet
+      fun m p => HostArm.held_switch at' written rfl fun _ _ => by rw [one, lone]; rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   unfold scalar.switch.TransitionState.switch_credit_tx_ready at run
@@ -256,7 +259,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     have installs : ∀ left kind, left.contents = q.queue.contents.eraseIdx pos.val →
         scalar.round_robin.drain waitingOps
           (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId
-            false SPRAY) q.scheduler left x.packets = ok kind →
+            HPCC SPRAY) q.scheduler left x.packets = ok kind →
         bare.start (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest
           (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue) pos.val parent =
         { leaving (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest
@@ -343,12 +346,12 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     have installs : ∀ left kind, left.contents = q.queue.contents.eraseIdx pos.val →
         scalar.round_robin.drain waitingOps
           (scalar.switch.TransitionState.switch_credit_tx_ready.closure.Insts.CoreOpsFunctionFnTuplePayloadIdOptionFlowId
-            false SPRAY) (RoundProof.wrap _ which' shares counts' turn'') left x.packets = ok kind →
+            HPCC SPRAY) (RoundProof.wrap _ which' shares counts' turn'') left x.packets = ok kind →
         bare.start (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue) pos.val parent =
         { leaving (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue) pos.val with queues := [{ erase q with scheduler := kind }] } := by
       intro left kind gone drain
       obtain ⟨counts2, drain', after⟩ := RoundProof.drain_refines _ which' shares counts' turn'' (rest := left) drains
-        (flows_credited (HPCC := false) (SPRAY := SPRAY) all)
+        (flows_credited (HPCC := HPCC) (SPRAY := SPRAY) all)
         (by rw [idsEq]; exact queueR ▸ unique)
         (i := pos.val) (by rw [List.getElem?_map, atD]; rfl)
         (Library.deque left (by rw [gone]; exact (List.length_eraseIdx_le _ _).trans fits)) (by
@@ -373,9 +376,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     obtain ⟨⟨q0, putQueue⟩, readQueue, run⟩ := bound run
     obtain ⟨rfl, rfl, writeState, fresh⟩ := writes readState readQueue
     obtain ⟨⟨o1, putCredit⟩, lend, run⟩ := bound run
-    have lent : o1 = some c ∧ ∀ c', putCredit (some c') = some (.Credit c') := by
-      rw [which] at lend; cases same lend; exact ⟨rfl, fun _ => rfl⟩
-    obtain ⟨rfl, putCredit'⟩ := lent
+    obtain ⟨rfl, putCredit'⟩ := credit_lent known which lend
     obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run
     have samePorts : putPorts ports = c.ingresses := by
       simp only [lift, alloc.vec.Vec.deref_mut] at open'; cases same open'; rfl
@@ -404,7 +405,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
         some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
       simp only [seenIn, List.getElem?_map, waitsR, Option.map_some, stored]; rfl
     have control : creditOf (erase q).pfc = some c := by
-      change creditOf (unrecorded q.pfc) = _; rw [creditOf_unrecorded, which]; rfl
+      change creditOf (unrecorded q.pfc) = _; rw [creditOf_unrecorded, which]
     have gate' : affords (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).rest (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue) pos.val = (pays c.egress e.descriptor.size_bytes).isSome := by
       simp only [affords, queues, here, Option.join_some, control, Option.any_some]
     rcases effect with ⟨rfl, short, spent, monitors, queued, idles, counts0⟩ |
@@ -415,7 +416,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       subst spent queued idles
       cases same run
       have control' : putCredit (some { egress := c.egress, ingresses := putPorts ports }) = q.pfc := by
-        rw [putCredit', samePorts, which]
+        rw [putCredit', samePorts]; exact withCredit_same which
       have bytes' : putBytes (putByte b0) = x.switch_queue_bytes := by
         refine (Slice.eq_iff _ _).mpr ?_
         rw [writeBytes, show putByte b0 = v from alloc.vec.Vec.ext _ _ (by
@@ -453,7 +454,6 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       · failed run
       obtain ⟨e', stored', rfl, named', ⟨ps, rfl⟩, inv, table⟩ := begun (by exact real.store) begin'
       obtain rfl : e = e' := Option.some.inj (stored.symm.trans stored')
-      have size := begun_size (by exact real.store) begin'
       dsimp only at run
       obtain ⟨target, aim, run⟩ := bound run
       obtain ⟨⟨r, x4, bag'⟩, send, run⟩ := bound run
@@ -461,7 +461,6 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       rcases run with ⟨suffix, rfl, run⟩ | ⟨_, rfl, run⟩
       swap
       · failed run
-      obtain ⟨rfl, link, arrival, departure, linked, source, arrives, departs, rfl⟩ := launched send
       dsimp only at run
       obtain ⟨⟨r, x5, sent⟩, publish, run⟩ := bound run
       cases same run
@@ -480,8 +479,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
             { e.descriptor with ecn_marked := false } = some incoming := by rw [← owner]; exact incoming'
         simp only [credits, queues, control, here, Option.join_some, Option.bind_eq_bind, Option.bind_some, gate, over,
           back]; rfl
-      rw [← home]
-      refine ⟨_, started_took (policy := credited via) (i := pos.val) (payload := payload) (e := e)
+      refine started_took (policy := credited via) (port := ⟨a, b, egress⟩) (i := pos.val) (payload := payload) (e := e)
         (x1 := { x with
           switch_states := putState { s with queues := putQueue { q with
             scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
@@ -491,20 +489,21 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
           scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
           queue := left', in_service := some payload, tx_ready_pending := false })
         (plan := fun first => returnOf x.image plan parent first) (target := target)
-        real at' lone free link' unique ?_ ?_ ?_ ?_ ⟨summary, observations, departures, mechanism, rfl⟩ linked source
-        arrives departs ?_⟩
+        real at' lone home zero free link' unique ahead ?_ ?_ ?_ ?_ ⟨summary, observations, departures, mechanism, rfl⟩
+        send ?_
       · exact {
           at' := waits
           fits := by scalar_tac
           left := gone, busy := rfl, wake := rfl
-          records := by rw [putCredit', which]; rfl
+          records := by dsimp only; rw [putCredit']; exact (withCredit_int which _).2
+          gauge := by dsimp only; rw [putCredit']; exact (withCredit_int which _).1
           states := ⟨_, fresh _, rfl, writeState _⟩
           bytes := ⟨v, b0, bytes', putByte bytes', atBytes, by rw [zero] at atByte; exact atByte, less,
             by rw [writeByte, zero], writeBytes _⟩
           frame := ⟨_, _, ps, _, _, rfl⟩
           orders := fun _ _ => rfl
           stored := stored, named := named'
-          store := inv, table := table, size := size
+          store := inv, table := table
           step := fun t l look' aim' => by
             subst aim'
             have same' : l.id = egress := link_named look'
@@ -512,13 +511,13 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       · simp only [credited, picks, Option.filter_some, gate', gate, Option.isSome_some, ite_true]
       · simp only [credited, next, settles, putCredit']
         have : withCredit (erase q).pfc { egress := egress', ingresses := putPorts (write watch') } =
-            unrecorded (some (.Credit { egress := egress', ingresses := putPorts (write watch') })) := by
-          change withCredit (unrecorded q.pfc) _ = _; rw [which]; rfl
+            unrecorded (withCredit q.pfc { egress := egress', ingresses := putPorts (write watch') }) :=
+          (unrecorded_withCredit _ _).symm
         rw [this]; rfl
       · intro first
         simp only [credited, settles, Option.bind_some]; rfl
-      · intro s' at2 inv'
-        exact published_return at2 inv' publish
+      · intro s' net at2 inv'
+        rw [← net]; exact published_return at2 inv' publish
 
 /-! ## Every port -/
 
@@ -528,68 +527,104 @@ def onCredit (kept : Kept) : Bool :=
   | [q] => (creditOf q.pfc).isSome
   | _ => false
 
-/-- **A switch port in a run without HPCC**: each of the five disciplines, without link
+/-- **A switch port**: each of the five disciplines, without link
     control, with PFC and with credits. -/
 noncomputable def switched (via : Paths) : Policy := .by onCredit (credited via) (controlled via)
 
 /-- The link control of a port, with the declared channel for each of its monitors. -/
-def Linked (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
+def Linked (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) :
     Prop :=
-  Uncredited image net kept ∨ Credited image net kept
+  Uncredited HPCC image net kept ∨ Credited HPCC image net kept
 
-theorem Linked.credited {kept : Kept} (good : Linked image net kept) (is : onCredit kept = true) :
-    Credited image net kept := by
+theorem Linked.credited {kept : Kept} (good : Linked HPCC image net kept) (is : onCredit kept = true) :
+    Credited HPCC image net kept := by
   refine good.resolve_left fun free => ?_
   unfold onCredit at is
   split at is
   swap
   · cases is
   rename_i q one
-  rcases free with bare | ⟨port, _⟩ | ⟨port, _⟩
-  · rw [(bare q one).2.1] at is; cases is
-  · obtain ⟨⟨p, which⟩, _⟩ := port q one; rw [which] at is; cases is
-  · obtain ⟨⟨p, which⟩, _⟩ := port q one; rw [which] at is; cases is
+  have none' : creditOf q.pfc = none := by
+    rcases free with bare | ⟨port, _⟩ | ⟨port, _⟩
+    · exact (bare q one).2.1
+    · exact watched_free (port q one).1.1.choose_spec
+    · exact watched_free (port q one).1.1.choose_spec
+  rw [none'] at is; cases is
 
-theorem Linked.free {kept : Kept} (good : Linked image net kept) (is : onCredit kept = false) :
-    Uncredited image net kept := by
+theorem Linked.free {kept : Kept} (good : Linked HPCC image net kept) (is : onCredit kept = false) :
+    Uncredited HPCC image net kept := by
   rcases good with free | credit
   · exact free
   · refine .inl fun q one => ?_
     obtain ⟨c, which, _⟩ := credit q one
-    simp only [onCredit, one, which, creditOf, Option.isSome_some] at is
+    simp only [onCredit, one, which, Option.isSome_some] at is
     cases is
 
-theorem switched_starts (via : Paths) : Starts (switched via) (Linked image net) :=
+theorem switched_starts (via : Paths) : Starts (switched via) (Linked HPCC image net) :=
   .by (credited_starts via) (controlled_starts via) Linked.credited Linked.free .inr .inl
 
 theorem switched_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts → Prop}
-    (controls : Controls image net course fits) : Frames image net course fits (switched via) (Linked image net) :=
+    (controls : Controls image net course fits) : Frames image net course fits (switched via) (Linked HPCC image net) :=
   Frames.by (credited_frames controls) (controlled_frames controls) Linked.credited Linked.free
 
-/-- **The effect at every port** in a run without HPCC. -/
+/-- **The effect at every port.** -/
 theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
-    (good : ∀ r ∈ (storage sentBits hosts).rows x .switch, Linked image net r.rest)
-    (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x)
+    (good : ∀ r ∈ (hostStorage sentBits).rows x .switch, Linked HPCC image net r.rest)
+    (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
-    (lines : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
+    (lines : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue))
-    (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
-    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
-    ∃ R N, Took sentBits SPRAY hosts (switched via) x y node parent before out node.state_slot.val R N := by
-  by_cases credit : ∃ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r ∧ onCredit r.rest = true
+    (ahead : Ahead sentBits SPRAY x node) (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
+    (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
+    ∃ R N, Took sentBits HPCC SPRAY (switched via) x y node parent before out node.state_slot.val R N := by
+  by_cases credit : ∃ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r ∧ onCredit r.rest = true
   · obtain ⟨r, slot, is⟩ := credit
     obtain ⟨R, N, T⟩ := credited_took (image := image) (net := net) (via := via) real (fun r' at' => by
       obtain rfl := Option.some.inj (slot.symm.trans at')
-      exact (good _ (List.mem_of_getElem? slot)).credited is) single moded owner run
+      exact (good _ (List.mem_of_getElem? slot)).credited is) single ahead moded owner run
     obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
     obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := credited via) (no := controlled via) is
     exact ⟨_, N, T.policy pick.symm start.symm sends.symm⟩
-  · have none' : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → onCredit r.rest = false :=
+  · have none' : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → onCredit r.rest = false :=
       fun r at' => by simpa using fun is => credit ⟨r, at', is⟩
     obtain ⟨R, N, T⟩ := controlled_took (image := image) (net := net) (via := via) real
-      (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines run
+      (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines ahead run
     obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := credited via) (no := controlled via) (none' R T.moved.old)
     exact ⟨R, N, T.policy pick.symm start.symm sends.symm⟩
+
+/-- New telemetry leaves the link control of a port alone. -/
+theorem Linked.counted {kept : Kept} (good : Linked HPCC image net kept) (on : HPCC = true)
+    (int : hpcc.SwitchIntState) :
+    Linked HPCC image net (metering kept int) := by
+  have back : ∀ q, kept.queues.map (fun q => { q with pfc := withInt q.pfc int }) = [q] →
+      ∃ q0, kept.queues = [q0] ∧ q = { q0 with pfc := withInt q0.pfc int } := by
+    intro q one
+    obtain ⟨q0, one, eq⟩ := List.map_eq_singleton_iff.mp one
+    exact ⟨q0, one, eq.symm⟩
+  have off : ∀ {control}, Telemetric HPCC control := fun no => by rw [on] at no; cases no
+  have watched : ∀ {q : RustTime.image.SwitchQueueState}, Watched HPCC q.pfc → Watched HPCC (withInt q.pfc int) := by
+    rintro q ⟨⟨p, which⟩, _⟩
+    exact ⟨⟨p, (pfcOf_int _ _).trans which⟩, off⟩
+  have lanes : Monitored image net kept →
+      Monitored image net { kept with queues := kept.queues.map fun q => { q with pfc := withInt q.pfc int } } := by
+    intro monitored q p egress l one which link look
+    obtain ⟨q0, one0, rfl⟩ := back q one
+    exact monitored q0 p egress l one0 ((pfcOf_int _ _).symm.trans which) link look
+  rcases good with (bare | ⟨port, monitored⟩ | ⟨port, unordered, monitored⟩) | credit
+  · refine .inl (.inl fun q one => ?_)
+    obtain ⟨q0, one0, rfl⟩ := back q one
+    obtain ⟨noPfc, noCredit, unordered⟩ := bare q0 one0
+    exact ⟨(pfcOf_int _ _).trans noPfc, (creditOf_int _ _).trans noCredit, unordered⟩
+  · refine .inl (.inr (.inl ⟨fun q one => ?_, lanes monitored⟩))
+    obtain ⟨q0, one0, rfl⟩ := back q one
+    exact ⟨watched (port q0 one0).1, (port q0 one0).2⟩
+  · refine .inl (.inr (.inr ⟨fun q one => ?_, unordered, lanes monitored⟩))
+    obtain ⟨q0, one0, rfl⟩ := back q one
+    exact ⟨watched (port q0 one0).1, (port q0 one0).2⟩
+  · refine .inr fun q one => ?_
+    obtain ⟨q0, one0, rfl⟩ := back q one
+    obtain ⟨c, which, _, claims⟩ := credit q0 one0
+    exact ⟨c, (creditOf_int _ _).trans which, off, claims⟩
 
 end DispatchProof.SwitchReady

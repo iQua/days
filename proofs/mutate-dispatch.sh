@@ -286,3 +286,16 @@ mutate pair-stage-size executor/src/scalar/host.rs StagePair.pair_ended \
   'unloaded_round_trip_ns(network, ack.flow, data_bytes, ack.size_bytes)' \
   'unloaded_round_trip_ns(network, ack.flow, data_bytes, data_bytes)' \
   'Application type mismatch'
+# With one packet at a port with credits, the discipline does not choose.
+mutate switch-credit-single executor/src/scalar/switch.rs SwitchLent.lent_at \
+  '                queue::Waiting::count(&queue.queue) == 1' '                queue::Waiting::count(&queue.queue) == 2' ''
+# An idle port with a paused class does not wake for a packet of that class.
+mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
+  '                    sets: Some(&pfc.paused_by_controller),' '                    sets: None::<&[BTreeSet<NodeId>; 8]>,' ''
+# WFQ ranks a packet with the rate of the egress link.
+mutate switch-rank-rate executor/src/scalar/switch.rs SwitchArrive.place_joins \
+  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
+  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
+# The round robin state moves on when a packet leaves a port with credits.
+mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
+  '                queue.scheduler = updated;' '                let _ = updated;' ''

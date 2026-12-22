@@ -32,7 +32,7 @@ noncomputable def first (c : Containers HeapT M A) (d : Driver A State Y) (sides
   HPCC := false
   SPRAY := false
   fits := Edges.Fits im
-  good := SwitchReady.Ported (imageAt sides false (Edges.Fits im) im x log) im
+  good := SwitchReady.Ported false (imageAt sides false (Edges.Fits im) im x log) im
   im := im
   x := x
   log := log
@@ -106,8 +106,8 @@ theorem Approved.arms (p : Approved im)
     packetArrival := ⟨plain.flat, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
     remoteArrival := ⟨plain.flat, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
-    switchReady := ⟨rfl, by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
-    switchArrival := ⟨rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
+    switchReady := ⟨by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
+    switchArrival := ⟨rfl, rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
     pacing := ⟨plain, Launch.ways (l := first c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first c d sides im x log) passed start o).1.1
