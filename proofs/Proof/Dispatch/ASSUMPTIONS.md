@@ -249,7 +249,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
-  **Open:** TCP timers in runs with spraying or Swift.
+  *With spraying* `host_timeouts` asks that no host has a TCP sender (`NoTcp`,
+  [NoTcp.lean](NoTcp.lean)). Then no TCP timer is due.
+  **Open:** TCP timers in runs with Swift, and TCP senders in runs with spraying.
 
 ## Hypotheses and remaining boundaries
 
@@ -477,6 +479,23 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
+
+   **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
+   what the Swift arms of a host ask of the first state.
+   - *The tables of the store.* `HostStore::tables` lists the Swift pairs of each
+     host and computes their delay tables. `built_lists`
+     ([SwiftStore.lean](SwiftStore.lean)) proves what the store then answers, and
+     `Starts.lists` says it with the hosts of the image. No call writes the tables or
+     changes the window limits and the flow scale of a pair, so `Still.placed` and
+     `Still.scaled` give `Placed` and `Scaled` in each state of a run.
+   - *Tokens.* `Passed.swift_tokens` follows from `Tokens`. `Passed.drain_tokens` has
+     the premise `Drained`: the packet of each drain timer is in the image and is a
+     `SwiftDrainTimer` (`validate_receiver_drain`). No call changes that packet.
+   - *Timer packets.* `Launch.swift_loaded`: each is loaded, and is one of RoCE or
+     Swift. `plain` says that the image has no HPCC token; `validate_hpcc_state`
+     refuses an image with HPCC and Swift.
+
+   No run with Swift is joined to `first_run` yet.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
@@ -927,8 +946,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    **The arm `host_remote_arrival`, fifteen kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
    the kinds together. Fifteen are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying (TCP acknowledgments
-   only without spraying). The body `Answers` also states the effect on the timers of the sender's host
+   and for runs with and without HPCC and spraying. With spraying the case of a TCP
+   acknowledgment asks that no host has a TCP sender (`NoTcp`): the handler then finds no
+   sender and returns an error, so there is no such step (`no_tcp_ack`). The body `Answers` also states the effect on the timers of the sender's host
    (`FeedbackTimerEffect`). A case proves it for each call, because it needs
    facts about the state. So `Answers.protocol` holds for data and feedback.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the

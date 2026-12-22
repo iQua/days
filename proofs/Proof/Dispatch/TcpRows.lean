@@ -1,5 +1,6 @@
 import Proof.Dispatch.TcpPlan
 import Proof.Dispatch.TcpInside
+import Proof.Dispatch.NoTcp
 import Proof.Dispatch.TcpIssued
 import Proof.Dispatch.HostChoice
 import Proof.Tcp.Publish
@@ -467,7 +468,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
     exact List.map_congr_left fun o mem => by simp only [Function.comp, stay o mem]
 
 /-- **`host_tcp_timeout` in rows.** -/
-theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event}
+theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h : image.HostState} {blank out : Children}
     (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target) (R : Ready x node a t h)
@@ -475,8 +476,9 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
-    (run : scalar.host.timeout.TransitionState.host_tcp_timeout false x node a blank = ok (.Ok (), y, out)) :
-    ∃ h2 ps plan, Moved sentBits x y node a t h h2 ps plan blank out := by
+    (plain : SPRAY = false ∨ HostArm.NoTcp h)
+    (run : scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x node a blank = ok (.Ok (), y, out)) :
+    ∃ h2 ps plan, Moved sentBits x y node a t h h2 ps plan blank out ∧ (SPRAY = false ∨ ps = []) := by
   obtain ⟨h0, at', stale | ⟨w, position, g, g', hit, plan, due, install⟩⟩ :=
     split whole table (fun h0 at' => by obtain rfl := Option.some.inj (hostAt.symm.trans at'); exact R.good) run
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
@@ -492,18 +494,25 @@ theorem moved {sentBits : Model.SentBits} {x y : Rust} {node : image.NodeDescrip
       rw [none g (List.mem_of_getElem? at'')] at fire; cases fire
     | none =>
     refine ⟨h, [], _,
-      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
+     ⟨{ hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
         does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, wake := rfl, rest := rfl, waiting := rfl
-        sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
+        sent := ⟨[], .nil .., rfl, by simp⟩ }, .inr rfl⟩⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm
     · rw [table]
       exact ((congrArg _ fits.2.symm).trans (List.set_getElem_self fits.1)).symm
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
-    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R counted sorted old install
-    exact ⟨h2, [p], plan, M⟩
+    rcases plain with rfl | none
+    · obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R counted sorted old install
+      exact ⟨h2, [p], plan, M, .inl rfl⟩
+    · have fire := due.due
+      unfold fires at fire
+      split at fire
+      · rename_i tcp
+        exact absurd tcp (none g (List.mem_of_getElem? due.sender) _)
+      · cases fire
 
 /-! ## What the plan means -/
 

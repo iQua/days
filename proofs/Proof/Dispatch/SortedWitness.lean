@@ -22,9 +22,8 @@ theorem port_sorted (hot : Bool) :
   obtain ⟨⟨canonical, members⟩, _⟩ := export_of_sort ex.pending.model sort
   have eq : out.val.map (project api.marks) = saved.map (project api.marks) := by
     have wf := ex.pending.machine.1
-    rw [pending]
-    exact canonicalPending_eq_of_mem_iff canonical wf fun e =>
-      (members e).trans (contains ex.pending.model e)
+    exact (canonicalPending_eq_of_mem_iff canonical wf fun e =>
+      (members e).trans (contains ex.pending.model e)).trans pending
   have done := ex.completed init (export_of_sort ex.pending.model sort).1
   rw [same, eq] at done
   exact ⟨last, after, out, ran, run, eq, done⟩

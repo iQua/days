@@ -91,7 +91,7 @@ private theorem start_rep : Represents api probeImage first source := by
 private theorem tick (last : U64) (out : Children)
     (batch : Batch parent 2#u64 blank [child] last out) :
     Dispatch api probeImage body none first source parent tail (reply last out) frame := by
-  refine ⟨?_, trivial, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · obtain ⟨t, read, obs⟩ := peek_min_time api.store api.marks api.storage api.scan _ _
       start_rep.model start_rep.size
     refine ⟨t, read, ?_⟩

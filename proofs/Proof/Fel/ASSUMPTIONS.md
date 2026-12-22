@@ -222,6 +222,6 @@ completion's payload and reinserting its key triggers the duplicate
 diagnostic at the following pop.
 
 `proofs/mutate-fel.sh` changes the Rust heap comparison, timer kind,
-radix subtraction or reuse comparison, the floor of a pull, the sum of the
+radix subtraction or reuse comparison, the kept prefix of a pull, the sum of the
 export's buckets or the loader's refusal in private snapshots. Each change must fail
 in the named theorem after fresh extraction.

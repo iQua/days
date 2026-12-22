@@ -759,7 +759,7 @@ theorem Tokens.here {image : SimulationImage (family (Role Kept))} {net : RustTi
 def tokenIn : event.FlowId × Transport → Option event.PayloadId
   | (_, .roce token _ _) => some token
   | (_, .hpcc token _ _ _) => some token
-  | (_, .swift token _ _) => some token
+  | (_, .swift token ..) => some token
   | _ => none
 
 /-- **The image names the token of each queue pair**, so no new packet has the id of a token. -/
