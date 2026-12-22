@@ -404,7 +404,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `named`: each event other than a retransmission timeout names a packet of
      the image (`validate_events`).
    - `lanes`: a `PacketArrival` is data at the source of its flow, a stage
-     notice arrives at the target of its flow, a PFC or credit frame arrives at
+     notice arrives at the target of its flow, which `validate.channel.off_fabric`
+     accepted, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
      (`validate_events`; [Lanes.lean](Lanes.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
@@ -469,6 +470,20 @@ nine handler bodies for a run without HPCC, spraying and Swift
    argument, says that a notice made in the run belongs to a stage of a
    collective. `Staging.staffed` has the premise `tcpless`: no stage has a TCP
    sender. The validator accepts such stages, so this limits the runs.
+
+   **Three conditions on the image that the validator does not check.** Each
+   needs an image that was edited by hand. The counts are for the 164
+   configurations that compile and for 3,755 checkpoints of their runs.
+
+   - No PFC or credit monitor of a switch port watches a link that starts at
+     the LP of this port (`Linking.away`). 0 of 29,955 monitors do.
+   - No TCP sender with the status `Scheduled` has data in flight. The id of
+     its last attempt is then not needed (`TcpIssued.Drawn.last`). 0 of 728,952
+     have.
+   - A data or feedback packet of the image that is in no queue, in no service
+     and in no event (other than a retransmission timeout) belongs to a flow
+     whose sender is not `Finished` (`Walks.given`). Then the validator walked
+     the routes of the flow. 0 of 1,884,987 such packets break this.
 
    `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
    each timer token of the image is a RoCE one, because its sender owns it.

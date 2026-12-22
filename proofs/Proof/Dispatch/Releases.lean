@@ -43,9 +43,10 @@ structure Keeps' (sel : Option roce_selective.HostSelectiveRoceState) (b c : Boa
   indexed : ∀ joins, StageIndexed joins b.senders.val.length b.stages.val b.index →
     StageIndexed joins c.senders.val.length c.stages.val c.index
   timers : armedIn sel c.senders.val = armedIn sel b.senders.val
+  heard : c.index.receivers_by_flow = b.index.receivers_by_flow
 
 theorem Keeps'.refl {sel} (b : Board) : Keeps' sel b b :=
-  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, id, rfl, fun _ => id, rfl⟩
+  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, id, rfl, fun _ => id, rfl, rfl⟩
 
 theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' sel c d) : Keeps' sel b d where
   rests i g at' idle := by
@@ -59,6 +60,7 @@ theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' 
   table := two.table.trans one.table
   indexed joins := two.indexed joins ∘ one.indexed joins
   timers := two.timers.trans one.timers
+  heard := two.heard.trans one.heard
 
 /-- A sender with the same armed timer, at its place. -/
 theorem armed_set {sel} {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.FlowGeneratorState} (at' : l[i]? = some g)
@@ -190,6 +192,18 @@ theorem ready_waits {gens : alloc.vec.Vec image.FlowGeneratorState} {stages : al
 theorem refresh_table {i i' : stage_index.HostStageIndex} {position : Usize} {stage : Option image.CollectiveStage}
     (run : stage_index.HostStageIndex.refresh_releasable i position stage = ok i') :
     i'.generators_by_flow = i.generators_by_flow := by
+  unfold stage_index.HostStageIndex.refresh_releasable at run
+  split at run
+  · obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
+    cases same run; rfl
+  · obtain ⟨_, _, run⟩ := bound run
+    cases same run; rfl
+
+/-- The search for ready stages leaves the table of the receivers. -/
+theorem refresh_heard {i i' : stage_index.HostStageIndex} {position : Usize} {stage : Option image.CollectiveStage}
+    (run : stage_index.HostStageIndex.refresh_releasable i position stage = ok i') :
+    i'.receivers_by_flow = i.receivers_by_flow := by
   unfold stage_index.HostStageIndex.refresh_releasable at run
   split at run
   · obtain ⟨_, _, run⟩ := bound run
@@ -359,7 +373,7 @@ theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U6
   have records : c.stages.val = b.stages.val.set position.val (some (started stage)) := by rw [stages]; simp
   have K : Keeps' sel b c := by
     refine ⟨fun i h there idle => ?_, fun all h mem => ?_, ?_, ?_, fun old i h s t there there' off is => ?_, table, viewed,
-      by rw [list]; exact armed_set at2 (congrArg Prod.fst fixed) armed⟩
+      by rw [list]; exact armed_set at2 (congrArg Prod.fst fixed) armed, refresh_heard refresh⟩
     · by_cases eq : position.val = i
       · subst eq
         obtain rfl := Option.some.inj (there.symm.trans at2)
