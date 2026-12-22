@@ -13,6 +13,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm ServiceProof
 open ControlFrame (result)
 open HostArm (Commands firstClear)
+open scoped HostArm
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
@@ -386,17 +387,17 @@ theorem ordered_lined {x : Rust} {ids : List event.PayloadId} {old : Option Orde
     facts about a port do not read its controller sets, and that only a FIFO port gets a
     class order. -/
 theorem paused_took {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-    {hosts : Rust → List (Row H)} {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     (stays : ∀ (rest : Kept) q (control : RustTime.image.PfcQueueState) sets order, good rest → rest.queues = [q] →
       pfcOf q.pfc = some control → order = rest.order ∨ q.scheduler = .Fifo →
       good { rest with queues := [{ q with pfc := withPfc q.pfc { control with paused_by_controller := sets } }], order := order })
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.PfcHeader}
-    {blank out : Children} (real : Real (storage fix.sent hosts) x)
-    (faces : Facing hosts good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .Pfc header)
+    {blank out : Children} (real : Real (hostStorage fix.sent) x)
+    (faces : Facing good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .Pfc header)
     (run : scalar.switch.TransitionState.switch_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent hosts good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
-      blank out ∧ pauses fix.content .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq
+    ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
+      blank out ∧ pauses fix.content .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
         = some l := by
   by_contra no
   unfold scalar.switch.TransitionState.switch_pfc_remote_arrival at run
@@ -420,7 +421,7 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
   -- The row of the switch.
   rw [slotV] at atState
   have R1 : R = row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image node.state_slot.val s :=
-    Option.some.inj (faces.old.symm.trans (row_at (sentBits := fix.sent) (hosts := hosts) atState))
+    Option.some.inj (faces.old.symm.trans (row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) atState))
   have queueR : R.queue = q.queue.contents.map (·.val) := by rw [R1]; simp only [row, one]; rfl
   have busyR : R.busy = q.in_service.map (·.val) := by rw [R1]; simp only [row, one]; rfl
   have wakeR : R.wake = q.tx_ready_pending := by rw [R1]; simp only [row, one, List.head?_cons, Option.any_some]
@@ -555,7 +556,7 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
       cases q.in_service <;> cases change.released <;> cases q.tx_ready_pending <;> rfl
     have bare : pfcOf (unrecorded q.pfc) = some control := by rw [pfcOf_unrecorded]; exact pfc
     simp only [pauses, content, decode, queuesR, is, erase, bare, link, ite_true, commanded_of commands]
-    have waiting : R.queue.map (fun p => ((storage fix.sent hosts).table x p).map Resident.seen) = seenIn x R.queue := rfl
+    have waiting : R.queue.map (fun p => ((hostStorage fix.sent).table x p).map Resident.seen) = seenIn x R.queue := rfl
     simp only [waiting, wakeR, order', netR, rung]
     rw [control1]
     refine congrArg some ?_

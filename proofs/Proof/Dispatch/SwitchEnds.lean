@@ -13,6 +13,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
+open scoped HostArm
 
 
 /-- The packet of a wake-up, by its number. -/
@@ -46,12 +47,12 @@ theorem rang {a : Raw} {next : Option event.PayloadId} {seq last : U64} {before 
 /-- **A call that ends its packet and changes the link control of one port.** `order` is
     the class order of the port after the call. -/
 theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-    {hosts : Rust → List (Row H)} {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+    {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     {x y : Rust} {a : Raw} {slot : Nat} {R : Row Kept} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
     {s s' : RustTime.image.SwitchState} {q q' : RustTime.image.SwitchQueueState} {next : Option event.PayloadId}
     {blank out : Children} {last : U64} {wake : Bool} {control : Option RustTime.image.SwitchLinkControl}
     {sentBits : SentBits} (sent : sentBits = fix.sent)
-    (faces : Facing hosts good fix x a slot R e)
+    (faces : Facing good fix x a slot R e)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (at' : x.switch_states.val[slot]? = some s) (one : s.queues.val = [q])
     (states : y.switch_states.val = x.switch_states.val.set slot s')
@@ -70,18 +71,17 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
     (lines : Classes { R.rest with
       queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot }
       last.val (seenIn x R.queue)) :
-    ∃ N, Touched image course fits sentBits hosts good x y ⟨a.target.val, .switch, slot⟩ a R N e
+    ∃ N, Touched image course fits sentBits good x y ⟨a.target.val, .switch, slot⟩ a R N e
       (rung { R.rest with
         queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot } wake next a
         s.next_origin_seq) s.next_origin_seq blank out := by
   subst sent
   obtain ⟨hosts', segments, timers, whole, net, spray, flag⟩ := others
   obtain ⟨counts, batch⟩ := rang sends
-  have old := row_at (sentBits := fix.sent) (hosts := hosts) at'
+  have old := row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) at'
   obtain rfl := Option.some.inj (old.symm.trans faces.old)
-  have M := moved_of (sentBits := fix.sent) (hosts := hosts) at' states (fun i _ => by rw [bytes]) orders (by rw [one']; rfl)
-    single hosts' segments timers whole net spray ⟨flag, segments, congrArg _ hosts'⟩ fun p => by
-      rw [one', one, port]; simp only [List.head?_cons, Option.bind_some, records]
+  have M := moved_of (sentBits := fix.sent) at' states (fun i _ => by rw [bytes]) orders (by rw [one']; rfl)
+    single hosts' timers whole net spray ⟨flag, segments, congrArg _ hosts'⟩
   have kept : (row fix.sent y.switch_queue_bytes y.switch_pfc_orders y.image slot s').rest =
       { (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest with
         queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot } := by
@@ -92,7 +92,8 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
         wfqOf (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest := by
     simp only [wfqOf, row, one, List.map_cons, List.map_nil, erase]
   refine ⟨_, { old := faces.old, own := M.new, single := M.single, hosts := hosts', segments := segments, timers := timers
-               whole := whole, net := net, spray := spray, calm := M.calm, records := fun n p => .inl (M.records n p)
+               whole := whole, net := net, spray := spray, calm := M.calm, records := fun n p => .inl (HostArm.held_switch at' states hosts' fun _ _ => by
+                 rw [one', one, port]; simp only [List.head?_cons, Option.bind_some, records])
                store := store, start := rfl, row := ?_, batch := ⟨last, batch⟩
                within := by simp [rung], marking := by simp [rung], waits := by simp [rung], joins := by simp [rung]
                ends := fun _ => ⟨_, drops, rfl⟩

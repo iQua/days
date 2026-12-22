@@ -15,6 +15,7 @@ namespace DispatchProof.SwitchReady
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
 open HostArm (linkOf flowOf Paths)
+open scoped HostArm
 open PfcControl PfcControl.Switch PfcControl.Switch.Storage
 open ControlFrame (result nodes pfcPacket pfcFrame sentOver frameOf arrivalOf)
 
@@ -416,12 +417,6 @@ theorem draining_eq (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (pa
     exact .inr ⟨q, p, d, s, egress, lane, incoming, u, p', one, which, Option.join_eq_some_iff.mp here, link, class',
       settled, rfl, by simp only [draining, one, run']⟩
 
-theorem pfcOf_with (c : Option RustTime.image.SwitchLinkControl) (p : RustTime.image.PfcQueueState) :
-    pfcOf (withPfc c p) = some p := by
-  cases c with
-  | none => rfl
-  | some c => cases c <;> rfl
-
 /-- The monitors keep their channels. -/
 theorem Monitored.draining {via : Paths} {kept : Kept} (watched : Monitored image net kept) (seen : List Seen) (i : Nat)
     (parent : event.Event) : Monitored image net (draining via kept seen i parent) := by
@@ -515,9 +510,9 @@ theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Ke
 
 /-! ## Ports that serve the head of an open class -/
 
-/-- A PFC port without credits that serves its head. -/
-def Opens (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧ Monitored image net kept
+/-- A port with PFC. Only a run with HPCC has telemetry beside it. -/
+def Watched (HPCC : Bool) (control : Option RustTime.image.SwitchLinkControl) : Prop :=
+  (∃ p, pfcOf control = some p) ∧ Telemetric HPCC control
 
 /-- Link control keeps the link and stays at the port. -/
 theorem draining_wires (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
@@ -529,7 +524,18 @@ theorem draining_wires (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) 
     rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, pfcOf] at which <;>
       first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, h]; rfl) | cases which
 
-theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net) where
+theorem Watched.draining {HPCC : Bool} {control : Option RustTime.image.SwitchLinkControl}
+    (watched : Watched HPCC control) (p : RustTime.image.PfcQueueState) : Watched HPCC (withPfc control p) := by
+  obtain ⟨⟨p0, which⟩, known⟩ := watched
+  exact ⟨⟨p, pfcOf_with _ _⟩, fun off => (withPfc_int which p).1.trans (known off)⟩
+
+/-- A PFC port that serves its head. -/
+def Opens (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
+  (∀ q, kept.queues = [q] → Watched HPCC q.pfc ∧ servesHead q = true) ∧ Monitored image net kept
+
+variable {HPCC : Bool}
+
+theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens HPCC image net) where
   keeps {kept seen i parent} good := by
     obtain ⟨port, watched⟩ := good
     refine ⟨fun q one => ?_, watched.draining seen i parent⟩
@@ -539,8 +545,7 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
         exact port q one
       · rw [show (openHeads via).start kept seen i parent = _ from eq] at one
         obtain rfl := List.singleton_inj.mp one
-        obtain ⟨⟨p0, is⟩, head⟩ := port q0 one'
-        exact ⟨⟨p', by rw [is]; rfl⟩, head⟩
+        exact ⟨(port q0 one').1.draining p', (port q0 one').2⟩
   clock {kept seen i parent} _ := by
     rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
       ⟨q, p, d, s, egress, lane, incoming, u, p', one, _, _, _, _, _, _, eq⟩ <;>
@@ -572,44 +577,40 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
       exact lane_class class'
 
 theorem openHeads_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts → Prop}
-    (controls : Controls image net course fits) : Frames image net course fits (openHeads via) (Opens image net) :=
+    (controls : Controls image net course fits) : Frames image net course fits (openHeads via) (Opens HPCC image net) :=
   fun mem owner good onNet path source sent =>
     resumes_allowed controls good.2 onNet mem owner path source sent
 
-variable {sentBits : SentBits} {hosts : Rust → List (Row H)}
+variable {sentBits : SentBits}
 
 /-- **The effect at a PFC port that serves its head.** -/
 theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
-    (opens : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Opens image net r.rest)
-    (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x)
+    (opens : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Opens HPCC image net r.rest)
+    (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue)
-    (lined : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
+    (lined : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
-    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
-    ∃ R N, Took sentBits SPRAY hosts (openHeads via) x y node parent before out node.state_slot.val R N := by
+    (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
+    ∃ R N, Took sentBits HPCC SPRAY (openHeads via) x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
-    obtain ⟨⟨p, is⟩, _⟩ := (opens r here).1 _ queues
+    obtain ⟨⟨⟨p, is⟩, _⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
-    change creditOf (erase q).pfc = none
-    rw [is]; rfl) ?_ run
+    exact watched_free is) ?_ ahead run
   intro port s q served y at' lone home zero egress held run
-  have old := home ▸ row_at (sentBits := sentBits) (hosts := hosts) at'
+  have old := home ▸ row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       q.queue.contents.map (·.val) := by simp [row, lone]
-  obtain ⟨⟨p, is⟩, head⟩ := (opens _ old).1 _ queues
-  have which : q.pfc = some (.Pfc p) := by
-    change unrecorded q.pfc = _ at is
-    cases h : q.pfc with
-    | none => rw [h] at is; cases is
-    | some c => rw [h] at is; cases c <;> simp_all [unrecorded]
+  obtain ⟨⟨⟨p, is⟩, told⟩, head⟩ := (opens _ old).1 _ queues
+  have which : pfcOf q.pfc = some p := (pfcOf_unrecorded q.pfc).symm.trans is
+  have known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
   obtain ⟨unique, named⟩ := held
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
-  have lined' := lines.classes _ p queues (by rw [is]; rfl)
+  have lined' := lines.classes _ p queues is
   rw [← home, seenEq] at lined'
   unfold scalar.switch.TransitionState.serve at run
   obtain ⟨s0, readS, run⟩ := bound run
@@ -622,9 +623,9 @@ theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.ima
     have : (erase q).scheduler = q.scheduler := rfl
     simp only [servesHead, this] at head
     cases h : q.scheduler <;> simp_all [scalar.scheduler_serves_head]
-  have watches : RustTime.image.SwitchLinkControl.pfc_in false q.pfc = ok (some p) := by rw [which]; rfl
+  have watches : RustTime.image.SwitchLinkControl.pfc_in HPCC q.pfc = ok (some p) := by rw [pfc_read known, which]
   simp only [serves, bind_ok, ite_true, watches, core.option.Option.is_some, Option.isSome_some] at run
-  exact served_first real.store at' lone zero egress which (List.Nodup.of_map _ (queueR ▸ unique))
+  exact served_first real.store at' lone zero egress which known (List.Nodup.of_map _ (queueR ▸ unique))
     (by rw [← seenEq, ← queueR]; exact named) lined' (queueR ▸ chose) run
 
 end DispatchProof.SwitchReady

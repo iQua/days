@@ -16,6 +16,7 @@ namespace DispatchProof.SwitchArrive
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchReady
 open HostArm (Calm kindOf)
+open scoped HostArm
 
 /-! ## The protocol -/
 
@@ -382,18 +383,18 @@ theorem maybe_ramped {full : Bool} {x y : Rust} {parent : event.Event} {a b : Us
 /-! ## The effect -/
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : Facts → Prop}
-  {hosts : Rust → List (Row H)} {good : Kept → Prop}
+  {good : Kept → Prop}
   {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
 
 /-- **An arrival at a port without link control does what `arrival` says**: at FIFO, strict
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
-theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.val = []) (owner : node.id = a.target)
-    (F : Facing hosts good fix x a node.state_slot.val R e) (bare : Bare R.rest) (steady : Steady R.rest)
+theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+    (F : Facing good fix x a node.state_slot.val R e) (bare : Bare R.rest) (steady : Steady R.rest)
     (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent hosts (fun kept => Bare kept ∧ Steady kept) x y
+    ∃ N l seq, Touched image course fits fix.sent (fun kept => Bare kept ∧ Steady kept) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
       arrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq = some l := by
   unfold scalar.switch.TransitionState.queued_arrival at run
@@ -532,10 +533,11 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     have statesY : y.switch_states.val = x.switch_states.val.set slot.val { s' with next_origin_seq := last } := by
       rw [yEq]; change states2.val = _; rw [wrote]; change states.val.set _ _ = _; rw [statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
-    have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
+    have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-      (fun p => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ])
+      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ]
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := { s' with next_origin_seq := last })
       lone T.queues busyQ pfcQ noInt physical departed
@@ -562,8 +564,8 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
         seen := some (e.sourceTime, { e.descriptor with ecn_marked := false }),
         mark := decide (act = .mark),
         rows := if w then [Host.wake a s.next_origin_seq] else [] }, s.next_origin_seq,
-      { old := M.old, own := new, single := M.single, hosts := M.hosts, segments := M.segments, timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (M.records n p)
+      { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
+        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -652,10 +654,11 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
     have statesY : y.switch_states.val = x.switch_states.val.set slot.val { s' with next_origin_seq := last } := by
       rw [yEq]; change states2.val = _; rw [wrote]; change states.val.set _ _ = _; rw [statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
-    have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
+    have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-      (fun p => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ])
+      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ]
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := { s' with next_origin_seq := last })
       lone T.queues busyQ pfcQ noInt physical departed
@@ -682,8 +685,8 @@ theorem bare_touched (real : Real (storage fix.sent hosts) x) (empty : before.va
         rest := { (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest with
           queues := [erase q'], arrived := s'.arrived_packets, dropped := s'.dropped_packets },
         wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
-      { old := M.old, own := new, single := M.single, hosts := M.hosts, segments := M.segments, timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (M.records n p)
+      { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
+        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨last, batch⟩

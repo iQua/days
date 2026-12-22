@@ -14,20 +14,6 @@ open Model Completion SwitchArm ServiceProof
 open ControlFrame (result)
 open HostArm (linkOf link_found Carried)
 
-/-- The telemetry of a port. -/
-def intOf : Option image.SwitchLinkControl → Option hpcc.SwitchIntState
-  | some (.Int int) => some int
-  | some (.PfcInt both) => some both.int
-  | some (.CreditInt both) => some both.int
-  | _ => none
-
-/-- A link control with a new telemetry state. -/
-def withInt : Option image.SwitchLinkControl → hpcc.SwitchIntState → Option image.SwitchLinkControl
-  | some (.Int _), int => some (.Int int)
-  | some (.PfcInt both), int => some (.PfcInt { both with int := int })
-  | some (.CreditInt both), int => some (.CreditInt { both with int := int })
-  | control, _ => control
-
 /-- **What a departure does to the telemetry of its port**: the new byte counter, and
     the record that goes to the next LP. `first` says that this is the first switch
     of the packet's route, `waiting` is what the queue still holds. -/
@@ -353,11 +339,10 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
       link.arrival_time_ns parent.key.time_ns packet.size_bytes = ok (.Ok arrival) ∧
       U64.checked_sub arrival link.propagation_ns = some departure ∧
       suffix = .Service packet.id departure arrival target) ∧
-    ∀ t, target = .Ok t →
-      (y = x ∧ (if HPCC then intOf q.pfc else none) = none) ∨
-      HPCC = true ∧ (∃ int, intOf q.pfc = some int) ∧
+    ((y = x ∧ ∀ t, target = .Ok t → (if HPCC then intOf q.pfc else none) = none) ∨
+      ∃ t, target = .Ok t ∧ HPCC = true ∧ (∃ int, intOf q.pfc = some int) ∧
         scalar.switch.TransitionState.switch_hpcc_dequeue x node.id port t packet parent.key.time_ns none =
-          ok (.Ok (), y, bag) := by
+          ok (.Ok (), y, bag)) := by
   unfold scalar.switch.TransitionState.launch at run
   obtain ⟨r, look, run⟩ := bound run
   replace run := passed run
@@ -394,7 +379,7 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     cases same run
-    exact ⟨times rfl, fun _ _ => .inl ⟨rfl, rfl⟩⟩
+    exact ⟨times rfl, .inl ⟨rfl, fun _ _ => rfl⟩⟩
   | true =>
     simp only [ite_true] at run
     obtain ⟨s0, readS, run⟩ := bound run
@@ -406,12 +391,12 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
     | none =>
       rw [is] at run
       cases same run
-      exact ⟨times rfl, fun _ _ => .inl ⟨rfl, rfl⟩⟩
+      exact ⟨times rfl, .inl ⟨rfl, fun _ _ => rfl⟩⟩
     | some int =>
       rw [is] at run
       simp only [core.option.Option.is_some, Option.isSome_some, ite_true] at run
       cases target with
-      | Err e => cases same run; exact ⟨times rfl, fun _ no => (by cases no)⟩
+      | Err e => cases same run; exact ⟨times rfl, .inl ⟨rfl, fun _ no => (by cases no)⟩⟩
       | Ok t =>
         dsimp only at run
         obtain ⟨⟨r, z, bag'⟩, count, run⟩ := bound run
@@ -420,9 +405,7 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
         swap
         · failed run
         cases same run
-        exact ⟨times rfl, fun t' is => by
-          obtain rfl := core.result.Result.Ok.inj is
-          exact .inr ⟨rfl, ⟨int, rfl⟩, count⟩⟩
+        exact ⟨times rfl, .inr ⟨t, rfl, rfl, ⟨int, rfl⟩, count⟩⟩
 
 /-! ## The policy -/
 
@@ -492,7 +475,7 @@ def counted (int : Option hpcc.SwitchIntState) (q : image.SwitchQueueState) : im
     telemetry of the departure. -/
 structure Departed (sentBits : SentBits) (x y : Rust) (slot : Nat) (s : image.SwitchState) (q : image.SwitchQueueState)
     (target : event.NodeId) (p : Nat) (left : Option (hpcc.SwitchIntState × Option Hops)) : Prop where
-  fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss }
+  fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ HostArm.tabled hs = HostArm.tabled x.hosts
   hosts : HostArm.hosts sentBits y = HostArm.hosts sentBits x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   port : (y.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)) =
@@ -528,7 +511,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
     simp [row, lone]
   rcases run with ⟨still, none'⟩ | ⟨rfl, ⟨int, is⟩, run⟩
   · obtain rfl := still.symm
-    refine ⟨none, ⟨⟨_, _, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl⟩
+    refine ⟨none, ⟨⟨_, _, rfl, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl⟩
     obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp rows0
     have same' : { row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s with
         rest := { (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest with
@@ -594,7 +577,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
     | none =>
       obtain rfl := none' rfl
       clear run
-      refine ⟨⟨_, _, rfl⟩, rfl, singleZ, rowsZ.trans (congrArg _ rowZ),
+      refine ⟨⟨_, _, rfl, rfl⟩, rfl, singleZ, rowsZ.trans (congrArg _ rowZ),
         fun m r => (heldZ m r).imp_right fun h => ⟨h.1, .inl h.2⟩, fun _ _ no => ?_⟩
       cases (Prod.mk.inj (Option.some.inj no)).2
     | some r =>
@@ -623,8 +606,8 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
             · cases found
           · exact clear R found
       obtain ⟨n, mem, aim, D⟩ := HostArm.delivered (sentBits := sentBits) (x := { x with switch_states := zs }) whole singleZ absentZ deliver
-      obtain ⟨hs, ss, rfl, _⟩ := D.fields
-      refine ⟨⟨_, _, rfl⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩
+      obtain ⟨hs, ss, rfl, form⟩ := D.fields
+      refine ⟨⟨_, _, rfl, form⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩
       · exact D.switches.trans (rowsZ.trans (congrArg _ rowZ))
       · rcases D.others m p with same | ⟨same, kind, at'⟩
         · rcases heldZ m p with same' | ⟨same', here⟩

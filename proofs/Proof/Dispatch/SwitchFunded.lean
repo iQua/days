@@ -60,9 +60,21 @@ def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (cont
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
+/-- Without HPCC a port with credits has nothing else. -/
+theorem only_credit {control : Option RustTime.image.SwitchLinkControl} {c : RustTime.image.CreditQueueState}
+    (which : creditOf control = some c) (told : Telemetric false control) : control = some (.Credit c) := by
+  have told := told rfl
+  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> first | rfl | cases told
+
+/-- Without HPCC a port with PFC has nothing else. -/
+theorem only_pfc {control : Option RustTime.image.SwitchLinkControl} {p : RustTime.image.PfcQueueState}
+    (which : pfcOf control = some p) (told : Telemetric false control) : control = some (.Pfc p) := by
+  have told := told rfl
+  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> first | rfl | cases told
+
 /-- **A port with credits and without HPCC**, whose ECN policy the validator accepted. -/
 def Funded (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  Credited image net kept ∧ ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark
+  Credited false image net kept ∧ ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark
 
 theorem Funded.after {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState} {c c' : RustTime.image.CreditQueueState}
     (good : Funded image net kept) (one : kept.queues = [erase q]) (one' : kept'.queues = [erase q'])
@@ -73,9 +85,9 @@ theorem Funded.after {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState
   constructor
   · intro r eq
     obtain rfl := List.singleton_inj.mp (one'.symm.trans eq)
-    refine ⟨c', by simp only [erase, which', unrecorded], fun e l link look m' mem => ?_⟩
-    obtain ⟨c0, is, claims⟩ := port _ one
-    have is : unrecorded q.pfc = some (.Credit c0) := is
+    refine ⟨c', by simp only [erase, which', unrecorded, creditOf], fun _ => by simp only [erase, which', unrecorded, intOf], fun e l link look m' mem => ?_⟩
+    obtain ⟨c0, is, told, claims⟩ := port _ one
+    have is : unrecorded q.pfc = some (.Credit c0) := only_credit is told
     rw [which] at is
     obtain rfl : c = c0 := by simpa [unrecorded] using is
     obtain ⟨m, mem, same, index⟩ := alike m' mem
