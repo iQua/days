@@ -435,7 +435,7 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
 
    [Imported.lean](Imported.lean) says what else the model image reads from the
    Rust image (`Imports`): the initial events with the CE bits of their packets,
-   the packets that `new` stores, the pinned timer tokens, and the owners of
+   the packets that `new` stores, the packets that a host pins, and the owners of
    each packet. It leaves the identity of the packets that the run creates to
    the run. From
    `Imports`, `unique_payloads` and the CE rule of the validator (`Marking`,
@@ -449,9 +449,13 @@ evaluated the premise on each image, and none broke it. "-" means that this chec
    at the start or fits (`identified`, [InRun.lean](InRun.lean)). No timer
    token fits, so each timer token of the model is loaded, and this needs no
    proof about a handler. `Sides` holds what the channel table and the
-   monitors choose. The image says nothing about the TCP segments of a sender
-   (`tcpSegments`, `tcpAttempt`, `tcpMss`), because no proof here reads them:
-   the theorems do not cover the timer ownership of TCP attempts.
+   monitors choose. The hosts of the image pin the packets that stay in the store for
+   the whole run: the timer tokens, and each packet that no queue, no arrival and no
+   compute or notify timer of the image names (`Loose`). `Passed.pins`
+   ([Pins.lean](Pins.lean)) proves that these are the packets that `Residing` keeps
+   apart (`Spare`). `tcpSegments` is the table of sent segments of the host, in the order
+   in which `resumable_packets` reads it. `tcpAttempt` and `tcpMss` stay empty: the theorems do
+   not cover the timer ownership of TCP attempts.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters
    are reserved (`runImage_reserved`) and that it is well formed
