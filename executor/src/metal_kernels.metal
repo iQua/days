@@ -19,6 +19,10 @@ using namespace metal;
 // (`device_mechanism::plain_round_kernel_refusal`), so it needs no device-side check.
 constant bool DAYS_MECHANISMS [[function_constant(0)]];
 
+// Helpers marked `[[gnu::noinline]]` are large or reached from many sites of `days_round`
+// (`emit_child` from 40). With every copy inlined, Apple's compiler needs tens of minutes per
+// round kernel. `round_kernel_specialization_gates` pins the list.
+
 constant uint EVENT_WORDS = 14;
 constant uint CHANNEL_EVENT_WORDS = 11;
 constant uint SERVICE_EVENT_WORDS = 5;
@@ -923,6 +927,7 @@ inline void heap_move(
     }
 }
 
+[[gnu::noinline]]
 inline bool heap_push(
     ulong node,
     const thread ulong *record,
@@ -1729,6 +1734,7 @@ inline bool source_queue_key_less_or_equal(
     return records[left + PK_ID] <= right[PK_ID];
 }
 
+[[gnu::noinline]]
 inline bool source_queue_insert(
     ulong node,
     const thread ulong *record,
@@ -2183,6 +2189,7 @@ inline bool append_remote(
     return true;
 }
 
+[[gnu::noinline]]
 inline bool emit_child(
     ulong node,
     const thread ulong *parent,
@@ -4222,6 +4229,7 @@ inline bool tcp_enqueue_attempt(
     return true;
 }
 
+[[gnu::noinline]]
 inline bool prepare_tcp_attempts(
     ulong node,
     ulong flow,
@@ -4596,6 +4604,7 @@ inline ulong dcqcn_tick_status(const device ulong *row, ulong size) {
 
 // Pace at the controller's current rate. Apply changes due through the tick before
 // reading the rate, then freeze the controller if the flow finishes or stops.
+[[gnu::noinline]]
 inline bool dcqcn_pacing_timer(
     ulong node,
     const thread ulong *event,
@@ -4734,6 +4743,7 @@ inline bool dcqcn_pacing_timer(
 }
 
 // A finished or stopped flow has a frozen controller and ignores CNPs.
+[[gnu::noinline]]
 inline bool dcqcn_cnp_arrival(
     ulong node,
     const thread ulong *event,
@@ -4772,6 +4782,7 @@ inline bool dcqcn_cnp_arrival(
 
 // `host_dcqcn_data_arrival`: delivery at the notification point, which sources one CNP for a CE
 // packet once the per-flow CNP interval has elapsed. The CNP is ordinary reverse-route feedback.
+[[gnu::noinline]]
 inline bool dcqcn_data_arrival(
     ulong node,
     const thread ulong *event,
@@ -5741,6 +5752,7 @@ inline bool roce_selective_restart(
 // `host_roce_pacing_timer`: one tick of credit at the controller's current rate, the packet at the
 // next PSN when the credit covers it, and the next tick on the grid. A tick that finds its data
 // class paused at its host (host-link PFC, tested first) sends nothing, adds no credit and parks.
+[[gnu::noinline]]
 inline bool roce_pacing_tick(
     ulong node,
     const thread ulong *event,
@@ -6102,6 +6114,7 @@ inline bool roce_pacing_tick(
 // Remove the superseded timeout in this transition and rearm it only if enabled and
 // data remains outstanding. A parked pacer may restart even on an equal-PSN NACK.
 // Apply DCQCN updates strictly before the arrival, then freeze on completion.
+[[gnu::noinline]]
 inline bool roce_feedback_arrival(
     ulong node,
     const thread ulong *event,
@@ -6485,6 +6498,7 @@ inline bool roce_feedback_arrival(
 // `host_roce_timeout`: Go-back-N rewinds to the cumulative acknowledgment, the fixed timeout
 // re-arms, and a parked pacer restarts. The popped record's slot was cleared by the pop; a record
 // owned by the flow must be the armed timeout, exactly as for TCP (the live-state contract).
+[[gnu::noinline]]
 inline bool roce_timeout(
     ulong node,
     const thread ulong *event,
@@ -6665,6 +6679,7 @@ inline void roce_receiver_packet(
 
 // Accept in-order data and drop out-of-order data. Reply with an ACK or NACK that
 // echoes the CE mark. One TX_READY claims an idle egress for the reply.
+[[gnu::noinline]]
 inline bool roce_data_arrival(
     ulong node,
     const thread ulong *event,
@@ -6848,6 +6863,7 @@ inline bool stage_unreleased(
 // class becomes eligible. Skip unreleased, armed, stopped or window-parked pairs and
 // those with no data left to send. Restart the others on the first grid point after
 // the RESUME. This preserves Scalar's tick emission order.
+[[gnu::noinline]]
 inline bool roce_resume_parked(
     ulong node,
     const thread ulong *event,
@@ -6987,6 +7003,7 @@ inline bool roce_resume_parked(
 
 // `switch_pfc_remote_arrival`: assign one controller's pause bit; on the last resume, schedule
 // service for the first packet whose priority is no longer paused.
+[[gnu::noinline]]
 inline bool pfc_frame_arrival(
     ulong node,
     const thread ulong *event,
@@ -7097,6 +7114,7 @@ inline bool pfc_frame_arrival(
 // initial window from sequence zero. RoCE anchors its grid and arms the first tick at
 // release. Its first send starts any configured timeout. A compute or notification stage
 // schedules its timer after the configured duration unless that would exceed the stop.
+[[gnu::noinline]]
 inline bool stage_release(
     ulong node,
     const thread ulong *event,
@@ -7235,6 +7253,7 @@ inline bool notify_timer(
 // in flow order. Local completion counts once. Inbound joins receive only the advance
 // since this flow was last credited. Release each newly eligible stage in that same
 // order to preserve Scalar's origin and payload sequences.
+[[gnu::noinline]]
 inline bool stage_after_event(
     ulong node,
     const thread ulong *event,
