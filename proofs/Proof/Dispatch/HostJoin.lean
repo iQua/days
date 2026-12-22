@@ -147,6 +147,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     (after : r.nextState = seated (before.localState ⟨id, .host, place⟩) ((hostStorage sentBits).table y) a mark R N j)
     (sent : r.children = rows.map Recorded.wire)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
+    (rested : ∀ {start}, Resting start (senders x) → Resting start (senders y))
     (fit : ∀ p ∈ j.fresh ++ j.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (queued : ∀ p ∈ j.own a ++ j.fresh, (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧
       chosenPath SPRAY y p ≠ none)
@@ -330,7 +331,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   refine
     { grows := by rw [low, high]; exact grows
       kept := fun p t now => ?_
-      still := ⟨E.net.trans still.1, paths.choosing still.2⟩
+      still := ⟨E.net.trans still.1, paths.choosing still.2.1, rested still.2.2⟩
       chosen := fun p w chose stored => ?_
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩ }
@@ -349,7 +350,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       change chosenPath SPRAY x p = _ at chose
       simp [chosenPath, gone] at chose
     · obtain ⟨e, was, alike, _⟩ := E.kept p fresh e' now
-      exact (chosen_kept E.net still.2 paths E.store was now alike).trans chose
+      exact (chosen_kept E.net still.2.1 paths E.store was now alike).trans chose
   · rw [after] at inside
     rcases joins.mem.mp inside with waiting | new'
     · exact .inl (by rw [here]; exact waiting)
@@ -414,6 +415,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers = x.superseded_timers)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
+    (rested : ∀ {start}, Resting start (senders x) → Resting start (senders y))
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
@@ -466,7 +468,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked mem owner
     live.1 event completes stays arrives order grows new counted (by simp [echo]) brought own again phases starts home after
-    wires.symm still paths fit queued' records
+    wires.symm still paths rested fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old
