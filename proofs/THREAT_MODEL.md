@@ -17,9 +17,10 @@ cannot establish that it came from a particular simulation.
   also uses the four executor enums. Sharing `StagePredecessors` requires
   matching both same-crate declarations and the `FlowId` payload type.
 - rustc for translation from Rust source to the executed binary.
-- Where used, `num-bigint` and `num-rational` implementing exact natural
-  and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
-  protocol decisions still require proof.
+- Where used, `num-bigint` implementing exact natural arithmetic (ℕ).
+  `num-rational` is not trusted for WFQ: `DispatchProof.Rational.exact`
+  proves the shipped WFQ arithmetic exact over the extracted source of
+  that crate. Conversions and protocol decisions still require proof.
 - The TCP ledger's nested `BTreeMap` implements two interfaces.
   `TcpProof.Ledger.MapContract` gives sorted, word-keyed segment
   queues with split, last removal, lookup, insertion, emptiness and
@@ -137,8 +138,10 @@ CPU-1 and CPU-16 exercise the same backend.
   the handler, storage and library contracts. Both pop paths, node
   lookup, role selection and ordered timer and child loops are covered.
   The F1–F5 results have explicit protocol and scheduling premises.
-  Full binding of the transition state, all nine handler bodies, route
-  lookup, checkpoint reconstruction and diagnostic projections remain open.
+  One handler, `switch_tx_complete`, is bound over the extracted
+  transition state on plain queues, under named premises. The other eight,
+  route lookup, checkpoint reconstruction and diagnostic projections
+  remain open.
 - [Packet store and residency](Proof/PacketStore/ASSUMPTIONS.md) has zero
   known counterexamples for the shipped packet store (association list,
   open-addressing slab with backward-shift deletion, promotion and release)

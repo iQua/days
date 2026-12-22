@@ -17,6 +17,7 @@ imports = [
   "Proof.Dispatch.Model",
   "Proof.Dispatch.Library",
   "Proof.Dispatch.Rational",
+  "Proof.Dispatch.SwitchArmWitness",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -242,4 +243,15 @@ results = [
   "DispatchProof.Rational.new",
   "DispatchProof.Rational.order",
   "DispatchProof.Rational.exact",
+  "DispatchProof.Completion.arm_split",
+  "DispatchProof.Completion.rest_effect",
+  "DispatchProof.Completion.decided",
+  "DispatchProof.SwitchArm.effect",
+  "DispatchProof.SwitchArm.Effect.others",
+  "DispatchProof.SwitchArm.Effect.real",
+  "DispatchProof.SwitchArm.handles",
+  "DispatchProof.SwitchArm.plain_supplied",
+  "DispatchProof.SwitchArm.plain_arm",
+  "DispatchProof.SwitchArm.Witness.admitted",
+  "DispatchProof.SwitchArm.Witness.observed",
 ]

@@ -225,10 +225,10 @@ handler bodies remains open.
    RoCE pacing push (`scalar/host.rs` around 1498) alongside the proved
    TCP push (`TcpProof.Host.commit`), stage wiring and the credit-return
    model still require bindings to `Handles`. By `Handles.dispatched`
-   each arm owes only its own `HandlesAt`. None of the nine arms is
-   bound: each arm calls the extracted row functions from unextracted
-   `TransitionState` methods, and no production state family, body,
-   view or driver over the extracted `TransitionState` exists. One arm
+   each arm owes only its own `HandlesAt`. One of the nine arms is
+   bound, `switch_tx_complete`, on plain queues and under the premises
+   below. The other eight call the extracted row functions from
+   unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
    generator kind.
@@ -236,6 +236,32 @@ handler bodies remains open.
    `Effects` and `Laws`. These include inventory changes, next
    owners, timers, wire copies, channels, target roles and descriptor
    coherence. `Plain.protocol` supplies these for projected FIFO.
+
+   **The arm `switch_tx_complete`.** [SwitchArm.lean](SwitchArm.lean)
+   gives the production `Storage` over the extracted `TransitionState`
+   and proves `HandlesAt` for the whole extracted arm (`handles`), and
+   `Arm` where every queue is FIFO, static priority, DRR or WRR without
+   PFC or credit (`plain_arm`). `Effect.real` proves that the arm keeps
+   `Real`, the invariant of the Rust state. The premises are:
+
+   - **`Routes`**: `dispatch_into` clears its buffer and calls the arm.
+     It is one premise with one name for all nine arms.
+     `dispatch_selected` calls every arm, so it extracts only when all
+     nine do. The premise goes away then.
+   - `Real` in the initial state. One queue per switch LP is an
+     admission check. Scalar also runs unvalidated images with several
+     queues per switch, which this theorem does not cover.
+   - `Linked`: what the arm reads of the whole machine. The LP's queue
+     is plain, holds distinct packets and not the completed one, its
+     marks name local data, the event's CE bit is the stored one and its
+     key has the completion phase. The transition must keep these facts.
+     No theorem establishes `Linked` for a run yet.
+   - `quiet` (a wake carries no mark), `agree` (the host decoding reads
+     only the host store and the TCP ledger) and the static image facts.
+
+   `Supplied` is open for WFQ, PFC and credit queues. `decided` already
+   reduces their decision to `pfc_first_eligible` and
+   `switch_credit_next_eligible`.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
@@ -280,6 +306,13 @@ handler bodies remains open.
    retain complete-state comparisons.
 
 ## Executable checks
+
+[SwitchArmWitness.lean](SwitchArmWitness.lean) replays one completion of
+a Scalar run through the model's body. Packet 0 completes while packet 10
+waits, and the wake names packet 10. The executor test
+`a_completion_wakes_for_the_next_packet` asserts the same numbers on the
+run. Every outcome that the body admits is the observed one. The two
+files repeat the numbers by hand.
 
 [Witness.lean](Witness.lean) uses the executor's projected RoCE ACK
 case. It instantiates a nonempty loop with list-backed container
