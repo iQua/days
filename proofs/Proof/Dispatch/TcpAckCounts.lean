@@ -157,6 +157,21 @@ theorem Heeded.idle {sel : Option roce_selective.HostSelectiveRoceState} (H : He
   rw [H.told]
   simp [report, TcpProof.Host.request, Option.map_eq_none_iff.mp row]
 
+/-- **A sender that has sent nothing takes no acknowledgment**: it stays as it is and sends
+    nothing. A stage of a collective is such a sender until it is released. -/
+theorem Heeded.unsent (H : Heeded node key flow h stage g g' note s t a n) (zero : s.next_sequence.val = 0) :
+    g'.next_emission.status = g.next_emission.status ∧ t.next_sequence.val = 0 ∧ note.request = none := by
+  have next : t.next_sequence = s.next_sequence := H.step.frame.next
+  have none' : onAck s h key.time_ns = none := by
+    unfold onAck TcpHost.feedback
+    dsimp only
+    rw [zero, ite_eq_right (by omega), ite_eq_right (by omega)]
+  have row := H.step.row
+  rw [none'] at row
+  refine ⟨by rw [H.after]; rfl, by rw [next]; exact zero, ?_⟩
+  rw [H.told]
+  simp [report, TcpProof.Host.request, Option.map_eq_none_iff.mp row]
+
 /-- The sender of the flow after an acknowledgment. -/
 theorem Heeded.sender (H : Heeded node key flow h stage g g' note s t a n) : g'.kind = .Tcp t ∧ g'.flow = g.flow := by
   rw [H.after]; exact ⟨rfl, rfl⟩
