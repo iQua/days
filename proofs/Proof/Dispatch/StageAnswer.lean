@@ -155,18 +155,16 @@ theorem Answering.starts {x x1 y : Rust} {node : image.NodeDescriptor} {a : Raw}
         obtain ⟨q, is, eq⟩ := List.mem_map.mp new
         exact (apart q is).2 (UScalar.eq_of_val_eq eq ▸ inside)
   · have step := KeepsPaths.of net spray
-    refine ⟨step.choosing ∘ F.paths.choosing, fun choosing d now was => ?_, step.sprays.trans F.paths.sprays⟩
-    have old : d.id.val ∉ (ms.filterMap Begun.packet).map (·.id.val) := fun new => by
+    refine (F.paths.trans step fun p now was => ?_).weaken fun _ who => who.elim id False.elim
+    have old : p ∉ (ms.filterMap Begun.packet).map (·.id.val) := fun new => by
       obtain ⟨q, is, eq⟩ := List.mem_map.mp new
       have blank := (apart q is).1
       rw [eq] at blank
       exact was (by rw [← StoreProof.storeView_eq]; exact Option.map_eq_none_iff.mp blank)
-    have here : StoreProof.storeMap StoreProof.payloadOf x1.packets d.id.val ≠ none := by
-      rw [← StoreProof.storeView_eq] at now ⊢
-      intro blank
-      have : packets y d.id.val = none := (kept old).trans (Option.map_eq_none_iff.mpr blank)
-      exact now (Option.map_eq_none_iff.mp this)
-    exact (step.path (F.paths.choosing choosing) d now here).trans (F.paths.path choosing d here was)
+    rw [← StoreProof.storeView_eq] at now ⊢
+    intro blank
+    have : packets y p = none := (kept old).trans (Option.map_eq_none_iff.mpr blank)
+    exact now (Option.map_eq_none_iff.mp this)
   · change last.val = _
     rw [count, F.cursor, List.length_append]; omega
 

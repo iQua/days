@@ -507,7 +507,8 @@ nine handler bodies for a run without spraying and Swift
    ledger that `new` derives belong to the private state. `Starts` says that
    the ledger is the return of `seed_image`, that each host's index is the
    return of `HostStageSlot::build` for that host, and, for at most `2^30`
-   path choices, that the spraying state holds the image's choices.
+   path choices, that the spraying state holds the image's choices, its
+   table of sprayed flows and empty caches.
    [Restored.lean](Restored.lean) proves that each byte counter is the count of
    its queue by `restore_queue`, and that each class order is the one that
    `class_order` builds from its queue, which then starts with a paused class.
@@ -561,6 +562,8 @@ nine handler bodies for a run without spraying and Swift
      packet's route or its decoded path (`Way`).
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each
      packet of a sprayed flow that waits or arrives over a link at the start.
+     It refuses a choice of any other packet, so the packet of an initial
+     arrival or pacing timer has none (`Starts.noted`).
    - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
      each table of HPCC telemetry records.
    - `Asked` finds the selective record of a flow with the engine's
@@ -685,7 +688,8 @@ nine handler bodies for a run without spraying and Swift
      that starts at the LP has a new id, or the event was the pacing timer
      that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
-     the image. It keeps the chosen path of a stored packet. A packet that
+     the image. It keeps the chosen path of a stored packet. Only a packet
+     that waits at the LP after the call gets a choice (`noted`). A packet that
      joins a queue may use links and has its path. What a call sends over a
      link waited in its queue, or it is a stage message or a control frame.
      So a data or feedback packet that arrives over a link has its path
@@ -1177,7 +1181,17 @@ nine handler bodies for a run without spraying and Swift
 
    Two kinds of run are **not covered**. With per-packet spraying the
    handler also chooses a path for each new packet; the statement is
-   about the handler with `SPRAY = false`. A run with a Swift sender keeps its
+   about the handler with `SPRAY = false`. What the choice itself does is
+   proved, for all four modes (`injected` in [Injection.lean](Injection.lean)): the shipped
+   `spray_commit_injection` gives the packet a path that the engine
+   decodes, and changes the choice of no other packet. It asks that the
+   packet has no choice yet, that the sprayer's table is that of the image
+   (`Choosing`), and, about the image, that its link tables join the
+   switches and hold both hosts of each sprayed flow (`Charted`). The run
+   gives the first two in every state (`Still.choosing`, `InRun.unnoted`):
+   a packet of a pending arrival or pacing timer, and a packet with a new
+   id, have no choice. Each arm shows for this that only a packet that it
+   puts into the queue of its LP gets a choice (`Stores.noted`). A run with a Swift sender keeps its
    hosts in another store, which `tabled` excludes. The premises that all arms
    take are `Routes`, `InRun` and `Listed`. The others are:
 

@@ -897,7 +897,7 @@ theorem choices_loop {plan : spray.SprayImage} (few : plan.packet_choices.val.le
       plan.packet_choices.val.length - i.val = n → StoreInv Completion.choiceOf t → storeSize t ≤ i.val →
       storeMap Completion.choiceOf t = choices (plan.packet_choices.val.take i.val) →
       scalar.SprayRuntime.for_scalar_loop plan t i = ok r →
-      StoreInv Completion.choiceOf r.2 ∧ storeMap Completion.choiceOf r.2 = choices plan.packet_choices.val := by
+      r.1 = plan.flows ∧ StoreInv Completion.choiceOf r.2 ∧ storeMap Completion.choiceOf r.2 = choices plan.packet_choices.val := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i t r left inv size view run
@@ -923,25 +923,49 @@ theorem choices_loop {plan : spray.SprayImage} (few : plan.packet_choices.val.le
     · have all : plan.packet_choices.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
       cases same run
-      exact ⟨inv, by rw [view, List.take_of_length_le all]⟩
+      exact ⟨rfl, inv, by rw [view, List.take_of_length_le all]⟩
 
 theorem for_scalar {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
     (few : plan.packet_choices.val.length ≤ 2 ^ 30) (run : scalar.SprayRuntime.for_scalar plan = ok runtime) :
     StoreInv Completion.choiceOf runtime.packets ∧
-      storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val := by
+      storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val ∧
+      runtime.departed.val = [] ∧ ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
+        flows.val.map Completion.aim = plan.flows.val.map Completion.aim ∧ ∀ c ∈ caches.val, c.valid = false := by
   unfold scalar.SprayRuntime.for_scalar at run
   obtain ⟨t, start, run⟩ := bound run
   obtain ⟨⟨flows, t'⟩, load, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨copy, clone, run⟩ := bound run
+  obtain ⟨blank, unseen, run⟩ := bound run
+  obtain ⟨caches, filled, run⟩ := bound run
   cases same run
   have empty : t = .Small (alloc.vec.Vec.new _) := by
     unfold packet_store.PacketStore.new at start; exact (same start).symm
   subst empty
-  refine choices_loop few _ rfl (by simp [StoreInv, Distinct]) (by simp [storeSize]) ?_ load
-  rw [show (0#usize : Usize).val = 0 from rfl, List.take_zero]
-  rfl
+  obtain ⟨rfl, inv, view⟩ := choices_loop few _ rfl (by simp [StoreInv, Distinct]) (by simp [storeSize])
+    (by rw [show (0#usize : Usize).val = 0 from rfl, List.take_zero]; rfl) load
+  have aims : copy.val.map Completion.aim = plan.flows.val.map Completion.aim := by
+    have each := copied_vec (R := fun a b => Completion.aim b = Completion.aim a) (fun a b run => by
+      change spray.SprayFlowState.Insts.CoreCloneClone.clone a = ok b at run
+      unfold spray.SprayFlowState.Insts.CoreCloneClone.clone at run
+      simp only [lift, bind_ok] at run
+      obtain ⟨o, _, run⟩ := bound run
+      cases same run; rfl) clone
+    generalize copy.val = l at each ⊢
+    generalize plan.flows.val = m at each ⊢
+    clear * - each
+    induction each with
+    | nil => rfl
+    | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one]
+  have off : blank.valid = false := by
+    unfold spray.SprayEpochCache.Insts.CoreDefaultDefault.default core.default.DefaultBool.default at unseen
+    rw [bind_ok] at unseen
+    cases same unseen; rfl
+  obtain ⟨v, make, all, size⟩ := Protocols.success (alloc.vec.from_elem_global_spec
+    spray.SprayEpochCache.Insts.CoreCloneClone blank (alloc.vec.Vec.len plan.flows) rfl)
+  obtain rfl : v = caches := same (make.symm.trans filled)
+  have long : copy.val.length = plan.flows.val.length := by simpa using congrArg List.length aims
+  exact ⟨inv, view, rfl, copy, v, rfl, by simpa [long] using size, aims, fun c mem => by
+    rw [all] at mem; rw [List.eq_of_mem_replicate mem]; exact off⟩
 
 /-- Deriving the byte counts and class orders changes nothing else. -/
 theorem derived {x y : State} (run : scalar.TransitionState.derive_switch_queues x = ok (.Ok (), y)) :

@@ -327,3 +327,56 @@ mutate hpcc-gate-status executor/src/scalar/hpcc.rs HpccTick.hpcc_gate_keeps \
 mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::HPCC }, true, false>(node, parent, packet, children)' \
   'self.host_pair_timer::<{ pair::GO_BACK_N }, true, false>(node, parent, packet, children)' 'Type mismatch'
+# A credit return wakes the host with the balance after the credits came back.
+mutate credit-balance executor/src/scalar/host.rs CreditArrival.refund_bare \
+  '            credit::refund(node, egress, credit, header)?;
+            Ok(*credit)' \
+  '            let before = *credit;
+            credit::refund(node, egress, credit, header)?;
+            Ok(before)' ''
+# A credit return does not wake a transmitter that serves a packet.
+mutate credit-busy executor/src/scalar/host.rs CreditArrival.repaid \
+  '            *state.in_service,
+            state.tx_ready_pending,
+        );
+        // Select against' \
+  '            None,
+            state.tx_ready_pending,
+        );
+        // Select against' ''
+# A resume frame does not wake a transmitter that already has a wake-up.
+mutate pause-pending executor/src/scalar/host.rs PauseArrival.pause_frame \
+  '            *state.tx_ready_pending,
+            *state.next_origin_seq,
+            state.queue.as_slices(),' \
+  '            false,
+            *state.next_origin_seq,
+            state.queue.as_slices(),' ''
+# A resume frame restarts the pairs that are parked for its own class.
+mutate pause-class executor/src/scalar/host.rs PauseArrival.pause_frame \
+  'pfc::resume::members(&link.pause_parked[usize::from(header.priority)])' \
+  'pfc::resume::members(&link.pause_parked[0])' ''
+# A stage message ends at its host.
+mutate notice-ends executor/src/scalar/host.rs StageArrival.told \
+  '        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)
+    }
+
+    /// Records one prerequisite' \
+  '        self.activate_causes::<SPRAY>(node, parent, causes, children)
+    }
+
+    /// Records one prerequisite' ''
+# The stages count the bytes that the message stands for.
+mutate notice-bytes executor/src/scalar/host.rs StageArrival.told \
+  'stage::arrival(packet.size_bytes)' 'stage::arrival(0)' ''
+# A released timer starts at the time of the event.
+mutate stage-start-time executor/src/scalar/host.rs StageRelease.prepare_took \
+  '            flow,
+            parent.key.time_ns,
+            stop_time_ns,
+            node_count,' \
+  '            flow,
+            stop_time_ns,
+            stop_time_ns,
+            node_count,' ''
