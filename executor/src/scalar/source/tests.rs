@@ -1,9 +1,9 @@
-use super::super::{ExecutionError, dcqcn, source};
+use super::super::{ExecutionError, dcqcn, source, tcp};
 use crate::{
     DCQCN_ALPHA_ONE, DcqcnController, DcqcnControllerConfig, DcqcnGenerator, Event, EventKey,
     EventKind, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
     GeneratorStatus, NodeId, PacketDescriptor, PacketKind, PayloadId, RateGenerator,
-    ScheduledEmission,
+    ScheduledEmission, TcpCongestionControl, TcpDataHeader, TcpGenerator,
 };
 
 const NODE: NodeId = NodeId(0);
@@ -137,4 +137,25 @@ fn a_dcqcn_tick_refuses_a_packet_that_is_not_the_next_one() {
     assert_eq!(tick(LEFT), Ok(Some((true, 2_000 + LEFT))));
     assert_eq!(tick(LEFT - 1), Err(REFUSED));
     assert_eq!(tick(1_000), Err(REFUSED));
+}
+
+/// The same rule for the first segment of a TCP flow, which the image holds.
+#[test]
+fn a_first_tcp_segment_must_be_the_next_one() {
+    let first = |size_bytes| {
+        let sender = TcpGenerator::new(LEFT, 1_000, 64, TcpCongestionControl::reno(1_000));
+        let (mut generator, _, packet) = pending(FlowGeneratorKind::Tcp(sender), size_bytes);
+        generator.packets_emitted = 0;
+        generator.bytes_emitted = 0;
+        let header = TcpDataHeader {
+            sequence: 0,
+            sent_time_ns: NOW,
+            retransmission: false,
+        };
+        tcp::initial(NODE, NOW, packet, header, &mut generator, &mut 0)
+            .map(|()| generator.bytes_emitted)
+    };
+    assert_eq!(first(LEFT), Ok(LEFT));
+    assert_eq!(first(LEFT - 1), Err(REFUSED));
+    assert_eq!(first(1_000), Err(REFUSED));
 }

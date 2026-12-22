@@ -136,16 +136,17 @@ pub(in crate::scalar) struct Tick {
     pub(in crate::scalar) record: crate::RateTransitionRecord,
 }
 
-/// Refuse the packet of a pending tick that is not its flow's next packet: the packet size, or the
-/// bytes that are left. The validator admits no other packet, and each tick prepares the next one.
+/// Refuse a packet that is not the next one of its flow: `packet_size_bytes`, or the bytes that
+/// are left. The validator admits no other packet, and each step prepares the next one.
 #[inline(always)]
 pub(in crate::scalar) fn next_packet(
     packet: PacketDescriptor,
-    rate: &crate::RateGenerator,
+    packet_size_bytes: u64,
+    total_bytes: u64,
     bytes_emitted: u64,
 ) -> Result<(), ExecutionError> {
-    let left = rate.total_bytes.saturating_sub(bytes_emitted);
-    if packet.size_bytes != rate.packet_size_bytes.min(left) {
+    let left = total_bytes.saturating_sub(bytes_emitted);
+    if packet.size_bytes != packet_size_bytes.min(left) {
         return Err(ExecutionError::InconsistentSourcePacket {
             flow: packet.flow,
             payload: packet.id,
@@ -327,7 +328,12 @@ pub(in crate::scalar) fn rate(
     {
         return Ok(None);
     }
-    next_packet(packet, &rate, generator.bytes_emitted)?;
+    next_packet(
+        packet,
+        rate.packet_size_bytes,
+        rate.total_bytes,
+        generator.bytes_emitted,
+    )?;
 
     let config = crate::RateReplayConfig {
         pacing_interval_ns: rate.pacing_interval_ns,

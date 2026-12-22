@@ -341,7 +341,7 @@ pub enum ExecutionError {
         payload: PayloadId,
         deadline_ns: u64,
     },
-    /// The packet of a source's pending tick does not have the size of its flow's next packet.
+    /// A source's packet does not have the size of its flow's next packet.
     InconsistentSourcePacket {
         flow: FlowId,
         payload: PayloadId,
