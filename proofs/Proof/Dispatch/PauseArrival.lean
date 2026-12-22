@@ -266,48 +266,6 @@ theorem link_bare {link : image.HostPfcState} (pfc : link.is_pfc = ok true) :
     | Credit c => simp [image.HostPfcState.is_pfc] at pfc
     | CreditHpcc c h => simp [image.HostPfcState.is_pfc] at pfc
 
-/-- **The report of the frame**: the trace, if there is one, and then the end of its packet. -/
-theorem finished {x y : Rust} {receipt : scalar.pfc.reception.Receipt}
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : scalar.pfc.reception.Receipt.finish scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink
-      receipt x = ok (.Ok (), y)) :
-    receipt.result = .Ok () ∧ ∃ trace ps, y = { x with packets := ps, mechanism_transitions := trace } ∧
-      StoreProof.StoreInv StoreProof.payloadOf ps ∧
-      StoreSpec.drop (packets x) receipt.terminal.val false = .ok (packets y) := by
-  unfold scalar.pfc.reception.Receipt.finish at run
-  obtain ⟨mode, _, rest⟩ := bound run
-  clear run
-  obtain ⟨x1, traced, run⟩ := bound rest
-  clear rest
-  obtain ⟨trace, rfl⟩ : ∃ trace, x1 = { x with mechanism_transitions := trace } := by
-    cases mode with
-    | Summary => cases same traced; exact ⟨x.mechanism_transitions, rfl⟩
-    | Full =>
-      obtain ⟨x2, push, extend⟩ := bound traced
-      dsimp only [scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink] at push extend
-      unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.push at push
-      unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink.extend at extend
-      obtain ⟨_, _, push⟩ := bound push
-      cases same push
-      obtain ⟨⟨_, _⟩, _, extend⟩ := bound extend
-      cases same extend
-      exact ⟨_, rfl⟩
-  obtain ⟨⟨r, x3⟩, mark, rest⟩ := bound run
-  clear run
-  cases r with
-  | Err e => simp [uncurry] at rest
-  | Ok _ =>
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at rest
-  have eq := same rest
-  simp only [Prod.mk.injEq] at eq
-  obtain ⟨good, rfl⟩ := eq
-  have mark' : scalar.TransitionState.mark_terminal_mode false { x with mechanism_transitions := trace } receipt.terminal
-      = ok (.Ok (), x3) := by
-    change scalar.TransitionState.mark_terminal _ _ = _ at mark
-    simp [scalar.TransitionState.mark_terminal_mode, mark, uncurry]
-  obtain ⟨⟨ps, rfl⟩, store1, ends⟩ := SourceTick.retired (x := { x with mechanism_transitions := trace }) store mark'
-  exact ⟨good, trace, ps, rfl, store1, ends⟩
-
 /-- **What a successful `host_pfc_remote_arrival` did.** -/
 structure Heard (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : image.PfcHeader)
     (s s' : image.HostState) (link : image.HostPfcState) (change : scalar.pfc.Change) (sets : Paused)
