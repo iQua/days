@@ -102,15 +102,13 @@ theorem asked {a : Raw} {token : event.PayloadId} {tick deadline : Option U64} {
 def Says (kind : image.PacketKind) (header : image.RoceAckHeader) (nack : Bool) : Prop :=
   kind = if nack then .RoceNack header else .RoceAck header
 
-/-- **What RoCE feedback does to its host.** `said` is the kind of each feedback packet,
-    with its header. The run fixes it. The first pair of the packet's flow reacts, and no
+/-- **What RoCE feedback does to its host.** The run fixes the packet
+    with its header (`sent`). The first pair of the packet's flow reacts, and no
     packet joins the queue. -/
-def roceReplies (image : SimulationImage (family (Role Kept))) (said : Nat → Option RustTime.image.PacketKind) :
-    Replies (Role Kept)
+def roceReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ packet header nack cls position i g out, said a.payload.val = some packet.kind ∧
-      Says packet.kind header nack ∧ packet.id = a.payload ∧ packet.flow.val = (image.packetIdentity a.payload.val).flow ∧
+    ∃ packet header nack cls position i g out, Brings sent a packet ∧ Says packet.kind header nack ∧
       input.privateState.rest.index = some i ∧
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) ∧
       input.privateState.rest.state.generators.val[position.val]? = some g ∧
@@ -168,6 +166,28 @@ theorem roce_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, spoken] at run
       exact run
 
+/-- The host has no selective record for the flow. -/
+def Bare (selective : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) : Prop :=
+  ∃ back, scalar.selective.find_sender_mut selective flow = ok (none, back)
+
+/-- **The counters after the reaction.** Without a selective record they are those of the pair. -/
+theorem Reacted.renews {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
+    {sel : Option roce_selective.HostSelectiveRoceState} (P : Reacted g g' r r') (bare : Bare sel g.flow)
+    (counted : Counted sel g) : fixedOf g' = fixedOf g ∧ (Idle g → Idle g') ∧ Counted sel g' := by
+  obtain ⟨back, none'⟩ := bare
+  unfold Counted at counted ⊢
+  rw [P.before] at counted
+  rw [P.after]
+  dsimp only at counted ⊢
+  have counts := counted.1 back none'
+  have ends : Idle g → r'.pacer.total_bytes.val ≤ r'.snd_una.val := fun idle => by
+    rw [P.keeps.total]; exact (counts.all idle).trans P.keeps.una
+  refine ⟨?_, fun idle => P.done (ends idle), fun _ _ => ⟨?_, fun idle => (P.just idle).elim id ends⟩, fun s back' some' => ?_⟩
+  · simp only [fixedOf, P.before, P.after, P.flow, P.keeps.token, P.keeps.mtu, P.keeps.total]
+  · rw [P.bytes, P.keeps.total]; exact counts.within
+  · rw [P.flow, none'] at some'
+    cases same some'
+
 /-- The packet of the event is Go-back-N feedback. -/
 def Feedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header nack, packets x a.payload.val = some e ∧ Says e.descriptor.kind header nack
@@ -180,15 +200,16 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
-    {said : Nat → Option RustTime.image.PacketKind}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (listed : Listed image fix.identity)
-    (includes : ∀ {input a plan timer}, roceReplies image said .host input a plan timer →
+    (includes : ∀ {input a plan timer}, roceReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image fix.marks sentBits said reached)
+    (given : Fits image net reached)
+    (bare : ∀ {x s}, reached x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
+      Says e.descriptor.kind header nack → ∀ m ∈ image.nodes, m.id = b.target →
+        ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow)
     (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
       Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
@@ -197,8 +218,9 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Feedback := by
-  intro x shown before n h a old children slot this case sync wf live mem owner role call read ran
+  intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
   subst this
+  have call := arrives role
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
@@ -208,10 +230,6 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   obtain ⟨s, s', i, g, position, cls, cursor, out, F⟩ := fed real.whole real.store
     (fun t at' => given.unstaged there t (List.mem_of_getElem? at')) (roce_routed real.store stored spoken ran)
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
-  have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  have answers : kindOf e.descriptor.kind = .feedback := by
-    unfold Says at spoken; rw [spoken]; cases nack <;> rfl
   have sent := F.sent
   rw [own] at sent
   obtain ⟨rows, batch, wires, rings⟩ := asked sent
@@ -220,25 +238,28 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     have := congrArg List.length wires
     simp only [List.length_map, emits, List.length_mapIdx] at this
     rw [(batch_result batch).2.1, this]
+  obtain ⟨r, P⟩ := F.pair
+  have still := run.still there
+  have inside := List.mem_of_getElem? F.host
+  have sender := List.mem_of_getElem? F.generator
   have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind ≠ .data := by
-    obtain ⟨r, roce, token, _⟩ := F.token
-    rw [token]
-    exact given.tokens there s (List.mem_of_getElem? F.host) g (List.mem_of_getElem? F.generator) r roce
-  have calm : ∀ {start}, Resting start (senders x) → Resting start (senders shown) := by
-    intro start
-    refine calm_of F.host F.hosts F.generator (by rw [F.row]) F.flow fun idle => ?_
-    obtain ⟨r, roce, _, over⟩ := F.token
-    exact over (given.done there s (List.mem_of_getElem? F.host) g (List.mem_of_getElem? F.generator) r roce idle)
+    rw [P.keeps.token]; exact given.token still inside sender P.before
+  have single : Bare s.roce_selective g.flow := by
+    rw [found_flow still F.host F.index F.first F.generator]
+    exact bare there _ live.1 (.inl (by change kind a.kind = _; rw [call]; rfl)) stored spoken _ mem owner F.host
+  obtain ⟨fixed, over, counted⟩ := P.renews single (at_host still.counted F.host g sender)
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) (by rw [F.row]; exact F.records)
-    (flows_of F.generator (by rw [F.row]) F.flow)
+    (flows_of F.generator (by rw [F.row]) P.flow)
   refine alone (SPRAY := SPRAY) (ops := ops) (rows := rows)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
-    owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
-    (s := s) (s' := s') ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.store,
+    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    (s := s) (s' := s') ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       named ▸ F.ends, F.paths, by rw [F.row]; exact F.records, by rw [F.row],
-      fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_ calm ?_
+      by rw [F.row], by rw [F.row], by rw [F.row],
+      fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
+      (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over fun _ => counted) ?_
       F.released (fun _ => releases there live.1 mem owner) ?_
   · simp only [row, F.row, count]
   · intro row inside
@@ -249,9 +270,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩
   · intro R
     rw [rest, F.row]
-    refine includes ⟨e.descriptor, header, nack, cls, position, i, g, { out with pfc := unrecorded out.pfc },
-      given.said there _ _ stored (.inr answers), spoken, named, ?_, F.index, F.first, F.generator, F.priority,
+    exact includes ⟨e.descriptor, header, nack, cls, position, i, g, { out with pfc := unrecorded out.pfc },
+      (brought run there live.1 call stored).1, spoken, F.index, F.first, F.generator, F.priority,
       own ▸ F.reacts, rfl, rfl⟩
-    rw [listed.packet identity]; rfl
 
 end DispatchProof.HostArm

@@ -60,7 +60,10 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
-    (rested : ∀ {start}, Resting start (senders x) → Resting start (senders y))
+    (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val))
+    (shows : ∀ p, p ∉ plan.join.fresh ++ plan.join.later → content y p = content x p ∨ p ∈ R.queue ∨
+      Arrives (wire a (marks a)) ∧ a.payload.val = p ∨ Unused image before p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
@@ -114,7 +117,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked mem owner
     live.1 event (by simp [remote]) (by simp [stays]) (by simp [stays]) order grows new counted
     (fun p there => ⟨(echo p there).1, remote, (echo p there).2⟩) brought own again phases starts (by simp [stays]) after
-    wires.symm still paths rested fit queued' records
+    wires.symm still paths renewed flag ledger shows fit queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

@@ -80,33 +80,30 @@ theorem Reacts.once {node : event.NodeId} {stop : U64} {cls : U8} {packet packet
   cases out; cases out'; simp_all
 
 /-- **The state and the event fix the step of RoCE feedback.** -/
-theorem once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
-    {k input a plan plan' timer timer'} (one : roceReplies image said k input a plan timer)
-    (two : roceReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem once {sent : Sent}
+    {k input a plan plan' timer timer'} (one : roceReplies sent k input a plan timer)
+    (two : roceReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, header, nack, cls, position, i, g, out, spoken, kind, id, flow, index, first, gen, priority, reacts, rfl, rfl⟩ := one
-  obtain ⟨p', header', nack', cls', position', i', g', out', spoken', kind', id', flow', index', first', gen', priority',
+  obtain ⟨p, header, nack, cls, position, i, g, out, came, kind, index, first, gen, priority, reacts, rfl, rfl⟩ := one
+  obtain ⟨p', header', nack', cls', position', i', g', out', came', kind', index', first', gen', priority',
     reacts', rfl, rfl⟩ := two
-  have same : p.flow = p'.flow := UScalar.eq_of_val_eq (flow.trans flow'.symm)
-  have kinds : p.kind = p'.kind := Option.some.inj (spoken.symm.trans spoken')
+  obtain rfl := came.once came'
+  have kinds := kind.symm.trans kind'
   obtain ⟨rfl, rfl⟩ : header = header' ∧ nack = nack' := by
-    unfold Says at kind kind'
-    rw [kind, kind'] at kinds
     cases nack <;> cases nack' <;> simp_all
   obtain rfl := Option.some.inj (index.symm.trans index')
-  rw [same] at first priority
   obtain rfl : position = position' := by simpa using first.symm.trans first'
   obtain rfl := Option.some.inj (gen.symm.trans gen')
   obtain rfl : cls = cls' := by simpa using priority.symm.trans priority'
-  obtain rfl := reacts.once same (id.trans id'.symm) reacts'
+  obtain rfl := reacts.once rfl rfl reacts'
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain data.** -/
-theorem plain_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
-    {k input a plan plan' timer timer'} (one : plainReplies image said k input a plan timer)
-    (two : plainReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem plain_once {sent : Sent}
+    {k input a plan plan' timer timer'} (one : plainReplies sent k input a plan timer)
+    (two : plainReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>
@@ -116,15 +113,15 @@ theorem plain_once {image : SimulationImage (family (Role Kept))} {said : Nat �
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain feedback.** -/
-theorem feedback_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
-    {k input a plan plan' timer timer'} (one : feedbackReplies image said k input a plan timer)
-    (two : feedbackReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem feedback_once {sent : Sent}
+    {k input a plan plan' timer timer'} (one : feedbackReplies sent k input a plan timer)
+    (two : feedbackReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨flow, i, count, rest, _, named, index, does, rfl, rfl⟩ := one
-  obtain ⟨flow', i', count', rest', _, named', index', does', rfl, rfl⟩ := two
-  obtain rfl : flow = flow' := UScalar.eq_of_val_eq (named.trans named'.symm)
+  obtain ⟨p, i, count, rest, came, _, index, does, rfl, rfl⟩ := one
+  obtain ⟨p', i', count', rest', came', _, index', does', rfl, rfl⟩ := two
+  obtain rfl := came.once came'
   obtain rfl := Option.some.inj (index.symm.trans index')
   rcases does with ⟨position, g, first, gen, more, rfl⟩ | ⟨first, more, rfl⟩ <;>
     rcases does' with ⟨position', g', first', gen', more', rfl⟩ | ⟨first', more', rfl⟩
@@ -138,15 +135,15 @@ theorem feedback_once {image : SimulationImage (family (Role Kept))} {said : Nat
     exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of a CNP.** -/
-theorem cnp_once {image : SimulationImage (family (Role Kept))} {said : Nat → Option RustTime.image.PacketKind}
-    {k input a plan plan' timer timer'} (one : cnpReplies image said k input a plan timer)
-    (two : cnpReplies image said k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem cnp_once {sent : Sent}
+    {k input a plan plan' timer timer'} (one : cnpReplies sent k input a plan timer)
+    (two : cnpReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨_, flow, i, position, g, out, _, _, named, index, first, gen, react, rfl, rfl⟩ := one
-  obtain ⟨_, flow', i', position', g', out', _, _, named', index', first', gen', react', rfl, rfl⟩ := two
-  obtain rfl : flow = flow' := UScalar.eq_of_val_eq (named.trans named'.symm)
+  obtain ⟨_, p, i, position, g, out, _, came, _, index, first, gen, react, rfl, rfl⟩ := one
+  obtain ⟨_, p', i', position', g', out', _, came', _, index', first', gen', react', rfl, rfl⟩ := two
+  obtain rfl := came.once came'
   obtain rfl := Option.some.inj (index.symm.trans index')
   obtain rfl : position = position' := by simpa using first.symm.trans first'
   obtain rfl := Option.some.inj (gen.symm.trans gen')

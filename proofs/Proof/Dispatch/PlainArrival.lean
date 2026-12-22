@@ -21,13 +21,11 @@ def Unwatched (receivers : Option (Slice image.DcqcnReceiverState)) (flow : even
     scalar.flow_position image.DcqcnReceiverState.Insts.Days_executorScalarOfFlow rs flow = ok none
 
 /-- **What plain data does to its host**: the counter of received packets grows by one. -/
-def plainReplies (image : SimulationImage (family (Role Kept))) (said : Nat → Option RustTime.image.PacketKind) :
-    Replies (Role Kept)
+def plainReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
   | .host, input, a, plan, timer =>
-    ∃ (flow : event.FlowId) (count : U64), said a.payload.val = some .Data ∧
-      flow.val = (image.packetIdentity a.payload.val).flow ∧
-      Unwatched input.privateState.rest.state.dcqcn_receivers flow ∧
+    ∃ (packet : RustTime.image.PacketDescriptor) (count : U64), Brings sent a packet ∧ packet.kind = .Data ∧
+      Unwatched input.privateState.rest.state.dcqcn_receivers packet.flow ∧
       count.val = input.privateState.rest.state.received_packets.val + 1 ∧
       plan = { rest := { input.privateState.rest with
                  state := { input.privateState.rest.state with received_packets := count } }
@@ -47,7 +45,7 @@ private theorem slice_read {v : alloc.vec.Vec image.HostState} {slot : Usize} {s
     alloc.vec.Vec.deref] using run
 
 /-- `host_state` reads the row of the host. -/
-private theorem state_read {x : Rust} {node : image.NodeDescriptor} {s : image.HostState} (whole : x.local_node = none)
+theorem state_read {x : Rust} {node : image.NodeDescriptor} {s : image.HostState} (whole : x.local_node = none)
     (run : scalar.TransitionState.host_state x node = ok (.Ok s)) :
     (states x.hosts)[node.state_slot.val]? = some s := by
   unfold scalar.TransitionState.host_state at run
@@ -242,21 +240,21 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
-    {said : Nat → Option RustTime.image.PacketKind}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity)
-    (includes : ∀ {input a plan timer}, plainReplies image said .host input a plan timer →
+    (includes : ∀ {input a plan timer}, plainReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image fix.marks sentBits said reached)
+    (given : Fits image net reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival PlainData := by
-  intro x shown before n h a old children slot this case sync wf live mem owner role call read ran
+  intro x shown before n h a old children slot this case sync wf live mem owner role _ _ ran
   subst this
+  have call := arrives role
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have ran' := ran
@@ -266,23 +264,21 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data count)
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain ⟨settled, store, drop, paths⟩ := HostReply.delivered (x := { x with hosts := hs }) (.inl rfl) real.store ends
-  obtain ⟨hosts1, image1, node1, ledger1, timers1, switches1⟩ : shown.hosts = hs ∧
+  obtain ⟨hosts1, image1, node1, ledger1, timers1, flag1, switches1⟩ : shown.hosts = hs ∧
       shown.image = x.image ∧ shown.local_node = x.local_node ∧ shown.tcp_sent_segments = x.tcp_sent_segments ∧
-      shown.superseded_timers = x.superseded_timers ∧ (shown.switch_states = x.switch_states ∧
+      shown.superseded_timers = x.superseded_timers ∧ shown.has_selective_roce = x.has_selective_roce ∧ (shown.switch_states = x.switch_states ∧
         shown.switch_queue_bytes = x.switch_queue_bytes ∧ shown.switch_pfc_orders = x.switch_pfc_orders) := by
     obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
-  have calm : senders shown = senders x := senders_same host (hosts1.symm ▸ state :
-    states shown.hosts = (states x.hosts).set n.state_slot.val { s with received_packets := total }) rfl
   refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
-    owned ids distinct run given.filled given.marked buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
-      node1.trans real.whole, image1, ledger1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
-      fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
-        rfl⟩⟩ empty (.nil ..) rfl (by simp) (calm ▸ id) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
+      node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
+      rfl, rfl, rfl, fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
+        rfl⟩⟩ empty (.nil ..) rfl (by simp) (renewed_same rfl rfl) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
   · have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
       rw [listed.packet identity]; simp [factsOf, data, kindOf]
     unfold FeedbackTimerEffect
@@ -290,7 +286,6 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     rw [if_neg (fun both => other both.2.2)]
     exact silent
   intro R
-  refine includes ⟨e.descriptor.flow, total, data ▸ given.said there _ _ stored (.inl data), ?_, free, more, rfl, rfl⟩
-  rw [listed.packet identity]; rfl
+  exact includes ⟨e.descriptor, total, (brought run there live.1 call stored).1, data, free, more, rfl, rfl⟩
 
 end DispatchProof.HostArm
