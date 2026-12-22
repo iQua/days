@@ -34,6 +34,7 @@ noncomputable def bodies (r : Setting HeapT M A Y) (kinds : Replies (Role HostAr
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image (r.replies kinds)
+  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings r.values.content)
   | h => rest h
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
@@ -135,7 +136,7 @@ structure Open (m : Machine r selected) (t : Tables r.d r.image) (kinds : Replie
   packetArrival : Arriving r
   remoteArrival : Remote m kinds
   switchReady : Switching r
-  switchArrival : Proves m r.port.choice .SwitchRemoteArrival (rest .SwitchRemoteArrival)
+  switchArrival : Receiving r
   timeout : Timing r
   pacing : Proves m r.port.choice .HostPacingTimer (rest .HostPacingTimer)
 
@@ -153,7 +154,7 @@ theorem Open.proves {m : Machine r selected} {t : Tables r.d r.image} {kinds : R
   | .HostRemoteArrival => remote_arrival o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady => switch_ready s o.accepted o.listed o.mapped o.switchReady fun run =>
       wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring (o.covered (stored run))
-  | .SwitchRemoteArrival => o.switchArrival
+  | .SwitchRemoteArrival => switch_arrival s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout => retransmission s o.accepted o.listed o.mapped o.timeout
   | .HostPacingTimer => o.pacing
 

@@ -103,7 +103,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       {before out : alloc.vec.Vec event.Event} {R : Row Kept} {e : StoreSpec.Entry RustTime.image.PacketDescriptor},
       before.val = [] → Real (storage fix.sent hosts) x → (∃ s, reached x s) → x.image = net → node.id = a.target →
       (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes →
-      Facing hosts good fix x a node.state_slot.val R e →
+      a.target.val ∈ course a.payload.val → Facing hosts good fix x a node.state_slot.val R e →
       call' x node a before = ok (.Ok (), y, out) →
       ∃ N l seq, Touched image course fits fix.sent hosts good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
         before out ∧ landing .switch (decode (R := Role H) (k := .switch) ((storage fix.sent hosts).table x) R) a seq = some l)
@@ -184,7 +184,8 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       stored := stored
       id := UScalar.eq_of_val_eq (SwitchArm.stored_id real.store stored)
       alive := alive, sent := fixed, bit := bit, known := identity }
-  obtain ⟨N, l, seq, T, does⟩ := took empty real ⟨_, trace⟩ (run.still trace).1 (UScalar.eq_of_val_eq owner') mem faces arm
+  obtain ⟨N, l, seq, T, does⟩ := took empty real ⟨_, trace⟩ (run.still trace).1 (UScalar.eq_of_val_eq owner') mem
+    (on.flying _ live.1 came).1 faces arm
   -- The control frame, if there is one.
   have seqR : counters payloads (before.localState mid) = seq.val := by rw [inputR]; exact T.start
   have control : ∀ c ∈ l.rows, Arrives c.wire → ∃ d, Allowed image course fits mid a seq c d ∧
