@@ -299,9 +299,9 @@ inventory_backend() {
         pkg="${spec%%|*}"
         flags="${spec#*|}"
         # shellcheck disable=SC2086
-        all=$(cargo test --locked -p "$pkg" $flags -- --list 2>/dev/null | count_list)
+        all=$(cargo test --locked -p "$pkg" $flags -- --list | count_list)
         # shellcheck disable=SC2086
-        ign=$(cargo test --locked -p "$pkg" $flags -- --list --ignored 2>/dev/null | count_list)
+        ign=$(cargo test --locked -p "$pkg" $flags -- --list --ignored | count_list)
         run=$((all - ign))
         total_all=$((total_all + all))
         total_ign=$((total_ign + ign))

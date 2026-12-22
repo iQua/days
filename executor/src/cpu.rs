@@ -4183,12 +4183,12 @@ fn build_owned_lps<'image>(
     observation_mode: ObservationMode,
     owned: impl Fn(usize) -> bool,
 ) -> Result<(Vec<CpuLp<'image>>, u64), ExecutionError> {
-    let descriptors = image
+    // Each packet and the lowest LP slot whose map holds it, so no packet searches every map.
+    let mut descriptors = image
         .initial_packets
         .iter()
-        .copied()
-        .map(|packet| (packet.id, packet))
-        .collect::<BTreeMap<_, _>>();
+        .map(|packet| (packet.id, (packet, None)))
+        .collect::<BTreeMap<_, (&PacketDescriptor, Option<usize>)>>();
     if descriptors.len() != image.initial_packets.len() {
         let mut seen = BTreeSet::new();
         let duplicate = image
@@ -4246,14 +4246,14 @@ fn build_owned_lps<'image>(
         if event.kind == crate::EventKind::RetransmissionTimeout {
             continue;
         }
-        let descriptor = descriptors
-            .get(&event.payload)
-            .copied()
+        let (descriptor, holder) = descriptors
+            .get_mut(&event.payload)
             .ok_or(ExecutionError::UnknownPacket(event.payload))?;
         if event.kind != crate::EventKind::TxReady
             || !matches!(descriptor.kind, crate::PacketKind::TcpData(_))
         {
-            packets[lp_slot].insert(descriptor.id, descriptor);
+            packets[lp_slot].insert(descriptor.id, **descriptor);
+            *holder = Some(holder.map_or(lp_slot, |slot| slot.min(lp_slot)));
         }
     }
     for (lp_slot, node) in image.nodes.iter().copied().enumerate() {
@@ -4296,11 +4296,11 @@ fn build_owned_lps<'image>(
         queued_payloads.extend(queue.iter().copied());
         in_service_payloads.extend(in_service.iter().copied());
         for payload in queue.into_iter().chain(in_service) {
-            let descriptor = descriptors
-                .get(&payload)
-                .copied()
+            let (descriptor, holder) = descriptors
+                .get_mut(&payload)
                 .ok_or(ExecutionError::UnknownPacket(payload))?;
-            packets[lp_slot].insert(payload, descriptor);
+            packets[lp_slot].insert(payload, **descriptor);
+            *holder = Some(holder.map_or(lp_slot, |slot| slot.min(lp_slot)));
         }
     }
     // Built once, and only for an image that holds a timer token.
@@ -4337,11 +4337,10 @@ fn build_owned_lps<'image>(
             && !queued_payloads.contains(&descriptor.id)
             && (!in_service_payloads.contains(&descriptor.id)
                 || completion_payloads.contains(&descriptor.id));
+        // This loop inserts only the packet it visits, so the holders above are still current.
+        let (_, holder) = descriptors[&descriptor.id];
         if needs_orphan_retention {
-            if let Some(lp_slot) = packets
-                .iter()
-                .position(|owned| owned.contains_key(&descriptor.id))
-            {
+            if let Some(lp_slot) = holder {
                 pinned_packets[lp_slot].insert(descriptor.id);
                 continue;
             }
@@ -4354,10 +4353,7 @@ fn build_owned_lps<'image>(
                 node_slot(image, flow.source).ok_or(ExecutionError::UnknownNode(flow.source))?;
             packets[lp_slot].insert(descriptor.id, descriptor);
             pinned_packets[lp_slot].insert(descriptor.id);
-        } else if packets
-            .iter()
-            .all(|owned| !owned.contains_key(&descriptor.id))
-        {
+        } else if holder.is_none() {
             let flow = image
                 .flows
                 .get(descriptor.flow.0 as usize)

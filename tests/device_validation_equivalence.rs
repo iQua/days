@@ -3,7 +3,7 @@
 //!
 //! The device time bound uses a subset of the packet service times counted by Scalar, and
 //! event validation already checks the lookups it needs. The combined path must still enforce
-//! every device restriction. All 51 lowered scenarios pass on both devices, so also exercise
+//! every device restriction. All 53 lowered scenarios pass on both devices, so also exercise
 //! three inputs Scalar accepts and devices reject. They cover a queue above `u32::MAX` packets, a
 //! fresh WFQ queue and a noncanonical WFQ checkpoint.
 //!
@@ -88,7 +88,7 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
         skipped, EXPECTED_LEGACY_SKIPS,
         "unexpected lowering skip in validation corpus"
     );
-    assert_eq!(checked, 104, "all 52 current scenarios on both devices");
+    assert_eq!(checked, 106, "all 53 current scenarios on both devices");
 }
 
 /// A lowered image mutated into each device-only refusal class, with the class's name.

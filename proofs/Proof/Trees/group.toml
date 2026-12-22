@@ -1,5 +1,5 @@
 crate = "days-executor"
-imports = ["Proof.Trees.ReadBack", "Proof.Trees.Progress", "Proof.Trees.Leaves", "Proof.Trees.Inheritance"]
+imports = ["Proof.Trees.ReadBack", "Proof.Trees.Progress", "Proof.Trees.Leaves", "Proof.Trees.Inheritance", "Proof.Trees.GuardCapture"]
 checks = [
   { test = "tree_witness", expect = ["PASS 40 tree transfers, 10 compute stages"] },
 ]
@@ -197,4 +197,18 @@ results = [
   "TreeGuard.Agrees.halves",
   "TreeGuard.Broadcasts.first",
   "TreeGuard.Broadcasts.reconstruct",
+  "TreeGuard.derive",
+  "TreeGuard.sends_perm",
+  "TreeGuard.partition_iff",
+  "TreeGuard.event_iff",
+  "TreeGuard.replay_iff",
+  "TreeGuard.group_iff",
+  "TreeGuard.group_sound",
+  "TreeGuard.log_trees",
+  "TreeGuard.log_exits",
+  "TreeGuardWitness.row_matches",
+  "TreeGuardWitness.row_perturbed",
+  "TreeGuardWitness.row_edge",
+  "TreeGuardWitness.sorted5",
+  "TreeGuardWitness.derived",
 ]
