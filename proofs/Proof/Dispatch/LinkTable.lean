@@ -18,7 +18,7 @@ private theorem bind_eq_ok {α β : Type} {m : Result α} {f : α → Result β}
   | vis => simp at h
   | div => simp at h
 
-private theorem cast_u64 (x : Usize) : (UScalar.cast .U64 x).val = x.val := by
+theorem cast_u64 (x : Usize) : (UScalar.cast .U64 x).val = x.val := by
   rw [UScalar.cast_val_eq]
   apply Nat.mod_eq_of_lt
   have := x.hBounds
@@ -27,7 +27,7 @@ private theorem cast_u64 (x : Usize) : (UScalar.cast .U64 x).val = x.val := by
     _ ≤ 2 ^ 64 := Nat.pow_le_pow_right (by norm_num)
         (by cases System.Platform.numBits_eq <;> simp_all)
 
-private theorem cast_usize (x : U64) (y : Usize) (h : x.val < y.val) :
+theorem cast_usize (x : U64) (y : Usize) (h : x.val < y.val) :
     (UScalar.cast .Usize x).val = x.val := by
   rw [UScalar.cast_val_eq]
   apply Nat.mod_eq_of_lt
