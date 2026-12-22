@@ -150,7 +150,8 @@ structure Imports (bits : SentBits) (im : Image) (c : Caches)
     (net : SimulationImage (family (Role HostArm.Kept))) : Prop extends Projects bits im c net where
   events : net.initialEvents = im.initial_events.val.map (project (bitOf im))
   ids : ∀ p, (net.packetIdentity p).id = p
-  packets : ∀ d ∈ im.initial_packets.val, net.packetIdentity d.id.val = identityOf d
+  /-- A TCP segment that is on no wire is not stored, so the run does not name it. -/
+  packets : ∀ d ∈ imported im, net.packetIdentity d.id.val = identityOf d
   bytes : ∀ p, net.payloadBytes p = (net.packetIdentity p).sizeBytes
   marked : ∀ p, net.initialCE p = (imageTable im p).any Resident.marked
   /-- A packet in service has left the queue with the bit that the image stores. -/
@@ -173,10 +174,10 @@ variable {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (fam
 
 /-- A marked id is a marked packet of the image. -/
 theorem marked_packet {p : Nat} (mark : (imageTable im p).any Resident.marked = true) :
-    ∃ d ∈ im.initial_packets.val, d.id.val = p ∧ d.ecn_marked = true := by
+    ∃ d ∈ imported im, d.id.val = p ∧ d.ecn_marked = true := by
   simp only [imageTable, Option.any_map] at mark
   obtain ⟨d, found, mark⟩ := (Option.any_eq_true _ _).mp mark
-  exact ⟨d, (List.mem_filter.mp (List.mem_of_find?_eq_some found)).1,
+  exact ⟨d, List.mem_of_find?_eq_some found,
     by simpa using List.find?_some found, mark⟩
 
 /-! ## The packets at each LP -/
@@ -309,7 +310,7 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
   have carries {p : Nat} (mark : (imageTable im p).any Resident.marked = true) :
       (net.packetIdentity p).kind.carriesMark = true := by
     obtain ⟨d, mem, rfl, bit⟩ := marked_packet mark
-    rw [h.packets d mem]; exact marks.kinds d mem bit
+    rw [h.packets d mem]; exact marks.kinds d (List.mem_filter.mp mem).1 bit
   refine ⟨?_, fun p => ⟨h.ids p, (h.bytes p).symm⟩, ⟨?_, ?_⟩, reserved, ?_, ?_, ?_⟩
   · intro k s mem
     obtain ⟨n, own, rfl, here⟩ := owner_of owned mem
@@ -333,7 +334,7 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
         obtain ⟨d, inside, eq, _⟩ := marked_packet mark
         change (net.packetIdentity a.payload.val).kind = _
         rw [← eq, h.packets d inside]
-        exact marks.inputs a own kindA d inside (UScalar.eq_of_val_eq eq)
+        exact marks.inputs a own kindA d (List.mem_filter.mp inside).1 (UScalar.eq_of_val_eq eq)
       all_goals exact ⟨carries mark, .inr (by simp [project, wire, kindA, EventProof.kind])⟩
     · intro carries
       rw [h.marked]

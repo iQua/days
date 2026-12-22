@@ -22,9 +22,12 @@ variable {S : StateFamily}
     queue pair's token is neither. -/
 def Deferred (kind : PacketKind) : Prop := kind = .data ∨ kind = .stageNotify
 
-/-- An event that puts a packet into the queue of its source, at the start of the course. -/
-def Begins (image : SimulationImage S) (course : Course) (e : Event) : Prop :=
-  e.kind = .packetArrival → (image.packetIdentity e.payload).kind = .data ∧ (course e.payload).head? = some e.target
+/-- **The packet of an event that starts at an LP.** An arrival at the source puts data into its queue, at the
+    start of the course. A pacing timer carries the token of a queue pair, or a packet for later. -/
+structure Begins (image : SimulationImage S) (course : Course) (e : Event) : Prop where
+  source : e.kind = .packetArrival → (image.packetIdentity e.payload).kind = .data ∧ (course e.payload).head? = some e.target
+  timer : e.kind = .pacingTimer → (image.packetIdentity e.payload).kind = .rocePacingTimer ∨
+    Deferred (image.packetIdentity e.payload).kind
 
 /-- A pacing timer that carries a packet for later. -/
 def Books (image : SimulationImage S) (e : Event) : Prop :=
@@ -81,6 +84,10 @@ structure Moves (image : SimulationImage S) (counter : Counter S) (course : Cour
   known : Issued image counter s
   course : OnCourse image course (materializeScalarResult image n e r s)
   issued : Issued image counter (materializeScalarResult image n e r s)
+
+/-- The token of a queue pair is no packet for later. -/
+theorem not_deferred {kind : PacketKind} (token : kind = .rocePacingTimer) : ¬Deferred kind := by
+  rintro (data | notice) <;> rw [token] at * <;> contradiction
 
 variable {image : SimulationImage S} {counter : Counter S} {course : Course} {s : MachineState S}
   {n : NodeDescriptor} {e : Event} {r : TransitionResult S n.kind}

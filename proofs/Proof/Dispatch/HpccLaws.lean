@@ -27,10 +27,10 @@ theorem hpcc_data_once {sent : Sent} {carried : Carried}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, rs, i, r, q, count, busy, step, total, next, sourced, wake, hops, came, kind, has, found, at', nodes, port,
-    run, brings, rfl, rfl⟩ := one
-  obtain ⟨p', h', rs', i', r', q', count', busy', step', total', next', sourced', wake', hops', came', kind', has', found',
-    at'', nodes', port', run', brings', rfl, rfl⟩ := two
+  obtain ⟨p, h, rs, i, r, q, count, busy, step, total, next, sourced, wake, hops, j, ms, c, came, kind, has, found, at', nodes,
+    port, run, brings, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p', h', rs', i', r', q', count', busy', step', total', next', sourced', wake', hops', j', ms', c', came', kind', has',
+    found', at'', nodes', port', run', brings', slot', starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')
@@ -42,6 +42,8 @@ theorem hpcc_data_once {sent : Sent} {carried : Carried}
   have same := run.symm.trans run'
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
   obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same
+  obtain rfl := Option.some.inj (slot.symm.trans slot')
+  obtain ⟨rfl, rfl⟩ := starts.once starts'
   exact ⟨rfl, rfl⟩
 
 /-- **HPCC data that arrives in order** moves the receiver by its bytes, and an answer is an
@@ -91,8 +93,8 @@ theorem HpccReacts.once {node : event.NodeId} {net : image.SimulationImage} {pac
     {g : image.FlowGeneratorState} {a : Raw} {out out' : HpccReaction} (flow : packet.flow = packet'.flow)
     (id : packet.id = packet'.id) (one : HpccReacts node net packet header nack hops pfc position g a out)
     (two : HpccReacts node net packet' header nack hops pfc position g a out') : out = out' := by
-  obtain ⟨f, links, q, g1, history, back, h1, look, wires, kind, note, find, react, leaves⟩ := one
-  obtain ⟨f', links', q', g1', history', back', h1', look', wires', kind', note', find', react', leaves'⟩ := two
+  obtain ⟨f, links, q, g1, history, back, h1, look, wires, kind, note, find, react, leaves, over⟩ := one
+  obtain ⟨f', links', q', g1', history', back', h1', look', wires', kind', note', find', react', leaves', over'⟩ := two
   rw [flow] at look find
   obtain rfl : f = f' := by simpa using look.symm.trans look'
   obtain rfl : links = links' := by simpa using wires.symm.trans wires'
@@ -115,9 +117,9 @@ theorem hpcc_feedback_once {sent : Sent} {carried : Carried}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, header, nack, hops, position, i, g, out, came, kind, brings, index, first, gen, reacts, rfl, rfl⟩ := one
-  obtain ⟨p', header', nack', hops', position', i', g', out', came', kind', brings', index', first', gen', reacts',
-    rfl, rfl⟩ := two
+  obtain ⟨p, header, nack, hops, position, i, g, out, c, ms, came, kind, brings, index, first, gen, reacts, step, rfl, rfl⟩ := one
+  obtain ⟨p', header', nack', hops', position', i', g', out', c', ms', came', kind', brings', index', first', gen', reacts',
+    step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   have kinds := kind.symm.trans kind'
   obtain ⟨rfl, rfl⟩ : header = header' ∧ nack = nack' := by
@@ -127,6 +129,7 @@ theorem hpcc_feedback_once {sent : Sent} {carried : Carried}
   obtain rfl : position = position' := by simpa using first.symm.trans first'
   obtain rfl := Option.some.inj (gen.symm.trans gen')
   obtain rfl := reacts.once rfl rfl reacts'
+  obtain ⟨rfl, rfl⟩ := step.once step'
   exact ⟨rfl, rfl⟩
 
 private theorem advance_controls {sent ack now : U64} {q : hpcc.HpccGenerator} {flow : event.FlowId} {nack : Bool} :
@@ -169,7 +172,7 @@ theorem HpccReacts.spec {node : event.NodeId} {net : image.SimulationImage} {pac
       HpccSpec.onAck (cfgOf q.config) (stateOf (controls q) history.val) header.acknowledgment.val
         out.sender.next_psn.val samples = some (stateOf (controls out.sender) history'.val) ∧
       scalar.host.unpark (back (some history')) (!parks out.generator out.sender) flow.priority position = ok out.pfc := by
-  obtain ⟨flow, links, q0, g1, history, back, history', look, wires, kind, note, find, run, leaves⟩ := run
+  obtain ⟨flow, links, q0, g1, history, back, history', look, wires, kind, note, find, run, leaves, _⟩ := run
   obtain rfl : q = q0 := by simpa using hpcc.symm.trans kind
   unfold scalar.hpcc.feedback at run
   split at run

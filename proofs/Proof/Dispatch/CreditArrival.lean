@@ -414,20 +414,20 @@ theorem credit_return {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored']; rfl)
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, credits, kindOf]
-  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false)
+  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
     (ops := restartOps a.target a.key.time_ns ready timers.val) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, F.ends, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
     (rests.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := rings row inside
-    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => ⟨.inl timer, fun ⟨_, data⟩ => ?_⟩⟩
+    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩
     obtain ⟨g, sender, token⟩ := R.tokens t mem'
-    exact tokens.here still (List.mem_of_getElem? F.host) sender token (payload ▸ data)
+    exact payload ▸ tokens.here still (List.mem_of_getElem? F.host) sender token
   · intro R' N l new
     refine includes ⟨e.descriptor, header, bare, credit, bare1, candidate, s.in_service, ready, wake, positions, left,
       after, records, timers, (brought run there live.1 call stored').1, credits, ?_, own ▸ refund, ?_, ?_, F.claim,

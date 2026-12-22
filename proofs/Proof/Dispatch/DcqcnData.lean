@@ -1,4 +1,4 @@
-import Proof.Dispatch.AnswerCase
+import Proof.Dispatch.AnswerFits
 import Proof.Dcqcn.Np
 
 /-! # Data at a DCQCN receiver, as a case of `host_remote_arrival`
@@ -236,10 +236,7 @@ theorem dcqcn_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) SPRAY net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter s p → fits t)
+    (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, dcqcnReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
@@ -290,17 +287,25 @@ theorem dcqcn_data
   | none =>
     obtain ⟨rfl, rfl⟩ := tail
     have shape : next = t.next_payload_seq := shape
-    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns sized run given buf held rest' sync wf
+    exact replying (SPRAY := SPRAY) (hops := none) (out := none) owned ids distinct listed returns run given buf held rest' sync wf
       live mem owner rfl role ran' (T.silent real.whole named (by rw [shape]) ⟨rfl, rfl, rfl, rfl⟩) empty rfl other target
-      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (does s₁ rfl)
+      (own ▸ here) ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩ rfl T.timers (by simp) (by simp) (does s₁ rfl)
   | some p =>
     obtain ⟨cnp, ready⟩ := p
     obtain ⟨echoed, sent⟩ := tail
     obtain ⟨id, counter, mark, kind', flow⟩ := shape
     have M : Made x a e.descriptor t s₁ cnp :=
       ⟨by rw [id, nodes, own], counter, mark, by rw [kind']; rfl, flow⟩
-    exact answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
-      role ran' own call real.whole T sent empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
+    refine answered (SPRAY := SPRAY) (hops := none) owned ids distinct listed returns run given buf held rest' sync wf live mem owner rfl
+      role ran' own call real.whole T sent empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_ does
+    obtain ⟨r0, there', called⟩ := position_flow found
+    obtain rfl : r0 = receiver := Option.some.inj (there'.symm.trans at')
+    have called : r0.flow = e.descriptor.flow := Result.ok_injective called
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) M.kind flow ?_ (by simp [edgeOf, kind'])
+    refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .tail _ (.head _), List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)
+    · simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
+      exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
+    · rw [fixed.1, fixed.2, called, flow, Sizes.cnp note]
 
 end
 

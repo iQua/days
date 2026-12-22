@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostState
 import Proof.Dispatch.InRun
+import Proof.Dispatch.StageIndex
 import Proof.Tcp.HostBase
 
 /-! # What the arms read from a Rust state for the facts of the run
@@ -130,10 +131,11 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 /-! ### What a call keeps of the senders -/
 
 /-- The transport of a sender, with the packet of its timers, the size of its packets
-    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
+    and its bytes in all. `lead` is the time that a stage message of a constant source
+    takes to its target. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
     is the congestion control that the flow selects. -/
 inductive Transport where
-  | constant (size : U64)
+  | constant (size lead : U64)
   | rate (size total : U64)
   | dcqcn (size total : U64)
   | tcp (dctcp : Bool) (mss total : U64)
@@ -144,7 +146,7 @@ inductive Transport where
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
   (g.flow, match g.kind with
-    | .Constant c => .constant c.packet_size_bytes
+    | .Constant c => .constant c.packet_size_bytes c.first_departure_ns
     | .Rate r => .rate r.packet_size_bytes r.total_bytes
     | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
@@ -184,13 +186,19 @@ structure Others where
   table : Option stage_index.KeyedList
   receivers : Receivers
   stages : List (Option image.CollectiveStage)
+  views : Option (Option stage_index.StageViews)
+  /-- The table that finds a TCP receiver by its flow. -/
+  heard : Option stage_index.KeyedList
 
 def othersOf (k : Kept) : Others :=
-  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val⟩
+  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state, k.state.stages.val,
+    k.index.map fun i => i.index.stage_views, k.index.map fun i => i.index.receivers_by_flow⟩
 
 def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
-    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩
+    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
+      (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
+      (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩
 
 /-! ### Stages -/
 
@@ -273,8 +281,14 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   within : sent ≤ total
   all : done → total ≤ acked
 
+/-- **The timer of a selective pair runs while a packet is in flight**, if the pair has retries
+    left. Its timeout is positive. -/
+def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Prop :=
+  0 < r.rto_ns.val ∧
+    (s.exhausted = false → (s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val))
+
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
-    packets there. The others start each packet at a packet boundary. A RoCE or HPCC
+    packets there, and has a timer while one is in flight. The others start each packet at a packet boundary. A RoCE or HPCC
     sender that is done sends nothing, because it never goes below `snd_una`. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
@@ -292,7 +306,7 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
-          Counts (Idle g) s.high_ord.val s.una_ord.val total.val
+          Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
@@ -310,6 +324,24 @@ structure Segments (net : image.SimulationImage) (table : alloc.collections.btre
     (alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global) alloc.alloc.Global) : Prop where
   order : table.entries.Pairwise (·.1.val < ·.1.val)
   within : ∀ e ∈ table.entries, ∀ s ∈ e.2.entries, 1 ≤ s.2.size_bytes.val ∧ Edged net e.1 (s.1.val + s.2.size_bytes.val)
+
+/-- The table finds a TCP receiver of the flow that it is asked for. -/
+def HeardAt (receivers : List image.TcpReceiverState) (table : Option stage_index.KeyedList) : Prop :=
+  ∀ {t flow position r}, table = some t → stage_index.KeyedList.first_position t flow = ok (some position) →
+    receivers[position.val]? = some r → r.flow = flow
+
+/-- The table still finds the receivers, because no receiver changes its flow. -/
+theorem HeardAt.kept {l m : List image.TcpReceiverState} {table : Option stage_index.KeyedList} (hears : HeardAt l table)
+    (same : m.map (fun r => (r.flow, r.ack_size_bytes)) = l.map fun r => (r.flow, r.ack_size_bytes)) : HeardAt m table := by
+  intro t flow position r is found at'
+  have there := congrArg (·[position.val]?) same
+  simp only [List.getElem?_map, at', Option.map_some] at there
+  obtain ⟨r0, old, eq⟩ := Option.map_eq_some_iff.mp there.symm
+  exact (congrArg Prod.fst eq).symm.trans (hears is found old)
+
+/-- The stage index of a host agrees with its stage records. `joins` is the table of joins of the image. -/
+def Viewing (joins : Slice event.FlowId) (senders : List image.FlowGeneratorState) (o : Others) : Prop :=
+  ∀ v, o.views = some v → Viewed joins senders.length o.stages v
 
 /-- The links out of a switch, and which of its ports have link control. -/
 def wiresOf (queues : List image.SwitchQueueState) : List (Option event.LinkId × Bool) :=
@@ -336,6 +368,10 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   planned : (others x).map (HostArm.planned ·.stages) = net.host_states.val.map fun s => HostArm.planned s.stages.val
   unreleased : Each (fun l o => Unreleased l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
+  /-- The stage index of each host agrees with its stage records. -/
+  indexed : Each (Viewing net.stage_joins.deref) x
+  /-- The index of each host finds its TCP receivers. -/
+  heard : Each (fun _ o => HeardAt o.receivers.tcp o.heard) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : wires x.switch_states.val = wires net.switch_states.val
   sent : Segments net x.tcp_sent_segments
@@ -466,6 +502,23 @@ theorem Unreleased.waits {l l' : List image.FlowGeneratorState} {stages : List (
     ⟨blocked, fun u other => image.FlowGeneratorKind.Tcp.inj (kind.symm.trans other) ▸ none'⟩
   exact ⟨blocked', none'' _ is⟩
 
+/-- **What a call owes for the index of its host**: if it keeps the number of senders, it keeps the agreement of
+    the stage index, and it does not write the table of the receivers. -/
+abbrev Agreeing (before after : Kept) : Prop :=
+  (after.state.generators.val.length = before.state.generators.val.length → ∀ joins,
+    Viewing joins before.state.generators.val (othersOf before) → Viewing joins after.state.generators.val (othersOf after)) ∧
+  (othersOf after).heard = (othersOf before).heard
+
+/-- A call that writes neither a stage record nor the tables and the set of the index. -/
+theorem Agreeing.still {before after : Kept} (stages : after.state.stages.val = before.state.stages.val)
+    (views : (othersOf after).views = (othersOf before).views)
+    (heard : (othersOf after).heard = (othersOf before).heard := by rfl) : Agreeing before after := by
+  refine ⟨?_, heard⟩
+  intro count joins old v is
+  change Viewed joins after.state.generators.val.length after.state.stages.val v
+  rw [count, stages]
+  exact old v (views ▸ is)
+
 /-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after
@@ -478,6 +531,7 @@ structure Renewed (before after : Kept) : Prop where
     Unreleased after.state.generators.val after.state.stages.val
   /-- The set of stages that wait for a release may change, the table of the senders not. -/
   table : (othersOf after).table = (othersOf before).table
+  indexed : Agreeing before after
   received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
     ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val
   replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed
@@ -491,8 +545,9 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
     (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
     (waits : Waits before.state.generators.val after.state.generators.val)
-    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after :=
-  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed waits).progress stages, index, by rw [same]; exact id, by rw [same]⟩
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
+    (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed waits).progress stages, index, indexed, by rw [same]; exact id, by rw [same]⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
@@ -501,7 +556,8 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
     (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
-    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after where
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
+    (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
   counted all := by rw [senders, selective]; exact all
   fixed := by rw [senders]
@@ -509,6 +565,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   planned := stages.planned
   unreleased := by rw [senders]; exact fun old => old.progress stages
   table := index
+  indexed := indexed
   received := received
   replies := replies
 
@@ -558,6 +615,9 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     exact set_view old _ renewed.planned
   unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
+  heard := still.heard.set own (by
+    rw [renewed.indexed.2]; exact HeardAt.kept (still.heard.row old) (List.cons.inj renewed.replies).1)
+  indexed := still.indexed.set own (renewed.indexed.1 (by simpa using congrArg List.length renewed.fixed) _ (still.indexed.row old))
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   sent := sent
@@ -578,6 +638,8 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   planned := quiet.others ▸ still.planned
   unreleased := ⟨fun at' other => still.unreleased.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  indexed := ⟨fun at' other => still.indexed.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  heard := ⟨fun at' other => still.heard.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   sent := quiet.calm.ledger ▸ still.sent
@@ -762,6 +824,10 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
 def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
   (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
 
+/-- What a pacing timer carries for later: data or a stage message, with a clear CE bit. -/
+def ForLater (u : Content) : Prop :=
+  u.2.ecn_marked = false ∧ (u.2.kind = .Data ∨ u.2.kind = .StageNotify)
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -784,7 +850,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
-  bare u := u.2.ecn_marked = false
+  bare := ForLater
   present {x p c} at' := by
     obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
     simp [stored]

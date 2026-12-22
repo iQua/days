@@ -629,7 +629,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         refine ⟨travels, fun p waits unused => absurd (List.mem_append_left _ (old p waits)) (unused.1 mid mem),
           fun c inside came unused => ?_, fun c inside timer => absurd timer.1 (body.untimed c inside),
           keeps.starts,
-          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued, on', issued'⟩
+          fun c inside => ⟨fun came => absurd came (body.sourceless c inside), fun came => absurd came (body.untimed c inside)⟩, grows, keeps.copies, on, issued, on', issued'⟩
         rcases body.origins c.payload (.inr ⟨c, inside, came, rfl⟩) with here | ⟨f, is, _, eq⟩
         · exact absurd (List.mem_append_left _ here) (unused.1 mid mem)
         · obtain ⟨mod, div⟩ := numbered (joins f is).1
@@ -794,7 +794,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       obtain ⟨new, entered, ok⟩ := control f d is
       obtain ⟨mod, div⟩ := numbered new
       have identity := made _ _ (show (packets shown f.event.payload.val).map _ = _ by rw [entered]; rfl)
-        (unissued mod div.ge)
+        (unissued mod div.ge) ok.fits
       have known := listed.packet identity
       refine ⟨?_, by change (image.packetIdentity f.event.payload.val).kind.deliveryLane ≠ _; rw [known]; exact ok.lane⟩
       rw [ok.packet] at known ⊢

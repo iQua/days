@@ -1,5 +1,5 @@
 import Proof.Dispatch.PairTurn
-import Proof.Dispatch.SourceTurn
+import Proof.Dispatch.TickFits
 import Proof.Dispatch.StageTurn
 import Proof.Dispatch.CompletionArm
 
@@ -245,9 +245,70 @@ theorem paced {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {bef
 /-- A fact about the senders of each host, at one host. -/
 private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustTime.image.HostState}
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
-      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val⟩ :=
+      ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
+        (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
+
+/-- **Who runs a stage**, as the validator checks it in the image: no TCP sender, and a constant
+    source for a compute stage. -/
+structure Staffed (net : RustTime.image.SimulationImage) : Prop where
+  plain : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t}, h.generators.val[p]? = some g →
+    h.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
+  constant : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r w}, h.generators.val[p]? = some g →
+    h.stages.val[p]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c
+
+/-- The host `slot` of a reached state is the host `slot` of the image, with the same fixed parts. -/
+theorem Still.host_at {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {slot : Nat}
+    {h : RustTime.image.HostState} (at' : (states x.hosts)[slot]? = some h) :
+    ∃ h0, net.host_states.val[slot]? = some h0 ∧ h0.generators.val.map fixedOf = h.generators.val.map fixedOf ∧
+      HostArm.planned h0.stages.val = HostArm.planned h.stages.val := by
+  have gens := congrArg (·[slot]?) still.fixed
+  have stages := congrArg (·[slot]?) still.planned
+  simp only [senders, others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at gens stages
+  cases first : net.host_states.val[slot]? with
+  | none => rw [first] at gens; cases gens
+  | some h0 =>
+  rw [first] at gens stages
+  exact ⟨h0, rfl, (Option.some.inj gens).symm, (Option.some.inj stages).symm⟩
+
+/-- A stage of a reached state and its sender are at the same place in the image, with the same fixed parts. -/
+theorem Still.staged {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {h : RustTime.image.HostState}
+    (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState} {r : RustTime.image.CollectiveStage}
+    (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r)) :
+    ∃ h0 ∈ net.host_states.val, ∃ g0 r0, h0.generators.val[p]? = some g0 ∧ h0.stages.val[p]? = some (some r0) ∧
+      fixedOf g0 = fixedOf g ∧ plannedOf r0 = plannedOf r := by
+  obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp host
+  obtain ⟨h0, first, gens, stages⟩ := still.host_at at'
+  have gens := congrArg (·[p]?) gens
+  have stages := congrArg (·[p]?) stages
+  simp only [HostArm.planned, List.getElem?_map, sender, stage, Option.map_some] at gens stages
+  obtain ⟨g0, there, one⟩ := Option.map_eq_some_iff.mp gens
+  obtain ⟨o, there', two⟩ := Option.map_eq_some_iff.mp stages
+  obtain ⟨r0, rfl, two⟩ := Option.map_eq_some_iff.mp two
+  exact ⟨h0, List.mem_of_getElem? first, g0, r0, there, there', one, Option.some.inj two⟩
+
+/-- No call changes the kind of a sender or the role of a stage. -/
+theorem Staffed.plain_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
+    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
+    {r : RustTime.image.CollectiveStage} {t} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r)) :
+    g.kind ≠ .Tcp t := by
+  intro kind
+  obtain ⟨h0, first, g0, r0, at', stage', fixed, _⟩ := still.staged host sender stage
+  have fixed := congrArg Prod.snd fixed
+  simp only [fixedOf, kind] at fixed
+  split at fixed <;> first | cases fixed | rename_i kind'; exact staffed.plain h0 first at' stage' kind'
+
+theorem Staffed.constant_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
+    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
+    {r : RustTime.image.CollectiveStage} {w} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r))
+    (role : r.role = .Compute w) : ∃ c, g.kind = .Constant c := by
+  obtain ⟨h0, first, g0, r0, at', stage', fixed, same'⟩ := still.staged host sender stage
+  obtain ⟨c, kind⟩ := staffed.constant h0 first at' stage' ((congrArg (·.role) same').trans role)
+  have fixed := congrArg Prod.snd fixed
+  simp only [fixedOf, kind] at fixed
+  split at fixed <;> first | cases fixed | exact ⟨_, ‹_›⟩
 
 /-- **The way of a stage message** `p` from the host `m`: its target is another LP of its course, over a
     channel of its own with this delay. -/
@@ -259,13 +320,37 @@ structure MessageWay (image : SimulationImage (family (Role Kept))) (course : Co
   channel : ∃ c ∈ image.channels, c.source = m.id ∧ c.target = target ∧ c.eventKind = .remoteArrival ∧
     c.lane = .stageNotify ∧ c.minDelayNs = delay
 
+/-- **The ways of the stage messages of an image.** A constant source keeps the time that its message takes. -/
+def Ways (image : SimulationImage (family (Role Kept))) (course : Course) (net : RustTime.image.SimulationImage) : Prop :=
+  ∀ m ∈ image.nodes, m.kind = .host → ∀ h, net.host_states.val[m.stateSlot]? = some h → ∀ g ∈ h.generators.val, ∀ c,
+    g.kind = .Constant c → ∀ p, (image.packetIdentity p).kind = .stageNotify → (image.packetIdentity p).flow = g.flow.val →
+      ∀ f, flowOf net g.flow = some f → MessageWay image course m p f.target.val c.first_departure_ns.val
+
+/-- No call changes this time, so the ways hold in a reached state. -/
+theorem Ways.here {image : SimulationImage (family (Role Kept))} {course : Course} {net : RustTime.image.SimulationImage}
+    {x : Rust} (ways : Ways image course net) (still : Still net x) {m : NodeDescriptor} (mem : m ∈ image.nodes)
+    (host : m.kind = .host) {h : RustTime.image.HostState} (at' : (states x.hosts)[m.stateSlot]? = some h)
+    {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {c} (constant : g.kind = .Constant c) {p : Nat}
+    (kind : (image.packetIdentity p).kind = .stageNotify) (flow : (image.packetIdentity p).flow = g.flow.val)
+    {f} (found : flowOf net g.flow = some f) : MessageWay image course m p f.target.val c.first_departure_ns.val := by
+  obtain ⟨h0, first, gens, _⟩ := still.host_at at'
+  have inside : fixedOf g ∈ h0.generators.val.map fixedOf := gens ▸ List.mem_map_of_mem sender
+  obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
+  have same : g0.flow = g.flow := congrArg Prod.fst eq
+  have eq := congrArg Prod.snd eq
+  simp only [fixedOf, constant] at eq
+  split at eq <;> try cases eq
+  rename_i c0 kind0
+  rw [← (Transport.constant.inj eq).2]
+  exact ways m mem host h0 first g0 there c0 kind0 p kind (same ▸ flow) f (same ▸ found)
+
 /-- **The arm of `HostPacingTimer`** in runs without HPCC, Swift and spraying, on the shipped
     dispatcher: Go-back-N, selective repeat, rate and DCQCN, compute intervals and the leads of
-    stage messages, in any mix. The premises about the states are: which packets the timers carry
-    (`tokens`), that a host has one sender for a flow (`alone`), that a packet starts at the host
-    with the flow's sender (`starts`), that the packet of a queue pair's timer is no packet for
-    later (`steady`), that the sender of a stage is no TCP sender (`plain`), and a constant one
-    if the stage computes (`constant`), and the ways of the stage messages (`ways`). -/
+    stage messages, in any mix. About the image it takes that the timer of a
+    queue pair carries its token (`steady`), who runs the stages (`staffed`), and the ways of the
+    stage messages (`ways`). About the states it takes that a pending token is stored (`tokens`),
+    that a host has one sender for a flow (`alone`), and that a packet starts at the host with the
+    flow's sender (`starts`). -/
 theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
@@ -277,29 +362,19 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer false false))
     (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
-      ∃ e, packets x a.payload.val = some e ∧ (e.descriptor.kind = .RocePacingTimer ∨ e.descriptor.kind = .Data ∨
-        e.descriptor.kind = .StageNotify))
+      (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
+      ∃ e, packets x a.payload.val = some e ∧ e.descriptor.kind = .RocePacingTimer)
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →
       (states x.hosts)[slot]? = some h → h.generators.val[p]? = some g → h.generators.val[q]? = some g' →
       g.flow = g'.flow → p = q)
     (steady : Tokens image net)
-    (plain : ∀ {x s} {h : RustTime.image.HostState} {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t}, reached x s →
-      h ∈ states x.hosts → h.generators.val[p]? = some g → h.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t)
-    (constant : ∀ {x s} {h : RustTime.image.HostState} {p : Nat} {g : RustTime.image.FlowGeneratorState} {r w}, reached x s →
-      h ∈ states x.hosts → h.generators.val[p]? = some g → h.stages.val[p]? = some (some r) → r.role = .Compute w →
-        ∃ c, g.kind = .Constant c)
-    (ways : ∀ {x s h} {m : NodeDescriptor} {p : Nat} {g : RustTime.image.FlowGeneratorState} {c f}, reached x s →
-      m ∈ image.nodes → m.kind = .host → (states x.hosts)[m.stateSlot]? = some h → g ∈ h.generators.val →
-      g.kind = .Constant c → (image.packetIdentity p).kind = .stageNotify → (image.packetIdentity p).flow = g.flow.val →
-      flowOf net g.flow = some f → MessageWay image course m p f.target.val c.first_departure_ns.val)
+    (staffed : Staffed net)
+    (ways : Ways image course net)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads false net fits payloads).timers x y s n .HostPacingTimer a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    (single : Edges.Single net) (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostPacingTimer
       (Queues image (Paces image fix.timed)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -310,8 +385,17 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
   intro x y s n a old out h there called kindA real owner stateAt older apart news
   obtain ⟨blank, empty, ran⟩ := routes called.ran
   obtain ⟨t, table⟩ := tabled there
-  obtain ⟨e, stored, token⟩ := tokens there called.least.1 kindA
   have still := run.still there
+  obtain ⟨e, stored, token⟩ : ∃ e, packets x a.payload.val = some e ∧ (e.descriptor.kind = .RocePacingTimer ∨
+      e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify) := by
+    have ticks : (project fix.marks a).kind = .pacingTimer := congrArg EventProof.kind kindA
+    rcases (run.begins there _ called.least.1).timer ticks with token | later
+    · obtain ⟨e, stored, kind⟩ := tokens there called.least.1 kindA token
+      exact ⟨e, stored, .inl kind⟩
+    · obtain ⟨u, now, _, kind⟩ := run.carried there _ called.least.1 ⟨ticks, later⟩
+      obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
+      split at is <;> cases is
+      exact ⟨e, stored, .inr kind⟩
   have stateT : t.states.val[n.state_slot.val]? = some h := by rw [table] at stateAt; exact stateAt
   have low : a.target.val < x.image.nodes.val.length := by
     rw [still.image, nodes, ← owner]; exact small _ called.node
@@ -340,8 +424,8 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
   -- The two ticks of a stage.
   have staged : ∀ message, (message = true → e.descriptor.kind = .StageNotify) → Deferred (kindOf e.descriptor.kind) →
       StageHandler false message x n a e.descriptor.flow blank y out →
-      ∃ h' b mark, Turn false x y n.state_slot.val a h h' none b blank out mark
-          (fun p => ¬Deferred (image.packetIdentity p).kind) (TickLeaves image course a) ∧
+      ∃ h' b mark, (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧ Turn false x y n.state_slot.val a h h' none b blank out mark
+          (fun p => (image.packetIdentity p).kind = .rocePacingTimer) (TickLeaves image course a) ∧
         StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest a b mark ∧
         Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a none b mark).rest := by
     intro message leads' deferred handled
@@ -356,21 +440,26 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
       { keyed := keyed_none
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow
-        plain := fun one two => plain there inside one two }
+        plain := fun one two => staffed.plain_here still inside one two }
     obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked real.whole real.store owner stateAt index sound
-      (fun one two role => constant there inside one two role) handled
+      (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
     obtain ⟨apart', booked⟩ := apart books
-    refine ⟨_, _, _, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
+    have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
+      start_fits timers still stateAt (T.begets q new)
+    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
       T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
+    · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.filterMap Begun.packet).map (·.id.val) by simpa [Born.ids] using inside)
+      obtain rfl := Option.some.inj ((T.stored.fresh q new).2.symm.trans now)
+      exact meets q new
     · rintro t ⟨g, sender, is⟩
       have bare := steady.here still inside sender is
-      refine ⟨bare, fun eq => bare (by rw [eq, named]; exact deferred), fun isNew => ?_⟩
+      refine ⟨bare, fun eq => not_deferred bare (by rw [eq, named]; exact deferred), fun isNew => ?_⟩
       obtain ⟨p, new, eq⟩ := List.mem_map.mp isNew
       obtain ⟨home, above, _, which, _⟩ := numbered p new
-      have fixed := listed.packet (news home above (T.stored.fresh p new).2)
+      have fixed := listed.packet (news home above (T.stored.fresh p new).2 (meets p new))
       rw [eq] at fixed
-      refine bare (fixed ▸ ?_)
+      refine not_deferred bare (fixed ▸ ?_)
       change Deferred (kindOf p.kind)
       rcases which with k | k <;> rw [k]
       · exact .inl rfl
@@ -385,7 +474,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
         obtain ⟨d, constant', rfl⟩ := leads rfl
         obtain ⟨aim, _, _, later⟩ := message_leaves run'
         have notice' := leads' rfl
-        have W := ways (p := a.payload.val) there called.node (Prod.mk.inj called.role).1.symm stateAt sender constant'
+        have W := ways.here (p := a.payload.val) still called.node (Prod.mk.inj called.role).1.symm stateAt sender constant'
           (by rw [named]; change kindOf _ = _; rw [notice']; rfl) (by rw [named, flow]) (by rw [flow, ← still.image]; exact look)
         have target' : r.event.target.val = f.target.val := by rw [target, aim]
         have here : (descriptor n).id = a.target.val := congrArg (fun i : event.NodeId => i.val) owner
@@ -404,11 +493,15 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
             change r.event.key.time_ns.val = a.key.time_ns.val + ch.minDelayNs
             rw [time, later, delay]
         · rw [target']; exact W.course
+  have fit : ∀ {b}, New y h b → ∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor) := by
+    intro b new p inside e now
+    obtain ⟨_, _, at', busy, flow, made⟩ := new p inside e now
+    exact Edges.fits_data still single (l := h.generators.val) (by unfold senders; rw [List.getElem?_map, stateAt]; rfl) at' busy flow made
   refine ⟨blank, ?_⟩
   rcases token with kind | kind | kind
   · obtain ⟨found, look, run'⟩ := roce kind
-    obtain ⟨h', b, turn, does⟩ := pair_turn real owner low stateAt older stored look search run'
-    refine ⟨h', none, b, none, empty, turn.stays, ⟨none, b, none, .pair (by rw [named]; simp [kind, kindOf, Deferred]) (by rw [named]) does, rfl⟩, ?_⟩
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn real owner low stateAt older stored look search run'
+    refine ⟨h', none, b, none, empty, fit (does.new search counted now), turn.stays, ⟨none, b, none, .pair (by rw [named]; simp [kind, kindOf, Deferred]) (by rw [named]) does, rfl⟩, ?_⟩
     have keep := does
     obtain ⟨_, at0, g0, _, _, _, _, _, _, _, ⟨i0, index0, first0⟩, at', _⟩ := keep
     refine does.renewed (fun {i position} index first {j g} there => ?_) counted
@@ -425,13 +518,13 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
     obtain ⟨u, known, desc⟩ := carried (.inl (by rw [kind]; rfl))
     rcases found with _ | ⟨source, position⟩
     · obtain ⟨rfl, rfl⟩ := run'
-      refine ⟨h, none, _, none, empty, (quiet_turn real stateAt).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
+      refine ⟨h, none, _, none, empty, (by simp [Born.ids]), (quiet_turn real stateAt).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
       exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
         fun _ _ _ there now _ unsent => Option.some.inj (there.symm.trans now) ▸ unsent
     · by_cases computes : source = .Compute
       · subst computes
-        obtain ⟨h', b, mark, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'
-        exact ⟨h', none, b, mark, empty, turn, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
+        obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'
+        exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
           (by rw [desc]; exact own) (by rw [desc]; exact does), rfl⟩, renewed⟩
       have first : ∃ i, (indices x.hosts)[n.state_slot.val]? = some i ∧
           stage_index.HostStageIndex.first_generator i.index e.descriptor.flow = ok (some position, i.index) := by
@@ -444,12 +537,12 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {
         | Compute => exact absurd rfl computes
         | Dcqcn => exact dcqcn_left real.whole table owner reads real.store run'
         | Rate => exact rate_left real.whole table owner reads real.store run'
-      obtain ⟨h', own', b, turn, does⟩ := source_turn real table owner low stateT older (apart books).1 stored kind own
-        (search index first) left
-      exact ⟨h', own', b, none, empty, turn.stays, ⟨own', b, none, .source deferred known (by rw [desc]; exact kind) (by rw [desc]; exact does), rfl⟩, does.renewed⟩
+      obtain ⟨h', own', b, turn, does, new⟩ := source_turn real table owner low stateT older (apart books).1 stored kind own
+        (search index first) counted left
+      exact ⟨h', own', b, none, empty, fit new, turn.stays, ⟨own', b, none, .source deferred known (by rw [desc]; exact kind) (by rw [desc]; exact does), rfl⟩, does.renewed⟩
   · obtain ⟨u, known, desc⟩ := carried (.inr (by rw [kind]; rfl))
-    obtain ⟨h', b, mark, turn, does, renewed⟩ := staged true (fun _ => kind) (.inr (by rw [kind]; rfl)) (notice kind)
-    exact ⟨h', none, b, mark, empty, turn, ⟨none, b, mark, .message (by rw [named, kind]; exact .inr rfl) known (by rw [desc]; exact kind)
+    obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged true (fun _ => kind) (.inr (by rw [kind]; rfl)) (notice kind)
+    exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .message (by rw [named, kind]; exact .inr rfl) known (by rw [desc]; exact kind)
       (by rw [desc]; exact does), rfl⟩, renewed⟩
 
 /-- What the scheduling results need of this arm. -/

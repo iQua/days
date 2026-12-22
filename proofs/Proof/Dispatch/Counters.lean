@@ -26,7 +26,9 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         validate.qp.state g r = ok (.Ok ())) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
-        validate.selective.state g r s = ok (.Ok ())
+        validate.selective.state g r s = ok (.Ok ()) ∧
+          ∃ (F : Type) (at_deadline : core.ops.function.FnOnce F Unit U64) (count : U64) (f : F),
+            validate.selective.timeout at_deadline r s count f = ok (.Ok ())
   | .Hpcc q => ∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none
   | .Swift q => ∃ stop, validate.swift.validate_sender_state g q stop = ok (.Ok ())
   | .Rate r => ∃ left, validate.source.rate_remaining g r = ok (.Ok left)
@@ -430,14 +432,14 @@ theorem selective_done {g : image.FlowGeneratorState} {r : image.RoceGenerator}
 theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} (run : validate.selective.state g r s = ok (.Ok ())) :
     ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
-      Counts (Idle g) s.high_ord.val s.una_ord.val total.val := by
+      Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ 0 < r.rto_ns.val := by
   unfold validate.selective.state at run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
+  obtain ⟨positive, run⟩ := passed run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
+  obtain ⟨positive, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
@@ -445,7 +447,10 @@ theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨total, count, run⟩ := bound run
-  refine ⟨total, count, ?_⟩
+  refine ⟨total, count, ?_, ?_, Nat.pos_of_ne_zero fun zero => positive (UScalar.eq_of_val_eq zero)⟩
+  rotate_left
+  · obtain ⟨order, _⟩ := passed run
+    simpa only [gt_iff_lt, UScalar.lt_equiv, not_lt] using order
   obtain ⟨_, run⟩ := passed run
   obtain ⟨within, run⟩ := passed run
   have done : Idle g ↔ s.una_ord = total := by
@@ -457,6 +462,25 @@ theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator
       | (replace run := bound run; obtain ⟨_, _, run⟩ := run)
   refine ⟨?_, fun idle => (done.mp idle ▸ le_rfl)⟩
   simpa only [gt_iff_lt, UScalar.lt_equiv, not_lt] using within
+
+/-- The check of the timer passes only if a timer exists exactly while data is in flight. -/
+theorem selective_timed {F : Type} {at_deadline : core.ops.function.FnOnce F Unit U64} {count : U64} {f : F}
+    {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState}
+    (run : validate.selective.timeout at_deadline r s count f = ok (.Ok ())) (going : s.exhausted = false) :
+    s.active_timer_generation.val ≠ 0 ↔ s.una_ord.val < s.high_ord.val := by
+  unfold validate.selective.timeout at run
+  rw [going, if_neg (by simp)] at run
+  rcases either run with ⟨all, run⟩ | ⟨open', run⟩
+  · obtain ⟨_, run⟩ := passed run
+    obtain ⟨_, run⟩ := passed run
+    obtain ⟨none', _⟩ := passed run
+    have all : s.high_ord.val ≤ s.una_ord.val := all
+    simp only [bne_iff_ne, ne_eq, not_not] at none'
+    rw [none']
+    exact ⟨fun no => absurd rfl no, fun less => absurd less (Nat.not_lt.mpr all)⟩
+  · obtain ⟨some', _⟩ := passed run
+    have less : ¬s.high_ord.val ≤ s.una_ord.val := open'
+    exact ⟨fun _ => Nat.lt_of_not_le less, fun _ zero => some' (UScalar.eq_of_val_eq zero)⟩
 
 /-! ## All transports -/
 
@@ -490,7 +514,11 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
     omega
   | Roce r =>
     simp only [kind] at asked ⊢
-    refine ⟨fun back none => ?_, fun s back some => selective_counts (asked.2 s back some)⟩
+    refine ⟨fun back none => ?_, fun s back some => ?_⟩
+    rotate_left
+    · obtain ⟨state, _, _, _, _, timer⟩ := asked.2 s back some
+      obtain ⟨total, count, counts, order, positive⟩ := selective_counts state
+      exact ⟨total, count, counts, order, positive, selective_timed timer⟩
     have ok := RoceProof.state_refines g r (asked.1 back none)
     have edges := ok.sequence
     simp only [RoceSpec.sequence, LeanGuard.Days.Roce.boundary, PfcControl.Grid.senderConfig,

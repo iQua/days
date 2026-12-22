@@ -63,12 +63,14 @@ theorem Walks.of {T : Type} {n : Notebook T} {last : T} {net : RustTime.image.Si
       rw [own] at walked
       simpa [kind] using walked
     · rename_i kind
-      obtain ⟨cause, s, inS, row⟩ := fits
+      obtain ⟨cause, ⟨s, inS, row⟩, _⟩ := fits
       have walked := walks.answers s inS _ row (cause.imp_left fun ⟨h, inH, g, inG, own, busy, _⟩ =>
         ⟨h, inH, g, inG, own, busy⟩)
       simpa [kind] using walked
-    · rename_i data feedback
-      unfold SwitchArm.Facts.travels at travels
+    · rename_i kind
+      simp [SwitchArm.Facts.travels, kind, PacketKind.deliveryLane] at travels
+    · exact fits.elim
+    · unfold SwitchArm.Facts.travels at travels
       cases kind : t.kind <;> simp_all [PacketKind.deliveryLane]
 
 /-- **A declared channel covers each packet that the run has stored.** `sprayed` is for

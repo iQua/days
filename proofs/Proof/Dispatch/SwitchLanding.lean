@@ -299,7 +299,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       image.packetIdentity d.id.val = ⟨d.id.val, d.flow.val, d.size_bytes.val, kindOf d.kind⟩ := by
     intro c inside goes d ok now
     have eq : c.wire.payload = d.id.val := congrArg UScalar.val ok.packet
-    have fixed' := made _ _ (show (packets shown c.wire.payload).map _ = _ by rw [now]; rfl) (unissued c inside goes)
+    have fixed' := made _ _ (show (packets shown c.wire.payload).map _ = _ by rw [now]; rfl) (unissued c inside goes) ok.fits
     rw [eq] at fixed'
     exact listed.packet fixed'
   have bitsQ : bits = R.queue.filter (fun p => ((hostStorage fix.sent).table x p).any Resident.marked) ++

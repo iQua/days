@@ -139,10 +139,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (HostArm.states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads false net fits payloads).timers x y s n .HostRetransmissionTimeout a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostRetransmissionTimeout
       (Queues image timeouts) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -241,7 +238,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
-    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit
+    empty batch wires (by rw [here]; exact M.does) M.wake M.rest M.waiting timers still (KeepsPaths.of netY sprayY) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
     ?queued ?records stays
   case apart =>
     refine ⟨fun p old => .inl ?_, fun p f old at' gone => .inl ⟨f, ?_, gone⟩⟩
@@ -273,6 +270,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     obtain ⟨target, plain, kind | kind⟩ := sent r inside
     · exact .inl ⟨target, plain, .inl kind⟩
     · exact .inl ⟨target, plain, .inr (.inr (.inl kind))⟩
+  case laters =>
+    intro r inside is
+    obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
   case onward =>
     intro r inside is
     obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
@@ -285,7 +285,8 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     rw [news] at inside
     obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp inside
     obtain ⟨_, data, sender⟩ := M.data q drawn
-    exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)) data sender
+    exact starts there mem rfl stateAt (run.made there called _ _ (stored q drawn) (unissued q drawn)
+      (sized _ (Segments.fits still one.single stateAt M.logs q drawn))) data sender
   case heads =>
     intro r inside is
     obtain ⟨_, _, k | k⟩ := sent r inside <;> rw [is] at k <;> cases k
@@ -298,7 +299,9 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     intro p inside f at'
     rw [news] at inside
     obtain ⟨q, drawn, rfl⟩ := List.mem_map.mp inside
-    exact sized there called _ _ (by simp [reads, at']) (unissued q drawn)
+    rw [show packets shown q.id.val = _ from M.enters q drawn] at at'
+    cases at'
+    exact sized _ (Segments.fits still one.single stateAt M.logs q drawn)
   case queued =>
     intro p inside
     rw [M.join] at inside
@@ -408,10 +411,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads false net fits payloads).timers x y s n .HostRetransmissionTimeout a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostRetransmissionTimeout (Timeout image) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -426,7 +426,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type
     obtain ⟨z, same, ran⟩ := dispatched real stored (.inl kind) (run.still there).plain (by simp) ran
     exact ⟨blank, z, empty, ⟨e, stored, by simp [kind, kindOf, Deferred]⟩, same, ran⟩
   · refine tcp_timeouts owned ids oracle distinct nodes (fun {x _ _ _ a _ _} there _ _ real ran => ?_) tabled one small filled
-      starts (fun there call => sized there call.whole.2) (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
+      starts sized (run.only fun off call => .inr ⟨off, call⟩) (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
     refine ⟨blank, empty, dispatched_tcp real (HPCC := false) (fun e stored token => off ?_) ran⟩

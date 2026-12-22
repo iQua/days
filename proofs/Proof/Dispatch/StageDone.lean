@@ -18,7 +18,7 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
 /-- **One stage after a local completion**: only its count of completions changes. -/
-theorem completed_stage {stage : Option image.CollectiveStage} {flow done : event.FlowId}
+theorem done_stage {stage : Option image.CollectiveStage} {flow done : event.FlowId}
     {signal : scalar.CompletionSignal} {cause : scalar.PendingCollectiveProgress} {next : image.CollectiveStage}
     (run : scalar.complete_stage stage flow done signal = ok (some (cause, next))) :
     ∃ s count, stage = some s ∧ next = { s with dependencies := { s.dependencies with local_completed := count } } := by
@@ -90,7 +90,7 @@ theorem locally_completed {fixed : image.CollectiveStage → image.CollectiveSta
         obtain ⟨_, _, write⟩ := bound write
         cases same write
         obtain ⟨items, rfl⟩ := stage_set set
-        obtain ⟨s, n, rfl, rfl⟩ := completed_stage count
+        obtain ⟨s, n, rfl, rfl⟩ := done_stage count
         have was := stage_read look
         simp only [uncurry] at run5
         obtain ⟨_, _, run6⟩ := bound run5
@@ -302,7 +302,7 @@ private theorem ending {message : Bool} {way : U64} {x : Rust} {node : image.Nod
   exact ⟨own, slots, form, hs, _, _, _, rfl⟩
 
 /-- What a lent table of stages reads, with `none` behind its end. -/
-private theorem stage_looked {l : Slice (Option image.CollectiveStage)} {position : Usize} {o : Option image.CollectiveStage}
+theorem stage_looked {l : Slice (Option image.CollectiveStage)} {position : Usize} {o : Option image.CollectiveStage}
     (run : stage_index.ProbedTable0OptionCollectiveStage.stage ⟨l⟩ position = ok o) : l.val[position.val]?.join = o := by
   unfold stage_index.ProbedTable0OptionCollectiveStage.stage stage_index.stage_at at run
   dsimp only at run
