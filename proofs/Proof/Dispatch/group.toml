@@ -992,6 +992,7 @@ results = [
   "DispatchProof.HostArm.counted_stage",
   "DispatchProof.HostArm.ready_first",
   "DispatchProof.HostArm.Openings.exhausted",
+  "DispatchProof.HostArm.receiver_named",
   "DispatchProof.Assembly.switch_arrival",
   "DispatchProof.SwitchArrive.remote_took",
   "DispatchProof.SwitchArrive.remote_arm",

@@ -175,7 +175,8 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
         exact old j g t0 k at' was (eq.trans off) is
       table := table
       indexed := fun _ => counted_indexed counts'
-      timers := rfl }
+      timers := rfl
+      heard := counted_heard counts' }
   have sound1 : Sound (boardOf s1 i1 causes) := (sound host slot).kept K (keys keyed_none)
   let z : Rust := { x with hosts := hs, packets := ps }
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
@@ -503,11 +504,15 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
       table := by
         simp only [othersOf, N, R, row, slot', T.slot, Option.map_some]
         exact congrArg some T.keeps.table
-      indexed := fun _ joins old v is => by
-        have now : (othersOf N.rest).views = some c.index.stage_views := by
-          simp only [othersOf, N, row, slot', Option.map_some]
-        obtain rfl := Option.some.inj (now.symm.trans is)
-        exact T.keeps.indexed joins (old _ (by simp only [othersOf, R, row, T.slot, Option.map_some]; rfl))
+      indexed :=
+        ⟨fun _ joins old v is => by
+            have now : (othersOf N.rest).views = some c.index.stage_views := by
+              simp only [othersOf, N, row, slot', Option.map_some]
+            obtain rfl := Option.some.inj (now.symm.trans is)
+            exact T.keeps.indexed joins (old _ (by simp only [othersOf, R, row, T.slot, Option.map_some]; rfl)),
+          by
+            simp only [othersOf, N, R, row, slot', T.slot, Option.map_some]
+            exact congrArg some T.keeps.heard⟩
       received := fun all => all
       replies := rfl }
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := none) (timer := none)
