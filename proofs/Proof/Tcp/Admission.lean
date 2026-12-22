@@ -28,7 +28,7 @@ theorem consistent (s : image.TcpGenerator) (f : image.GeneratorFeedbackState) :
   · exact ⟨false, by simp [UScalar.le_equiv, le], by simp [le]⟩
 
 def Pristine (g : Generator) (s : image.TcpGenerator) : Prop :=
-  g.packets_emitted = 0#u64 ∧ g.bytes_emitted = 0#u64 ∧
+  g.next_emission.status = .Blocked ∧ g.packets_emitted = 0#u64 ∧ g.bytes_emitted = 0#u64 ∧
   s.next_sequence = 0#u64 ∧ s.highest_ack = 0#u64 ∧ s.bytes_in_flight = 0#u64 ∧
   s.duplicate_acks = 0#u64 ∧ s.recovery_high_sequence = 0#u64 ∧ s.last_attempt = 0#u64 ∧
   s.timer_generation = 0#u64 ∧ s.active_timer = none ∧
@@ -48,13 +48,16 @@ theorem unreleased (g : Generator) (s : image.TcpGenerator) (a : validate.Preloa
     · rename_i h; simp [h]
   have ok_ne : (.Ok () : Answer) ≠ .Err .SendingState := by intro h; cases h
   have ack_ne : (.Err .PendingAck : Answer) ≠ .Err .SendingState := by intro h; cases h
-  simp only [validate.tcp.unreleased, SourceProof.ne_payload, bind_ok, bne_iff_ne,
+  simp only [validate.tcp.unreleased, SourceProof.ne_status, SourceProof.ne_payload, bind_ok, bne_iff_ne,
     decide_eq_true_eq, core.option.Option.is_some, Pristine]
   simp only [pull]
   refine ⟨_, rfl, ?_⟩
   simp only [skip _ _ _ ok_ne, skip _ _ _ ack_ne, not_ne_iff, Option.isSome_iff_ne_none,
     and_assoc]
-  by_cases a0 : a.total = 0#u64 <;> simp [a0]
+  have blocked : SourceProof.status g.next_emission.status = SourceProof.status .Blocked ↔
+      g.next_emission.status = .Blocked := by
+    cases g.next_emission.status <;> simp [SourceProof.status]
+  by_cases a0 : a.total = 0#u64 <;> simp [a0, blocked]
 
 theorem scheduled_eq (s : image.GeneratorStatus) :
     image.GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus.eq s .Scheduled = ok (scheduled s) := by

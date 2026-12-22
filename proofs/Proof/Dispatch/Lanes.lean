@@ -1,3 +1,4 @@
+import Proof.Dispatch.SenderChecks
 import Proof.Dispatch.Ways
 
 /-! # The arrivals of an image outside the network, and its inputs
@@ -7,8 +8,10 @@ course. A stage notice goes from the source of its flow to the target, and a PFC
 credit frame to the LP that sends on the controlled link. A pending timer carries a
 token, or an unmarked packet for later: plain data or a notice.
 
-`Lanes` and `Claims` are facts of an image that the validator accepted. The text of
-`validate_events` and `validate_generators` checks them, and it is not extracted. -/
+`Lanes` and `Claims` are facts of an image that the validator accepted. For the inputs, the
+notices and the packets of stage timers they are the returns of `validate::senders::input`,
+`notice`, `compute_token` and `stage_notice`. That `validate_events` and
+`validate_generators` call these for each packet is not extracted. -/
 
 namespace DispatchProof.Start
 
@@ -24,10 +27,10 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c : Caches}
     `frames` about a PFC or credit frame, whose controlled link leaves the target. -/
 structure Lanes (im : Image) : Prop where
   inputs : ∀ e ∈ im.initial_events.val, e.kind = .PacketArrival → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
-    ∃ f ∈ im.flows.val, f.id = q.flow ∧ kindOf q.kind = .data ∧ e.target = f.source
+    ∃ f ∈ im.flows.val, f.id = q.flow ∧ validate.senders.input q f.source e.target = ok true
   notices : ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
-    q.kind = .StageNotify → ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = f.target ∧
-      validate.channel.off_fabric f = ok true
+    q.kind = .StageNotify → ∃ f ∈ im.flows.val, f.id = q.flow ∧ validate.channel.off_fabric f = ok true ∧
+      ∃ origin, validate.senders.notice f origin e.target = ok true
   frames : ∀ e ∈ im.initial_events.val, Brings e → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
     ∀ h, kindOf q.kind = .pfc h → ∃ (egress : event.LinkId) (l : image.LinkDescriptor),
       egress.val = h.controlledLink ∧ linkOf im egress = some l ∧ l.source = e.target
@@ -60,8 +63,9 @@ theorem Lanes.course (lanes : Lanes im) (ids : (im.flows.val.map (·.id.val)).No
     rw [← source]
     exact Wiring.frame (by simpa [slice_val] using dense) (kind.trans k) link found
   | stageNotify =>
-    obtain ⟨f, mf, flow, ends, apart⟩ := lanes.notices e me comes q mem id (by
+    obtain ⟨f, mf, flow, apart, _, check⟩ := lanes.notices e me comes q mem id (by
       cases raw : q.kind <;> simp_all [kindOf])
+    have ends := (Check.notice check).2
     have next := Wiring.notice (via := via) (by simpa [slice_val] using ids) (by simpa [slice_val] using mf)
       (by rw [h.packets q inside]; exact (congrArg UScalar.val flow).symm) (kind.trans k) (flow_apart apart)
     rw [ends]
@@ -80,7 +84,8 @@ theorem Lanes.begins (lanes : Lanes im) {A X Y : Type} {d : Driver A X Y} {t : T
   have raw : e.kind = .PacketArrival := by
     change EventProof.kind e.kind = _ at kind
     cases k : e.kind <;> simp_all [EventProof.kind]
-  obtain ⟨q, mq, id, f, mf, flow, data, source⟩ := lanes.inputs e me raw
+  obtain ⟨q, mq, id, f, mf, flow, check⟩ := lanes.inputs e me raw
+  obtain ⟨data, source⟩ := Check.input check
   change (net.packetIdentity e.payload.val).kind = .data ∧
     (Wiring.courseOf net im via e.payload.val).head? = some e.target.val
   rw [← id]
@@ -93,11 +98,24 @@ theorem Lanes.begins (lanes : Lanes im) {A X Y : Type} {d : Driver A X Y} {t : T
 
 /-! ## The packets of pending timers -/
 
-/-- **What a pending timer carries**: a packet of the image, which is a token, or unmarked
-    and plain data or a notice. -/
+/-- **What a pending timer carries**: a packet of the image, which is a token of a queue pair,
+    of a compute stage or of a notice. -/
 def Claims (im : Image) : Prop :=
   ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
-    (kindOf q.kind = .rocePacingTimer ∨ q.ecn_marked = false ∧ (q.kind = .Data ∨ q.kind = .StageNotify))
+    (kindOf q.kind = .rocePacingTimer ∨ validate.senders.compute_token q q.flow = ok true ∨
+      ∃ chunk, validate.senders.stage_notice q q.flow chunk = ok true)
+
+/-- The packet of a pending timer is a token, or unmarked and plain data or a notice. -/
+theorem Claims.packet (claims : Claims im) : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer →
+    ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
+      (kindOf q.kind = .rocePacingTimer ∨ q.ecn_marked = false ∧ (q.kind = .Data ∨ q.kind = .StageNotify)) := by
+  intro e me kind
+  obtain ⟨q, mem, id, token | check | ⟨_, check⟩⟩ := claims e me kind
+  · exact ⟨q, mem, id, .inl token⟩
+  · obtain ⟨_, data, plain⟩ := Check.token check
+    exact ⟨q, mem, id, .inr ⟨plain, .inl data⟩⟩
+  · obtain ⟨_, notice, plain⟩ := Check.stageNotice check
+    exact ⟨q, mem, id, .inr ⟨plain, .inr notice⟩⟩
 
 /-- The packet of a pending timer is stored. -/
 theorem carried_stored {q : Packet} (mem : q ∈ im.initial_packets.val)
@@ -117,7 +135,7 @@ theorem booked_packet {b : Event} (mem : b ∈ net.initialEvents) (books : Books
   rw [h.events] at mem
   obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
   have raw := timer.mp kind
-  obtain ⟨q, mq, id, token | ⟨clean, plain⟩⟩ := claims e me raw
+  obtain ⟨q, mq, id, token | ⟨clean, plain⟩⟩ := claims.packet e me raw
   · change Deferred (net.packetIdentity e.payload.val).kind at deferred
     rw [← id, h.packets q (carried_stored mq (.inl token))] at deferred
     change Deferred (kindOf q.kind) at deferred
@@ -131,7 +149,7 @@ theorem Imports.paces : ∀ b ∈ net.initialEvents, b.kind = .pacingTimer →
   intro b mem kind
   rw [h.events] at mem
   obtain ⟨e, me, rfl⟩ := List.mem_map.mp mem
-  obtain ⟨q, mq, id, is⟩ := claims e me (timer.mp kind)
+  obtain ⟨q, mq, id, is⟩ := claims.packet e me (timer.mp kind)
   change (net.packetIdentity e.payload.val).kind = _ ∨ Deferred (net.packetIdentity e.payload.val).kind
   rw [← id, h.packets q (carried_stored mq (is.imp_right (·.2)))]
   exact is.imp (fun token => token) fun ⟨_, plain⟩ => by
