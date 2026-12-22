@@ -11,7 +11,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (linkOf pathVia via_link decodes Paths Wired Listed pathsOf service_sent remarked kindOf senders)
+open HostArm (linkOf pathVia via_link decodes Paths Known Wired Listed pathsOf service_sent remarked kindOf senders)
 
 /-- The host rows of the arms: `HostArm.lean`'s. -/
 abbrev H := HostArm.Kept
@@ -297,7 +297,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     (starts : Starts policy good)
     (frames : Frames image net course fits policy good)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (wired : Wired image net (pathsOf fix.chosen) course)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity))
     (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) policy other)) reached)
@@ -519,11 +519,12 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       have moves : Moves image (counters payloads) course before mid (project fix.marks a) r := by
         refine ⟨travels, fun p waits unused => absurd (List.mem_append_left _ (old p waits)) (unused.1 mid mem),
           fun c inside came unused => ?_, fun c inside timer => absurd timer.1 (body.untimed c inside),
-          keeps.starts, grows, keeps.copies, on, issued, on', issued'⟩
+          keeps.starts,
+          fun c inside came => absurd came (body.sourceless c inside), grows, keeps.copies, on, issued, on', issued'⟩
         rcases body.origins c.payload (.inr ⟨c, inside, came, rfl⟩) with here | ⟨f, is, _, eq⟩
         · exact absurd (List.mem_append_left _ here) (unused.1 mid mem)
         · obtain ⟨mod, div⟩ := numbered (joins f is).1
-          rw [← eq]; exact unissued mod div.ge
+          rw [← eq]; exact .inl (unissued mod div.ge)
       have quiet : HostArm.Quiet x shown := .of_hosts M.hosts (HostArm.switches_kept (.inr ⟨_, _, M.new⟩)) M.calm
       have still := run.still trace
       have stores : Stores image (reads SPRAY net fits payloads) x shown before mid (project fix.marks a) r :=
@@ -556,9 +557,10 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             intro p
             by_cases new : Added policy x shown n a R p
             · obtain ⟨mod, div⟩ := numbered new
-              exact .inr (.inr (.inr (issued.fresh (unissued mod div.ge))))
+              exact .inr (.inr (.inr (.inl (unissued mod div.ge))))
             · exact .inl (T.content new)
-          sends := alive }
+          sends := alive
+          carries := fun c inside timer => absurd timer.1 (body.untimed c inside) }
       rw [rest']
       refine ⟨stateN.range range, real', ?_, ?_, on', ?_, issued', lining.step lined',
         stays body (started.trans counter) batch marked
@@ -628,7 +630,11 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     obtain rfl := chose choice
     obtain ⟨egress, linked, onward⟩ := way_link path
     rw [onNet] at linked onward
-    obtain ⟨peer, forwards, channel⟩ := wired.onward agrees onward (by rw [here]; exact lane)
+    obtain ⟨peer, forwards, channel⟩ := wired.onward agrees onward (by
+      rw [here]
+      exact ⟨_, run.known trace _ _ (by
+        change (packets x payload.val).map _ = _
+        rw [stored]; rfl)⟩) (by rw [here]; exact lane)
     have ours : link.source = a.target := source.trans here'
     have routed : Routed image v :=
       { source := ours, declared := wired.link _ _ linked, peer := peer

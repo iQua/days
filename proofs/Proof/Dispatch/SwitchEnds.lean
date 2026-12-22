@@ -80,7 +80,7 @@ theorem ended {image : SimulationImage (family (Role H))} {course : Course} {fit
   have old := row_at (sentBits := fix.sent) (hosts := hosts) at'
   obtain rfl := Option.some.inj (old.symm.trans faces.old)
   have M := moved_of (sentBits := fix.sent) (hosts := hosts) at' states (fun i _ => by rw [bytes]) orders (by rw [one']; rfl)
-    single hosts' segments timers whole net spray ⟨flag, segments⟩ fun p => by
+    single hosts' segments timers whole net spray ⟨flag, segments, congrArg _ hosts'⟩ fun p => by
       rw [one', one, port]; simp only [List.head?_cons, Option.bind_some, records]
   have kept : (row fix.sent y.switch_queue_bytes y.switch_pfc_orders y.image slot s').rest =
       { (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest with

@@ -364,7 +364,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
 theorem roce_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
-    (rooms : Rooms) (bounded : Bounded net fits) (receives : ReceivesAtEdges)
+    (bounded : Bounded net fits) (receives : ReceivesAtEdges)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (sized : ∀ {x y s n a old out}, reached x s →
       Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x y s n .HostRemoteArrival a old out →
@@ -415,8 +415,7 @@ theorem roce_data
         have called : r0.flow = e.descriptor.flow := Result.ok_injective called
         have before := all r0 (List.mem_of_getElem? at')
         have packet : Edged net e.descriptor.flow (header.psn.val + e.descriptor.size_bytes.val) :=
-          bounded _ (run.fits there a.payload.val (factsOf e.descriptor)
-            (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)) _ (by simp [factsOf, edgeOf, data])
+          edged_here run bounded there stored (by simp [factsOf, edgeOf, data])
         intro h host' g sender same size' total' here'
         rw [flow] at same
         exact edges _ _ (before h host' g sender same _ _ here') (packet h host' g sender (same.trans called) _ _ here')
@@ -445,7 +444,7 @@ theorem roce_data
     obtain ⟨id, counter⟩ := shape
     obtain ⟨taken, mark, kind', flow⟩ := reply_made made
     have M : Made x a e.descriptor t s₁ reply := ⟨by rw [taken, id, nodes, own], counter, mark, kind', flow⟩
-    exact answered (SPRAY := SPRAY) rooms owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
+    exact answered (SPRAY := SPRAY) owned ids distinct listed returns sized run given buf held rest' sync wf live mem owner rfl
       role ran' own call real.whole T tail empty other target here named M ⟨rfl, rfl, rfl, rfl⟩ hears rfl does
 
 end

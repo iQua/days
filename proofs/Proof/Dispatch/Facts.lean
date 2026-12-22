@@ -1,5 +1,6 @@
 import Proof.Dispatch.HostState
 import Proof.Dispatch.InRun
+import Proof.Tcp.HostBase
 
 /-! # What the arms read from a Rust state for the facts of the run
 
@@ -129,12 +130,13 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 /-! ### What a call keeps of the senders -/
 
 /-- The transport of a sender, with the packet of its timers, the size of its packets
-    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. -/
+    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. `dctcp`
+    is the congestion control that the flow selects. -/
 inductive Transport where
   | constant (size : U64)
   | rate (size total : U64)
   | dcqcn (size total : U64)
-  | tcp (mss total : U64)
+  | tcp (dctcp : Bool) (mss total : U64)
   | roce (token : event.PayloadId) (mtu total : U64)
   | hpcc (token : event.PayloadId) (mtu wire total : U64)
   | swift (token : event.PayloadId) (mtu total : U64)
@@ -145,7 +147,7 @@ def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
     | .Constant c => .constant c.packet_size_bytes
     | .Rate r => .rate r.packet_size_bytes r.total_bytes
     | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
-    | .Tcp t => .tcp t.mss_bytes t.total_bytes
+    | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
     | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
     | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes
     | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes)
@@ -221,7 +223,8 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   all : done → total ≤ acked
 
 /-- **The counters of one sender.** A RoCE sender with a selective record counts
-    packets there. The others start each packet at a packet boundary. -/
+    packets there. The others start each packet at a packet boundary. A RoCE or HPCC
+    sender that is done sends nothing, because it never goes below `snd_una`. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
   | .Constant _ => True
@@ -230,17 +233,18 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
   | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
       g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
       0 < t.rto_ns.val ∧
-      ∀ timer, t.active_timer = some timer → t.highest_ack.val < t.next_sequence.val ∧ 0 < timer.rto_ns.val
+      (∀ timer, t.active_timer = some timer → t.highest_ack.val < t.next_sequence.val ∧ 0 < timer.rto_ns.val) ∧
+      TcpProof.Host.Valid t
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val ∧
           Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.snd_una.val ∧
-          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val) ∧
+          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val ∧ r.snd_una.val ≤ r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
           Counts (Idle g) s.high_ord.val s.una_ord.val total.val
   | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
       Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
-      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val ∧ q.snd_una.val ≤ q.next_psn.val
   | .Swift q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧
       Edge q.mtu_bytes.val q.total_bytes.val q.snd_una.val ∧ Edge q.mtu_bytes.val q.total_bytes.val q.next_psn.val
 
@@ -268,6 +272,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   switches : x.switch_states.val.length = net.switch_states.val.length
   /-- The table of sent TCP segments is in the order of the flows. -/
   ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
+  form : Swiftless net → tabled x.hosts = true
 
 /-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
@@ -389,6 +394,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     (still : Still net x) (same : y.image = x.image) (paths : KeepsPaths x y)
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
+    (form : tabled y.hosts = tabled x.hosts)
     (switches : y.switch_states.val.length = x.switch_states.val.length)
     (ledger : y.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)) : Still net y where
   image := same.trans still.image
@@ -418,6 +424,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   ledger := ledger
+  form none := form.trans (still.form none)
 
 /-- **A call that changes no sender keeps `Still`.** -/
 theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still net x) (same : y.image = x.image)
@@ -434,6 +441,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   ledger := quiet.calm.ledger ▸ still.ledger
+  form none := quiet.calm.form.trans (still.form none)
 
 /-- Without the flag no host has a selective record. -/
 theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net x)
@@ -609,9 +617,14 @@ theorem content_waits {S : Storage Rust (Role H)} (real : Real S x) {k : NodeKin
     exact real.idle p e stored (by simpa using ended) k R row waits
   simp [content, stored, live]
 
+/-- A packet of the image. It ends at a packet boundary. -/
+def Given (net : RustTime.image.SimulationImage) (t : Facts) : Prop :=
+  (∃ q ∈ net.initial_packets.val, factsOf q = t) ∧ ∀ n, t.edge = some n → Edged net t.flow n
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
-    `fits` is the condition on the size of a new packet, which the validator's
-    channel check needs. -/
+    Each packet of the image ends at a packet boundary. `fits` is the condition on
+    a new packet. Its size is for the validator's channel check, which takes the
+    packets of the image with the sizes that they have. -/
 def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts → Prop)
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts (Option Hops) (Option spray.DecodedPath) where
@@ -620,6 +633,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
   identity y p := (packets y p).map fun e => factsOf e.descriptor
   queued t := t.travels
+  given := Given net
   fits := fits
   chosen := chosenPath SPRAY
   stored {x p} chosen := by
@@ -629,6 +643,10 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   record := held
   blank := none
   content := content
+  bare u := u.2.ecn_marked = false
+  present {x p c} at' := by
+    obtain ⟨e, stored, _⟩ := Option.bind_eq_some_iff.mp at'
+    simp [stored]
   shows {x p c} at' := by
     obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp at'
     split at is <;> cases is
@@ -707,8 +725,9 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
       m = n ∧ (p ∈ r.nextState.wireCopies ∨ Arrives e ∧ e.payload = p) ∨
       ∃ c ∈ r.children, Arrives c ∧ c.payload = p ∧ c.target = m.id)
     (shows : ∀ p, content y p = content x p ∨ p ∈ (s.localState n).serviceQueue ∨
-      Arrives e ∧ e.payload = p ∨ Unused image s p)
-    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none) :
+      Arrives e ∧ e.payload = p ∨ ¬Below image (counters payloads) s p ∨ Books image e ∧ e.payload = p)
+    (sends : ∀ c ∈ r.children, Arrives c → content y c.payload ≠ none)
+    (untimed : ∀ c ∈ r.children, ¬Books image c) :
     Stores image (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
@@ -725,5 +744,6 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
   records := records
   content := shows
   sends := sends
+  carries c inside books := absurd books (untimed c inside)
 
 end DispatchProof.SwitchArm

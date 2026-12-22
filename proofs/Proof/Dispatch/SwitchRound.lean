@@ -616,11 +616,11 @@ theorem round_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
     (turning : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Turning r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue) (roomy : ControlFrame.Roomy x)
+      r.queue.Nodup ∧ Named x r.queue)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts rounds x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
-    simpa only [erase, creditOf_unrecorded] using (turning r here _ queues).2.1) ?_ roomy run
+    simpa only [erase, creditOf_unrecorded] using (turning r here _ queues).2.1) ?_ run
   intro port s q served y at' lone home zero _ held run
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]

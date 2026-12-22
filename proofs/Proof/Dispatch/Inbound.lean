@@ -18,17 +18,14 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 
 /-- `y` is `x` with the host at `slot` changed to `h`. -/
 def Rehomed (x y : Rust) (slot : Nat) (h : image.HostState) : Prop :=
-  ∃ hs, y = { x with hosts := hs } ∧ indices hs = indices x.hosts ∧ states hs = (states x.hosts).set slot h
+  ∃ hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧ states hs = (states x.hosts).set slot h
 
 /-- Writing back an entry keeps all others, and an unchanged index keeps the indices. -/
 theorem rehomed {x : Rust} {slot : Usize} {at' : Nat} {s : image.HostState} {i : stage_index.HostStageSlot}
     {back : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore}
     (E : Entered x.hosts slot s i back) (same : slot.val = at') (h : image.HostState) :
     Rehomed x { x with hosts := back (some (h, i)) } at' h := by
-  refine ⟨_, rfl, ?_, same ▸ E.stored h i⟩
-  rw [E.indexed]
-  obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp E.index
-  exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  exact ⟨_, rfl, E.kept h, same ▸ E.stored h i⟩
 
 /-- **The borrow of a host's port.** -/
 theorem port_lent {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPort × U64}

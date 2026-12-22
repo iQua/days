@@ -9,7 +9,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
-open HostArm (linkOf flowOf Paths decodes kindOf Wired Listed pathsOf target_via begun)
+open HostArm (linkOf flowOf Paths decodes kindOf Known Wired Listed pathsOf target_via begun)
 open ControlFrame (result nodes sentOver returnOf creditPacket delivered_return)
 
 /-! ## The publication -/
@@ -19,7 +19,7 @@ open ControlFrame (result nodes sentOver returnOf creditPacket delivered_return)
 theorem published_return {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.CreditReturnPlan}
     {suffix : scalar.pfc.egress.Suffix} {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
     (read : x.switch_states.val[slot.val]? = some s)
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (room : StoreProof.storeRoom x.packets)
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.switch.TransitionState.emit_credit_return x slot parent plan suffix before =
       ok (.Ok (), y, out)) :
     Published x y slot.val parent suffix before out s (returnOf x.image plan parent s.next_origin_seq) := by
@@ -41,7 +41,7 @@ theorem published_return {x y : Rust} {slot : Usize} {parent : event.Event} {pla
     exact ⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, write _⟩
   | some plan =>
     obtain ⟨frame, cursor, mid, spoke, wrote, emit, free, kept, table⟩ :=
-      delivered_return (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store (fun _ _ => room)
+      delivered_return (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store
         publish
     have spoke' : returnOf x.image (some plan) parent s.next_origin_seq =
         some (frame, creditPacket plan frame.event.payload) := by
@@ -110,7 +110,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     (good : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Credited image net r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
-    (roomy : ControlFrame.Roomy x) (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
+    (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (credited via) x y node parent before out node.state_slot.val R N := by
   unfold step at run
@@ -164,7 +164,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     subst after
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl quiet⟩
+      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl quiet⟩
     rw [shape]
     simp [row, lone, one, erase]
   unfold scalar.switch.TransitionState.switch_credit_tx_ready at run
@@ -491,7 +491,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
           scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
           queue := left', in_service := some payload, tx_ready_pending := false })
         (plan := fun first => returnOf x.image plan parent first) (target := target)
-        real at' lone free link' unique roomy ?_ ?_ ?_ ?_ ⟨summary, observations, departures, mechanism, rfl⟩ linked source
+        real at' lone free link' unique ?_ ?_ ?_ ?_ ⟨summary, observations, departures, mechanism, rfl⟩ linked source
         arrives departs ?_⟩
       · exact {
           at' := waits
@@ -517,8 +517,8 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
         rw [this]; rfl
       · intro first
         simp only [credited, settles, Option.bind_some]; rfl
-      · intro s' at2 inv' room'
-        exact published_return at2 inv' room' publish
+      · intro s' at2 inv'
+        exact published_return at2 inv' publish
 
 /-! ## Every port -/
 
@@ -574,21 +574,21 @@ theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
     (lines : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue))
-    (roomy : ControlFrame.Roomy x) (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
+    (moded : x.spray.isSome = SPRAY) (owner : node.id = parent.target)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (switched via) x y node parent before out node.state_slot.val R N := by
   by_cases credit : ∃ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r ∧ onCredit r.rest = true
   · obtain ⟨r, slot, is⟩ := credit
     obtain ⟨R, N, T⟩ := credited_took (image := image) (net := net) (via := via) real (fun r' at' => by
       obtain rfl := Option.some.inj (slot.symm.trans at')
-      exact (good _ (List.mem_of_getElem? slot)).credited is) single roomy moded owner run
+      exact (good _ (List.mem_of_getElem? slot)).credited is) single moded owner run
     obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
     obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := credited via) (no := controlled via) is
     exact ⟨_, N, T.policy pick.symm start.symm sends.symm⟩
   · have none' : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → onCredit r.rest = false :=
       fun r at' => by simpa using fun is => credit ⟨r, at', is⟩
     obtain ⟨R, N, T⟩ := controlled_took (image := image) (net := net) (via := via) real
-      (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines roomy run
+      (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines run
     obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := credited via) (no := controlled via) (none' R T.moved.old)
     exact ⟨R, N, T.policy pick.symm start.symm sends.symm⟩
 
@@ -604,12 +604,11 @@ theorem switched_arm {A Y : Type} {d : Driver A Rust Y}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxReady (step false SPRAY))
-    (wired : Wired image net (pathsOf fix.chosen) course) (listed : Listed image fix.identity)
+    (wired : Wired image net (pathsOf fix.chosen) course (Known fix.identity)) (listed : Listed image fix.identity)
     (controls : Controls image net course fits)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (switchPort (pathsOf fix.chosen) (switched (pathsOf fix.chosen)) other)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((storage fix.sent hosts).rows x k).length = (image.stateArena k).length)
-    (roomy : ∀ {x s}, reached x s → ControlFrame.Roomy x)
     (moded : ∀ {x s}, reached x s → x.spray.isSome = SPRAY)
     (buf : TimerBuffer d (view (storage fix.sent hosts) image
       (Inv fix.sent image hosts (Linked image net) course payloads reached)))
@@ -621,7 +620,7 @@ theorem switched_arm {A Y : Type} {d : Driver A Rust Y}
   ⟨Serves.protocol ids oracle,
     ready_handles agree owned ids distinct routes
       (fun real good here owner single run => switched_took real good (fun r at' => (single r at').1)
-        (fun r at' => (single r at').2) (roomy here.choose_spec) (moded here.choose_spec) owner run)
+        (fun r at' => (single r at').2) (moded here.choose_spec) owner run)
       (switched_starts _) (switched_frames controls) filled wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady

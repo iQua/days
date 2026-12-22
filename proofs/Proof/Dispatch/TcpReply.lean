@@ -70,6 +70,37 @@ theorem tcp_acknowledges {SPRAY : Bool} {x w y : Rust} {node : image.NodeDescrip
   rw [after, does.row]
   exact step
 
+/-- **The row, the event and the packet fix the step.** -/
+theorem Acknowledges.once {brings : Raw → image.PacketDescriptor → Prop}
+    (single : ∀ a p q, brings a p → brings a q → p = q) {input : RoleState (family (Role Kept)) .host} {a : Raw}
+    {plan plan' : Plan Kept} {timer timer' : Option ArmedTimer} (one : Acknowledges brings input a plan timer)
+    (two : Acknowledges brings input a plan' timer') : plan = plan' ∧ timer = timer' := by
+  cases one with
+  | takes brought kind route index first receiver receives many minted counts =>
+  cases two with
+  | takes brought' kind' route' index' first' receiver' receives' many' minted' counts' =>
+  obtain rfl := single _ _ _ brought brought'
+  have e := kind.symm.trans kind'
+  simp only [image.PacketKind.TcpData.injEq] at e
+  subst e
+  have e := same (route.symm.trans route')
+  simp only [core.result.Result.Ok.injEq] at e
+  subst e
+  obtain rfl := Option.some.inj (index.symm.trans index')
+  have e := same (first.symm.trans first')
+  simp only [Prod.mk.injEq, Option.some.injEq, and_true] at e
+  subst e
+  obtain rfl := Option.some.inj (receiver.symm.trans receiver')
+  have e := same (receives.symm.trans receives')
+  simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
+  obtain ⟨rfl, rfl⟩ := e
+  obtain rfl := UScalar.eq_of_val_eq (many.trans many'.symm)
+  obtain rfl := Option.some.inj (same (minted.symm.trans minted'))
+  obtain rfl := UScalar.eq_of_val_eq (counts.1.trans counts'.1.symm)
+  obtain rfl := UScalar.eq_of_val_eq (counts.2.1.trans counts'.2.1.symm)
+  obtain rfl := UScalar.eq_of_val_eq (counts.2.2.trans counts'.2.2.symm)
+  exact ⟨rfl, rfl⟩
+
 /-- **The step is the receiver of the TCP specification.** The segment is merged into the
     receiver's bytes, and the answer is the cumulative acknowledgment of the specification, with
     its CE echo under DCTCP. The premises are about the receiver before the call and the segment:

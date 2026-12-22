@@ -445,8 +445,6 @@ theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : eve
     ∃ w next, scalar.host.TransitionState.constant_departure x node parent packet position before =
         ok (.Ok next, w, out) ∧
       (Inv w.packets →
-        (∀ p, next = some p → StoreProof.storeView w.packets p.1.id.val = none →
-          StoreProof.storeRoom w.packets) →
         (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
         match next with
         | none => entries y = entries w
@@ -472,16 +470,16 @@ theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : eve
   cases next with
   | none =>
     cases same run
-    refine ⟨w, none, leave, fun inv _ => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
+    refine ⟨w, none, leave, fun inv => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
     simp only [entries, still]
   | some p =>
     obtain ⟨d, time⟩ := p
     dsimp only at run
     obtain ⟨⟨r2, z'⟩, enter, run⟩ := bound run
     cases same run
-    refine ⟨w, some (d, time), leave, fun inv room => ?_⟩
+    refine ⟨w, some (d, time), leave, fun inv => ?_⟩
     obtain ⟨absent, ⟨ps, rfl⟩, inv', after⟩ :=
-      entered (still ▸ inv) (still ▸ room _ rfl) enter
+      entered (still ▸ inv) enter
     have same' : entries z = entries w := by simp only [entries, still]
     rw [same'] at absent after
     refine ⟨⟨ps, ?_⟩, inv', absent, after⟩

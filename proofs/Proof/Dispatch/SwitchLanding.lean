@@ -534,7 +534,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         intro p
         by_cases new : ∃ c ∈ l.rows, Arrives c.wire ∧ c.wire.payload = p
         · obtain ⟨c, there, goes, rfl⟩ := new
-          exact .inr (.inr (.inr (issued.fresh (unissued c there goes))))
+          exact .inr (.inr (.inr (.inl (unissued c there goes))))
         by_cases eq : p = a.payload.val
         · exact .inr (.inr (.inl ⟨came, eq.symm⟩))
         · refine .inl ?_
@@ -546,7 +546,10 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         obtain ⟨c, there, rfl⟩ := List.mem_map.mp inside
         obtain ⟨d, _, _, now⟩ := control c there goes
         change content shown c.wire.payload ≠ none
-        simp [content, now] }
+        simp [content, now]
+      carries := fun c inside timer => by
+        have := timer.1
+        rcases body.untimed inside with k | k <;> rw [k] at this <;> cases this }
   refine ⟨seq, l.rows, none, result, ⟨⟨p, R.queue, R.busy, bits, l, body⟩, start, grown, marked', ?_, ?_, ?_, ?_⟩⟩
   · rw [held]
     change shown.superseded_timers.val = x.superseded_timers.val ++ []

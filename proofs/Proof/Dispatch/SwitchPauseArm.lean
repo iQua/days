@@ -560,13 +560,13 @@ theorem open_took {SPRAY : Bool} {via : Paths} {x y : Rust} {node : RustTime.ima
       r.queue.Nodup ∧ Named x r.queue)
     (lined : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
-    (roomy : ControlFrame.Roomy x) (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
+    (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts (openHeads via) x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
     obtain ⟨⟨p, is⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
     change creditOf (erase q).pfc = none
-    rw [is]; rfl) ?_ roomy run
+    rw [is]; rfl) ?_ run
   intro port s q served y at' lone home zero egress held run
   have old := home ▸ row_at (sentBits := sentBits) (hosts := hosts) at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =

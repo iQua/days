@@ -4,8 +4,7 @@ import Proof.Dispatch.HostInjected
 
 `first_left` proves `Left` for `host_tcp_initial_send`: the arriving segment waits,
 the sender fills its window, the ledger records every segment, and the timer and
-the wake go out. All of it follows from the success of the call and a store with
-room. -/
+the wake go out. All of it follows from the success of the call. -/
 
 namespace DispatchProof.HostArm
 
@@ -60,8 +59,6 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     {h : image.HostState} (hostAt : t.states.val[node.state_slot.val]? = some h)
     (away : a.payload ∉ h.queue.contents) (older : Older x a h)
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
-    (room : ∀ b, Sources (hostOf (fun _ _ _ => false) x node.state_slot.val h) a e.descriptor b →
-      TcpSend.size x + b.fresh.length ≤ 2 ^ 30)
     (indexed : ∀ {q g}, SourceTick.Finds t node.state_slot.val e.descriptor.flow q → h.generators.val[q.val]? = some g →
       g.flow = e.descriptor.flow)
     {position : Usize} {header : image.TcpDataHeader}
@@ -194,22 +191,18 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
           exact ⟨some p.id, congrArg some eq⟩
     · exact ⟨none, rfl⟩
   obtain ⟨ready0, head0⟩ := some'
-  have small : TcpSend.size x + plan.packets.val.length ≤ 2 ^ 30 := room _ (source _ ready0 head0)
   -- The segments join, and the timer and the wake go out.
   let z : Rust := { x with
     packets := ps, hosts := .Table { t with states := states3 }, tcp_sent_segments := sent, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
-  have sizeZ : TcpSend.size z + plan.packets.val.length ≤ 2 ^ 30 := by
-    change StoreProof.storeSize ps + _ ≤ _
-    rw [show StoreProof.storeSize ps = StoreProof.storeSize x.packets from count']; exact small
   obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, wake, batch, wires, all⟩ :=
-    TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' sizeZ install
+    TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
     have gone : packets { x with packets := ps } p.id.val = none := absent p mem
     have ne : p.id.val ≠ a.payload.val := by intro eq; rw [eq, here] at gone; cases gone
     exact ⟨(others _ ne).symm.trans gone, ne⟩
-  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole rfl at3 inv' sizeZ
+  obtain ⟨s', h', tableY, atY, order⟩ := installs_line (x := z) (t := { t with states := states3 }) whole rfl at3 inv'
     (fun r mem p inside eq => by
       have mem : r ∈ q1.contents := mem
       rw [order1] at mem

@@ -328,36 +328,13 @@ theorem reads_of {packets : packet_store.PacketStore scalar.ResidentPacket} (inv
     rw [StoreProof.storeView_eq]
     exact StoreProof.store_get _ _ _ StoreProof.reads _ inv p
 
-/-- The number of resident packets. The store has room below `2^30`. -/
-abbrev size (x : Rust) : Nat := StoreProof.storeSize x.packets
-
-theorem room_of {x : Rust} (small : size x < 2 ^ 30) : StoreProof.storeRoom x.packets := by
-  revert small
-  unfold size
-  cases x.packets <;> simp [StoreProof.storeRoom, StoreProof.storeSize]
-
-/-- One packet enters. -/
-theorem grown {x y : Rust} {packet : image.PacketDescriptor} {time : Option U64} (inv : Inv x.packets)
-    (small : size x < 2 ^ 30)
-    (run : scalar.TransitionState.insert_packet x packet time = ok (.Ok (), y)) : size y ≤ size x + 1 := by
-  unfold scalar.TransitionState.insert_packet at run
-  obtain ⟨⟨r, ps⟩, step, run⟩ := bound run
-  cases same run
-  unfold scalar.residency.enter at step
-  obtain ⟨b, _, step⟩ := bound step
-  split at step
-  · cases same step
-  · obtain ⟨⟨o, ps'⟩, put, step⟩ := bound step
-    cases same step
-    exact StoreProof.shipped_sized.insert _ _ inv (fun _ => room_of small) _ _ put
-
 /-- **The segments of a plan leave.** They were not resident and have distinct
     ids. They wait in the host's queue, and the other packets keep their order
     of residence. Nothing else of the host changes. -/
 theorem left {node : image.NodeDescriptor} {now : U64} :
     ∀ (ps : List image.PacketDescriptor) {x y : Rust} {t : scalar.HostTables} {h : image.HostState},
       x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
-      Inv x.packets → size x + ps.length ≤ 2 ^ 30 → Leave node now x ps y →
+      Inv x.packets → Leave node now x ps y →
       ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
         q.contents.Perm (h.queue.contents ++ ps.map (·.id)) ∧
         (ps.map (·.id.val)).Nodup ∧ (∀ p ∈ ps, entries x p.id.val = none) ∧
@@ -365,7 +342,7 @@ theorem left {node : image.NodeDescriptor} {now : U64} :
   intro ps
   induction ps with
   | nil =>
-    intro x y t h whole table hostAt inv _ run
+    intro x y t h whole table hostAt inv run
     subst run
     refine ⟨h.queue, ⟨y.packets, t.states, ?_, ?_⟩, inv, by simp, by simp, by simp, rfl⟩
     · refine ⟨y.summary, y.observed_packets, y.departures, y.mechanism_transitions, ?_⟩
@@ -373,12 +350,10 @@ theorem left {node : image.NodeDescriptor} {now : U64} :
     · obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
       rw [← eq, List.set_getElem_self]
   | cons p ps more =>
-    intro x y t h whole table hostAt inv small run
-    rw [List.length_cons] at small
+    intro x y t h whole table hostAt inv run
     obtain ⟨z, send, rest⟩ := run
     obtain ⟨v, w, enter, wait, kept⟩ := segment send
-    have more_room := grown inv (by omega) enter
-    obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv (fun _ => room_of (by omega)) enter
+    obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
     obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
       enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
     subst moved
@@ -390,7 +365,7 @@ theorem left {node : image.NodeDescriptor} {now : U64} :
       more (x := { x with
           packets := packets, hosts := .Table { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-        whole rfl hostAt' inv' (by change size { x with packets := packets } + _ ≤ _; omega) rest
+        whole rfl hostAt' inv' rest
     have mid : ∀ k, StoreSpec.Map.put (entries x) p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ k =
         if k = p.id.val then some ⟨p, some now.val, ⟨0, false⟩⟩ else entries x k := fun _ => rfl
     have view : entries { x with packets := packets } =

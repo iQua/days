@@ -623,7 +623,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
             · cases found
           · exact clear R found
       obtain ⟨n, mem, aim, D⟩ := HostArm.delivered (sentBits := sentBits) (x := { x with switch_states := zs }) whole singleZ absentZ deliver
-      obtain ⟨hs, ss, rfl⟩ := D.fields
+      obtain ⟨hs, ss, rfl, _⟩ := D.fields
       refine ⟨⟨_, _, rfl⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩
       · exact D.switches.trans (rowsZ.trans (congrArg _ rowZ))
       · rcases D.others m p with same | ⟨same, kind, at'⟩

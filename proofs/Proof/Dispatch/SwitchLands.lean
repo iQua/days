@@ -453,8 +453,8 @@ theorem moves (issued : Issued image next s) (on : OnCourse image course s) (dis
     · obtain ⟨x, there, rfl, _⟩ := call.children inside
       obtain ⟨home, _, high, _⟩ := novel x there goes
       exact .inr ⟨home, high⟩⟩
-  refine ⟨travels, fun u waits unused => ?_, fun c inside goes _ => ?_, fun c inside is => ?_, keeps.starts, grows, keeps.copies,
-    on, issued, on.step distinct canonical ids member live call.owner travels, issued.step canonical ids member issues⟩
+  refine ⟨travels, fun u waits unused => ?_, fun c inside goes _ => ?_, fun c inside is => ?_, keeps.starts, fun c inside is => ?_, grows,
+    keeps.copies, on, issued, on.step distinct canonical ids member live call.owner travels, issued.step canonical ids member issues⟩
   · rcases travels.joins u waits with old | ⟨_, rfl⟩ | ⟨_, _⟩
     · exact absurd (List.mem_append_left _ old) (unused.1 n member)
     · exact absurd rfl (unused.2 _ live call.came)
@@ -463,9 +463,10 @@ theorem moves (issued : Issued image next s) (on : OnCourse image course s) (dis
       · exact absurd rfl (unused.2 _ live call.came)
       · exact absurd (by rw [call.held]; exact List.mem_append_left _ waits) (unused.1 n member)
   · obtain ⟨x, there, rfl, _⟩ := call.children inside
-    exact call.unissued member novel there goes
+    exact .inl (call.unissued member novel there goes)
   · have := is.1
     rcases call.untimed inside with k | k <;> rw [k] at this <;> cases this
+  · rcases call.untimed inside with k | k <;> rw [k] at is <;> cases is
 
 end Lands.Call
 

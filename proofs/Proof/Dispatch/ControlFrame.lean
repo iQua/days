@@ -1,4 +1,5 @@
 import Proof.Dispatch.HostArm
+import Proof.PacketStore.Shipped2
 
 /-! # The control frame that an LP sends
 
@@ -68,13 +69,6 @@ def joined (parent : Raw) (table : StoreSpec.Map (StoreSpec.Entry image.PacketDe
   | none => table
   | some (r, d) => table.put r.event.payload.val ⟨d, some parent.key.time_ns.val, ⟨0, false⟩⟩
 
-/-- One more packet fits into the store. -/
-def Roomy (x : Rust) : Prop := StoreProof.storeSize x.packets < 2 ^ 30
-
-theorem Roomy.room {ps : packet_store.PacketStore scalar.ResidentPacket} (small : StoreProof.storeSize ps < 2 ^ 30) :
-    StoreProof.storeRoom ps := by
-  cases ps <;> simp_all [StoreProof.storeRoom, StoreProof.storeSize]
-
 /-- What the call that sent `frame` did to the packet store. -/
 def Enters (before after : packet_store.PacketStore scalar.ResidentPacket) (id : event.PayloadId)
     (packet : image.PacketDescriptor) (time : U64) : Prop :=
@@ -87,7 +81,7 @@ theorem sent_over {net : image.SimulationImage} {index : U32} {count cursor next
     {parent : Raw} {ps ps' : packet_store.PacketStore scalar.ResidentPacket}
     {before out : alloc.vec.Vec Raw} {channels : Slice image.RemoteChannel} {channel : image.RemoteChannel}
     {packet : image.PacketDescriptor} (channels' : channels.val = net.channels.val) (count' : nodes net = some count)
-    (inv : Stored ps) (room : ∀ p, StoreProof.storeView ps p = none → StoreProof.storeRoom ps)
+    (inv : Stored ps)
     (named : packet.id = id)
     (read : Slice.index_usize channels (UScalar.cast .Usize index) = ok channel)
     (made : event.PayloadId.from_node_sequence parent.target count cursor = ok (some id))
@@ -106,7 +100,7 @@ theorem sent_over {net : image.SimulationImage} {index : U32} {count cursor next
     cases h : channels.val[index.val]? <;> rw [h] at read
     · simp at read
     · cases same read; rfl
-  have spec := StoreProof.shipped_enter ps inv packet (some parent.key.time_ns) packet.flow (room _)
+  have spec := StoreProof.shipped_enter_returned ps inv packet (some parent.key.time_ns) packet.flow enter
   unfold StoreSpec.enter at spec
   cases free : entries ps packet.id.val with
   | some e =>
@@ -129,7 +123,7 @@ theorem delivered {net : image.SimulationImage} {plan : scalar.PfcFramePlan} {co
     {parent : Raw} {ps ps' : packet_store.PacketStore scalar.ResidentPacket}
     {before out : alloc.vec.Vec Raw} {channels : Slice image.RemoteChannel}
     (channels' : channels.val = net.channels.val) (count' : nodes net = some count)
-    (inv : Stored ps) (room : ∀ p, StoreProof.storeView ps p = none → StoreProof.storeRoom ps)
+    (inv : Stored ps)
     (run : scalar.pfc.threshold.deliver
       packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore plan channels count
       parent cursor ps before = ok (.Ok (), next, ps', out)) :
@@ -164,7 +158,7 @@ theorem delivered {net : image.SimulationImage} {plan : scalar.PfcFramePlan} {co
   obtain ⟨⟨r, last, out'⟩, emit, run⟩ := bound run
   cases same run
   obtain ⟨frame, spoke, named, wrote, enters⟩ :=
-    sent_over (packet := pfcPacket plan id) channels' count' inv room rfl read made enter add emit
+    sent_over (packet := pfcPacket plan id) channels' count' inv rfl read made enter add emit
   exact ⟨frame, spoke, wrote, by rw [named]; exact enters⟩
 
 /-- **A credit frame that was sent**, before the rest of the call's children. -/
@@ -172,7 +166,7 @@ theorem delivered_return {net : image.SimulationImage} {plan : scalar.CreditRetu
     {parent : Raw} {ps ps' : packet_store.PacketStore scalar.ResidentPacket} {suffix : scalar.pfc.egress.Suffix}
     {before out : alloc.vec.Vec Raw} {channels : Slice image.RemoteChannel}
     (channels' : channels.val = net.channels.val) (count' : nodes net = some count)
-    (inv : Stored ps) (room : ∀ p, StoreProof.storeView ps p = none → StoreProof.storeRoom ps)
+    (inv : Stored ps)
     (run : scalar.credit.publish packet_store.PacketStoreResidentPacket.Insts.Days_executorScalarResidencyStore
       parent (some plan) suffix channels count cursor ps before = ok (.Ok (), last, ps', out)) :
     ∃ frame next mid, sentOver net plan.channel_index parent cursor = some frame ∧
@@ -214,7 +208,7 @@ theorem delivered_return {net : image.SimulationImage} {plan : scalar.CreditRetu
   obtain ⟨⟨r, last', out'⟩, rest, run⟩ := bound run
   cases same run
   obtain ⟨frame, spoke, named, wrote, enters⟩ :=
-    sent_over (packet := creditPacket plan id) channels' count' inv room rfl read made enter add emit
+    sent_over (packet := creditPacket plan id) channels' count' inv rfl read made enter add emit
   exact ⟨frame, next, mid, spoke, wrote, rest, by rw [named]; exact enters⟩
 
 end DispatchProof.ControlFrame

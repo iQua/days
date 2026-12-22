@@ -244,7 +244,7 @@ structure Repeats (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (
     ok (.Ok (), w.tcp_sent_segments)
 
 /-- The shipped calls of the plan, on the host's own state. -/
-structure Shipped (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (h : image.HostState)
+structure Shipped (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : scalar.HostTables) (h : image.HostState)
     (position : Usize) (g' : image.FlowGeneratorState) (hit : TcpProof.Host.Hit) (plan : scalar.TcpSendPlan)
     (h' : image.HostState) (choice : Retry) (nodes : U64) (g2 : image.FlowGeneratorState) : Prop where
   chooses : scalar.tcp.select ledger x.tcp_sent_segments hit.1 (some hit.2.1) = ok (.Ok choice)
@@ -253,17 +253,18 @@ structure Shipped (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (h 
     h.next_payload_seq h.sourced_packets choice false false =
       ok (.Ok plan, g2, h'.next_payload_seq, h'.sourced_packets)
   stores : h'.generators.val = (h.generators.val.set position.val g').set position.val g2
+  finds : Finds t node.state_slot.val hit.1 position
 
 /-- **A due timer repeats one segment.** -/
 theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event} {t : scalar.HostTables}
     {h : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
     {hit : TcpProof.Host.Hit} {plan : scalar.TcpSendPlan} (whole : x.local_node = none)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
-    (first : Finds t node.state_slot.val g.flow position)
+    (single : ∀ (q : Usize) k, Finds t node.state_slot.val g.flow q → h.generators.val[q.val]? = some k → q = position)
     (flying : ∀ s, g.kind = .Tcp s → Flying s g)
     (D : Due x w node a t h position g g' hit plan) :
     ∃ s h', g.kind = .Tcp s ∧ hit.1 = g.flow ∧ Repeats x w node a t h position g s plan h' ∧
-      ∃ choice nodes g2, Shipped x node a h position g' hit plan h' choice nodes g2 := by
+      ∃ choice nodes g2, Shipped x node a t h position g' hit plan h' choice nodes g2 := by
   obtain ⟨_, sender, _, shrinks, ⟨x1, transitions, generators, ⟨states, rfl, set⟩, gens, plans⟩, _⟩ := D
   obtain ⟨s, e, c, rto, kind, armedE, _, _, rfl, rfl, back, control, valid⟩ := shrinks.effect
   have A := flying s kind
@@ -279,14 +280,13 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
     rw [set, List.getElem?_set_self fits] at this
     exact (Option.some.inj this).symm
   subst eq1
+  have first : Finds t node.state_slot.val g.flow position' := finds
   have eq2 : position' = position := by
-    obtain ⟨i, index, found⟩ := finds
-    obtain ⟨i', index', found'⟩ := first
-    have index : t.indices.val[node.state_slot.val]? = some i := index
-    obtain rfl := Option.some.inj (index.symm.trans index')
-    have found : stage_index.HostStageIndex.first_generator i.index g.flow = ok (some position', i.index) := found
-    have := same (found.symm.trans found')
-    simpa using this
+    have at' : generators.val[position'.val]? = some g1 := generatorAt
+    have inside : position'.val < h.generators.val.length := by
+      have := (List.getElem?_eq_some_iff.mp at').1
+      rwa [gens, List.length_set] at this
+    exact single _ _ first (List.getElem?_eq_getElem inside)
   subst eq2
   have eq3 : g1 = { g with kind := .Tcp (expired s c rto) } := by
     have : generators.val[position'.val]? = some g1 := generatorAt
@@ -332,7 +332,7 @@ theorem Due.repeats {x w : Rust} {node : image.NodeDescriptor} {a : event.Event}
       generators := generators', next_payload_seq := cursor, sourced_packets := sourced }, kind, rfl,
     ⟨⟨c, rto, u, timer', nodes, emitted, sourced, n, ⟨e, armedE, back⟩, control, count, rfl,
     batch, valid', timer, ?_, by rw [total, one], generators', rfl⟩, length, by rw [batch.used, one], ?_, noted⟩,
-    ⟨_, nodes, _, select, count, step, ?_⟩⟩
+    ⟨_, nodes, _, select, count, step, ?_, first⟩⟩
   · rw [write]
     change generators.val.set _ _ = _
     rw [gens, List.set_set]

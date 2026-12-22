@@ -754,7 +754,7 @@ def Published (x y : Rust) (slot : Nat) (parent : event.Event) (suffix : scalar.
 theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
     {suffix : scalar.pfc.egress.Suffix} {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
     (read : x.switch_states.val[slot.val]? = some s)
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (room : StoreProof.storeRoom x.packets)
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.switch.TransitionState.publish_switch_children x slot parent plan suffix before =
       ok (.Ok (), y, out)) :
     Published x y slot.val parent suffix before out s (frameOf x.image plan parent s.next_origin_seq) := by
@@ -783,7 +783,7 @@ theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Opt
     obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
     cases same publish
     obtain ⟨frame, spoke, wrote, free, kept, table⟩ :=
-      delivered (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store (fun _ _ => room) deliver
+      delivered (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store deliver
     have spoke' : frameOf x.image (some plan) parent s.next_origin_seq =
         some (frame, pfcPacket plan frame.event.payload) := by
       simp only [frameOf, Option.bind_some, spoke, Option.map_some]
@@ -819,7 +819,7 @@ theorem started_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Po
     {arrival departure : U64} {plan : U64 → Option (Recorded × image.PacketDescriptor)}
     (real : Real (storage sentBits hosts) x) (at' : x.switch_states.val[slot]? = some s) (lone : s.queues.val = [q])
     (free : q.in_service = none) (link' : q.egress_link = some egress)
-    (unique : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue.Nodup) (roomy : Roomy x)
+    (unique : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue.Nodup)
     (F : Started SPRAY x x1 slot s q q' egress i payload e target)
     (picks : policy.pick (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest
       (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue
@@ -835,7 +835,7 @@ theorem started_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Po
     (arrives : link.arrival_time_ns parent.key.time_ns e.descriptor.size_bytes = ok (.Ok arrival))
     (departs : U64.checked_sub arrival link.propagation_ns = some departure)
     (publishes : ∀ s', x2.switch_states.val[slot]? = some s' → StoreProof.StoreInv StoreProof.payloadOf x2.packets →
-      StoreProof.storeRoom x2.packets → Published x2 y slot parent (.Service e.descriptor.id departure arrival target)
+      Published x2 y slot parent (.Service e.descriptor.id departure arrival target)
         before out s' (plan s'.next_origin_seq)) :
     ∃ N, Took sentBits SPRAY hosts policy x y node parent before out slot
       (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s) N := by
@@ -852,7 +852,7 @@ theorem started_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Po
     dsimp only at written; rw [written, List.getElem?_set_self fits]
   have origin : s'.next_origin_seq = s.next_origin_seq := by rw [shape]
   obtain ⟨mid, cursor, last, states2, ps2, prior, emit, novel, rfl, kept, joins, final⟩ :=
-    publishes s' at1 F.store (Roomy.room (by rw [show StoreProof.storeSize ps = _ from F.size]; exact roomy))
+    publishes s' at1 F.store
   obtain ⟨t, aim⟩ := targeted emit
   obtain ⟨way, choice, aim'⟩ := F.step t link linked aim
   rw [aim, F.named] at emit
@@ -871,7 +871,7 @@ theorem started_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Po
       some payload.val := by rw [queueR, List.getElem?_map, F.at']; rfl
   refine ⟨_, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
     (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
-      F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩
+      F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩
       fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.records])
     (by simp [row, lone, free]) picks waits F.fits ?_ F.stored F.named kept (sends _) novel
     (joins.trans (congrArg (fun t => joined parent t (plan s.next_origin_seq)) F.table)) source choice ?_
@@ -938,7 +938,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
             { leaving R.rest (seenIn x R.queue) i with
               queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
           ∀ first, policy.sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) served)
-    (roomy : Roomy x)
+   
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts policy x y node parent before out node.state_slot.val R N := by
   unfold step at run
@@ -987,7 +987,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨nothing, s', states, one, shape, rfl, written⟩ := effect
     cases same run
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
+      real.single rfl rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl⟩ fun _ => by rw [one, lone]; rfl) (by simp [row, lone, free]) nothing ?_ rfl rfl⟩
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>
@@ -1009,12 +1009,12 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨rfl, link, arrival, departure, linked, source, arrives, departs, rfl⟩ := launched send
     obtain ⟨⟨r, x4, sent⟩, publish, run⟩ := bound run
     cases same run
-    exact ⟨_, started_took real at' lone free link' unique roomy F picks start sends note
+    exact ⟨_, started_took real at' lone free link' unique F picks start sends note
       (by obtain ⟨_, _, _, _, _, rfl⟩ := F.frame; obtain ⟨_, _, _, _, rfl⟩ := note; exact linked) source arrives departs
-      fun s' at2 inv room => by
+      fun s' at2 inv => by
         have net : x3.image = x.image := by
           obtain ⟨_, _, _, _, _, rfl⟩ := F.frame; obtain ⟨_, _, _, _, rfl⟩ := note; rfl
-        rw [← net]; exact published at2 inv room publish⟩
+        rw [← net]; exact published at2 inv publish⟩
 
 /-- The effect at a port without PFC or credits that serves its head. -/
 theorem head_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
@@ -1022,12 +1022,12 @@ theorem head_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
     (real : Real (storage sentBits hosts) x)
     (plain : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Plain r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue) (roomy : Roomy x)
+      r.queue.Nodup ∧ Named x r.queue)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts heads x y node parent before out node.state_slot.val R N := by
   refine serve_took real single
     (fun r here q queues => by
-    simpa only [erase, creditOf_unrecorded] using (plain r here _ queues).2.1) ?_ roomy run
+    simpa only [erase, creditOf_unrecorded] using (plain r here _ queues).2.1) ?_ run
   intro port s q served y at' lone home zero _ _ run
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
