@@ -152,6 +152,8 @@ structure Rung (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (R N : 
   choices : y.spray = x.spray
   calm : Calm x y
   records : ∀ n p, HostArm.held y n p = HostArm.held x n p
+  /-- A timeout moves no packet, so it records none. -/
+  silent : ledger y = ledger x
 
 variable {x y : Rust} {slot : Nat} {a : Raw} {R N : Row Kept} {ops : List (event.EventKind × U64)}
   {seq : U64} {before out : Children}
@@ -268,7 +270,15 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   have grows : payloads (before.localState mid) ≤ payloads result.nextState := by
     rw [← written, read]
     exact Nat.le_of_eq E.ids.symm
-  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun on => by rw [role] at on; cases on⟩⟩
+  refine ⟨seq, rows, none, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun _ sees => ?_⟩⟩
+  rotate_right
+  · refine Reports.step sees wf (.of (es := []) rfl) (.silent E.silent) (fun p e' now => ?_) fun c inside is => ?_
+    · have same := congrFun E.table p
+      change (packets y p).map resident = (packets x p).map resident at same
+      rw [now] at same
+      obtain ⟨e, was, eq⟩ := Option.map_eq_some_iff.mp same.symm
+      exact .inr (.inr ⟨fun _ q mem => (by cases mem), .inl ⟨e, was, congrArg Resident.marked eq⟩⟩)
+    · rcases (child_of kinds _ inside).1 with k | k <;> rw [k] at is <;> cases is
   · rw [held]
     change y.superseded_timers.val = x.superseded_timers.val ++ []
     rw [E.timers, List.append_nil]

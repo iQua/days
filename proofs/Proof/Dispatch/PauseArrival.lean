@@ -295,6 +295,8 @@ structure Heard (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (header : i
   spray : y.spray = x.spray
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y)
+  /-- The call records nothing. -/
+  silent : Completion.ledger y = Completion.ledger x
 
 theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header : image.PfcHeader}
     {blank out : Children} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
@@ -360,7 +362,7 @@ theorem pause_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {header
     ported store cut here' members take stores good
   rw [terminal] at ends
   refine ⟨s, _, link, change, sets, ready, wake, left, after, timers, rows, host, vpfc.symm.trans port, pfc, commands,
-    ?_, vseq ▸ batch, vseq ▸ wires, rings, rfl, own, slots, ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, store1, ends⟩
+    ?_, vseq ▸ batch, vseq ▸ wires, rings, rfl, own, slots, ⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, store1, ends, rfl⟩
   rw [← vqueue, ← vgens, ← vsel, ← vbusy, ← vwake]; exact resumed
 
 /-! ## The case -/
@@ -422,7 +424,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     rw [listed.packet identity]; simp [factsOf, frame, kindOf]
   refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl,
       (KeepsPaths.of F.net F.spray).weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
@@ -430,6 +432,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
+    (logged := fun _ => ⟨e, stored', .silent F.silent⟩)
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := F.rings row inside
     refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩

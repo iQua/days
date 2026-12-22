@@ -1,4 +1,4 @@
-import Proof.Dispatch.HostState
+import Proof.Dispatch.HostTable
 import Proof.Dispatch.SwiftStore
 import Proof.Dispatch.InRun
 import Proof.Dispatch.StageIndex
@@ -417,7 +417,7 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : wires x.switch_states.val = wires net.switch_states.val
   sent : Segments net x.tcp_sent_segments
-  form : Swiftless net → tabled x.hosts = (true, none)
+  form : (tabled x.hosts).1 = true
   /-- The store answers with the places and the delay tables of the Swift pairs of the image. -/
   lists : Lists net.host_states.val x.hosts
   /-- Each host issued the ids that its TCP senders hold. -/
@@ -713,7 +713,7 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   sent := sent
-  form none := form.trans (still.form none)
+  form := (congrArg Prod.fst form).trans still.form
   lists := still.lists.same form
   issued := still.issued.set own (by
     have onNet : R.rest.net = net := by
@@ -744,7 +744,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
   sent := quiet.calm.ledger ▸ still.sent
-  form none := quiet.calm.form.trans (still.form none)
+  form := (congrArg Prod.fst quiet.calm.form).trans still.form
   lists := still.lists.same quiet.calm.form
   issued := ⟨fun at' other => still.issued.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
 

@@ -1,4 +1,3 @@
-import Proof.Dispatch.HostJoin
 import Proof.Dispatch.HostReply
 import Proof.Dispatch.Inbound
 import Proof.Dispatch.SwitchDrop
@@ -7,8 +6,7 @@ import Proof.Dispatch.SwitchDrop
 
 Each transport calls `deliver` once, and sends at most one answer after it (`send_reply`,
 `executor/src/scalar/host.rs`). `delivered_wrote` and `replied_wrote` say what the two shipped
-functions record. `joined_same` compares the packets that join the queue with those that the model
-records, for an answer that may carry the CE bit of the event. -/
+functions record. -/
 
 namespace DispatchProof.HostReply
 
@@ -91,20 +89,5 @@ theorem replied_wrote {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
     simp only [Bool.false_eq_true, ite_false] at run
     cases same run
     exact one.frame rfl (still _)
-
-/-! ## The same records in the model -/
-
-/-- The packets that join are recorded with the CE bits that the model gives them. An answer that
-    echoes the event may have its bit. -/
-theorem joined_same {image : SimulationImage (family (Role Kept))} {identity : Nat → Option Facts}
-    (listed : Listed image identity) {j : Join} {a : Raw} {mark : Bool} {marks : List Nat} {ds : List RustTime.image.PacketDescriptor}
-    (ids : ds.map (·.id.val) = j.own a ++ j.fresh)
-    (each : ∀ d ∈ ds, identity d.id.val = some (factsOf d) ∧ d.ecn_marked = j.bit a mark marks d.id.val) :
-    ds.map (Trace.descriptor kindOf) = j.sourced image a mark marks := by
-  unfold Join.sourced
-  rw [← ids, List.map_map]
-  refine List.map_congr_left fun d inside => ?_
-  obtain ⟨known, bit⟩ := each d inside
-  simp only [Function.comp, recordOf, listed.packet known, Trace.descriptor, PacketIdentity.toDescriptor, bit, factsOf]
 
 end DispatchProof.HostReply

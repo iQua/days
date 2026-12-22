@@ -712,7 +712,7 @@ theorem swift_feedback_arrival {image : SimulationImage (family (Role Kept))} {A
   refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false) (ops := ops) (rows := rows)
     (req := out.timers.superseded_rto_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_rto_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran (s := s) (s' := s')
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran (s := s) (s' := s')
     ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths.weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
       count⟩ rfl batch wires ?_

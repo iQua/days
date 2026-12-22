@@ -251,34 +251,42 @@ def Board.host (b : Board) (s : image.HostState) (q : alloc.collections.vec_dequ
            queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced }
 
 /-- `y` is `x` with one host changed. The store, the segments of the TCP flows and the observations may change as
-    well. -/
-structure Rewritten (x y : Rust) (slot : Nat) (s' : image.HostState) (i' : stage_index.HostStageSlot) : Prop where
+    well. With spraying the call gives the packets `lot` a path. It records the packets `joins`, and no others. -/
+structure Rewritten (x y : Rust) (slot : Nat) (s' : image.HostState) (i' : stage_index.HostStageSlot)
+    (lot : List image.PacketDescriptor := []) (joins : List image.PacketDescriptor := []) : Prop where
   hosts : states y.hosts = (states x.hosts).set slot s'
   slots : indices y.hosts = (indices x.hosts).set slot i'
   form : tabled y.hosts = tabled x.hosts
+  injects : DrawsAll x y lot
+  books : Completion.Wrote (joins.map .sourced) x y
   others : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
     y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
-    y.superseded_timers = x.superseded_timers ∧ y.spray = x.spray ∧ y.has_selective_roce = x.has_selective_roce
+    y.superseded_timers = x.superseded_timers ∧ y.has_selective_roce = x.has_selective_roce
 
-theorem Rewritten.whole {x y : Rust} {slot : Nat} {s' i'} (R : Rewritten x y slot s' i') (whole : x.local_node = none) :
+theorem Rewritten.whole {x y : Rust} {slot : Nat} {s' i' lot joins} (R : Rewritten x y slot s' i' lot joins) (whole : x.local_node = none) :
     y.local_node = none := R.others.1.trans whole
 
 theorem Rewritten.trans {x y z : Rust} {slot : Nat} {s s' : image.HostState} {i i' : stage_index.HostStageSlot}
-    (one : Rewritten x y slot s i) (two : Rewritten y z slot s' i') : Rewritten x z slot s' i' where
+    {lot more joins after} (one : Rewritten x y slot s i lot joins) (two : Rewritten y z slot s' i' more after) :
+    Rewritten x z slot s' i' (lot ++ more) (joins ++ after) where
   hosts := by rw [two.hosts, one.hosts, List.set_set]
   slots := by rw [two.slots, one.slots, List.set_set]
   form := two.form.trans one.form
+  injects := one.injects.trans two.injects
+  books := by rw [List.map_append]; exact one.books.trans two.books
   others := by
-    obtain ⟨a, b, c, d, e, f, g, h⟩ := one.others
-    obtain ⟨a', b', c', d', e', f', g', h'⟩ := two.others
-    exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, f'.trans f, g'.trans g, h'.trans h⟩
+    obtain ⟨a, b, c, d, e, f, g⟩ := one.others
+    obtain ⟨a', b', c', d', e', f', g'⟩ := two.others
+    exact ⟨a'.trans a, b'.trans b, c'.trans c, d'.trans d, e'.trans e, f'.trans f, g'.trans g⟩
 
 theorem Rewritten.refl {x : Rust} {slot : Nat} {s : image.HostState} {i : stage_index.HostStageSlot}
     (host : (states x.hosts)[slot]? = some s) (index : (indices x.hosts)[slot]? = some i) : Rewritten x x slot s i where
   hosts := by obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp host; rw [← eq, List.set_getElem_self]
   slots := by obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp index; rw [← eq, List.set_getElem_self]
   form := rfl
-  others := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  injects := ⟨rfl, rfl⟩
+  books := .refl x
+  others := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `y` has the packets of `x` and the segments of the TCP flows. -/
 def Restocked (x y : Rust) : Prop := y.packets = x.packets ∧ y.tcp_sent_segments = x.tcp_sent_segments
@@ -362,7 +370,7 @@ theorem ready_took {x x1 : Rust} {work work1 : scalar.stage.Work} {cause : scala
   have eq' : back (.Ok ({ v with stages := activate_back pt }, index2)) = { x with hosts := hs } := eq
   rw [eq']
   refine ⟨s, i, position, stage, waiting, index2, causes1, host, slot, ready, at', ?_, refresh, take_blind default take, rfl, ?_,
-    ?_, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    ?_, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · rw [gens] at look; exact Route.slice_at look
   · exact ⟨rfl, rfl⟩
   · refine own.trans ?_
@@ -440,7 +448,7 @@ theorem relent {x : Rust} {slot : Nat} {flow : event.FlowId} {position : Usize} 
       slot { s with generators := s.generators.set position g', next_payload_seq := seq } i := by
   obtain ⟨hs, eq, kept, own⟩ := L.back { SourceTick.view s g x.packets with generator := g', next_payload_seq := seq }
   rw [eq]
-  refine ⟨⟨rfl, rfl⟩, own.trans rfl, ?_, congrArg Prod.snd kept, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨⟨rfl, rfl⟩, own.trans rfl, ?_, congrArg Prod.snd kept, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp L.index
   exact (congrArg Prod.fst kept).trans ((congrArg _ value.symm).trans (List.set_getElem_self inside)).symm
 
@@ -508,7 +516,7 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
     exact (congrArg _ value.symm).trans (List.set_getElem_self inside)
   have back0 : ∀ {z : Rust} {s' i'}, Rewritten { x with hosts := hs } z work.node.state_slot.val s' i' →
       Rewritten x z work.node.state_slot.val s' i' := fun R =>
-    ⟨R.hosts.trans (by rw [own']), R.slots.trans (by rw [slots']), R.form.trans form, R.others⟩
+    ⟨R.hosts.trans (by rw [own']), R.slots.trans (by rw [slots']), R.form.trans form, R.injects.before rfl rfl, R.books.frame rfl rfl, R.others⟩
   -- The borrow of the sender finds the same place.
   have found : ∀ {position v1 back1}, scalar.TransitionState.flow_source_mut { x with hosts := hs } work.node flow =
       ok (.Ok (some (position, v1)), back1) → position = place ∧ v1 = SourceTick.view s g x.packets ∧
@@ -654,7 +662,7 @@ theorem emit_took {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {op : sca
   obtain ⟨hs, eq, kept, own⟩ := put { s with next_origin_seq := last }
   rw [eq]
   obtain ⟨phase, named, one⟩ := emitted_one owner emit
-  refine ⟨s, last, host, ⟨rfl, rfl⟩, fun i index => ⟨own, ?_, congrArg Prod.snd kept, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
+  refine ⟨s, last, host, ⟨rfl, rfl⟩, fun i index => ⟨own, ?_, congrArg Prod.snd kept, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
   · obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp index
     exact (congrArg Prod.fst kept).trans ((congrArg _ value.symm).trans (List.set_getElem_self inside)).symm
   · refine ⟨[⟨_, none, false⟩], .cons one (.nil _ _), ?_, rfl⟩
@@ -703,7 +711,7 @@ theorem publish_took {SPRAY : Bool} {x y : Rust} {work work1 : scalar.stage.Work
       have table : packets y = (packets x).put p.id.val ⟨p, some work.parent.key.time_ns.val, ⟨0, false⟩⟩ := by
         rw [packets, same'.1]; exact put
       rw [packet, op]
-      refine ⟨last, out, rfl, ⟨R.hosts, R.slots, R.form, R.others⟩, ⟨by rw [same'.1]; exact store1, ?_, ?_, by simp⟩, by simpa using W, same'.2⟩
+      refine ⟨last, out, rfl, ⟨R.hosts, R.slots, R.form, R.injects.before rfl rfl, R.books.frame rfl rfl, R.others⟩, ⟨by rw [same'.1]; exact store1, ?_, ?_, by simp⟩, by simpa using W, same'.2⟩
       · intro p' mem
         obtain rfl := List.mem_singleton.mp mem
         exact ⟨absent, by rw [table]; simp [StoreSpec.Map.put]⟩

@@ -13,17 +13,19 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 
 /-- The host store in another form with the same rows. -/
-theorem Attempted.moved {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+theorem Attempted.moved {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {request : scalar.tcp.Request} {h h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {choice : Option (U64 × U64)} {nodes cursor sourced : U64}
     {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
-    {hs} (step : Attempted { x with hosts := hs } y node a flow request h h' i position g g' choice nodes cursor sourced
+    {hs} (step : Attempted SPRAY { x with hosts := hs } y node a flow request h h' i position g g' choice nodes cursor sourced
       plan sent ready blank out) (sameS : states hs = states x.hosts) (sameI : layout hs = layout x.hosts) :
-    Attempted x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready blank out :=
+    Attempted SPRAY x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready blank out :=
   { step with
     index := by have := step.index; rwa [show indices hs = indices x.hosts from congrArg Prod.fst sameI] at this
     hosts := step.hosts.trans (by rw [sameS])
-    slots := step.slots.trans sameI }
+    slots := step.slots.trans sameI
+    injects := step.injects.before rfl rfl
+    books := step.books.frame rfl rfl }
 
 /-- A plan leaves the whole state of a run whole. -/
 theorem planned_whole {x v : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64} {request : scalar.tcp.Request}
@@ -51,7 +53,7 @@ theorem planned_whole {x v : Rust} {node : image.NodeDescriptor} {flow : event.F
 
 /-- **The release of a stage whose sender is TCP.** `prepare` plans the first window, and `publish`
     sends it after the progress row. -/
-theorem burst {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Work} {flow : event.FlowId}
+theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Work} {flow : event.FlowId}
     {plan : scalar.stage.Publication} {s : image.HostState} {i : stage_index.HostStageSlot} {place : Usize}
     {g : image.FlowGeneratorState} {t : image.TcpGenerator}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
@@ -62,10 +64,10 @@ theorem burst {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Work} {flow : 
     (sender : s.generators.val[place.val]? = some g) (kind : g.kind = .Tcp t)
     (prepare : scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x work flow = ok (.Ok plan, x1, work1))
     (row : x1.local_node = none → Traced x1 x2)
-    (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish false x2 work1 plan = ok (.Ok (), y, work2)) :
+    (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x2 work1 plan = ok (.Ok (), y, work2)) :
     work1 = work ∧ work2 = { work with children := work2.children } ∧
       ∃ h' g' choice nodes cursor sourced plan' sent ready, plan = .Tcp plan' ∧
-        Attempted x y work.node work.parent flow scalar.tcp.Request.START s h' i place g g' choice nodes cursor sourced plan'
+        Attempted SPRAY x y work.node work.parent flow scalar.tcp.Request.START s h' i place g g' choice nodes cursor sourced plan'
           sent ready work.children work2.children := by
   unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare at prepare
   obtain ⟨⟨r, x3⟩, act, run1⟩ := bound prepare
@@ -148,13 +150,13 @@ private theorem proposals {a : Raw} {ops : List scalar.ChildEmission} {rows : Li
   rcases which with k | k <;> rcases which' with k' | k' <;> rw [k, k'] at same' ⊢ <;> cases same'
 
 section
-variable {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+variable {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
   {request : scalar.tcp.Request} {h h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
   {g g' : image.FlowGeneratorState} {choice : Option (U64 × U64)} {nodes cursor sourced : U64}
   {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
 
 /-- **The segments of the window are stored**, and no other packet changes. -/
-theorem Attempted.holds (A : Attempted x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready
+theorem Attempted.holds (A : Attempted SPRAY x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready
     blank out) : Holds' x y a plan.packets.val where
   store := A.store
   fresh p mem := ⟨A.absent p mem, by rw [A.enters]; exact TcpSend.Enter.here mem A.distinct⟩
@@ -167,7 +169,7 @@ theorem Attempted.holds (A : Attempted x y node a flow request h h' i position g
 
 /-- **The events of the window**: the timer that the sender arms, then the wake of an idle
     transmitter. -/
-theorem Attempted.writes (A : Attempted x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready
+theorem Attempted.writes (A : Attempted SPRAY x y node a flow request h h' i position g g' choice nodes cursor sourced plan sent ready
     blank out) : Writes a h.next_origin_seq h'.next_origin_seq blank out (TcpSend.issues a plan.timer ready) := by
   obtain ⟨rows, batch, wires, all⟩ := A.sends
   refine ⟨rows, batch, wires, proposals wires (fun o mem => ?_) all⟩
@@ -182,7 +184,7 @@ end
     parts say what the call did to the state, the store, the events and the table of segments.
     `sole` says that the host has one sender of the flow, and `older` that the id of each waiting packet of
     this host is below the counter. -/
-theorem burst_took {sel} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Work} {flow : event.FlowId}
+theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Work} {flow : event.FlowId}
     {plan : scalar.stage.Publication} {s : image.HostState} {i : stage_index.HostStageSlot} {place : Usize}
     {g : image.FlowGeneratorState} {t : image.TcpGenerator} {keep : event.FlowId → Bool}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
@@ -197,7 +199,7 @@ theorem burst_took {sel} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Wor
       o.val / x.image.nodes.val.length < s.next_payload_seq.val)
     (prepare : scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x work flow = ok (.Ok plan, x1, work1))
     (row : x1.local_node = none → Traced x1 x2)
-    (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish false x2 work1 plan = ok (.Ok (), y, work2)) :
+    (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x2 work1 plan = ok (.Ok (), y, work2)) :
     work1 = work ∧ work2 = { work with children := work2.children } ∧
       ∃ m port q cursor timer ready, m = windowOf work.node.id flow work.parent.key.time_ns m.sender m.next m.burst timer ready ∧
         TcpBurst.Bursts work.node.id x.image.nodes.val.length flow work.parent.key.time_ns g m.sender s.next_payload_seq m.next
@@ -205,7 +207,7 @@ theorem burst_took {sel} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Wor
         let s' := { s with generators := s.generators.set place m.sender, next_payload_seq := m.next, queue := q
                            tx_ready_pending := port.wake, sourced_packets := port.sourced, next_origin_seq := cursor }
         port = TcpBurst.portOf keep y s' ∧
-        Rewritten x y work.node.state_slot.val s' i ∧ Holds' x y work.parent m.burst ∧
+        Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) m.burst ∧ Holds' x y work.parent m.burst ∧
         Writes work.parent s.next_origin_seq cursor work.children work2.children m.rings ∧
         TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments := by
   obtain ⟨one, two, h', g', choice, nodes, cursor, sourced, plan', sent, ready, _, A⟩ :=
@@ -242,7 +244,7 @@ theorem burst_took {sel} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage.Wor
   have here : s' = h' := row
   clear_value s'
   subst here
-  exact ⟨rfl, ⟨A.hosts, slots, congrArg Prod.snd A.slots, A.other⟩, A.holds, writes,
+  exact ⟨rfl, ⟨A.hosts, slots, congrArg Prod.snd A.slots, A.injects, A.books, A.other⟩, A.holds, writes,
     A.notes sorted own counted kind fun g1 mem t1 kind1 same' => by
       obtain rfl := sole g1 mem same'
       rw [kind] at kind1; cases kind1; rfl⟩

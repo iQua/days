@@ -49,42 +49,6 @@ theorem hosted_by {n : image.NodeDescriptor} (kind : NodeKind.host = (descriptor
   | Host => rfl
   | Switch => rw [k] at kind; cases kind
 
-/-- **`host_state` reads the host of the node**, from any shape of the store. -/
-theorem host_seen {x : Rust} {node : image.NodeDescriptor} {s : image.HostState} (whole : x.local_node = none)
-    (host : (states x.hosts)[node.state_slot.val]? = some s) {r : core.result.Result image.HostState scalar.ExecutionError}
-    (run : scalar.TransitionState.host_state x node = ok r) : r = .Ok s := by
-  unfold scalar.TransitionState.host_state at run
-  obtain ⟨r0, slot, run⟩ := bound run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
-  obtain rfl := same slot
-  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [← at'] at host
-  generalize UScalar.cast .Usize node.state_slot = slot at run host
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨o, read, run⟩ := bound run
-  have eq : o = some s := by
-    cases store : x.hosts <;> rw [store] at read host <;>
-      simp only [scalar.HostStore.state, states] at read host
-    · simp at host
-    · split at read
-      · rename_i zero; subst zero; cases same read; simpa using host
-      · rename_i more
-        have : slot.val ≠ 0 := fun zero => more (UScalar.eq_of_val_eq zero)
-        obtain ⟨k, eq⟩ := Nat.exists_eq_succ_of_ne_zero this
-        rw [eq] at host; simp at host
-    · simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-      rw [← same read, ← host]; simp
-    · split at read
-      · rename_i zero; subst zero; cases same read; simpa using host
-      · rename_i more
-        have : slot.val ≠ 0 := fun zero => more (UScalar.eq_of_val_eq zero)
-        obtain ⟨k, eq⟩ := Nat.exists_eq_succ_of_ne_zero this
-        rw [eq] at host; simp at host
-    · simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-      rw [← same read, ← host]; simp
-  subst eq
-  exact (same run).symm
-
 /-- What an unchanged entry leaves of the store. -/
 private theorem unwritten {store : scalar.HostStore} {slot : Usize} {s : image.HostState} {i : stage_index.HostStageSlot}
     {back : Option (image.HostState × stage_index.HostStageSlot) → scalar.HostStore}
@@ -526,7 +490,7 @@ private theorem half_shown (owned : ExactStateOwnership image) (ids : UniqueNode
     rw [(batch_result H.batch).2.1, this]
   refine answering (SPRAY := false) (mark := none) (reply := none) (later := []) (echoes := false)
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
-    owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran
+    owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := s') ⟨H.host, H.hosts, H.slots, H.switches, H.whole.trans real.whole, H.net, H.ledger, H.flag, H.store,
       ⟨_, H.ends, by simp, rfl⟩, by rw [H.row]; rfl, (KeepsPaths.of H.net H.spray).weaken fun _ => False.elim, by rw [H.row], by rw [H.row], by rw [H.row], count⟩
     empty H.batch H.wires ?_

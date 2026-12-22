@@ -109,7 +109,7 @@ theorem Approved.arms (p : Approved HPCC im)
 
 It is about the events and the state: hosts, switches, queues, packets and new events. It says
 nothing about the engine's summary counters, retained packets, arrivals and departures: not every
-handler is yet proved to record what its event records in the model (`recording`,
+handler is proved to record what its event records in the model (`recording`,
 [ASSUMPTIONS.md](ASSUMPTIONS.md)). The model has no rows of the schedulers, the ECN queues and the
 transports. For these fields, "the run's result" in F2, F3 and F5 is
 the result of the model. -/

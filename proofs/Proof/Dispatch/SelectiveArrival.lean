@@ -580,7 +580,8 @@ def selectiveReplies (sent : Sent) : Replies (Role Kept)
                     roce_selective := out.selective, pfc := out.pfc } }
                 wake := input.privateState.wake, waiting := input.privateState.waiting
                 join := ⟨false, [], [], [], input.serviceQueue⟩
-                ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns } ∧
+                ops := asks a.target out.token out.timers.tick_ns out.timers.timer_ns
+                ends := some .Feedback } ∧
       PairFollows input.privateState.rest.net a.target a.key.time_ns out.selective out.ended packet
         (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧
@@ -748,8 +749,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have counted1 : ∀ g ∈ s'.generators.val, Counted s'.roce_selective g := renewed.counted (show ∀ g ∈ s.generators.val, Counted s.roce_selective g from at_host still.counted F.host)
   obtain ⟨c, ms, q, last, step, T⟩ := followed
     (A.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host F.index) index1 senders rfl counted1
-      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1
-    (begin'.lane.imp_right fun plain => NoTcpStage.kept (still_plain still plain F.host) senders renewed.planned) follow
+      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1 follow
   have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =
       { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with state := erase s' } := by
     simp only [row, records, flows_of F.generator (show s'.generators = _ by rw [F.row]) P.flow]
@@ -759,7 +759,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     { rest := { input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position out.generator, roce_selective := out.selective, pfc := unrecorded out.pfc } }
       wake := input.privateState.wake, waiting := input.privateState.waiting
-      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops }
+      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops, ends := some .Feedback }
   have state : first.rest.state = erase s' := by rw [F.row]; rfl
   have board := A.board (sentBits := sentBits) (marks := indices x.hosts) (first := first) (i := i) (causes := noCauses)
     (answered_line A mem kindN owner sync live.1 call (by simp)) senders rfl (by rw [F.row]; rfl) state rfl
@@ -787,6 +787,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf out.selective out.generator = none := fun some' =>
     P.quits (at_host still.counted F.host g sender) (step.ended some')
   refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+    (ends := some .Feedback) (logged := fun _ => ⟨e, stored, F.wrote⟩)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.token, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

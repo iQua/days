@@ -11,7 +11,7 @@ import Proof.Dispatch.CompletionArm
 queue pair, for Go-back-N, selective repeat or HPCC. A data packet is the tick of the rate or
 DCQCN source that owns its flow, or the end of a compute interval. A stage message is at the
 end of its lead. `Paces` is the plan of these ticks, and `pacing_arm` is the arm of
-`HostPacingTimer`, in runs without Swift and spraying. In a run with HPCC the token of a
+`HostPacingTimer`, in runs without Swift. In a run with HPCC the token of a
 pair can also be one of HPCC, and no host has selective records. -/
 
 namespace DispatchProof.HostArm
@@ -127,25 +127,6 @@ theorem Paces.once {HPCC : Bool} {image : SimulationImage (family (Role Kept))} 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- The host of a node, as `TransitionState::host_state` reads it. -/
-private theorem host_read {x : Rust} {node : RustTime.image.NodeDescriptor} {t : scalar.HostTables} {h : RustTime.image.HostState}
-    {r : core.result.Result RustTime.image.HostState scalar.ExecutionError}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (stateAt : t.states.val[node.state_slot.val]? = some h)
-    (run : scalar.TransitionState.host_state x node = ok r) : r = .Ok h := by
-  unfold scalar.TransitionState.host_state at run
-  obtain ⟨r0, slot, run⟩ := bound run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
-  obtain rfl := same slot
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, scalar.HostStore.state, table] at run
-  obtain ⟨o, read, run⟩ := bound run
-  have eq : o = some h := by
-    have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-    simp only [core.slice.Slice.get, core.slice.index.Usize.get] at read
-    rw [← same read, ← stateAt, ← at']
-    simp
-  subst eq
-  exact (same run).symm
-
 /-- What the shipped dispatcher runs for the owner of a data packet's flow. -/
 def OwnerRuns (SPRAY : Bool) (z y : Rust) (node : RustTime.image.NodeDescriptor) (a : Raw) (d : RustTime.image.PacketDescriptor)
     (before out : Children) : Option (scalar.TickSource × Usize) → Prop
@@ -168,7 +149,7 @@ def PairRuns (HPCC SPRAY : Bool) (h : RustTime.image.HostState) (x y : Rust) (no
 /-- **The shipped dispatcher**: the packet of the timer chooses the handler. -/
 theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {before out : Children} {t : scalar.HostTables}
     {h : RustTime.image.HostState} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
-    (real : Real (hostStorage sentBits) x) (table : x.hosts = .Table t) (stateAt : t.states.val[node.state_slot.val]? = some h)
+    (real : Real (hostStorage sentBits) x) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (stored : packets x a.payload.val = some e)
     (flagged : x.has_selective_roce = false → ∀ s ∈ states x.hosts, s.roce_selective = none)
     (apart : HPCC = true → x.has_selective_roce = false) (single : HPCC = true → SPRAY = false)
@@ -203,7 +184,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
           | false => rfl
           | true => cases alone rfl
         subst off
-        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table]; exact stateAt))
+        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table_states table]; exact stateAt))
         refine ⟨none, hpccPair, false, by rw [none']; rfl, .inl (single rfl).symm, .inl rfl, ?_⟩
         simp only [kind, bind_ok, Bool.false_eq_true, ite_false, ite_true, uncurry,
           scalar.host.TransitionState.host_hpcc_pacing_timer] at run
@@ -213,7 +194,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
       cases SELECTIVE with
       | false =>
         simp only [Bool.false_eq_true, ite_false] at run
-        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table]; exact stateAt))
+        have none' := flagged rfl h (List.mem_of_getElem? (by rw [table_states table]; exact stateAt))
         refine ⟨none, _, false, by rw [none']; rfl, .inr ⟨rfl, rfl, rfl⟩, .inr rfl, ?_⟩
         rw [← kind] at run
         dsimp only [uncurry] at run
@@ -230,7 +211,7 @@ theorem paced {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.NodeDescri
         obtain ⟨r, look, run⟩ := bound run
         unfold scalar.host.TransitionState.has_selective_sender at look
         obtain ⟨s, read', look⟩ := bound look
-        obtain rfl := host_read real.whole table stateAt read'
+        obtain rfl := host_seen real.whole (by rw [table_states table]; exact stateAt) read'
         simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at look
         obtain ⟨found, search, eq⟩ := bound look
         cases same eq
@@ -368,8 +349,7 @@ theorem Ways.here {image : SimulationImage (family (Role Kept))} {course : Cours
     stage messages, in any mix. About the image it takes that the timer of a
     queue pair carries its token (`steady`), who runs the stages (`staffed`), and the ways of the
     stage messages (`ways`). With spraying it also takes the choices of the image (`charted`), and that a
-    Go-back-N sender has no sprayed flow (`recovers`). No run has HPCC and spraying (`separate`), and
-    with spraying no TCP sender is a stage (`lane`).
+    Go-back-N sender has no sprayed flow (`recovers`). No run has HPCC and spraying (`separate`).
     About the states it takes that a pending token is stored (`tokens`),
     that a host has one sender for a flow (`alone`), and that a packet starts at the host with the
     flow's sender (`starts`). -/
@@ -383,7 +363,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC SPRAY))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
@@ -391,7 +371,6 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       (states x.hosts)[slot]? = some h → h.generators.val[p]? = some g → h.generators.val[q]? = some g' →
       g.flow = g'.flow → p = q)
     (separate : HPCC = true → SPRAY = false) (recovers : SPRAY = true → Recovers net)
-    (lane : SPRAY = false ∨ ∀ s ∈ net.host_states.val, NoTcpStage s)
     (moded : SPRAY = true → net.spray.isSome = true)
     (charted : SPRAY = true → ∀ plan, net.spray = some plan → Charted plan)
     (steady : Tokens image net)
@@ -423,7 +402,7 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
       obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
       split at is <;> cases is
       exact ⟨e, stored, .inr kind⟩
-  have stateT : t.states.val[n.state_slot.val]? = some h := by rw [table] at stateAt; exact stateAt
+  have stateT : t.states.val[n.state_slot.val]? = some h := by rw [table_states table] at stateAt; exact stateAt
   have low : a.target.val < x.image.nodes.val.length := by
     rw [still.image, nodes, ← owner]; exact small _ called.node
   have named : image.packetIdentity a.payload.val =
@@ -458,7 +437,6 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
         StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest (portIn (hostOf sentBits x n.state_slot.val h)) a b mark ∧
         Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a none b mark).rest := by
     intro message leads' deferred handled
-    have still_lane : SPRAY = false ∨ NoTcpStage h := lane.imp_right fun plain => still_plain still plain stateAt
     have inside := List.mem_of_getElem? stateAt
     have books : Books image (EventProof.wire a false) := ⟨by simp [EventProof.wire, kindA, EventProof.kind], by
       change Deferred (image.packetIdentity a.payload.val).kind; rw [named]; exact deferred⟩
@@ -473,13 +451,21 @@ theorem spray_pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SP
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow } }
     obtain ⟨apart', booked⟩ := apart books
-    obtain ⟨z, op, c, ms, q, last, T⟩ := stage_ticked supplied owner apart' stateAt index still_lane
+    obtain ⟨z, op, c, ms, q, last, T⟩ := stage_ticked supplied owner apart' stateAt index
       (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
     have entered := T.stored.entered.perm (made_perm ms)
+    -- With spraying each segment of the starts gets its path.
+    have drawn : DrawnAll SPRAY x y (ms.flatMap Begun.burst) :=
+      steers.injected T.row.injects (fun q new => by
+        obtain ⟨⟨home, above, _⟩, _⟩ := T.fresh owner low q (List.mem_append_left _ new)
+        exact unissued home above) (by
+        have := entered.distinct
+        rw [List.map_append, List.nodup_append] at this
+        exact this.1)
     have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
       start_fits timers still stateAt (T.begets q new)
-    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := SPRAY) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ (still_lane.imp_right T.quiet) ?_,
+    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := SPRAY) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ drawn ?_,
       by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
     · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet).map (·.id.val) by
         rw [List.map_append]; exact inside)
@@ -603,7 +589,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer HPCC false))
     (unmixed : HPCC = true → net.host_states.val.any (·.roce_selective.isSome) = false)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
       (image.packetIdentity a.payload.val).kind = .rocePacingTimer →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
@@ -624,7 +610,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Queues image (Paces HPCC image fix.timed)) fix.marks .HostPacingTimer :=
-  spray_pacing_arm (SPRAY := false) owned ids oracle distinct listed nodes small routes unmixed tabled tokens alone (fun _ => rfl) nofun (.inl rfl) nofun nofun
+  spray_pacing_arm (SPRAY := false) owned ids oracle distinct listed nodes small routes unmixed tabled tokens alone (fun _ => rfl) nofun nofun nofun
     steady staffed ways starts filled lone timers sized run buf held rest'
 
 /-- What the scheduling results need of this arm. -/

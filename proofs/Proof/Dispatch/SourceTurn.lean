@@ -175,7 +175,7 @@ def Handled (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (node : image.No
 
 theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (reads : SourceProof.Reads x.packets look) (inv : SourceTick.Inv x.packets)
     (run : scalar.host.TransitionState.host_dcqcn_pacing_timer SPRAY x node a d position before = ok (.Ok (), y, out)) :
     Handled SPRAY x y t node a d .Dcqcn position look before out := by
@@ -193,20 +193,20 @@ theorem dcqcn_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   · obtain ⟨inv', hosted⟩ := host ran
     exact ⟨y, _, hosted, .stale inv'⟩
   · obtain ⟨inv', hosted⟩ := host ran
-    have packets := noted.packets
+    have packets := noted.recorded.packets
     have first : ∀ f, tick.fresh = some f → tick.emitted = true := by
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, steps, _⟩ := hosted
       obtain ⟨_, _, stepped⟩ := steps.stepped
       exact fun _ is => sends_first stepped is
-    obtain ⟨⟨ps, sprayer, rest⟩, kept, settles, mid, token, enters⟩ := stored_tick (by rw [packets]; exact inv') first store
-    refine ⟨z, _, hosted, ⟨ps, sprayer, ?_⟩, kept, ?_, mid, ?_, enters⟩
-    · obtain ⟨_, _, _, _, rfl⟩ := noted; exact .trans ⟨_, _, _, _, rfl⟩ rest
-    · obtain ⟨_, _, _, _, rfl⟩ := noted; exact Settles.before (emitted := tick.emitted) settles rfl rfl rfl
+    obtain ⟨⟨ps, sprayer, rest⟩, books, kept, settles, mid, token, enters⟩ := stored_tick (by rw [packets]; exact inv') first store
+    refine ⟨z, _, hosted, ⟨ps, sprayer, ?_⟩, books.frame noted.ledger rfl, kept, ?_, mid, ?_, enters⟩
+    · obtain ⟨_, rfl⟩ := noted; exact .trans ⟨_, _, _, _, rfl⟩ rest
+    · obtain ⟨_, rfl⟩ := noted; exact Settles.before (emitted := tick.emitted) settles rfl rfl rfl
     · unfold SourceTick.entries at token; rw [packets] at token; exact token
 
 theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {d : image.PacketDescriptor} {position : Usize}
     {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (reads : SourceProof.Reads x.packets look) (inv : SourceTick.Inv x.packets)
     (run : scalar.host.TransitionState.host_rate_pacing_timer SPRAY x node a d position before = ok (.Ok (), y, out)) :
     Handled SPRAY x y t node a d .Rate position look before out := by
@@ -241,8 +241,8 @@ theorem rate_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a :
       exact fun _ is => sends_first stepped is
     obtain ⟨⟨r1, w⟩, store, run⟩ := bound run
     cases same run
-    obtain ⟨⟨ps, sprayer, rest⟩, kept, settles, mid, token, enters⟩ := stored_tick (w := { z with mechanism_transitions := v }) (by exact inv') first store
-    exact ⟨z, _, hosted, ⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ rest⟩, kept, Settles.before (emitted := tick.emitted) settles rfl rfl rfl, mid, token, enters⟩
+    obtain ⟨⟨ps, sprayer, rest⟩, books, kept, settles, mid, token, enters⟩ := stored_tick (w := { z with mechanism_transitions := v }) (by exact inv') first store
+    exact ⟨z, _, hosted, ⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ rest⟩, books.frame rfl rfl, kept, Settles.before (emitted := tick.emitted) settles rfl rfl rfl, mid, token, enters⟩
 
 /-- What a drop leaves of the packet itself. -/
 theorem drop_leaves {m m' : StoreSpec.Map (StoreSpec.Entry image.PacketDescriptor)} {p : Nat} {wait : Bool}
@@ -337,7 +337,7 @@ private theorem decided {node : event.NodeId} {count next seq sourced total : U6
 /-- **The shipped tick of a source is a turn.** -/
 theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {position : Usize}
     {t : scalar.HostTables} {before out : Children} {h : image.HostState} {e : StoreSpec.Entry image.PacketDescriptor}
-    (real : Real (hostStorage sentBits) x) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (real : Real (hostStorage sentBits) x) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (older : Older x a h) (apart : a.payload ∉ h.queue.contents) (stored : packets x a.payload.val = some e)
     (data : e.descriptor.kind = .Data)
@@ -350,7 +350,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
       SourceTicks e.descriptor (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a own b ∧
       New y h b := by
   obtain ⟨z, o, ⟨h0, hN, g, g', _, seq, total, port, state0, generatorAt, _, steps, went, ⟨⟨gens, eqN⟩, put⟩, states', rfl, set'⟩,
-    ⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, inv, settles, mid, token, enters⟩ := left
+    ⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, books, inv, settles, mid, token, enters⟩ := left
   obtain rfl := Option.some.inj (state0.symm.trans stateAt)
   obtain ⟨count, size, stepped⟩ := steps.stepped
   obtain ⟨new, old, timer, again⟩ := decided stepped
@@ -359,9 +359,9 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
   obtain ⟨others, made, sent, stays, ended⟩ := changes stored (fun f is => (new f is).1) token enters
   generalize eqT : settled o = tick at *
   obtain ⟨emitted, after, fresh, terminal⟩ := tick
-  dsimp only at new old timer again others made sent stays ended went settles
+  dsimp only at new old timer again others made sent stays ended went settles books
   let y : Rust := { x with
-    hosts := .Table { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
+    hosts := retable x.hosts { t with states := states' }, packets := ps, summary := summary, observed_packets := observed
     departures := departures, mechanism_transitions := mechanism, spray := sprayer }
   let own : Option image.PacketDescriptor := if emitted then some e.descriptor else none
   have kept : ∀ p, p ≠ a.payload.val → (∀ f, fresh = some f → p ≠ f.id.val) → packets y p = packets x p := others
@@ -419,7 +419,7 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     exact steers.drawn settles (id ▸ bare)
   have rests : emitted = false → KeepsPaths x y := fun off => by
     rw [off] at settles
-    have keeps : KeepsPaths { x with hosts := .Table { t with states := states' } } y := settles.1
+    have keeps : KeepsPaths { x with hosts := retable x.hosts { t with states := states' } } y := settles.1
     exact keeps.around rfl rfl rfl rfl rfl
   have ownIs : ∀ d, own = some d → emitted = true ∧ d = e.descriptor := by
     intro d is
@@ -454,13 +454,14 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
   have ids : ∀ p, p ∈ ([] : List image.PacketDescriptor).map (·.id.val) ++ fresh.toList.map (·.id.val) → ∃ f, fresh = some f ∧ f.id.val = p := by
     intro p inside; simpa using inside
   refine
-    { old := by rw [table]; exact stateAt
-      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, by rw [table]; rfl⟩ rfl
+    { old := by rw [table_states table]; exact stateAt
+      states := by rw [states_retable, table_states table]; exact set', index := layout_retable table, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, tabled_retable table⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
       mine := ?mine
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := ?kept
-      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen }
+      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen
+      booked := ?booked, fresh := nofun }
   case flows =>
     rw [put, List.map_set]
     have flow : g'.flow = g.flow := by
@@ -597,6 +598,8 @@ theorem source_turn {SPRAY : Bool} {source : scalar.TickSource} {x y : Rust} {no
     refine ⟨l, r.ge, ?_⟩
     rw [show (erase hN).next_payload_seq = seq by rw [eqN]; rfl, r, (new f is).2.2.1]
     omega
+  case booked =>
+    cases emitted <;> exact books.frame rfl rfl
   case chosen =>
     intro p inside
     obtain ⟨d, is, rfl⟩ := List.mem_map.mp inside
@@ -689,5 +692,7 @@ theorem quiet_turn {SPRAY : Bool} {x : Rust} {slot : Nat} {a : Raw} {before : Ch
   paths := .of rfl rfl
   noted _ now := .inl now
   chosen := nofun
+  booked := .refl x
+  fresh := nofun
 
 end DispatchProof.HostArm

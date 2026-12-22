@@ -76,11 +76,11 @@ theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {n
 
 /-- **The shipped calls take this step.** `apart` says that no waiting packet has the id of a new
     one. -/
-theorem _root_.DispatchProof.HostArm.Attempted.bursts {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+theorem _root_.DispatchProof.HostArm.Attempted.bursts {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {h h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {choice : Option (U64 × U64)} {nodes cursor sourced : U64}
     {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
-    (A : Attempted x y node a flow scalar.tcp.Request.START h h' i position g g' choice nodes cursor sourced plan sent ready
+    (A : Attempted SPRAY x y node a flow scalar.tcp.Request.START h h' i position g g' choice nodes cursor sourced plan sent ready
       blank out) {keep : event.FlowId → Bool} (on : keep flow = true)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ plan.packets.val, o.val ≠ p.id.val) :
@@ -200,11 +200,11 @@ theorem Notes.trans {gs : List image.FlowGeneratorState} {l m n : TcpLedger.Tabl
   ⟨two.order ∘ one.order, two.within ∘ one.within, fun keep off => (two.aside keep off).trans (one.aside keep off)⟩
 
 /-- **The first window is recorded within its flow.** -/
-theorem _root_.DispatchProof.HostArm.Attempted.notes {sel} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+theorem _root_.DispatchProof.HostArm.Attempted.notes {SPRAY : Bool} {sel} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {h h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {choice : Option (U64 × U64)} {nodes cursor sourced : U64}
     {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
-    (A : Attempted x y node a flow scalar.tcp.Request.START h h' i position g g' choice nodes cursor sourced plan sent ready
+    (A : Attempted SPRAY x y node a flow scalar.tcp.Request.START h h' i position g g' choice nodes cursor sourced plan sent ready
       blank out) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries) (own : g.flow = flow) (counted : Counted sel g)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t)
     (sole : ∀ g1 ∈ h.generators.val, ∀ t1, g1.kind = .Tcp t1 → g1.flow = flow → t1.total_bytes = t.total_bytes) :

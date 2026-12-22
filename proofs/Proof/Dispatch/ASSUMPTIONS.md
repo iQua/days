@@ -251,12 +251,13 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
   Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
   `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
-  (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
-  This is a fact of the run (`Still.form`): each write of a host keeps the form of
-  the store together with the stage indices (`layout`).
-  *With spraying* `host_timeouts` asks that no host has a TCP sender (`NoTcp`,
-  [NoTcp.lean](NoTcp.lean)). Then no TCP timer is due.
-  **Open:** TCP timers in runs with Swift, and TCP senders in runs with spraying.
+  (`Loaded`, from `Launch.loaded`). The hosts are in one table in every run (`has_table`), with two more
+  lists in a run with Swift. This is a fact of the run (`Still.form`): each write of a host keeps the
+  form of the store together with the stage indices (`layout`).
+  *With spraying* the segment that is sent again has a new id, and the sprayer chooses a new path for it.
+  About the image `host_timeouts` then asks for a sprayer whose choices lead to paths (`Sprayer`,
+  [Injection.lean](Injection.lean)).
+  **Open:** TCP timers in runs with Swift.
 
 ## Hypotheses and remaining boundaries
 
@@ -951,9 +952,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    **The arm `host_remote_arrival`, fifteen kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
    the kinds together. Fifteen are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying. With spraying the case of a TCP
-   acknowledgment asks that no host has a TCP sender (`NoTcp`): the handler then finds no
-   sender and returns an error, so there is no such step (`no_tcp_ack`). The body `Answers` also states the effect on the timers of the sender's host
+   and for runs with and without HPCC and spraying. The body `Answers` also states the effect on the timers of the sender's host
    (`FeedbackTimerEffect`). A case proves it for each call, because it needs
    facts about the state. So `Answers.protocol` holds for data and feedback.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
@@ -1031,8 +1030,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      event fix the step.
    - *TCP acknowledgments* (`tcp_ack`, [TcpAckArrival.lean](TcpAckArrival.lean)):
      new and duplicate acknowledgments, fast retransmission, and the release
-     and the start of the sender's timer, with and without DCTCP, in runs without
-     per-packet spraying. The sender runs the shipped `feedback`, the
+     and the start of the sender's timer, with and without DCTCP and
+     per-packet spraying. With spraying each new segment gets its path. The sender runs the shipped `feedback`, the
      ledger drops the acknowledged segments, and `prepare` plans the segments
      that the sender asks for. `Credits` ([TcpAckStep.lean](TcpAckStep.lean))
      is this step, and `tcp_ack_once` says that the state and the event fix it.
@@ -1087,16 +1086,15 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      the stages of the host that wait for the flow count the bytes, each
      stage that is then ready starts, and the message ends. A start is a
      compute timer, a stage message with its lead time, or a queue pair of
-     Go-back-N, selective RoCE or HPCC. A new packet waits for its timer, and
-     nothing joins the queue. The number of starts has no bound
+     Go-back-N, selective RoCE or HPCC. Their new packets wait for their timers.
+     A TCP sender starts at once: the segments of its first window join the queue, and
+     with spraying each of them gets its path. The number of starts has no bound
      (`Openings`, `launched`, [Releases.lean](Releases.lean)).
      [StageLaws.lean](StageLaws.lean) relates the step to the stage
      specification: the counters take one `StageSpec.advance` at each
      stage that waits (`counted_spec`), a stage starts only with all its
      inputs (`Opens.spec`), and a timer starts as `StageSpec.start`
      says (`opened_spec`).
-     - *Limit:* the case (`Notifies`) covers hosts whose stages have no
-       TCP sender. The start of a TCP stage is not in `Openings`.
      - *The index:* the case speaks of the stages that the index names for
        the flow (`waiters`) and of the set of ready stages in the index.
        The index agrees with the stage records in every state of a run
@@ -1131,8 +1129,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
        ([StageAnswer.lean](StageAnswer.lean)) puts them after any arrival
        that queues at most one answer (`withStarts`).
      - *Premise* `Starting`: the facts `nodes`, `small`, `Tokens`,
-       `OneSender` and `starts` as for stage messages. With spraying also `lane`:
-       no TCP sender is a stage. `pinned`: the image names the token of each queue
+       `OneSender` and `starts` as for stage messages. With spraying also `sprayer`:
+       the image has a sprayer whose choices lead to paths. `pinned`: the image names the token of each queue
        pair (`Passed.pinned`). `opening` comes from the run (`InRun.opening`): the
        LPs issued the ids that the image names. So the id of a new segment is not
        the token of a timer.
@@ -1141,7 +1139,15 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    returns: their dispatcher calls `host_swift_resume_pfc` or
    `host_swift_resume_credit` after this handler.
 
-   With spraying, TCP stages are not proved yet (`Starting.lane`). The premises are
+   *Go-back-N and HPCC with spraying.* The shipped handlers of Go-back-N data and feedback and
+   of HPCC data and feedback release the stages with spraying switched off
+   (`activate_causes::<false>`). A TCP sender among these stages would send its first
+   window without paths. So `roce_data` and `roce_feedback` take `Selecting`
+   ([Selecting.lean](Selecting.lean)): a sprayed image has no Go-back-N pair. The compiler
+   refuses each such flow. The validator is weaker: it accepts such a pair if its flow has no route.
+   `hpcc_data` and `hpcc_feedback` are for runs without spraying.
+
+   The premises are
    `Routes`, `InRun`, `Listed`, and:
 
    - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
@@ -1210,7 +1216,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      sender's counters.
 
    With per-packet spraying the handler also chooses a path for the packet
-   that arrives (`Left.draws`). What the choice does is proved for all four
+   that arrives and for each segment that a TCP sender adds (`Left.draws`). `DrawsAll` is the chain of
+   these injections, and `DrawnAll` says that each packet of the chain has its path at the end. What the choice does is proved for all four
    modes (`injected` in [Injection.lean](Injection.lean)): the shipped
    `spray_commit_injection` gives the packet a path that the engine
    decodes, and changes the choice of no other packet. It asks that the
@@ -1226,8 +1233,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    id, have no choice. Each arm shows for this that only a packet that it
    puts into the queue of its LP gets a choice (`Stores.noted`).
 
-   Two kinds of run are **not covered**. In a run with spraying no host
-   may have a TCP sender (`paced`, about the image). A run with a Swift sender keeps its
+   One kind of run is **not covered**: a run with a Swift sender keeps its
    hosts in another store, which `tabled` excludes. The premises that all arms
    take are `Routes`, `InRun` and `Listed`. The others are:
 
@@ -1295,15 +1301,14 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    path*, also in a run with spraying. So the arm takes `Recovers`: a RoCE sender
    without a selective record has no sprayed flow. The validator checks it
    (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
-   it for each reached state ([Recovers.lean](Recovers.lean)). *Three more premises for
+   it for each reached state ([Recovers.lean](Recovers.lean)). *More premises for
    a run with spraying:* the image has a sprayer, its choices lead to paths
-   (`Charted`), no TCP sender is a stage (`lane`), and no run has both HPCC and spraying. The compiler and the
+   (`Charted`), and no run has both HPCC and spraying. The compiler and the
    validator refuse that pair only through the Go-back-N rule, because each HPCC
    pair recovers by Go-back-N and has a RoCE receiver.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
-   effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP
-   sender, as for an arriving stage message. Each new packet meets
+   effect of a tick on one host (`Turn`) to `Arm`. Each new packet meets
    `Edges.Fits`, the size condition of the validator's channel check: the
    packet of a queue pair (`pair_new`, [TickFits.lean](TickFits.lean)), that of a source
    (`SourceSteps.new`), and those of the stages that start (`start_fits`,
@@ -1322,8 +1327,7 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      (`InRun.begins` and `InRun.carries`).
    - `steady`: the timer of a queue pair carries its token (`Tokens`).
      `Start.tokens` proves it from the validator's check.
-   - `staffed` (`Staffed`): no stage has a TCP sender, which is the limit
-     above, and the sender of a compute stage is a constant source. The
+   - `staffed` (`Staffed`): the sender of a compute stage is a constant source. The
      validator refuses any other.
    - `ways` (`Ways`): the target of a stage message is another LP on its
      course, the image declares a channel to it for stage messages, and the
@@ -1450,20 +1454,21 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
    that returned, and `Lawful` for the body of the arms.
-   - *What the run says about the records: nothing yet.* The theorem is about
+   - *What a whole run says about the records: nothing yet.* The theorem is about
      the events and the state: hosts, switches, queues, packets and new events.
      It does not say that the summary counters, the retained packets, the
      arrivals and the departures of the engine are those of the model.
      `Execution.sees` says it for a run in which each handler records what
-     its event records. The table `recording` ([Binding.lean](Binding.lean)) has one
-     line for each handler for which this is proved: `switch_remote_arrival`,
-     `switch_tx_ready`, `switch_tx_complete` and `host_tx_complete`. **Five are open:**
-     `host_packet_arrival`, `host_pacing_timer`, `host_tx_ready`,
-     `host_retransmission_timeout` and `host_remote_arrival`.
-     The arrival at a switch records the packet with the CE bit that the switch gave it,
-     and whether the switch admitted or dropped it (`Landing.notes`,
-     [SwitchLanding.lean](SwitchLanding.lean)). A pause frame and a credit return
-     leave no record, and neither does the start of a service.
+      its event records. The table `recording` ([Binding.lean](Binding.lean)) says for
+      which handlers this is proved. **Seven are done:** `host_packet_arrival`, `host_pacing_timer` and
+      `host_retransmission_timeout` (each packet that joins the queue is
+      injected once, in order, and nothing else is recorded), `host_tx_complete`,
+      `switch_remote_arrival`, `switch_tx_ready` and `switch_tx_complete`. **Two are open:**
+      `host_tx_ready` and `host_remote_arrival`.
+      The arrival at a switch records the packet with the CE bit that the switch gave it,
+      and whether the switch admitted or dropped it (`Landing.notes`,
+      [SwitchLanding.lean](SwitchLanding.lean)). A pause frame and a credit return
+      leave no record, and neither does the start of a service.
      The bodies state what their events record. One is not finished: at the
      arrival at a host no protocol gives `Plan.ends` yet, the record of the packet that
      arrives.

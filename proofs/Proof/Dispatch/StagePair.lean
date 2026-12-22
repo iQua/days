@@ -131,7 +131,7 @@ theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.Packe
     refine ⟨hs, eq', ?_⟩
     rw [eq']
     rw [gens, vstages, payload, seq] at own
-    exact ⟨own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   cases o with
   | none =>
     cases same run2
@@ -171,18 +171,17 @@ theorem pair_ended {x y : Rust} {node : image.NodeDescriptor} {ack : image.Packe
   · simp only [Option.bind_some, boardOf, here]
     exact ⟨delay, stages, index2, causes', way, counts, rfl⟩
   · rw [eq']
-    exact ⟨own, slots, form, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **The last part of a feedback arrival whose pair has ended**, on the shipped code. -/
 private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescriptor} {a : Raw} {ack : image.PacketDescriptor}
     {number origin bytes : U64} {causes : scalar.PendingCauses} {mid out : Children} {s : image.HostState}
     {i : stage_index.HostStageSlot} (supplied : Supplied x node.id s i noCauses) (owner : node.id = a.target)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
-    (lane : SPRAY = false ∨ (boardOf x s i noCauses).Plain)
     (ends : scalar.host.TransitionState.complete_pair x node ack number origin bytes noCauses = ok (.Ok (), x1, causes))
     (act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, out)) :
     ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective (some (number, origin, bytes)) ack (boardOf x s i noCauses) ms c ∧
-      EndStarts x y node a s i c ms q last mid out := by
+      EndStarts SPRAY x y node a s i c ms q last mid out := by
   obtain ⟨s', i', b, host', index', step, rfl, keys, K, senders, _, R, hs, rfl⟩ := pair_ended supplied.whole ends
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain rfl := Option.some.inj (index.symm.trans index')
@@ -199,7 +198,7 @@ private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescript
     · obtain ⟨_, _, _, _, _, _, rfl⟩ := step; exact rfl
   have K1 : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf x1 s1 { i with index := b.index } b.causes) := by rw [board]; exact K
   obtain ⟨c, ms, q, last, S⟩ := stages_started (supplied.moved R.moved supplied.store rfl K1 (keys keyed_none) supplied.sorted supplied.older)
-    owner host1 slot1 (lane.imp_right fun plain => Board.Plain.kept plain K1) (stage_releases act)
+    owner host1 slot1 (stage_releases act)
   have follows := S.follows
   rw [board] at follows
   exact ⟨c, ms, q, last, ⟨b, step, follows⟩, S.after rfl rfl R ⟨_, rfl⟩ K1⟩
@@ -209,13 +208,13 @@ theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     {ended : Option (U64 × U64 × U64)} {mid out : Children} {s : image.HostState} {i : stage_index.HostStageSlot}
     (supplied : Supplied x node.id s i noCauses) (owner : node.id = a.target)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
-    (lane : SPRAY = false ∨ (boardOf x s i noCauses).Plain) (run : AfterPair SPRAY x y node a ack ended mid out) :
+    (run : AfterPair SPRAY x y node a ack ended mid out) :
     ∃ c ms q last, PairFollows x.image node.id a.key.time_ns s.roce_selective ended ack (boardOf x s i noCauses) ms c ∧
-      EndStarts x y node a s i c ms q last mid out := by
+      EndStarts SPRAY x y node a s i c ms q last mid out := by
   cases ended with
   | none =>
     obtain ⟨rfl, rfl⟩ := run
-    obtain ⟨c, ms, q, last, S⟩ := stages_started supplied owner host index lane (.inl ⟨rfl, rfl, rfl⟩)
+    obtain ⟨c, ms, q, last, S⟩ := stages_started supplied owner host index (.inl ⟨rfl, rfl, rfl⟩)
     obtain ⟨_, eq, eq'⟩ | ⟨no, _⟩ := S.follows
     · exact ⟨c, ms, q, last, ⟨eq, eq'⟩, S.ends host index⟩
     · exact absurd rfl no
@@ -223,7 +222,7 @@ theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     obtain ⟨number, origin, bytes⟩ := t
     obtain ⟨causes0, x1, causes, blank, ends, act⟩ := run
     obtain rfl := no_causes blank
-    exact paired supplied owner host index lane ends act
+    exact paired supplied owner host index ends act
 
 /-- A timer of the starts belongs to a sender that was not done. -/
 theorem AllBegin.arms {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
@@ -312,9 +311,9 @@ theorem PairFollows.ended {net : image.SimulationImage} {node : event.NodeId} {n
   exact some' one.1
 
 /-- A sender that starts is not done, so it is not the sender that has just ended. -/
-theorem EndStarts.apart {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+theorem EndStarts.apart {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
     {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
-    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
+    {mid out : Children} (T : EndStarts SPRAY x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
     {g : image.FlowGeneratorState} (sender : g ∈ s.generators.val) (idle : ms ≠ [] → Idle g) :
     ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
   intro entry inside eq
@@ -323,9 +322,9 @@ theorem EndStarts.apart {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s 
   exact busy (idle fun none' => by rw [none'] at inside; cases inside)
 
 /-- A TCP sender that has begun does not start again. If it has no timer, no timer of the starts is its own. -/
-theorem EndStarts.begun {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+theorem EndStarts.begun {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
     {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
-    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
+    {mid out : Children} (T : EndStarts SPRAY x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
     {g : image.FlowGeneratorState} {t : image.TcpGenerator} (sender : g ∈ s.generators.val) (kind : g.kind = .Tcp t)
     (sent : ms ≠ [] → t.next_sequence.val ≠ 0 ∧ t.active_timer = none) : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
   intro entry inside eq
@@ -346,9 +345,9 @@ theorem EndStarts.begun {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s 
   cases armed
 
 /-- After the starts each flow has at most one timer. -/
-theorem EndStarts.sole {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
+theorem EndStarts.sole {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
     {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
-    {mid out : Children} (T : EndStarts x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup) :
+    {mid out : Children} (T : EndStarts SPRAY x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup) :
     ((armedIn s.roce_selective c.senders.val).map (·.1)).Nodup := by
   have flows : c.senders.val.map (·.flow) = s.generators.val.map (·.flow) := by
     have := congrArg (List.map Prod.fst) T.keeps.fixed

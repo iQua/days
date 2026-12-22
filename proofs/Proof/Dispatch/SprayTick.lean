@@ -1,6 +1,7 @@
 import Proof.Dispatch.SwitchDrop
 import Proof.Dispatch.HostInjected
 import Proof.Dispatch.PairTick
+import Proof.Dispatch.Recording
 
 /-! # What a pacing tick stores, with per-packet spraying
 
@@ -26,13 +27,15 @@ theorem Settles.before {SPRAY : Bool} {x w y : Rust} {d : image.PacketDescriptor
   | true => exact Draws.before settles net spray
 
 /-- **What `store_tick` does**, with and without spraying. The packets are settled as
-    `Token` and `Enters` say, and the choices as `Settles` says. -/
+    `Token` and `Enters` say, and the choices as `Settles` says. The packet that leaves is
+    the only record. -/
 theorem stored_tick {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : event.Event}
     {packet : image.PacketDescriptor} {emitted terminal : Bool}
     {fresh : Option image.PacketDescriptor} (inv : Inv w.packets) (sent : ∀ f, fresh = some f → emitted = true)
     (run : scalar.host.TransitionState.store_tick SPRAY w node parent packet emitted terminal
       fresh = ok (.Ok (), y)) :
-    (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧ Inv y.packets ∧
+    (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧
+      Wrote (if emitted then [.sourced packet] else []) w y ∧ Inv y.packets ∧
       Settles SPRAY w y packet emitted ∧
       ∃ mid, Token (entries w) mid packet.id.val parent.key.time_ns emitted terminal ∧
         Enters mid (entries y) fresh := by
@@ -41,15 +44,15 @@ theorem stored_tick {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : 
       (match fresh with
         | none => ok (.Ok (), z)
         | some f => scalar.TransitionState.insert_packet z f none) = ok (.Ok (), y) →
-      (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧ Inv y.packets ∧ y.spray = z.spray ∧
+      (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧ ledger y = ledger z ∧ Inv y.packets ∧ y.spray = z.spray ∧
         Enters (entries z) (entries y) fresh := by
     intro z rest kept run
     cases fresh with
-    | none => cases same run; exact ⟨rest, kept, rfl, rfl⟩
+    | none => cases same run; exact ⟨rest, rfl, kept, rfl, rfl⟩
     | some f =>
       obtain ⟨absent, ⟨ps, rfl⟩, kept', view⟩ := entered kept run
       obtain ⟨_, s, a, b, c, d, rfl⟩ := rest
-      exact ⟨⟨ps, s, a, b, c, d, rfl⟩, kept', rfl, absent, view⟩
+      exact ⟨⟨ps, s, a, b, c, d, rfl⟩, rfl, kept', rfl, absent, view⟩
   unfold scalar.host.TransitionState.store_tick at run
   cases emitted with
   | true =>
@@ -105,16 +108,16 @@ theorem stored_tick {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : 
         { e with sourceTime := some parent.key.time_ns.val } := by
       rw [← view]; simp only [entries, store]
     have sprayV : v.spray = sprayer := by obtain ⟨_, _, _, _, rfl⟩ := rows; rfl
-    obtain ⟨rest, kept', sprayY, enters⟩ := last (z := v) ⟨ps, sprayer, rows⟩ (by rw [store]; exact kept) run
+    obtain ⟨rest, same', kept', sprayY, enters⟩ := last (z := v) ⟨ps, sprayer, rows⟩ (by rw [store]; exact kept) run
     have net : y.image = w.image := by obtain ⟨_, _, _, _, _, _, rfl⟩ := rest; rfl
-    exact ⟨rest, kept', by simp only [Settles, ite_true]; exact draws net rfl rfl (sprayY.trans sprayV), entries v,
+    exact ⟨rest, by rw [ite_eq_left rfl]; exact (sourced_wrote log).frame rfl same', kept', by simp only [Settles, ite_true]; exact draws net rfl rfl (sprayY.trans sprayV), entries v,
       by simp only [Token, ite_true]; exact ⟨e, found, table⟩, enters⟩
   | false =>
   cases terminal with
   | false =>
-    obtain ⟨rest, kept, spray, enters⟩ := last (z := w) ⟨w.packets, w.spray, .refl w⟩ inv run
+    obtain ⟨rest, same', kept, spray, enters⟩ := last (z := w) ⟨w.packets, w.spray, .refl w⟩ inv run
     have net : y.image = w.image := by obtain ⟨_, _, _, _, _, _, rfl⟩ := rest; rfl
-    exact ⟨rest, kept, by simp only [Settles, Bool.false_eq_true, ite_false]; exact ⟨.of net spray, fun _ => spray⟩, entries w,
+    exact ⟨rest, by rw [ite_eq_right (by simp)]; exact .silent same', kept, by simp only [Settles, Bool.false_eq_true, ite_false]; exact ⟨.of net spray, fun _ => spray⟩, entries w,
       by simp [Token], enters⟩
   | true =>
     simp only [Bool.false_eq_true, ite_false, ite_true] at run
@@ -131,7 +134,7 @@ theorem stored_tick {SPRAY : Bool} {w y : Rust} {node : event.NodeId} {parent : 
       | none => rfl
       | some f' => cases sent f' f
     obtain rfl : { w with packets := ps, spray := sprayer } = y := congrArg Prod.snd (same run)
-    exact ⟨⟨ps, sprayer, .refl _⟩, kept, by
+    exact ⟨⟨ps, sprayer, .refl _⟩, by rw [ite_eq_right (by simp)]; exact .silent rfl, kept, by
         simp only [Settles, Bool.false_eq_true, ite_false]
         refine ⟨keeps, fun off => ?_⟩
         subst off
@@ -150,7 +153,8 @@ theorem pair_stored {PAIR : U8} {HPCC SPRAY : Bool} {x y : Rust} {node : image.N
       scalar.host.pair.TransitionState.pair_tick PAIR HPCC x node parent packet
         { controller := none, sender := none } before = ok (.Ok sent, w, rows, out) ∧
       (Inv w.packets →
-        (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧ Inv y.packets ∧
+        (∃ ps sprayer, Recorded { w with packets := ps, spray := sprayer } y) ∧
+        Wrote (sent.toList.map .sourced) w y ∧ Inv y.packets ∧
         match sent with
         | none => y.spray = w.spray ∧ entries y = entries w
         | some d => Draws SPRAY w y d ∧ entries w d.id.val = none ∧
@@ -168,7 +172,7 @@ theorem pair_stored {PAIR : U8} {HPCC SPRAY : Bool} {x y : Rust} {node : image.N
   cases sent with
   | none =>
     cases same run
-    exact ⟨w, rows, none, tick, fun inv => ⟨⟨w.packets, w.spray, _, _, _, _, rfl⟩, inv, rfl, rfl⟩⟩
+    exact ⟨w, rows, none, tick, fun inv => ⟨⟨w.packets, w.spray, _, _, _, _, rfl⟩, .silent rfl, inv, rfl, rfl⟩⟩
   | some d =>
     dsimp only at run
     obtain ⟨⟨r1, z⟩, enter, run⟩ := bound run
@@ -202,7 +206,7 @@ theorem pair_stored {PAIR : U8} {HPCC SPRAY : Bool} {x y : Rust} {node : image.N
     obtain ⟨sprayer, rfl, draws⟩ := inject.draws
     have noted := recorded log
     have store := noted.packets
-    refine ⟨⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ noted⟩, by rw [store]; exact kept, ?_, absent, ?_⟩
+    refine ⟨⟨ps, sprayer, .trans ⟨_, _, _, _, rfl⟩ noted⟩, (sourced_wrote log).frame rfl rfl, by rw [store]; exact kept, ?_, absent, ?_⟩
     · exact draws (by obtain ⟨_, _, _, _, rfl⟩ := noted; rfl) rfl rfl (by obtain ⟨_, _, _, _, rfl⟩ := noted; rfl)
     · simp only [entries, store]
       exact view

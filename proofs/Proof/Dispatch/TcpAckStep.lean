@@ -25,7 +25,8 @@ def advances (input : RoleState (family (Role Kept)) .host) (a : Raw) (state' : 
   let p := input.privateState
   let l := line a.key.time_ns (input.serviceQueue, p.waiting) ps
   { rest := { p.rest with state := state', segments := segments.entries }, wake := p.wake || ready.isSome
-    waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a timer ready }
+    waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a timer ready
+    ends := some .Feedback }
 
 /-- The timer that an acknowledgment releases. -/
 def freed (note : scalar.tcp.Feedback) : Option ArmedTimer :=
@@ -134,7 +135,7 @@ theorem Credits.once {brings : Raw → image.PacketDescriptor → Prop} (single 
     and `y` the one before any stage starts. `s'` is the host in `y`, `g2` its
     sender, `ps` the segments, `timer` the armed timer and `ready` the packet that wakes the
     transmitter. `b` has the tables of the stages. -/
-structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits : SentBits) (x w y : Rust)
+structure Outcome (SPRAY : Bool) (brings : Raw → image.PacketDescriptor → Prop) (sentBits : SentBits) (x w y : Rust)
     (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (s s' : image.HostState)
     (i : stage_index.HostStageSlot) (b : Board)
     (position : Usize) (g' g2 : image.FlowGeneratorState) (note : scalar.tcp.Feedback)
@@ -154,7 +155,13 @@ structure Outcome (brings : Raw → image.PacketDescriptor → Prop) (sentBits :
   own : ∀ p ∈ ps, p.ecn_marked = false ∧ sends s p.flow = true ∧ kindOf p.kind = .data
   aside : TcpLedger.Aside packet.flow x.tcp_sent_segments.entries y.tcp_sent_segments.entries
   sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
-  paths : KeepsPaths x y
+  /-- The end of the packet keeps the paths, and with spraying each segment then gets its path. -/
+  paths : KeepsPaths x w
+  injects : DrawsAll w y (drawing SPRAY ps)
+  /-- The packet is recorded as feedback, and then each new segment. -/
+  books : Completion.Wrote (.arrived packet a.key .Feedback :: ps.map .sourced) x y
+  /-- A packet that is stored before and after the call is no new one. -/
+  stays : ∀ p, packets y p ≠ none → packets x p ≠ none → packets w p ≠ none
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   writes : Writes a s.next_origin_seq s'.next_origin_seq blank out (issues a timer ready)
   timers : y.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
@@ -198,12 +205,12 @@ theorem Cleared.within {l l' : TcpLedger.Table} {flow f : event.FlowId} {k : Opt
 /-- **The shipped handler takes the step `Credits`.** Three premises hold in a run: a new id is
     not the one of the arriving packet (`differs`), the end of that packet changes no waiting packet
     (`stays`), and the waiting packets are older than the host's counter (`older`). -/
-theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : Rust}
+theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Prop} {x w z y : Rust}
     {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {header : image.TcpAckHeader}
     {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {b : Board} {position : Usize}
     {g g' : image.FlowGeneratorState} {note : scalar.tcp.Feedback} {blank out : Children}
     (C : Credited flow.dctcp x w z node a packet header s i b position g g' note)
-    (after : Refills false z y node a packet.flow note blank out) (whole : x.local_node = none)
+    (after : Refills SPRAY z y node a packet.flow note blank out) (whole : x.local_node = none)
     (own : node.id = a.target) (named : packet.id = a.payload) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (mine : g.flow = packet.flow) (kept : g'.flow = g.flow) (low : a.target.val < x.image.nodes.val.length)
     (differs : ∀ p, p % x.image.nodes.val.length = a.target.val →
@@ -214,8 +221,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       o.val / x.image.nodes.val.length < s.next_payload_seq.val)
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
-    ∃ s' g2 ps timer ready, Outcome brings sentBits x w y node a packet header s s' i b position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels⟩ := C
+    ∃ s' g2 ps timer ready, Outcome SPRAY brings sentBits x w y node a packet header s s' i b position g' g2 note ps timer ready blank out := by
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots, form⟩, _, _, tables, cleared, cancels, logged⟩ := C
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
@@ -233,7 +240,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     exact
       { moved := ⟨state, slots, form, T.whole, T.net, T.switches.1, T.switches.2.1, T.switches.2.2, T.flag⟩
         ends := named ▸ T.ends, holds := ⟨T.store, by simp, fun _ _ => rfl, by simp⟩, joined := fun _ => rfl, own := by simp
-        aside := aside, sorted := sorted', paths := T.paths.around rfl rfl rfl rfl rfl, grows := Nat.le_refl _
+        aside := aside, sorted := sorted', paths := T.paths, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := logged.frame rfl rfl, stays := fun _ now _ => now, grows := Nat.le_refl _
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := rfl, wake := by simp
         writes := ⟨[], .nil .., rfl, rfl⟩
         timers := cancels
@@ -286,7 +293,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     have planned : ∀ p ∈ plan.packets.deref.val, p.flow = packet.flow :=
       fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1
     obtain ⟨aside2, sorted2⟩ := TcpLedger.recorded_attempts sorted' planned records
-    obtain ⟨_, net, switches, bytes, orders, timers, spray, flag⟩ := A.other
+    obtain ⟨_, net, switches, bytes, orders, timers, flag⟩ := A.other
     have grows : s.next_payload_seq.val ≤ cursor.val := by have := made.used; dsimp only [h] at this; omega
     have segments : y.tcp_sent_segments = sent := A.segments
     have enters : packets y = TcpSend.Enter a.key.time_ns (packets w) plan.packets.val := A.enters
@@ -304,7 +311,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
         ends := named ▸ T.ends, holds := ⟨A.holds.store, A.holds.fresh, A.holds.kept, A.holds.distinct⟩, joined := waits
         own := fun p mem => ?_
         aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
-        paths := T.paths.later net spray fun p stored was => ?_, grows := grows
+        paths := T.paths, injects := A.injects.before rfl rfl, books := .trans (es := [.arrived packet a.key .Feedback]) logged (A.books.frame rfl rfl), stays := fun p stored was => ?_, grows := grows
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
         writes := A.writes
         timers := by rw [timers]; exact cancels

@@ -1,5 +1,5 @@
 import Proof.Dispatch.RoceTimer
-import Proof.Dispatch.Edges
+import Proof.Dispatch.Selecting
 import Proof.Dispatch.StagePair
 import Proof.Words
 
@@ -41,7 +41,8 @@ def roceReplies (sent : Sent) : Replies (Role Kept)
                     pfc := out.pfc } }
                 wake := input.privateState.wake, waiting := input.privateState.waiting
                 join := ⟨false, [], [], [], input.serviceQueue⟩
-                ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns } ∧
+                ops := asks a.target out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
+                ends := some .Feedback } ∧
       PairFollows input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective out.ended packet
         (boardAfter input first i) ms c ∧
       plan = withStarts first i c ms ∧
@@ -236,7 +237,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (separate : Edges.Separate net)
+    (separate : Edges.Separate net) (selecting : SPRAY = true → Selecting net)
     (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
@@ -270,13 +271,19 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have other : (image.packetIdentity out.sender.pacing_timer_payload.val).kind = .rocePacingTimer := by
     rw [P.keeps.token]; exact given.token still inside sender P.before
   have flows : g.flow = e.descriptor.flow := found_flow still F.host F.index F.first F.generator
-  have single : Bare s.roce_selective g.flow := by
+  have cumulative : Edges.Cumulative net g.flow := by
     rw [flows]
-    refine unrecorded_bare (Edges.Cumulative.unrecorded (Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
-      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_) still
-      (by unfold others; rw [List.getElem?_mapIdx, F.host]; rfl)) <;>
+    refine Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
+      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_ <;>
     · unfold Says at spoken
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [factsOf, edgeOf, kindOf, spoken]
+  have single : Bare s.roce_selective g.flow := unrecorded_bare (cumulative.unrecorded still
+    (by unfold others; rw [List.getElem?_mapIdx, F.host]; rfl))
+  -- A sprayed image has no such sender.
+  obtain rfl : SPRAY = false := by
+    cases on : SPRAY with
+    | false => rfl
+    | true => exact absurd cumulative ((selecting on).recorded still F.host sender P.before)
   have edge := edge_here still inside sender (n := header.acknowledgment.val) (by
     rw [flows]
     exact edged_here run (fun t is => Edges.bounded t ((sized t).1 is)) there stored (by
@@ -304,8 +311,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   obtain ⟨c, ms, q, last, step, T⟩ := followed
     (A.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host F.index) index1 senders rfl counted1
-      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1
-    (.inl rfl) follow
+      (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased F.host)) keyed_none (by simp)) own host1 index1 follow
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') (by rw [F.row]) (by rw [F.row]; exact F.records)
     (flows_of F.generator (by rw [F.row]) P.flow)
@@ -315,7 +321,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     { rest := { input.privateState.rest with state := { input.privateState.rest.state with
         generators := input.privateState.rest.state.generators.set position out.generator, pfc := unrecorded out.pfc } }
       wake := input.privateState.wake, waiting := input.privateState.waiting
-      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops }
+      join := ⟨false, [], [], [], input.serviceQueue⟩, ops := ops, ends := some .Feedback }
   have state : first.rest.state = erase s' := by rw [F.row]; rfl
   have board := A.board (sentBits := sentBits) (marks := indices x.hosts) (first := first) (i := i) (causes := noCauses)
     (answered_line A mem kindN owner sync live.1 call (by simp)) senders rfl (by rw [F.row]; rfl) state rfl
@@ -337,7 +343,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have quits : ms ≠ [] → Idle out.generator ∧ armedOf s.roce_selective out.generator = none := fun some' =>
     F.reacts.quits P (by rw [show ({ out with pfc := unrecorded out.pfc } : Reaction).generator.flow = g.flow from P.flow]; exact single)
       (sel ▸ counted1 _ mine) (step.ended some')
-  refine staging (SPRAY := SPRAY) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+  refine staging (SPRAY := false) (reply := none) (echoes := false) (mark := none) (ops := ops) (rows := rows)
+    (ends := some .Feedback) (logged := fun _ => ⟨e, stored, F.wrote⟩)
     (req := out.timers.superseded_ns.map fun t => ⟨n.id, out.sender.pacing_timer_payload, t⟩)
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.sender.pacing_timer_payload.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' A T index1 senders

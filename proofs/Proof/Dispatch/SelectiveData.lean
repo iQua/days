@@ -54,7 +54,7 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       Returned packet ready answer out ∧ input.privateState.rest.index = some i ∧
       first = settles input a { st with
         roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } wake out ∧
+        next_payload_seq := next, sourced_packets := sourced } wake out (ends := some .Delivered) ∧
       Arrived input.privateState.rest.net a.target a.key.time_ns
         (some { sel with receivers := sel.receivers.set position r' }) packet.flow
         (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance) (boardAfter input first i) ms c ∧
@@ -392,10 +392,11 @@ theorem selective_data
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
+    (ends := some .Delivered) (logged := fun _ => ⟨e, stored, booked.trans (sent.wrote (T.whole.trans real.whole) T.store)⟩)
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
     | some answer =>

@@ -129,7 +129,7 @@ theorem no_causes {causes : scalar.PendingCauses}
 
 /-- **What the starts at the end of an event did**, from the state `x` with the host `s`, and after the events
     `before`. `c` is the host after them, `ms` are the starts, and `q` is the new queue. -/
-structure StageStarts (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : image.HostState) (i : stage_index.HostStageSlot)
+structure StageStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : image.HostState) (i : stage_index.HostStageSlot)
     (causes : scalar.PendingCauses) (c : Board) (ms : List Begun)
     (q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) (last : U64) (before out : Children) : Prop where
   follows : Ensues x.image node.id a.key.time_ns s.roce_selective (boardOf x s i causes) ms c
@@ -139,45 +139,43 @@ structure StageStarts (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (s : 
   timers : (armedIn s.roce_selective c.senders.val).Perm (armedIn s.roce_selective s.generators.val ++ ms.flatMap Begun.armed)
   stays : ∀ {p : Nat} {g : image.FlowGeneratorState} {t}, s.generators.val[p]? = some g → g.kind = .Tcp t →
     t.next_sequence.val ≠ 0 → c.senders.val[p]? = some g
-  row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index }
+  /-- With spraying each segment gets its path. -/
+  row : Rewritten x y node.state_slot.val (c.host s q last) { i with index := c.index } (drawing SPRAY (ms.flatMap Begun.burst))
+    (ms.flatMap Begun.burst)
   port : c.port = TcpBurst.portOf (sends s) y (c.host s q last)
   holds : Holds' x y a (ms.flatMap Begun.made)
   writes : Writes a s.next_origin_seq last before out (ms.flatMap Begun.ops)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments
   issued : (boardOf x s i causes).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
-  /-- Without a TCP stage no segment joins the queue. -/
-  quiet : (boardOf x s i causes).Plain → q = s.queue ∧ y.tcp_sent_segments = x.tcp_sent_segments ∧
-    c.port = TcpBurst.portOf (sends s) x s ∧ ms.flatMap Begun.burst = [] ∧ ms.flatMap Begun.armed = [] ∧
-    ms.flatMap Begun.ops = ms.filterMap Begun.op ∧ ms.flatMap Begun.made = ms.filterMap Begun.packet
 
 /-- **The end of an event that has counted for its stages**, on the shipped code. -/
 theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {causes : scalar.PendingCauses}
     {before out : Children} {s : image.HostState} {i : stage_index.HostStageSlot} (supplied : Supplied x node.id s i causes)
     (owner : node.id = a.target)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (index : (indices x.hosts)[node.state_slot.val]? = some i)
-    (lane : SPRAY = false ∨ (boardOf x s i causes).Plain) (rest : StageReleases SPRAY x y node a causes before out) :
-    ∃ c ms q last, StageStarts x y node a s i causes c ms q last before out := by
+    (rest : StageReleases SPRAY x y node a causes before out) :
+    ∃ c ms q last, StageStarts SPRAY x y node a s i causes c ms q last before out := by
   rcases rest with ⟨none', rfl, rfl⟩ | ⟨some', ordinal, z, work, act, traced, rfl⟩
   · exact ⟨boardOf _ s i causes, [], s.queue, s.next_origin_seq,
       { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, begets := by simp, timers := by simp [boardOf], stays := fun at' _ _ => at'
-        row := .refl host index, port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
-        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, issued := id, quiet := fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ }⟩
-  · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N, quiet⟩ :=
-      launched (work := workFrom node a causes before) supplied owner host index lane act
+        row := by rw [List.flatMap_nil, drawing_nil]; exact .refl host index
+        port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
+        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _, issued := id }⟩
+  · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N⟩ :=
+      launched (work := workFrom node a causes before) supplied owner host index act
     obtain ⟨K, _, begins, timers⟩ := opens.kept supplied.sound supplied.low supplied.counted supplied.unreleased
     obtain ⟨host2, slot2⟩ := R.here host index
     obtain ⟨R', same'⟩ := (traced (R.whole supplied.whole)).rewritten host2 slot2
     have eq : packets y = packets z := by rw [packets, packets, same'.1]
     refine ⟨c, ms, q, last,
       { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, begets := opens.begets supplied.sound supplied.low supplied.counted supplied.unreleased
-        row := R.trans R', port := port.trans (same'.port rfl rfl rfl rfl).symm
+        row := by have := R.trans R'; rwa [List.append_nil, List.append_nil] at this
+        port := port.trans (same'.port rfl rfl rfl rfl).symm
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
           fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
-        writes := W, notes := by rw [same'.2]; exact N, quiet := fun plain => ?_
+        writes := W, notes := by rw [same'.2]; exact N
         issued := opens.issued supplied.sound supplied.low supplied.counted supplied.unreleased }⟩
-    obtain ⟨one, two⟩ := quiet plain
-    exact ⟨one, same'.2.trans two, opens.bare plain supplied.sound supplied.low supplied.counted supplied.unreleased⟩
 
 /-! ## Stages after the answer of a sender or a receiver -/
 
@@ -201,7 +199,7 @@ def withStarts (first : Plan Kept) (slot : stage_index.HostStageSlot) (c : Board
     join := { first.join with
       fresh := first.join.fresh ++ (ms.flatMap Begun.burst).map (·.id.val)
       later := (ms.filterMap Begun.packet).map (·.id.val), queue := c.port.queue.1 }
-    ops := first.ops ++ ms.flatMap Begun.ops }
+    ops := first.ops ++ ms.flatMap Begun.ops, ends := first.ends }
 
 /-! ## What the run says of the host after both -/
 
