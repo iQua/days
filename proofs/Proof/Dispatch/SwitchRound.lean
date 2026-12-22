@@ -381,7 +381,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
       ∀ service, RoundSpec.choose state packets packets = .ok service →
         Serving SPRAY x y port.state_slot.val s q port.egress_link
           (service.map fun v => (q.queue.contents.map (·.val)).idxOf v.selected.id)
-          (fun _ q' => ∃ v, service = some v ∧ roundOf q'.scheduler = some v.after ∧
+          (fun _ u q' => u = (none, none) ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧ ∃ v, service = some v ∧ roundOf q'.scheduler = some v.after ∧
             q' = { q with queue := q'.queue, in_service := q'.in_service, tx_ready_pending := false
                           scheduler := q'.scheduler }) served := by
   intro waiting
@@ -587,7 +587,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   refine ⟨rank.val, { q with
     queue := left, in_service := some done.payload, tx_ready_pending := false
     scheduler := RoundProof.wrap _ which shares counts2 turn' },
-    done.payload, e, ?_, ⟨_, rfl, ?_, rfl⟩, kept.trans desc.symm, update, ?_⟩
+    done.payload, e, ?_, ⟨update, by rw [order', keepOrder], _, rfl, ?_, rfl⟩, kept.trans desc.symm, ?_⟩
   · obtain ⟨fits', atQ⟩ := List.getElem?_eq_some_iff.mp waits'
     have mapped : (q.queue.contents.map (·.val))[rank.val]'(by simpa using fits') = d.id.val := by
       rw [List.getElem_map, atQ, stands.1]
@@ -595,14 +595,15 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
     rw [← mapped, List.Nodup.idxOf_getElem unique]
   · rw [profiled, after, waits]
   · exact { at' := waits'
-            left := gone, busy := rfl, wake := rfl, control := rfl
+            left := gone, busy := rfl, wake := rfl, records := rfl
             states := by
               refine ⟨_, ?_, ?_, (writeState' _).trans (by rw [writeState, List.set_set])⟩
               · rw [fresh', control]
               · rfl
             bytes := ⟨v, b, buffer.bytes, putByte buffer.bytes, atBytes, by rw [zero] at atByte; exact atByte,
               by rw [desc]; exact less, by rw [writeByte, zero], writeBytes _⟩
-            frame := ⟨_, _, ps, by rw [order', keepOrder]⟩
+            frame := ⟨_, _, ps, _, _, rfl⟩
+            orders := fun _ _ => by rw [order', keepOrder]
             stored := stored, named := by rw [desc]; exact stands.1
             store := inv, table := table
             step := fun t l link aim => by rw [desc]; exact step_found step link aim }
@@ -614,11 +615,11 @@ theorem round_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
     (turning : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
       Turning r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue)
+      r.queue.Nodup ∧ Named x r.queue) (roomy : ControlFrame.Roomy x)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts rounds x y node parent before out node.state_slot.val R N := by
   refine serve_took real single (fun r here q queues => by
-    simpa only [erase, creditOf_unrecorded] using (turning r here _ queues).2.1) ?_ run
+    simpa only [erase, creditOf_unrecorded] using (turning r here _ queues).2.1) ?_ roomy run
   intro port s q served y at' lone home zero _ held run
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
@@ -670,10 +671,10 @@ theorem round_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
   cases served with
   | none => exact effect
   | some v =>
-    obtain ⟨i, q', payload, e, hit, ⟨w, rfl, after, shape⟩, packet, plan, F⟩ := effect
-    refine ⟨i, q', payload, e, hit, ?_, packet, plan, F⟩
+    obtain ⟨i, q', payload, e, hit, ⟨plan, order, w, rfl, after, shape⟩, packet, F⟩ := effect
+    refine ⟨i, q', payload, e, hit, ⟨?_, fun _ => by rw [plan]; rfl⟩, packet, F⟩
     simp only [rounds, queues, turned _ chosen]
     have next : installed (erase q).scheduler w.after = q'.scheduler := installed_eq after
-    rw [next, shape]; rfl
+    rw [next, order, shape]; rfl
 
 end DispatchProof.SwitchReady

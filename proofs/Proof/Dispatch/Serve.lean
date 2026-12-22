@@ -8,7 +8,8 @@ import Proof.Dispatch.Clock
 a packet it may serve, that packet leaves the queue for the wire, and the call
 sends its completion and its arrival at the next LP. `Serves` states this for
 a packet at any position of the queue, so a discipline or a PFC pause may pass
-over the head. A control frame ahead of the service is not covered. -/
+over the head. One control frame may go ahead of the service: a PFC resume
+frame or a credit return (`Port.ahead`, `SentFirst`). -/
 
 namespace DispatchProof.Model
 
@@ -26,6 +27,9 @@ structure Port (R : NodeKind → Type) where
   /-- What the packet brings to the next LP besides itself, from the state
       before the service. HPCC's record is the only case. -/
   hands : (k : NodeKind) → R k → List Seen → Nat → Service → Prop := fun _ _ _ _ _ => True
+  /-- The control frame that the start sends first, with the cursor as its
+      sequence number. A port without PFC and credits sends none. -/
+  ahead : (k : NodeKind) → R k → List Seen → Nat → Raw → U64 → Option Recorded := fun _ _ _ _ _ _ => none
 
 variable {X : Type} {R : NodeKind → Type}
 
@@ -56,12 +60,12 @@ def remark (marks : List Nat) (id : Nat) : List Nat :=
 
 /-- The packet `s.payload` leaves position `i` of the queue. -/
 def serveFrame (p new : Private (R n.kind)) (q marks : List Nat) (i : Nat) (s : Service)
-    (d arr next : U64) : Frame (family R) :=
+    (d arr next : U64) (c : Option Recorded := none) : Frame (family R) :=
   let e := wire s.parent false
   let id := s.payload.val
   ⟨n, e, ⟨p, q, [], marks⟩,
     { nextState := ⟨new, q.eraseIdx i, [id], remark marks id⟩
-      children := (servicePair s d arr next).map Recorded.wire
+      children := (c.toList ++ servicePair s d arr next).map Recorded.wire
       packetReferenceIncrements := [ownedInServiceReference image n.id id]
       packetReferenceConsumptions := [ownedEventReference image e, ownedQueueReference image n.id id]
       summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := []
@@ -82,18 +86,28 @@ structure Routed (image : SimulationImage (family R)) (s : Service) : Prop where
     RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum = Result.ok (.Ok channel) ∧
     TimeProof.serviceChannel channel ∈ image.channels ∧ minimum.val ≤ s.bytes.val
 
+/-- **A control frame that goes ahead of a service.** It is a new packet without
+    a mark. It goes over a channel of its own to another LP. -/
+structure SentFirst (image : SimulationImage (family R)) (n : NodeDescriptor) (a : Raw) (marks : List Nat)
+    (c : Recorded) : Prop where
+  kind : c.wire.kind = .remoteArrival
+  plain : c.wire.ecnMarked = false
+  fresh : c.wire.payload ∉ marks
+  away : c.wire.target ≠ n.id
+  peer : ∃ peer ∈ image.nodes, c.wire.target = peer.id
+  channel : ∃ k ∈ image.channels, ChannelCarries image n.id c.wire k ∧ ChannelAdvance image (wire a false) c.wire k
+
 /-- The service `s` is the one that the port starts for position `i`. -/
 structure Leaves {k : NodeKind} (image : SimulationImage (family R)) (port : Port R)
     (a : Raw) (seq : U64) (p : Private (R k)) (q marks : List Nat) (i : Nat) (s : Service)
-    (d arr next : U64) : Prop where
+    (d arr next : U64) (c : Option Recorded) : Prop where
   parent : s.parent = a
-  first : s.seq = seq
   hop : s.hop = 0
   at' : q[i]? = some s.payload.val
   packet : ∃ stamp packet, p.waiting[i]? = some (some (stamp, packet)) ∧
     s.bytes = packet.size_bytes ∧ port.path k p.rest packet = some (s.link, s.target)
   marked : marks.contains s.payload.val = s.marked
-  sent : ∃ last out, Sent s Plain.blank d arr next last out
+  sent : ∃ before last out, Batch a seq Plain.blank c.toList s.seq before ∧ Sent s before d arr next last out
   routed : Routed image s
   handed : port.hands k p.rest p.waiting i s := by trivial
 
@@ -106,10 +120,11 @@ def Serves (image : SimulationImage (family R)) (port : Port R) : Body (family R
       LocalMarksValid image input ∧ req = none ∧
       match port.pick n.kind p.rest a q p.waiting with
       | none => rows = [] ∧ r = (idleFrame image n p q marks a).result
-      | some i => ∃ s d arr next, Leaves image port a seq p q marks i s d arr next ∧
-          rows = servicePair s d arr next ∧
-          r = (serveFrame image n p (started p (port.start n.kind p.rest p.waiting i a) i seq.val)
-            q marks i s d arr next).result
+      | some i => ∃ s d arr next, let c := port.ahead n.kind p.rest p.waiting i a seq
+          Leaves image port a seq p q marks i s d arr next c ∧ (∀ x ∈ c, SentFirst image n a marks x) ∧
+          rows = c.toList ++ servicePair s d arr next ∧
+          r = (serveFrame image n p (started p (port.start n.kind p.rest p.waiting i a) i s.seq.val)
+            q marks i s d arr next c).result
 
 section Effects
 
@@ -164,15 +179,16 @@ private theorem no_timer (e : Event) (input : RoleState (family R) n.kind)
     TimerUpdateValid image n e input r pending := by
   simp [TimerUpdateValid, FeedbackTimerEffect, plain, none, cancelledTimer]
 
-theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : Service}
-    {d arr next last : U64} {out : Children} (sent : Sent s Plain.blank d arr next last out)
+theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : Service} {c : Option Recorded}
+    {d arr next last seq : U64} {init before out : Children} (sent : Sent s before d arr next last out)
+    (prior : Batch s.parent seq init c.toList s.seq before) (control : ∀ x ∈ c, SentFirst image n s.parent marks x)
     (ready : s.parent.kind = .TxReady) (owner : n.id = s.parent.target.val) (unique : q.Nodup)
     (at' : q[i]? = some s.payload.val)
     (valid : LocalMarksValid image (⟨p, q, [], marks⟩ : RoleState (family R) n.kind))
     (snapshot : marks.contains s.payload.val = s.marked) (routed : Routed image s)
     (machine : MachineState (family R)) :
-    Effects image machine (serveFrame image n p new q marks i s d arr next) := by
-  let f := serveFrame image n p new q marks i s d arr next
+    Effects image machine (serveFrame image n p new q marks i s d arr next c) := by
+  let f := serveFrame image n p new q marks i s d arr next c
   have parent : f.parent.kind = .txReady := congrArg kind ready
   have perm := erased at'
   have moved := exchange (perm.map (ownedQueueReference image n.id))
@@ -200,15 +216,24 @@ theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : 
     exact distinct m s.payload.val
   · refine ⟨by intro h; contradiction,
       fun done => absurd (parent.symm.trans done) (by decide), valid, updated, ?_, ?_,
-      service_marks f.input s d arr next snapshot, by simp [serveFrame]⟩
+      fun e mem => ?_, by simp [serveFrame]⟩
     · intro m _ h
       refine mem_remark.mpr ?_
       simpa [serveFrame, incomingMark, wire] using h
     · intro m hm
       have hm : m ∈ marks := mem_remark.mp hm
       exact .inl (by simp [serveFrame, incomingMark, wire, hm])
-  · exact (service_batch sent none (.nil ..) made image false routed.declared routed.source
-      routed.bytes routed.lane present size n owner f.result rfl (by simp)).2.2.2.2
+    · change e ∈ (c.toList ++ servicePair s d arr next).map Recorded.wire at mem
+      rw [List.map_append] at mem
+      rcases List.mem_append.mp mem with ahead | pair
+      · obtain ⟨x, here, rfl⟩ := List.mem_map.mp ahead
+        have one := control x (Option.mem_toList.mp here)
+        rw [one.plain]
+        simp [emittedMark, one.fresh, serveFrame]
+      · exact service_marks f.input s d arr next snapshot e pair
+  · exact (service_batch sent c prior made image false routed.declared routed.source
+      routed.bytes routed.lane present size n owner f.result rfl
+      fun x mem _ => (control x mem).channel).2.2.2.2
 
 theorem idled {p : Private (R n.kind)} {q marks : List Nat} {a : Raw}
     (ready : a.kind = .TxReady) (unique : q.Nodup)
@@ -248,7 +273,12 @@ theorem Serves.advances {image : SimulationImage (family R)} {port : Port R} :
   rintro h n a mark input seq rows req r ⟨p, q, marks, _, _, _, _, _, _, _, _, _, _, call⟩ some
   split at call
   · exact absurd call.1 some
-  · obtain ⟨s, d, arr, next, _, rfl, rfl⟩ := call; rfl
+  · obtain ⟨s, d, arr, next, one, _, rfl, rfl⟩ := call
+    obtain ⟨_, _, _, prior, _⟩ := one.sent
+    have count := (batch_result prior).2.1
+    change s.seq.val + 2 = _
+    simp only [List.length_append, servicePair, List.length_cons, List.length_nil]
+    omega
 
 /-- The result is a function of the arm's inputs and the cursor. -/
 theorem Serves.determinate : Determinate (Serves image port) := by
@@ -262,8 +292,14 @@ theorem Serves.determinate : Determinate (Serves image port) := by
     rw [call.2, call'.2]
   · rename_i i some
     simp only [some] at call'
-    obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
-    obtain ⟨s', d', arr', next', two, _, rfl⟩ := call'
+    obtain ⟨s, d, arr, next, one, _, _, rfl⟩ := call
+    obtain ⟨s', d', arr', next', two, _, _, rfl⟩ := call'
+    obtain ⟨before, last, out, prior, sent⟩ := one.sent
+    obtain ⟨before', last', out', prior', sent'⟩ := two.sent
+    have count := (batch_result prior).2
+    have count' := (batch_result prior').2
+    have first : s.seq = s'.seq := UScalar.eq_of_val_eq (count.1.trans count'.1.symm)
+    obtain rfl : before = before' := alloc.vec.Vec.ext _ _ (count.2.trans count'.2.symm)
     obtain rfl : s = s' := by
       obtain ⟨_, packet, seen, bytes, path⟩ := one.packet
       obtain ⟨_, packet', seen', bytes', path'⟩ := two.packet
@@ -276,9 +312,7 @@ theorem Serves.determinate : Determinate (Serves image port) := by
       obtain ⟨⟩ := s'
       simp only [Service.mk.injEq]
       exact ⟨one.parent.trans two.parent.symm, link, payload, target, bytes.trans bytes'.symm,
-        one.first.trans two.first.symm, one.hop.trans two.hop.symm, marked⟩
-    obtain ⟨last, out, sent⟩ := one.sent
-    obtain ⟨last', out', sent'⟩ := two.sent
+        first, one.hop.trans two.hop.symm, marked⟩
     obtain ⟨rfl, rfl, rfl, _⟩ := sent_unique sent sent'
     rfl
 
@@ -287,10 +321,10 @@ theorem Serves.effects (call : Serves image port h n a mark input seq rows req r
   obtain ⟨p, q, marks, _, owner, ready, _, _, rfl, rfl, unique, valid, _, call⟩ := call
   split at call
   · obtain ⟨_, rfl⟩ := call; exact idled ready unique valid machine
-  · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
-    obtain ⟨last, out, sent⟩ := one.sent
+  · obtain ⟨s, d, arr, next, one, control, _, rfl⟩ := call
+    obtain ⟨before, last, out, prior, sent⟩ := one.sent
     obtain rfl := one.parent
-    exact served sent ready owner unique one.at' valid one.marked one.routed machine
+    exact served sent prior control ready owner unique one.at' valid one.marked one.routed machine
 
 theorem Serves.returned (call : Serves image port h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Serves image port) n a mark input r
@@ -303,11 +337,10 @@ theorem Serves.returned (call : Serves image port h n a mark input seq rows req 
   split at call
   · obtain ⟨rfl, rfl⟩ := call
     exact ⟨Plain.blank, seq, Plain.blank, owner, resolved, keep, rfl, .nil .., rfl, trivial⟩
-  · obtain ⟨s, d, arr, next, one, rfl, rfl⟩ := call
-    obtain ⟨last, out, sent⟩ := one.sent
+  · obtain ⟨s, d, arr, next, one, _, rfl, rfl⟩ := call
+    obtain ⟨before, last, out, prior, sent⟩ := one.sent
     obtain rfl := one.parent
-    obtain rfl := one.first
-    exact ⟨Plain.blank, last, out, owner, resolved, keep, rfl, pair_batch sent, rfl, trivial⟩
+    exact ⟨Plain.blank, last, out, owner, resolved, keep, rfl, batch_append prior (pair_batch sent), rfl, trivial⟩
 
 theorem Serves.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image) :
     Laws image (Serves image port) := by
@@ -317,8 +350,15 @@ theorem Serves.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     intro child mem
     split at call
     · obtain ⟨_, rfl⟩ := call; simp [idleFrame] at mem
-    · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
+    · obtain ⟨s, d, arr, next, one, control, _, rfl⟩ := call
       obtain rfl := one.parent
+      change child ∈ (List.map Recorded.wire (_ ++ _)) at mem
+      rw [List.map_append] at mem
+      rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨x, here, rfl⟩ := List.mem_map.mp mem
+        have x' := control x (Option.mem_toList.mp here)
+        obtain ⟨peer, declared, target⟩ := x'.peer
+        exact ⟨peer, declared, target, by rw [x'.kind]; cases peer.kind <;> trivial⟩
       rcases List.mem_cons.mp mem with rfl | mem
       · exact ⟨n, member, owner.symm, by cases n.kind <;> trivial⟩
       · obtain rfl := List.mem_singleton.mp mem
@@ -330,7 +370,7 @@ theorem Serves.laws (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     split at call
     · obtain ⟨_, rfl⟩ := call
       simp [idleFrame, ownedEventReference, keyId]
-    · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
+    · obtain ⟨s, d, arr, next, one, _, _, rfl⟩ := call
       simp [serveFrame, ownedEventReference, ownedInServiceReference, ownedQueueReference, keyId]
 
 /-- **The protocol half of `Arm` for both `tx_ready` arms.** -/
@@ -346,52 +386,76 @@ theorem Serves.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
 
 variable {s : MachineState (family R)}
 
+/-- A later key has no earlier time. -/
+theorem key_time {j k : EventKey} (lt : j < k) : j.timeNs ≤ k.timeNs := by
+  change j.lexLT k at lt
+  unfold EventKey.lexLT at lt
+  omega
+
+/-- The control frame of a start from this state. -/
+def framed (port : Port R) (s : MachineState (family R)) (n : NodeDescriptor) (a : Raw) (seq : U64) (i : Nat) :
+    Option Recorded :=
+  port.ahead n.kind (s.localState n).privateState.rest (s.localState n).privateState.waiting i a seq
+
 /-- The wire changes in one of two ways. -/
 theorem Serves.shape (call : Serves image port h n a mark (s.localState n) seq rows req r) :
     a.kind = .TxReady ∧ (s.localState n).committedService = [] ∧
       (s.localState n).serviceQueue.Nodup ∧
       ((r.children = [] ∧ r.nextState.serviceQueue = (s.localState n).serviceQueue ∧
           r.nextState.committedService = []) ∨
-        ∃ (i : Nat) (v : Service) (d arr next : U64), v.parent = a ∧
+        ∃ (i : Nat) (v : Service) (d arr next : U64) (c : Option Recorded), v.parent = a ∧
           (s.localState n).serviceQueue[i]? = some v.payload.val ∧
           r.nextState.serviceQueue = (s.localState n).serviceQueue.eraseIdx i ∧
           r.nextState.committedService = [v.payload.val] ∧
-          r.children = (servicePair v d arr next).map Recorded.wire ∧
-          (∃ last out, Sent v Plain.blank d arr next last out)) := by
+          r.children = c.toList.map Recorded.wire ++ (servicePair v d arr next).map Recorded.wire ∧
+          c = framed port s n a seq i ∧ (∀ x ∈ c, SentFirst image n a (s.localState n).marked x) ∧
+          (∃ before last out, Batch a seq Plain.blank c.toList v.seq before ∧
+            Sent v before d arr next last out)) := by
   obtain ⟨p, q, marks, _, _, ready, _, _, _, same, unique, _, _, call⟩ := call
   refine ⟨ready, by rw [same], by rw [same]; exact unique, ?_⟩
   rw [same]
   split at call
   · obtain ⟨_, rfl⟩ := call; exact .inl ⟨rfl, rfl, rfl⟩
   · rename_i i _
-    obtain ⟨v, d, arr, next, one, _, rfl⟩ := call
-    exact .inr ⟨i, v, d, arr, next, one.parent, one.at', rfl, rfl, rfl, one.sent⟩
+    obtain ⟨v, d, arr, next, one, control, _, rfl⟩ := call
+    exact .inr ⟨i, v, d, arr, next, _, one.parent, one.at', rfl, rfl, List.map_append,
+      by rw [framed, same], control, one.sent⟩
 
 /-- **A service sends nothing before its token.** -/
 theorem Serves.later (call : Serves image port h n a mark (s.localState n) seq rows req r) :
     ∀ c ∈ r.children, a.key.time_ns.val ≤ c.key.timeNs := by
-  obtain ⟨_, _, _, ⟨none, _⟩ | ⟨i, v, d, arr, next, rfl, _, _, _, children, last, out, sent⟩⟩ :=
-    call.shape
+  obtain ⟨_, _, _, ⟨none, _⟩ |
+    ⟨i, v, d, arr, next, f, rfl, _, _, _, children, _, _, before, last, out, prior, sent⟩⟩ := call.shape
   · intro c mem; rw [none] at mem; cases mem
   · obtain ⟨due, dest, _⟩ := sent_result sent
     have start : v.start.val = v.parent.key.time_ns.val := rfl
     intro c mem
     rw [children] at mem
-    rcases List.mem_cons.mp mem with rfl | mem
-    · change _ ≤ d.val; omega
-    · obtain rfl := List.mem_singleton.mp mem
-      change _ ≤ arr.val; omega
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨x, here, rfl⟩ := List.mem_map.mp mem
+      have keys := (batch_result prior).1
+      obtain rfl : f = some x := Option.mem_toList.mp here
+      exact key_time keys.1.2.2.2
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · change _ ≤ d.val; omega
+      · obtain rfl := List.mem_singleton.mp mem
+        change _ ≤ arr.val; omega
 
-/-- **Where the packet goes.** `course` lists the LPs of each packet's route. -/
+/-- **Where the packets go.** `course` lists the LPs of each packet's route. The
+    control frame is a new packet, and its target is on its course. -/
 theorem Serves.travels (course : Course)
-    (forward : ∀ {i : Nat} {v : Service} {d arr next : U64}, v.parent = a →
+    (forward : ∀ {i : Nat} {v : Service} {arr next : U64}, v.parent = a →
       (s.localState n).serviceQueue[i]? = some v.payload.val →
-      r.children = (servicePair v d arr next).map Recorded.wire →
+      (v.arrival arr next).wire ∈ r.children →
       Next course v.payload.val n.id v.target.val)
-    (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    (call : Serves image port h n a mark (s.localState n) seq rows req r)
+    (member : n ∈ image.nodes)
+    (begins : ∀ i x, framed port s n a seq i = some x →
+      Unused image s x.wire.payload ∧ x.wire.target ∈ course x.wire.payload := by
+        intro _ _ h; cases h) :
     Travels image course s n (wire a mark) r := by
   obtain ⟨_, idle, unique, ⟨none, queue, wire'⟩ |
-    ⟨i, v, d, arr, next, parent, at', queue, wire', children, _⟩⟩ := call.shape
+    ⟨i, v, d, arr, next, f, parent, at', queue, wire', children, frame, _, _⟩⟩ := call.shape
   · refine ⟨fun p mem => .inl (queue ▸ mem), fun p mem => ?_, fun c mem => ?_, fun c mem => ?_⟩
     · rw [wire'] at mem; cases mem
     · rw [none] at mem; cases mem
@@ -399,19 +463,39 @@ theorem Serves.travels (course : Course)
   · have here := List.mem_of_getElem? at'
     have gone : v.payload.val ∉ (s.localState n).serviceQueue.eraseIdx i := fun mem =>
       (List.nodup_cons.mp ((erased at').nodup_iff.mp unique)).1 mem
-    have arrival : ∀ c ∈ r.children, Arrives c → c = (v.arrival arr next).wire := by
+    have arrival : ∀ c ∈ r.children, Arrives c → c = (v.arrival arr next).wire ∨
+        ∃ x, f = some x ∧ c = x.wire := by
       intro c mem came
       rw [children] at mem
-      rcases List.mem_cons.mp mem with rfl | mem
-      · rcases came with kind | kind <;> cases kind
-      · exact List.mem_singleton.mp mem
-    refine ⟨fun p mem => .inl ?_, fun p mem => ?_, fun c mem came => ?_, fun c mem e mem' came came' _ => ?_⟩
+      rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
+        exact .inr ⟨x, Option.mem_toList.mp inside, rfl⟩
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · rcases came with kind | kind <;> cases kind
+        · exact .inl (List.mem_singleton.mp mem)
+    have sent : (v.arrival arr next).wire ∈ r.children := by
+      rw [children]; exact List.mem_append_right _ (by simp [servicePair])
+    have novel : ∀ x, f = some x → x.wire.payload ∉ (s.localState n).serviceQueue := fun x is inside =>
+      (begins i x (frame ▸ is)).1.1 n member (List.mem_append_left _ inside)
+    refine ⟨fun p mem => .inl ?_, fun p mem => ?_, fun c mem came => ?_, fun c mem e mem' came came' same => ?_⟩
     · rw [queue] at mem; exact List.mem_of_mem_eraseIdx mem
     · rw [wire', List.mem_singleton] at mem
       subst mem; exact List.mem_append_left _ here
-    · obtain rfl := arrival c mem came
-      exact ⟨by rw [queue]; exact gone, .inl ⟨here, forward parent at' children⟩⟩
-    · rw [arrival c mem came, arrival e mem' came']
+    · rcases arrival c mem came with rfl | ⟨x, is, rfl⟩
+      · exact ⟨by rw [queue]; exact gone, .inl ⟨here, forward parent at' sent⟩⟩
+      · have away := novel x is
+        obtain ⟨unused, onward⟩ := begins i x (frame ▸ is)
+        refine ⟨by rw [queue]; exact fun mem => away (List.mem_of_mem_eraseIdx mem), .inr ⟨unused, onward, ?_⟩⟩
+        rw [RoleState.wireCopies, queue, wire']
+        intro mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact away (List.mem_of_mem_eraseIdx mem)
+        · rw [List.mem_singleton.mp mem] at away; exact away here
+    · rcases arrival c mem came with rfl | ⟨x, is, rfl⟩ <;> rcases arrival e mem' came' with rfl | ⟨x', is', rfl⟩
+      · rfl
+      · exact absurd (same ▸ here) (novel x' is')
+      · exact absurd (same.symm ▸ here) (novel x is)
+      · rw [Option.some.inj (is.symm.trans is')]
 
 /-- **The arm keeps `Sound`.** -/
 theorem Serves.keeps {course : Course} (on : OnCourse image course s)
@@ -421,7 +505,7 @@ theorem Serves.keeps {course : Course} (on : OnCourse image course s)
     Keeps image s n (wire a mark) r := by
   have sends := travels.sends on distinct member
   obtain ⟨_, idle, unique, ⟨none, queue, wire'⟩ |
-    ⟨i, v, d, arr, next, parent, at', queue, wire', children, _⟩⟩ := call.shape
+    ⟨i, v, d, arr, next, f, parent, at', queue, wire', children, _, control, _, _, _, prior, _⟩⟩ := call.shape
   · have copies : r.nextState.wireCopies = (s.localState n).serviceQueue := by
       rw [RoleState.wireCopies, queue, wire', List.append_nil]
     refine ⟨copies ▸ unique, ?_, ?_, ?_, ?_, sends, ?_⟩
@@ -433,51 +517,88 @@ theorem Serves.keeps {course : Course} (on : OnCourse image course s)
     have copies : r.nextState.wireCopies.Perm (s.localState n).serviceQueue := by
       rw [RoleState.wireCopies, queue, wire']
       exact (List.perm_append_comm.trans perm.symm)
-    have kinds : ∀ c ∈ r.children, c = ({ v.done d with marked := v.marked } : Recorded).wire ∨
-        c = (v.arrival arr next).wire := by
+    have kinds : ∀ c ∈ r.children, c = ({ v.done d with marked := v.marked } : Recorded).wire ∨ Arrives c := by
       intro c mem; rw [children] at mem
-      simpa [servicePair] using mem
+      rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
+        exact .inr (.inl (control x (Option.mem_toList.mp inside)).kind)
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · exact .inl rfl
+        · obtain rfl := List.mem_singleton.mp mem; exact .inr (.inl rfl)
     refine ⟨copies.nodup_iff.mpr unique, ?_, ?_, ?_, ?_, sends, ?_⟩
     · intro p mem; rw [idle] at mem; cases mem
     · intro p mem; exact .inl (List.mem_append_left _ (copies.mem_iff.mp mem))
-    · intro c mem; rcases kinds c mem with rfl | rfl <;> rfl
+    · intro c mem; rw [children] at mem
+      rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
+        obtain rfl : f = some x := Option.mem_toList.mp inside
+        exact (batch_result prior).1.1.2.2.1
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · rfl
+        · obtain rfl := List.mem_singleton.mp mem; rfl
     · intro c mem kind
-      rcases kinds c mem with rfl | rfl
+      rcases kinds c mem with rfl | came
       · refine ⟨?_, by rw [wire']; exact List.mem_singleton.mpr rfl, here⟩
         exact (congrArg (fun e : Raw => e.target.val) parent).trans owner.symm
-      · cases kind
-    · intro c mem e mem' peers _ _
-      rcases kinds c mem with rfl | rfl <;> rcases kinds e mem' with rfl | rfl
+      · rcases came with other | other <;> rw [kind] at other <;> cases other
+    · intro c mem e mem' peers _ same
+      rcases kinds c mem with rfl | came <;> rcases kinds e mem' with rfl | came'
       · rfl
-      · rcases peers with ⟨_, kind⟩ | ⟨kind | kind, _⟩ <;> cases kind
-      · rcases peers with ⟨kind, _⟩ | ⟨_, kind | kind⟩ <;> cases kind
-      · rfl
+      · rcases peers with ⟨_, kind⟩ | ⟨kind | kind, _⟩
+        · rcases came' with other | other <;> rw [kind] at other <;> cases other
+        all_goals cases kind
+      · rcases peers with ⟨kind, _⟩ | ⟨_, kind | kind⟩
+        · rcases came with other | other <;> rw [kind] at other <;> cases other
+        all_goals cases kind
+      · exact travels.once c mem e mem' came came' same
 
-/-- Every packet that the LP holds or sends after the call waited here. -/
-theorem Serves.old (call : Serves image port h n a mark (s.localState n) seq rows req r) (p : Nat)
+/-- Every packet that the LP holds or sends after the call waited here, or is
+    the control frame. -/
+theorem Serves.origins (call : Serves image port h n a mark (s.localState n) seq rows req r) (p : Nat)
     (used : p ∈ r.nextState.wireCopies ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p) :
-    p ∈ (s.localState n).serviceQueue := by
+    p ∈ (s.localState n).serviceQueue ∨
+      ∃ i x, framed port s n a seq i = some x ∧ x.wire ∈ r.children ∧ x.wire.payload = p := by
   obtain ⟨_, _, _, ⟨none, queue, wire'⟩ |
-    ⟨i, v, d, arr, nxt, _, at', queue, wire', children, _⟩⟩ := call.shape
+    ⟨i, v, d, arr, nxt, f, _, at', queue, wire', children, frame, _⟩⟩ := call.shape
   · rcases used with held | ⟨c, mem, _⟩
-    · rwa [RoleState.wireCopies, queue, wire', List.append_nil] at held
+    · rw [RoleState.wireCopies, queue, wire', List.append_nil] at held; exact .inl held
     · rw [none] at mem; cases mem
   · have here := List.mem_of_getElem? at'
     rcases used with held | ⟨c, mem, _, rfl⟩
     · rw [RoleState.wireCopies, queue, wire'] at held
       rcases List.mem_append.mp held with rest | same
-      · exact List.mem_of_mem_eraseIdx rest
-      · rw [List.mem_singleton.mp same]; exact here
-    · rw [children] at mem
-      rcases List.mem_cons.mp mem with rfl | mem
-      · exact here
-      · obtain rfl := List.mem_singleton.mp mem; exact here
+      · exact .inl (List.mem_of_mem_eraseIdx rest)
+      · rw [List.mem_singleton.mp same]; exact .inl here
+    · have mem0 := mem
+      rw [children] at mem
+      rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
+        exact .inr ⟨i, x, frame ▸ Option.mem_toList.mp inside, mem0, rfl⟩
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · exact .inl here
+        · obtain rfl := List.mem_singleton.mp mem; exact .inl here
 
-/-- **The arm issues no packet id.** -/
+/-- Without a control frame every such packet waited here. -/
+theorem Serves.old (call : Serves image port h n a mark (s.localState n) seq rows req r) (p : Nat)
+    (used : p ∈ r.nextState.wireCopies ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p)
+    (none : ∀ i, framed port s n a seq i = none := by intro _; rfl) :
+    p ∈ (s.localState n).serviceQueue := by
+  rcases call.origins p used with here | ⟨i, x, some', _⟩
+  · exact here
+  · rw [none i] at some'; cases some'
+
+/-- **The control frame is the only packet that the arm creates.** Its id comes
+    from the LP's counter. -/
 theorem Serves.issues {next : Counter (family R)} (issued : Issued image next s)
     (member : n ∈ image.nodes) (grows : next (s.localState n) ≤ next r.nextState)
-    (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    (call : Serves image port h n a mark (s.localState n) seq rows req r)
+    (own : ∀ i x, framed port s n a seq i = some x → x.wire ∈ r.children →
+      x.wire.payload % image.nodes.length = n.id ∧
+        x.wire.payload / image.nodes.length < next r.nextState := by intro _ _ h; cases h) :
     Issues image next s n r :=
-  ⟨grows, fun p used => .inl (issued.held n member p (List.mem_append_left _ (call.old p used)))⟩
+  ⟨grows, fun p used => by
+    rcases call.origins p used with here | ⟨i, x, is, inside, rfl⟩
+    · exact .inl (issued.held n member p (List.mem_append_left _ here))
+    · exact .inr (own i x is inside)⟩
 
 end DispatchProof.Model

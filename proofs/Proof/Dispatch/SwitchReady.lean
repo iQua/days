@@ -1,4 +1,4 @@
-import Proof.Dispatch.HostArm
+import Proof.Dispatch.ControlFrame
 
 /-! # What `switch_tx_ready` does to the real state
 
@@ -12,6 +12,7 @@ namespace DispatchProof.SwitchReady
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof
+open ControlFrame
 open HostArm (linkOf flowOf forward onward pathOf pathVia decodes Paths without shown_erase link_found flow_found
   forward_of positioned behind_found begun)
 
@@ -367,6 +368,10 @@ structure Moved (sentBits : SentBits) (hosts : Rust → List (Row H)) (x y : Rus
 structure Policy where
   pick : Kept → List Nat → List Seen → Option Nat
   start : Kept → List Seen → Nat → Raw → Kept
+  /-- The control frame that a start sends before the packet, from the given
+      cursor, with its own packet. -/
+  sends : Kept → List Seen → Nat → Raw → U64 → Option (Recorded × image.PacketDescriptor) :=
+    fun _ _ _ _ _ => none
 
 /-- The way out of a switch port. -/
 def wayOut (via : Option spray.DecodedPath) (kept : Kept) (packet : image.PacketDescriptor) :
@@ -389,6 +394,9 @@ def switchPort (via : Paths) (policy : Policy) (other : Port (Role H)) : Port (R
   hands k := match k with
     | .host => other.hands .host
     | .switch => fun _ _ _ _ => True
+  ahead k := match k with
+    | .host => other.ahead .host
+    | .switch => fun kept seen i a seq => (policy.sends kept seen i a seq).map (·.1)
 
 /-- **What a token does at a switch port** under `policy`. -/
 inductive Took (sentBits : SentBits) (SPRAY : Bool) (hosts : Rust → List (Row H)) (policy : Policy) (x y : Rust)
@@ -398,8 +406,9 @@ inductive Took (sentBits : SentBits) (SPRAY : Bool) (hosts : Rust → List (Row 
       (nothing : policy.pick R.rest R.queue (seenIn x R.queue) = none)
       (after : N = { R with wake := false }) (packets : y.packets = x.packets) (none : out = before)
   | serve {i : Nat} {payload : event.PayloadId} {e : StoreSpec.Entry image.PacketDescriptor}
-      {link : image.LinkDescriptor} {target : event.NodeId} {arrival departure cursor last : U64}
-      {way : Option spray.DecodedPath}
+      {link : image.LinkDescriptor} {target : event.NodeId} {arrival departure first cursor last : U64}
+      {way : Option spray.DecodedPath} {mid : alloc.vec.Vec event.Event}
+      {frame : Option (Recorded × image.PacketDescriptor)}
       (moved : Moved sentBits hosts x y slot R N) (free : R.busy = none)
       (picks : policy.pick R.rest R.queue (seenIn x R.queue) = some i)
       (at' : R.queue[i]? = some payload.val)
@@ -409,17 +418,20 @@ inductive Took (sentBits : SentBits) (SPRAY : Bool) (hosts : Rust → List (Row 
                      rest := policy.start R.rest (seenIn x R.queue) i parent })
       (stored : packets x payload.val = some e) (named : e.descriptor.id = payload)
       (store : StoreProof.StoreInv StoreProof.payloadOf y.packets)
-      (table : packets y = fun p => if p = payload.val then
+      (sends : policy.sends R.rest (seenIn x R.queue) i parent first = frame)
+      (novel : ∀ f ∈ frame, packets x f.1.event.payload.val = none)
+      (table : packets y = joined parent (fun p => if p = payload.val then
         some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } }
-        else packets x p)
+        else packets x p) frame)
       (source : link.source = node.id)
       (choice : decodes SPRAY x e.descriptor = ok way)
       (path : wayOut way R.rest e.descriptor = some (link, target))
       (arrives : link.arrival_time_ns parent.key.time_ns e.descriptor.size_bytes = ok (.Ok arrival))
       (departs : U64.checked_sub arrival link.propagation_ns = some departure)
-      (started : R.cursor = cursor.val)
+      (started : R.cursor = first.val)
+      (prior : Batch parent first before (frame.map (·.1)).toList cursor mid)
       (send : scalar.pfc.egress.Suffix.emit (.Service payload departure arrival (.Ok target)) parent
-        cursor before = ok (.Ok (), last, out))
+        cursor mid = ok (.Ok (), last, out))
 
 /-- A changed switch state changes its own row. -/
 theorem moved_of {hosts : Rust → List (Row H)} {x y : Rust} {slot : Nat} {s s' : image.SwitchState}
@@ -568,14 +580,16 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
   left : q'.queue.contents = q.queue.contents.eraseIdx i
   busy : q'.in_service = some payload
   wake : q'.tx_ready_pending = false
-  control : q'.pfc = q.pfc
+  records : recordsOf q'.pfc = recordsOf q.pfc
   states : ∃ s', s'.queues.val = [q'] ∧ s' = { s with queues := s'.queues } ∧
     y.switch_states.val = x.switch_states.val.set slot s'
   bytes : ∃ v b b' v', x.switch_queue_bytes.val[slot]? = some v ∧ v.val[0]? = some b ∧
     U64.checked_sub b e.descriptor.size_bytes = some b' ∧ v'.val = v.val.set 0 b' ∧
     y.switch_queue_bytes.val = x.switch_queue_bytes.val.set slot v'
-  frame : ∃ states bytes ps, y = { x with
-    switch_states := states, switch_queue_bytes := bytes, packets := ps }
+  frame : ∃ states bytes ps orders probe, y = { x with
+    switch_states := states, switch_queue_bytes := bytes, packets := ps, switch_pfc_orders := orders
+    pfc_service_probe := probe }
+  orders : ∀ i, i ≠ slot → orderAt y.switch_pfc_orders i = orderAt x.switch_pfc_orders i
   stored : packets x payload.val = some e
   named : e.descriptor.id = payload
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
@@ -587,13 +601,14 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
 
 /-- What `serve` does at a port: nothing may leave, or one packet starts. -/
 def Serving (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState) (q : image.SwitchQueueState)
-    (egress : event.LinkId) (pick : Option Nat) (after : Nat → image.SwitchQueueState → Prop) :
+    (egress : event.LinkId) (pick : Option Nat)
+    (after : Nat → PfcControl.Threshold.Signals → image.SwitchQueueState → Prop) :
     Option scalar.switch.ServedPacket → Prop
   | none => pick = none ∧ ∃ s' states, s'.queues.val = [{ q with tx_ready_pending := false }] ∧
       s' = { s with queues := s'.queues } ∧ y = { x with switch_states := states } ∧
       states.val = x.switch_states.val.set slot s'
-  | some v => ∃ i q' payload e, pick = some i ∧ after i q' ∧ v.packet = e.descriptor ∧
-      v.update = (none, none) ∧ Started SPRAY x y slot s q q' egress i payload e v.target
+  | some v => ∃ i q' payload e, pick = some i ∧ after i v.update q' ∧ v.packet = e.descriptor ∧
+      Started SPRAY x y slot s q q' egress i payload e v.target
 
 theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : scalar.switch.SwitchPort}
     {s : image.SwitchState} {q : image.SwitchQueueState}
@@ -604,7 +619,7 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
     (run : scalar.switch.TransitionState.serve_head SPRAY x parent port = ok (.Ok served, y)) :
     q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
       (if q.queue.contents.map (·.val) = [] then none else some 0)
-      (fun i q' => i = 0 ∧ q'.scheduler = q.scheduler ∧
+      (fun i u q' => i = 0 ∧ u = (none, none) ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
         q' = { q with queue := q'.queue, in_service := q'.in_service, tx_ready_pending := false }) served := by
   unfold scalar.switch.TransitionState.serve_head at run
   obtain ⟨⟨s0, putState⟩, readState, run⟩ := bound run
@@ -672,38 +687,65 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
   kept run
   cases same run
   refine ⟨0, { q with queue := waiting, in_service := some payload, tx_ready_pending := false }, payload, e,
-    by simp [left], ⟨rfl, rfl, rfl⟩, rfl, rfl, ?_⟩
+    by simp [left], ⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
   exact { at' := by simp [left]
           left := by rw [tail, left]; rfl
-          busy := rfl, wake := rfl, control := rfl
+          busy := rfl, wake := rfl, records := rfl
           states := ⟨_, fresh _, rfl, writeState _⟩
           bytes := ⟨v, b, b', putByte b', atBytes, by rw [zero] at atByte; exact atByte, less,
             by rw [writeByte, zero], writeBytes _⟩
-          frame := ⟨_, _, _, rfl⟩
+          frame := ⟨_, _, _, _, _, rfl⟩
+          orders := fun _ _ => rfl
           stored := stored, named := named, store := inv, table := table
           step := fun t l link aim => step_found step link aim }
 
-/-- Emission without a control frame moves only the cursor. -/
-theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {suffix : scalar.pfc.egress.Suffix}
-    {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
+/-- **What the publication does.** The control frame, if there is one, comes
+    first and stores its packet. The switch state keeps only the new cursor. -/
+theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
+    {suffix : scalar.pfc.egress.Suffix} {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
     (read : x.switch_states.val[slot.val]? = some s)
-    (run : scalar.switch.TransitionState.publish_switch_children x slot parent none suffix before =
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (room : StoreProof.storeRoom x.packets)
+    (run : scalar.switch.TransitionState.publish_switch_children x slot parent plan suffix before =
       ok (.Ok (), y, out)) :
-    ∃ last states, suffix.emit parent s.next_origin_seq before = ok (.Ok (), last, out) ∧
-      y = { x with switch_states := states } ∧
+    ∃ frame mid cursor last states ps, frameOf x.image plan parent s.next_origin_seq = frame ∧
+      Batch parent s.next_origin_seq before (frame.map (·.1)).toList cursor mid ∧
+      suffix.emit parent cursor mid = ok (.Ok (), last, out) ∧
+      (∀ f ∈ frame, packets x f.1.event.payload.val = none) ∧
+      y = { x with switch_states := states, packets := ps } ∧
+      StoreProof.StoreInv StoreProof.payloadOf ps ∧ packets y = joined parent (packets x) frame ∧
       states.val = x.switch_states.val.set slot.val { s with next_origin_seq := last } := by
   unfold scalar.switch.TransitionState.publish_switch_children at run
-  simp only [lift, bind_ok] at run
-  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r0, len, run⟩ := bound run
+  obtain ⟨count, unwrap, run⟩ := bound run
+  have counted : nodes x.image = some count := by
+    simp only [nodes, len, bind_ok, unwrap, result_ok]
   obtain ⟨⟨s0, put⟩, readState, run⟩ := bound run
   obtain ⟨atState, write⟩ := taken readState
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
   obtain ⟨⟨r, last, c, sent⟩, publish, run⟩ := bound run
-  unfold scalar.pfc.egress.publish at publish
-  obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
-  cases same publish
   cases same run
-  exact ⟨last, _, emit, rfl, write _⟩
+  unfold scalar.pfc.egress.publish at publish
+  cases plan with
+  | none =>
+    obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
+    cases same publish
+    exact ⟨none, before, _, last, _, _, rfl, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, write _⟩
+  | some plan =>
+    obtain ⟨⟨r', cursor, ps, mid⟩, deliver, publish⟩ := bound publish
+    replace publish := passed publish
+    rcases publish with ⟨_, rfl, publish⟩ | ⟨_, rfl, publish⟩
+    swap
+    · failed publish
+    obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
+    cases same publish
+    obtain ⟨frame, spoke, wrote, free, kept, table⟩ :=
+      delivered (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store (fun _ _ => room) deliver
+    refine ⟨some (frame, pfcPacket plan frame.event.payload), mid, cursor, last, _, _, ?_, .cons wrote (.nil ..),
+      emit, ?_, rfl, kept, table, write _⟩
+    · simp only [frameOf, Option.bind_some, spoke, Option.map_some]
+    · intro f mem
+      obtain rfl := Option.some.inj mem
+      exact free
 
 /-! ## The whole call -/
 
@@ -740,9 +782,12 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
       scalar.switch.TransitionState.serve false SPRAY x node parent port = ok (.Ok served, y) →
       let R := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s
       q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
-        (policy.pick R.rest R.queue (seenIn x R.queue)) (fun i q' =>
+        (policy.pick R.rest R.queue (seenIn x R.queue)) (fun i u q' =>
           policy.start R.rest (seenIn x R.queue) i parent =
-            { leaving R.rest (seenIn x R.queue) i with queues := [erase q'] }) served)
+            { leaving R.rest (seenIn x R.queue) i with
+              queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
+          ∀ first, policy.sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) served)
+    (roomy : Roomy x)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts policy x y node parent before out node.state_slot.val R N := by
   unfold step at run
@@ -795,8 +840,9 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     rw [shape]
     simp [row, lone, one, erase]
   | some v =>
-    obtain ⟨i, q', payload, e, picks, start, packet, plan, F⟩ := effect
-    simp only [plan, packet] at run
+    obtain ⟨i, q', payload, e, picks, ⟨start, sends⟩, packet, F⟩ := effect
+    dsimp only at run
+    simp only [packet] at run
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨⟨r, x2⟩, note, run⟩ := bound run
     replace note := observed note
@@ -812,30 +858,47 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
     obtain ⟨rfl, link, arrival, departure, linked, source, arrives, departs, rfl⟩ := launched send
     obtain ⟨⟨r, x4, sent⟩, publish, run⟩ := bound run
     cases same run
-    obtain ⟨states1, bytes1, ps, rfl⟩ := F.frame
+    obtain ⟨states1, bytes1, ps, orders1, probe, rfl⟩ := F.frame
     obtain ⟨_, _, _, _, rfl⟩ := note
     obtain ⟨s', one, shape, written⟩ := F.states
     obtain ⟨w, b0, b1, w', atBytes, atByte, less, charge, bytesOut⟩ := F.bytes
     have fits := (List.getElem?_eq_some_iff.mp at').1
     have at1 : states1.val[a.val]? = some s' := by
       dsimp only at written; rw [written, List.getElem?_set_self fits]
-    obtain ⟨last, states2, emit, rfl, final⟩ := published (s := s') (by exact at1) publish
+    have origin : s'.next_origin_seq = s.next_origin_seq := by rw [shape]
+    obtain ⟨frame, mid, cursor, last, states2, ps2, spoke, prior, emit, novel, rfl, kept, joins, final⟩ :=
+      published (s := s') (by exact at1) (by exact F.store) (by
+        refine roomy ps F.store fun p => ?_
+        have := congrFun F.table p
+        change (entries ps p).isSome = (packets x p).isSome
+        rw [show entries ps p = _ from this]
+        dsimp only
+        split
+        · rename_i here; subst here; exact (congrArg Option.isSome F.stored).symm
+        · rfl) publish
     obtain ⟨t, aim⟩ := targeted emit
     obtain ⟨way, choice, aim'⟩ := F.step t link linked aim
     rw [aim, F.named] at emit
     dsimp only at final written bytesOut linked
     rw [written, List.set_set] at final
-    have origin : s'.next_origin_seq = s.next_origin_seq := by rw [shape]
-    rw [origin] at emit
+    rw [origin] at spoke prior
+    have novel : ∀ f ∈ frame, packets x f.1.event.payload.val = none := by
+      intro f mem
+      have := (congrFun F.table f.1.event.payload.val).symm.trans (novel f mem)
+      dsimp only at this
+      split at this
+      · cases this
+      · exact this
     have bytesFit := (List.getElem?_eq_some_iff.mp atBytes).1
     have waits : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue[i]? =
         some payload.val := by rw [queueR, List.getElem?_map, F.at']; rfl
     refine ⟨_, _, .serve (i := i) (payload := payload) (e := e) (link := link) (target := t)
       (moved_of at' final (fun i ne => by dsimp only; rw [bytesOut, List.getElem?_set_ne (Ne.symm ne)])
-        (fun _ _ => rfl) (by simp [one]) real.single rfl rfl rfl rfl rfl rfl
-        fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.control])
-      (by simp [row, lone, free]) picks waits ?_ F.stored F.named F.store F.table source choice ?_
-      arrives departs rfl emit⟩
+        F.orders (by simp [one]) real.single rfl rfl rfl rfl rfl rfl
+        fun _ => by simp only [one, lone, List.head?_cons, Option.bind_some, F.records])
+      (by simp [row, lone, free]) picks waits ?_ F.stored F.named kept ((sends _).trans spoke) novel
+      (joins.trans (congrArg (fun t => joined parent t frame) F.table)) source choice ?_
+      arrives departs rfl prior emit⟩
     · rw [start]
       have size : (seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue)[i]? =
           some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
@@ -868,7 +931,7 @@ theorem serve_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {policy : Poli
       rw [rest _ counted recordsR, queueR]
       rw [shape]
       simp only [row, one, List.head?_cons, Option.map_some, Option.getD_some, Option.bind_some,
-        Option.any_some, F.busy, F.wake, F.control, left', bytesOut, List.getElem?_set_self bytesFit,
+        Option.any_some, F.busy, F.wake, F.records, left', bytesOut, List.getElem?_set_self bytesFit,
         List.map_cons, List.map_nil]
     · simp only [wayOut, queues]
       have link'' : (erase q).egress_link = some egress := link'
@@ -881,12 +944,12 @@ theorem head_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
     (real : Real (storage sentBits hosts) x)
     (plain : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r → Plain r.rest)
     (single : ∀ r, ((storage sentBits hosts).rows x .switch)[node.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue)
+      r.queue.Nodup ∧ Named x r.queue) (roomy : Roomy x)
     (run : step false SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits SPRAY hosts heads x y node parent before out node.state_slot.val R N := by
   refine serve_took real single
     (fun r here q queues => by
-    simpa only [erase, creditOf_unrecorded] using (plain r here _ queues).2.1) ?_ run
+    simpa only [erase, creditOf_unrecorded] using (plain r here _ queues).2.1) ?_ roomy run
   intro port s q served y at' lone home zero _ _ run
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
@@ -918,10 +981,10 @@ theorem head_took {SPRAY : Bool} {hosts : Rust → List (Row H)} {x y : Rust}
   cases served with
   | none => exact effect
   | some v =>
-    obtain ⟨i, q', payload, e, picks, ⟨rfl, _, shape⟩, packet, plan, F⟩ := effect
-    refine ⟨0, q', payload, e, picks, ?_, packet, plan, F⟩
+    obtain ⟨i, q', payload, e, picks, ⟨rfl, plan, order, shape⟩, packet, F⟩ := effect
+    refine ⟨0, q', payload, e, picks, ⟨?_, fun _ => by rw [plan]; rfl⟩, packet, F⟩
     change leaving _ _ _ = _
     have same' : erase q' = erase q := by rw [shape]; rfl
-    rw [same', ← queues]; rfl
+    rw [same', ← queues, order]; rfl
 
 end DispatchProof.SwitchReady
