@@ -20,3 +20,6 @@ mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
 mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
   '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,' \
   '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.propagation_ns,' ''
+# A route may not come back to a physical node that it has left.
+mutate route-revisit executor/src/validate/route.rs Route.hop \
+  '    if seen(visited, place) {' '    if seen(&visited[..1], place) {' ''

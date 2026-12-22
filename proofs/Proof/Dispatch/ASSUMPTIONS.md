@@ -283,8 +283,13 @@ handler bodies remains open.
      on its route ([Course.lean](Course.lean)). So a packet never returns
      to an LP. `OnCourse.step` proves this once for all arms from the
      per-arm obligation `Travels`. A course is a list of different LPs per
-     payload. Nothing yet ties it to the image's routes, or to the decoded
-     path of a sprayed packet.
+     payload. `Route.distinct` proves that the LPs of every route that the
+     extracted `validate::route::check` accepts are different.
+     `SprayRoute.decoded_distinct` proves it for the physical nodes of a
+     decoded sprayed path, under the spray row's `FabricWired`. Still open:
+     the course of each packet in the image, that is, which route its flow
+     and kind select, and that each port LP lies at the physical switch
+     that `FabricWired` names.
    - `Ticking`: every WFQ clock is valid, tags each held packet and counts
      it once in its class, and is not ahead of an event that has yet to
      run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
