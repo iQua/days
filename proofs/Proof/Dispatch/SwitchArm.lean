@@ -1,6 +1,6 @@
 import Proof.Dispatch.Completion
 import Proof.Dispatch.ArmSpec
-import Proof.Dispatch.Sound
+import Proof.Dispatch.Course
 import Proof.Dispatch.Rational
 import Proof.Wfq.Complete
 
@@ -419,42 +419,60 @@ structure Supplied (hosts : Rust → List (Row H)) (disc : Discipline (Role H))
 
 variable {image : SimulationImage (family (Role H))}
 
+section Completion
+
+variable {R : NodeKind → Type} {image : SimulationImage (family R)} {disc : Model.Discipline R}
+  {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64}
+  {rows : List Recorded} {req : Option scalar.SupersededTimer} {s : MachineState (family R)}
+  {r : TransitionResult (family R) n.kind}
+
+/-- A completion keeps the queue, frees the wire of its own packet, and emits
+    at most one wake. -/
+theorem _root_.DispatchProof.Model.Completes.shape
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
+    a.kind = .TxComplete ∧ r.nextState.serviceQueue = (s.localState n).serviceQueue ∧
+      (s.localState n).serviceQueue.Nodup ∧ r.nextState.committedService = [] ∧
+      (s.localState n).committedService = [a.payload.val] ∧
+      ∀ c ∈ r.children, c.kind = .txReady ∧ c.key.phase = 2 := by
+  obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, shape, _, holds, _, _, _, _, rfl⟩ := call
+  refine ⟨done, by rw [shape]; rfl, holds.unique, rfl, by rw [shape], ?_⟩
+  intro c mem
+  simp only [Egress.finishFrame] at mem
+  split at mem
+  · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl⟩
+  · contradiction
+
 /-- **A completion keeps `Sound`.** It sends nothing, starts no service and
     releases only its own packet. -/
-theorem _root_.DispatchProof.Model.Completes.keeps {R : NodeKind → Type}
-    {image : SimulationImage (family R)} {disc : Model.Discipline R} {h : model.TransitionHandler}
-    {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64} {rows : List Recorded}
-    {req : Option scalar.SupersededTimer} {s : MachineState (family R)}
-    {r : TransitionResult (family R) n.kind}
+theorem _root_.DispatchProof.Model.Completes.keeps
     (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
     Keeps image s n (wire a mark) r := by
-  obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, shape, _, holds, _, _, _, _, rfl⟩ := call
-  have child : ∀ c ∈ (Egress.finishFrame image n p
-      { completed p (disc.finish n.kind p.rest p.serving a) reserve with
-        cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark
-      (next.getD a.payload)).result.children, c.kind = .txReady ∧ c.key.phase = 2 := by
-    intro c mem
-    simp only [Egress.finishFrame] at mem
-    split at mem
-    · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl⟩
-    · contradiction
-  have queue : (s.localState n).serviceQueue = q := by rw [shape]
-  have held : (s.localState n).committedService = [a.payload.val] := by rw [shape]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · change (q ++ []).Nodup
-    rw [List.append_nil, ← queue]; exact holds.unique
+  obtain ⟨done, queue, unique, free, held, child⟩ := call.shape
+  have copies : r.nextState.wireCopies = (s.localState n).serviceQueue := by
+    rw [RoleState.wireCopies, queue, free, List.append_nil]
+  refine ⟨copies ▸ unique, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro i mem other
     rw [held, List.mem_singleton] at mem
     exact absurd ⟨congrArg kind done, mem.symm⟩ other
   · intro i mem
-    have mem : i ∈ q ++ [] := mem
-    rw [List.append_nil] at mem
-    exact .inl (List.mem_append_left _ (queue ▸ mem))
+    rw [copies] at mem
+    exact .inl (List.mem_append_left _ mem)
   · intro c mem; rw [(child c mem).1, (child c mem).2]; rfl
   · intro c mem kind; rw [(child c mem).1] at kind; cases kind
   · intro c mem came
     rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
   · rintro c mem _ _ (⟨kind, _⟩ | ⟨kind | kind, _⟩) <;> rw [(child c mem).1] at kind <;> cases kind
+
+/-- **A completion keeps `OnCourse`.** -/
+theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
+    (call : Completes image disc h n a mark (s.localState n) seq rows req r) :
+    Travels image course s n (wire a mark) r := by
+  obtain ⟨_, queue, _, free, _, child⟩ := call.shape
+  refine ⟨fun p mem => .inl (queue ▸ mem), fun p mem => ?_, fun c mem came => ?_, fun c mem _ _ came => ?_⟩
+  · rw [free] at mem; cases mem
+  all_goals rcases came with kind | kind <;> rw [(child c mem).1] at kind <;> cases kind
+
+end Completion
 
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
@@ -463,26 +481,28 @@ def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Pro
 /-- **The one invariant of all nine arms**: the Rust state, its configuration
     and the machine. -/
 def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row H))
-    (good : Kept → Prop) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
-  Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s
+    (good : Kept → Prop) (course : Course) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
+  Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s
 
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
+    {course : Course}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
+    (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (supplied : Supplied hosts disc good)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good)) :
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course)) :
     HandlesAt buf image (Completes image disc) marks .SwitchTxComplete := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨_, range, real, fine, sound⟩ := sync.valid
+  obtain ⟨_, range, real, fine, sound, on⟩ := sync.valid
   obtain ⟨c, x', decide, ⟨ps, choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
@@ -647,7 +667,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   · rw [size]
     exact stateN.cursor owned ids range mem next
   · rw [rest']
-    refine ⟨stateN.range range, real', ?_, ?_⟩
+    refine ⟨stateN.range range, real', ?_, ?_, ?_⟩
     · intro r inside
       rw [rows'] at inside
       rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -655,7 +675,8 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
       · change good N.rest
         rw [restN]; exact supplied.remains suits
     · exact sound.step wf.1 ids mem live.1 owner
-        (Completes.effects oracle body before).wire (Completes.keeps body)
+        (Completes.effects oracle body before).wire body.keeps
+    · exact on.step distinct wf.1 ids mem live.1 owner (body.travels course)
 
 /-! ## Queues without PFC or credit -/
 
@@ -748,18 +769,19 @@ theorem wfq_clock {kept : Kept} {q : RustTime.image.SwitchQueueState} {stamp : O
 
 /-- **The arm `switch_tx_complete`** on queues of every discipline, without PFC or credit. -/
 theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
-    (host : Discipline (Role H)) {marks : Mark}
+    (host : Discipline (Role H)) {marks : Mark} {course : Course}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
+    (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open course)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Open)) :
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Open course)) :
     Arm buf image (Completes image (uncontrolled host)) marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
-    handles agree owned ids oracle routes quiet (uncontrolled_supplied hosts host) buf held rest'⟩
+    handles agree owned ids oracle distinct routes quiet (uncontrolled_supplied hosts host) buf held rest'⟩
 
 end DispatchProof.SwitchArm

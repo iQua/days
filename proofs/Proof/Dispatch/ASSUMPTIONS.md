@@ -268,7 +268,7 @@ handler bodies remains open.
    `Arm` where no queue has PFC or credit, for all five disciplines
    (`uncontrolled_arm`). Both hold for either value of the arm's `SPRAY`
    parameter. `Inv` is the invariant that all nine
-   arms share. It has three parts, and this arm keeps each of them:
+   arms share. It has four parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: the configuration of the switch queues. In
@@ -279,6 +279,12 @@ handler bodies remains open.
      yet. `Sound.step` proves, once for all arms, that `Effects` and the
      per-arm obligation `Keeps` preserve it. `Completes.keeps` proves
      `Keeps` for both completion bodies.
+   - `OnCourse`: a queued or arriving packet is ahead of its other copies
+     on its route ([Course.lean](Course.lean)). So a packet never returns
+     to an LP. `OnCourse.step` proves this once for all arms from the
+     per-arm obligation `Travels`. A course is a list of different LPs per
+     payload. Nothing yet ties it to the image's routes, or to the decoded
+     path of a sprayed packet.
 
    The premises are:
 

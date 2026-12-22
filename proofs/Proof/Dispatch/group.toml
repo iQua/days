@@ -276,4 +276,5 @@ results = [
   "DispatchProof.OnCourse.step",
   "DispatchProof.Travels.sends",
   "DispatchProof.Model.Completes.keeps",
+  "DispatchProof.Model.Completes.travels",
 ]
