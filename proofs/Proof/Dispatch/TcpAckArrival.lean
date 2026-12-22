@@ -221,10 +221,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       sends h f.flow = true → m.id ∈ course p)
-    (sized : ∀ {x y s n a old out}, reached x s →
-      Call d image fix.marks (reads (H := Kept) false net fits payloads).timers x y s n .HostRemoteArrival a old out →
-      ∀ p t, (reads (H := Kept) false net fits payloads).identity y p = some t →
-        ¬Below image (reads (H := Kept) false net fits payloads).counter s p → fits t)
+    (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, tcpAckReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
@@ -246,7 +243,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
   obtain ⟨w, z, s, i, position, g, g', note, C, after⟩ :=
-    credited real.whole real.store (fun s host => given.unstaged there s (List.mem_of_getElem? host)) ran
+    credited_bare real.whole real.store (fun s host => given.unstaged there s (List.mem_of_getElem? host)) ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brought' := (brought run there live.1 call stored).1
@@ -257,7 +254,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have hostX := C.taken.host
   have inside := List.mem_of_getElem? hostX
   have sender := List.mem_of_getElem? C.generator
-  have mine : g.flow = e.descriptor.flow := found_flow still hostX C.index C.first C.generator
+  have mine : g.flow = e.descriptor.flow := found_flow still hostX C.slot C.first C.generator
   obtain ⟨t0, kind0⟩ := tcp_sender C.step
   have valid : TcpProof.Host.Valid t0 := ((TcpCounts.counted_tcp kind0).mp (at_host still.counted hostX g sender)).1.valid
   have mode := controlled.still still inside sender kind0 (by rw [mine, ← still.image]; exact route)
@@ -378,12 +375,14 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     have same' : (s.generators.val.map (·.flow))[position.val]? = some g.flow := by rw [List.getElem?_map, C.generator]; rfl
     obtain ⟨less, is⟩ := List.getElem?_eq_some_iff.mp same'
     rw [← is, List.set_getElem_self]; exact flowsOnce
+  have logs := O.logs g t0 C.generator mine kind0 counted1 fixed1 fun idle => (H.idle counts idle).2
   refine reacting (sentBits := sentBits) (ops := issues a tm ready) (rows := rows) (cursor := s'.next_origin_seq)
-    (req := note.superseded.map (cancelled n.id)) (timer := freed note) owned ids distinct starts sized run given buf held
+    (req := note.superseded.map (cancelled n.id)) (timer := freed note) owned ids distinct starts
+    (fun q is => sized _ (Segments.fits still one.single hostX logs q is)) run given buf held
     rest' sync wf live mem owner rfl role ran' O.leaves empty batch wires rings lone
     (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl)
       (fun _ _ unsent => ?_) (by rw [shape]))
-    (.logs still one.single hostX (O.logs g t0 C.generator mine kind0 counted1 fixed1)) ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
+    (.logs still one.single hostX logs) ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
   · obtain ⟨idle1, silent⟩ := H.idle counts idle
     exact idle2 silent ▸ idle1
   · obtain ⟨unsent1, silent⟩ := H.unsent counts unsent
