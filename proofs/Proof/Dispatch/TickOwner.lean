@@ -125,51 +125,6 @@ theorem owner_first {i : stage_index.HostStageIndex} {flow f : event.FlowId} {ow
     simp only [search, bind_ok]
     exact found
 
-/-- A host without stages has no compute tick. -/
-theorem steady {owners : Slice (event.FlowId × Usize)} {generators : Slice image.FlowGeneratorState}
-    {stages : Slice (Option image.CollectiveStage)} {source : scalar.TickSource} (unstaged : ∀ o ∈ stages.val, o = none)
-    (run : scalar.tick_source owners generators stages = ok source) : source ≠ .Compute := by
-  have calm : ∀ (n : Nat) {i : Usize} {dcqcn : Bool} {res}, owners.val.length - i.val = n →
-      scalar.tick_source_loop owners generators stages false dcqcn i = ok res → res.1 = false := by
-    intro n
-    induction n with
-    | zero =>
-      intro i dcqcn res left run
-      rw [scalar.tick_source_loop] at run
-      split at run
-      · rename_i less; have : i.val < owners.val.length := by simpa using less
-        omega
-      · cases same run; rfl
-    | succ n ih =>
-      intro i dcqcn res left run
-      rw [scalar.tick_source_loop] at run
-      split at run
-      · obtain ⟨⟨_, position⟩, _, run⟩ := bound run
-        obtain ⟨c, compute, run⟩ := bound run
-        obtain ⟨d, _, run⟩ := bound run
-        obtain ⟨i2, next, run⟩ := bound run
-        have no : c = false := by
-          simp only [Bool.false_eq_true, ite_false] at compute
-          obtain ⟨o, read, compute⟩ := bound compute
-          have : o = none := by
-            unfold stage_index.stage_at at read
-            dsimp only at read
-            split at read
-            · exact unstaged o (List.mem_of_getElem? (indexed read))
-            · exact (same read).symm
-          subst this
-          exact (same compute).symm
-        subst no
-        have step : i2.val = i.val + 1 := by
-          have := UScalar.add_equiv i 1#usize
-          rw [next] at this; simpa using this.2.1
-        exact ih (by omega) run
-      · cases same run; rfl
-  unfold scalar.tick_source at run
-  obtain ⟨⟨c, d⟩, loop, run⟩ := bound run
-  obtain rfl : c = false := calm _ rfl loop
-  cases d <;> simp at run <;> rw [← run] <;> simp
-
 /-- **The shipped search** of the owner leaves the state as it was. -/
 theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {found : Option (scalar.TickSource × Usize)} {t : scalar.HostTables} {h : image.HostState}

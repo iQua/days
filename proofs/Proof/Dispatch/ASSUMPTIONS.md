@@ -1027,8 +1027,8 @@ handler bodies remains open.
      node id is a position in the table. Both are facts about the accepted
      image.
 
-   **The arm `host_pacing_timer`, in runs without HPCC, Swift, spraying and
-   stages.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
+   **The arm `host_pacing_timer`, in runs without HPCC, Swift and
+   spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
    `dispatch_host_pacing_timer`. The handler reads the packet of the timer
    (`paced`), and the policy `Paces` names the shipped step for each packet:
 
@@ -1042,17 +1042,35 @@ handler bodies remains open.
      the host, and the source makes its next packet if it has one
      (`source_turn`, [SourceTurn.lean](SourceTurn.lean)).
    - A data packet of a flow without a sender at this host changes nothing.
+   - *A data packet of a compute stage* is the end of the compute interval.
+     The packet ends, the stages of the host that wait for this flow count it,
+     and each stage that is then ready starts (`compute_ended`,
+     [StageDone.lean](StageDone.lean)).
+   - *A stage message* is the end of its lead time. The packet goes to the
+     host of the next stage over a channel of its own, and the stages here
+     take the same step (`notify_ended`). `StageTicks`
+     ([StageTurn.lean](StageTurn.lean)) is the policy of both ticks, and
+     `stage_turn` the proof. The stages start by the loop that an arriving
+     stage message uses (`Openings`).
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
-   effect of a tick on one host (`Turn`) to `Arm`. The ticks of compute
-   stages and of stage messages are **not covered** yet. Besides `Routes`,
+   effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP
+   sender, as for an arriving stage message. Besides `Routes`,
    `InRun`, `Listed` and the premises that the arrival has (`tabled`,
    `filled`, `sized`, `nodes`, `small`), the arm takes:
 
    - `tokens`: a pending pacing timer carries a stored packet that is a RoCE
-     token or data. With a stage message it could also be `StageNotify`.
-   - `unstaged`: no host has a stage. The two premises go away with the
-     ticks of the stages.
+     token, data or a stage message.
+   - `steady`: the token of a queue pair is no data packet and no stage
+     message (`Tokens`). `Start.tokens` proves it from the validator's check.
+   - `plain`: no stage has a TCP sender. This is the limit above.
+   - `constant`: the sender of a compute stage is a constant source. The
+     validator refuses any other, and no call changes the kind of a sender.
+   - `ways`: the target of a stage message is another LP on its course, the
+     image declares a channel to it for stage messages, and the delay of the
+     channel is the lead time that the sender of the message has. The
+     validator checks the channel. `fixedOf` does not keep the lead time of
+     a constant source yet, so the premise is about the states of the run.
    - `alone`: a host has one sender for a flow. The validator checks it.
    - `starts`: the course of a data packet contains the host that has the
      sender of its flow.
