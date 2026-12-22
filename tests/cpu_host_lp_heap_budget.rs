@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
-use days_executor::{CpuConfig, run_cpu, run_scalar};
+use days_executor::{CpuConfig, StaticPartitionPolicy, run_cpu, run_scalar};
 
 /// Allocations made by the current thread, the bytes it obtained from the allocator, and the
 /// blocks it freed.
@@ -189,6 +189,34 @@ fn cpu_host_lp_allocates_no_more_than_a_scalar_host() {
         "{ADDED_HOSTS} more host LPs made {marginal} more allocations, above the cap of \
          {MAX_MARGINAL_ALLOCATIONS}: keep a host's stage index in the host's own entry"
     );
+}
+
+/// A single worker can rank LPs in their existing storage. Allow one u128
+/// estimate per node and 1 KiB for fixed differences from Modulo.
+#[test]
+fn a_single_worker_reuses_lp_storage() {
+    let path = open_loop_k8("placement", LARGE_HOSTS_PER_EDGE);
+    let image = compile_config_with_route_workers(&path, RouteWorkers::serial()).unwrap();
+    fs::remove_file(path).unwrap();
+    let measure = |static_partition| {
+        let config = CpuConfig {
+            workers: 1,
+            static_partition,
+            ..CpuConfig::default()
+        };
+        let before = bytes_obtained();
+        let run = run_cpu(&image, Some(1), config).unwrap();
+        (bytes_obtained() - before, run.result)
+    };
+    // Pay one-time thread setup before comparing the two policies.
+    drop(measure(StaticPartitionPolicy::Modulo));
+    let (modulo, expected) = measure(StaticPartitionPolicy::Modulo);
+    let (route, actual) = measure(StaticPartitionPolicy::RouteLoad);
+    assert_eq!(actual, expected);
+    assert_eq!(actual, run_scalar(&image, Some(1)).unwrap());
+    let table = (image.nodes.len() * size_of::<u128>()) as u64;
+    println!("record=cpu_single_owner modulo={modulo} route={route} load_table={table}");
+    assert!(route <= modulo + table + 1024);
 }
 
 /// The Scalar result must retain no spare capacity in its host-state table.

@@ -570,4 +570,40 @@ theorem computeFlowRoutes_shortestPath_iff (m : Manifest) (count : Nat) (fabric 
         obtain ⟨_, _, hR', _⟩ := hOwn v hv
         rw [hR] at hR'; cases hR'
 
+/-- The checker hands on no distances, and routes for declared flows only. -/
+theorem computeFlowRoutes_shortestPath_rest (m : Manifest) (fabric : VerifiedFabric)
+    (hPol : m.policy = .shortestPath) (hFlowSets : checkFlowSets m = .ok ())
+    (hContig : ∀ i (hi : i < m.flows.length), m.flows[i].flowId = i)
+    {routes : Std.HashMap Nat ExpectedFlowRoutes}
+    {cache : Std.HashMap Endpoint (Std.HashMap Endpoint Nat)}
+    (h : computeFlowRoutes m fabric = .ok (routes, cache)) :
+    cache = {} ∧ ∀ k ≥ m.flows.length, routes.get? k = none := by
+  obtain ⟨step, post, hEq, hSkip, hAdd, hBad, hPost⟩ := route_loops m fabric hPol hFlowSets
+  obtain ⟨hGo, hBack⟩ := group_loop fabric step hSkip hAdd hBad m.flows [] ∅ 0
+    (by intro s fl d; rw [hm_getD_eq]; simp [Std.HashMap.get?_eq_getElem?])
+    (fun j hj => by rw [hContig j hj, Nat.zero_add])
+  rw [List.nil_append] at hGo
+  rw [hEq] at h
+  obtain ⟨a, ha, h⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨gs, n, hLoop, hGs⟩ := hGo (hBack ⟨a, ha⟩)
+  rw [hLoop] at ha
+  cases ha
+  rw [hPost, bind_ok_iff] at h
+  obtain ⟨r, hr, hrc⟩ := h
+  cases hrc
+  refine ⟨rfl, fun k hk => ?_⟩
+  cases hv : routes.get? k with
+  | none => rfl
+  | some v =>
+    rcases ((store_loop (fun y : Nat × FlowDecl × Nat => y.2.1.flowId)
+      (fun y => requestRoutes fabric (switchAdjOf fabric.fwdAdj) y.1 y.2.1 y.2.2)
+      (fun y r => requestStep fabric (switchAdjOf fabric.fwdAdj) y.1 y.2 r)
+      (fun _ _ r h => requestStep_ok r h) (fun _ _ r h => requestStep_error r h)
+      (requestsOf gs) {}).2 routes hr).1 k v hv with h0 | ⟨⟨s, fl, d⟩, hy, hId, _⟩
+    · simp [Std.HashMap.get?_eq_getElem?] at h0
+    · obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp
+        ((hGs s fl d).mp ((mem_groups gs s (fl, d)).mp hy)).1
+      have : j = k := (hContig j hj).symm.trans hId
+      omega
+
 end ShortestGuard

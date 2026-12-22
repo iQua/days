@@ -27,7 +27,7 @@ private def declarations (x : Capture) (header messages : String) : Except Strin
       pure ()
     else throw "recursive declaration mismatch"
   let (stages, _) ← deriveStages groups names none
-  let (positions, table) ← bindMessages messages stages x.rows.length
+  let (positions, table) ← bindMessages messages stages x.rows.length groups
   unless table.size == x.rows.length do throw "incomplete recursive declaration table"
   let ids := fun (deps : List StagePos) => do
     let keys ← deps.mapM fun k => match positions.get? k with

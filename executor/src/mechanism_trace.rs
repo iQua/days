@@ -356,6 +356,8 @@ pub enum MechanismTransitionRecord {
     Sp(SpTransitionRecord),
     /// A FIFO service transition under the egress queue's current PFC pause state.
     Fifo(FifoTransitionRecord),
+    /// A Swift delay-based congestion-control transition, boxed so the enum stays within 384 B.
+    Swift(Box<crate::SwiftTransitionRecord>),
 }
 
 impl MechanismTransitionRecord {
@@ -373,6 +375,7 @@ impl MechanismTransitionRecord {
             Self::Wfq(record) => record.key,
             Self::Sp(record) => record.key,
             Self::Fifo(record) => record.key,
+            Self::Swift(record) => record.key,
         }
     }
 
@@ -392,6 +395,7 @@ impl MechanismTransitionRecord {
             Self::Wfq(_) => (8, 0),
             Self::Sp(_) => (9, 0),
             Self::Fifo(_) => (10, 0),
+            Self::Swift(record) => (11, record.flow.0),
         };
         (self.key(), tag, ordinal)
     }
@@ -704,6 +708,7 @@ pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static 
         crate::CollectiveChannelPolicy::Recursive => "recursive",
         crate::CollectiveChannelPolicy::Hierarchy => "hierarchy",
         crate::CollectiveChannelPolicy::Broadcast => "broadcast",
+        crate::CollectiveChannelPolicy::Nvls => "nvls",
     }
 }
 
@@ -736,6 +741,7 @@ pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static st
         CollectiveAlgorithm::RecursiveAllGather => "recursive_allgather",
         CollectiveAlgorithm::HierarchicalAllReduce => "hierarchical_allreduce",
         CollectiveAlgorithm::Broadcast => "broadcast",
+        CollectiveAlgorithm::NvlsAllReduce => "nvls_allreduce",
     }
 }
 

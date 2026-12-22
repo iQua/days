@@ -39,6 +39,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
                 RoceCongestionControl::Dcqcn => "RoCE with DCQCN",
                 RoceCongestionControl::None => "RoCE",
             },
+            FlowGeneratorKind::Swift(_) => "RoCE with Swift",
         });
     }
     let transports = if transports.is_empty() {

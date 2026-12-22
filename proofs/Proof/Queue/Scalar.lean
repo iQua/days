@@ -21,6 +21,12 @@ def kindName : image.PacketKind → String
   | .RocePacingTimer => "roce_pacing_timer"
   | .StageNotify => "stage_notify"
   | .CreditReturn _ => "credit_return"
+  | .SwiftData _ => "swift_data"
+  | .SwiftAck _ => "swift_ack"
+  | .SwiftNack _ => "swift_nack"
+  | .SwiftResourceNack _ => "swift_resource_nack"
+  | .SwiftPacingTimer => "swift_pacing_timer"
+  | .SwiftDrainTimer => "swift_drain_timer"
 
 def data (k : image.PacketKind) : Bool :=
   match AqmEventLog.dataKind (kindName k) with

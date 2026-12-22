@@ -92,6 +92,79 @@ def link(path, enums, *, external):
     path.write_bytes(text.encode())
 
 
+def link_identical_executor_types(path):
+    """Share every byte-identical executor `structure`/`inductive` with `Proof.Time.RawTypes`."""
+    raw = path.read_bytes()
+    text = raw.decode()
+    anchor = "public import Aeneas\n"
+    if text.count(anchor) != 1:
+        sys.exit(f"Expected the Aeneas import in {path}")
+
+    def parse_blocks(src):
+        parts = re.split(r"\n(?=/-- \[days_executor::)", src)
+        blocks = {}
+        for part in parts[1:]:
+            m = re.match(r"/-- \[days_executor::([^\]]+)\]", part)
+            if not m:
+                continue
+            body = part.split("\nend Rust")[0].strip()
+            name = m.group(1)
+            if name in blocks:
+                sys.exit(f"Duplicate declaration of days_executor::{name}")
+            blocks[name] = body
+        return blocks
+
+    time_blocks = parse_blocks(owner)
+    local_blocks = parse_blocks(text)
+    imports = (
+        f"-- SHA-256 before sharing types {sha256(raw).hexdigest()}\n"
+        "public import Proof.Time.RawTypes\n"
+    )
+    text = text.replace(anchor, anchor + imports, 1)
+
+    shared_count = 0
+    for rust_name, local_block in local_blocks.items():
+        if rust_name not in time_blocks:
+            continue
+        if local_block != time_blocks[rust_name]:
+            sys.exit(f"Conflicting declarations of days_executor::{rust_name} in {path}")
+        # Separate the doc-comment header from the Lean declaration body.
+        doc_end = local_block.find(" -/\n")
+        if doc_end < 0:
+            sys.exit(f"Missing doc-comment boundary for days_executor::{rust_name}")
+        doc = local_block[: doc_end + len(" -/\n")]
+        decl = local_block[doc_end + len(" -/\n") :]
+        if decl.startswith("@[reducible]\ndef "):
+            continue
+        m_ind = re.search(r"^inductive ([A-Za-z0-9_.]+) where\n((?:\| .+\n?)+)$", decl, re.M)
+        m_str = re.search(r"^structure ([A-Za-z0-9_.]+) where\n", decl, re.M)
+        if m_ind:
+            space = m_ind.group(1)
+            ctors = [line.split()[1] for line in m_ind.group(2).splitlines() if line.startswith("| ")]
+            if not ctors:
+                sys.exit(f"No constructors found for {space}")
+            replacement = (
+                f"{doc}abbrev {space} := RustTime.{space}\n"
+                f"namespace {space}\nexport RustTime.{space} ({' '.join(ctors)})\nend {space}"
+            )
+        elif m_str:
+            space = m_str.group(1)
+            replacement = (
+                f"{doc}abbrev {space} := RustTime.{space}\n"
+                f"namespace {space}\nexport RustTime.{space} (mk)\nend {space}"
+            )
+        else:
+            sys.exit(f"Unsupported shared declaration of days_executor::{rust_name}")
+        if text.count(local_block) != 1:
+            sys.exit(f"Expected unique declaration of days_executor::{rust_name} in {path}")
+        text = text.replace(local_block, replacement, 1)
+        shared_count += 1
+
+    if shared_count == 0:
+        sys.exit(f"Expected shared executor types in {path}")
+    path.write_bytes(text.encode())
+
+
 skew = (("seeded_matrix", "RoutingSkew", "isize"),)
 endpoint_enums = (
     *image_enums,
@@ -102,10 +175,14 @@ endpoint_enums = (
 )
 link(endpoints, endpoint_enums, external=True)
 link(seeded, skew, external=False)
-# The same executor stage identity can also be reached by independent validator
-# roots. Only inspect this run's fresh sibling extractions, as given to Aeneas.
+# The same executor stage identity or transport/packet types can also be reached
+# by independent validator roots. Only inspect this run's fresh sibling
+# extractions, as given to Aeneas.
 for path in sorted(time.parent.parent.glob("*/Types.lean")):
     if path in (time, endpoints, seeded):
         continue
-    if "structure image.CollectiveStageIdentity where" in path.read_text():
+    content = path.read_text()
+    if "structure image.CollectiveStageIdentity where" in content:
         link(path, image_enums, external=False)
+    elif "structure swift.SwiftScaleTable where" in content:
+        link_identical_executor_types(path)

@@ -433,6 +433,10 @@ mod tests {
             ),
             ("tests/fixtures/broadcast_witness.toml", vec![((10, 5), 8)]),
             (
+                "tests/fixtures/nvls_witness.toml",
+                vec![((11, 4), 12), ((11, 5), 12)],
+            ),
+            (
                 "tests/fixtures/hierarchy_rail.toml",
                 vec![((9, 0), 32), ((9, 1), 32)],
             ),

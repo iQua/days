@@ -2877,4 +2877,644 @@ impl TransitionState<'_> {
         let cursor = &mut self.host_state_mut(origin)?.next_origin_seq;
         emission.emit(origin.id, cursor, parent, children)
     }
+
+    /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet at host `TxReady` and mirrors
+    /// the stamped descriptor into `observed_packets` in Full mode so Scalar and CPU match.
+    #[inline(never)]
+    pub(super) fn stamp_swift_tx_ready(
+        &mut self,
+        node: NodeId,
+        payload: PayloadId,
+        now_ns: u64,
+    ) -> Result<(), ExecutionError> {
+        let resident = self
+            .packets
+            .get_mut(&payload)
+            .ok_or(ExecutionError::UnknownPacket(payload))?;
+        if !matches!(
+            resident.descriptor.kind,
+            PacketKind::SwiftData(_)
+                | PacketKind::SwiftAck(_)
+                | PacketKind::SwiftNack(_)
+                | PacketKind::SwiftResourceNack(_)
+        ) {
+            return Ok(());
+        }
+        swift::stamp_tx_ready(&mut resident.descriptor, node, now_ns)?;
+        let stamped = resident.descriptor;
+        if self.observation_mode == ObservationMode::Full {
+            if let Some(observed) = self.observed_packets.get_mut(&payload) {
+                let ecn = observed.ecn_marked;
+                *observed = stamped;
+                observed.ecn_marked |= ecn;
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn host_pfc_class_paused(
+        &self,
+        node: NodeDescriptor,
+        priority: u8,
+    ) -> Result<bool, ExecutionError> {
+        let Some(pfc) = self.host_state(node)?.pfc.as_deref() else {
+            return Ok(false);
+        };
+        Ok(pfc
+            .paused_by_controller
+            .get(usize::from(priority))
+            .is_some_and(|controllers| !controllers.is_empty()))
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_pacing_timer(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let now = event.key.time_ns;
+        let stop_time_ns = self.image.stop_time_ns;
+        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let image = self.image;
+        let full = self.observation_mode == ObservationMode::Full;
+        let unexpected = ExecutionError::UnexpectedGeneratorEmission {
+            node: node.id,
+            flow: packet.flow,
+            payload: event.payload,
+        };
+        let out = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let position = index.first_generator(packet.flow).ok_or(unexpected)?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+                return Err(unexpected);
+            };
+            if !sender.pacer_armed
+                || sender.pacing_timer_payload != event.payload
+                || generator.next_emission.departure_time_ns != now
+            {
+                return Err(unexpected);
+            }
+            let link_blocked = match state.pfc.as_deref() {
+                None => false,
+                Some(pfc) => match pfc.credit.as_deref() {
+                    Some(credit) => {
+                        let needed = if sender.next_psn < sender.total_bytes {
+                            credit.packet_units(crate::swift::packet_size(
+                                sender.mtu_bytes,
+                                sender.total_bytes,
+                                sender.next_psn,
+                            ))
+                        } else {
+                            0
+                        };
+                        credit.available_credits < needed
+                    }
+                    None => {
+                        let class = image_flow_priority(image, packet.flow)?;
+                        !pfc.paused_by_controller[usize::from(class)].is_empty()
+                    }
+                },
+            };
+            swift::pace(
+                node.id,
+                node_count,
+                event,
+                packet.flow,
+                stop_time_ns,
+                full,
+                link_blocked,
+                generator,
+                &mut sender,
+                state.next_payload_seq,
+                state.sourced_packets,
+            )?
+        };
+        if full {
+            if let Some(record) = out.record {
+                self.mechanism_transitions.push(record);
+            }
+        }
+        self.emit_roce_timers(
+            node,
+            event,
+            event.payload,
+            out.pace_timer_ns,
+            out.rto_timer_ns,
+            children,
+        )?;
+        if let Some(data) = out.data {
+            self.insert_packet(data, Some(now))?;
+            self.enqueue_source_packet(node, &data, now)?;
+            record::sourced(self, node.id, data)?;
+            self.schedule_host_ready(node, event, data.id, children)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_feedback_arrival(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        kind: crate::SwiftFeedbackKind,
+        header: crate::SwiftAckHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.flow(packet.flow)?;
+        if flow.source != node.id {
+            return Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node: node.id,
+            });
+        }
+        let full = self.observation_mode == ObservationMode::Full;
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Feedback,
+        )?;
+        self.mark_terminal(packet.id)?;
+        let stop_time_ns = self.image.stop_time_ns;
+        let (position, sender) = {
+            let (state, index) = self.host_parts_mut(node)?;
+            let position =
+                index
+                    .first_generator(packet.flow)
+                    .ok_or(ExecutionError::UnknownGenerator {
+                        node: node.id,
+                        flow: packet.flow,
+                    })?;
+            let FlowGeneratorKind::Swift(sender) = state.generators[position].kind else {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow: packet.flow,
+                });
+            };
+            (position, sender)
+        };
+        let table = match self.swift_scale_table(node, position)? {
+            Some(table) => table,
+            None => crate::swift::build_scale_table(
+                sender.min_cwnd_q16,
+                sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
+                sender.flow_scale_ns,
+            ),
+        };
+        let (out, token) = {
+            let (mut state, _) = self.host_parts_mut(node)?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+                unreachable!("verified Swift generator above")
+            };
+            let token = sender.pacing_timer_payload;
+            let out = swift::feedback(
+                node.id,
+                event,
+                packet,
+                kind,
+                header,
+                stop_time_ns,
+                full,
+                &table,
+                generator,
+                &mut sender,
+            )?;
+            (out, token)
+        };
+        if let Some(deadline_ns) = out.superseded_rto_ns {
+            self.superseded_timers.push(SupersededTimer {
+                target: node.id,
+                payload: token,
+                deadline_ns,
+            });
+        }
+        if full {
+            if let Some(record) = out.record {
+                self.mechanism_transitions.push(record);
+            }
+        }
+        self.emit_roce_timers(
+            node,
+            event,
+            token,
+            out.pace_timer_ns,
+            out.new_rto_ns,
+            children,
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_timeout(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.packet(event.payload)?.flow;
+        let stop_time_ns = self.image.stop_time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let out = {
+            let (mut state, index) = self.host_parts_mut(node)?;
+            let position = index
+                .first_generator(flow)
+                .ok_or(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                })?;
+            let generator = &mut state.generators[position];
+            let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+                return Err(ExecutionError::UnknownGenerator {
+                    node: node.id,
+                    flow,
+                });
+            };
+            if sender.rto_ns == 0
+                || sender.snd_una >= generator.bytes_emitted
+                || sender.rto_deadline_ns != event.key.time_ns
+                || sender.pacing_timer_payload != event.payload
+            {
+                #[cfg(debug_assertions)]
+                debug_assert!(
+                    self.imported_timeout(event),
+                    "superseded Swift retransmission timeout {:?} survived its disarm transition",
+                    event.key
+                );
+                return Ok(());
+            }
+            swift::timeout(
+                node.id,
+                event,
+                flow,
+                stop_time_ns,
+                full,
+                generator,
+                &mut sender,
+            )?
+        };
+        if full {
+            if let Some(record) = out.record {
+                self.mechanism_transitions.push(record);
+            }
+        }
+        self.emit_roce_timers(
+            node,
+            event,
+            event.payload,
+            out.pace_timer_ns,
+            Some(out.new_rto_ns),
+            children,
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_data_arrival(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        header: crate::SwiftDataHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let flow = self.flow(packet.flow)?;
+        if flow.target != node.id {
+            return Err(ExecutionError::FlowRouteMiss {
+                flow: flow.id,
+                node: node.id,
+            });
+        }
+        let now = event.key.time_ns;
+        let stop_time_ns = self.image.stop_time_ns;
+        let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
+        let full = self.observation_mode == ObservationMode::Full;
+        let out = {
+            let (state, _) = self.host_parts_mut(node)?;
+            let unknown = ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow: packet.flow,
+            };
+            let swift = state.swift_receivers.as_deref_mut().ok_or(unknown)?;
+            let position = swift
+                .receivers
+                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
+                .map_err(|_| unknown)?;
+            let receiver = &mut swift.receivers[position];
+            swift::receive_data(
+                node.id,
+                node_count,
+                event,
+                packet,
+                header,
+                stop_time_ns,
+                full,
+                receiver,
+                state.received_packets,
+                state.next_payload_seq,
+                state.sourced_packets,
+                state.in_service.is_none(),
+                state.tx_ready_pending,
+            )?
+        };
+        record::arrival(
+            self,
+            node.id,
+            packet,
+            event.key,
+            ArrivalDisposition::Delivered,
+        )?;
+        self.mark_terminal(packet.id)?;
+        if full {
+            if let Some(record) = out.record {
+                self.mechanism_transitions.push(record);
+            }
+        }
+        if let Some(reply) = out.reply {
+            self.insert_packet(reply, Some(now))?;
+            self.enqueue_source_packet(node, &reply, now)?;
+            record::sourced(self, node.id, reply)?;
+            if out.schedule_ready {
+                self.emit_from_host(
+                    node,
+                    event,
+                    ChildEmission {
+                        target: node.id,
+                        kind: EventKind::TxReady,
+                        payload: reply.id,
+                        time_ns: now,
+                    },
+                    children,
+                )?;
+            }
+        }
+        if let Some(drain_ns) = out.drain_timer_ns {
+            self.emit_from_host(
+                node,
+                event,
+                ChildEmission {
+                    target: node.id,
+                    kind: EventKind::PacingTimer,
+                    payload: out.drain_token,
+                    time_ns: drain_ns,
+                },
+                children,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_drain_timer(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let stop_time_ns = self.image.stop_time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let (next_drain, record) = {
+            let (state, _) = self.host_parts_mut(node)?;
+            let unknown = ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow: packet.flow,
+            };
+            let swift = state.swift_receivers.as_deref_mut().ok_or(unknown)?;
+            let position = swift
+                .receivers
+                .binary_search_by_key(&packet.flow, |receiver| receiver.flow)
+                .map_err(|_| unknown)?;
+            let receiver = &mut swift.receivers[position];
+            if receiver.drain_timer_payload != event.payload {
+                return Err(ExecutionError::UnexpectedGeneratorEmission {
+                    node: node.id,
+                    flow: packet.flow,
+                    payload: event.payload,
+                });
+            }
+            swift::drain(node.id, event, packet.flow, stop_time_ns, full, receiver)?
+        };
+        if full {
+            if let Some(record) = record {
+                self.mechanism_transitions.push(record);
+            }
+        }
+        if let Some(next_ns) = next_drain {
+            self.emit_from_host(
+                node,
+                event,
+                ChildEmission {
+                    target: node.id,
+                    kind: EventKind::PacingTimer,
+                    payload: event.payload,
+                    time_ns: next_ns,
+                },
+                children,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_resume_pfc(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        priority: u8,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let image = self.image;
+        let stop_time_ns = image.stop_time_ns;
+        let now_ns = event.key.time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let mut timers = Vec::new();
+        let mut records = Vec::new();
+        let positions = self.swift_generator_positions(node)?;
+        if positions.is_empty() {
+            return Ok(());
+        }
+        {
+            let (mut state, _) = self.host_parts_mut(node)?;
+            for position in positions {
+                let generator = &mut state.generators[position];
+                let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+                    continue;
+                };
+                if !sender.pause_parked || image_flow_priority(image, generator.flow)? != priority {
+                    continue;
+                }
+                let fcwnd_before = sender.fcwnd_q16;
+                let ncwnd_before = sender.ncwnd_q16;
+                let mut next_tick = generator.next_emission.departure_time_ns;
+                let mut status = generator.next_emission.status;
+                let tick = crate::swift::on_resume(
+                    &mut sender,
+                    &mut next_tick,
+                    &mut status,
+                    stop_time_ns,
+                    now_ns,
+                )
+                .map_err(|r| swift::refusal_error(r, node.id, generator.flow, event.payload))?;
+                generator.next_emission.departure_time_ns = next_tick;
+                generator.next_emission.status = status;
+                generator.kind = FlowGeneratorKind::Swift(sender);
+                if let Some(time_ns) = tick {
+                    timers.push((sender.pacing_timer_payload, time_ns));
+                }
+                if full {
+                    records.push(crate::MechanismTransitionRecord::Swift(Box::new(
+                        crate::SwiftTransitionRecord {
+                            key: event.key,
+                            node: node.id,
+                            flow: generator.flow,
+                            kind: crate::SwiftTransitionKind::Resume,
+                            fcwnd_before_q16: fcwnd_before,
+                            fcwnd_after_q16: sender.fcwnd_q16,
+                            ncwnd_before_q16: ncwnd_before,
+                            ncwnd_after_q16: sender.ncwnd_q16,
+                            rtt_ns: None,
+                            fabric_delay_ns: None,
+                            smoothed_rtt_ns: sender.smoothed_rtt_ns,
+                            smoothed_delay_ns: sender.smoothed_delay_ns,
+                            inter_packet_gap_ns: sender.inter_packet_gap_ns,
+                            rx_buffer_level: 0,
+                            used_packets: 0,
+                            used_bytes: 0,
+                            payload: Some(sender.pacing_timer_payload),
+                        },
+                    )));
+                }
+            }
+        }
+        if full {
+            self.mechanism_transitions.extend(records);
+        }
+        for (payload, time_ns) in timers {
+            self.emit_from_host(
+                node,
+                event,
+                ChildEmission {
+                    target: node.id,
+                    kind: EventKind::PacingTimer,
+                    payload,
+                    time_ns,
+                },
+                children,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn host_swift_resume_credit(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let stop_time_ns = self.image.stop_time_ns;
+        let now_ns = event.key.time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let mut timers = Vec::new();
+        let mut records = Vec::new();
+        let positions = self.swift_generator_positions(node)?;
+        if positions.is_empty() {
+            return Ok(());
+        }
+        {
+            let (mut state, _) = self.host_parts_mut(node)?;
+            let Some(credit) = state
+                .pfc
+                .as_deref()
+                .and_then(|pfc| pfc.credit.as_deref())
+                .copied()
+            else {
+                return Ok(());
+            };
+            for position in positions {
+                let generator = &mut state.generators[position];
+                let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
+                    continue;
+                };
+                if !sender.pause_parked {
+                    continue;
+                }
+                let needed = if sender.next_psn < sender.total_bytes {
+                    credit.packet_units(crate::swift::packet_size(
+                        sender.mtu_bytes,
+                        sender.total_bytes,
+                        sender.next_psn,
+                    ))
+                } else {
+                    0
+                };
+                if credit.available_credits < needed {
+                    continue;
+                }
+                let fcwnd_before = sender.fcwnd_q16;
+                let ncwnd_before = sender.ncwnd_q16;
+                let mut next_tick = generator.next_emission.departure_time_ns;
+                let mut status = generator.next_emission.status;
+                let tick = crate::swift::on_resume(
+                    &mut sender,
+                    &mut next_tick,
+                    &mut status,
+                    stop_time_ns,
+                    now_ns,
+                )
+                .map_err(|r| swift::refusal_error(r, node.id, generator.flow, event.payload))?;
+                generator.next_emission.departure_time_ns = next_tick;
+                generator.next_emission.status = status;
+                generator.kind = FlowGeneratorKind::Swift(sender);
+                if let Some(time_ns) = tick {
+                    timers.push((sender.pacing_timer_payload, time_ns));
+                }
+                if full {
+                    records.push(crate::MechanismTransitionRecord::Swift(Box::new(
+                        crate::SwiftTransitionRecord {
+                            key: event.key,
+                            node: node.id,
+                            flow: generator.flow,
+                            kind: crate::SwiftTransitionKind::Resume,
+                            fcwnd_before_q16: fcwnd_before,
+                            fcwnd_after_q16: sender.fcwnd_q16,
+                            ncwnd_before_q16: ncwnd_before,
+                            ncwnd_after_q16: sender.ncwnd_q16,
+                            rtt_ns: None,
+                            fabric_delay_ns: None,
+                            smoothed_rtt_ns: sender.smoothed_rtt_ns,
+                            smoothed_delay_ns: sender.smoothed_delay_ns,
+                            inter_packet_gap_ns: sender.inter_packet_gap_ns,
+                            rx_buffer_level: 0,
+                            used_packets: 0,
+                            used_bytes: 0,
+                            payload: Some(sender.pacing_timer_payload),
+                        },
+                    )));
+                }
+            }
+        }
+        if full {
+            self.mechanism_transitions.extend(records);
+        }
+        for (payload, time_ns) in timers {
+            self.emit_from_host(
+                node,
+                event,
+                ChildEmission {
+                    target: node.id,
+                    kind: EventKind::PacingTimer,
+                    payload,
+                    time_ns,
+                },
+                children,
+            )?;
+        }
+        Ok(())
+    }
 }

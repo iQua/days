@@ -5,8 +5,8 @@ use super::*;
 use crate::viz::{VizObserver, WindowRecord, WindowSample};
 use objc2_metal::MTLResource;
 
-static OBSERVED: PipelineCache = [const { Mutex::new(None) }; 8];
-static WINDOW_DIRECT: PipelineCache = [const { Mutex::new(None) }; 8];
+static OBSERVED: PipelineCache = [const { Mutex::new(None) }; 16];
+static WINDOW_DIRECT: PipelineCache = [const { Mutex::new(None) }; 16];
 
 pub(super) fn compile(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -14,9 +14,10 @@ pub(super) fn compile(
     credit: bool,
     selective: bool,
     spray: bool,
+    swift: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     if !observed {
-        return compile_library(device, false, credit, selective, spray);
+        return compile_library(device, false, credit, selective, spray, swift);
     }
     let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
     let mut prefix = String::new();
@@ -28,6 +29,9 @@ pub(super) fn compile(
     }
     if spray {
         prefix.push_str("#define DAYS_SPRAY 1\n");
+    }
+    if swift {
+        prefix.push_str("#define DAYS_SWIFT 1\n");
     }
     let active_source;
     let source = if prefix.is_empty() {
@@ -43,16 +47,20 @@ pub(super) fn compile(
         })
 }
 
-fn observed(credit: bool, selective: bool, spray: bool) -> Result<Arc<DirectMetal>, MetalError> {
+fn observed(
+    credit: bool,
+    selective: bool,
+    spray: bool,
+    swift: bool,
+) -> Result<Arc<DirectMetal>, MetalError> {
     let selective = selective || spray;
-    let slot = usize::from(credit) | (usize::from(selective) << 1) | (usize::from(spray) << 2);
-    let mut cached = OBSERVED[slot]
+    let mut cached = OBSERVED[pipeline_cache_slot(credit, selective, spray, swift)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let direct = match cached.as_ref() {
         Some(direct) => direct.clone(),
         None => {
-            let direct = Arc::new(DirectMetal::new(credit, selective, spray, true)?);
+            let direct = Arc::new(DirectMetal::new(credit, selective, spray, swift, true)?);
             *cached = Some(direct.clone());
             direct
         }
@@ -64,16 +72,16 @@ fn window_direct(
     credit: bool,
     selective: bool,
     spray: bool,
+    swift: bool,
 ) -> Result<Arc<DirectMetal>, MetalError> {
     let selective = selective || spray;
-    let slot = usize::from(credit) | (usize::from(selective) << 1) | (usize::from(spray) << 2);
-    let mut cached = WINDOW_DIRECT[slot]
+    let mut cached = WINDOW_DIRECT[pipeline_cache_slot(credit, selective, spray, swift)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(direct) = cached.as_ref() {
         return Ok(direct.clone());
     }
-    let ordinary = MetalExecutor::cached(credit, selective, spray)?.direct;
+    let ordinary = MetalExecutor::cached(credit, selective, spray, swift)?.direct;
     let library = ordinary
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
@@ -465,13 +473,16 @@ impl Driver<'_, '_> {
         let credit = crate::device_credit::credit_region_offset(tag).is_some();
         let spray = image.has_spray();
         let selective = image.has_selective_roce() || spray;
+        let swift = crate::device_mechanism::mechanism_flags(image)
+            & crate::device_mechanism::MECHANISM_SWIFT
+            != 0;
         let prepared = self.session.as_mut().and_then(|session| {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
                 let direct = if session.tap.windows {
-                    window_direct(credit, selective, spray)
+                    window_direct(credit, selective, spray, swift)
                 } else {
-                    observed(credit, selective, spray)
+                    observed(credit, selective, spray, swift)
                 };
                 self.pipelines = Some(
                     direct
@@ -491,8 +502,9 @@ impl Driver<'_, '_> {
                 session.tap.invalidate(3);
                 self.pipelines = None;
             }
-            if credit || selective || spray || self.pipelines.is_none() {
-                self.pipelines = Some(MetalExecutor::cached(credit, selective, spray)?.direct);
+            if credit || selective || spray || swift || self.pipelines.is_none() {
+                self.pipelines =
+                    Some(MetalExecutor::cached(credit, selective, spray, swift)?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
             let timing = direct.run(&buffers, config, kernel, high_water, progress, ())?;

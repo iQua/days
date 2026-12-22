@@ -2,6 +2,7 @@ import Proof.Seeded.Spec
 import Proof.Recursive.Spec
 import Proof.Hierarchy.Spec
 import Proof.Broadcast.Spec
+import Proof.Nvls.Spec
 
 /-!
 # The stages of one collective, as Days lowers it
@@ -86,13 +87,14 @@ inductive Algorithm
   | recursive (op : RecursiveSpec.Op)
   | hierarchy
   | broadcast
+  | nvls
   deriving DecidableEq, Repr
 
 /-- The algorithms whose stages are specified in this file. The other schedules
-and their admission rules are specified in `Proof.Trees.Spec`, `Proof.Recursive.Spec`, `Proof.Hierarchy.Spec` and `Proof.Broadcast.Spec`. -/
+and their admission rules are specified in `Proof.Trees.Spec`, `Proof.Recursive.Spec`, `Proof.Hierarchy.Spec`, `Proof.Broadcast.Spec` and `Proof.Nvls.Spec`. -/
 def Algorithm.standard : Algorithm → Bool
   | .allGather | .reduceScatter | .allReduce | .allToAll | .sendRecv => true
-  | .treeAllReduce | .recursive _ | .hierarchy | .broadcast => false
+  | .treeAllReduce | .recursive _ | .hierarchy | .broadcast | .nvls => false
 
 inductive Phase
   | reduceScatter
@@ -121,6 +123,7 @@ inductive Pattern
   | recursive
   | hierarchy
   | broadcast
+  | nvls
   deriving DecidableEq, Repr
 
 /-- The ring phases, in order. -/
@@ -128,7 +131,7 @@ def Algorithm.phases : Algorithm → List Phase
   | .allReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
   | .allGather => [.allGather]
-  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ | .hierarchy | .broadcast => []
+  | .allToAll | .sendRecv | .treeAllReduce | .recursive _ | .hierarchy | .broadcast | .nvls => []
 
 def Algorithm.ring (a : Algorithm) : Bool := !a.phases.isEmpty
 
@@ -148,7 +151,8 @@ orders; `[]` is one ring in declared rank order. `pairs` holds an all-to-all's r
 per ordered pair. For a tree it holds the channel count followed by the node heads,
 as decoded by `DependencySpec.treeProfile`. For a hierarchy it holds the two
 dimensions followed by the physical server width. Broadcast uses the root
-followed by the normalized channel orders in row-major order. -/
+followed by the normalized channel orders in row-major order. NVLS uses the server
+width, chunk width and reduction time followed by the head ranks. -/
 structure Collective where
   algorithm : Algorithm
   n : Nat
@@ -174,6 +178,7 @@ def Collective.pattern (C : Collective) : Pattern :=
   | .recursive _ => .recursive
   | .hierarchy => .hierarchy
   | .broadcast => .broadcast
+  | .nvls => .nvls
   | _ => if C.channels = [] then .ringNext else .channels
 
 /-! ## Rings -/

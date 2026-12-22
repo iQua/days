@@ -134,13 +134,24 @@ hash, `verifyFabric` and `computeFlowRoutes`.
   that `computeFlowRoutes` and `Tree.routesFrom` both succeed and that every
   stored flow has the hops of the specification's forward and reversed links.
   `fatTreeFlowHash_iff` states the hash agreement for every transport and key.
+- **Logged rows.** [GuardRows.lean](GuardRows.lean) covers the verdict on a run
+  whose routed flows join different hosts, as in every scenario that Days
+  compiles. `checker_fatTree_iff`: `checkRows` accepts a log exactly when start
+  row `k` of each payload carries link `k` of its flow's route, the start rows are
+  well formed, and `settle` accepts. `checkRoutes` accepts the flow and link
+  tables exactly when every flow row lists the link IDs of the specification's
+  routes and `joinLinks` accepts. `settle` and `joinLinks` are described in the
+  [Shortest assumptions](../Shortest/ASSUMPTIONS.md).
 - **Recorded remainder.** `verifyFabric` refuses a manifest with a host on an
   aggregation or core switch even when no routed flow uses it, and the
   specification accepts it (`offEdge_unrouted_remainder`). `verifyFabric` does
-  not check the builder's 32-bit limits. The comparison of each logged row with
-  the stored routes (`checkRoutes`, `checkRows`) is not restated.
+  not check the builder's 32-bit limits. `settle` and `joinLinks` are not
+  restated.
 - **Evidence.** [GuardWitness.lean](GuardWitness.lean) holds the manifest of the
   committed CI certificate `ecmp_fattree_short_compiled_executor_accept` and
   derives all seven flows' hops in both directions through the bridge. A changed
-  core switch is refused. `./proofs/mutate-bridges.sh ecmp` changes the hash bits
+  core switch is refused. `short_rows_follow` shows that the five start rows of
+  the committed prefix log of the same manifest meet the route condition, and
+  `short_other_uplink_rejected` refuses every log that sends one of them to the
+  other uplink. `./proofs/mutate-bridges.sh ecmp` changes the hash bits
   that choose the core.

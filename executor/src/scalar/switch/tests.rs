@@ -185,10 +185,10 @@ fn pfc_arrival_checks_the_next_link_when_a_route_starts_at_the_switch() {
     assert_eq!(state.switch_states[1].arrived_packets, 0);
 }
 
-// A pause can leave an old packet in either half of the ring. On an
-// unchecked image a tag can be absent or the queue can be out of order.
+// A pause can leave an old packet in either half of the ring. Only an
+// unvalidated image can lack a tag, and only a tag the search reads matters.
 #[test]
-fn wfq_insertion_respects_wrapped_ties_and_the_first_missing_tag() {
+fn wfq_insertion_respects_wrapped_ties_and_refuses_a_missing_tag() {
     let mut queue = std::collections::VecDeque::with_capacity(4);
     queue.extend([PayloadId(3), PayloadId(4)]);
     queue.push_front(PayloadId(2));
@@ -213,33 +213,37 @@ fn wfq_insertion_respects_wrapped_ties_and_the_first_missing_tag() {
         PayloadId(2),
         Ratio::new_raw(BigUint::from(16_u8), BigUint::from(2_u8)),
     );
-    assert_eq!(
-        insert(&mut state, &mut queue),
-        Err(ExecutionError::MissingWfqFinishTag {
-            node: NodeId(2),
-            payload: PayloadId(3)
-        }),
-    );
-    assert_eq!(queue.len(), 4);
-    state
-        .packet_finish_times
-        .insert(PayloadId(3), Ratio::from_integer(BigUint::from(9_u8)));
-    // Stop at 9 even though the fourth tag is absent. The equal tag stays ahead.
+    for (missing, finish) in [(4, 10_u8), (3, 9)] {
+        assert_eq!(
+            insert(&mut state, &mut queue),
+            Err(ExecutionError::MissingWfqFinishTag {
+                node: NodeId(2),
+                payload: PayloadId(missing)
+            }),
+        );
+        assert_eq!(queue.len(), 4);
+        state.packet_finish_times.insert(
+            PayloadId(missing),
+            Ratio::from_integer(BigUint::from(finish)),
+        );
+    }
+    // The equal tag stays ahead.
     insert(&mut state, &mut queue).unwrap();
     assert_eq!(queue, [1, 2, 5, 3, 4].map(PayloadId));
 }
 
 #[test]
-fn sp_insertion_preserves_wrapped_ties_and_stops_at_the_first_lower_priority() {
+fn sp_insertion_preserves_wrapped_ties_and_reads_only_what_it_needs() {
     let mut image = crate::cpu::target_interleaved_outbox_image();
     let mut queue = image.switch_states[1].queues[0].clone();
     queue.scheduler = SchedulerKind::static_priority(vec![2, 2, 1]);
     let missing = PayloadId(99);
     queue.queue.push_back(image.initial_packets[2].id);
+    queue.queue.push_back(image.initial_packets[2].id);
     queue.queue.push_back(missing);
     queue.queue.push_front(image.initial_packets[1].id);
     queue.queue.push_front(image.initial_packets[0].id);
-    assert_eq!(queue.queue.as_slices().1.len(), 2);
+    assert_eq!(queue.queue.as_slices().1.len(), 3);
 
     for indexed in [false, true] {
         if indexed {
@@ -257,13 +261,13 @@ fn sp_insertion_preserves_wrapped_ties_and_stops_at_the_first_lower_priority() {
             state.switch_sp_insertion_position(image.nodes[2], queue, FlowId(0))
         };
         assert_eq!(position(&queue), Ok(Some(2)));
-        // A missing packet matters only if encountered before the lower priority.
-        queue.queue.swap(2, 3);
+        // Only an unvalidated image can lack a packet, and only one the search reads matters.
+        queue.queue.swap(3, 4);
         assert_eq!(
             position(&queue),
             Err(ExecutionError::UnknownPacket(missing))
         );
-        queue.queue.swap(2, 3);
+        queue.queue.swap(3, 4);
     }
 }
 

@@ -1,0 +1,152 @@
+# Swift delay-based congestion control (R28)
+
+[SwiftSpec](Spec.lean) specifies the selected single-path OCP Falcon v1.2.0
+§§10.1–10.3.6 and §10.5 Swift profile on Days' reliable Go-Back-N RoCE
+transport, together with the Kumar et al. (SIGCOMM 2020) §3.5
+endpoint-preserving flow-scaling formula (recording the Falcon §10.3.4
+inverted-denominator discrepancy). The unit is the shipped Swift protocol
+module ([swift.rs](../../../executor/src/swift.rs)) and its validator
+([validate/swift.rs](../../../executor/src/validate/swift.rs)), extracted
+directly from `days-executor` through Charon and Aeneas with no external
+stubs. [Registration](group.toml) lists the 70 audited theorems.
+
+## What the caller supplies
+
+- **Admission (`Validate.lean`).** The validator checks every sender
+  configuration, sender state, timer inventory, receiver configuration,
+  circular reservation ring, drain timer, and resident packet descriptor
+  (including imported cuts). `validate_sender_config_sound`,
+  `validate_sender_state_sound`, `validate_receiver_state_sound`, and
+  `validate_packet_sound` derive `SwiftSpec.validSenderConfig`,
+  `SwiftSpec.validSenderState`, `SwiftSpec.validReceiverConfig`,
+  `SwiftSpec.validReceiverState`, `SenderInv`, `RingInv`, zeroed inactive
+  ring slots, and exact pending timer counts (`ticks`, `rto_total`,
+  `rto_at_deadline`, `drain_total`, `drain_at_head`). The enclosing
+  validator scans the host and switch tables, computes `forward_hops`,
+  matches flow/token/route ownership, and tallies pending events across
+  the image; those outer scans and error formatting are reviewed wiring.
+- **Scale table (`Scale.lean`).** Each Swift sender owns a 130-entry
+  config-time scaling table built once by `swift::build_scale_table` from
+  `(min_cwnd_q16, max_cwnd_packets * Q16, flow_scale_ns)`.
+  `build_scale_table_refines` proves the table satisfies
+  `ScaleTableMatches s table` on all 130 bins (`0..130`), and
+  `lookup_flow_scale_refines` proves lookup equals
+  `SwiftSpec.flowScaleDelay` with zero floating-point arithmetic. The
+  caller supplies the table built from the sender's own bounds.
+- **Host handler wiring.** At each Swift host event in
+  [scalar/swift.rs](../../../executor/src/scalar/swift.rs), the caller
+  routes the event to the matching Swift generator or receiver, invokes
+  the proved step (`on_pace`, `on_feedback`, `on_timeout`, `on_resume`,
+  `on_data`, `on_drain`, `stamp_data_departure`,
+  `stamp_feedback_departure`), writes back the returned state, updates
+  host counters (`next_payload_seq`, `sourced_packets`,
+  `received_packets`, `departed_packets`), installs/cancels physical
+  timer events in the FEL, and hands emitted data/feedback packets to the
+  host egress queue. Packet store residency, FEL dispatch, event key
+  order, PFC class pause/resume delivery, and stage completion observer
+  wiring belong to their respective contracts
+  ([PacketStore](../PacketStore/ASSUMPTIONS.md),
+  [Fel](../Fel/ASSUMPTIONS.md), [Pfc](../Pfc/ASSUMPTIONS.md),
+  [Stage](../Stage/ASSUMPTIONS.md)).
+- **Shared-path isolation.** Non-Swift RoCE flows (DCQCN and fixed-rate)
+  never invoke Swift handlers, carry no Swift timestamps or receiver
+  pools, and remain on the unchanged RoCE path. Selection happens once at
+  the generator/packet-kind dispatch boundary.
+
+## Proved properties and domains
+
+- **Exact integer arithmetic (`Arith.lean`).** `div_ceil_u128`,
+  `div_ceil_u64`, `clamp_u64`, `clamp_u128_to_u64`, `packet_size`,
+  `aligned`, `ema_update_u64`, and `ema_update_u128` refine their
+  natural-number specifications without overflow on all valid inputs
+  (`ema_q16 ≤ Q16`, `lo ≤ hi`, `psn ≤ total`).
+- **Wire timestamping and metadata packing (`Timestamp.lean`).**
+  `pack_ack_meta`, `ack_meta_valid`, `ack_meta_time`, `ack_meta_level`,
+  `ack_meta_departed`, `stamp_data_departure`, and
+  `stamp_feedback_departure` prove exact 56-bit timestamp/turnaround,
+  5-bit `rx_buffer_level`, 1-bit `departed`, and zero reserved-bit
+  encoding, refusing double-stamping, non-monotone turnaround
+  (`now < T2`), and timestamps above `2^56 - 1`.
+- **Discrete inverse-square-root scaling (`Scale.lean`).**
+  `isqrt_u64_domain_spec`, `sqrt_scale_refines`,
+  `flow_scale_exact_refines`, `octave_of_refines`, `mantissa_of_refines`,
+  `scale_bin_refines`, `interior_rep_refines`, `bin_window_refines`,
+  `build_scale_table_refines`, `lookup_flow_scale_refines`, and
+  `fabric_delay_target_refines` prove exact agreement between the
+  64/128-bit integer implementation and `SwiftSpec.fabricDelayTarget`
+  across the full `[1, 2^32]` Q16.16 window domain.
+- **Receiver pool and Go-Back-N receipt (`Receiver.lean`).**
+  `rx_service_ns_refines`, `quantize_pool_u128_refines`,
+  `rx_buffer_level_refines`, `sends_feedback_refines`,
+  `build_receiver_feedback_refines`, `on_drain_refines`,
+  `reserve_rx_pool_refines`, and `on_data_refines` prove FIFO reservation
+  admission/drain on the bounded circular ring (`rx_packets ≤ 4096`),
+  both occupancy EMA updates, 5-bit max-pool quantization (`0..=31`),
+  pool-exhaustion `SwiftResourceNack` without advancing `expected_psn`,
+  in-order/duplicate/out-of-order Go-Back-N feedback, refusal of
+  unstamped/non-monotone/overflowing arrivals, and `RingInv`
+  preservation.
+- **Sender dual-window controller and pacing (`Sender.lean`).**
+  `effective_cwnd_q16_refines`, `allowed_packets_refines`,
+  `in_flight_packets_refines`, `window_open_refines`,
+  `first_permitted_send_refines`, `has_rtt_elapsed_refines`,
+  `update_time_marker_refines`, `compute_ipg_refines`,
+  `compute_fabric_window_refines`, `compute_nic_window_refines`,
+  `compute_nic_resource_nack_refines`, `compute_nic_for_feedback_refines`,
+  `settle_status_refines`, `maybe_schedule_pace_refines`,
+  `validate_feedback_header_refines`, `on_feedback_refines`,
+  `live_timeout_refines`, `on_timeout_refines`, `on_pace_refines`, and
+  `on_resume_refines` prove exact refinement of `SwiftSpec` for all
+  admitted inputs (including target tie `<=`, RTT decrease guards,
+  `ResourceNack` NIC cuts, sub-unity `inter_packet_gap_ns = ceil(rtt / cwnd)`,
+  consecutive-timeout `fcwnd` reset after `SWIFT_RETRANSMIT_LIMIT = 5`,
+  PFC pause parking/resume, completion settlement, and `SenderInv`
+  preservation).
+
+## LeanGuard bridge and scope boundary
+
+[LeanGuardBridge](LeanGuardBridge.lean) formally characterizes how
+LeanGuard's existing checkers interact with Swift traffic:
+
+- **RoCE v1 checker (`RoceEventLog`) is explicitly out of scope for Swift
+  congestion control.** `roce_event_log_v1_scope`,
+  `roce_event_log_excludes_swift_cc`, and
+  `roce_event_log_excludes_resource_nack` prove that
+  `LeanGuard.Days.RoceEventLog` accepts only `congestion_control ∈ {"dcqcn", "none"}`
+  and only feedback kinds `ACK`/`NACK`/`DuplicateAck`. Swift's dual-window
+  (`fcwnd`, `ncwnd`) delay controller, `T1`/`T2`/`T3`/`T4` wire timestamps,
+  `SwiftResourceNack`, and receiver drain ring therefore lie outside the
+  RoCE v1 replay checker; Swift's own transitions are emitted as
+  `MechanismTransitionRecord::Swift` and verified directly by the
+  extracted Rust refinement theorems and the live CI witness.
+- **Fabric-level LeanGuard checkers (`AqmEventLog`, `TailDropEventLog`,
+  `LinkReplay`, `EcmpEventLog`) cover Swift packets uniformly.**
+  `aqm_event_log_swift_kinds`, `taildrop_swift_priorities`, and
+  `link_replay_swift_priorities` prove that `SwiftData`, `SwiftAck`,
+  `SwiftNack`, and `SwiftResourceNack` are recognized as data/feedback
+  packet kinds with split data/feedback priorities (matching
+  `FlowDescriptor::packet_priority` in `executor/src/image.rs`).
+
+## Checks and limits
+
+- **Live CI witness (`tests/swift_witness.rs`, `CheckSwift.lean`,
+  `Proof/Swift/Witness.lean`).** Replays ten transitions and tables
+  captured from validated Scalar runs: exact target tie (`<=` increases),
+  1 ns over target (`>` decreases), two high-delay ACKs within one RTT
+  (fabric RTT guard), receiver pool exhaustion emitting
+  `SwiftResourceNack` (and its wire-departure timestamping), sender
+  `ResourceNack` NIC cut, receiver `on_drain` release, fractional window
+  (`cwnd < 1.0`, `inter_packet_gap_ns > rtt`) and paced send spacing, and
+  the full 130-entry `build_scale_table`. The test also mutates one
+  captured field and asserts `CheckSwift.lean` rejects it.
+- **Mutation suite (`proofs/mutate-swift.sh`).** Exercises four semantic
+  mutations (target tie `<=` -> `<`, omitted fabric RTT guard, omitted
+  NIC RTT guard on `ResourceNack`, and sub-unity IPG boundary `>=` -> `>`),
+  requiring re-extraction to change `Funs.lean` and the named theorem in
+  `Proof/Swift/Sender.lean` to fail.
+- **Backends and boundaries.** CPU-1, CPU-16, Metal, and CUDA
+  implementations are verified by complete-state byte-identity tests
+  against Scalar across ordinary runs, Full mode, intermediate cuts, and
+  split-priority PFC. Host-handler glue, TOML lowering, FEL dispatch,
+  and GPU kernels lie outside the Charon/Aeneas extraction boundary
+  (see [THREAT_MODEL.md](../../THREAT_MODEL.md)).

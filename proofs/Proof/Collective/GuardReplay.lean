@@ -12,8 +12,8 @@ event phase fits its cause. `stage_mem` places that stage in `CollectiveSpec.sta
 
 Outside this statement: explicit channels, whose sizes `checkCoverage` derives from the logged
 channel count and whose order `checkChannelRings` reads off the log, and seeded pairs, whose bytes
-come from the reconstructed matrix. `CollectiveGuard.ring_stage` covers explicit channels in the
-declaration reader.
+come from the reconstructed matrix (`SeededGuard.bytes_eq`). `CollectiveGuard.ring_stage` covers
+explicit channels in the declaration reader.
 -/
 
 namespace CollectiveGuard
@@ -312,11 +312,11 @@ theorem transport_matches (row : Row) {a : Algorithm} {ch : Chunk} {ph : Phase}
         Matches row a ch ph ∧ EventPhase row ∧
         checkTransportFields row (named a) (phased ph) = .ok () := by
   have hShape : (named a).isRecursive = false ∧ (named a == .hierarchicalAllReduce) = false ∧
-      (named a == .broadcast) = false := by
+      (named a == .broadcast) = false ∧ (named a == .nvlsAllReduce) = false := by
     have := hStd.algorithm
-    cases a <;> cases this <;> exact ⟨rfl, rfl, rfl⟩
+    cases a <;> cases this <;> exact ⟨rfl, rfl, rfl, rfl⟩
   rw [checkTransportRow]
-  simp only [hShape.1, hShape.2.1, hShape.2.2, Bool.false_eq_true, ↓reduceIte]
+  simp only [hShape.1, hShape.2.1, hShape.2.2.1, hShape.2.2.2, Bool.false_eq_true, ↓reduceIte]
   rw [RecursiveGuard.require_then, legal_iff hStd.algorithm]
   refine and_congr_right fun hl => ⟨fun h => ?_, fun h => h.2.2.2⟩
   have hPart : checkPartition row (named a) (phased ph) = .ok () := by

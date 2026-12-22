@@ -15,7 +15,8 @@ trace=executor/src/mechanism_trace.rs
 
 if [[ $selected == all || $selected == tie ]]; then
   mutate sp-jump-tie executor/src/scalar/sp.rs Rank.scan_from \
-    'if priorities[class] < incoming {' 'if priorities[class] <= incoming {' 'unsolved goals'
+    'if priorities[class] < incoming {' 'if priorities[class] <= incoming {' \
+    "Tactic \`rewrite\` failed"
 fi
 if [[ $selected == all || $selected == import ]]; then
   mutate sp-reject-tie "$admission" Startup.ordered_from \

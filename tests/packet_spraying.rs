@@ -963,6 +963,35 @@ retransmit_timeout_ns = 20000
         "Go-Back-N RoCE QP must be refused under policy = Spray"
     );
 
+    // Swift runs over Go-Back-N, so no image holds both sprayed and Swift flows.
+    let swift_flow = gbn_flow.replace("\"none\"", "\"swift\"")
+        + r#"
+[flow.traffic.swift]
+base_target_ns = 3000
+hop_ns = 200
+flow_scale_ns = 1000
+min_cwnd_packets = 0.25
+max_cwnd_packets = 16
+initial_cwnd_packets = 4
+ai = 1
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 0.5
+rx_packets = 16
+rx_bytes = 16000
+rx_service_gbps = 10
+rx_target = 16
+"#;
+    let swift_toml = fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"Spray\"\nspray = \"permute\"",
+        &swift_flow,
+    );
+    let refusal = lower(&swift_toml).expect_err("a sprayed Swift flow must be refused");
+    assert!(
+        refusal.to_string().contains("requires selective recovery"),
+        "unexpected refusal: {refusal}"
+    );
+
     let udp_flow = r#"
 [[flow]]
 flow_type = "PacketDistribution"

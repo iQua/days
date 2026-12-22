@@ -85,6 +85,9 @@ pub(super) fn groups_csv(
         };
         let channels = match group.shape.as_deref() {
             Some(super::CollectiveShapeKey::Trees { channels, .. }) => channels.to_string(),
+            Some(super::CollectiveShapeKey::Nvls(plan)) => {
+                format!("{}|{}|{}", list(&plan.heads), plan.chunk, plan.reduce)
+            }
             Some(super::CollectiveShapeKey::Broadcast { root, lanes }) => {
                 let mut fields = root.to_string();
                 for lane in lanes {

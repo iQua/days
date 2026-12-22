@@ -111,6 +111,12 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
         PacketKind::CreditReturn(_) => "credit_return",
+        PacketKind::SwiftData(_) => "swift_data",
+        PacketKind::SwiftAck(_) => "swift_ack",
+        PacketKind::SwiftNack(_) => "swift_nack",
+        PacketKind::SwiftResourceNack(_) => "swift_resource_nack",
+        PacketKind::SwiftPacingTimer => "swift_pacing_timer",
+        PacketKind::SwiftDrainTimer => "swift_drain_timer",
     }
 }
 
@@ -184,11 +190,34 @@ mod tests {
                 controlled_link: LinkId(0),
                 credits: 1,
             }),
+            PacketKind::SwiftData(crate::SwiftDataHeader {
+                psn: 0,
+                t1_ns: 0,
+                retransmission: false,
+                departed: false,
+            }),
+            PacketKind::SwiftAck(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftNack(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftResourceNack(crate::SwiftAckHeader {
+                acknowledgment: 0,
+                t1_ns: 0,
+                meta: 0,
+            }),
+            PacketKind::SwiftPacingTimer,
+            PacketKind::SwiftDrainTimer,
         ];
         for kind in kinds {
             let name = packet_kind(kind);
             assert_eq!(
-                matches!(name, "data" | "tcp_data" | "roce_data"),
+                matches!(name, "data" | "tcp_data" | "roce_data" | "swift_data"),
                 kind.is_data(),
                 "{name}"
             );
