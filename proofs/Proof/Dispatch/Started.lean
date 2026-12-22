@@ -747,37 +747,6 @@ theorem switch_copy {a b : image.SwitchState}
   cases same run
   exact ⟨rfl, copied_vec (fun _ _ => queue_copy) clone⟩
 
-theorem swift_loop {v : alloc.vec.Vec image.FlowGeneratorState} (none : ∀ g ∈ v.val, ∀ w, g.kind ≠ .Swift w) :
-    ∀ (n : Nat) {i : Usize} {b : Bool}, v.val.length - i.val = n →
-      scalar.swift.host_has_swift_loop v i = ok b → b = false := by
-  intro n
-  induction n using Nat.strongRecOn with
-  | _ n ih =>
-    intro i b left run
-    rw [scalar.swift.host_has_swift_loop] at run
-    by_cases more : i < alloc.vec.Vec.len v
-    · have inside : i.val < v.val.length := by simpa using more
-      simp only [more, ite_true] at run
-      obtain ⟨g, get, run⟩ := bound run
-      have other := none g (List.mem_of_getElem? (vec_at get))
-      obtain ⟨c, which, run⟩ := bound run
-      obtain rfl : c = false := by
-        cases kind : g.kind <;> rw [kind] at which <;> first | exact (same which).symm | exact absurd kind (other _)
-      simp only [Bool.false_eq_true, ite_false] at run
-      obtain ⟨j, step, run⟩ := bound run
-      have at' := next step
-      exact ih _ (by omega) rfl run
-    · simp only [more, ite_false] at run
-      exact (same run).symm
-
-/-- **The shipped test for Swift at a host.** -/
-theorem no_swift {s : image.HostState} {b : Bool} (receivers : s.swift_receivers = none)
-    (senders : ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) (run : scalar.swift.host_has_swift s = ok b) :
-    b = false := by
-  unfold scalar.swift.host_has_swift at run
-  rw [receivers] at run
-  exact swift_loop senders _ rfl run
-
 theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId} :
     ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec stage_index.HostStageSlot} {swift swift' : Bool},
       states.val.length - i.val = n → i.val ≤ states.val.length → a.val.length = i.val →
@@ -786,9 +755,7 @@ theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event
       scalar.HostStore.tables_loop0 states joins a swift i = ok (b, swift') →
       b.val.length = states.val.length ∧
       (∀ (slot : Nat) k s, b.val[slot]? = some k → states.val[slot]? = some s →
-        stage_index.HostStageSlot.build s joins = ok k) ∧
-      (swift = false → (∀ s ∈ states.val, s.swift_receivers = none ∧
-        ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) → swift' = false) := by
+        stage_index.HostStageSlot.build s joins = ok k) := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
@@ -819,14 +786,10 @@ theorem index_loop {states : alloc.vec.Vec image.HostState} {joins : Slice event
             have := (List.getElem?_eq_some_iff.mp here).1; simp at this; omega
           obtain rfl : slot = entry := by simpa [size] using here
           cases Option.some.inj ((vec_at read).symm.trans there); exact build
-      obtain ⟨count, built, form⟩ := ih _ (by omega) rfl (by omega) (by simp [grown]; omega) done' run
-      refine ⟨count, built, fun off without => form ?_ without⟩
-      obtain ⟨receivers, senders⟩ := without state (List.mem_of_getElem? (vec_at read))
-      rw [off] at test
-      exact no_swift receivers senders test
+      exact ih _ (by omega) rfl (by omega) (by simp [grown]; omega) done' run
     · have past : states.val.length ≤ i.val := by simpa using more
       simp only [more, ite_false] at run
-      cases same run; exact ⟨by omega, done, fun off _ => off⟩
+      cases same run; exact ⟨by omega, done⟩
 
 /-- The copied hosts have the same senders. -/
 theorem senders_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b) :
@@ -835,36 +798,23 @@ theorem senders_copy {a b : List image.HostState} (copies : List.Forall₂ HostC
   | nil => rfl
   | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
 
-theorem swiftless_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b)
-    (without : ∀ s ∈ a, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) :
-    ∀ s ∈ b, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w := by
-  intro s mem
-  obtain ⟨i, inside, rfl⟩ := List.getElem_of_mem mem
-  have fits : i < a.length := by rw [copies.length_eq]; exact inside
-  have copy := (List.forall₂_iff_get.mp copies).2 i fits inside
-  obtain ⟨receivers, senders⟩ := without _ (List.getElem_mem fits)
-  simp only [List.get_eq_getElem] at copy
-  rw [copy.1]
-  exact ⟨receivers, senders⟩
-
 theorem tables {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId}
     {h : scalar.HostStore} (run : scalar.HostStore.tables states joins = ok h) :
     HostArm.states h = states.val ∧ (HostArm.indices h).length = states.val.length ∧
       (∀ (slot : Nat) i s, (HostArm.indices h)[slot]? = some i → (HostArm.states h)[slot]? = some s →
         stage_index.HostStageSlot.build s joins = ok i) ∧
-      ((∀ s ∈ states.val, s.swift_receivers = none ∧ ∀ g ∈ s.generators.val, ∀ w, g.kind ≠ .Swift w) →
-        HostArm.tabled h = (true, none)) := by
+      (HostArm.tabled h).1 = true := by
   unfold scalar.HostStore.tables at run
   obtain ⟨⟨indices, swift⟩, build, run⟩ := bound run
-  obtain ⟨count, built, form⟩ := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity])
+  obtain ⟨count, built⟩ := index_loop _ rfl (by simp) (by simp [alloc.vec.Vec.with_capacity])
     (by simp [alloc.vec.Vec.with_capacity]) build
   cases swift with
   | true =>
     simp only [ite_true] at run
     obtain ⟨⟨a, b⟩, _, run⟩ := bound run
     cases same run
-    exact ⟨rfl, count, built, fun without => absurd (form rfl without) (by simp)⟩
-  | false => cases same run; exact ⟨rfl, count, built, fun _ => rfl⟩
+    exact ⟨rfl, count, built, rfl⟩
+  | false => cases same run; exact ⟨rfl, count, built, rfl⟩
 
 /-- The flag says whether a host has a selective record. -/
 theorem flag_loop {hosts : Slice image.HostState} (n : Nat) : ∀ {i : Usize} {b : Bool}, hosts.val.length - i.val = n →
@@ -1073,7 +1023,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
       whole := node
       hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
       indexed := count.trans (congrArg List.length kept).symm
-      form := fun without => form (swiftless_copy copies without)
+      form := form
       lists := (HostArm.built_lists index).copied (senders_copy copies)
       switches := copied_vec (fun _ _ => switch_copy) cloneSwitches
       flagged := by

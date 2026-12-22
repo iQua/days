@@ -441,3 +441,28 @@ mutate spray-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
 mutate spray-selective executor/src/scalar/host.rs Paces.paced \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, SPRAY>(node, parent, packet, children)' \
   'self.host_pair_timer::<{ pair::SELECTIVE }, false, false>(node, parent, packet, children)' ''
+# A segment of a TCP sender gets a path for its own id.
+mutate spray-tcp-segment executor/src/scalar/host.rs TcpSend.segment \
+  '            self.spray_commit_injection(packet.flow, packet.id, now_ns)?;' \
+  '            self.spray_commit_injection(packet.flow, crate::PayloadId(0), now_ns)?;' ''
+# The first segment of a TCP flow gets a path too.
+mutate spray-tcp-first executor/src/scalar/host.rs TcpSend.started \
+  '            return Err(tcp_segment_conflict_error(conflict));
+        }
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;' \
+  '            return Err(tcp_segment_conflict_error(conflict));
+        }
+        if SPRAY {
+            self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+# The answer to an acknowledgment and the timeout keep the spraying flag.
+mutate spray-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
+  '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;' \
+  '            self.install_tcp_attempts::<false>(node, parent, plan, children)?;' ''
+mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
+  'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
+  'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
+# The first window of a TCP stage keeps it too.
+mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
+  'self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)' \
+  'self.install_tcp_attempts::<false>(work.node, work.parent, plan, &mut work.children)' ''

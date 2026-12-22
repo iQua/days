@@ -174,7 +174,7 @@ theorem minted {node : event.NodeId} {count stop seq seq' : U64} {parent : event
 theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {position : Usize} {before out : Children}
     {next : Option (image.PacketDescriptor × U64)} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.constant_departure x node parent packet position before =
       ok (.Ok next, y, out)) :
@@ -244,7 +244,7 @@ def Ported (h : image.HostState) (port : scalar.HostPort) (sourced : U64) : imag
 theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPort × U64}
     {t : scalar.HostTables}
     {back : core.result.Result (scalar.HostPort × U64) scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.port_mut x node = ok (.Ok p, back)) :
     ∃ h, t.states.val[node.state_slot.val]? = some h ∧
       p = (portOf h x.packets, h.sourced_packets) ∧
@@ -256,35 +256,23 @@ theorem port_viewed {x : Rust} {node : image.NodeDescriptor} {p : scalar.HostPor
   obtain rfl := same slot
   dsimp only at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, back, put⟩ := table_entry table read
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut
+  simp only [at'] at hostAt indexAt put
   refine ⟨h, hostAt, rfl, fun port sourced => ?_⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  refine ⟨putHost _, ?_, hostPut _⟩
-  simp only [indices, Ported]
+  obtain ⟨states, eq, set⟩ := put (Ported h port sourced)
+  exact ⟨states, by rw [← eq]; rfl, set⟩
 
 /-- **A packet that no source here generates leaves its host.** The host counts
     it, and the port is as `Departs` says, with no further arrival. -/
 theorem preloaded_departed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {before out : Children} {t : scalar.HostTables} {look : Look}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = parent.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = parent.target)
     (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.preloaded_departure x node parent packet before =
       ok (.Ok (), y, out)) :
@@ -367,7 +355,7 @@ def Looks (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (found : Op
 /-- `source_position` finds the flow's first generator on this host and changes nothing. -/
 theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {found : Option Usize} {t : scalar.HostTables}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.source_position x node flow = ok (.Ok found, y)) :
     y = x ∧ Looks t node.state_slot.val flow found := by
   unfold scalar.TransitionState.source_position at run
@@ -376,16 +364,11 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
   obtain rfl := same slot
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨o, entry⟩, read, run⟩ := bound run
-  unfold scalar.HostStore.entry_mut at read
-  rw [table] at read
-  dsimp only at read
-  split at read
-  case isFalse => cases same read; simp at run
-  split at read
-  case isFalse => cases same read; simp at run
-  obtain ⟨⟨h, putHost⟩, host, read⟩ := bound read
-  obtain ⟨⟨i, putIndex⟩, index, read⟩ := bound read
-  cases same read
+  cases o with
+  | none => simp at run
+  | some p =>
+  obtain ⟨h, i⟩ := p
+  obtain ⟨hostAt, indexAt, back, put⟩ := table_entry table read
   simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
   obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
   have still : index' = i.index := by
@@ -396,23 +379,9 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
     cases same first; rfl
   subst still
   cases same run
-  obtain ⟨hostAt, hostPut⟩ := SwitchArm.taken host
-  obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  rw [at'] at hostAt hostPut indexAt indexPut
-  refine ⟨?_, i, indexAt, first⟩
-  have indices : putIndex i = t.indices := by
-    apply alloc.vec.Vec.ext
-    rw [indexPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp indexAt
-    rw [← eq, List.set_getElem_self]
-  have states : putHost h = t.states := by
-    apply alloc.vec.Vec.ext
-    rw [hostPut]
-    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp hostAt
-    rw [← eq, List.set_getElem_self]
-  simp only [indices, states]
-  cases x; cases t; simp_all
+  simp only [at'] at hostAt indexAt put
+  exact ⟨by rw [back], i, indexAt, first⟩
 
 /-- The injection of the packet `packet`, in a run with spraying. -/
 def Injection (SPRAY : Bool) (w z : Rust) (packet : image.PacketDescriptor) (now : U64) : Prop :=
@@ -531,7 +500,7 @@ theorem constant_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     flow's generator and the host's count, and nothing else of the host changes. -/
 theorem tcp_started {x y : Rust} {node : image.NodeDescriptor} {now : U64}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {position : Usize}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.tcp_initial x node now packet header position =
       ok (.Ok (), y)) :
     ∃ h h' g g' sourced,
@@ -576,7 +545,7 @@ inductive Case (SPRAY : Bool) (x : Rust) (t : scalar.HostTables) (node : image.N
     three cases does the rest. -/
 theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : Children} {t : scalar.HostTables} (inv : Inv x.packets)
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ e w, entries x parent.payload.val = some e ∧ Restored x w ∧ Inv w.packets ∧

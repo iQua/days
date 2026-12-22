@@ -135,7 +135,7 @@ theorem delivered {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {parent : ev
     path choice that it echoes. -/
 theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {reply : image.PacketDescriptor} {echoed : Option U32} {ready : Bool} {before out : Children}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (inv : Inv x.packets)
     (run : scalar.host.TransitionState.send_reply SPRAY x node parent reply echoed ready before =
       ok (.Ok (), y, out)) :
@@ -182,7 +182,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   | Ok u =>
   simp only [uncurry, bind_ok] at run
   have whole' : l.local_node = none := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact whole
-  have table2 : l.hosts = .Table t := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact table
+  have table2 : tableOf l.hosts = some t := by obtain ⟨_, _, _, _, rfl⟩ := kept; exact table
   have packets : l.packets = ps := kept.packets
   have settled : Settled x l := by
     obtain ⟨_, _, _, _, rfl⟩ := kept

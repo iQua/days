@@ -1,6 +1,5 @@
 import Proof.Dispatch.TcpPlan
 import Proof.Dispatch.TcpInside
-import Proof.Dispatch.NoTcp
 import Proof.Dispatch.TcpIssued
 import Proof.Dispatch.HostChoice
 import Proof.Tcp.Publish
@@ -26,12 +25,12 @@ open TcpProof.Host (fires expired)
 
 /-- `installs` (`TcpJoins.lean`) for a plan of one packet, with the packet's exact
     place in the queue. -/
-theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem installs_one {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
-    {p : image.PacketDescriptor} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {p : image.PacketDescriptor} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
     (inv : Inv x.packets) (one : plan.packets.val = [p])
-    (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
+    (run : scalar.host.TransitionState.install_tcp_attempts SPRAY x node parent plan before =
       ok (.Ok (), y, out)) :
     ∃ q ready pending seq rows,
       Sent x y t node.state_slot.val
@@ -39,6 +38,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
       Inv y.packets ∧
       entries y = (entries x).put p.id.val ⟨p, some parent.key.time_ns.val, ⟨0, false⟩⟩ ∧
       entries x p.id.val = none ∧
+      DrawsAll x y (drawing SPRAY [p]) ∧
       q.contents = placed (fun i => StoreProof.storeView y.packets i.val) p parent.key.time_ns h.queue.contents ∧
       scalar.tcp.wake fifo q h.in_service h.tx_ready_pending = ok (ready, pending) ∧
       Batch parent h.next_origin_seq before rows seq out ∧
@@ -48,24 +48,24 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   obtain ⟨w, leave, last⟩ := installed run
   rw [one] at leave
   obtain ⟨z, send, rfl⟩ := leave
-  obtain ⟨v, w', enter, wait, kept⟩ := segment send
+  obtain ⟨v, sprayer, w', enter, injects, wait, kept⟩ := segment send
   obtain ⟨absent, ⟨packets, rfl⟩, inv', after⟩ := entered inv enter
   obtain ⟨h0, q, at0, order, states, moved, set⟩ :=
-    enqueued (x := { x with packets := packets }) whole table (reads_of inv') wait
+    enqueued (x := { x with packets := packets, spray := sprayer }) whole table (reads_of inv') wait
   subst moved
   obtain rfl := Option.some.inj (at0.symm.trans hostAt)
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send', states', rfl, set'⟩ :=
     issued (x := { x with
-        packets := packets, hosts := .Table { t with states := states }, summary := summary
+        packets := packets, hosts := retable x.hosts { t with states := states }, spray := sprayer, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-      (t := { t with states := states }) whole rfl last
+      (t := { t with states := states }) whole (tableOf_retable _ _) last
   have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
     rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
   obtain rfl := Option.some.inj (at'.symm.trans hostAt')
   obtain ⟨rows, batch, wires, all⟩ := issued_rows owner send'
-  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, rfl⟩, ?_⟩,
-    inv', after, absent, order, wake, batch, wires, all⟩
+  refine ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, by simp only [retable_retable]⟩, ?_⟩,
+    inv', after, absent, (injects.before (x := x) rfl rfl).after rfl rfl, order, wake, batch, wires, all⟩
   rw [set', set, List.set_set]
 
 /-! ## The plan -/
@@ -200,14 +200,16 @@ theorem expired_counted {sel : Option roce_selective.HostSelectiveRoceState} {g 
 
 /-- **A timeout, in rows.** `h2` is the host after the call. `ps` is the repeated
     segment of a due timeout, and empty for a stale one. -/
-structure Moved (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescriptor) (a : event.Event)
+structure Moved (SPRAY : Bool) (sentBits : Model.SentBits) (x y : Rust) (node : image.NodeDescriptor) (a : event.Event)
     (t : scalar.HostTables) (h h2 : image.HostState) (ps : List image.PacketDescriptor) (plan : Plan Kept)
     (blank out : Children) : Prop where
   hosts : HostArm.hosts sentBits y = (HostArm.hosts sentBits x).set node.state_slot.val
     (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2)
   states : HostArm.states y.hosts = (HostArm.states x.hosts).set node.state_slot.val h2
   same : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
-    y.superseded_timers = x.superseded_timers ∧ y.spray = x.spray
+    y.superseded_timers = x.superseded_timers
+  /-- With spraying each new packet gets its path. -/
+  injects : DrawsAll x y (drawing SPRAY ps)
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
   port : h2.in_service = h.in_service ∧ h2.departed_packets = h.departed_packets ∧ h2.pfc = h.pfc
   store : Inv y.packets
@@ -245,18 +247,18 @@ theorem shows_seen (x : Rust) (p : event.PayloadId) :
   simp only [entries, StoreProof.specOf, Option.map_map]
   cases StoreProof.storeView x.packets p.val <;> rfl
 
-theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeDescriptor} {a : event.Event}
+theorem Due.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
     {hit : TcpProof.Host.Hit} {plan : scalar.TcpSendPlan} {blank out : Children}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target)
     (R : Ready x node a t h) (D : Due x w node a t h position g g' hit plan)
     (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
-    (run : scalar.host.TransitionState.install_tcp_attempts false w node a plan blank = ok (.Ok (), y, out)) :
-    ∃ h2 p plan, Moved sentBits x y node a t h h2 [p] plan blank out := by
+    (run : scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank = ok (.Ok (), y, out)) :
+    ∃ h2 p plan, Moved SPRAY sentBits x y node a t h h2 [p] plan blank out := by
   have member := List.mem_of_getElem? D.sender
   obtain ⟨s, h', kind, flow, P, choice, nodes, g2, S⟩ := D.repeats whole hostAt (fun q k => R.single position q g k D.sender)
     (fun s kind => flying_of (counted g member) kind D.due)
@@ -266,18 +268,19 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
   let mid : Rust := { x with
-    hosts := .Table { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
-  obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
-      inv', after, absent, order, wake, batch, wires, all⟩ :=
-    installs_one (x := mid) (t := { t with states := states }) (h := h') whole rfl
+    hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
+  obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', sprayer, ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
+      inv', after, absent, injects, order, wake, batch, wires, all⟩ :=
+    installs_one (x := mid) (t := { t with states := states }) (h := h') whole (tableOf_retable _ _)
       (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv one run
   have after : entries y = (entries x).put p.id.val ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ := after
   have absent : entries x p.id.val = none := absent
-  have hostsY : y.hosts = .Table { t with states := states' } := by rw [eqY]
+  have hostsY : y.hosts = retable x.hosts { t with states := states' } := by rw [eqY]; exact retable_retable ..
   have tablesY : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders := by
     rw [eqY]; exact ⟨rfl, rfl⟩
   have sameY : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
-    y.superseded_timers = x.superseded_timers ∧ y.spray = x.spray := by rw [eqY]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    y.superseded_timers = x.superseded_timers := by rw [eqY]; exact ⟨rfl, rfl, rfl, rfl⟩
+  have injects : DrawsAll x y (drawing SPRAY [p]) := injects.before rfl rfl
   have ledgerY : y.tcp_sent_segments = sent := by rw [eqY]
   have flagY : y.has_selective_roce = x.has_selective_roce := by rw [eqY]
   clear eqY run
@@ -366,7 +369,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have tableY : states'.val = t.states.val.set node.state_slot.val h2 := by
     rw [set']; change states.val.set _ _ = _; rw [set, List.set_set]
   refine ⟨h2, p, _,
-    { hosts := ?_, states := by rw [hostsY, table]; exact tableY, same := sameY, tables := tablesY
+    { hosts := ?_, states := by rw [hostsY, states_retable, table_states table]; exact tableY, same := sameY, injects := injects, tables := tablesY
       port := ⟨busy, gone, link⟩, store := inv', distinct := by simp
       absent := by simpa using absent
       enters := by rw [after]; simp [StoreSpec.Map.put]
@@ -378,12 +381,12 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
       numbered := by simpa using named, grows := by change _ ≤ h'.next_payload_seq.val; omega, join := ?_, order := ?_
       does := .due (o := ⟨h'.generators, h'.next_payload_seq, h'.sourced_packets, TcpLedger.slice (sends h) sent, p,
         plan.timer⟩) (ready := ready) (owner ▸ resends) ?_
-      renewed := ?_, flag := flagY, form := by rw [hostsY, table]; rfl, logs := by rw [ledgerY, ← one]; exact logs
+      renewed := ?_, flag := flagY, form := by rw [hostsY]; exact tabled_retable table, logs := by rw [ledgerY, ← one]; exact logs
       wake := ?_, rest := ?_, waiting := ?_, sent := ⟨rows, batch, wires, all⟩ }⟩
   · -- The other hosts do not send the flow, so they keep their rows.
     unfold HostArm.hosts
-    rw [hostsY, table, ledgerY, sameY.2.1]
-    simp only [HostArm.states, HostArm.indices, tableY]
+    rw [hostsY, states_retable, indices_retable, table_states table, table_indices table, ledgerY, sameY.2.1]
+    simp only [tableY]
     refine List.ext_getElem? fun j => ?_
     simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
     by_cases at' : node.state_slot.val = j
@@ -470,15 +473,14 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
 /-- **`host_tcp_timeout` in rows.** -/
 theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h : image.HostState} {blank out : Children}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target) (R : Ready x node a t h)
     (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (old : ∀ p ∈ h.queue.contents, p.val % x.image.nodes.val.length = node.id.val →
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
-    (plain : SPRAY = false ∨ HostArm.NoTcp h)
     (run : scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x node a blank = ok (.Ok (), y, out)) :
-    ∃ h2 ps plan, Moved sentBits x y node a t h h2 ps plan blank out ∧ (SPRAY = false ∨ ps = []) := by
+    ∃ h2 ps plan, Moved SPRAY sentBits x y node a t h h2 ps plan blank out := by
   obtain ⟨h0, at', stale | ⟨w, position, g, g', hit, plan, due, install⟩⟩ :=
     split whole table (fun h0 at' => by obtain rfl := Option.some.inj (hostAt.symm.trans at'); exact R.good) run
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
@@ -486,7 +488,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
     have fits := (List.getElem?_eq_some_iff.mp hostAt)
     have here : (HostArm.hosts sentBits y)[node.state_slot.val]? =
         some (HostArm.row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h) := by
-      simp only [HostArm.hosts, List.getElem?_mapIdx, table, HostArm.states, HostArm.indices, hostAt, Option.map_some]
+      simp only [HostArm.hosts, List.getElem?_mapIdx, table_states table, table_indices table, hostAt, Option.map_some]
     obtain ⟨r, gs', ran, first⟩ := TcpProof.Host.expire h.generators.deref_mut.1 a.target a (fun g mem => R.good g mem)
     cases r with
     | some hit =>
@@ -494,25 +496,18 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
       rw [none g (List.mem_of_getElem? at'')] at fire; cases fire
     | none =>
     refine ⟨h, [], _,
-     ⟨{ hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
+      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
         does := .stale ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, wake := rfl, rest := rfl, waiting := rfl
-        sent := ⟨[], .nil .., rfl, by simp⟩ }, .inr rfl⟩⟩
+        sent := ⟨[], .nil .., rfl, by simp⟩ }⟩
     · obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp here
       exact ((congrArg _ eq.symm).trans (List.set_getElem_self inside)).symm
-    · rw [table]
+    · rw [table_states table]
       exact ((congrArg _ fits.2.symm).trans (List.set_getElem_self fits.1)).symm
   · obtain rfl := Option.some.inj (hostAt.symm.trans at')
-    rcases plain with rfl | none
-    · obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R counted sorted old install
-      exact ⟨h2, [p], plan, M, .inl rfl⟩
-    · have fire := due.due
-      unfold fires at fire
-      split at fire
-      · rename_i tcp
-        exact absurd tcp (none g (List.mem_of_getElem? due.sender) _)
-      · cases fire
+    obtain ⟨h2, p, plan, M⟩ := due.moved (sentBits := sentBits) whole table inv hostAt owner R counted sorted old install
+    exact ⟨h2, [p], plan, M⟩
 
 /-! ## What the plan means -/
 

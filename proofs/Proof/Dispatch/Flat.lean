@@ -20,10 +20,6 @@ structure Flat (r : Setting HeapT M A Y) : Prop where
   swift : Swiftless r.net
   apart : r.HPCC = true → r.net.host_states.val.any (·.roce_selective.isSome) = false
 
-/-- Without Swift the hosts are in a table. -/
-theorem Flat.tabled (flat : Flat r) {x : Rust} (still : Still r.net x) : ∃ t, x.hosts = .Table t :=
-  of_tabled (still.form flat.swift)
-
 /-- **Each timer token is loaded at the start**, and is one of RoCE, or of HPCC in a run with HPCC. -/
 def Loaded (r : Setting HeapT M A Y) : Prop :=
   ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → ∃ u, r.values.loaded p = some u ∧ Token r.HPCC u.2.kind
