@@ -24,14 +24,17 @@ def carried (image : SimulationImage S) (kind : EventKind) (children : List Even
 
 /-- **How a call may start service.** A ready token finds the port free. The packet
     that the discipline names goes into service, or none, and the completion and
-    the arrival of this call carry it. No other event puts a packet into service. -/
+    the arrival of this call carry it. It stays there until its own completion: no
+    other event starts, drops or replaces a packet in service. -/
 structure Starts (image : SimulationImage S) (choice : Choice S) (n : NodeDescriptor) (a : Raw)
     (input : RoleState S n.kind) (r : TransitionResult S n.kind) : Prop where
   ready : a.kind = .TxReady → input.committedService = [] ∧
     r.nextState.committedService = (choice n a input).toList ∧
     carried image .txComplete r.children = (choice n a input).toList ∧
     carried image .remoteArrival r.children = (choice n a input).toList
-  other : a.kind ≠ .TxReady → r.nextState.committedService.Sublist input.committedService
+  done : a.kind = .TxComplete → a.payload.val ∈ input.committedService ∧
+    r.nextState.committedService = input.committedService.erase a.payload.val
+  other : a.kind ≠ .TxReady → a.kind ≠ .TxComplete → r.nextState.committedService = input.committedService
 
 /-- **What each body owes for F1 to F5.** -/
 structure Lawful (image : SimulationImage S) (choice : Choice S) (body : Body S) : Prop where
@@ -63,7 +66,7 @@ theorem Model.Serves.starts {image : SimulationImage (family R)} {port : Port R}
     {r : TransitionResult (family R) n.kind} (same : choice n = port.choice n)
     (call : Serves image port h n a mark input seq rows req r) : Starts image choice n a input r := by
   obtain ⟨p, q, marks, _, _, kindA, _, _, _, rfl, _, _, _, call⟩ := call
-  refine ⟨fun _ => ⟨rfl, ?_⟩, fun other => absurd kindA other⟩
+  refine ⟨fun _ => ⟨rfl, ?_⟩, fun done => absurd (kindA.symm.trans done) (by simp), fun other => absurd kindA other⟩
   rw [same]
   split at call
   · rename_i none
@@ -85,7 +88,7 @@ theorem Model.Completes.starts {image : SimulationImage (family R)} {disc : Disc
     {r : TransitionResult (family R) n.kind} (call : Completes image disc h n a mark input seq rows req r) :
     Starts image choice n a input r := by
   obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
-  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => by simp [Egress.finishFrame]⟩
+  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => by simp [Egress.finishFrame], fun _ other => absurd done other⟩
 
 theorem Model.Completes.lawful {image : SimulationImage (family R)} {disc : Discipline R} {choice : Choice (family R)}
     (oracle : DescriptorOracleWellFormed image) (machine : MachineState (family R)) :
@@ -206,7 +209,7 @@ theorem Execution.serial_rounds (init : InitialMachine image before) (full : d.c
   (ex.rounds det keys init full rounds stop).2
 
 /-- **F4. Service starts.** A packet goes into service only at a ready token, and it is
-    the one that the port's discipline names. -/
+    the one that the port's discipline names. It leaves only at its own completion. -/
 theorem Execution.starts : ∀ f ∈ frames, ∃ a mark, f.parent = wire a mark ∧
     Starts image choice f.node a f.input f.result := by
   intro f mem
