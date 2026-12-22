@@ -22,8 +22,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 67,
-        purpose: "CPU worker and merge specializations (including const-SPRAY drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
+        count: 69,
+        purpose: "CPU worker and merge specializations (including const-SPRAY and const-SWIFT drain dispatch), exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
@@ -304,8 +304,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "planner_capacity.rs",
         predicate: r#"any(test, feature = "planner-test-hooks")"#,
-        count: 21,
-        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN and RoCE. The reference TCP ledger bound needs the original planning horizon",
+        count: 22,
+        purpose: "Unit tests and planner test hooks compare precomputed capacity tables with reference scans for TCP, DCQCN, RoCE and Swift. The reference TCP ledger bound needs the original planning horizon",
     },
     AllowedFeatureGate {
         path: "planner_capacity.rs",
@@ -419,6 +419,15 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_roce_selective_data_arrival",
     "arm_selective_roce_stage",
     "start_roce_stage",
+    // Swift queue-pair transitions use keyed lookups through the counted view and pre-indexed
+    // Swift generator positions for PFC/credit resume.
+    "host_swift_pacing_timer",
+    "host_swift_feedback_arrival",
+    "host_swift_timeout",
+    "host_swift_data_arrival",
+    "host_swift_drain_timer",
+    "host_swift_resume_pfc",
+    "host_swift_resume_credit",
     // HPCC queue-pair transitions use the same keyed lookups through the counted view.
     "host_hpcc_pacing_timer",
     "host_hpcc_feedback_arrival",

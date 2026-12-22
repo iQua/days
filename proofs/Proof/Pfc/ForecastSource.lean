@@ -22,7 +22,7 @@ def Inventory.liveTcp (v : Inventory) (id : FlowId) : Bool :=
 
 def Inventory.residentRoce (v : Inventory) (id : FlowId) : Bool :=
   (v.packets id).any fun d => match d.kind with
-    | .RoceData _ | .HpccData _ => true
+    | .RoceData _ | .SwiftData _ | .HpccData _ => true
     | _ => false
 
 /-- `TransportFrames` supplies ordinary transport lookups by flow ID
@@ -48,6 +48,8 @@ def source (v : Inventory) (f : FlowDescriptor) (g : FlowGeneratorState)
       (decide (t.bytes_in_flight.val ≠ 0)) (v.liveTcp f.id)
   | .Roce r => .roce r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - r.snd_una.val)
       (v.roceAck f).val (decide (r.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
+  | .Swift s => .roce s.mtu_bytes.val (s.total_bytes.val - s.snd_una.val)
+      (v.roceAck f).val (decide (s.snd_una.val < g.bytes_emitted.val)) (v.residentRoce f.id)
   | .Hpcc h => .hpcc h.pacer.mtu_bytes.val (h.pacer.total_bytes.val - h.snd_una.val)
       h.int_wire_bytes.val (v.roceAck f).val (decide (h.snd_una.val < g.bytes_emitted.val))
       (v.residentRoce f.id)
@@ -123,6 +125,14 @@ theorem sizes_cover {f : FlowDescriptor} {g : FlowGeneratorState} {attempts data
       by_cases issued : r.snd_una.val < g.bytes_emitted.val <;>
       cases live : v.residentRoce f.id <;>
       simp [roce_future_data_max_bytes, lift, enabled, issued, live] at run <;>
+      rw [← run.1, ← run.2] <;>
+      cases answer <;> simp [source, kind, offers, enabled, issued, live,
+        core.cmp.impls.OrdU64.min_val, PfcControl.InFlight.difference] at offered ⊢ <;> omega
+  case Swift s =>
+    by_cases enabled : attempts.val = 0 <;>
+      by_cases issued : s.snd_una.val < g.bytes_emitted.val <;>
+      cases live : v.residentRoce f.id <;>
+      simp [lift, enabled, issued, live] at run <;>
       rw [← run.1, ← run.2] <;>
       cases answer <;> simp [source, kind, offers, enabled, issued, live,
         core.cmp.impls.OrdU64.min_val, PfcControl.InFlight.difference] at offered ⊢ <;> omega

@@ -45,6 +45,7 @@ private def declarations (net : Network) (csv : String) :
       | some .constant => "constant"
       | some .tcpReno | some .tcpCubic | some .tcpDctcp => "tcp"
       | some (.roceDcqcn ..) | some (.roceLineRate ..) => "roce"
+      | some (.roceSwift ..) => "swift"
       | some (.roceHpcc ..) => "hpcc"
       | some (.dcqcn _) => if feedback.isEmpty then "rate" else "dcqcn"
     unless kind == expected do throw "source kind disagrees with routing manifest"

@@ -14,6 +14,12 @@ def dcqcnOf (d : DcqcnTrafficKey) : Dcqcn :=
     d.decrease_interval_ns.val, d.increase_interval_ns.val, d.fast_recovery_steps.val,
     d.clamp_target_rate, d.cnp_interval_ns.val, d.pacing_interval_ns.val, d.cnp_priority.val⟩
 
+def swiftOf (s : SwiftTrafficKey) : Swift :=
+  ⟨s.base_target_ns.val, s.hop_ns.val, s.flow_scale_ns.val, s.min_cwnd_q16.val,
+    s.max_cwnd_packets.val, s.initial_cwnd_q16.val, s.rx_packets.val, s.rx_bytes.val,
+    s.rx_service_bps.val, s.ai_q16.val, s.beta_q16.val, s.max_cut_q16.val, s.ema_q16.val,
+    s.rx_target.val, s.feedback_priority.val⟩
+
 def hpccOf (h : HpccTrafficKey) : Hpcc :=
   ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
     h.min_rate_bps.val, h.max_rate_bps.val, h.int_bytes_per_hop.val, h.feedback_priority.val⟩
@@ -21,6 +27,7 @@ def hpccOf (h : HpccTrafficKey) : Hpcc :=
 def controlOf : RoceControlKey → Control
   | .Dcqcn d => .dcqcn (dcqcnOf d)
   | .LineRate p => .lineRate p.val
+  | .Swift s => .swift (swiftOf s)
   | .Hpcc h => .hpcc (hpccOf h)
 
 def recoveryOf : RoceRecoveryKey → Recovery

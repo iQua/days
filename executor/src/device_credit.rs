@@ -105,6 +105,13 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = (usize, u64)> + '
                 FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
             )
         })
+        .chain(
+            state
+                .generators
+                .iter()
+                .enumerate()
+                .filter(|(_, generator)| matches!(generator.kind, FlowGeneratorKind::Swift(_))),
+        )
         .map(|(position, generator)| (position, generator.flow.0))
 }
 
@@ -276,7 +283,11 @@ pub(crate) fn append_credit_region(
                         .filter(|&flow_idx| flow_idx < flow_count)
                         .ok_or("credit queue pair references an unknown flow")?;
                     words[region + node_count + flow_slot] = slot as u64;
-                    if pfc.pause_parked.iter().any(|set| set.contains(&position)) {
+                    let swift_parked = matches!(
+                        state.generators[position].kind,
+                        FlowGeneratorKind::Swift(swift) if swift.pause_parked
+                    );
+                    if swift_parked || pfc.pause_parked.iter().any(|set| set.contains(&position)) {
                         parked_slots.push(slot);
                     }
                 }
@@ -518,10 +529,11 @@ pub(crate) mod tests {
                 dummy_roce_generator(FlowId(1)),
             ],
             stages: Vec::new(),
-            tcp_receivers: Vec::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: Some(Box::new(HostPfcState {
                 paused_by_controller: Default::default(),
                 pause_parked: parked,
@@ -544,10 +556,11 @@ pub(crate) mod tests {
             tx_ready_pending: false,
             generators: Vec::new(),
             stages: Vec::new(),
-            tcp_receivers: Vec::new(),
+            tcp_receivers: crate::TcpReceivers::new(),
             dcqcn_receivers: None,
             roce_receivers: None,
             roce_selective: None,
+            swift_receivers: None,
             pfc: None,
             next_origin_seq: 0,
             next_payload_seq: 0,

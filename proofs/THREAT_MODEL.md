@@ -16,6 +16,8 @@ cannot establish that it came from a particular simulation.
   comparing both extractions. The independent validator extraction
   also uses the four executor enums. Sharing `StagePredecessors` requires
   matching both same-crate declarations and the `FlowId` payload type.
+  The Swift extraction similarly shares its byte-identical executor
+  structs and enums with `Proof.Time.RawTypes`.
 - rustc for translation from Rust source to the executed binary.
 - Where used, `num-bigint` and `num-rational` implementing exact natural
   and nonnegative rational arithmetic (ℕ and ℚ≥0). Conversions and
@@ -194,6 +196,21 @@ CPU-1 and CPU-16 exercise the same backend.
   dispatch, CSV decoding, complete-history joins and GPU kernels lie
   outside the Rust proof; Metal and CUDA parity is checked by
   complete-state identity.
+- [Swift delay-based congestion control](Proof/Swift/ASSUMPTIONS.md)
+  has zero known counterexamples for exact Q16.16 arithmetic, 56-bit
+  wire timestamp and 5-bit receiver-level packing, config-time 130-entry
+  integer square-root scaling tables, bounded circular receiver resource
+  pools and FIFO drains, dual-window (`fcwnd`/`ncwnd`) feedback,
+  `SwiftResourceNack`, sub-unity inter-packet-gap pacing, timeouts,
+  PFC pause/resume, and image/cut validation (`Validate.lean`).
+  The proofs require caller-supplied scale tables built from the sender's
+  bounds and host-handler wiring for counter/FEL/queue updates.
+  [LeanGuardBridge](Proof/Swift/LeanGuardBridge.lean) documents that
+  `RoceEventLog` is scoped to `dcqcn`/`none` and excludes Swift CC and
+  `SwiftResourceNack`, while `AqmEventLog`, `TailDropEventLog`,
+  `LinkReplay` and `EcmpEventLog` classify Swift data/feedback packets
+  with split priorities. CPU, Metal and CUDA backends are verified by
+  complete-state byte-identity tests.
 - [INT-based HPCC](Proof/Hpcc/ASSUMPTIONS.md) has zero known
   counterexamples for Q32.32 fixed-point arithmetic (including exact
   32-bit restoring division in `mul_div_floor_q32`), single-link

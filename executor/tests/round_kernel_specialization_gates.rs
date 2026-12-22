@@ -26,10 +26,10 @@ fn cuda_source() -> String {
     format!("{CUDA}\n{}", cuda_round_body())
 }
 
-/// Helpers for DCTCP, DCQCN, PFC, link credits, RoCE queue pairs and pacing, HPCC INT and
-/// controller transitions, collective and compute stages, and stage notifications. Only
-/// calls from outside this set need a separate specialization guard.
-const MECHANISM_FUNCTIONS: [&str; 71] = [
+/// Helpers for DCTCP, DCQCN, PFC, link credits, RoCE queue pairs and pacing, Swift delay-based CC,
+/// HPCC INT and controller transitions, collective and compute stages, and stage notifications.
+/// Only calls from outside this set need a separate specialization guard.
+const MECHANISM_FUNCTIONS: [&str; 107] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -95,6 +95,13 @@ const MECHANISM_FUNCTIONS: [&str; 71] = [
     "roce_restart",
     "roce_restart_feedback",
     "roce_resume_parked",
+    "roce_selective_has_work",
+    "roce_selective_is_complete",
+    "roce_selective_next_ordinal",
+    "roce_selective_restart",
+    "roce_selective_settle",
+    "roce_selective_tx_offset",
+    "roce_selective_window_bound",
     "roce_settle",
     "roce_timeout",
     "roce_token_packet",
@@ -102,6 +109,35 @@ const MECHANISM_FUNCTIONS: [&str; 71] = [
     "stage_prerequisites",
     "stage_release",
     "stage_unreleased",
+    "swift_aligned",
+    "swift_clamp_u64",
+    "swift_compute_ipg",
+    "swift_data_arrival",
+    "swift_div_ceil_u64",
+    "swift_drain_tick",
+    "swift_effective_cwnd",
+    "swift_ema_u128",
+    "swift_ema_u64",
+    "swift_emit_timers",
+    "swift_fabric_delay_target",
+    "swift_feedback_arrival",
+    "swift_first_permitted_send",
+    "swift_has_rtt_elapsed",
+    "swift_mantissa_of",
+    "swift_maybe_schedule_pace",
+    "swift_octave_of",
+    "swift_pacing_tick",
+    "swift_pack_ack_meta",
+    "swift_packet_size",
+    "swift_quantize_pool_u128",
+    "swift_rx_buffer_level",
+    "swift_scale_bin",
+    "swift_stamp_tx_ready",
+    "swift_timeout",
+    "swift_token_packet",
+    "swift_u128_div_u64",
+    "swift_update_time_marker",
+    "swift_window_open",
 ];
 
 /// Optional link-control, receiver, sender and stage state.
@@ -113,10 +149,26 @@ const MECHANISM_READS: [&str; 5] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-/// Elide the unselected arms of the DAYS_CREDIT, DAYS_SELECTIVE, DAYS_SPRAY and DAYS_HPCC
-/// preprocessor guards, which can nest. Keep line numbers intact so the guard checks below report
-/// the original source.
-fn preprocess(source: &str, credit: bool, selective: bool, spray: bool, hpcc: bool) -> String {
+/// The selective, Swift and HPCC guards that a kernel module can combine: HPCC has neither.
+const RECOVERY_AND_CONTROL: [(bool, bool, bool); 5] = [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (true, true, false),
+    (false, false, true),
+];
+
+/// Elide the unselected arms of the DAYS_CREDIT, DAYS_SELECTIVE, DAYS_SPRAY, DAYS_SWIFT and
+/// DAYS_HPCC preprocessor guards (supporting nested guards). Keep line numbers intact so
+/// diagnostics match original lines.
+fn preprocess_flags(
+    source: &str,
+    credit: bool,
+    selective: bool,
+    spray: bool,
+    swift: bool,
+    hpcc: bool,
+) -> String {
     let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
     for line in source.lines() {
@@ -128,6 +180,8 @@ fn preprocess(source: &str, credit: bool, selective: bool, spray: bool, hpcc: bo
             "#if !DAYS_SELECTIVE" => stack.push(Some(!selective)),
             "#if DAYS_SPRAY" => stack.push(Some(spray)),
             "#if !DAYS_SPRAY" => stack.push(Some(!spray)),
+            "#if DAYS_SWIFT" => stack.push(Some(swift)),
+            "#if !DAYS_SWIFT" => stack.push(Some(!swift)),
             "#if DAYS_HPCC" => stack.push(Some(hpcc)),
             "#if !DAYS_HPCC" => stack.push(Some(!hpcc)),
             _ if trimmed.starts_with("#if") => stack.push(None),
@@ -152,50 +206,75 @@ fn preprocess(source: &str, credit: bool, selective: bool, spray: bool, hpcc: bo
     result
 }
 
-fn kernels() -> [(&'static str, String, &'static str); 8] {
+fn kernels() -> Vec<(&'static str, String, &'static str)> {
     let cuda = cuda_source();
-    [
+    let mut out = Vec::with_capacity(20);
+    for (credit, selective, swift, hpcc, cuda_name, metal_name) in [
+        (false, false, false, false, "CUDA", "Metal"),
+        (true, false, false, false, "CUDA credit", "Metal credit"),
         (
-            "CUDA",
-            preprocess(&cuda, false, false, false, false),
-            "MECHANISMS",
+            false,
+            true,
+            false,
+            false,
+            "CUDA selective",
+            "Metal selective",
         ),
         (
-            "Metal",
-            preprocess(METAL, false, false, false, false),
-            "DAYS_MECHANISMS",
+            true,
+            true,
+            false,
+            false,
+            "CUDA selective+credit",
+            "Metal selective+credit",
+        ),
+        (false, false, true, false, "CUDA swift", "Metal swift"),
+        (
+            true,
+            false,
+            true,
+            false,
+            "CUDA swift+credit",
+            "Metal swift+credit",
         ),
         (
-            "CUDA credit",
-            preprocess(&cuda, true, false, false, false),
-            "MECHANISMS",
+            false,
+            true,
+            true,
+            false,
+            "CUDA swift+selective",
+            "Metal swift+selective",
         ),
         (
-            "Metal credit",
-            preprocess(METAL, true, false, false, false),
-            "DAYS_MECHANISMS",
+            true,
+            true,
+            true,
+            false,
+            "CUDA swift+selective+credit",
+            "Metal swift+selective+credit",
         ),
+        (false, false, false, true, "CUDA hpcc", "Metal hpcc"),
         (
-            "CUDA hpcc",
-            preprocess(&cuda, false, false, false, true),
-            "MECHANISMS",
-        ),
-        (
-            "Metal hpcc",
-            preprocess(METAL, false, false, false, true),
-            "DAYS_MECHANISMS",
-        ),
-        (
+            true,
+            false,
+            false,
+            true,
             "CUDA hpcc+credit",
-            preprocess(&cuda, true, false, false, true),
-            "MECHANISMS",
-        ),
-        (
             "Metal hpcc+credit",
-            preprocess(METAL, true, false, false, true),
-            "DAYS_MECHANISMS",
         ),
-    ]
+    ] {
+        out.push((
+            cuda_name,
+            preprocess_flags(&cuda, credit, selective, false, swift, hpcc),
+            "MECHANISMS",
+        ));
+        out.push((
+            metal_name,
+            preprocess_flags(METAL, credit, selective, false, swift, hpcc),
+            "DAYS_MECHANISMS",
+        ));
+    }
+    out
 }
 
 /// A source line without its trailing `//` comment.
@@ -356,14 +435,23 @@ fn both_kernels_guard_the_same_entry_points() {
             .collect::<Vec<_>>()
     };
     for credit in [false, true] {
-        for hpcc in [false, true] {
-            let mut cuda = tokens(&preprocess(&cuda_source(), credit, false, false, hpcc));
-            let mut metal = tokens(&preprocess(METAL, credit, false, false, hpcc));
+        for (selective, swift, hpcc) in RECOVERY_AND_CONTROL {
+            let mut cuda = tokens(&preprocess_flags(
+                &cuda_source(),
+                credit,
+                selective,
+                false,
+                swift,
+                hpcc,
+            ));
+            let mut metal = tokens(&preprocess_flags(
+                METAL, credit, selective, false, swift, hpcc,
+            ));
             cuda.sort_unstable();
             metal.sort_unstable();
             assert_eq!(
                 cuda, metal,
-                "the Metal port must guard exactly the CUDA entry points (credit={credit}, hpcc={hpcc})"
+                "the Metal port must guard exactly the CUDA entry points (credit={credit}, selective={selective}, swift={swift}, hpcc={hpcc})"
             );
         }
     }
@@ -374,9 +462,9 @@ fn both_kernels_guard_the_same_entry_points() {
 /// sees a non-credit build. The pacer's 128-bit rate credit is independent of link credits.
 #[test]
 fn non_credit_builds_exclude_link_credit_code() {
-    for hpcc in [false, true] {
-        for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
-            let ordinary = preprocess(&source, false, false, false, hpcc);
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for (selective, swift, hpcc) in RECOVERY_AND_CONTROL {
+            let ordinary = preprocess_flags(&source, false, selective, false, swift, hpcc);
             for (index, line) in ordinary.lines().enumerate() {
                 for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
                     if matches!(token, "credit_low" | "credit_high") {
@@ -387,7 +475,7 @@ fn non_credit_builds_exclude_link_credit_code() {
                             .iter()
                             .any(|prefix| token.starts_with(prefix))
                             && token != "is_credit",
-                        "{backend}:{}: {token} visible without DAYS_CREDIT (hpcc={hpcc})",
+                        "{backend}:{}: {token} visible without DAYS_CREDIT (selective={selective}, swift={swift}, hpcc={hpcc})",
                         index + 1
                     );
                 }
@@ -397,24 +485,55 @@ fn non_credit_builds_exclude_link_credit_code() {
 }
 
 /// Non-HPCC builds must exclude all HPCC controller and INT helper code before compilation so
-/// existing plain, mechanisms, partitioned and credit builds stay register- and spill-identical.
+/// every other module stays register- and spill-identical.
 #[test]
 fn non_hpcc_builds_exclude_hpcc_code() {
-    for (credit, selective) in [(false, false), (true, false), (false, true), (true, true)] {
-        for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
-            let ordinary = preprocess(&source, credit, selective, false, false);
-            for (index, line) in ordinary.lines().enumerate() {
-                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                    if token == "DAYS_HPCC" {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for credit in [false, true] {
+            for (selective, swift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let ordinary = preprocess_flags(&source, credit, selective, false, swift, false);
+                for (index, line) in ordinary.lines().enumerate() {
+                    for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    {
+                        if token == "DAYS_HPCC" {
+                            continue;
+                        }
+                        assert!(
+                            !["hpcc_", "HPCC_", "G_HPCC_"]
+                                .iter()
+                                .any(|prefix| token.starts_with(prefix)),
+                            "{backend}:{}: {token} visible without DAYS_HPCC (credit={credit}, selective={selective}, swift={swift})",
+                            index + 1
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Non-Swift builds must not see any Swift helper, state or packet token so modules 0..=5 stay
+/// register- and code-identical to main.
+#[test]
+fn non_swift_builds_exclude_swift_code() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        for credit in [false, true] {
+            for selective in [false, true] {
+                let ordinary = preprocess_flags(&source, credit, selective, false, false, false);
+                for (index, line) in ordinary.lines().enumerate() {
+                    let text = code(line);
+                    if text.trim_start().starts_with('#') {
                         continue;
                     }
-                    assert!(
-                        !["hpcc_", "HPCC_", "G_HPCC_"]
-                            .iter()
-                            .any(|prefix| token.starts_with(prefix)),
-                        "{backend}:{}: {token} visible without DAYS_HPCC (credit={credit}, selective={selective})",
-                        index + 1
-                    );
+                    for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                        assert!(
+                            !["swift_", "SWIFT_", "G_SWIFT_", "SW_"]
+                                .iter()
+                                .any(|prefix| token.starts_with(prefix)),
+                            "{backend}:{}: {token} visible without DAYS_SWIFT (credit={credit}, selective={selective})",
+                            index + 1
+                        );
+                    }
                 }
             }
         }
@@ -422,21 +541,28 @@ fn non_hpcc_builds_exclude_hpcc_code() {
 }
 
 /// Non-selective builds must see zero selective-recovery symbols so existing Plain,
-/// Mechanisms, Partitioned, and Credit modules pay zero instructions, registers, or spills.
+/// Mechanisms, Partitioned, Credit, and non-selective Swift modules pay zero instructions,
+/// registers, or spills.
 #[test]
 fn non_selective_builds_exclude_selective_recovery_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
-        for (credit, hpcc) in [(false, false), (true, false), (false, true), (true, true)] {
-            let filtered = preprocess(&source, credit, false, false, hpcc);
-            for (index, line) in filtered.lines().enumerate() {
-                for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                    assert!(
-                        !["ROCE_SELECTIVE_", "SRX_", "STX_", "roce_selective_", "sel_",]
-                            .iter()
-                            .any(|prefix| token.starts_with(prefix)),
-                        "{backend}:{}: {token} visible without DAYS_SELECTIVE (credit={credit}, hpcc={hpcc})",
-                        index + 1
-                    );
+        for credit in [false, true] {
+            for (swift, hpcc) in [(false, false), (true, false), (false, true)] {
+                let filtered = preprocess_flags(&source, credit, false, false, swift, hpcc);
+                for (index, line) in filtered.lines().enumerate() {
+                    let text = code(line);
+                    if text.trim_start().starts_with('#') {
+                        continue;
+                    }
+                    for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                        assert!(
+                            !["ROCE_SELECTIVE_", "SRX_", "STX_", "roce_selective_", "sel_"]
+                                .iter()
+                                .any(|prefix| token.starts_with(prefix)),
+                            "{backend}:{}: {token} visible without DAYS_SELECTIVE (credit={credit}, swift={swift}, hpcc={hpcc})",
+                            index + 1
+                        );
+                    }
                 }
             }
         }
@@ -450,8 +576,8 @@ fn non_selective_builds_exclude_selective_recovery_code() {
 fn non_spray_builds_exclude_spray_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
         for credit in [false, true] {
-            for selective in [false, true] {
-                let filtered = preprocess(&source, credit, selective, false, false);
+            for (selective, swift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let filtered = preprocess_flags(&source, credit, selective, false, swift, false);
                 for (index, line) in filtered.lines().enumerate() {
                     for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     {
@@ -468,7 +594,7 @@ fn non_spray_builds_exclude_spray_code() {
                             ]
                             .iter()
                             .any(|prefix| token.starts_with(prefix)),
-                            "{backend}:{}: {token} visible without DAYS_SPRAY (credit={credit}, selective={selective})",
+                            "{backend}:{}: {token} visible without DAYS_SPRAY (credit={credit}, selective={selective}, swift={swift})",
                             index + 1
                         );
                     }
@@ -520,21 +646,28 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // Every module but the plain one uses the mechanisms entry point.
+    // Every module but 0 uses `days_round_mechanisms`. Modules 6 and 7 add spraying, 8 to 11 Swift,
+    // 12 and 13 HPCC.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 13 || (DAYS_ROUND_MODULE > 7 && DAYS_ROUND_MODULE < 12)\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 13\n#error"
     ));
-    for define in [
-        "#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 13)",
-        "#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)",
-        "#define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)",
-        "#define DAYS_HPCC (DAYS_ROUND_MODULE == 12 || DAYS_ROUND_MODULE == 13)",
-    ] {
-        assert!(CUDA.contains(define), "missing `{define}`");
-    }
+    assert!(CUDA.contains(
+        "#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 9 || DAYS_ROUND_MODULE == 11 || DAYS_ROUND_MODULE == 13)"
+    ));
+    assert!(CUDA.contains(
+        "#define DAYS_SELECTIVE (DAYS_ROUND_MODULE == 4 || DAYS_ROUND_MODULE == 5 || DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7 || DAYS_ROUND_MODULE == 10 || DAYS_ROUND_MODULE == 11)"
+    ));
+    assert!(CUDA.contains("#define DAYS_SPRAY (DAYS_ROUND_MODULE == 6 || DAYS_ROUND_MODULE == 7)"));
+    assert!(
+        CUDA.contains("#define DAYS_SWIFT (DAYS_ROUND_MODULE >= 8 && DAYS_ROUND_MODULE <= 11)")
+    );
+    assert!(
+        CUDA.contains("#define DAYS_HPCC (DAYS_ROUND_MODULE == 12 || DAYS_ROUND_MODULE == 13)")
+    );
     assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
     assert!(METAL.contains("#ifndef DAYS_SELECTIVE\n#define DAYS_SELECTIVE 0\n#endif"));
     assert!(METAL.contains("#ifndef DAYS_SPRAY\n#define DAYS_SPRAY 0\n#endif"));
+    assert!(METAL.contains("#ifndef DAYS_SWIFT\n#define DAYS_SWIFT 0\n#endif"));
     assert!(METAL.contains("#ifndef DAYS_HPCC\n#define DAYS_HPCC 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
@@ -568,6 +701,10 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("5", "days_cuda_kernels_selective_credit.fatbin"),
         ("6", "days_cuda_kernels_spray.fatbin"),
         ("7", "days_cuda_kernels_spray_credit.fatbin"),
+        ("8", "days_cuda_kernels_swift.fatbin"),
+        ("9", "days_cuda_kernels_swift_credit.fatbin"),
+        ("10", "days_cuda_kernels_swift_selective.fatbin"),
+        ("11", "days_cuda_kernels_swift_selective_credit.fatbin"),
         ("12", "days_cuda_kernels_hpcc.fatbin"),
         ("13", "days_cuda_kernels_hpcc_credit.fatbin"),
     ] {
@@ -586,6 +723,10 @@ fn each_round_kernel_is_built_into_its_own_module() {
         "\"/days_cuda_kernels_selective_credit.fatbin\"",
         "\"/days_cuda_kernels_spray.fatbin\"",
         "\"/days_cuda_kernels_spray_credit.fatbin\"",
+        "\"/days_cuda_kernels_swift.fatbin\"",
+        "\"/days_cuda_kernels_swift_credit.fatbin\"",
+        "\"/days_cuda_kernels_swift_selective.fatbin\"",
+        "\"/days_cuda_kernels_swift_selective_credit.fatbin\"",
         "\"/days_cuda_kernels_hpcc.fatbin\"",
         "\"/days_cuda_kernels_hpcc_credit.fatbin\"",
     ] {

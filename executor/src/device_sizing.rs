@@ -43,6 +43,7 @@ const WORD_BYTES: usize = std::mem::size_of::<u64>();
 // beyond the live timer chains charged to a legacy heap.
 pub(crate) const DCQCN_FALLBACK_SLOTS: usize = 2;
 pub(crate) const ROCE_FALLBACK_SLOTS: usize = 3;
+pub(crate) const SWIFT_DRAIN_FALLBACK_SLOTS: usize = 1;
 // A queue pair may retransmit a short segment. Size both data and feedback
 // for the shortest serialization interval the production planners admit.
 pub(crate) const ROCE_MIN_PACKET_BYTES: u64 = 1;
@@ -453,6 +454,31 @@ pub(crate) fn roce_data_packet_estimate(
     usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
 }
 
+/// Estimate Swift data packets for the event and queue arenas: remaining fresh packets plus one
+/// resend of outstanding bytes and small recovery slack. On overflow, capacity retry grows.
+pub(crate) fn swift_data_packet_estimate(
+    generator: &crate::FlowGeneratorState,
+    swift: crate::SwiftGenerator,
+) -> usize {
+    if matches!(
+        generator.next_emission.status,
+        GeneratorStatus::Finished | GeneratorStatus::Stopped
+    ) || swift.snd_una >= swift.total_bytes
+    {
+        return 0;
+    }
+    let mtu = swift.mtu_bytes.max(1);
+    let fresh = swift
+        .total_bytes
+        .saturating_sub(generator.bytes_emitted)
+        .div_ceil(mtu);
+    let resend = generator
+        .bytes_emitted
+        .saturating_sub(swift.snd_una)
+        .div_ceil(mtu);
+    usize::try_from(u128::from(fresh) + u128::from(resend) + 4).unwrap_or(usize::MAX)
+}
+
 pub(crate) fn rate_device_work(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
@@ -676,6 +702,13 @@ pub fn size_default_device_plan(
         let (legacy, fallback) = match context.generators[flow_index] {
             Some(FlowGeneratorKind::Dcqcn(_)) => (1, DCQCN_FALLBACK_SLOTS),
             Some(FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)) => {
+                (2, ROCE_FALLBACK_SLOTS)
+            }
+            Some(FlowGeneratorKind::Swift(_)) => {
+                legacy_fel_capacities[flow.target.0 as usize] =
+                    legacy_fel_capacities[flow.target.0 as usize].saturating_add(1);
+                runtime_timer_slots =
+                    runtime_timer_slots.saturating_add(SWIFT_DRAIN_FALLBACK_SLOTS);
                 (2, ROCE_FALLBACK_SLOTS)
             }
             Some(FlowGeneratorKind::Tcp(_)) => {
@@ -1014,7 +1047,9 @@ impl<'a> CapacityContext<'a> {
                         );
                         update_minimum_packet_size(feedback, dcqcn.cnp_size_bytes);
                     }
-                    FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => {
+                    FlowGeneratorKind::Roce(_)
+                    | FlowGeneratorKind::Swift(_)
+                    | FlowGeneratorKind::Hpcc(_) => {
                         *data = ROCE_MIN_PACKET_BYTES;
                         *feedback = ROCE_MIN_PACKET_BYTES;
                     }
@@ -1025,6 +1060,8 @@ impl<'a> CapacityContext<'a> {
             if matches!(
                 packet.kind,
                 PacketKind::RocePacingTimer
+                    | PacketKind::SwiftPacingTimer
+                    | PacketKind::SwiftDrainTimer
                     | PacketKind::HpccPacingTimer
                     | PacketKind::StageNotify
                     | PacketKind::CreditReturn(_)
@@ -1141,6 +1178,8 @@ pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool
     !(matches!(
         packet.kind,
         PacketKind::RocePacingTimer
+            | PacketKind::SwiftPacingTimer
+            | PacketKind::SwiftDrainTimer
             | PacketKind::HpccPacingTimer
             | PacketKind::Pfc(_)
             | PacketKind::CreditReturn(_)
@@ -1252,6 +1291,10 @@ fn flow_packet_counts(
                     data_counts[index] = data_counts[index]
                         .saturating_add(roce_data_packet_estimate(image, generator, roce));
                 }
+                FlowGeneratorKind::Swift(swift) => {
+                    data_counts[index] = data_counts[index]
+                        .saturating_add(swift_data_packet_estimate(generator, swift));
+                }
                 FlowGeneratorKind::Hpcc(hpcc) => {
                     let mtu = hpcc.pacer.mtu_bytes.max(1);
                     let fresh = (hpcc
@@ -1273,12 +1316,13 @@ fn flow_packet_counts(
     }
     for state in &image.host_states {
         for generator in &state.generators {
-            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE receiver sends at
-            // most one ACK or NACK per arrival and echoes ECN in feedback without a separate CNP.
+            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE or Swift receiver sends
+            // at most one ACK or NACK per arrival and echoes ECN in feedback without a separate CNP.
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
                 | FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Swift(_)
                 | FlowGeneratorKind::Hpcc(_) => 1,
                 FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => 0,
             };
@@ -1373,13 +1417,73 @@ fn packed_tcp_state_words(
     };
     let spray_words = crate::device_spray::spray_region_words(image)
         .ok_or_else(|| sizing_error("spray region overflows usize"))?;
-    [stage_words, roce_region_words(image)?, spray_words]
-        .into_iter()
-        .try_fold(packed, |total, words| {
-            total
-                .checked_add(words)
-                .ok_or_else(|| sizing_error("TCP state plane overflows usize"))
-        })
+    [
+        stage_words,
+        roce_region_words(image)?,
+        swift_region_words(image)?,
+        spray_words,
+    ]
+    .into_iter()
+    .try_fold(packed, |total, words| {
+        total
+            .checked_add(words)
+            .ok_or_else(|| sizing_error("TCP state plane overflows usize"))
+    })
+}
+
+/// Fixed header words per Swift receiver record before its `2 * rx_packets` FIFO ring words.
+pub(crate) const SWIFT_RECEIVER_HEADER_WORDS: usize = 22;
+
+/// Words of the Swift region at the tail of `tcp_state`: receiver records plus deduplicated
+/// 130-word flow-scaling tables; zero on non-Swift images.
+pub(crate) fn swift_region_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
+    swift_region_words_filtered(image, |_| true, |_| true)
+}
+
+/// Filtered Swift region word count matching `append_swift_region_filtered`.
+pub(crate) fn swift_region_words_filtered(
+    image: &SimulationImage,
+    owns_source: impl Fn(usize) -> bool,
+    owns_target: impl Fn(usize) -> bool,
+) -> Result<usize, DeviceSizingError> {
+    let mut total = 0_usize;
+    for receiver in image
+        .host_states
+        .iter()
+        .filter_map(|state| state.swift_receivers.as_deref())
+        .flat_map(|swift| swift.receivers.iter())
+    {
+        if !owns_target(receiver.flow.0 as usize) {
+            continue;
+        }
+        let ring_words = checked_product(receiver.ring.len(), 2, "Swift receiver ring")?;
+        let record_words = SWIFT_RECEIVER_HEADER_WORDS
+            .checked_add(ring_words)
+            .ok_or_else(|| sizing_error("Swift receiver record overflows usize"))?;
+        total = total
+            .checked_add(record_words)
+            .ok_or_else(|| sizing_error("Swift region overflows usize"))?;
+    }
+    let mut tables = BTreeSet::<(u64, u64, u64)>::new();
+    for generator in image.host_states.iter().flat_map(|state| &state.generators) {
+        if let FlowGeneratorKind::Swift(swift) = generator.kind {
+            if owns_source(generator.flow.0 as usize) && swift.flow_scale_ns > 0 {
+                tables.insert((
+                    swift.min_cwnd_q16,
+                    swift.max_cwnd_packets * crate::swift::SWIFT_Q16,
+                    swift.flow_scale_ns,
+                ));
+            }
+        }
+    }
+    let table_words = checked_product(
+        tables.len(),
+        crate::swift::SWIFT_SCALE_TABLE_LEN,
+        "Swift flow-scaling tables",
+    )?;
+    total
+        .checked_add(table_words)
+        .ok_or_else(|| sizing_error("Swift region overflows usize"))
 }
 
 /// Words of one queue-pair receiver record in the RoCE region (`device_mechanism`).
@@ -1988,6 +2092,7 @@ fn add_flow_route_capacities(
         PacketKind::Data
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
+        | PacketKind::SwiftData(_)
         | PacketKind::HpccData(_) => (flow.route.as_slice(), flow.target),
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
@@ -1998,11 +2103,16 @@ fn add_flow_route_capacities(
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
         | PacketKind::RoceSelectiveNack(_)
+        | PacketKind::SwiftAck(_)
+        | PacketKind::SwiftNack(_)
+        | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
         | PacketKind::HpccNack(_) => (flow.reverse_route.as_slice(), flow.source),
-        PacketKind::RocePacingTimer | PacketKind::StageNotify | PacketKind::HpccPacingTimer => {
-            return;
-        }
+        PacketKind::RocePacingTimer
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::SwiftDrainTimer
+        | PacketKind::HpccPacingTimer
+        | PacketKind::StageNotify => return,
     };
     for index in 0..route.len() {
         let target = route
@@ -2070,7 +2180,11 @@ fn flow_link_serialization_ns(
 ) -> u64 {
     if matches!(
         packet_kind,
-        PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer | PacketKind::StageNotify
+        PacketKind::RocePacingTimer
+            | PacketKind::SwiftPacingTimer
+            | PacketKind::SwiftDrainTimer
+            | PacketKind::HpccPacingTimer
+            | PacketKind::StageNotify
     ) {
         return 0;
     }
@@ -2091,6 +2205,7 @@ pub(crate) fn generator_round_burst(
         FlowGeneratorKind::Tcp(_)
         | FlowGeneratorKind::Dcqcn(_)
         | FlowGeneratorKind::Roce(_)
+        | FlowGeneratorKind::Swift(_)
         | FlowGeneratorKind::Hpcc(_) => {
             return packets;
         }
@@ -2931,10 +3046,11 @@ mod tests {
                         }),
                     }],
                     stages: Vec::new(),
-                    tcp_receivers: Vec::new(),
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 1,
                     next_payload_seq: 1,
@@ -2949,10 +3065,11 @@ mod tests {
                     tx_ready_pending: false,
                     generators: Vec::new(),
                     stages: Vec::new(),
-                    tcp_receivers: Vec::new(),
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 0,
                     next_payload_seq: 0,

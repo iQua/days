@@ -907,6 +907,42 @@ retransmit_timeout_ns = 500000
     );
 }
 
+/// HPCC and Swift are two controllers. A queue pair has one, and an image cannot mix them, because
+/// no kernel module or dispatch path compiles both.
+#[test]
+fn hpcc_with_swift_is_refused() {
+    let hpcc = fs::read_to_string("configs/roce/hpcc_int.toml").expect("read the HPCC config");
+    let swift = fs::read_to_string("configs/roce/swift_example.toml").expect("read Swift's");
+    let flow = swift.find("[[flow]]").expect("the Swift config has a flow");
+    let table = swift
+        .find("[flow.traffic.swift]")
+        .expect("the Swift config has its table");
+
+    let both = hpcc.replacen(
+        "[flow.traffic.hpcc]",
+        &format!("{}\n[flow.traffic.hpcc]", &swift[table..]),
+        1,
+    );
+    assert_ne!(both, hpcc);
+    let error = compile_toml("hpcc_swift_pair", &both)
+        .expect_err("a queue pair with both controller tables must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("`[flow.traffic.swift]` with `congestion_control = \"hpcc\"`"),
+        "{error}"
+    );
+
+    let other = swift[flow..].replace("graph = [[0, 1]]", "graph = [[2, 3]]");
+    assert_ne!(other, swift[flow..]);
+    let error = compile_toml("hpcc_swift_image", &format!("{hpcc}\n{other}"))
+        .expect_err("an image with an HPCC pair and a Swift pair must be refused");
+    assert!(
+        error.to_string().contains("cannot combine HPCC with Swift"),
+        "{error}"
+    );
+}
+
 /// Spraying admits a RoCE pair only with selective recovery, which HPCC does not support.
 #[test]
 fn hpcc_under_spraying_is_refused() {

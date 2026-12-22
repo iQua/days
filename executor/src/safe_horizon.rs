@@ -429,16 +429,18 @@ impl<'image> RoundExecutor<'image> {
         exclusive_horizon_ns: u128,
         children: &mut Vec<Event>,
     ) -> Result<DrainedLp, ExecutionError> {
-        if self.hpcc_enabled {
-            self.drain_lp_inner::<true, false>(lp_slot, exclusive_horizon_ns, children)
+        if self.transitions.has_swift() {
+            self.drain_lp_inner::<false, false, true>(lp_slot, exclusive_horizon_ns, children)
+        } else if self.hpcc_enabled {
+            self.drain_lp_inner::<true, false, false>(lp_slot, exclusive_horizon_ns, children)
         } else if self.transitions.has_spray() {
-            self.drain_lp_inner::<false, true>(lp_slot, exclusive_horizon_ns, children)
+            self.drain_lp_inner::<false, true, false>(lp_slot, exclusive_horizon_ns, children)
         } else {
-            self.drain_lp_inner::<false, false>(lp_slot, exclusive_horizon_ns, children)
+            self.drain_lp_inner::<false, false, false>(lp_slot, exclusive_horizon_ns, children)
         }
     }
 
-    fn drain_lp_inner<const HPCC: bool, const SPRAY: bool>(
+    fn drain_lp_inner<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
         lp_slot: usize,
         exclusive_horizon_ns: u128,
@@ -468,7 +470,7 @@ impl<'image> RoundExecutor<'image> {
             debug_assert!(removed, "executing event must own a pending key");
 
             self.transitions
-                .dispatch_inner::<HPCC, SPRAY>(event, children, None)?;
+                .dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, None)?;
             // Before selecting the next event, remove each superseded timeout from the source
             // LP's future map and the pending-key index. The timeout targets its own host.
             // After the drain, `update_frontier` republishes the LP minimum.
@@ -831,10 +833,11 @@ pub(crate) mod tests {
                     tx_ready_pending: false,
                     generators: vec![],
                     stages: Vec::new(),
-                    tcp_receivers: vec![],
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: packet_count,
                     next_payload_seq: 0,
@@ -849,10 +852,11 @@ pub(crate) mod tests {
                     tx_ready_pending: false,
                     generators: vec![],
                     stages: Vec::new(),
-                    tcp_receivers: vec![],
+                    tcp_receivers: crate::TcpReceivers::new(),
                     dcqcn_receivers: None,
                     roce_receivers: None,
                     roce_selective: None,
+                    swift_receivers: None,
                     pfc: None,
                     next_origin_seq: 0,
                     next_payload_seq: 0,

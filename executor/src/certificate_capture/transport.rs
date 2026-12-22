@@ -41,6 +41,7 @@ pub(super) fn source_kind(
         FlowGeneratorKind::Rate(_) => "rate",
         FlowGeneratorKind::Dcqcn(_) => "dcqcn",
         FlowGeneratorKind::Roce(_) => "roce",
+        FlowGeneratorKind::Swift(_) => "swift",
         FlowGeneratorKind::Hpcc(_) => "hpcc",
     }
 }
@@ -204,6 +205,14 @@ impl TransportWitnesses {
                 )
                 .unwrap();
             }
+            FlowGeneratorKind::Swift(s) => {
+                writeln!(
+                    out,
+                    "{},0,{},bytes,{},0,1,,swift",
+                    g.next_emission.departure_time_ns, s.mtu_bytes, s.total_bytes
+                )
+                .unwrap();
+            }
             FlowGeneratorKind::Hpcc(h) => {
                 let p = &h.pacer;
                 writeln!(
@@ -238,7 +247,9 @@ impl TransportWitnesses {
         )
         .unwrap();
         match &g.kind {
-            FlowGeneratorKind::Constant(_) => self.senders.push_str(",\n"),
+            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Swift(_) => {
+                self.senders.push_str(",\n");
+            }
             FlowGeneratorKind::Tcp(t) => {
                 self.senders.push_str(",\n");
                 self.tcp_sender(at, node, flow, t);

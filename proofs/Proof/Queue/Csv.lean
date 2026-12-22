@@ -24,6 +24,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.Data, rfl⟩
   · exact ⟨.TcpData ⟨0#u64, 0#u64, false⟩, rfl⟩
   · exact ⟨.RoceData ⟨0#u64, 0#u64, false⟩, rfl⟩
+  · exact ⟨.SwiftData ⟨0#u64, 0#u64, false, false⟩, rfl⟩
   · exact ⟨.HpccData ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.Feedback, rfl⟩
   · exact ⟨.TcpAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
@@ -38,6 +39,11 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.HpccNack ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
   · exact ⟨.HpccPacingTimer, rfl⟩
   · exact ⟨.StageNotify, rfl⟩
+  · exact ⟨.SwiftAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.SwiftNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.SwiftResourceNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.SwiftPacingTimer, rfl⟩
+  · exact ⟨.SwiftDrainTimer, rfl⟩
   · contradiction
 
 theorem parsed_kind (line : Nat) (idx : _root_.Std.HashMap String Nat) (fields : Array String)

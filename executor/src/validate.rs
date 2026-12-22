@@ -19,6 +19,7 @@ mod sp;
 pub(crate) mod spray;
 mod stages;
 mod structure;
+pub mod swift;
 mod tcp;
 mod trees;
 mod wfq;
@@ -1194,6 +1195,7 @@ fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(),
                             generator.kind,
                             FlowGeneratorKind::Dcqcn(_)
                                 | FlowGeneratorKind::Roce(_)
+                                | FlowGeneratorKind::Swift(_)
                                 | FlowGeneratorKind::Hpcc(_)
                         )
                     };
@@ -1967,6 +1969,9 @@ fn validate_credit<'image>(
                 | PacketKind::RoceNack(_)
                 | PacketKind::RoceSelectiveAck(_)
                 | PacketKind::RoceSelectiveNack(_)
+                | PacketKind::SwiftAck(_)
+                | PacketKind::SwiftNack(_)
+                | PacketKind::SwiftResourceNack(_)
                 | PacketKind::HpccAck(_)
                 | PacketKind::HpccNack(_)
         ) {
@@ -1980,6 +1985,7 @@ fn validate_credit<'image>(
                 FlowGeneratorKind::Tcp(_)
                     | FlowGeneratorKind::Dcqcn(_)
                     | FlowGeneratorKind::Roce(_)
+                    | FlowGeneratorKind::Swift(_)
                     | FlowGeneratorKind::Hpcc(_)
             ) {
                 reverse_route_flows.insert(generator.flow);
@@ -1996,6 +2002,11 @@ fn validate_credit<'image>(
         }
         if let Some(sel) = &host.roce_selective {
             for receiver in sel.receivers.iter() {
+                reverse_route_flows.insert(receiver.flow);
+            }
+        }
+        if let Some(swift) = host.swift_receivers.as_deref() {
+            for receiver in swift.receivers.iter() {
                 reverse_route_flows.insert(receiver.flow);
             }
         }
@@ -2404,62 +2415,203 @@ fn validate_roce_generator(
     .map_err(|error| ValidationError::new(error.message(&generator, &roce)))
 }
 
-/// Every resident RoCE packet belongs to a queue pair and matches its PSN arithmetic.
+/// Every resident RoCE or Swift packet belongs to a queue pair and matches its PSN arithmetic.
 fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError> {
+    let mut swift_remote_arrival_times: Option<BTreeMap<PayloadId, u64>> = None;
     for packet in &image.initial_packets {
-        if !matches!(
-            packet.kind,
+        match packet.kind {
             PacketKind::RoceData(_)
-                | PacketKind::RoceAck(_)
-                | PacketKind::RoceNack(_)
-                | PacketKind::RoceSelectiveAck(_)
-                | PacketKind::RoceSelectiveNack(_)
-                | PacketKind::RocePacingTimer
-        ) {
-            continue;
+            | PacketKind::RoceAck(_)
+            | PacketKind::RoceNack(_)
+            | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceSelectiveNack(_)
+            | PacketKind::RocePacingTimer => {
+                let invalid = || {
+                    ValidationError::new(format!(
+                        "RoCE packet {:?} of flow {:?} is inconsistent with its queue pair",
+                        packet.id, packet.flow
+                    ))
+                };
+                let flow = flow(image, packet.flow).ok_or_else(invalid)?;
+                let source = node(image, flow.source).ok_or_else(invalid)?;
+                let source_state = image
+                    .host_states
+                    .get(source.state_slot as usize)
+                    .ok_or_else(invalid)?;
+                let generator = ascending_generator(source_state, flow.id).ok_or_else(invalid)?;
+                if let Some(sel) = source_state.selective_sender(flow.id) {
+                    let peer = roce_selective_receiver(image, flow).ok_or_else(invalid)?;
+                    selective::packet(packet, generator, sel, peer).map_err(|error| match error {
+                        qp::PacketRefusal::Inconsistent => invalid(),
+                        qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
+                            "RoCE selective reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                            packet.id, packet.flow, packet.size_bytes, size
+                        )),
+                    })?;
+                    continue;
+                }
+                if matches!(
+                    packet.kind,
+                    PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_)
+                ) {
+                    return Err(invalid());
+                }
+                qp::packet(packet, generator, || {
+                    roce_receiver(image, flow).map(|r| (r.expected_psn, r.ack_size_bytes))
+                })
+                .map_err(|error| match error {
+                    qp::PacketRefusal::Inconsistent => invalid(),
+                    qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
+                        "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                        packet.id, packet.flow, packet.size_bytes, size
+                    )),
+                })?;
+            }
+            PacketKind::SwiftData(_)
+            | PacketKind::SwiftAck(_)
+            | PacketKind::SwiftNack(_)
+            | PacketKind::SwiftResourceNack(_)
+            | PacketKind::SwiftPacingTimer
+            | PacketKind::SwiftDrainTimer => {
+                let arrival_times = swift_remote_arrival_times.get_or_insert_with(|| {
+                    let mut map = BTreeMap::<PayloadId, u64>::new();
+                    for event in &image.initial_events {
+                        if event.kind == EventKind::RemoteArrival {
+                            map.insert(event.payload, event.key.time_ns);
+                        }
+                    }
+                    map
+                });
+                let invalid = || {
+                    ValidationError::new(format!(
+                        "Swift packet {:?} of flow {:?} is inconsistent with its queue pair",
+                        packet.id, packet.flow
+                    ))
+                };
+                let flow = flow(image, packet.flow).ok_or_else(invalid)?;
+                let source = node(image, flow.source).ok_or_else(invalid)?;
+                let generator = image
+                    .host_states
+                    .get(source.state_slot as usize)
+                    .and_then(|state| ascending_generator(state, flow.id))
+                    .ok_or_else(invalid)?;
+                let receiver = swift_receiver(image, flow).ok_or_else(invalid)?;
+                let arrival_time = arrival_times.get(&packet.id).copied();
+                swift::validate_packet(
+                    packet,
+                    generator,
+                    receiver.expected_psn,
+                    receiver.ack_size_bytes,
+                    arrival_time,
+                )
+                .map_err(|r| ValidationError::new(r.message(flow.id)))?;
+            }
+            _ => {}
         }
-        let invalid = || {
-            ValidationError::new(format!(
-                "RoCE packet {:?} of flow {:?} is inconsistent with its queue pair",
-                packet.id, packet.flow
-            ))
-        };
-        let flow = flow(image, packet.flow).ok_or_else(invalid)?;
-        let source = node(image, flow.source).ok_or_else(invalid)?;
-        let source_state = image
-            .host_states
-            .get(source.state_slot as usize)
-            .ok_or_else(invalid)?;
-        let generator = ascending_generator(source_state, flow.id).ok_or_else(invalid)?;
-        if let Some(sel) = source_state.selective_sender(flow.id) {
-            let peer = roce_selective_receiver(image, flow).ok_or_else(invalid)?;
-            selective::packet(packet, generator, sel, peer).map_err(|error| match error {
-                qp::PacketRefusal::Inconsistent => invalid(),
-                qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
-                    "RoCE selective reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
-                    packet.id, packet.flow, packet.size_bytes, size
-                )),
-            })?;
-            continue;
-        }
-        if matches!(
-            packet.kind,
-            PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_)
-        ) {
-            return Err(invalid());
-        }
-        qp::packet(packet, generator, || {
-            roce_receiver(image, flow).map(|r| (r.expected_psn, r.ack_size_bytes))
-        })
-        .map_err(|error| match error {
-            qp::PacketRefusal::Inconsistent => invalid(),
-            qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
-                "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
-                packet.id, packet.flow, packet.size_bytes, size
-            )),
-        })?;
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_swift_generator(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    owner: NodeId,
+    generator: StagedGenerator<'_>,
+    flow: &FlowDescriptor,
+    sender: crate::SwiftGenerator,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
+) -> Result<(), ValidationError> {
+    let forward_hops = u32::try_from(flow.route.len()).map_err(|_| {
+        ValidationError::new(format!(
+            "flow {:?} Swift forward route length exceeds u32",
+            flow.id
+        ))
+    })?;
+    if flow.reverse_route.is_empty() {
+        return Err(ValidationError::new(format!(
+            "flow {:?} Swift queue pair requires a non-empty reverse route",
+            flow.id
+        )));
+    }
+    swift::validate_sender_config(&sender, forward_hops, image.stop_time_ns)
+        .map_err(|r| ValidationError::new(r.message(flow.id)))?;
+    swift::validate_sender_state(generator.generator, &sender, image.stop_time_ns)
+        .map_err(|r| ValidationError::new(r.message(flow.id)))?;
+    let token = sender.pacing_timer_payload;
+    let ticks = if sender.pacer_armed {
+        pacing_counts
+            .get(&(owner, token, generator.next_emission.departure_time_ns))
+            .copied()
+            .unwrap_or(0)
+    } else {
+        pending_ticks_with_payload(pacing_counts, owner, token)
+    };
+    let rto_total = flow_index.retransmission_timeout_events_with_payload(owner, token);
+    let rto_at_deadline = if sender.rto_ns > 0 && sender.snd_una < generator.bytes_emitted {
+        flow_index.retransmission_timeout_events(owner, token, sender.rto_deadline_ns)
+    } else {
+        0
+    };
+    swift::validate_sender_timers(
+        generator.generator,
+        &sender,
+        generator.stage.is_some_and(|stage| !stage.activated),
+        packet(image, token),
+        ticks,
+        rto_total,
+        rto_at_deadline,
+    )
+    .map_err(|r| ValidationError::new(r.message(flow.id)))?;
+    if sender.pacer_armed && pending_ticks_with_payload(pacing_counts, owner, token) != ticks {
+        return Err(ValidationError::new(format!(
+            "flow {:?} Swift queue pair has extra PacingTimer events for token {:?}",
+            flow.id, token
+        )));
+    }
+    if sender.pause_parked {
+        let host = node(image, owner)
+            .and_then(|n| image.host_states.get(n.state_slot as usize))
+            .ok_or_else(|| {
+                ValidationError::new(format!(
+                    "flow {:?} Swift queue pair owner {:?} not found",
+                    flow.id, owner
+                ))
+            })?;
+        if host.pfc.is_none() {
+            return Err(ValidationError::new(format!(
+                "flow {:?} Swift queue pair is pause_parked on a host without PFC or credit control",
+                flow.id
+            )));
+        }
+    }
+    let receiver = swift_receiver(image, flow).ok_or_else(|| {
+        ValidationError::new(format!(
+            "flow {:?} Swift queue pair has no receiver state at target {:?}",
+            flow.id, flow.target
+        ))
+    })?;
+    let drain_token = receiver.drain_timer_payload;
+    let drain_ticks_total = pending_ticks_with_payload(pacing_counts, flow.target, drain_token);
+    let drain_ticks_at_head = if receiver.ring_len > 0 {
+        let head = receiver.ring[receiver.ring_head as usize].finish_ns;
+        pacing_counts
+            .get(&(flow.target, drain_token, head))
+            .copied()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    swift::validate_receiver_state(
+        &sender,
+        generator.bytes_emitted,
+        receiver,
+        image.stop_time_ns,
+        packet(image, drain_token),
+        drain_ticks_total,
+        drain_ticks_at_head,
+    )
+    .map_err(|r| ValidationError::new(r.message(flow.id)))
 }
 
 // Generic Feedback follows the reverse route in the data class. Only
@@ -2690,6 +2842,7 @@ fn validate_timeout_owners(
                 ascending_generator(&image.host_states[source.state_slot as usize], flow.id);
             if generator.is_some_and(|g| {
                 matches!(g.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == payload)
+                    || matches!(g.kind, FlowGeneratorKind::Swift(swift) if swift.pacing_timer_payload == payload)
                     || matches!(g.kind, FlowGeneratorKind::Hpcc(hpcc) if hpcc.pacing_timer_payload == payload)
                     || pending_emission_payload(g) == Some(payload)
             }) {
@@ -2786,6 +2939,7 @@ fn validate_generators(
     let mut roce_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_selective_sender_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_selective_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
+    let mut swift_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut tcp_receivers = BTreeMap::new();
     let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
@@ -2952,6 +3106,39 @@ fn validate_generators(
                         owner.id
                     )));
                 }
+            }
+        }
+        if let Some(swift) = &state.swift_receivers {
+            if swift.receivers.is_empty() {
+                return Err(ValidationError::new(format!(
+                    "host node {:?} holds an empty Swift receiver table; a host without Swift receivers holds none",
+                    owner.id
+                )));
+            }
+            let mut previous_swift_receiver = None;
+            for receiver in swift.receivers.iter() {
+                let receiver_flow = receiver.flow;
+                if previous_swift_receiver.is_some_and(|flow| flow >= receiver_flow) {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} has duplicate or non-increasing Swift receiver flow {receiver_flow:?}",
+                        owner.id
+                    )));
+                }
+                previous_swift_receiver = Some(receiver_flow);
+                let target = flow(image, receiver_flow).map(|flow| flow.target);
+                if target != Some(owner.id)
+                    || roce_receiver_owners.contains_key(&receiver_flow)
+                    || roce_selective_receiver_owners.contains_key(&receiver_flow)
+                    || swift_receiver_owners
+                        .insert(receiver_flow, owner.id)
+                        .is_some()
+                {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} owns inconsistent Swift receiver state for flow {receiver_flow:?}",
+                        owner.id
+                    )));
+                }
+                claimed_ticks += usize::from(receiver.drain_armed);
             }
         }
         let mut previous = None;
@@ -3137,7 +3324,9 @@ fn validate_generators(
                         if let Some(token) = active_packet.filter(|packet| {
                             matches!(
                                 packet.kind,
-                                PacketKind::RocePacingTimer | PacketKind::HpccPacingTimer
+                                PacketKind::RocePacingTimer
+                                    | PacketKind::SwiftPacingTimer
+                                    | PacketKind::HpccPacingTimer
                             )
                         }) {
                             return Err(ValidationError::new(format!(
@@ -3368,6 +3557,20 @@ fn validate_generators(
                 continue;
             }
 
+            if let FlowGeneratorKind::Swift(swift) = generator.kind {
+                validate_swift_generator(
+                    image,
+                    flow_index,
+                    owner.id,
+                    generator,
+                    flow,
+                    swift,
+                    &pacing_counts,
+                )?;
+                claimed_ticks += usize::from(swift.pacer_armed);
+                continue;
+            }
+
             if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
                 validate_hpcc_generator(
                     image,
@@ -3472,6 +3675,16 @@ fn validate_generators(
             )));
         }
     }
+    for (receiver_flow, receiver_owner) in swift_receiver_owners {
+        let is_swift = owners
+            .get(&receiver_flow)
+            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Swift);
+        if !is_swift {
+            return Err(ValidationError::new(format!(
+                "host node {receiver_owner:?} owns Swift receiver state for flow {receiver_flow:?}, but the flow generator is not a Swift queue pair"
+            )));
+        }
+    }
     // Each claim above verified exactly one (host, payload, deadline) and
     // the token's flow and role. A packet has one flow and each flow one
     // generator, so claims are distinct. Any remaining key is unowned.
@@ -3498,6 +3711,7 @@ fn validate_generators(
                 let protocol = match owners.get(&packet.flow) {
                     Some((.., GeneratorTransport::Tcp)) => "TCP",
                     Some((.., GeneratorTransport::Roce)) => "RoCE",
+                    Some((.., GeneratorTransport::Swift)) => "Swift",
                     _ => continue,
                 };
                 return Err(ValidationError::new(format!(
@@ -4001,6 +4215,7 @@ enum GeneratorTransport {
     Tcp,
     Dcqcn,
     Roce,
+    Swift,
     Other,
 }
 
@@ -4010,6 +4225,7 @@ impl GeneratorTransport {
             FlowGeneratorKind::Tcp(_) => Self::Tcp,
             FlowGeneratorKind::Dcqcn(_) => Self::Dcqcn,
             FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
+            FlowGeneratorKind::Swift(_) => Self::Swift,
             FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => Self::Other,
         }
     }
@@ -5038,16 +5254,20 @@ fn validate_packets_and_derive_delays(
             ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
         };
         if packet.kind.is_timer_token() {
-            let owns_token =
-                sender().is_some_and(|generator| match (packet.kind, generator.kind) {
-                    (PacketKind::RocePacingTimer, FlowGeneratorKind::Roce(roce)) => {
-                        roce.pacing_timer_payload == packet.id
-                    }
-                    (PacketKind::HpccPacingTimer, FlowGeneratorKind::Hpcc(hpcc_gen)) => {
-                        hpcc_gen.pacing_timer_payload == packet.id
-                    }
-                    _ => false,
-                });
+            let owns_token = match packet.kind {
+                PacketKind::RocePacingTimer => sender().is_some_and(|generator| {
+                    matches!(generator.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == packet.id)
+                }),
+                PacketKind::SwiftPacingTimer => sender().is_some_and(|generator| {
+                    matches!(generator.kind, FlowGeneratorKind::Swift(swift) if swift.pacing_timer_payload == packet.id)
+                }),
+                PacketKind::HpccPacingTimer => sender().is_some_and(|generator| {
+                    matches!(generator.kind, FlowGeneratorKind::Hpcc(hpcc) if hpcc.pacing_timer_payload == packet.id)
+                }),
+                PacketKind::SwiftDrainTimer => swift_receiver(image, flow)
+                    .is_some_and(|receiver| receiver.drain_timer_payload == packet.id),
+                _ => false,
+            };
             if packet.size_bytes != 0 || !owns_token {
                 return Err(ValidationError::new(format!(
                     "timer token {:?} must be zero-byte NotECT state owned by its queue pair",
@@ -5268,6 +5488,36 @@ fn validate_packets_and_derive_delays(
                     }
                     (
                         roce_future_data_min_bytes(roce),
+                        flow.route.as_slice(),
+                        flow.target,
+                    )
+                }
+                FlowGeneratorKind::Swift(swift) => {
+                    let feedback_can_be_emitted = generator_can_emit
+                        || swift.snd_una < generator.bytes_emitted
+                        || resident_roce_data(image, flow_index, flow.id);
+                    let feedback_size = roce_feedback_max_bytes(image, flow);
+                    for (index, link_id) in flow.reverse_route.iter().enumerate() {
+                        let link = link(image, *link_id)
+                            .expect("validated reverse route names an existing link");
+                        let route = (
+                            link.id,
+                            route_target(image, &flow.reverse_route, index, flow.source)
+                                .expect("validated reverse route has a direct target"),
+                        );
+                        let delay = link.delay_ns(feedback_size).map_err(|error| {
+                            ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} Swift feedback: {error}",
+                                link.id, flow.id
+                            ))
+                        })?;
+                        insert_derived_delay(&mut possible, route, delay);
+                        if feedback_can_be_emitted {
+                            required.insert(route);
+                        }
+                    }
+                    (
+                        swift_future_data_min_bytes(swift),
                         flow.route.as_slice(),
                         flow.target,
                     )
@@ -5976,6 +6226,17 @@ fn drr_generator_frames(
             roce_future_data_max_bytes(roce),
             if active
                 || roce.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id)
+            {
+                roce_feedback_max_bytes(image, flow)
+            } else {
+                0
+            },
+        ),
+        FlowGeneratorKind::Swift(swift) => (
+            swift_future_data_max_bytes(swift),
+            if active
+                || swift.snd_una < generator.bytes_emitted
                 || resident_roce_data(image, flow_index, flow.id)
             {
                 roce_feedback_max_bytes(image, flow)
@@ -6912,10 +7173,15 @@ fn validate_events(
                     }
                 }
                 EventKind::PacingTimer => {
-                    if origin.id != event.target || event.target != flow.source {
+                    let expected_owner = if packet.kind == PacketKind::SwiftDrainTimer {
+                        flow.target
+                    } else {
+                        flow.source
+                    };
+                    if origin.id != event.target || event.target != expected_owner {
                         return Err(ValidationError::new(format!(
-                            "PacingTimer event {index} for payload {:?} must be owned by source host {:?}",
-                            event.payload, flow.source
+                            "PacingTimer event {index} for payload {:?} must be owned by host {:?}",
+                            event.payload, expected_owner
                         )));
                     }
                     if !packet.kind.is_data()
@@ -7195,23 +7461,115 @@ fn roce_selective_receiver<'a>(
         .selective_receiver(flow.id)
 }
 
+/// The Swift receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
+fn swift_receiver<'a>(
+    image: &'a SimulationImage,
+    flow: &FlowDescriptor,
+) -> Option<&'a crate::SwiftReceiverState> {
+    let target = node(image, flow.target)?;
+    if target.kind != NodeKind::Host {
+        return None;
+    }
+    let swift = image
+        .host_states
+        .get(target.state_slot as usize)?
+        .swift_receivers
+        .as_deref()?;
+    swift
+        .receivers
+        .binary_search_by_key(&flow.id, |receiver| receiver.flow)
+        .ok()
+        .map(|index| &swift.receivers[index])
+}
+
 // A completed sender can still have retransmissions on the wire. Their
 // ACKs need the same reverse channels, DRR allowance and PFC headroom.
 fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
     index.packets_for_flow(image, flow).any(|packet| {
         matches!(
             packet.kind,
-            PacketKind::RoceData(_) | PacketKind::HpccData(_)
+            PacketKind::RoceData(_) | PacketKind::SwiftData(_) | PacketKind::HpccData(_)
         )
     })
 }
 
-/// The largest feedback packet of a RoCE flow: an ACK or NACK (no CNP).
+/// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK (no CNP).
 fn roce_feedback_max_bytes(image: &SimulationImage, flow: &FlowDescriptor) -> u64 {
     roce_receiver(image, flow)
         .map(|receiver| receiver.ack_size_bytes)
         .or_else(|| roce_selective_receiver(image, flow).map(|receiver| receiver.ack_size_bytes))
+        .or_else(|| swift_receiver(image, flow).map(|receiver| receiver.ack_size_bytes))
         .unwrap_or(0)
+}
+
+fn swift_future_data_max_bytes(swift: crate::SwiftGenerator) -> u64 {
+    swift
+        .mtu_bytes
+        .min(swift.total_bytes.saturating_sub(swift.snd_una))
+}
+
+fn swift_future_data_min_bytes(swift: crate::SwiftGenerator) -> u64 {
+    let tail = swift.total_bytes % swift.mtu_bytes.max(1);
+    if tail == 0 { swift.mtu_bytes } else { tail }
+}
+
+/// Conservative upper bound on the data packets a Swift sender can still emit through `stop_time_ns`.
+fn swift_attempt_upper_bound(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    swift: crate::SwiftGenerator,
+) -> Result<u64, ValidationError> {
+    if matches!(
+        generator.next_emission.status,
+        GeneratorStatus::Finished | GeneratorStatus::Stopped
+    ) || swift.snd_una >= swift.total_bytes
+    {
+        return Ok(0);
+    }
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Ok(0);
+    };
+    let fresh = swift
+        .total_bytes
+        .saturating_sub(swift.snd_una)
+        .div_ceil(swift.mtu_bytes.max(1));
+    let total_packets = swift.total_bytes.div_ceil(swift.mtu_bytes.max(1));
+    let max_flight = swift.max_cwnd_packets.min(total_packets);
+    let flow = flow(image, generator.flow).expect("generator validation established flow");
+    let ack_size = swift_receiver(image, flow).map_or(64, |r| r.ack_size_bytes);
+    let rev_ser_ns = flow
+        .reverse_route
+        .last()
+        .and_then(|&id| link(image, id))
+        .and_then(|l| crate::serialization_time_ns(ack_size, l.rate_bps).ok())
+        .unwrap_or(1)
+        .max(1);
+    let span = image.stop_time_ns.saturating_sub(first);
+    let preloaded_fb = flow_index
+        .packets_for_flow(image, generator.flow)
+        .filter(|p| {
+            matches!(
+                p.kind,
+                PacketKind::SwiftAck(_)
+                    | PacketKind::SwiftNack(_)
+                    | PacketKind::SwiftResourceNack(_)
+            )
+        })
+        .count() as u128;
+    let fb_triggers = preloaded_fb + u128::from(span / rev_ser_ns) + 1;
+    let rto_triggers = if swift.min_rto_ns == 0 {
+        0_u128
+    } else {
+        ticks_from(first, image.stop_time_ns, swift.min_rto_ns)
+    };
+    let total = u128::from(fresh) + u128::from(max_flight) * (fb_triggers + rto_triggers);
+    u64::try_from(total).map_err(|_| {
+        ValidationError::new(format!(
+            "flow {:?} Swift finite-run attempt bound exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 fn hpcc_future_data_max_bytes(sender: crate::HpccGenerator) -> u64 {
@@ -7427,6 +7785,11 @@ fn validate_hpcc_state(
     if image.has_selective_roce() {
         return Err(ValidationError::new(
             "an image cannot combine HPCC with selective RoCE recovery",
+        ));
+    }
+    if crate::scalar::image_has_swift(image) {
+        return Err(ValidationError::new(
+            "an image cannot combine HPCC with Swift",
         ));
     }
 
@@ -7842,6 +8205,7 @@ fn validate_global_time_capacity(
             timer_bound = timer_bound.max(match generator.kind {
                 FlowGeneratorKind::Tcp(tcp) => tcp.rto_ns.max(crate::tcp::MAX_RTO_NS),
                 FlowGeneratorKind::Roce(roce) => roce.rto_ns.max(roce.pacer.pacing_interval_ns),
+                FlowGeneratorKind::Swift(swift) => swift.rto_ns.max(swift.inter_packet_gap_ns),
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     hpcc_gen.rto_ns.max(hpcc_gen.pacer.pacing_interval_ns)
                 }
@@ -7873,6 +8237,7 @@ fn validate_global_time_capacity(
                 .packet_size_bytes
                 .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
             FlowGeneratorKind::Roce(roce) => roce_future_data_max_bytes(roce),
+            FlowGeneratorKind::Swift(swift) => swift_future_data_max_bytes(swift),
             FlowGeneratorKind::Hpcc(hpcc_gen) => hpcc_future_data_max_bytes(hpcc_gen),
         };
         let mut link_err = None;
@@ -7918,9 +8283,9 @@ fn validate_global_time_capacity(
         // can generate at most one new reply, including on a marked queue pair.
         let feedback_size_bytes = match generator.kind {
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => {
-                roce_feedback_max_bytes(image, flow)
-            }
+            FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Hpcc(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
         let replies = work.data_by_flow[flow.id.0 as usize];
@@ -8488,9 +8853,10 @@ fn future_work(
             )?,
             FlowGeneratorKind::Dcqcn(_)
             | FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => {
-                // Unreliable DCQCN may send a CNP. RoCE may send an ACK or NACK
-                // with the ECN echo. Both have at most one reply per data arrival.
+                // Unreliable DCQCN may send a CNP. RoCE, Swift and HPCC may send an ACK or NACK.
+                // Each has at most one reply per data arrival.
                 let count = executable_generator_packets(image, flow_index, generator)?;
                 inventory::replies(
                     generator.flow,
@@ -8781,6 +9147,12 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
         return qp::remaining(generator.generator, &roce)
             .map_err(|error| ValidationError::new(error.message(&generator, &roce)));
     }
+    if let FlowGeneratorKind::Swift(swift) = generator.kind {
+        return Ok(swift
+            .total_bytes
+            .saturating_sub(generator.bytes_emitted)
+            .div_ceil(swift.mtu_bytes.max(1)));
+    }
     if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
         return Ok(hpcc_gen
             .pacer
@@ -8839,6 +9211,9 @@ fn executable_generator_packets(
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
         return remaining_roce_ticks(image, flow_index, generator, roce);
+    }
+    if let FlowGeneratorKind::Swift(swift) = generator.kind {
+        return swift_attempt_upper_bound(image, flow_index, generator, swift);
     }
     if let FlowGeneratorKind::Hpcc(hpcc_gen) = generator.kind {
         remaining_generator_packets(generator)?;
@@ -9137,6 +9512,39 @@ fn validate_origin_sequences(
                             ))
                         })?
                 }
+                FlowGeneratorKind::Swift(swift) => {
+                    let sends = swift_attempt_upper_bound(image, flow_index, generator, swift)?;
+                    let slot = generator.flow.0 as usize;
+                    let feedback_packets = work.feedback_by_flow[slot];
+                    let rto_installs = roce_timer_installations(
+                        image.stop_time_ns,
+                        flow_index.first_admissible_event_time_ns,
+                        swift.min_rto_ns,
+                        (swift.rto_ns > 0 && swift.snd_una < generator.bytes_emitted)
+                            .then_some(swift.rto_deadline_ns),
+                        sends,
+                        feedback_packets,
+                    )
+                    .ok_or_else(|| {
+                        ValidationError::new("Swift timer installation bound exceeds u64")
+                    })?;
+                    let pace_events = sends
+                        .checked_add(feedback_packets)
+                        .and_then(|events| events.checked_add(rto_installs))
+                        .and_then(|events| events.checked_add(1))
+                        .ok_or_else(|| {
+                            ValidationError::new(format!(
+                                "flow {:?} Swift pacing event count exceeds u64",
+                                generator.flow
+                            ))
+                        })?;
+                    pace_events.checked_add(rto_installs).ok_or_else(|| {
+                        ValidationError::new(format!(
+                            "flow {:?} Swift timer event count exceeds u64",
+                            generator.flow
+                        ))
+                    })?
+                }
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     let pacing_ticks =
                         remaining_hpcc_ticks(image, flow_index, generator, hpcc_gen)?;
@@ -9168,6 +9576,13 @@ fn validate_origin_sequences(
                 }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
+        }
+        if let Some(swift) = state.swift_receivers.as_deref() {
+            for receiver in swift.receivers.iter() {
+                let arrivals = work.data_by_flow[receiver.flow.0 as usize];
+                emissions_by_node[owner.id.0 as usize] +=
+                    u128::from(arrivals) + u128::from(receiver.used_packets);
+            }
         }
         // The route pass charges every resident packet at its source. Count the
         // entire host queue conservatively when other traffic shares it.
@@ -9365,7 +9780,9 @@ fn validate_payload_sequences(
                         is_compute_generator(generator),
                     ),
                 )?,
-                FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => {
+                FlowGeneratorKind::Roce(_)
+                | FlowGeneratorKind::Swift(_)
+                | FlowGeneratorKind::Hpcc(_) => {
                     // Its pacing token was allocated at lowering; every data packet,
                     // retransmissions included, takes a fresh payload when it is sent.
                     consumed_sequences = consumed_sequences
@@ -9461,6 +9878,23 @@ fn validate_payload_sequences(
                 allocations = allocations.checked_add(arrivals).ok_or_else(|| {
                     ValidationError::new(format!(
                         "node {:?} generated selective RoCE feedback count exceeds u64",
+                        owner.id
+                    ))
+                })?;
+            }
+        }
+        if let Some(swift) = state.swift_receivers.as_deref() {
+            for receiver in swift.receivers.iter() {
+                consumed_sequences = consumed_sequences.checked_add(1).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "node {:?} consumed payload sequence count exceeds u64",
+                        owner.id
+                    ))
+                })?;
+                let arrivals = work.data_by_flow[receiver.flow.0 as usize];
+                allocations = allocations.checked_add(arrivals).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "node {:?} generated Swift feedback count exceeds u64",
                         owner.id
                     ))
                 })?;
@@ -9638,6 +10072,7 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         PacketKind::Data
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
+        | PacketKind::SwiftData(_)
         | PacketKind::HpccData(_) => &flow.route,
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
@@ -9648,9 +10083,16 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
         | PacketKind::RoceSelectiveNack(_)
+        | PacketKind::SwiftAck(_)
+        | PacketKind::SwiftNack(_)
+        | PacketKind::SwiftResourceNack(_)
         | PacketKind::HpccAck(_)
         | PacketKind::HpccNack(_) => &flow.reverse_route,
-        PacketKind::RocePacingTimer | PacketKind::StageNotify | PacketKind::HpccPacingTimer => &[],
+        PacketKind::RocePacingTimer
+        | PacketKind::StageNotify
+        | PacketKind::SwiftPacingTimer
+        | PacketKind::SwiftDrainTimer
+        | PacketKind::HpccPacingTimer => &[],
     }
 }
 
@@ -9660,7 +10102,9 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::TcpData(_)
         | PacketKind::RoceData(_)
         | PacketKind::HpccData(_)
-        | PacketKind::StageNotify => flow.target,
+        | PacketKind::SwiftData(_)
+        | PacketKind::StageNotify
+        | PacketKind::SwiftDrainTimer => flow.target,
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
@@ -9670,7 +10114,11 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::RoceNack(_)
         | PacketKind::RoceSelectiveAck(_)
         | PacketKind::RoceSelectiveNack(_)
+        | PacketKind::SwiftAck(_)
+        | PacketKind::SwiftNack(_)
+        | PacketKind::SwiftResourceNack(_)
         | PacketKind::RocePacingTimer
+        | PacketKind::SwiftPacingTimer
         | PacketKind::HpccAck(_)
         | PacketKind::HpccNack(_)
         | PacketKind::HpccPacingTimer => flow.source,

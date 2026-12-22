@@ -16,6 +16,7 @@ target ensureExtracted pkg : Unit := do
     "Recursive/Funs", "Recursive/Types",
     "Seeded/Funs", "Seeded/Types",
     "Shortest/Funs", "Shortest/Types",
+    "Swift/Funs", "Swift/Types",
     "Time/Funs", "Time/RawTypes",
     "Trees/Funs", "Trees/Types"] do
     unless (← (pkg.dir / "Proof" / s!"{path}.lean").pathExists) do

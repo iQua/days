@@ -1177,8 +1177,20 @@ impl CpuLp<'_> {
         round: u64,
         #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<LpRoundWork, ExecutionError> {
-        if self.transitions.has_spray() {
-            self.drain_with_mode::<HPCC, true>(
+        if self.transitions.has_swift() {
+            // Admission refuses Swift with spraying or HPCC.
+            self.drain_with_mode::<false, false, true>(
+                scratch,
+                exclusive_horizon_ns,
+                outbox_capacity,
+                fault,
+                worker,
+                round,
+                #[cfg(feature = "viz")]
+                tap,
+            )
+        } else if self.transitions.has_spray() {
+            self.drain_with_mode::<HPCC, true, false>(
                 scratch,
                 exclusive_horizon_ns,
                 outbox_capacity,
@@ -1189,7 +1201,7 @@ impl CpuLp<'_> {
                 tap,
             )
         } else {
-            self.drain_with_mode::<HPCC, false>(
+            self.drain_with_mode::<HPCC, false, false>(
                 scratch,
                 exclusive_horizon_ns,
                 outbox_capacity,
@@ -1203,7 +1215,7 @@ impl CpuLp<'_> {
     }
 
     #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
-    fn drain_with_mode<const HPCC: bool, const SPRAY: bool>(
+    fn drain_with_mode<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
         scratch: &mut DrainScratch,
         exclusive_horizon_ns: u128,
@@ -1268,13 +1280,13 @@ impl CpuLp<'_> {
                 None
             };
             #[cfg(not(feature = "viz"))]
-            self.transitions.dispatch_inner::<HPCC, SPRAY>(
+            self.transitions.dispatch_inner::<HPCC, SPRAY, SWIFT>(
                 event,
                 children,
                 if HPCC { Some(hpcc_outbound) } else { None },
             )?;
             #[cfg(feature = "viz")]
-            tap.dispatch::<HPCC, SPRAY>(
+            tap.dispatch::<HPCC, SPRAY, SWIFT>(
                 &mut self.transitions,
                 self.node,
                 event,
@@ -4531,6 +4543,10 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
             FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
             FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
             FlowGeneratorKind::Roce(roce) => roce.pacer.pacing_interval_ns,
+            FlowGeneratorKind::Swift(swift) => {
+                let packets = swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)).max(1);
+                image.stop_time_ns.max(1).div_ceil(packets)
+            }
             FlowGeneratorKind::Hpcc(hpcc) => hpcc.pacer.pacing_interval_ns,
         };
         let Ok(flow_slot) = usize::try_from(generator.flow.0) else {
@@ -4909,7 +4925,8 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     })
 }
 
-/// Every RoCE queue pair's pacing token, with the LP slot of the pair's source.
+/// Every RoCE/Swift queue pair's pacing token (on its source LP) and Swift drain token
+/// (on its target LP).
 fn queue_pair_tokens(image: &SimulationImage) -> BTreeMap<PayloadId, usize> {
     let mut tokens = BTreeMap::new();
     for owner in &image.nodes {
@@ -4930,7 +4947,15 @@ fn queue_pair_tokens(image: &SimulationImage) -> BTreeMap<PayloadId, usize> {
                 crate::FlowGeneratorKind::Hpcc(hpcc) => {
                     tokens.insert(hpcc.pacing_timer_payload, lp_slot);
                 }
+                crate::FlowGeneratorKind::Swift(swift) => {
+                    tokens.insert(swift.pacing_timer_payload, lp_slot);
+                }
                 _ => {}
+            }
+        }
+        if let Some(swift) = state.swift_receivers.as_deref() {
+            for receiver in swift.receivers.iter() {
+                tokens.insert(receiver.drain_timer_payload, lp_slot);
             }
         }
     }
@@ -5446,10 +5471,11 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
+                tcp_receivers: crate::TcpReceivers::new(),
                 dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 3,
                 next_payload_seq: 3,
@@ -5464,10 +5490,11 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
+                tcp_receivers: crate::TcpReceivers::new(),
                 dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -5482,10 +5509,11 @@ pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
                 tx_ready_pending: false,
                 generators: vec![],
                 stages: Vec::new(),
-                tcp_receivers: vec![],
+                tcp_receivers: crate::TcpReceivers::new(),
                 dcqcn_receivers: None,
                 roce_receivers: None,
                 roce_selective: None,
+                swift_receivers: None,
                 pfc: None,
                 next_origin_seq: 0,
                 next_payload_seq: 0,
@@ -5947,6 +5975,21 @@ fn a_round_reply_fits_its_budget() {
     );
 }
 
+/// Every LP carries one `CpuLp`; keep per-feature flags out of it so non-Swift runs stay at
+/// `main`'s 608 B per-LP footprint.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn cpu_lp_keeps_main_size() {
+    const MAIN_CPU_LP_BYTES: usize = 608;
+    let extra = std::mem::size_of::<TransitionState<'static>>().saturating_sub(512);
+    let bound = MAIN_CPU_LP_BYTES + extra.next_multiple_of(std::mem::align_of::<CpuLp<'static>>());
+    let size = std::mem::size_of::<CpuLp<'static>>();
+    assert!(
+        size <= bound,
+        "CpuLp grew to {size} B, above {bound} B: derive per-feature dispatch from HostStore"
+    );
+}
+
 #[test]
 fn owner_sets_hold_every_owner_inline_and_wide() {
     for workers in [1, 2, 63, 64, 65, 128, 129, 200] {
@@ -6053,12 +6096,21 @@ impl<'image> WorkerShard<'image> {
             };
             #[cfg(feature = "viz")]
             tap.next(self.frontier.heap.first().map(|e| e.time_ns));
+            // Lowering refuses Swift flows in a sprayed image. A static LP checks its own tag.
             #[rustfmt::skip]
-            let work = lp.drain_with_mode::<HPCC, SPRAY>(
-                &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
-                fault, self.worker, round,
-                #[cfg(feature = "viz")] tap,
-            )?;
+            let work = if !HPCC && !SPRAY && lp.transitions.has_swift() {
+                lp.drain_with_mode::<false, false, true>(
+                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
+                    fault, self.worker, round,
+                    #[cfg(feature = "viz")] tap,
+                )
+            } else {
+                lp.drain_with_mode::<HPCC, SPRAY, false>(
+                    &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
+                    fault, self.worker, round,
+                    #[cfg(feature = "viz")] tap,
+                )
+            }?;
             let outbox = &mut self.drain_scratch.outbox;
             let messages_exchanged = u64::try_from(outbox.len())
                 .map_err(|_| ExecutionError::CounterOverflow(lp.node.id))?;

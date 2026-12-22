@@ -216,7 +216,8 @@ impl PfcRow<'_> {
     }
 }
 
-/// The flows of a host's queue-pair generators, in generator-position (`FlowId`) order.
+/// The flows of a host's queue-pair generators: RoCE pairs in generator order, followed by any
+/// Swift pairs in generator order (matching Scalar's PFC resume order).
 fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
     state
         .generators
@@ -227,6 +228,12 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
                 FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
             )
         })
+        .chain(
+            state
+                .generators
+                .iter()
+                .filter(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_))),
+        )
         .map(|generator| generator.flow.0)
 }
 
@@ -478,6 +485,24 @@ pub(crate) fn append_pfc_region(
                     }
                     slot += 1;
                 }
+                for generator in &state.generators {
+                    let FlowGeneratorKind::Swift(swift) = generator.kind else {
+                        continue;
+                    };
+                    let flow = generator.flow.0;
+                    words[tail + 1 + slot] = flow;
+                    let flow_idx = usize::try_from(flow)
+                        .ok()
+                        .filter(|flow| *flow < flow_count)
+                        .ok_or("PFC queue pair references an unknown flow")?;
+                    let class_word = region + node_count + flow_idx;
+                    words[class_word] |= (slot as u64) << 16;
+                    if swift.pause_parked {
+                        let class = usize::from(image.flows[flow_idx].priority);
+                        words[bitsets + class * bitset_words + slot / 64] |= 1_u64 << (slot % 64);
+                    }
+                    slot += 1;
+                }
                 words[tail] = pairs as u64;
                 if parked
                     .iter_mut()
@@ -521,7 +546,7 @@ pub(crate) fn restore_host_pfc(
     let bitset_words = usize::try_from(words[row + 2]).map_err(|_| "PFC bitset width")?;
     let bitsets = usize::try_from(words[row + 3]).map_err(|_| "PFC bitset offset")?;
     let list = usize::try_from(words[row + 4]).map_err(|_| "PFC queue-pair list offset")?;
-    let pairs = host_queue_pairs(state).collect::<Vec<_>>();
+    let pairs: Vec<u64> = host_queue_pairs(state).collect();
     if words[row + 1] != 0
         || words[list] != pairs.len() as u64
         || words[list + 1..list + 1 + pairs.len()] != pairs[..]
