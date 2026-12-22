@@ -424,8 +424,11 @@ handler bodies remains open.
      and not ahead of a pending event, each packet of the port has a finish
      tag, and the clock counts each once in its class. The text of
      `validate_wfq_state` checks this, and it is not extracted.
-   - `ported` and `lining`: the facts about the link control and the class
-     order of each switch port. They are not proved here yet.
+   - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
+     and each flow has two classes below 8. The text of `validate_flows` and
+     `validate_packets_and_derive_delays` checks this, and it is not extracted.
+     With it `Starts.lining` proves that each class order agrees with its queue.
+   - `ported`: the fact about the link control of each switch port.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
      source of its flow (`validate_generators`).
 

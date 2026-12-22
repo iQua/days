@@ -1,6 +1,6 @@
 import Proof.Dispatch.Launch
 import Proof.Dispatch.Mapped
-import Proof.Dispatch.Ticked
+import Proof.Dispatch.StartLanes
 
 /-! # One run of the shipped driver, ready for its arms
 
@@ -130,10 +130,9 @@ theorem Driven.mapped (o : Driven l.setting selected t)
 
 include p start o in
 /-- **`Whole` of the run**: the state that `new` returns has all facts that the arms keep.
-    `ported` and `lining` are the facts about the link control of the switch ports. -/
-theorem Passed.whole (paced : Paced l.im)
+    `ported` is the fact about the link control of the switch ports. -/
+theorem Passed.whole (paced : Paced l.im) (flowing : Flowing l.im)
     (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
-    (lining : ∀ fallback, Lining l.setting.image (prepared l.setting.image fallback))
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup l.c l.setting.image q)
     (calls : Calls l.c l.d q l.x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) l.log last final)
@@ -154,7 +153,7 @@ theorem Passed.whole (paced : Paced l.im)
     refine ⟨start.unused.timers, start.range h.toProjects owned, start.real p.one, ?_,
       h.sound owned p.one positions claims outside static.2.2.2.2.2.2.2.2.1 static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
       h.on_course owned p.one positions claims outside static.1, h.ticking owned p.one p.stands paced,
-      h.issued owned p.one positions, lining fallback, stage⟩
+      h.issued owned p.one positions, start.lining h owned p.one p.stands flowing, stage⟩
     intro r mem
     rw [start.rows] at mem
     exact ported r mem

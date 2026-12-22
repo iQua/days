@@ -34,7 +34,7 @@ structure Paced (im : Image) : Prop where
     ∀ e ∈ im.initial_events.val, w.last_updated_ns.val ≤ e.key.time_ns.val
 
 /-- What an LP of the image sees of packets that the image stores. -/
-private theorem seen_packets : ∀ {ids : List event.PayloadId}, (∀ p ∈ ids, ∃ q ∈ imported im, q.id = p) →
+theorem seen_packets : ∀ {ids : List event.PayloadId}, (∀ p ∈ ids, ∃ q ∈ imported im, q.id = p) →
     ∃ ds : List Packet, ds.map (·.id) = ids ∧ (∀ d ∈ ds, d ∈ im.initial_packets.val) ∧
       ids.map (fun p => (imageTable im p.val).map Resident.seen) =
         ds.map fun d => some (none, { d with ecn_marked := false })
