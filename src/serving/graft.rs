@@ -133,9 +133,11 @@ impl Graft {
         image
             .seeded_all_to_alls
             .append(&mut incoming.seeded_all_to_alls);
-        merge(&mut image.stage_streams, &incoming.stage_streams, |s| {
-            s.operation
-        });
+        if !incoming.stage_streams.is_empty() {
+            let mut streams = std::mem::take(&mut image.stage_streams).into_vec();
+            merge(&mut streams, &incoming.stage_streams, |s| s.operation);
+            image.stage_streams = streams.into_boxed_slice();
+        }
         merge(&mut image.initial_events, &incoming.initial_events, |e| {
             e.key
         });

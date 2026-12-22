@@ -2,8 +2,8 @@
 use std::io::{self, Write};
 
 use days_executor::{
-    self as engine, ArrivalDisposition, FlowDescriptor, LinkDescriptor, LinkId, NodeId,
-    PacketDescriptor, PayloadId, RunResult, SimulationImage,
+    self as engine, ArrivalDisposition, FlowDescriptor, LinkDescriptor, NodeId, PacketDescriptor,
+    PayloadId, RunResult, SimulationImage, SprayImage,
 };
 
 use super::Output;
@@ -14,7 +14,8 @@ pub(super) fn host(
     result: &mut RunResult,
 ) -> Result<(), String> {
     if output.first_result() {
-        packets(output, &image.flows, &image.links, result)?;
+        let spray = image.spray.as_deref().map(|spray| (image.seed, spray));
+        packets(output, &image.flows, &image.links, spray, result)?;
         transitions(output, image, result)
             .map_err(|e| format!("failed to export transitions: {e}"))?;
     }
@@ -24,12 +25,12 @@ pub(super) fn host(
     Ok(())
 }
 
-fn route<'a>(flows: &'a [FlowDescriptor], packet: &PacketDescriptor) -> (&'a [LinkId], NodeId) {
+fn terminal(flows: &[FlowDescriptor], packet: &PacketDescriptor) -> NodeId {
     let flow = &flows[packet.flow.0 as usize];
     if packet.kind.is_feedback() {
-        (&flow.reverse_route, flow.source)
+        flow.source
     } else {
-        (&flow.route, flow.target)
+        flow.target
     }
 }
 
@@ -37,8 +38,10 @@ pub(super) fn packets(
     output: &mut Output,
     flows: &[FlowDescriptor],
     links: &[LinkDescriptor],
+    spray: Option<(u64, &SprayImage)>,
     result: &RunResult,
 ) -> Result<(), String> {
+    let route = |packet| engine::observed_route(flows, spray, result, packet);
     // Each plane is in event order. Every payload starts on its first link
     // and follows its own route, possibly stopping at a drop or a cutoff.
     let packets = &result.observed_packets;
@@ -47,16 +50,17 @@ pub(super) fn packets(
         let i = packets
             .binary_search_by_key(&payload, |p| p.id)
             .map_err(|_| io::Error::other(format!("missing descriptor for {payload:?}")))?;
-        let (route, terminal) = route(flows, &packets[i]);
+        let route = route(&packets[i]);
         let index = hops[i];
         let id = route
             .get(index)
             .ok_or_else(|| io::Error::other(format!("no hop {index} for {payload:?}")))?;
         let link = &links[id.0 as usize];
         // The next egress LP, not the receiving switch's representative LP.
-        let target = route
-            .get(index + 1)
-            .map_or(terminal, |id| links[id.0 as usize].source);
+        let target = route.get(index + 1).map_or_else(
+            || terminal(flows, &packets[i]),
+            |id| links[id.0 as usize].source,
+        );
         hops[i] += 1;
         Ok::<_, io::Error>((link, target))
     };
@@ -100,8 +104,7 @@ pub(super) fn packets(
             "ecn_marked",
         ])?;
         for (packet, hop) in packets.iter().zip(hops) {
-            let path = route(flows, packet)
-                .0
+            let path = route(packet)
                 .iter()
                 .map(|link| link.0.to_string())
                 .collect::<Vec<_>>()
