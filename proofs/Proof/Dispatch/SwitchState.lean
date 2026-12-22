@@ -11,9 +11,51 @@ namespace DispatchProof.SwitchArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion
 
-/-- A queue without its packets: what its policies keep. -/
+/-! ## HPCC telemetry records
+
+Scalar writes the record of a departing packet into the `live_int` table of
+the next LP during the sender's call. The CPU engine sends it as a message. A
+row shows only the records of the packets in its own queue, so no call changes
+another row. While a packet is in flight its record is in no row; `Carried`
+in `Telemetry.lean` states it. -/
+
+abbrev Hops := alloc.vec.Vec hpcc.HpccIntHop
+
+/-- The record of packet `p` in one `live_int` table. -/
+def recordIn (table : List hpcc.HpccPacketInt) (p : Nat) : Option Hops :=
+  (table.find? fun r => r.payload.val = p).map (·.hops)
+
+/-- The records of the packets in `queue`. -/
+def shown (queue : List Nat) (table : List hpcc.HpccPacketInt) : Nat → Option Hops :=
+  fun p => if p ∈ queue then recordIn table p else none
+
+/-- The records of one switch queue. A queue without telemetry has none. -/
+def recordsOf : Option image.SwitchLinkControl → List hpcc.HpccPacketInt
+  | some (.Int int) => int.live_int.val
+  | some (.PfcInt both) => both.int.live_int.val
+  | some (.CreditInt both) => both.int.live_int.val
+  | _ => []
+
+/-- The control of a queue without its records. -/
+def unrecorded : Option image.SwitchLinkControl → Option image.SwitchLinkControl
+  | some (.Int int) => some (.Int { int with live_int := alloc.vec.Vec.new _ })
+  | some (.PfcInt both) => some (.PfcInt { both with int := { both.int with live_int := alloc.vec.Vec.new _ } })
+  | some (.CreditInt both) =>
+    some (.CreditInt { both with int := { both.int with live_int := alloc.vec.Vec.new _ } })
+  | control => control
+
+/-- A queue without its packets and their records: what its policies keep. -/
 def erase (q : image.SwitchQueueState) : image.SwitchQueueState :=
-  { q with queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false }
+  { q with queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := false, pfc := unrecorded q.pfc }
+
+/-- The pause monitor and the credits do not depend on the records. -/
+@[simp] theorem pfcOf_unrecorded (control : Option image.SwitchLinkControl) :
+    pfcOf (unrecorded control) = pfcOf control := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+
+@[simp] theorem creditOf_unrecorded (control : Option image.SwitchLinkControl) :
+    creditOf (unrecorded control) = creditOf control := by
+  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
 
 abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
 
@@ -32,6 +74,8 @@ structure Kept where
   order : Option Order
   /-- The image, which never changes. -/
   net : image.SimulationImage
+  /-- The HPCC records of the queued packets. -/
+  records : Nat → Option Hops
 
 /-- One switch LP. An admitted LP has exactly one queue (`Real.single`). -/
 def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
@@ -42,7 +86,9 @@ def row (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrde
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
   rest := ⟨s.physical_switch, s.queues.val.map erase, s.arrived_packets, s.dropped_packets,
-    bytes.val[slot]?, orderAt orders slot, net⟩
+    bytes.val[slot]?, orderAt orders slot, net,
+    shown ((s.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD [])
+      (recordsOf (s.queues.val.head?.bind (·.pfc)))⟩
 
 variable {H : Type}
 
@@ -266,11 +312,12 @@ abbrev Effect.new (_ : Effect x y node parent before out slot s s' q q' next e r
 
 theorem advanced_keeps {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor}
     {now rate : U64} {node : event.NodeId} (step : Advanced q packet now rate node q') :
-    q'.queue = q.queue ∧ q'.tx_ready_pending = q.tx_ready_pending ∧ q'.in_service = q.in_service := by
+    q'.queue = q.queue ∧ q'.tx_ready_pending = q.tx_ready_pending ∧ q'.in_service = q.in_service ∧
+      q'.pfc = q.pfc := by
   unfold Advanced at step
   split at step
-  · obtain ⟨_, _, rfl⟩ := step; exact ⟨rfl, rfl, rfl⟩
-  · subst step; exact ⟨rfl, rfl, rfl⟩
+  · obtain ⟨_, _, rfl⟩ := step; exact ⟨rfl, rfl, rfl, rfl⟩
+  · subst step; exact ⟨rfl, rfl, rfl, rfl⟩
 
 variable (E : Effect x y node parent before out slot s s' q q' next e rate)
 include E

@@ -136,6 +136,11 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     rw [E.busy']; simp [entry]
   have restN : N.rest = disc.finish .switch R.rest [some (resident e).seen] a := by
     have queues : R.rest.queues = [erase q] := by simp [R, row, E.lone]
+    have records : N.rest.records = R.rest.records := by
+      obtain ⟨queue, _, _, control⟩ := advanced_keeps E.step
+      simp only [N, R, row, E.queues, E.lone, List.head?_cons, Option.map_some, Option.bind_some, freed,
+        queue, control]
+    refine Eq.trans (b := { N.rest with records := R.rest.records }) (by rw [← records]) ?_
     refine Eq.trans ?_ (supplied.advances queues suits home rated E.step)
     simp only [N, R, row, E.physical, E.arrived, E.dropped, E.queues, List.map_cons, List.map_nil]
     rfl
@@ -244,7 +249,7 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
     have queueR : r.queue = q.queue.contents.map (·.val) := by simp [r, row, lone]
     rw [queueR] at named
     change _ = wakes r.rest r.queue seen
-    simp only [wakes, queues]
+    simp only [wakes, queues, erase, pfcOf_unrecorded, creditOf_unrecorded]
     change _ = match pfcOf q.pfc, creditOf q.pfc with
       | some control, _ => firstOpen r.rest.net control.paused_by_controller seen
       | none, some control => afforded control q.scheduler seen
@@ -253,7 +258,7 @@ theorem ports_supplied (hosts : Rust → List (Row H)) (host : Discipline (Role 
     | some control =>
       obtain ⟨first, reads, run, next⟩ := answer.pfc control which
       rw [next, Option.map_map]
-      exact chosen run zero inv named (lines (erase q) control queues which)
+      exact chosen run zero inv named (lines (erase q) control queues ((pfcOf_unrecorded _).trans which))
     | none =>
       cases credit : creditOf q.pfc with
       | none => rw [answer.open_ which credit, queueR, List.head?_map]

@@ -25,6 +25,8 @@ imports = [
   "Proof.Dispatch.Fresh",
   "Proof.Dispatch.Route",
   "Proof.Dispatch.SprayRoute",
+  "Proof.Dispatch.Telemetry",
+  "Proof.Dispatch.Handover",
   "Proof.Dispatch.HostArm",
 ]
 checks = [
@@ -313,6 +315,11 @@ results = [
   "DispatchProof.Model.Serves.travels",
   "DispatchProof.Model.Serves.keeps",
   "DispatchProof.Model.Serves.issues",
+  "DispatchProof.HostArm.shown_erase",
+  "DispatchProof.HostArm.inserted",
+  "DispatchProof.HostArm.removed",
+  "DispatchProof.HostArm.installed",
+  "DispatchProof.HostArm.delivered",
   "DispatchProof.HostArm.readied",
   "DispatchProof.HostArm.took",
   "DispatchProof.HostArm.Took.real",

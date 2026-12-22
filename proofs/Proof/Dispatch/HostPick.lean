@@ -46,6 +46,19 @@ def bill (HPCC : Bool) (packet : Seen) : Option image.HostLinkExtra → Option i
 def billed (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) : Option image.HostPfcState :=
   port.map fun link => { link with extra := bill HPCC packet link.extra }
 
+/-- HPCC's records do not matter for the choice, and paying keeps them. -/
+theorem serves_unrecorded (HPCC : Bool) (net : image.SimulationImage) (port : Option image.HostPfcState)
+    (seen : List Seen) : serves HPCC net (unrecorded port) seen = serves HPCC net port seen := by
+  simp only [serves, gate_unrecorded]
+
+theorem billed_unrecorded (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) :
+    billed HPCC packet (unrecorded port) = unrecorded (billed HPCC packet port) := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> cases HPCC <;> rfl
+
+theorem billed_records (HPCC : Bool) (packet : Seen) (port : Option image.HostPfcState) :
+    recordsOf (billed HPCC packet port) = recordsOf port := by
+  rcases port with _ | ⟨_, _, _ | (_ | _ | _)⟩ <;> cases HPCC <;> rfl
+
 /-! ## The scan and its position -/
 
 section Scan
