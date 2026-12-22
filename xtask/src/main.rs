@@ -470,7 +470,7 @@ const TIMEOUT_HANDLERS: &[&str] = &[
 
 /// The only function of `scalar/host/timeout.rs` that may scan a host's generator table.
 const TIMEOUT_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
-    scope: "host_retransmission_timeout",
+    scope: "host_tcp_timeout",
     reason: "runs per timeout firing and matches by timer identity, not flow; keying it needs a timer map refreshed at every active_timer store",
 }];
 
