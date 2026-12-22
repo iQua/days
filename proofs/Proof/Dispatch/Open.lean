@@ -64,20 +64,13 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
   calls : ∀ {x y n a old out}, r.d.ops.dispatch_into x n .HostPacketArrival a old = ok (.Ok (), y, out) →
     ∃ blank, blank.val = [] ∧
       scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out)
-  /-- The packet is data at the first LP of its course. A first TCP segment is within its flow. -/
-  begins : ∀ {x s} {a : Raw} {e}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .PacketArrival →
-    packets x a.payload.val = some e → kindOf e.descriptor.kind = .data ∧
-      (r.course a.payload.val).head? = some a.target.val ∧
-      ∀ header, e.descriptor.kind = .TcpData header → ∀ l ∈ senders x, ∀ g ∈ l, g.flow = e.descriptor.flow →
-        ∀ t, g.kind = .Tcp t → header.sequence = t.next_sequence →
-          t.next_sequence.val + e.descriptor.size_bytes.val ≤ t.total_bytes.val
   /-- A new packet has a size that the validator's channel check covers. -/
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostPacketArrival a old out →
     ∀ p t, r.facts.identity y p = some t → ¬Below r.image r.facts.counter s p → r.fits t
 
 /-- A pending arrival of a packet at its source finds the packet as it was sent. -/
-theorem Arriving.comes (o : Arriving r) {arm : model.TransitionHandler} {body : Body Rows}
+theorem comes (listed : Listed r.image r.values.identity) {arm : model.TransitionHandler} {body : Body Rows}
     (run : InRun r.d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows} {a : Raw}
     (there : r.During x s) (pending : project r.values.marks a ∈ s.pending) (kindA : a.kind = .PacketArrival) :
     ∃ e, Comes x r.brings r.values.marks r.course a e := by
@@ -88,7 +81,9 @@ theorem Arriving.comes (o : Arriving r) {arm : model.TransitionHandler} {body : 
   · cases is
   · rename_i alive
     cases is
-    obtain ⟨data, first, _⟩ := o.begins there pending kindA stored
+    obtain ⟨data, first⟩ := run.begins there _ pending (congrArg kind kindA)
+    replace data : (r.image.packetIdentity a.payload.val).kind = .data := data
+    rw [listed.packet (run.known there a.payload.val _ (by change (packets x _).map _ = _; rw [stored]; rfl))] at data
     refine ⟨e, stored, ?_, by simpa using alive, data, bit.symm, first⟩
     change (r.values.content a.payload.val a.target.val).map _ = _
     rw [show r.values.content a.payload.val a.target.val = _ from fixed]
@@ -100,7 +95,7 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
     Proves m choice .HostPacketArrival (Queues r.image (Injects r.brings r.values.marks r.values.carried)) := by
   refine .of_arm (Queues.protocol m.ids m.oracle) (arrival_lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
-  have comes := fun {x s} {a : Raw} => o.comes run (x := x) (s := s) (a := a)
+  have comes := fun {x s} {a : Raw} => comes listed run (x := x) (s := s) (a := a)
   have facts : r.facts = reads false r.net r.fits payloads := by unfold Setting.facts; rw [o.plain.spray]
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)

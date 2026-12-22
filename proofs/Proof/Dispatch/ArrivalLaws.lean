@@ -113,9 +113,9 @@ theorem plain_once {HPCC : Bool} {sent : Sent}
   exact ⟨rfl, rfl⟩
 
 /-- **The state and the event fix the step of plain feedback.** -/
-theorem feedback_once {sent : Sent}
-    {k input a plan plan' timer timer'} (one : feedbackReplies sent k input a plan timer)
-    (two : feedbackReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
+theorem feedback_once {HPCC : Bool} {sent : Sent}
+    {k input a plan plan' timer timer'} (one : feedbackReplies HPCC sent k input a plan timer)
+    (two : feedbackReplies HPCC sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
   | host =>

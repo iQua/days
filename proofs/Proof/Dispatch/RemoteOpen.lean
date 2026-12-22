@@ -16,7 +16,7 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {selected : Into.Selecte
 
 /-- The step of the arm in this run. -/
 noncomputable def Setting.replies (r : Setting HeapT M A Y) (rest : Replies (Role HostArm.Kept)) : Replies (Role HostArm.Kept) :=
-  hostReplies r.HPCC r.values.content rest
+  hostReplies r.HPCC r.values.content r.values.carried rest
 
 /-- **What `host_remote_arrival` still needs.** `plain` says for which runs the arm is proved. -/
 structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) : Prop where
@@ -37,6 +37,9 @@ structure Remote (m : Machine r selected) (rest : Replies (Role HostArm.Kept)) :
   bare : ∀ {x s}, r.During x s → ∀ b ∈ s.pending, Arrives b → ∀ {e header nack}, packets x b.payload = some e →
     Says e.descriptor.kind header nack → ∀ n ∈ r.image.nodes, n.id = b.target →
       ∀ {h}, (states x.hosts)[n.stateSlot]? = some h → Bare h.roce_selective e.descriptor.flow
+  /-- The timer of a selective pair runs while data is in flight. -/
+  timed : ∀ {x s}, r.During x s → ∀ h ∈ states x.hosts, ∀ g ∈ h.generators.val, ∀ q w back, g.kind = .Roce q →
+    scalar.selective.find_sender_mut h.roce_selective g.flow = ok (some w, back) → Timed q w
   /-- A new packet has a size that the validator's channel check covers. -/
   sized : ∀ {x y s n a old out}, r.During x s →
     Call r.d r.image r.values.marks r.facts.timers x y s n .HostRemoteArrival a old out →
@@ -67,7 +70,7 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have fits : Fits r.image r.net r.During := ⟨given.arenas, o.tokens, o.hpcc_tokens, OneSender.lone given.one, o.unstaged⟩
-  have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content .host input a plan timer →
+  have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →
       r.replies rest .host input a plan timer := fun i _ _ _ _ does => .inl ⟨i, does⟩
   have each : ∀ i : Kind, HandlesCase m.buffer r.image (Answers r.image (r.replies rest)) r.values.marks .HostRemoteArrival
       (i.case r.HPCC) := by
@@ -93,6 +96,23 @@ theorem remote_arrival {m : Machine r selected} {choice : Choice Rows} {rest : R
     | roceFeedback =>
       exact roce_feedback m.owned m.ids m.distinct o.calls (includes .roceFeedback) once listed o.armed run fits o.bounded o.bare
         m.buffer rfl rfl
+    | selectiveData =>
+      exact selective_data m.owned m.ids m.distinct o.calls listed returns o.sized (includes .selectiveData) run fits m.buffer rfl rfl
+    | selectiveFeedback =>
+      exact selective_feedback m.owned m.ids m.distinct o.calls (includes .selectiveFeedback) once listed o.armed o.timed run fits
+        m.buffer rfl rfl
+    | hpccData =>
+      intro this ⟨on, case⟩
+      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
+      rw [on] at calls
+      exact hpcc_data m.owned m.ids m.distinct calls o.bounded listed returns o.sized
+        (fun does => includes .hpccData ⟨on, does⟩) run fits m.buffer rfl rfl this case
+    | hpccFeedback =>
+      intro this ⟨on, case⟩
+      have calls : Routes r.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := o.calls
+      rw [on] at calls
+      exact hpcc_feedback m.owned m.ids m.distinct calls (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
+        run fits o.bounded m.buffer rfl rfl this case
   intro x shown before n h a old children slot
   exact arrivals o.calls m.buffer each (o.left run)
 

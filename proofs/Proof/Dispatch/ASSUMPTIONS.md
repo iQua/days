@@ -725,7 +725,8 @@ handler bodies remains open.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
    step of the whole arm: the packet and the state of the host choose its
    kind, so the step is a function (`hostReplies_once`). `arrivals` makes the
-   arm from the cases, today without those of HPCC and of selective repeat. Its parameter `rest` is the step of the packets that
+   arm from the twelve cases. The two kinds of HPCC have a step only in a run
+   with HPCC. The parameter `rest` is the step of the packets that
    have no case yet, and `Leftover` is their case.
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
@@ -741,6 +742,9 @@ handler bodies remains open.
    - *Plain feedback* (`plain_feedback`,
      [FeedbackArrival.lean](FeedbackArrival.lean)): the source of the flow
      counts it. If the host has no source of the flow, the host counts it.
+     The case also covers feedback that has no branch in the run (`Tallied`):
+     Swift feedback, HPCC feedback in a run without HPCC, and selective
+     feedback at a host without selective records.
    - *CNPs* (`cnp_arrival`, same file): the DCQCN source of the flow reacts with
      `dcqcn::feedback`. `cnp_spec` in `ArrivalLaws.lean` says that this is
      the reaction of the DCQCN specification, for an admitted source.
@@ -842,7 +846,8 @@ handler bodies remains open.
      timer if and only if data is in flight, and its timeout is not 0. This
      is a part of `SenderInv`, the invariant of the specification
      (`Timed.of`). It belongs into `Counted`, and the arms that write the
-     record have to keep it.
+     record have to keep it. Until then `Remote` in
+     [RemoteOpen.lean](RemoteOpen.lean) has it as a field.
    - `selective_data_spec` needs a valid receiver (`ReceiverInv`), and
      `selective_ack_spec` and `selective_nack_spec` need a valid pair
      (`InDomain`). The run does not supply these yet.
@@ -1003,9 +1008,11 @@ handler bodies remains open.
      routes, and that each sender is at the source of its flow
      (`validate.rs` refuses other images). From it follow the wiring of the
      links, where data of a flow starts, and where an answer starts.
-   - *Arriving packets:* `Arriving` says that a pending arrival at a source
-     is data at the first LP of its course, and that a new packet has a size
-     that `fits`.
+   - *Arriving packets:* `Arriving` says that a new packet has a size
+     that `fits`. That a pending arrival at a source is data at the first LP
+     of its course comes from the run (`InRun.begins`).
+   - *Tokens:* the run starts with the token of each queue pair
+     (`Timing.tokens`). That it stays comes from the run (`InRun.tokens`).
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the
