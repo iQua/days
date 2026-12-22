@@ -1,3 +1,4 @@
+import Proof.Dispatch.Stamps
 import Proof.Dispatch.Ways
 
 /-! # The WFQ clocks at the start of a run
@@ -6,7 +7,8 @@ import Proof.Dispatch.Ways
 image, and `Imports.ticking` proves `Ticking` from it: each switch LP starts with a valid
 clock that counts exactly the packets of the LP, and no clock is ahead of a pending event.
 
-The text of `validate_wfq_state` is not extracted. -/
+`Stamped` ([Stamps.lean](Stamps.lean)) is about the returns of `validate::wfq`. That
+`validate_scheduler_state` makes these calls for each port is not extracted. -/
 
 namespace DispatchProof.Start
 
@@ -20,20 +22,40 @@ variable {im : Image} {via : Wiring.Choices} {bits : SentBits} {c : Caches}
 /-- The packets of a switch queue: those that wait, then the one in service. -/
 def portPackets (q : image.SwitchQueueState) : List event.PayloadId := q.queue.contents ++ q.in_service.toList
 
-/-- **What the validator checks of a WFQ port.** The clock is valid and not ahead of a
-    pending event. Each packet of the port has a finish tag, and the clock counts each once
-    in the class of its flow. The waiting packets are in the order of their tags. -/
+/-- **What the validator checks of the WFQ ports.** Each satisfies `Stamped`, where `flow` reads the
+    flow of a packet of the image, and no clock is ahead of a pending event. -/
 structure Paced (im : Image) : Prop where
-  valid : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w → WfqProof.Valid w
-  tagged : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
-    ∀ p ∈ portPackets q, WfqProof.Bound Library.tag w.packet_finish_times p.val
-  counted : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
-    ∀ ds : List Packet, ds.map (·.id) = portPackets q → (∀ d ∈ ds, d ∈ im.initial_packets.val) →
-      ∀ k < w.weights.val.length, (WfqProof.clock w).activePackets.getD k 0 = ds.countP fun d => WfqProof.classId w d = k
+  stamped : ∃ flow : event.PayloadId → event.FlowId, (∀ d ∈ im.initial_packets.val, flow d.id = d.flow) ∧
+    ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+      Stamped w q.queue.contents q.in_service.toList flow
   behind : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
     ∀ e ∈ im.initial_events.val, w.last_updated_ns.val ≤ e.key.time_ns.val
-  ordered : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
-    WfqSpec.Ordered (WfqProof.tags Library.tag w.packet_finish_times) (q.queue.contents.map UScalar.val)
+
+theorem Paced.valid (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    WfqProof.Valid w := fun s ms q mq w is => by
+  obtain ⟨_, _, stamped⟩ := paced.stamped
+  exact (stamped s ms q mq w is).valid
+
+/-- Each packet of the port has a finish tag. -/
+theorem Paced.tagged (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    ∀ p ∈ portPackets q, WfqProof.Bound Library.tag w.packet_finish_times p.val := fun s ms q mq w is _ mem => by
+  obtain ⟨_, _, stamped⟩ := paced.stamped
+  exact (stamped s ms q mq w is).bound mem
+
+/-- The clock counts each packet of the port once, in the class of its flow. -/
+theorem Paced.counted (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    ∀ ds : List Packet, ds.map (·.id) = portPackets q → (∀ d ∈ ds, d ∈ im.initial_packets.val) →
+      ∀ k < w.weights.val.length, (WfqProof.clock w).activePackets.getD k 0 = ds.countP fun d => WfqProof.classId w d = k :=
+  fun s ms q mq w is _ ids known k inside => by
+    obtain ⟨_, flows, stamped⟩ := paced.stamped
+    exact (stamped s ms q mq w is).counted ids (fun d mem => flows d (known d mem)) k inside
+
+/-- The packets wait in the order of their finish tags. -/
+theorem Paced.ordered (paced : Paced im) : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ w, q.scheduler = .WeightedFairQueue w →
+    WfqSpec.Ordered (WfqProof.tags Library.tag w.packet_finish_times) (q.queue.contents.map UScalar.val) :=
+  fun s ms q mq w is => by
+    obtain ⟨_, _, stamped⟩ := paced.stamped
+    exact (stamped s ms q mq w is).ordered
 
 /-- What an LP of the image sees of packets that the image stores. -/
 theorem seen_packets : ∀ {ids : List event.PayloadId}, (∀ p ∈ ids, ∃ q ∈ imported im, q.id = p) →

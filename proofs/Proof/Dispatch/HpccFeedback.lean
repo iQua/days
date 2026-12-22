@@ -84,12 +84,20 @@ structure HpccReaction where
   sender : hpcc.HpccGenerator
   pfc : Option image.HostPfcState
   timers : scalar.hpcc.FeedbackTimers
+  ended : Option (U64 × U64 × U64)
 
 /-- The pair waits for a paused class: it has data left, its pacer rests, and it was not
     stopped. -/
 def parks (g : image.FlowGeneratorState) (q : hpcc.HpccGenerator) : Bool :=
   !q.pacer_armed && (match g.next_emission.status with | .Stopped => false | _ => true) &&
     decide (q.next_psn < q.pacer.total_bytes) && decide (q.snd_una < q.pacer.total_bytes)
+
+/-- The acknowledgment that ends an HPCC pair. The size of its packet counts the bytes of its INT record. -/
+def hpccEnded (header : image.RoceAckHeader) (before : U64) (q : hpcc.HpccGenerator) : Option (U64 × U64 × U64) :=
+  if before.val < q.pacer.total_bytes.val ∧ q.pacer.total_bytes.val ≤ q.snd_una.val then
+    (U64.checked_add (core.convert.num.FromU64U32.from header.acknowledged_bytes) q.int_wire_bytes).map
+      fun bytes => (header.acknowledgment, header.echoed_sent_time_ns, bytes)
+  else none
 
 /-- **The reaction of one HPCC pair to its feedback**, with the INT record `hops` that the
     feedback brought. -/
@@ -103,7 +111,8 @@ def HpccReacts (node : event.NodeId) (net : image.SimulationImage) (packet : ima
     scalar.host.hpcc_history pfc packet.flow = ok (some history, back) ∧
     scalar.hpcc.feedback g1 q history (alloc.vec.Vec.deref links) (alloc.vec.Vec.deref hops) packet header nack a.key.time_ns
       net.stop_time_ns = ok (.Ok out.timers, out.generator, out.sender, history') ∧
-    scalar.host.unpark (back (some history')) (!parks out.generator out.sender) flow.priority position = ok out.pfc
+    scalar.host.unpark (back (some history')) (!parks out.generator out.sender) flow.priority position = ok out.pfc ∧
+    out.ended = hpccEnded header out.timers.snd_una_before out.sender
 
 /-! ## What the pair keeps -/
 
@@ -369,7 +378,7 @@ theorem HpccReacted.swap {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGene
 
 /-! ## The shipped handler -/
 
-/-- **What one successful call does to the run.** `hops` is the record that the feedback
+/-- **What one successful call does to the run**, without its last part (`AfterPair`). `hops` is the record that the feedback
     brought, and `out` is the pair's reaction. -/
 structure HpccFeeds (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor)
     (header : image.RoceAckHeader) (nack : Bool) (blank children : Children) (s s' : image.HostState)
@@ -445,7 +454,10 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
           generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }) ∧
       scalar.qp.timers node.id a out.sender.pacing_timer_payload out.timers.tick_ns out.timers.timer_ns
         s.next_origin_seq blank = ok (.Ok (), cursor, children) ∧
-      settled.token = out.sender.pacing_timer_payload ∧ settled.superseded_ns = out.timers.superseded_ns := by
+      settled.token = out.sender.pacing_timer_payload ∧ settled.superseded_ns = out.timers.superseded_ns ∧
+      out.ended = (if settled.completed then
+        (U64.checked_add (core.convert.num.FromU64U32.from header.acknowledged_bytes) bytes).map fun bytes =>
+          (header.acknowledgment, header.echoed_sent_time_ns, bytes) else none) := by
   unfold scalar.host.TransitionState.hpcc_feedback at run
   obtain ⟨r, look, run⟩ := bound run
   cases r with
@@ -518,25 +530,27 @@ theorem hpcc_reacted {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packe
     obtain ⟨hs, put, index, state⟩ := L.back { SourceTick.view s g x.packets with
       generator := g2', pfc := pfc
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
-    refine ⟨s, i, g, position, record.hops, cursor, ⟨g2', q', pfc, timers⟩, L.state, L.index, L.first,
-      L.generator, mine, ⟨flow, links, q, g1, history, restore', history2, look, wires, kind, note, find', react, unpark'⟩,
+    refine ⟨s, i, g, position, record.hops, cursor, ⟨g2', q', pfc, timers, hpccEnded header timers.snd_una_before q'⟩, L.state, L.index, L.first,
+      L.generator, mine, ⟨flow, links, q, g1, history, restore', history2, look, wires, kind, note, find', react, unpark', rfl⟩,
       fun p other => ?_, ?_⟩
     · dsimp only
       rw [records, (restored history2).2]; exact others p other
-    split at run <;>
-      (cases same run
-       exact ⟨⟨hs, put, index, state⟩, sent, rfl, rfl⟩)
+    split at run <;> rename_i less <;> cases same run <;> refine ⟨⟨hs, put, index, state⟩, sent, rfl, rfl, ?_⟩
+    · have less : timers.snd_una_before.val < q'.pacer.total_bytes.val := less
+      simp only [hpccEnded, less, true_and, decide_eq_true_eq]; rfl
+    · have less : ¬timers.snd_una_before.val < q'.pacer.total_bytes.val := less
+      simp [hpccEnded, less]
   all_goals cases same run
 
 /-- **`host_hpcc_feedback_arrival` on the shipped code.** -/
 theorem hpcc_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
     {header : image.RoceAckHeader} {nack : Bool} {blank children : Children} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
     (run : scalar.host.TransitionState.host_hpcc_feedback_arrival x node a packet header nack blank =
       ok (.Ok (), y, children)) :
-    ∃ s s' i g position hops cursor out,
-      HpccFeeds x y node a packet header nack blank children s s' i g position hops cursor out := by
+    ∃ x1 mid s s' i g position hops cursor out,
+      HpccFeeds x x1 node a packet header nack blank mid s s' i g position hops cursor out ∧
+      AfterPair false x1 y node a packet out.ended mid children := by
   unfold scalar.host.TransitionState.host_hpcc_feedback_arrival at run
   obtain ⟨⟨r, x1⟩, ends, run⟩ := bound run
   cases r with
@@ -558,14 +572,20 @@ theorem hpcc_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
   obtain ⟨outcome, bytes⟩ := outcome
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨s, i, g, position, hops, cursor, out, host, index, first, generator, brings, reacts, records,
-    ⟨hs, rfl, kept, state⟩, sent, token, released⟩ := hpcc_reacted (node1.trans whole) feed
+    ⟨hs, rfl, kept, state⟩, sent, token, released, over⟩ := hpcc_reacted (node1.trans whole) feed
   obtain ⟨x3, supersede, run⟩ := bound run
   obtain ⟨ts, rfl, asked⟩ := superseded supersede
   rw [token, released] at asked
-  -- The completion of a pair that is no stage changes only the shape of the host store.
-  have last : children = kids ∧ ∃ hs', y = { x1 with hosts := hs', superseded_timers := ts } ∧ states hs' = states hs ∧
-      layout hs' = layout hs := by
-    split at run
+  refine ⟨{ x1 with hosts := hs, superseded_timers := ts }, kids, s,
+    { s with generators := s.generators.set position out.generator, pfc := out.pfc, next_origin_seq := cursor }, i, g, position,
+    hops, cursor, out, ?_, ?_⟩
+  · rw [hosts1] at host index state kept
+    rw [image1] at reacts
+    exact ⟨host, index, first, generator, brings, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1,
+      flag1, store', drop, paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+  · rw [over]
+    cases done : outcome.completed <;> simp only [done, Bool.false_eq_true, ite_true, ite_false] at run ⊢
+    · cases same run; exact ⟨rfl, rfl⟩
     · simp only [lift, bind_ok] at run
       cases sum : U64.checked_add (core.convert.num.FromU64U32.from header.acknowledged_bytes) bytes with
       | none => rw [sum] at run; cases same run
@@ -578,22 +598,6 @@ theorem hpcc_fed {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : 
       | Err e => simp at run
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-      obtain ⟨rfl, hs', rfl, states', indices'⟩ := complete_unstaged
-        (x := { x1 with hosts := hs, superseded_timers := ts })
-        (node1.trans whole) (fun t at' => by
-        have at' : (states hs)[node.state_slot.val]? = some t := at'
-        rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at'
-        cases at'
-        exact unstaged s (hosts1 ▸ host)) complete
-      obtain ⟨rfl, rfl⟩ := no_cause blank' run
-      exact ⟨rfl, hs', rfl, states', indices'⟩
-    · cases same run
-      exact ⟨rfl, hs, rfl, rfl, rfl⟩
-  obtain ⟨rfl, hs', rfl, states', indices'⟩ := last
-  rw [hosts1] at host index state kept
-  rw [image1] at reacts
-  exact ⟨s, _, i, g, position, hops, cursor, out, host, index, first, generator, brings, reacts, records, rfl,
-    states'.trans state, indices'.trans kept, switches1, node1, image1, ledger1, flag1, store', drop,
-    paths.around rfl rfl rfl rfl rfl, sent, by rw [← timers1]; exact asked⟩
+      exact ⟨causes, x4, causes', blank', complete, run⟩
 
 end DispatchProof.HostArm

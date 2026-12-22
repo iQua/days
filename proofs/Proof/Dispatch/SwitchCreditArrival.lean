@@ -7,9 +7,10 @@ namespace DispatchProof.SwitchArrive
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchReady
 open HostArm (Calm kindOf linkOf flowOf)
+open scoped HostArm
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-  {hosts : Rust → List (Row H)} {good : Kept → Prop}
+  {good : Kept → Prop}
   {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -17,11 +18,11 @@ variable {image : SimulationImage (family (Role H))} {course : Course} {fits : S
 set_option maxHeartbeats 1600000 in
 /-- **An arrival at a port with credits does what `creditedArrival` says**: at FIFO, strict
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
-theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.id = a.target)
-    (F : Facing hosts good fix x a node.state_slot.val R e) (port : Funded image x.image R.rest)
+theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+    (F : Facing good fix x a node.state_slot.val R e) (port : Funded image x.image R.rest)
     (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent hosts (Funded image x.image) x y
+    ∃ N l seq, Touched image course fits fix.sent (Funded image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
       creditedArrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq = some l := by
   unfold scalar.switch.TransitionState.queued_arrival at run
@@ -48,10 +49,10 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
       q.tx_ready_pending := by simp [row, lone]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
-  obtain ⟨c, which, _⟩ := port.1 _ queues
+  obtain ⟨c, which, told, _⟩ := port.1 _ queues
   have adm : QueueRole.Admitted q.drop_mark := show QueueRole.Admitted (erase q).drop_mark from port.2 _ queues
   replace which : q.pfc = some (.Credit c) := by
-    have which : unrecorded q.pfc = some (.Credit c) := which
+    have which : unrecorded q.pfc = some (.Credit c) := only_credit which told
     rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp [h, unrecorded] at which ⊢ <;> exact which
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
@@ -220,10 +221,11 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have ordersY : y.switch_pfc_orders = x.switch_pfc_orders := by rw [yEq]
     have netY : y.image = x.image := by rw [yEq]
-    have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
+    have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [queues2]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-      (fun k => by simp only [queues2, lone, List.head?_cons, Option.bind_some, which, recordsOf])
+      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [queues2, lone, List.head?_cons, Option.bind_some, which, recordsOf]
     have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (orders' := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := s2)
       lone queues2 busyJ (by rw [which]; rfl) rfl (by rw [shape2]; exact physical) (by rw [shape2]; exact departed)
@@ -239,8 +241,8 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
         rest := rest1, wake := q.tx_ready_pending || next.isSome, place := some i, seen := mine
         mark := decide (act = .mark), rows := next.toList.map fun id => Host.wake { a with payload := id } s.next_origin_seq },
       s.next_origin_seq,
-      { old := M.old, own := new, single := M.single, hosts := M.hosts, segments := M.segments, timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (M.records n p)
+      { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
+        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -328,10 +330,11 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have ordersY : y.switch_pfc_orders = x.switch_pfc_orders := by rw [yEq]
     have netY : y.image = x.image := by rw [yEq]
-    have M := moved_of (sentBits := fix.sent) (hosts := hosts) read statesY (by rw [bytesY]; exact bytesO)
+    have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [queues']; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-      (fun k => by simp only [queues', lone])
+      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [queues', lone]
     have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (orders' := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := s')
       lone queues' rfl (by rw [which]; rfl) (by rw [which]; rfl) physical departed
@@ -352,8 +355,8 @@ theorem credited_touched (real : Real (storage fix.sent hosts) x) (owner : node.
       arrived := s'.arrived_packets, dropped := s'.dropped_packets }
     refine ⟨_, {
         rest := rest1, wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
-      { old := M.old, own := new, single := M.single, hosts := M.hosts, segments := M.segments, timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (M.records n p)
+      { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
+        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨s.next_origin_seq, .nil ..⟩

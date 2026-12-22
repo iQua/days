@@ -109,6 +109,11 @@ mutate timers-taken executor/src/scalar.rs Into.take \
 mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
   '                self.dispatch_host_pacing_timer::<HPCC, SPRAY>(node, parent, children)' \
   '                self.dispatch_host_pacing_timer::<HPCC, false>(node, parent, children)' ''
+# Each call of the dispatcher starts from an empty buffer.
+mutate children-kept executor/src/scalar.rs Routed.enters \
+  '        children.clear();' '' ''
+mutate timers-kept executor/src/scalar.rs Routed.takes \
+  '        timers.clear();' '' ''
 # A Go-back-N timeout acts on an armed timer only.
 mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
   '        if !qp::live_timeout(generator, &roce, parent) {' \
@@ -140,6 +145,17 @@ mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
   '                fill: false,' '                fill: true,' ''
+# A pending input is data, and it stands at the source of its flow.
+mutate pending-input executor/src/validate/senders.rs SenderChecks.input \
+  '    packet.kind.is_data() && target == source' \
+  '    packet.kind.is_data() || target == source' ''
+# A host has not yet issued the id that its counter names.
+mutate issued-id executor/src/validate/senders.rs SenderChecks.allocated \
+  'offset / nodes < next,' 'offset / nodes <= next,' ''
+# The packets of a WFQ port wait in the order of their finish tags.
+mutate tag-order executor/src/validate/wfq.rs Stamps.Stamped.ordered \
+  '        Some(previous) => !A::less(finish, previous),' \
+  '        Some(previous) => !A::less(previous, finish),' ''
 # A DCTCP sender sees the CE echo. (A sender without DCTCP never reads it, so
 # dropping `DCTCP &` would change nothing.)
 mutate tcp-ack-echo executor/src/scalar/host.rs TcpAck.credited \
@@ -186,7 +202,7 @@ mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_fed \
         if !settled.completed {' \
   'Tactic `rewrite` failed'
 # The timer that a selective ACK replaces is withdrawn.
-mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.unmarked \
+mutate selective-timer executor/src/scalar/host.rs SelectiveArrival.echo_settled \
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
   '        self.supersede(node.id, token, None);' \
   'Tactic `rewrite` failed'
@@ -244,3 +260,58 @@ mutate selective-wake executor/src/scalar/host.rs SelectiveData.selective_data_d
                 state.tx_ready_pending,
                 full,' \
   'Tactic `rewrite` failed'
+# A stage counts the new bytes of a segment, not its length: a repeated segment has none.
+mutate roce-stage-bytes executor/src/scalar/host.rs RoceData.roce_data_does \
+  '                    advance: arrival.advance,' \
+  '                    advance: packet.size_bytes,' \
+  'Application type mismatch'
+mutate hpcc-stage-bytes executor/src/scalar/host.rs HpccData.hpcc_data_does \
+  '                    advance: step.advance,' \
+  '                    advance: u64::from(header.payload_bytes),' \
+  'Application type mismatch'
+mutate selective-stage-bytes executor/src/scalar/host.rs SelectiveData.selective_data_does \
+  '                    advance: arrival.outcome.frontier_advance,' \
+  '                    advance: packet.size_bytes,' \
+  'Application type mismatch'
+# The round trip of an ended pair has the ACK on its way back, not a second data packet.
+mutate pair-stage-size executor/src/scalar/host.rs StagePair.pair_ended \
+  'unloaded_round_trip_ns(network, ack.flow, data_bytes, ack.size_bytes)' \
+  'unloaded_round_trip_ns(network, ack.flow, data_bytes, data_bytes)' \
+  'Application type mismatch'
+# With one packet at a port with credits, the discipline does not choose.
+mutate switch-credit-single executor/src/scalar/switch.rs SwitchLent.lent_at \
+  '                queue::Waiting::count(&queue.queue) == 1' '                queue::Waiting::count(&queue.queue) == 2' ''
+# An idle port with a paused class does not wake for a packet of that class.
+mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
+  '                    sets: Some(&pfc.paused_by_controller),' '                    sets: None::<&[BTreeSet<NodeId>; 8]>,' ''
+# WFQ ranks a packet with the rate of the egress link.
+mutate switch-rank-rate executor/src/scalar/switch.rs SwitchArrive.place_joins \
+  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
+  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
+# The round robin state moves on when a packet leaves a port with credits.
+mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
+  '                queue.scheduler = updated;' '                let _ = updated;' ''
+# The packet of a compute interval leaves the store when the interval ends.
+mutate compute-token executor/src/scalar/host.rs StageDone.compute_ticked \
+  '        self.finish_compute(node, parent, flow, &mut causes)?;
+        self.mark_terminal(parent.payload)?;' \
+  '        self.finish_compute(node, parent, flow, &mut causes)?;
+        self.mark_terminal(crate::PayloadId(0))?;' 'unsolved goals'
+# A stage message goes to the target of its flow.
+mutate message-target executor/src/scalar/host.rs StageDone.notify_ticked \
+  '        let child = stage::delivery(parent, target, lane_ns)?;' \
+  '        let child = stage::delivery(parent, node.id, lane_ns)?;' 'Application type mismatch'
+# A DCQCN source that has more to send arms its next tick.
+mutate dcqcn-next executor/src/scalar/host.rs SourceHost.dcqcn_hosted \
+  '            record,
+        )?
+        else {
+            return Ok(None);
+        };
+        let next = pacing_tick(node.id, tick.next);' \
+  '            record,
+        )?
+        else {
+            return Ok(None);
+        };
+        let next = pacing_tick(node.id, None);' 'Application type mismatch'

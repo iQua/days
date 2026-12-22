@@ -127,6 +127,10 @@ def alloc.vec.Vec.into_boxed_slice (A : Type u) (v : alloc.vec.Vec T) : Result (
 def alloc.vec.Vec.Insts.CoreDefaultDefault.default (T : Type v) : Result (alloc.vec.Vec T) :=
   ok (alloc.vec.Vec.new T)
 
+/-- `clear` drops the elements. A model has no capacity to keep. -/
+def alloc.vec.Vec.clear (A : Type v) (_ : alloc.vec.Vec T) : Result (alloc.vec.Vec T) :=
+  ok (alloc.vec.Vec.new T)
+
 /-- `append` moves every element of the second vector to the end of the first. -/
 def alloc.vec.Vec.append (A : Type v) (v w : alloc.vec.Vec T) :
     Result (alloc.vec.Vec T × alloc.vec.Vec T) := do

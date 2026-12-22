@@ -420,18 +420,18 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored']; rfl)
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, frame, kindOf]
-  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false)
+  refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
     (ops := restartOps a.target a.key.time_ns ready timers) (rows := rows) (req := none) (timer := none)
     owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := s') ⟨F.host, F.hosts, F.slots, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, F.ends, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, F.ends, by simp, rfl⟩, by rw [F.row]; rfl, .of F.net F.spray, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty F.batch F.wires ?_
     (R.renewed (by rw [F.row]) (by rw [F.row]; rfl) (by rw [F.row])) trivial (by rw [F.timers']; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp)
     (fun m _ p => .inl (held_host F.host F.hosts F.switches.1 fun _ _ => by rw [records'])) ?_
   · intro row inside
     obtain ⟨target, plain, kind'⟩ := F.rings row inside
-    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, ?_⟩⟩
+    refine ⟨target, plain, kind'.imp id fun ⟨timer, t, mem', payload⟩ => .inl ⟨timer, .inl ?_⟩⟩
     obtain ⟨g, sender, token⟩ := R.tokens t mem'
     exact payload ▸ tokens.here still (List.mem_of_getElem? F.host) sender token
   · intro R' N l new
