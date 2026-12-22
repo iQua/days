@@ -1488,14 +1488,6 @@ impl fmt::Debug for RoceGenerator {
     }
 }
 
-/// Fixed-width result of routing an ordinary feedback packet into a source generator.
-#[repr(C, u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GeneratorFeedbackAction {
-    None,
-    Emit { flow: FlowId, size_bytes: u64 },
-}
-
 /// Mutable generator state owned exclusively by the source host LP.
 #[repr(C)]
 #[derive(Clone, Copy, Eq, PartialEq)]

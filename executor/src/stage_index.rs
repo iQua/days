@@ -361,7 +361,7 @@ impl HostStageIndex {
     ///
     /// A host without stage views has no stage record, so nothing it refreshes is releasable.
     pub(crate) fn refresh_releasable(&mut self, position: usize, stage: Option<CollectiveStage>) {
-        match self.stage_views.as_deref_mut() {
+        match &mut self.stage_views {
             Some(views) => views.releasable.refresh(position, stage),
             None => debug_assert!(
                 !releasable(stage),
@@ -457,6 +457,12 @@ impl<'a, T> ProbedTable<'a, T> {
             #[cfg(feature = "planner-test-hooks")]
             reads,
         }
+    }
+
+    /// One entry selected by its index, for the rest of the view's borrow.
+    #[inline(always)]
+    pub(crate) fn into_item(self, position: usize) -> &'a mut T {
+        &mut self.items[position]
     }
 
     /// Replace one entry selected by its index, without a table scan.

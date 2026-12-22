@@ -31,11 +31,10 @@ use crate::fel::{
 use crate::packet_store::{PacketStore, Resident};
 use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe, stage_at};
 use crate::{
-    Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorFeedbackAction,
-    GeneratorStatus, GeneratorTermination, HostState, LinkId, NodeDescriptor, NodeId, NodeKind,
-    PacketDescriptor, PacketKind, PayloadId, SchedulerKind, SimulationImage, SwitchState,
-    TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpReceiveRange, TcpTimerState, TimeError,
-    TransitionHandler, event_phase, resolve_transition,
+    Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus, GeneratorTermination,
+    HostState, LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
+    SchedulerKind, SimulationImage, SwitchState, TcpAckHeader, TcpCongestionControl, TcpDataHeader,
+    TcpReceiveRange, TcpTimerState, TimeError, TransitionHandler, event_phase, resolve_transition,
 };
 
 /// Outcome of one remote packet arrival at a switch queue or sink host.
@@ -609,10 +608,9 @@ impl PendingCauses {
             self.by_flow.sort_unstable();
             self.sorted = true;
         }
-        let start = self.by_flow.partition_point(|(key, _)| *key < flow);
+        let mut at = first_cause(&self.by_flow, flow);
         let by_flow = &self.by_flow;
-        let mut at = start;
-        let (cause, examined) = stage::take(&mut self.causes, flow, || {
+        let (cause, examined) = stage::take(&mut self.causes, flow, move || {
             if at == by_flow.len() {
                 return None;
             }
@@ -635,6 +633,21 @@ impl PendingCauses {
         *cursor += 1;
         cause
     }
+}
+
+/// The first entry of `flow` or of a later flow in a list sorted by flow.
+fn first_cause(by_flow: &[(FlowId, usize)], flow: FlowId) -> usize {
+    let mut low = 0;
+    let mut high = by_flow.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if by_flow[middle].0.0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 /// Marks every stage whose local predecessor is `completed` as locally complete.
@@ -667,6 +680,8 @@ fn complete_local_successors(
 }
 
 /// A stage after one of its local predecessors completed, or `None` if that changes nothing.
+// The library model has no `?` for `Option`, and a closure cannot return the stage it borrows.
+#[allow(clippy::question_mark, clippy::manual_map)]
 #[inline(always)]
 fn complete_stage(
     stage: Option<crate::CollectiveStage>,
@@ -674,9 +689,13 @@ fn complete_stage(
     completed: FlowId,
     completion: CompletionSignal,
 ) -> Option<(PendingCollectiveProgress, crate::CollectiveStage)> {
-    let mut stage = stage?;
-    let cause = stage::complete(&mut stage.dependencies, flow, completed, completion)?;
-    Some((cause, stage))
+    let Some(mut stage) = stage else {
+        return None;
+    };
+    match stage::complete(&mut stage.dependencies, flow, completed, completion) {
+        Some(cause) => Some((cause, stage)),
+        None => None,
+    }
 }
 
 /// How delivery of an inbound predecessor's bytes was observed at this host.
@@ -2992,8 +3011,13 @@ impl<'image> TransitionState<'image> {
         node_descriptor(&self.image.nodes, id)
     }
 
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     fn host_state_mut(&mut self, node: NodeDescriptor) -> Result<&mut HostState, ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
         match self.hosts.entry_mut(state_slot) {
             Some((state, _)) => Ok(state),
             None => Err(ExecutionError::InvalidStateSlot {
@@ -3114,12 +3138,17 @@ impl<'image> TransitionState<'image> {
     ///
     /// Fails exactly where `host_state_mut` fails: the indices are built one per host state. Always
     /// inlined, so the view is taken apart at each call site into the field accesses it names.
+    // The library model of `?` drops the borrow that this function returns.
+    #[allow(clippy::question_mark)]
     #[inline(always)]
     fn host_parts_mut(
         &mut self,
         node: NodeDescriptor,
     ) -> Result<(HostView<'_>, &mut HostStageIndex), ExecutionError> {
-        let state_slot = self.local_state_slot(node)?;
+        let state_slot = match self.local_state_slot(node) {
+            Ok(slot) => slot,
+            Err(error) => return Err(error),
+        };
         let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
             return Err(ExecutionError::InvalidStateSlot {
                 node: node.id,
@@ -4668,15 +4697,15 @@ fn restart_roce_pacer(
 /// once, a lower bound on the time from the data's send to the ACK's arrival. Read from the image
 /// in place (no executor borrow, no route copy).
 fn unloaded_round_trip_ns(
-    image: &SimulationImage,
+    network: &SimulationImage,
     flow: FlowId,
     data_bytes: u64,
     ack_bytes: u64,
 ) -> Result<u64, ExecutionError> {
-    let descriptor = indexed_lookup(&image.flows, flow.0, |candidate| candidate.id == flow)
+    let descriptor = indexed_lookup(&network.flows, flow.0, |candidate| candidate.id == flow)
         .ok_or(ExecutionError::UnknownFlow(flow))?;
-    let there = route_delay_ns(image, flow, &descriptor.route, data_bytes)?;
-    let back = route_delay_ns(image, flow, &descriptor.reverse_route, ack_bytes)?;
+    let there = route_delay_ns(network, flow, &descriptor.route, data_bytes)?;
+    let back = route_delay_ns(network, flow, &descriptor.reverse_route, ack_bytes)?;
     there
         .checked_add(back)
         .ok_or(ExecutionError::GeneratorTimeOverflow(flow))
@@ -4684,7 +4713,7 @@ fn unloaded_round_trip_ns(
 
 /// The delay of `bytes` over every link of a route in turn, with nothing else on them.
 fn route_delay_ns(
-    image: &SimulationImage,
+    network: &SimulationImage,
     flow: FlowId,
     links: &[LinkId],
     bytes: u64,
@@ -4694,7 +4723,7 @@ fn route_delay_ns(
     let mut i = 0;
     while i < links.len() {
         let id = links[i];
-        let Some(link) = indexed_lookup(&image.links, id.0, |link| link.id == id) else {
+        let Some(link) = indexed_lookup(&network.links, id.0, |link| link.id == id) else {
             return Err(ExecutionError::UnknownLink(id));
         };
         let Ok(delay) = link.delay_ns(bytes) else {
@@ -4874,6 +4903,16 @@ fn flow_class(
     ))
 }
 
+/// The priority class of a resident packet.
+fn resident_class(
+    network: &SimulationImage,
+    packets: &PacketStore<ResidentPacket>,
+    id: PayloadId,
+) -> Result<usize, ExecutionError> {
+    let packet = resident_packet(packets, id)?;
+    flow_class(network, packet.flow, packet.kind)
+}
+
 /// A flow's data priority, read from the image (no executor borrow).
 fn image_flow_priority(network: &SimulationImage, flow: FlowId) -> Result<u8, ExecutionError> {
     Ok(image_flow(network, flow)?.priority)
@@ -4929,20 +4968,65 @@ fn roce_sender_record(
 fn apply_generator_feedback(
     generator: &mut crate::FlowGeneratorState,
     node: NodeId,
-) -> Result<GeneratorFeedbackAction, ExecutionError> {
+) -> Result<(), ExecutionError> {
     generator.feedback.arrivals = generator
         .feedback
         .arrivals
         .checked_add(1)
         .ok_or(ExecutionError::CounterOverflow(node))?;
-    match generator.kind {
-        FlowGeneratorKind::Constant(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Tcp(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Rate(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Dcqcn(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Roce(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Swift(_) => Ok(GeneratorFeedbackAction::None),
-        FlowGeneratorKind::Hpcc(_) => Ok(GeneratorFeedbackAction::None),
+    Ok(())
+}
+
+/// Host state that belongs to one flow, in tables sorted by flow.
+trait OfFlow {
+    fn flow(&self) -> FlowId;
+}
+
+impl OfFlow for crate::RoceReceiverState {
+    #[inline(always)]
+    fn flow(&self) -> FlowId {
+        self.flow
+    }
+}
+
+impl OfFlow for crate::DcqcnReceiverState {
+    #[inline(always)]
+    fn flow(&self) -> FlowId {
+        self.flow
+    }
+}
+
+impl OfFlow for crate::RoceSelectiveSenderState {
+    #[inline(always)]
+    fn flow(&self) -> FlowId {
+        self.flow
+    }
+}
+
+impl OfFlow for crate::RoceSelectiveReceiverState {
+    #[inline(always)]
+    fn flow(&self) -> FlowId {
+        self.flow
+    }
+}
+
+/// The position of `flow` in a table that is sorted by flow.
+#[inline(always)]
+fn flow_position<T: OfFlow>(items: &[T], flow: FlowId) -> Option<usize> {
+    let mut low = 0;
+    let mut high = items.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if items[middle].flow().0 < flow.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if low < items.len() && items[low].flow() == flow {
+        Some(low)
+    } else {
+        None
     }
 }
 
