@@ -89,7 +89,8 @@ theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V 
       marked := fun r c => run.marked r c.whole.2, quiet := run.quiet, sent := fun r c => run.sent r c.whole.2
       hands := fun r c => run.hands r c.whole.2
       comes := run.comes, carries := run.carries, begins := run.begins
-      tokens := run.tokens, blank := run.blank, bare := run.bare, valid := run.valid, brings := fun r c => run.brings r c.whole.2
+      tokens := run.tokens, blank := run.blank, bare := run.bare, valid := run.valid, arrived := run.arrived
+      brings := fun r c => run.brings r c.whole.2
       next := fun r c call => run.next r c.whole.2 (into c.whole.1 call) }
 
 /-- **Two arms make one.** -/

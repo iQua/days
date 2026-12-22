@@ -308,7 +308,8 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         sends := fun c inside came => absurd came (packetless c inside).1
         carries := fun c inside books => by
           obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
-          exact absurd books.2 (not_deferred token) }
+          exact absurd books.2 (not_deferred token)
+        flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1 }
     rw [rest']
     refine ⟨stateN.range range, E.real real, ?_, ?_, on', ?_, issued', lining.step trivial,
       stays body (start.trans (congrFun sync.cursor id)) grown marked'

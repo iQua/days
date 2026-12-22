@@ -115,3 +115,56 @@ pub(super) fn route(masks: &mut [u8], flow: FlowId, priorities: u8) {
         masks[class] = 0;
     }
 }
+
+pub(super) enum ClassRefusal {
+    Empty,
+    Weight(usize),
+    Lengths,
+}
+
+/// Every class has a positive weight, a finish time and an active count.
+pub(super) fn classes<T, Q>(state: &WfqSchedulerState<T, Q>) -> Result<(), ClassRefusal> {
+    if state.weights.is_empty() {
+        return Err(ClassRefusal::Empty);
+    }
+    let mut class = 0;
+    while class < state.weights.len() {
+        if state.weights[class] == 0 {
+            return Err(ClassRefusal::Weight(class));
+        }
+        class += 1;
+    }
+    if state.finish_times.len() != state.weights.len()
+        || state.active_packets.len() != state.weights.len()
+    {
+        return Err(ClassRefusal::Lengths);
+    }
+    Ok(())
+}
+
+/// Counts `block` in the classes of its flows. `flow` reads the flow of a held packet.
+/// The error is the class whose count overflows.
+pub(super) fn count(
+    counts: &mut [u64],
+    block: &[PayloadId],
+    flow: &impl Fn(PayloadId) -> FlowId,
+) -> Result<(), usize> {
+    let mut i = 0;
+    while i < block.len() {
+        let class = (flow(block[i]).0 % counts.len() as u64) as usize;
+        let Some(next) = counts[class].checked_add(1) else {
+            return Err(class);
+        };
+        counts[class] = next;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The packets wait in the order of their finish tags: `finish` is not below the tag before it.
+pub(super) fn follows<A: Arithmetic>(previous: Option<&A::Fraction>, finish: &A::Fraction) -> bool {
+    match previous {
+        Some(previous) => !A::less(finish, previous),
+        None => true,
+    }
+}

@@ -108,9 +108,6 @@ theorem Switching.remains (o : Switching r) {kept : Kept} {seen : List Seen} {pa
 
 /-- **What `switch_remote_arrival` still needs**, besides `Switching`. -/
 structure Receiving (r : Setting HeapT M A Y) : Prop where
-  /-- In a run with spraying, a packet of the service lane has its path before it arrives. -/
-  arrived : r.SPRAY = true → ∀ {x s}, r.During x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
-    (r.image.packetIdentity b.payload).kind.deliveryLane = some .service → chosenPath r.SPRAY x b.payload ≠ none
   /-- The validator checks both classes of a flow. -/
   classes : SwitchArrive.Classed r.net
   /-- The validator refuses a port with link control whose link starts at another LP. -/
@@ -156,13 +153,12 @@ theorem switch_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState 
       (r.image.packetIdentity p).kind ≠ .stageNotify ∧ (r.image.packetIdentity p).kind ≠ .rocePacingTimer :=
     fun _ mem switch p visits => Wiring.roads mapped.tabled m.ids mem switch (mapped.course ▸ visits)
   have ported := o.ported
-  have arrived := fun on => @(p.arrived on)
   have rooted := p.rooted
   have classes := p.classes
   obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
   change good = Ported HPCC image net at ported
   subst ported
   exact SwitchArrive.remote_arm m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    rooted arrived run filled m.buffer rfl rfl
+    rooted run filled m.buffer rfl rfl
 
 end DispatchProof.Assembly

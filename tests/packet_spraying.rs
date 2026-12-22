@@ -991,6 +991,11 @@ rx_target = 16
         refusal.to_string().contains("requires selective recovery"),
         "unexpected refusal: {refusal}"
     );
+    let mut swift = lower(&fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"FatTreeEcmp\"",
+        &swift_flow,
+    ))
+    .expect("the Swift flow lowers without spraying");
 
     let udp_flow = r#"
 [[flow]]
@@ -1003,6 +1008,25 @@ size = 4000
 arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 "#;
+    // The validator refuses the pair too: the drivers pick one of the two handlers. Routes, channels
+    // and spray tables come from the same queue pair with selective recovery.
+    let selective_flow = gbn_flow.replace(
+        "\"none\"",
+        "\"none\"\nrecovery = \"selective\"\nreorder_packets = 64\nretry_limit = 5",
+    );
+    let sprayed = lower(&fat_tree_k6_spray_toml(
+        "[routing]\npolicy = \"Spray\"\nspray = \"permute\"",
+        &selective_flow,
+    ))
+    .expect("the selective flow is sprayed");
+    (swift.flows, swift.channels, swift.spray) = (sprayed.flows, sprayed.channels, sprayed.spray);
+    assert_eq!(
+        validate(&swift, Backend::Scalar)
+            .expect_err("an image with Swift and spraying must be refused")
+            .to_string(),
+        "an image cannot combine Swift with per-packet spraying"
+    );
+
     for bad_routing in [
         "[routing]\npolicy = \"Spray\"",
         "[routing]\npolicy = \"Spray\"\nspray = \"ecmp\"\nentropy_count = 0",

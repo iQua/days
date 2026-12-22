@@ -228,7 +228,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
   timeout keeps the fixed parts of the sender and the counters of every sender
   of the host (`any_spares`, [PairSpares.lean](PairSpares.lean); selective
   repeat is in [SelectiveSpares.lean](SelectiveSpares.lean)). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
-  `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
+  `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE, HPCC and
   TCP timers in one run, stale or due, through the same dispatcher. A due TCP
   timer sends the oldest unacknowledged segment again, puts it into the host's
   queue at its place, arms the timer and wakes an idle transmitter.
@@ -242,11 +242,13 @@ nine handler bodies for a run without HPCC, spraying and Swift
   data of a flow starts at its sender's host.
   `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
   form of `Open.timeout`. `Timing` lists what it still needs.
-  It is proved for the runs of `First` ([Accepted.lean](Accepted.lean)): no HPCC,
-  no spraying and no Swift. In such a run the hosts are in one table (`HostStore::Table`).
+  It is proved for the runs of `Flat` ([Flat.lean](Flat.lean)): no spraying and no
+  Swift, with or without HPCC. A run with HPCC has no selective records (`apart`;
+  `validate_hpcc_state` refuses such an image). Each timer token is loaded at the start
+  (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
-  **Open:** TCP timers in runs with spraying, HPCC or Swift.
+  **Open:** TCP timers in runs with spraying or Swift.
 
 ## Hypotheses and remaining boundaries
 
@@ -407,10 +409,14 @@ nine handler bodies for a run without HPCC, spraying and Swift
      notice arrives at the target of its flow, which `validate.channel.off_fabric`
      accepted, a PFC or credit frame arrives at
      the LP that sends on the controlled link, and no token arrives
-     (`validate_events`; [Lanes.lean](Lanes.lean)).
+     (`validate_events`; [Lanes.lean](Lanes.lean)). For inputs and notices the
+     field is the return of `validate.senders.input` and
+     `validate.senders.notice`, which are extracted
+     ([SenderChecks.lean](SenderChecks.lean)).
    - `claims`: a pending pacing timer carries a token, or an unmarked packet
      that is plain data or a stage notice (`validate_events`,
-     `validate_generators`).
+     `validate_generators`). For these packets the field is the return of
+     `validate.senders.compute_token` or `validate.senders.stage_notice`.
 
    **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
    is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
@@ -422,11 +428,14 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `Driven`: the driver runs this image, its queue has the marks of the run,
      and the tables of routes, links and sprayed paths are those that the
      validator accepted.
-   - `Paced` ([Ticked.lean](Ticked.lean)): the clock of each WFQ port is valid
-     and not ahead of a pending event, each packet of the port has a finish
-     tag, the clock counts each once in its class, and the packets wait in the
-     order of their tags. The text of `validate_scheduler_state` checks this,
-     and it is not extracted.
+   - `Paced` ([Ticked.lean](Ticked.lean)): the calls of `validate.wfq` for each
+     WFQ port returned without a refusal (`Stamped` in
+     [Stamps.lean](Stamps.lean)). `classes` checks the weights and the lengths
+     of the class tables, `count` counts the packets of the port in their
+     classes, and `follows` compares the finish tags of neighbours in the
+     queue. These functions are extracted. The text of
+     `validate_scheduler_state`, which calls them and also checks that each tag
+     is a valid fraction and that no clock is ahead of a pending event, is not.
    - `Flowing` ([StartLanes.lean](StartLanes.lean)): each packet has a flow,
      and each flow has two classes below 8. The text of `validate_flows` and
      `validate_packets_and_derive_delays` checks this, and it is not extracted.
@@ -434,15 +443,16 @@ nine handler bodies for a run without HPCC, spraying and Swift
      With `Flowing` and `Paced`, `Starts.lining` proves that each switch queue
      is in the service order of its discipline, and that its class order
      agrees with it.
-   - `Linking` ([StartPorts.lean](StartPorts.lean)), for a run without HPCC:
+   - `Linking` ([StartPorts.lean](StartPorts.lean)):
      the ECN policy of each switch port is admitted, its link starts at the LP
-     of the port, no port has telemetry, and each PFC or credit monitor is one
+     of the port, only a run with HPCC has ports with telemetry (the driver
+     takes its flag from `image_has_hpcc`), and each PFC or credit monitor is one
      of those for which the validator ran its lane check (`validate_owned_service_state`,
      `validate_pfc` and `validate_credit`, which are not extracted). `away`
      says that no monitor watches the link of its own port. The lane check
      does not say this. The table of
      channels is that of the image. With it `Passed.ported` proves the fact
-     `ported` about each port. A run with HPCC keeps `ported` as a premise.
+     `ported` about each port, with HPCC on or off.
    - `one` and `placed`: no two senders have one flow, and each sender is at the
      source of its flow. `Passed.single` and `Passed.placed`
      ([StartArms.lean](StartArms.lean)) prove both from the results of
@@ -456,15 +466,16 @@ nine handler bodies for a run without HPCC, spraying and Swift
    `Bound`: the data packets of a TCP flow are TCP segments, and both ends of
    the flow agree on DCTCP. `validate_generators` checks this, and
    `validate_hpcc_state` for HPCC data. Only the part `validate.tcp.dctcp` is
-   extracted. `Launch.tokens` and `Passed.steady`
+   extracted. `Launch.loaded` (with HPCC on or off) and `Passed.steady`
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
    **The stages of a collective.** [StartStages.lean](StartStages.lean) uses
    `Staging`, what the validator checks of a stage with a constant source:
-   a compute stage has one, and the source of a stage without a transport keeps
-   the delay of the channel between its two hosts. The text of
-   `validate_compute_stage`, `validate_notify_timer` and
+   `validate.senders.compute_timer` accepted the timer of each compute stage,
+   and the source of a stage without a transport keeps the delay of the channel
+   between its two hosts. The text of `validate_compute_stage`, which makes
+   that call, `validate_notify_timer` and
    `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
    is, and with it `Launch.ways` proves the way of each notice. `made`, an
    argument, says that a notice made in the run belongs to a stage of a
@@ -485,8 +496,11 @@ nine handler bodies for a run without HPCC, spraying and Swift
      whose sender is not `Finished` (`Walks.given`). Then the validator walked
      the routes of the flow. 0 of 1,884,987 such packets break this.
 
-   `Starts.tokens` has the premise `plain`: in a run without HPCC and Swift
-   each timer token of the image is a RoCE one, because its sender owns it.
+   `Starts.tokens` has the premise `plain`, which says what timer tokens the
+   image has. Without HPCC and Swift each token is a RoCE one, because its sender
+   owns it. With HPCC it is a RoCE or an HPCC one: the validator refuses an HPCC
+   token whose flow has no HPCC sender, an HPCC sender at a host without HPCC
+   state, and an image with both HPCC and Swift (`validate_hpcc_state`).
 
    The byte counters, class orders, stage indices, spraying state and TCP
    ledger that `new` derives belong to the private state. `Starts` says that
@@ -545,7 +559,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
    - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
      packet's route or its decoded path (`Way`).
    - `Decodes`: `validate_live_packet_choices` decoded the choice of each
-     waiting packet of a sprayed flow.
+     packet of a sprayed flow that waits or arrives over a link at the start.
    - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
      each table of HPCC telemetry records.
    - `Asked` finds the selective record of a flow with the engine's
@@ -671,7 +685,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
      that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
      the image. It keeps the chosen path of a stored packet. A packet that
-     joins a queue may use links and has its path. Records change only at
+     joins a queue may use links and has its path. What a call sends over a
+     link waited in its queue, or it is a stage message or a control frame.
+     So a data or feedback packet that arrives over a link has its path
+     (`InRun.arrived`), also with spraying. Records change only at
      this LP or where the call sends. [Facts.lean](Facts.lean) says what
      is read from a Rust state (`reads`) and proves `Stores` for a call
      that creates no packet and queues none (`stores`).
@@ -689,8 +706,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
      `Reuses` is a premise of
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer.
-     [Into.lean](Into.lean) proves it (`Into.reuses`) from the premises
-     `Enters` and `Takes` below. Not yet connected: the initial `Stage`.
+     [Into.lean](Into.lean) proves it (`Into.reuses`) from `Enters` and
+     `Takes` below. Not yet connected: the initial `Stage`.
      The condition `fits` on a new packet is a parameter. No proof here
      uses it yet. It is for the channel check of the validator. A packet
      of the image does not owe it, because the validator takes such a
@@ -800,11 +817,11 @@ nine handler bodies for a run without HPCC, spraying and Swift
      the extracted `dispatch_selected` and from `Enters`: `dispatch_into`
      clears the buffer and calls `dispatch_selected`. `Takes` says the
      same of `take_timers_into`, whose inner function
-     `take_superseded_timers` is extracted and proved (`Into.take`). The
-     two methods share one `impl`, which also calls the dispatcher of
-     Swift. It extracts only when the handlers of Swift do. `Enters` and
-     `Takes` stay premises until then. A run with Swift needs an `Enters`
-     of its own.
+     `take_superseded_timers` is proved in `Into.take`. `Into.enters` and
+     `Into.takes` prove both from the extracted `impl` of the dispatcher.
+     Their premise is that the driver uses it (`d.ops`). `Into.enters` is
+     about a run without Swift. A run with Swift needs an `Enters` of its
+     own, and its handlers are extracted but not proved.
    - `Inv` in the initial state. One queue per switch LP is an admission
      check. Scalar also runs unvalidated images with several queues per
      switch, which this theorem does not cover.
@@ -1190,16 +1207,19 @@ nine handler bodies for a run without HPCC, spraying and Swift
      node id is a position in the table. Both are facts about the accepted
      image.
 
-   **The arm `host_pacing_timer`, in runs without HPCC, Swift and
+   **The arm `host_pacing_timer`, in runs without Swift and
    spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
    `dispatch_host_pacing_timer`. The handler reads the packet of the timer
    (`paced`), and the policy `Paces` names the shipped step for each packet:
 
-   - *A RoCE token* is the tick of a queue pair. Go-back-N, selective repeat,
+   - *A RoCE or an HPCC token* is the tick of a queue pair. Go-back-N, selective repeat,
      HPCC and Swift have one function for it, `host_pair_timer`.
-     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for Go-back-N and selective
-     repeat. `PairTicks` states what the pair does: at most one new packet,
-     its next tick, and its retransmission timer.
+     `pair_turn` ([PairTurn.lean](PairTurn.lean)) is its proof for the first three.
+     `PairTicks` states what the pair does: at most one new packet,
+     its next tick, and its retransmission timer. The sender of the pair says
+     which step it is (`transportOf`), because the step of another protocol
+     returns an error (`spoken`). What the HPCC step keeps, and the size of
+     its packet, is in [HpccTick.lean](HpccTick.lean).
    - *A data packet* is the tick of the rate or DCQCN source that owns the
      flow (`tick_owned`, [TickOwner.lean](TickOwner.lean)). The packet joins the queue of
      the host, and the source makes its next packet if it has one
@@ -1226,6 +1246,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    run began. Besides `Routes`, `InRun`, `Listed` and the premises that the
    arrival has (`tabled`, `filled`, `nodes`, `small`), the arm takes:
 
+   - `unmixed`: a run with HPCC has no selective records. The validator refuses
+     such an image (`validate_hpcc_state`).
    - `sized`: `fits` holds where `Edges.Fits` does.
    - `single` (`Edges.Single`): no two senders of the image have the same flow.
    - `timers` (`EmptyTimers`): the sender of a compute stage of the image has
@@ -1351,14 +1373,14 @@ nine handler bodies for a run without HPCC, spraying and Swift
      and leaves the table loses its choice, and no other packet does (`retired_paths`).
 
    The body uses the shipped functions, evaluated, for the thresholds of PFC and
-   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has four
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
    premises of its own. `classes`: both classes of a flow are below 8, which the
    validator checks. `rooted`: in the image, the link out of a port with link
    control starts at the LP of the port, which the validator checks too. No call
    changes a link (`Still.switches`, [Facts.lean](Facts.lean)), so this holds in each
    state (`Rooted.homed`). `roads`: a stage notice and a pacing token do not visit a switch
-   (`Wiring.roads` proves it). `arrived`, only for runs with
-   spraying: a packet of the service lane has its path before it arrives. **Not proved yet.**
+   (`Wiring.roads` proves it). A packet of the
+   service lane has its path before it arrives (`InRun.arrived`).
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver
@@ -1410,10 +1432,10 @@ nine handler bodies for a run without HPCC, spraying and Swift
    shipped driver and `Lawful` for all arms together. All arms use one
    invariant, one timer buffer and one `choice`. [Open.lean](Open.lean) puts in
    all nine arms (`bodies`). `switch_tx_ready` ([SwitchOpen.lean](SwitchOpen.lean))
-   holds for the runs without HPCC, `switch_remote_arrival` for those without
-   HPCC and spraying, and `host_packet_arrival`, `host_retransmission_timeout`,
-   `host_remote_arrival` and `host_pacing_timer` hold for the runs of
-   `First`. `Open` has the
+   holds for every run, `switch_remote_arrival` for the runs without
+   HPCC and spraying. `host_packet_arrival`, `host_remote_arrival`,
+   `host_retransmission_timeout` and `host_pacing_timer` hold for the runs of `Flat`,
+   with HPCC on or off. `Open` has the
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
@@ -1435,8 +1457,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
      empty (`full`; `Edges.nonempty` gives it from the image). That a pending arrival at a source is data at the first LP
      of its course comes from the run (`InRun.begins`).
    - *Tokens:* the run starts with the token of each queue pair
-     (`Setting.Tokens`). That it stays comes from the run (`InRun.tokens`,
-     `Mapped.token`).
+     (`Loaded`). That it stays comes from the run (`InRun.tokens`,
+     `Loaded.token`).
    - *Pacing timers:* `Clocking` ([PacingOpen.lean](PacingOpen.lean)) says
      that a stage message has a channel of its own (`ways`) and that the timer of a
      compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the

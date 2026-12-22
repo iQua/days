@@ -216,8 +216,7 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
 /-- **The arm `switch_remote_arrival` in every run**: FIFO,
     static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
     and every packet kind that visits a switch. `rooted` says of the image that the
-    link out of a port with link control starts at its LP, and `arrived` that in a
-    run with spraying a packet of the service lane has its path before it arrives. -/
+    link out of a port with link control starts at its LP. -/
 theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
     {reached : Reached H}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
@@ -227,8 +226,6 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     (roads : ∀ m ∈ image.nodes, m.kind = .switch → ∀ p, m.id ∈ course p →
       (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer)
     (rooted : Rooted image net)
-    (arrived : SPRAY = true → ∀ {x s}, reached x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
-      (image.packetIdentity b.payload).kind.deliveryLane = some .service → chosenPath SPRAY x b.payload ≠ none)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchRemoteArrival
       (Lands image (landings (pathsOf fix.chosen) fix.content fix.carried)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage fix.sent).rows x k).length = (image.stateArena k).length)
@@ -246,11 +243,7 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     subst same
     exact remote_took controls classes real empty owner member F home road.1 road.2 ran
   · intro x s there b pending kind e stored goes
-    by_cases on : SPRAY = true
-    swap
-    · obtain rfl := Bool.eq_false_iff.mpr on
-      simp [chosenPath, decodes, stored]
-    refine arrived on there b pending kind ?_
+    refine run.arrived there b pending kind ?_
     have known := run.known there b.payload _ (by change (packets x b.payload).map _ = _; rw [stored]; rfl)
     rw [listed.packet known]; exact goes
 

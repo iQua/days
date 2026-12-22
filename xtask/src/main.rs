@@ -437,6 +437,7 @@ const HOST_STAGE_HANDLERS: &[&str] = &[
     "host_swift_drain_timer",
     "host_swift_resume_pfc",
     "host_swift_resume_credit",
+    "swift_resume",
     // HPCC queue-pair transitions use the same keyed lookups through the counted view.
     "host_hpcc_pacing_timer",
     "host_hpcc_feedback_arrival",

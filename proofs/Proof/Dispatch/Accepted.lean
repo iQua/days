@@ -5,8 +5,7 @@ import Proof.Dispatch.TcpTimeoutArm
 
 /-! # What the accepted image says to all arms
 
-`Accepted` lists the facts of the validator that more than one arm reads. `First` says for
-which runs an arm is proved, if it does not cover every run yet. -/
+`Accepted` lists the facts of the validator that more than one arm reads. -/
 
 namespace DispatchProof.Assembly
 
@@ -14,12 +13,6 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm HostArm
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
-
-/-- **The runs of the first theorem**: no HPCC, no spraying and no Swift. -/
-structure First (r : Setting HeapT M A Y) : Prop where
-  hpcc : r.HPCC = false
-  spray : r.SPRAY = false
-  swift : Swiftless r.net
 
 /-- **What the tables of an accepted image say**, for all arms. -/
 structure Accepted (r : Setting HeapT M A Y) : Prop where
@@ -65,9 +58,5 @@ theorem Accepted.filled (given : Accepted r) {bits : SentBits} {x : Rust} (still
   cases k with
   | host => exact List.length_mapIdx.trans still.lengths.1
   | switch => exact List.length_mapIdx.trans still.lengths.2
-
-/-- Without Swift the hosts are in a table. -/
-theorem First.tabled (first : First r) {x : Rust} (still : Still r.net x) : ∃ t, x.hosts = .Table t :=
-  of_tabled (still.form first.swift)
 
 end DispatchProof.Assembly
