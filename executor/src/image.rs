@@ -882,8 +882,9 @@ pub struct PfcQueueState {
 }
 
 impl PfcQueueState {
+    #[allow(clippy::len_zero)] // The proofs model the length of a set.
     pub fn is_paused(&self, priority: usize) -> bool {
-        !self.paused_by_controller[priority].is_empty()
+        self.paused_by_controller[priority].len() != 0
     }
 }
 
