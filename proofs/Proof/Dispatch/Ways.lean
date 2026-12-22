@@ -72,9 +72,9 @@ structure Stands (im : Image) (via : Wiring.Choices) : Prop where
   served : ∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ q ∈ im.initial_packets.val,
     q.id = e.payload → ∀ h, kindOf q.kind ≠ .pfc h
 
-/-- The course of a packet that goes over links is its way. -/
+/-- The course of an imported packet that goes over links is its way. -/
 def Follows (im : Image) (via : Wiring.Choices) (course : Course) : Prop :=
-  ∀ q ∈ im.initial_packets.val, (kindOf q.kind).deliveryLane = some .service →
+  ∀ q ∈ imported im, (kindOf q.kind).deliveryLane = some .service →
     ∀ path terminal, Way im (via q.id) q path terminal → path.val ≠ [] →
       course q.id.val = (Route.lps im.links.deref path.val terminal).map (·.val)
 
@@ -83,6 +83,35 @@ theorem leaving_some {links : Slice image.LinkDescriptor} {path : Slice event.Li
   obtain ⟨id, _, here, _⟩ := Placed.leaving_loop _ rfl run
   intro none
   simp [none] at here
+
+/-- A packet at an LP is on a wire. -/
+theorem held_placed {d : image.NodeDescriptor} {q : Packet} {w : Bool} (own : (q.id.val, w) ∈ heldAt im d) :
+    q.id ∈ placed im := by
+  have look {waiting : List event.PayloadId} {busy : Option event.PayloadId}
+      (mem : (q.id.val, w) ∈ Owners.held waiting busy) : q.id ∈ port waiting busy := by
+    rcases List.mem_append.mp mem with mem | mem <;> obtain ⟨p, mem, same'⟩ := List.mem_map.mp mem <;>
+      obtain rfl := UScalar.eq_of_val_eq (congrArg Prod.fst same')
+    · exact List.mem_append_left _ mem
+    · exact List.mem_append_right _ mem
+  obtain ⟨id, kind, slot⟩ := d
+  cases kind with
+  | Host =>
+    change _ ∈ (im.host_states.val[slot.val]?).elim [] Owners.hostHeld at own
+    cases here : im.host_states.val[slot.val]? with
+    | none => rw [here] at own; exact nomatch own
+    | some h =>
+      rw [here] at own
+      exact List.mem_append_left _ (List.mem_append_right _
+        (List.mem_flatMap.mpr ⟨h, List.mem_of_getElem? here, look own⟩))
+  | Switch =>
+    change _ ∈ (im.switch_states.val[slot.val]?).elim [] Owners.switchHeld at own
+    cases here : im.switch_states.val[slot.val]? with
+    | none => rw [here] at own; exact nomatch own
+    | some s =>
+      rw [here] at own
+      obtain ⟨port, mq, own⟩ := List.mem_flatMap.mp own
+      exact List.mem_append_right _ (List.mem_flatMap.mpr ⟨s, List.mem_of_getElem? here,
+        List.mem_flatMap.mpr ⟨port, mq, look own⟩⟩)
 
 section Places
 
@@ -120,6 +149,7 @@ theorem Stands.home : ∀ d ∈ im.nodes.val, ∀ y ∈ heldAt im d, d.id.val �
   obtain ⟨q, mem, id, lane, path, terminal, step, way, leaves⟩ := stands.holds outside ends own holds
   change d.id.val ∈ course p
   rw [← id]
+  have mem := placed_import mem (held_placed (w := w) (by rw [id]; exact holds))
   exact Placed.leaving_on leaves (follows q mem lane path terminal way (leaving_some leaves))
 
 include stands follows in
@@ -132,7 +162,7 @@ theorem Stands.enters (lanes : ∀ e ∈ im.initial_events.val, Brings e → ∀
   rw [← id]
   by_cases lane : (kindOf q.kind).deliveryLane = some .service
   · obtain ⟨path, terminal, way, some', at'⟩ := over lane
-    have here := follows q mem lane path terminal way some'
+    have here := follows q (placed_import mem (id ▸ brought_placed me comes)) lane path terminal way some'
     rcases at' with last | ⟨step, leaves⟩
     · rw [here, last]; simp [Route.lps]
     · exact Placed.leaving_on leaves here
@@ -207,7 +237,10 @@ theorem Stands.positions {T0 T1 : Type} {segment : core.ops.function.Fn T0 event
     exact leaving_some run
   refine ⟨path, terminal, sent, ?_⟩
   rw [← id]
-  refine follows q mem ?_ path terminal way some'
+  obtain ⟨d, own, target⟩ : ∃ d ∈ im.nodes.val, d.id.val = a.target.val :=
+    ⟨_, List.getElem_mem (declared a ma), dense _ _ (List.getElem?_eq_getElem (declared a ma))⟩
+  have mem' := placed_import mem (held_placed (by rw [id]; exact serving a ma kind d own target))
+  refine follows q mem' ?_ path terminal way some'
   rcases way.lane some' with lane | ⟨h, frame⟩
   · exact lane
   · exact absurd frame (stands.served a ma kind q mem id h)
@@ -247,34 +280,6 @@ theorem decodes_plain {SPRAY : Bool} {q : Packet} (plain : (SPRAY && sprays x.im
       simp [read, plain]
   · simp [data]
 
-theorem waiting_placed {d : image.NodeDescriptor} {q : Packet} (own : (q.id.val, true) ∈ heldAt im d) :
-    q.id ∈ placed im := by
-  have look {waiting : List event.PayloadId} {busy : Option event.PayloadId}
-      (mem : (q.id.val, true) ∈ Owners.held waiting busy) : q.id ∈ port waiting busy := by
-    simp only [Owners.held, List.mem_append, List.mem_map, Prod.mk.injEq, and_true, Bool.false_eq_true,
-      and_false, exists_false, or_false] at mem
-    obtain ⟨p, mem, same'⟩ := mem
-    exact List.mem_append_left _ (UScalar.eq_of_val_eq same' ▸ mem)
-  obtain ⟨id, kind, slot⟩ := d
-  cases kind with
-  | Host =>
-    change _ ∈ (im.host_states.val[slot.val]?).elim [] Owners.hostHeld at own
-    cases here : im.host_states.val[slot.val]? with
-    | none => rw [here] at own; exact nomatch own
-    | some h =>
-      rw [here] at own
-      exact List.mem_append_left _ (List.mem_append_right _
-        (List.mem_flatMap.mpr ⟨h, List.mem_of_getElem? here, look own⟩))
-  | Switch =>
-    change _ ∈ (im.switch_states.val[slot.val]?).elim [] Owners.switchHeld at own
-    cases here : im.switch_states.val[slot.val]? with
-    | none => rw [here] at own; exact nomatch own
-    | some s =>
-      rw [here] at own
-      obtain ⟨port, mq, own⟩ := List.mem_flatMap.mp own
-      exact List.mem_append_right _ (List.mem_flatMap.mpr ⟨s, List.mem_of_getElem? here,
-        List.mem_flatMap.mpr ⟨port, mq, look own⟩⟩)
-
 /-- **Each waiting packet of a sprayed flow has its choice**, and the engine decodes it
     (`validate_live_packet_choices`). -/
 def Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop :=
@@ -299,7 +304,7 @@ theorem Starts.waits {SPRAY : Bool} (start : Starts im mode x) (h : Imports bits
   obtain ⟨d, md, _, _, queue, _⟩ := h.toProjects.opening (fallback := fallback) owned one declared
   have own := (queue p).mp waits
   obtain ⟨q, mem, rfl, lane, _⟩ := stands.holds outside ends md own
-  obtain ⟨e, stored, rfl⟩ := start.stored (placed_import mem (waiting_placed own))
+  obtain ⟨e, stored, rfl⟩ := start.stored (placed_import mem (held_placed own))
   replace stored : SwitchArm.packets x e.descriptor.id.val = some e := stored
   refine ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, ?_⟩
   unfold chosenPath
