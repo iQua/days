@@ -41,6 +41,6 @@ theorem pacing_timer {m : Machine r} {choice : Choice Rows} (s : MachineState Ro
     (fun there => o.plain.tabled (still there)) (fun there _ _ => tokens there)
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2) given.steady
     staffed o.ways
-    (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) (OneSender.single given.one) o.timers o.sized run m.buffer rfl rfl
+    (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run m.buffer rfl rfl
 
 end DispatchProof.Assembly

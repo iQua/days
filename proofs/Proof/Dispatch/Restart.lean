@@ -719,14 +719,14 @@ theorem Restarts.renewed {sentBits : SentBits} {indices : List stage_index.HostS
     (stages : s'.stages = s.stages) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   refine .sends (fun i g at' done => ?_) (fun _ g mem => ?_) R.fixed (congrArg recorded sel) rfl receivers
-    (fun i g g' at' there tcp blocked => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
+    (fun i g g' at' there tcp => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
   · obtain ⟨g', there, one⟩ := R.each i g at'
     exact ⟨g', there, congrArg Prod.fst one.fixed, one.idle done⟩
   · change Counted s'.roce_selective g
     rw [sel]; exact R.counted g mem
   · obtain ⟨g2, there2, one⟩ := R.each i g at'
     obtain rfl := Option.some.inj (there.symm.trans there2)
-    rw [one.tcp tcp]; exact blocked
+    rw [one.tcp tcp]; exact .same
 
 /-- The host keeps its part of the TCP ledger. -/
 theorem Restarts.flows {sel : Option roce_selective.HostSelectiveRoceState} {l l' : List image.FlowGeneratorState}
@@ -754,5 +754,29 @@ theorem Tokens.here {image : SimulationImage (family (Role Kept))} {net : RustTi
   have inside : fixedOf g ∈ h0.generators.val.map fixedOf := same ▸ List.mem_map_of_mem sender
   obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
   exact tokens h0 first g0 there token (by unfold tokenOf at is ⊢; rw [eq]; exact is)
+
+/-- The token in the part of a sender that no call changes. -/
+def tokenIn : event.FlowId × Transport → Option event.PayloadId
+  | (_, .roce token _ _) => some token
+  | (_, .hpcc token _ _ _) => some token
+  | (_, .swift token _ _) => some token
+  | _ => none
+
+/-- **The image names the token of each queue pair**, so no new packet has the id of a token. -/
+def Pinned (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop :=
+  ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenIn (fixedOf g) = some token →
+    token.val ∈ initialPayloadIds image
+
+theorem Pinned.here {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
+    (pinned : Pinned image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts)
+    {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {token : event.PayloadId}
+    (is : tokenIn (fixedOf g) = some token) : token.val ∈ initialPayloadIds image := by
+  have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
+    List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
+  rw [still.fixed] at here
+  obtain ⟨h0, first, same⟩ := List.mem_map.mp here
+  have inside : fixedOf g ∈ h0.generators.val.map fixedOf := same ▸ List.mem_map_of_mem sender
+  obtain ⟨g0, there, eq⟩ := List.mem_map.mp inside
+  exact pinned h0 first g0 there token (eq ▸ is)
 
 end DispatchProof.HostArm

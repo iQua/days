@@ -93,7 +93,7 @@ theorem route : Plain.Route network send :=
     1#u64, channel, channel_created.2, List.mem_cons_self, by decide⟩
 
 def api : Containers L L Unit :=
-  ⟨store, fun _ => false, storage (fun _ _ _ => fail .panic), bit_scan _, search,
+  ⟨store, fun _ => false, storage, bit_scan, buffered, search,
     allocate, (), allocates _⟩
 def deadline : Raw :=
   { key := { time_ns := 1000000000#u64, phase := 1#u16, origin_node := 0#u64,
@@ -164,7 +164,7 @@ private theorem first_tick :
     ∃ out, Dispatch api network Fired (some 118) (queue parent) firstState parent residual
       (firstReply out) completionFrame ∧ out.val = [ready] := by
   obtain ⟨_, _, _, selected, reserve, out, issue, written, batch⟩ := completion
-  refine ⟨out, Plain.tick laws.oracle (guard initial_rep rfl) trivial
+  refine ⟨out, Plain.tick laws.oracle (guard initial_rep rfl)
     (remove _ (by decide) (by decide) (by decide)) ?_ ?_, written⟩
   · refine ⟨by decide, rfl, rfl, rfl, ?_, ?_⟩
     · refine ⟨rfl, selected, ?_, rfl, batch, rfl, trivial⟩
@@ -183,7 +183,7 @@ private theorem second_tick (rep : Represents api network (queue ready) secondSt
     ∃ out, Dispatch api network Fired (some 118) (queue ready) secondState ready residual
       (secondReply out) serviceFrame := by
   obtain ⟨selected, ⟨rest, head, popped⟩, out, sent, emit, _⟩ := service_pair
-  refine ⟨out, Plain.tick laws.oracle (guard rep rfl) trivial
+  refine ⟨out, Plain.tick laws.oracle (guard rep rfl)
     (remove _ (by decide) (by decide) (by decide)) ?_ ?_⟩
   · refine ⟨by decide, rfl, rfl, rfl, ?_, ?_⟩
     · refine ⟨rfl, selected, ?_, rfl, sent.2.2, rfl, trivial⟩

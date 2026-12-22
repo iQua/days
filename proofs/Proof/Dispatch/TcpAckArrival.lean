@@ -1,13 +1,14 @@
 import Proof.Dispatch.TcpAckStep
 import Proof.Dispatch.Armed
-import Proof.Dispatch.TcpArrival
+import Proof.Dispatch.StagePair
+import Proof.Dispatch.TcpRoute
 
 /-! # The TCP case of an acknowledgment
 
 `tcp_ack` is the whole arm for a TCP acknowledgment at its sender, from the shipped
-`host_remote_arrival` to the run: new and duplicate acknowledgments, fast retransmission, and the
-release and the start of the sender's timer. It holds for every form of the host store, with or
-without DCTCP, in runs without per-packet spraying, for hosts without stage records. -/
+`host_remote_arrival` to the run: new and duplicate acknowledgments, fast retransmission, the
+release and the start of the sender's timer, and the stages that start when the last byte of a flow is acknowledged. It holds
+for every form of the host store, with or without DCTCP, in runs without per-packet spraying. -/
 
 namespace DispatchProof.HostArm
 
@@ -30,95 +31,28 @@ theorem rung_of {a : Raw} {seq : Nat} {timer : Option image.TcpTimerState} {read
         .retransmissionTimeout, t.attempt.val, false⟩ : Event)).toList := by
   cases timer <;> cases ready <;> simp [emits, issues, kind]
 
-/-- **An acknowledgment releases the sender's timer exactly when it replaces or drops it.**
-    `old`, `mid` and `next` are the sender's timer before the call, after the acknowledgment and
-    after the plan. The other senders of the host keep theirs. -/
-theorem freed_effect {image : SimulationImage (family (Role Kept))} (armed : image.armedTimers = armedTimers)
-    {n : NodeDescriptor} {e : Event} {st : RoleState (family (Role Kept)) n.kind}
-    {r : TransitionResult (family (Role Kept)) n.kind} {a : Raw} {seq : Nat} {timer : Option RustTime.image.TcpTimerState}
-    {ready : Option event.PayloadId} {old mid next sup : Option RustTime.image.TcpTimerState}
-    (host : n.kind = .host) (owner : n.id = a.target.val) (time : e.key.timeNs = a.key.time_ns.val)
-    (kind : e.kind = .remoteArrival) (feedback : (image.packetIdentity e.payload).kind = .feedback)
-    (before : (armedAt st).lookup (image.packetIdentity e.payload).flow = old.map shown')
-    (after : (armedAt r.nextState).lookup (image.packetIdentity e.payload).flow = next.map shown')
-    (same : besides (image.packetIdentity e.payload).flow (armedAt r.nextState) =
-      besides (image.packetIdentity e.payload).flow (armedAt st))
-    (sent : r.children = emits a seq (issues a timer ready))
-    (silent : r.supersededTimer = sup.map shown') (takes : (mid = old ∧ sup = none) ∨ (mid = none ∧ sup = old))
+/-- **What an acknowledgment does to the sender's timer.** `old`, `mid` and `next` are the timer before the call, after the
+    acknowledgment and after the plan. `sup` is the released one, and `timer` the one that the plan arms. -/
+theorem acked_swap {a : Raw} {seq : Nat} {timer old mid next sup : Option image.TcpTimerState} {ready : Option event.PayloadId}
+    (takes : (mid = old ∧ sup = none) ∨ (mid = none ∧ sup = old))
     (plans : (timer = none ∧ next = mid) ∨
       ∃ t, timer = some t ∧ mid = none ∧ next = some t ∧ a.key.time_ns.val < t.deadline_ns.val) :
-    FeedbackTimerEffect image n e st r := by
-  unfold FeedbackTimerEffect
-  dsimp only
-  rw [ite_eq_left ⟨host, kind, feedback⟩, sent, rung_of]
-  have none' := none_released (image := image) (node := n) armed same
-  have older : image.armedTimer n st (image.packetIdentity e.payload).flow = old.map shown' := by
-    unfold SimulationImage.armedTimer; rw [armed]; exact before
-  have newer : image.armedTimer n r.nextState (image.packetIdentity e.payload).flow = next.map shown' := by
-    unfold SimulationImage.armedTimer; rw [armed]; exact after
-  rw [older, newer]
+    Swap a.target.val a.key.time_ns.val (old.map shown') (next.map shown') (sup.map shown')
+      ((emits a seq (issues a timer ready)).filter fun child => child.kind == .retransmissionTimeout) := by
+  rw [rung_of]
   rcases plans with ⟨rfl, rfl⟩ | ⟨t, rfl, rfl, rfl, later⟩
-  · refine ⟨by simp, by simpa using none', ?_⟩
-    rcases takes with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-    · simp [silent]
-    · cases sup with
-      | none => simp [silent]
-      | some o => simp [silent, timerScheduleMatches]
-  · refine ⟨by simpa [time] using later, by simpa using none', ?_⟩
-    have all : sup = old := by
+  · rcases takes with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact .keep
+    · exact .stop
+  · have all : sup = old := by
       rcases takes with ⟨eq, none'⟩ | ⟨_, all⟩
       · exact none'.trans eq
       · exact all
     subst all
-    simp only [Option.map_some, Option.toList_some, List.cons_ne_nil, and_false, ite_false, Option.isSome_some, ite_true]
-    refine ⟨silent, ?_⟩
-    cases sup <;> simp [timerScheduleMatches, shown', TimerToken.canRearm, ArmedTimer.carries, owner, TimerToken.payload]
-
-/-! ## The effect of the call on the timers -/
-
-/-- **What the released timer owes the run.** The body is a function of the row, so the result
-    has the plan `plan`. -/
-theorem credit_effect {image : SimulationImage (family (Role Kept))} {replies : Replies (Role Kept)}
-    {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} (armed : image.armedTimers = armedTimers)
-    (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
-      plan = plan' ∧ timer = timer')
-    {x : Rust} {before : MachineState (family (Role Kept))} {m : NodeDescriptor} {a : Raw} {mark : Bool} {R : Row Kept}
-    {plan : Plan Kept} {timer : Option ArmedTimer} {tm : Option RustTime.image.TcpTimerState} {ready : Option event.PayloadId}
-    {old mid next sup : Option RustTime.image.TcpTimerState}
-    (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
-      x before)
-    (mem : m ∈ image.nodes) (host : m.kind = .host) (owner : m.id = a.target.val) (kindA : a.kind = .RemoteArrival)
-    (row : (hosts sentBits x)[m.stateSlot]? = some R)
-    (does : replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a plan timer)
-    (feedback : (image.packetIdentity a.payload.val).kind = .feedback) (ops : plan.ops = issues a tm ready)
-    (was : (armedIn R.rest.state.roce_selective R.rest.state.generators.val).lookup (image.packetIdentity a.payload.val).flow = old.map shown')
-    (now : (armedIn plan.rest.state.roce_selective plan.rest.state.generators.val).lookup
-      (image.packetIdentity a.payload.val).flow = next.map shown')
-    (same : besides (image.packetIdentity a.payload.val).flow (armedIn plan.rest.state.roce_selective plan.rest.state.generators.val) =
-      besides (image.packetIdentity a.payload.val).flow (armedIn R.rest.state.roce_selective R.rest.state.generators.val))
-    (silent : timer = sup.map shown') (takes : (mid = old ∧ sup = none) ∨ (mid = none ∧ sup = old))
-    (plans : (tm = none ∧ next = mid) ∨
-      ∃ t, tm = some t ∧ mid = none ∧ next = some t ∧ a.key.time_ns.val < t.deadline_ns.val)
-    {h : model.TransitionHandler} {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
-    {r : TransitionResult (family (Role Kept)) m.kind}
-    (call : Model.Replied image replies h m a mark (before.localState m) seq rows req r) :
-    FeedbackTimerEffect image m (wire a mark) (before.localState m) r := by
-  obtain ⟨id, k, slot⟩ := m
-  cases host
-  have here : before.localState ⟨id, .host, slot⟩ = decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R := by
-    have := sync.arena _ mem
-    replace this := List.getElem?_map.symm.trans this
-    change ((hosts sentBits x)[slot]?).map _ = _ at this
-    rw [show (hosts sentBits x)[slot]? = some R from row] at this
-    exact (Option.some.inj this).symm
-  obtain ⟨p, q, busy, marks, _, _, plan', timer', call⟩ := call
-  obtain ⟨rfl, rfl⟩ := once (call.does) (by rw [here]; exact does)
-  obtain rfl := call.result
-  refine freed_effect armed (seq := seq.val) (timer := tm) (ready := ready) rfl owner rfl
-    (by change kind a.kind = _; rw [kindA]; rfl) feedback (by rw [here]; exact was) now
-    (by rw [here]; exact same) ?_ silent takes plans
-  change emits a seq.val _ = _
-  rw [ops]
+    refine .start (child := ⟨⟨t.deadline_ns.val, eventPhase .retransmissionTimeout, a.target.val, seq⟩, a.target.val,
+      .retransmissionTimeout, t.attempt.val, false⟩) (fun t' is => ?_) ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ later
+    obtain ⟨u, _, rfl⟩ := Option.map_eq_some_iff.mp is
+    exact ⟨_, rfl⟩
 
 /-! ## The case -/
 
@@ -126,17 +60,31 @@ theorem credit_effect {image : SimulationImage (family (Role Kept))} {replies : 
 def TcpAck (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e header, packets x a.payload.val = some e ∧ e.descriptor.kind = .TcpAck header
 
-/-- What a TCP acknowledgment does to its host. -/
+/-- **What a TCP acknowledgment does to its host.** The sender takes it and may send, which is the plan `first`. If the last
+    byte of a stage is acknowledged, the stages that wait for it count this (`PairStep`), before the sender sends. The
+    stages that are then ready start after the segments of the sender. -/
 def tcpAckReplies (sent : Sent) : Replies (Role Kept)
   | .switch, _, _, _, _ => False
-  | .host, input, a, plan, timer => Credits (Brings sent) input a plan timer
+  | .host, input, a, plan, timer =>
+    ∃ packet header i gs note first b ms c, Credits (Brings sent) input a packet header i gs note first timer ∧
+      PairStep input.privateState.rest.net packet (lastAck note header)
+        ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
+      Ensues input.privateState.rest.net a.target a.key.time_ns input.privateState.rest.state.roce_selective
+        { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c ∧
+      plan = withStarts first i c ms
 
 /-- **The state and the event fix the step of a TCP acknowledgment.** -/
 theorem tcp_ack_once {sent : Sent} {k input a plan plan' timer timer'} (one : tcpAckReplies sent k input a plan timer)
     (two : tcpAckReplies sent k input a plan' timer') : plan = plan' ∧ timer = timer' := by
   cases k with
   | switch => exact one.elim
-  | host => exact Credits.once (fun _ _ _ a b => a.once b) one two
+  | host =>
+    obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, ends, starts, rfl⟩ := one
+    obtain ⟨packet', header', i', gs', note', first', b', ms', c', credits', ends', starts', rfl⟩ := two
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := Credits.once (fun _ _ _ a b => a.once b) credits credits'
+    obtain rfl := ends.once ends'
+    obtain ⟨rfl, rfl⟩ := starts.once starts'
+    exact ⟨rfl, rfl⟩
 
 /-- A sender that took an acknowledgment is a TCP sender. -/
 theorem tcp_sender {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {flow : event.FlowId} {h : scalar.tcp.Ack}
@@ -158,24 +106,6 @@ theorem rest_after {indices : List stage_index.HostStageSlot} {ledger ledger' : 
         state := erase s', segments := (TcpLedger.slice (sends s) ledger').entries } := by
   simp only [row, queue, flows]
   rfl
-
-/-- The host of the model holds the packets that wait at the shipped host. -/
-theorem held_queue {image : SimulationImage (family (Role Kept))} {good : SwitchArm.Kept → Prop} {course : Course}
-    {reached : Reached Kept} {x : Rust} {before : MachineState (family (Role Kept))} {m : NodeDescriptor}
-    {s : RustTime.image.HostState} {o : event.PayloadId} (declared : m ∈ image.nodes) (kindM : m.kind = .host)
-    (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
-      x before) (host : (states x.hosts)[m.stateSlot]? = some s) (waits : o ∈ s.queue.contents) :
-    o.val ∈ (before.localState m).wireCopies := by
-  obtain ⟨id, k, slot⟩ := m
-  cases kindM
-  have arena := sync.arena _ declared
-  change ((hosts sentBits x).map (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)))[slot]? = _ at arena
-  have here : (hosts sentBits x)[slot]? =
-      some (row sentBits (indices x.hosts) x.tcp_sent_segments x.image slot s) := by
-    rw [hosts, List.getElem?_mapIdx, host]; rfl
-  have arena := (congrArg (Option.map _) here).symm.trans ((List.getElem?_map ..).symm.trans arena)
-  rw [← Option.some.inj arena]
-  exact List.mem_append_left _ (List.mem_map_of_mem waits)
 
 /-- **The congestion control of each TCP sender is the one of its flow.** The validator checks
     it (`validate.tcp.dctcp`). -/
@@ -215,12 +145,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC false))
-    (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (armed : image.armedTimers = armedTimers) (one : OneSender net)
-    (controlled : Controlled net)
-    (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
-      (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
-      sends h f.flow = true → m.id ∈ course p)
+    (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers) (controlled : Controlled net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, tcpAckReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
@@ -228,7 +153,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
       plan = plan' ∧ timer = timer')
     (run : InRun d image (reads false net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
-    (given : Fits image net reached) (unstaged : TcpUnstaged image reached)
+    (given : Fits image net reached) (begin' : Starting false image net course fix.identity reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -242,8 +167,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
-  obtain ⟨w, z, s, i, position, g, g', note, C, after⟩ :=
-    credited_bare real.whole real.store (fun s host => unstaged there _ live.1 (.inl (by change kind a.kind = _; rw [call]; rfl)) stored (.inr ⟨header, kind'⟩) _ mem owner host) ran
+  obtain ⟨w, z, s, i, b, position, g, g', note, C, y1, out1, fills, act⟩ := credited real.whole real.store ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brought' := (brought run there live.1 call stored).1
@@ -263,8 +187,8 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have counts := at_host still.counted hostX g sender
   obtain ⟨counted1, fixed1⟩ := H.counted counts
   -- The ids of the packets of a state are below the counter of their node.
-  have nodes : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact returns.nodes
-  have low : a.target.val < x.image.nodes.val.length := by rw [nodes, ← owner]; exact returns.small _ mem
+  have nodes : x.image.nodes.val.length = image.nodes.length := by rw [still.image]; exact begin'.nodes
+  have low : a.target.val < x.image.nodes.val.length := by rw [nodes, ← owner]; exact begin'.small _ mem
   let m := descriptor n
   have hostKind : m.kind = .host := (Prod.mk.inj role).1.symm
   have came : Arrives (project fix.marks a) := .inl (by change kind a.kind = _; rw [call]; rfl)
@@ -298,22 +222,20 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
     rw [nodes] at home ⊢
     by_contra not
     exact new_id mem hostKind sync hostX (home.trans owner.symm) (Nat.not_lt.mp not) (issued.held m mem _ (waiting o waits))
-  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C after real.whole own named still.sent.order
+  obtain ⟨s', g2, ps, tm, ready, O⟩ := advanced (sentBits := sentBits) C fills real.whole own named still.sent.order
     mine kept low differs stays older brought' kind' route
   have flow2 : g2.flow = g'.flow ∧ (note.request = none → g2 = g') ∧
       Counted s.roce_selective g2 ∧ fixedOf g2 = fixedOf g' ∧
       ∃ t2, g2.kind = .Tcp t2 ∧ ((tm = none ∧ t2.active_timer = t1.active_timer) ∨
         ∃ e, tm = some e ∧ t1.active_timer = none ∧ t2.active_timer = some e ∧ a.key.time_ns.val < e.deadline_ns.val) := by
-    rcases O.plans with ⟨_, rfl, rfl⟩ | ⟨source, choice, fill, reserved, c, v, c', v', plan, asks, now, rfl, prepares⟩
+    rcases O.plans with ⟨_, rfl, rfl⟩ | ⟨nodes', r, choice, v, v', plan, asks, _, rfl, prepares⟩
     · exact ⟨rfl, fun _ => rfl, counted1, rfl, t1, kind1, .inl ⟨rfl, rfl⟩⟩
     · obtain ⟨counted2, fixed2⟩ := TcpCounts.prepared counted1 prepares
       have rto := ((TcpCounts.counted_tcp kind1).mp counted1).1.rto
       have times := TcpCounts.timed kind1 rto prepares
-      rw [now] at times
-      exact ⟨(TcpMade.prepared prepares).2, fun none' => absurd none' asks, counted2, fixed2, times⟩
+      exact ⟨(TcpMade.prepared prepares).2, fun none' => absurd (asks.symm.trans none') (by simp), counted2, fixed2, times⟩
   obtain ⟨flow2, idle2, counted2, fixed2, t2, kind2, times⟩ := flow2
-  obtain ⟨gs, c, v, q, pending, seq, shape⟩ := O.shape
-  obtain ⟨rows, batch, wires, rings⟩ := O.rows
+  obtain ⟨gs, count', v, line', pending, seq, shape⟩ := O.shape
   have minted : ∀ p ∈ ps, p.id.val % image.nodes.length = a.target.val ∧
       s.next_payload_seq.val ≤ p.id.val / image.nodes.length ∧
       p.id.val / image.nodes.length < s'.next_payload_seq.val := by rw [← nodes]; exact O.minted
@@ -321,8 +243,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   -- A new id has no HPCC record, so the records of the queue stay.
   have records : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
       SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc) := by
-    obtain ⟨m', _, _, _, lined⟩ := O.leaves.stock
-    have lined := lined fun o waits p is eq => by
+    have lined := O.joined fun o waits p is eq => by
       obtain ⟨home, low', _⟩ := O.minted p is
       exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
     have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
@@ -346,73 +267,183 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
         rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from hostX] at none'
         exact none'
       · rfl
-  have rests := rest_after (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
-    (ledger' := shown.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records
-    (flows_of C.generator O.sender (flow2.trans kept))
-  have lone : ∀ j h, j ≠ n.state_slot.val → (states x.hosts)[j]? = some h → ∀ g0 ∈ h.generators.val,
-      g0.flow ≠ e.descriptor.flow := by
-    intro j h other at' g0 mem0 eq
-    obtain ⟨q, _, at0⟩ := List.getElem_of_mem mem0
-    exact other (one.still still at' hostX (List.getElem?_eq_some_iff.mpr ⟨_, at0⟩) C.generator (eq.trans mine.symm)).1
-  have flowsOnce : (s.generators.val.map (·.flow)).Nodup := by
-    rw [List.nodup_iff_getElem?_ne_getElem?]
-    intro p q less bound eq
-    rw [List.length_map] at bound
-    have atP := List.getElem?_eq_getElem (l := s.generators.val) (Nat.lt_trans less bound)
-    have atQ := List.getElem?_eq_getElem (l := s.generators.val) bound
-    simp only [List.getElem?_map, atP, atQ, Option.map_some, Option.some.injEq] at eq
-    exact absurd (one.still still hostX hostX atP atQ eq).2 (Nat.ne_of_lt less)
-  have does := includes (show tcpAckReplies fix.content .host _ a _ _ from O.step)
-  have before' : armedOf s.roce_selective g = t0.active_timer.map shown' := by unfold armedOf; rw [kind0]; rfl
-  have after' : armedOf s.roce_selective g2 = t2.active_timer.map shown' := by unfold armedOf; rw [kind2]; rfl
   have writes : s'.generators.val = s.generators.val.set position.val g2 := by rw [O.sender]; simp
   have sel : s'.roce_selective = s.roce_selective := by rw [shape]
   have flow3 : g2.flow = g.flow := flow2.trans kept
+  have there1 : (s.generators.set position g').val[position.val]? = some g' := by
+    rw [alloc.vec.Vec.set_val_eq]; exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.generator).1
+  -- The tables of the host before the starts keep what the run says.
+  have asks_not : (Idle g' → note.request = none) ∧ ((∃ t, g'.kind = .Tcp t) → Unsent g' → note.request = none) := by
+    refine ⟨fun idle => ?_, fun _ unsent => ?_⟩
+    · rw [H.after] at idle
+      exact (H.idle counts idle).2
+    · refine (H.unsent counts ⟨?_, fun u is => ?_⟩).2
+      · have := unsent.1; rw [H.after] at this; exact this
+      · obtain rfl : u = t0 := by simpa using is.symm.trans kind0
+        have := unsent.2 _ kind1
+        rwa [H.step.frame.next] at this
+  have K1 := Keeps'.sender (sel := s.roce_selective) (b := boardOf x s i noCauses) C.generator fixed1
+    (fun idle => (H.idle counts idle).1) (fun _ => counted1) (fun _ _ unsent => (H.unsent counts unsent).1)
+  have senders1 : b.senders = s.generators.set position g' := C.ended.senders
+  have K2 := Keeps'.sender (sel := s.roce_selective) (b := b) (position := position) (g := g') (g' := g2) (by rw [senders1]; exact there1) fixed2
+    (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent)
+  -- The acknowledgment keeps the ids of the sender issued, and so does its plan.
+  have issued2 : IdsIssued x.image.nodes.val.length s.next_payload_seq.val g → IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g2 := by
+    intro old
+    obtain ⟨old1, reserved⟩ := TcpIssued.acked H valid old
+    rcases O.plans with ⟨_, rfl, _⟩ | ⟨nodes', r, choice, v, v', plan, asks, many, _, prepares⟩
+    · exact old1.later O.grows
+    · rw [← many] at old1 low ⊢
+      exact TcpIssued.planned (x := { node := a.target, nodes := nodes', flow := e.descriptor.flow, now := a.key.time_ns })
+        low kind1 (reserved r asks) O.grows old1 prepares
+  let i' : stage_index.HostStageSlot := { i with index := b.index }
+  have senders2 : s'.generators = b.senders.set position g2 := by
+    rw [O.sender, senders1]
+    exact alloc.vec.Vec.ext _ _ (by simp only [alloc.vec.Vec.set_val_eq, List.set_set])
+  have stages2 : s'.stages = b.stages := by rw [shape]
+  have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf y1 s' i' b.causes) :=
+    (K1.trans (C.keeps.trans K2)).alike ⟨rfl, rfl, rfl⟩ ⟨senders2, stages2, rfl⟩
+  have fixed : s'.generators.val.map fixedOf = s.generators.val.map fixedOf := K.fixed
+  have host1 : (states y1.hosts)[n.state_slot.val]? = some s' := by
+    rw [O.moved.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostX).1]
+  have index1 : (indices y1.hosts)[n.state_slot.val]? = some i' := by
+    rw [O.moved.slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.slot).1]
+  have perm : (s'.queue.contents.map (·.val)).Perm (s.queue.contents.map (·.val) ++ ps.map (·.id.val)) := by
+    have lined := O.joined fun o waits p is eq => by
+      obtain ⟨home, low', _⟩ := O.minted p is
+      exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
+    rw [show s'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
+    exact line_perm (by simp)
+  have supplied := (supplied_start mem hostKind begin'.nodes begin'.small begin'.lone sync still hostX C.slot).moved O.moved O.holds.store sel K
+    C.keyed O.sorted fun o waits home => by
+      rcases List.mem_append.mp (perm.mem_iff.mp (List.mem_map_of_mem (f := fun o : event.PayloadId => o.val) waits)) with was | new
+      · obtain ⟨o', waits', eq⟩ := List.mem_map.mp was
+        rw [← eq] at home ⊢
+        exact (older o' waits' (home.trans owner)).trans_le O.grows
+      · obtain ⟨p, is, eq⟩ := List.mem_map.mp new
+        rw [← eq]; exact (O.minted p is).2.2
+  obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (.inl rfl) (stage_releases act)
+  have T := S.ends host1 index1
+  have rests := rest_after (sentBits := sentBits) (indices := indices y1.hosts) (ledger := x.tcp_sent_segments)
+    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records
+    (flows_of C.generator O.sender flow3)
+  have single := OneSender.single begin'.lone
+  have distinct0 := given.distinct still inside
+  have distinct1 := flows_apart fixed distinct0
+  have before' : armedOf s.roce_selective g = t0.active_timer.map shown' := by unfold armedOf; rw [kind0]; rfl
+  have after' : armedOf s.roce_selective g2 = t2.active_timer.map shown' := by unfold armedOf; rw [kind2]; rfl
+  have logs := O.logs g t0 C.generator mine kind0 counted1 fixed1 fun idle => (H.idle counts idle).2
+  have notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y1.tcp_sent_segments :=
+    logs.notes still.sent.order (fun j g t at' kind => still.sent.mine still
+      (show (senders x)[n.state_slot.val]? = some s.generators.val by unfold senders; rw [List.getElem?_map, hostX]; rfl) at' kind)
+      fun at' at'' flow => (OneSender.still begin'.lone still hostX hostX at' at'' flow).2
+  have F : FirstPart x y1 n.state_slot.val a s s' i' ps [] :=
+    { host := hostX, moved := O.moved, slot := index1, calm := by rw [shape]; exact ⟨rfl, rfl⟩, grows := O.grows
+      stock := ⟨_, O.ends, O.holds.entered, O.joined⟩, answers := by simp
+      own := fun p is => .inr ((O.own p is).imp_right id), notes := notes, paths := O.paths.weaken fun _ => False.elim }
+  -- The protocol.
+  let input := decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
+    (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s)
+  let first : Plan Kept := advances input a (erase { s' with stages := s.stages }) (TcpLedger.slice (sends s) y1.tcp_sent_segments) ps tm ready
+  have line : (TcpBurst.portOf (sends s') y1 s').queue = landedLine (sentBits := sentBits) x n.state_slot.val a s ps :=
+    F.line mem hostKind owner sync live.1 call fun p is => ⟨(minted p is).1, (minted p is).2.1⟩
+  have board : { boardAfter input first i b.causes with stages := b.stages, index := b.index } = boardOf y1 s' i' b.causes := by
+    have port : portAfter input first = TcpBurst.portOf (sends s') y1 s' := by
+      unfold portAfter
+      rw [show (first.join.queue, first.waiting) = landedLine (sentBits := sentBits) x n.state_slot.val a s ps from rfl, ← line,
+        show first.wake = s'.tx_ready_pending from O.wake.symm]
+      unfold TcpBurst.portOf
+      rw [sends_same fixed, show s'.in_service = s.in_service by rw [shape]]
+      rfl
+    unfold boardAfter boardOf
+    rw [port, stages2]
+    rfl
+  have ends : PairStep x.image e.descriptor (lastAck note header)
+      ⟨s.generators.set position g', s.stages, s.next_payload_seq, i.index, noCauses, portIn input⟩ b := by
+    rw [port_in]; exact C.ended
+  have follows := S.follows
+  rw [O.moved.others.2.1, own, sel, ← board] at follows
+  have does : replies .host input a (withStarts first i c ms) (freed note) :=
+    includes ⟨e.descriptor, header, i, _, note, first, b, ms, c, O.step, ends, follows, rfl⟩
+  -- Stages start only if the last byte is acknowledged. Then the sender has begun, and has no timer.
+  have over : ms ≠ [] → t2.next_sequence.val ≠ 0 ∧ t2.active_timer = none := by
+    intro some'
+    have causes : b.causes.causes.val ≠ [] := by
+      rcases S.follows with ⟨_, none', _⟩ | ⟨causes, _⟩
+      · exact absurd none' some'
+      · exact causes
+    have done : note.stage_completed = true := by
+      by_contra not
+      have last' : lastAck note header = none := by unfold lastAck; rw [if_neg not]
+      have same' := C.ended
+      rw [last'] at same'
+      exact causes (by rw [show b = _ from same']; rfl)
+    obtain ⟨all, some2, _, _⟩ := H.finished done
+    have acked : t2.highest_ack = t1.highest_ack ∧ t2.total_bytes = t1.total_bytes := by
+      rcases O.plans with ⟨_, rfl, _⟩ | ⟨_, _, _, _, _, _, _, _, _, prepares⟩
+      · cases kind1.symm.trans kind2; exact ⟨rfl, rfl⟩
+      · obtain ⟨v, is, acked⟩ := (TcpCounts.prepared_acked counted1 prepares).2.2 _ kind1
+        cases kind2.symm.trans is
+        obtain ⟨v, is, total⟩ := TcpCounts.same_total fixed2 kind1
+        cases kind2.symm.trans is
+        exact ⟨acked, total⟩
+    have T2 := ((TcpCounts.counted_tcp kind2).mp counted2).1
+    have flight := T2.flight
+    have within := T2.within
+    rw [acked.1] at flight
+    rw [acked.2] at within
+    refine ⟨by omega, ?_⟩
+    cases timer : t2.active_timer with
+    | none => rfl
+    | some e =>
+      have := (T2.timer e timer).1
+      rw [acked.1] at this
+      omega
+  have own2 : g2 ∈ s'.generators.val := by rw [writes]; exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.generator).1)
   have at2 : (s.generators.val.set position.val g2)[position.val]? = some g2 :=
     List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.generator).1
-  have once2 : ((s.generators.val.set position.val g2).map (·.flow)).Nodup := by
-    rw [List.map_set, flow3]
-    have same' : (s.generators.val.map (·.flow))[position.val]? = some g.flow := by rw [List.getElem?_map, C.generator]; rfl
-    obtain ⟨less, is⟩ := List.getElem?_eq_some_iff.mp same'
-    rw [← is, List.set_getElem_self]; exact flowsOnce
-  have logs := O.logs g t0 C.generator mine kind0 counted1 fixed1 fun idle => (H.idle counts idle).2
-  refine reacting (sentBits := sentBits) (ops := issues a tm ready) (rows := rows) (cursor := s'.next_origin_seq)
-    (req := note.superseded.map (cancelled n.id)) (timer := freed note) owned ids distinct starts
-    (fun q is => sized _ (Segments.fits still one.single hostX logs q is)) run given buf held
-    rest' sync wf live mem owner rfl role ran' O.leaves empty batch wires rings lone
-    (renewed_one C.generator O.sender sel (fixed2.trans fixed1) (fun idle => ?_) (fun _ => counted2) (by rw [shape]; rfl)
-      (fun _ _ unsent => ?_) (by rw [shape]) rfl (.still (congrArg (·.stages.val) shape) rfl))
-    (.logs still one.single hostX logs) ?_ ?_ (fun {seq rows req r} _ answers => ?_) minted ?_
-  · obtain ⟨idle1, silent⟩ := H.idle counts idle
-    exact idle2 silent ▸ idle1
-  · obtain ⟨unsent1, silent⟩ := H.unsent counts unsent
-    exact idle2 silent ▸ unsent1
+  have now : (armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup g.flow.val = t2.active_timer.map shown' := by
+    change (armedIn s'.roce_selective s'.generators.val).lookup _ = _
+    rw [writes] at distinct1 ⊢
+    rw [sel, ← flow3]; exact (armed_lookup distinct1 at2).trans after'
+  have takes : (t1.active_timer = t0.active_timer ∧ note.superseded = none) ∨ (t1.active_timer = none ∧ note.superseded = t0.active_timer) := by
+    rcases H.timer with ⟨same', none', _⟩ | ⟨none', all⟩
+    · exact .inl ⟨same', none'⟩
+    · exact .inr ⟨none', all⟩
+  refine arrival_starts (sentBits := sentBits) (ops := issues a tm ready) (echoes := false) (req := note.superseded.map (cancelled n.id)) (timer := freed note)
+    owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner rfl role ran' F T (.inl rfl) fixed empty
+    O.writes (fun o is => ?_) ?_ ?_ O.timers
+    (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := g.flow.val) feedback (by rw [flowOf, mine])
+      (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news) (T.sole distinct1)
+      (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
+    minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
+  · unfold issues at is
+    rcases List.mem_append.mp is with is | is
+    · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
+      exact ⟨own.symm, .inr (.inr rfl)⟩
+    · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
+      exact ⟨own.symm, .inl rfl⟩
+  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) fun old k inside => ?_
+    rw [show s'.generators.val = _ from writes] at inside
+    rcases List.mem_or_eq_of_mem_set inside with there | rfl
+    · exact (old k there).later O.grows
+    · exact issued2 (old g sender)
   · cases sup : note.superseded with
     | none => simp [freed, sup, Request]
     | some t => simp [freed, sup, Request, MatchesRequest, cancelled, own, TimerToken.payload]; rfl
-  · rw [O.timers]
-  · refine credit_effect (sup := note.superseded) (old := t0.active_timer) (mid := t1.active_timer) (next := t2.active_timer)
-      armed once sync mem hostKind owner call place does feedback rfl ?_ ?_ ?_ rfl ?_ ?_ answers
-    · rw [flowOf, ← mine]; exact (armed_lookup flowsOnce C.generator).trans before'
-    · rw [flowOf, ← mine, ← flow3]
-      change (armedIn s'.roce_selective s'.generators.val).lookup _ = _
-      rw [sel, writes]; exact (armed_lookup once2 at2).trans after'
-    · rw [flowOf, ← mine]
-      change besides _ (armedIn s'.roce_selective s'.generators.val) = _
-      rw [sel, writes]; exact armed_others flow3 (fun _ _ => rfl) C.generator
-    · rcases H.timer with ⟨same', none', _⟩ | ⟨none', all⟩
-      · exact .inl ⟨same', none'⟩
-      · exact .inr ⟨none', all⟩
-    · rcases times with ⟨none', same'⟩ | ⟨e, one', two, three, four⟩
-      · exact .inl ⟨none', same'⟩
-      · exact .inr ⟨e, one', two, three, four⟩
+  · change besides _ (armedIn s'.roce_selective s'.generators.val) = _
+    rw [sel, writes]; exact armed_others flow3 (fun _ _ => rfl) C.generator
+  · rw [now, armed_row]
+    refine Eq.mpr (congrArg (Swap _ _ · _ _ _) ((armed_lookup distinct0 C.generator).trans before')) ?_
+    exact acked_swap takes times
+  · exact held_host hostX O.moved.hosts O.moved.others.2.2.1 fun _ _ => by rw [pfc]
   · intro R N l
-    have eq : ({ rest := N.rest, wake := N.wake, waiting := l.2
-                 join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready } : Plan Kept) =
-        advances (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (erase s')
-          (TcpLedger.slice (sends s) shown.tcp_sent_segments) ps tm ready := by
-      rw [show N.rest = _ from rests, show N.wake = _ from O.wake]
-      rfl
-    exact Eq.mpr (congrArg (fun plan => replies .host _ a plan _) eq) does
-
+    have rest : N.rest.after i' c = first.rest.after i c := by
+      rw [show N.rest = _ from rests]; rfl
+    have plan : withStarts { rest := N.rest, wake := N.wake, waiting := l.2, join := ⟨false, ps.map (·.id.val), [], [], l.1⟩, ops := issues a tm ready } i' c ms =
+        withStarts first i c ms := by
+      unfold withStarts
+      dsimp only
+      rw [rest]; rfl
+    exact Eq.mpr (congrArg (fun plan => replies .host _ a plan _) plan) does
 end DispatchProof.HostArm

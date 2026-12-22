@@ -6,7 +6,7 @@ import Proof.Dispatch.SwitchMetered
 `creditedArrival` is the protocol: the policy of the queue decides, the monitor of the
 incoming link counts the units of a packet that stays, and an idle port wakes if its credits
 pay for the packet that goes next. `credited_touched` proves that the shipped call does this
-at all five disciplines, in a run without HPCC and without spraying. -/
+at all five disciplines. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -27,7 +27,7 @@ def rings (wake : scalar.credit.Wake) (a : Raw) (c : image.CreditQueueState)
 
 /-- **What an arrival does at a port with credits.** The arriving packet spends no credits of
     the port, and no credit frame leaves. -/
-def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
+def creditedArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
     (seq : U64) : Option (Landing Kept) :=
   match kept.queues, kept.bytes, content with
   | [q], some v, some (time, packet) =>
@@ -38,7 +38,7 @@ def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (cont
       | some act =>
         if QueueSpec.kept act = true then
           match joined kept.net q waiting packet a.key.time_ns a.target, U64.checked_add bytes packet.size_bytes,
-              billed c.ingresses (enteredOver kept.net a.target q.egress_link f packet.kind) packet.size_bytes with
+              billed c.ingresses (enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind) packet.size_bytes with
           | some (place, q'), some charged, some ingresses =>
             let seen : Seen := some (time, { packet with ecn_marked := false })
             let c' := { c with ingresses := ingresses }
@@ -60,36 +60,26 @@ def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (cont
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
-/-- Without HPCC a port with credits has nothing else. -/
-theorem only_credit {control : Option RustTime.image.SwitchLinkControl} {c : RustTime.image.CreditQueueState}
-    (which : creditOf control = some c) (told : Telemetric false control) : control = some (.Credit c) := by
-  have told := told rfl
-  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> first | rfl | cases told
+/-- **A port with credits**, whose ECN policy the validator accepted. -/
+def Funded (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
+  Credited HPCC image net kept ∧ ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark
 
-/-- Without HPCC a port with PFC has nothing else. -/
-theorem only_pfc {control : Option RustTime.image.SwitchLinkControl} {p : RustTime.image.PfcQueueState}
-    (which : pfcOf control = some p) (told : Telemetric false control) : control = some (.Pfc p) := by
-  have told := told rfl
-  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> first | rfl | cases told
-
-/-- **A port with credits and without HPCC**, whose ECN policy the validator accepted. -/
-def Funded (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  Credited false image net kept ∧ ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark
-
-theorem Funded.after {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState} {c c' : RustTime.image.CreditQueueState}
-    (good : Funded image net kept) (one : kept.queues = [erase q]) (one' : kept'.queues = [erase q'])
-    (which : q.pfc = some (.Credit c)) (which' : q'.pfc = some (.Credit c')) (policy : q'.drop_mark = q.drop_mark)
+theorem Funded.after {HPCC : Bool} {kept kept' : Kept} {q q' : RustTime.image.SwitchQueueState} {c c' : RustTime.image.CreditQueueState}
+    (good : Funded HPCC image net kept) (one : kept.queues = [erase q]) (one' : kept'.queues = [erase q'])
+    (which : creditOf q.pfc = some c) (which' : q'.pfc = withCredit q.pfc c') (policy : q'.drop_mark = q.drop_mark)
     (egress : q'.egress_link = q.egress_link)
-    (alike : ∀ m' ∈ c'.ingresses.val, ∃ m ∈ c.ingresses.val, Kin m m') : Funded image net kept' := by
+    (alike : ∀ m' ∈ c'.ingresses.val, ∃ m ∈ c.ingresses.val, Kin m m') : Funded HPCC image net kept' := by
   obtain ⟨port, adm⟩ := good
   constructor
   · intro r eq
     obtain rfl := List.singleton_inj.mp (one'.symm.trans eq)
-    refine ⟨c', by simp only [erase, which', unrecorded, creditOf], fun _ => by simp only [erase, which', unrecorded, intOf], fun e l link look m' mem => ?_⟩
     obtain ⟨c0, is, told, claims⟩ := port _ one
-    have is : unrecorded q.pfc = some (.Credit c0) := only_credit is told
-    rw [which] at is
-    obtain rfl : c = c0 := by simpa [unrecorded] using is
+    have is : creditOf q.pfc = some c0 := (creditOf_unrecorded _).symm.trans is
+    obtain rfl : c = c0 := Option.some.inj (which.symm.trans is)
+    refine ⟨c', ?_, ?_, fun e l link look m' mem => ?_⟩
+    · rw [show (erase q').pfc = unrecorded q'.pfc from rfl, creditOf_unrecorded, which', creditOf_with]
+    · rw [show (erase q').pfc = unrecorded q'.pfc from rfl, telemetric_unrecorded, which']
+      exact fun off => (withCredit_int which c').1.trans (telemetric_unrecorded.mp told off)
     obtain ⟨m, mem, same, index⟩ := alike m' mem
     rw [same, index]
     exact claims e l (egress ▸ link) look m mem
@@ -105,7 +95,7 @@ theorem credit_wakes {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : ev
     {before out : alloc.vec.Vec event.Event} {s : RustTime.image.SwitchState} {q : RustTime.image.SwitchQueueState}
     {c : RustTime.image.CreditQueueState} {wake : scalar.credit.Wake} {mark mark' : Bool}
     (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q])
-    (first : zero.val = 0) (which : q.pfc = some (.Credit c))
+    (first : zero.val = 0) (which : creditOf q.pfc = some c)
     (idle : wake = .Select → q.in_service = none ∧ q.tx_ready_pending = false)
     (asks : wake = .Direct → q.tx_ready_pending = true) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =

@@ -86,9 +86,9 @@ theorem once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, header, nack, cls, position, i, g, out, c, ms, came, kind, index, first, gen, priority, reacts, step, rfl, rfl⟩ := one
-  obtain ⟨p', header', nack', cls', position', i', g', out', c', ms', came', kind', index', first', gen', priority',
-    reacts', step', rfl, rfl⟩ := two
+  obtain ⟨p, header, nack, cls, position, i, g, out, c, ms, _, came, kind, index, first, gen, priority, reacts, rfl, step, rfl, rfl⟩ := one
+  obtain ⟨p', header', nack', cls', position', i', g', out', c', ms', _, came', kind', index', first', gen', priority',
+    reacts', rfl, step', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   have kinds := kind.symm.trans kind'
   obtain ⟨rfl, rfl⟩ : header = header' ∧ nack = nack' := by

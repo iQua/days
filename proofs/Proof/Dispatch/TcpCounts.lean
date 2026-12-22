@@ -192,32 +192,44 @@ private theorem closed2 {e : image.ScheduledEmission} {t : image.TcpGenerator} {
       exact ⟨rfl, fun eq => nomatch eq⟩
 
 /-- The sender is stored with its new tallies. -/
-private theorem finish {sel : Option roce_selective.HostSelectiveRoceState} {g g1 g' : image.FlowGeneratorState}
+private theorem finish_acked {sel : Option roce_selective.HostSelectiveRoceState} {g g1 g' : image.FlowGeneratorState}
     {t t1 t' : image.TcpGenerator} {bytes : U64} (counted : Counted sel g) (kind : g.kind = .Tcp t)
     (stored : scalar.tcp.store g1 t1 = ok g') (flow : g1.flow = g.flow) (sender : t1 = t') (sent : g1.bytes_emitted = bytes)
     (now : Tallies t' bytes) (keep : Sends t t')
     (all : g1.next_emission.status = .Finished → g.next_emission.status = .Finished ∨ t'.total_bytes.val ≤ t'.highest_ack.val) :
-    Counted sel g' ∧ fixedOf g' = fixedOf g := by
+    Counted sel g' ∧ fixedOf g' = fixedOf g ∧ ∀ u, g.kind = .Tcp u → ∃ v, g'.kind = .Tcp v ∧ v.highest_ack = u.highest_ack := by
   subst sender sent
   have done := ((counted_tcp kind).mp counted).2
   unfold scalar.tcp.store at stored
   cases Completion.same stored
-  refine ⟨(counted_tcp rfl).mpr ⟨now, fun idle => ?_⟩, ?_⟩
+  refine ⟨(counted_tcp rfl).mpr ⟨now, fun idle => ?_⟩, ?_, fun u is => ?_⟩
   · rcases all idle with idle | all
     · rw [keep.total, keep.acked]; exact done idle
     · exact all
   · unfold fixedOf
     simp only [kind, flow, keep.mss, keep.total, keep.control]
+  · cases kind.symm.trans is
+    exact ⟨_, rfl, keep.acked⟩
+
+private theorem finish {sel : Option roce_selective.HostSelectiveRoceState} {g g1 g' : image.FlowGeneratorState}
+    {t t1 t' : image.TcpGenerator} {bytes : U64} (counted : Counted sel g) (kind : g.kind = .Tcp t)
+    (stored : scalar.tcp.store g1 t1 = ok g') (flow : g1.flow = g.flow) (sender : t1 = t') (sent : g1.bytes_emitted = bytes)
+    (now : Tallies t' bytes) (keep : Sends t t')
+    (all : g1.next_emission.status = .Finished → g.next_emission.status = .Finished ∨ t'.total_bytes.val ≤ t'.highest_ack.val) :
+    Counted sel g' ∧ fixedOf g' = fixedOf g :=
+  have := finish_acked counted kind stored flow sender sent now keep all
+  ⟨this.1, this.2.1⟩
 
 /-- **`tcp::prepare` keeps the counters**, with a retry or without, and with or without
-    filling the window. -/
-theorem prepared {sel : Option roce_selective.HostSelectiveRoceState} {x : scalar.tcp.Source}
+    filling the window. It acknowledges nothing. -/
+theorem prepared_acked {sel : Option roce_selective.HostSelectiveRoceState} {x : scalar.tcp.Source}
     {g g' : image.FlowGeneratorState} {cursor sourced cursor' sourced' : U64} {retry : Option (U64 × U64)}
     {fill reserved : Bool} {plan : scalar.TcpSendPlan} (counted : Counted sel g)
     (run : scalar.tcp.prepare x g cursor sourced retry fill reserved = ok (.Ok plan, g', cursor', sourced')) :
-    Counted sel g' ∧ fixedOf g' = fixedOf g := by
+    Counted sel g' ∧ fixedOf g' = fixedOf g ∧ ∀ u, g.kind = .Tcp u → ∃ v, g'.kind = .Tcp v ∧ v.highest_ack = u.highest_ack := by
   have all : Holds (scalar.tcp.prepare x g cursor sourced retry fill reserved) fun res =>
-      ∀ plan, res.1 = .Ok plan → Counted sel res.2.1 ∧ fixedOf res.2.1 = fixedOf g := by
+      ∀ plan, res.1 = .Ok plan → Counted sel res.2.1 ∧ fixedOf res.2.1 = fixedOf g ∧
+        ∀ u, g.kind = .Tcp u → ∃ v, res.2.1.kind = .Tcp v ∧ v.highest_ack = u.highest_ack := by
     unfold scalar.tcp.prepare scalar.tcp.fill
     unwind
     all_goals intro plan eq
@@ -233,18 +245,26 @@ theorem prepared {sel : Option roce_selective.HostSelectiveRoceState} {x : scala
               obtain ⟨now, keep⟩ := made ⟨start.1, start.2, start.3, start.4, start.5,
                 ⟨start.6.ack, start.6.sent, start.6.flight, start.6.mss, start.6.control⟩⟩
               obtain ⟨now', keep'⟩ := armed now _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
-              exact finish counted kind stored rfl t b now'
+              exact finish_acked counted kind stored rfl t b now'
                 ⟨keep'.mss.trans keep.mss, keep'.total.trans keep.total, keep'.acked.trans keep.acked,
                   keep'.control.trans keep.control⟩ done)
            | (obtain ⟨t, done⟩ := closed' ‹_›
               have made := fun was => armed (bytes := g.bytes_emitted) was _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
               obtain ⟨now', keep'⟩ := made ⟨start.1, start.2, start.3, start.4, start.5,
                 ⟨start.6.ack, start.6.sent, start.6.flight, start.6.mss, start.6.control⟩⟩
-              exact finish counted kind stored rfl t rfl now' ⟨keep'.mss, keep'.total, keep'.acked, keep'.control⟩ done)
+              exact finish_acked counted kind stored rfl t rfl now' ⟨keep'.mss, keep'.total, keep'.acked, keep'.control⟩ done)
            | (obtain ⟨t, done⟩ := closed2 ‹_›
               obtain ⟨now', keep'⟩ := armed start _ ‹scalar.tcp.arm _ _ _ = _› _ (went ‹_›)
-              exact finish counted kind stored rfl t rfl now' keep' done))
+              exact finish_acked counted kind stored rfl t rfl now' keep' done))
   exact all _ run _ rfl
+
+theorem prepared {sel : Option roce_selective.HostSelectiveRoceState} {x : scalar.tcp.Source}
+    {g g' : image.FlowGeneratorState} {cursor sourced cursor' sourced' : U64} {retry : Option (U64 × U64)}
+    {fill reserved : Bool} {plan : scalar.TcpSendPlan} (counted : Counted sel g)
+    (run : scalar.tcp.prepare x g cursor sourced retry fill reserved = ok (.Ok plan, g', cursor', sourced')) :
+    Counted sel g' ∧ fixedOf g' = fixedOf g :=
+  have := prepared_acked counted run
+  ⟨this.1, this.2.1⟩
 
 /-- **A first segment keeps the counters.** The step checks that it is the flow's next
     one, so it does not go beyond the flow's bytes. -/

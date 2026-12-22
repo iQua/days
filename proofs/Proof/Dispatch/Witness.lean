@@ -52,7 +52,7 @@ private def body : Body DaysExecutor.TimerProbe.Sender := fun h n a mark input _
     DaysExecutor.TimerProbe.transition n (wire a mark) input r
 
 private def api : Containers L L Unit :=
-  ⟨store, fun _ => false, storage (fun _ _ _ => fail .panic), bit_scan _, search,
+  ⟨store, fun _ => false, storage, bit_scan, buffered, search,
     allocate, (), allocates _⟩
 private def first : Queue L L := .Small {heap := [parent], timers := [old]}
 private def tail : Queue L L := .Small {heap := [], timers := [old]}

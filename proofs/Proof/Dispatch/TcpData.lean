@@ -1,12 +1,12 @@
-import Proof.Dispatch.Inbound
-import Proof.Dispatch.AnswerCase
+import Proof.Dispatch.StageReceive
 import Proof.Tcp.Arrival
 
 /-! # TCP data at its receiver, on the shipped code
 
 `host_tcp_data_arrival` merges the segment into the receiver, counts it and queues one
-acknowledgment. `tcp_received` says what one successful call does to the run, for a host
-without stage records. DCTCP and per-packet spraying may be on or off. -/
+acknowledgment. The stages that wait for the flow count the segment, and those that are ready start after the
+acknowledgment. `tcp_received` says what one successful call does to the run. DCTCP and
+per-packet spraying may be on or off. -/
 
 namespace DispatchProof.HostArm
 
@@ -24,7 +24,7 @@ def acknowledgment (dctcp : Bool) (packet : image.PacketDescriptor) (sent : U64)
     kind := .TcpAck { acknowledgment := r.next_expected_sequence, acknowledged_bytes := packet.size_bytes
                       echoed_sent_time_ns := sent } }
 
-private theorem counted {node : event.NodeId} {n m : U64} (run : scalar.tcp.add node n 1#u64 = ok (.Ok m)) :
+private theorem one_more {node : event.NodeId} {n m : U64} (run : scalar.tcp.add node n 1#u64 = ok (.Ok m)) :
     m.val = n.val + 1 := by
   unfold scalar.tcp.add at run
   obtain ⟨o, sum, run⟩ := bound run
@@ -82,17 +82,20 @@ theorem acknowledged {node : event.NodeId} {nodes : U64} {packet ack : image.Pac
   simp only [bind_ok] at run
   cases same run
   obtain ⟨made, grown⟩ := allocated alloc
-  exact ⟨id, made, rfl, grown, counted first, counted second⟩
+  exact ⟨id, made, rfl, grown, one_more first, one_more second⟩
 
 /-- **What one TCP segment does to its host.** `r` is the receiver of the flow, `r'` the
     receiver after the segment, and `advance` the bytes that its frontier moved. The segment has
-    ended in `w`, where the host is `s'`. Then `send_reply` queues the acknowledgment. -/
-structure Receives (SPRAY dctcp : Bool) (x w y : Rust) (node : image.NodeDescriptor) (a : Raw)
-    (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (blank children : Children)
-    (s s' : image.HostState) (position : Usize) (r r' : image.TcpReceiverState) (advance : U64)
+    ended in `w`, where the host is `s'` with the new counters of the stages. Then `send_reply` queues the
+    acknowledgment, which leads to `x1`, and the stages that are ready start. -/
+structure Receives (SPRAY dctcp : Bool) (x w x1 y : Rust) (node : image.NodeDescriptor) (a : Raw)
+    (packet : image.PacketDescriptor) (header : image.TcpDataHeader) (blank mid children : Children)
+    (s s' : image.HostState) (i : stage_index.HostStageSlot)
+    (stages : stage_index.ProbedTable (Option image.CollectiveStage)) (index : stage_index.HostStageIndex)
+    (causes : scalar.PendingCauses) (position : Usize) (r r' : image.TcpReceiverState) (advance : U64)
     (id : event.PayloadId) (count total cursor : U64) (echoed : Option U32) : Prop where
-  first : ∃ i, (indices x.hosts)[node.state_slot.val]? = some i ∧
-    stage_index.HostStageIndex.first_receiver i.index packet.flow = ok (some position, i.index)
+  slot : (indices x.hosts)[node.state_slot.val]? = some i
+  first : stage_index.HostStageIndex.first_receiver i.index packet.flow = ok (some position, i.index)
   receiver : s.tcp_receivers.val[position.val]? = some r
   receives : scalar.tcp.receive node.id r header.sequence packet.size_bytes = ok (.Ok advance, r')
   minted : ∃ nodes : U64, nodes.val = x.image.nodes.val.length ∧
@@ -102,9 +105,12 @@ structure Receives (SPRAY dctcp : Bool) (x w y : Rust) (node : image.NodeDescrip
   row : s' = { s with
       tcp_receivers := s.tcp_receivers.set position r', received_packets := count, sourced_packets := total
       next_payload_seq := cursor, tx_ready_pending := s.tx_ready_pending || s.in_service.isNone }
-  taken : Taken x w node.state_slot.val packet s s'
+  tallies : scalar.record_inbound_progress (lentSenders s.generators) (lentStages s.stages) i.index packet.flow
+    (.Segment header.sequence packet.size_bytes advance) node.id noCauses = ok (.Ok (), lentSenders s.generators, stages, index, causes)
+  taken : Taken x w node.state_slot.val packet s { s' with stages := keptStages stages } (some { i with index := index })
   sent : scalar.host.TransitionState.send_reply SPRAY w node a (acknowledgment dctcp packet header.sent_time_ns r' id)
-    echoed (s.in_service.isNone && !s.tx_ready_pending) blank = ok (.Ok (), y, children)
+    echoed (s.in_service.isNone && !s.tx_ready_pending) blank = ok (.Ok (), x1, mid)
+  act : scalar.host.TransitionState.activate_causes SPRAY x1 node a causes mid = ok (.Ok (), y, children)
 
 /-- A segment keeps the flow of its receiver and the size of its acknowledgments. -/
 theorem received_fixed {node : event.NodeId} {r r' : image.TcpReceiverState} {start size advance : U64}
@@ -131,11 +137,11 @@ theorem received_fixed {node : event.NodeId} {r r' : image.TcpReceiverState} {st
   cases same merge; exact ⟨rfl, rfl⟩
 
 /-- **What the host owes the run**: no sender changes, and each receiver keeps what is fixed. -/
-theorem Receives.hears {SPRAY dctcp : Bool} {x w y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
-    {s s' : image.HostState} {position : Usize} {r r' : image.TcpReceiverState} {advance : U64}
+theorem Receives.hears {SPRAY dctcp : Bool} {x w x1 y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank mid children : Children}
+    {s s' : image.HostState} {i stages index causes} {position : Usize} {r r' : image.TcpReceiverState} {advance : U64}
     {id : event.PayloadId} {count total cursor : U64} {echoed : Option U32} (net : image.SimulationImage)
-    (does : Receives SPRAY dctcp x w y node a packet header blank children s s' position r r' advance id count total
+    (does : Receives SPRAY dctcp x w x1 y node a packet header blank mid children s s' i stages index causes position r r' advance id count total
       cursor echoed) : Reception net s s' := by
   obtain ⟨flow, size⟩ := received_fixed does.receives
   rw [does.row]
@@ -151,11 +157,10 @@ theorem Receives.hears {SPRAY dctcp : Bool} {x w y : Rust} {node : image.NodeDes
 theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → ∀ o ∈ s.stages.val, o = none)
     (run : scalar.host.TransitionState.host_tcp_data_arrival SPRAY DCTCP x node a packet header blank =
       ok (.Ok (), y, children)) :
-    ∃ w s s' position r r' advance id count total cursor echoed,
-      Receives SPRAY DCTCP x w y node a packet header blank children s s' position r r' advance id count total cursor
+    ∃ w x1 mid s s' i stages index causes position r r' advance id count total cursor echoed,
+      Receives SPRAY DCTCP x w x1 y node a packet header blank mid children s s' i stages index causes position r r' advance id count total cursor
         echoed := by
   unfold scalar.host.TransitionState.host_tcp_data_arrival at run
   obtain ⟨echoed, _, run⟩ := bound run
@@ -211,7 +216,11 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   obtain ⟨⟨r4, gens, stages, index2, causes'⟩, progress, onward⟩ := bound run
   clear run
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := no_stage (by exact unstaged s (at' ▸ E.state)) progress
+  cases r4 with
+  | Err e => simp at onward
+  | Ok _ =>
+  obtain rfl := no_causes fresh
+  obtain ⟨rfl, -, -, -⟩ := noted (fixed := plannedOf) (fun _ _ => rfl) progress
   simp only [bind_ok, uncurry] at onward
   obtain ⟨⟨r5, cursor, count, total⟩, reply, onward⟩ := bound onward
   cases r5 with
@@ -233,22 +242,19 @@ theorem tcp_received {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescrip
   | Err e => simp at run
   | Ok _ =>
   simp only [bind_ok, uncurry] at run
-  obtain ⟨rfl, rfl⟩ := no_cause fresh run
-  obtain ⟨_, same0, index0, state0⟩ := rehomed E at' { s with
-    tcp_receivers := s.tcp_receivers.set position r', received_packets := count, sourced_packets := total
-    next_payload_seq := cursor, tx_ready_pending := s.tx_ready_pending || s.in_service.isNone }
-  have same0 := congrArg (·.hosts) same0
-  dsimp only at same0
-  subst same0
-  exact ⟨x1, s, _, position, r, r', advance, id, count, total, cursor, echoed,
-    { first := ⟨i, at' ▸ E.index, first⟩
+  exact ⟨x1, x2, kids, s, _, i, stages, index2, causes', position, r, r', advance, id, count, total, cursor, echoed,
+    { slot := at' ▸ E.index
+      first := first
       receiver := item
       receives := receives
       minted := ⟨nodes, Arrival.node_count convert many, minted⟩
       counts := ⟨received, sourced, grown⟩
       row := rfl
-      taken := quiet store (.inl rfl) (at' ▸ E.state) ⟨_, x.spray, x.mechanism_transitions, rfl⟩ index0 state0
+      tallies := progress
+      taken := quiet (mark := some { i with index := index2 }) store (.inl rfl) (at' ▸ E.state)
+        ⟨_, x.spray, x.mechanism_transitions, rfl⟩ (Prod.ext (at' ▸ E.indexed _ _) (E.formed _ _)) (at' ▸ E.stored _ _)
         (.of rfl rfl) ends
-      sent := answer }⟩
+      sent := answer
+      act := run }⟩
 
 end DispatchProof.HostArm
