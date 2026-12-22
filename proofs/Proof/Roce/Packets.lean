@@ -71,7 +71,8 @@ private theorem terminal (r : RoceGenerator) :
   simp only [terminalBytes, senderConfig]
   by_cases hm : r.pacer.mtu_bytes.val = 0
   · simp [hm, Nat.mod_one]
-  · rw [max_eq_left (show 1 ≤ r.pacer.mtu_bytes.val by omega), ite_eq_right hm]
+  · simp only [max_eq_left (show 1 ≤ r.pacer.mtu_bytes.val by omega), hm, ↓reduceIte]
+    by_cases full : r.pacer.total_bytes.val % r.pacer.mtu_bytes.val = 0 <;> simp [full]
 
 theorem tail_le (c : SenderConfig) (psn : Nat)
     (hp : psn < c.totalBytes) (hb : boundary c psn = true) :
