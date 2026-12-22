@@ -249,7 +249,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   (`Loaded`, from `Launch.loaded`). In such a run the hosts are in one table (`HostStore::Table`).
   This is a fact of the run (`Still.form`): each write of a host keeps the form of
   the store together with the stage indices (`layout`).
-  **Open:** TCP timers in runs with spraying or Swift.
+  *With spraying* `host_timeouts` asks that no host has a TCP sender (`NoTcp`,
+  [NoTcp.lean](NoTcp.lean)). Then no TCP timer is due.
+  **Open:** TCP timers in runs with Swift, and TCP senders in runs with spraying.
 
 ## Hypotheses and remaining boundaries
 
@@ -945,8 +947,9 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    **The arm `host_remote_arrival`, fifteen kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
    the kinds together. Fifteen are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying (TCP acknowledgments
-   only without spraying). The body `Answers` also states the effect on the timers of the sender's host
+   and for runs with and without HPCC and spraying. With spraying the case of a TCP
+   acknowledgment asks that no host has a TCP sender (`NoTcp`): the handler then finds no
+   sender and returns an error, so there is no such step (`no_tcp_ack`). The body `Answers` also states the effect on the timers of the sender's host
    (`FeedbackTimerEffect`). A case proves it for each call, because it needs
    facts about the state. So `Answers.protocol` holds for data and feedback.
    [HostReplies.lean](HostReplies.lean) joins the kinds. `hostReplies` is the
