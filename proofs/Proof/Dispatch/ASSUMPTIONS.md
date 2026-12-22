@@ -115,7 +115,8 @@ of the transports, TCP included. All nine bodies are proved for these runs.
   `Sees` says that the engine has recorded what the model has: the summary
   counters in every mode and, in Full observation, the packets, the arrivals
   and the departures. If the entries of a call are those of its event in the
-  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). The rows of
+  model (`Booked`), `Sees` holds after the call too (`Booked.sees`). It holds
+  when a run starts, with nothing recorded (`Starts.reports`). The rows of
   the schedulers, of the ECN queues and of the transports are left out, because
   the model has none.
 
