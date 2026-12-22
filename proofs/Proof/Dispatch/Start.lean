@@ -88,11 +88,14 @@ def SwitchCopy (a b : image.SwitchState) : Prop :=
 def choices (l : List spray.SprayPacketChoice) : StoreSpec.Map scalar.SprayPacketEntry :=
   l.foldl (fun m c => m.put c.payload.val ⟨c.payload, c.value⟩) StoreSpec.Map.empty
 
-/-- The spraying state at the start: the image's path choices, or nothing. -/
+/-- The spraying state at the start: the image's path choices, its flows with empty caches
+    and no departed packet, or nothing. -/
 def Sprayed (im : Image) (x : State) : Prop := match im.spray with
   | none => x.spray = none
   | some plan => ∃ runtime, x.spray = some runtime ∧ StoreProof.StoreInv Completion.choiceOf runtime.packets ∧
-      StoreProof.storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val
+      StoreProof.storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val ∧
+      runtime.departed.val = [] ∧ ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
+        flows.val.map Completion.aim = plan.flows.val.map Completion.aim ∧ ∀ c ∈ caches.val, c.valid = false
 
 /-- Nothing has run yet. -/
 structure Unused (x : State) : Prop where

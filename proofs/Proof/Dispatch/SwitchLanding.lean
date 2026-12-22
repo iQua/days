@@ -521,6 +521,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           have := (reads (H := H) SPRAY net fits payloads).stored (p := c.wire.payload) (x := x) (by rw [chose]; simp)
           exact absurd (by change (packets x _).map _ = _; rw [none]; rfl) this
         · exact (chosen_kept T.net still.choosing (.of T.net T.spray) T.store was now alike).trans chose
+      noted := fun p now => .inl (noted_same (.of T.net T.spray) still.choosing now)
       queued := by
         intro p waits
         rcases body.mem.mp waits with ⟨placed, rfl⟩ | waits

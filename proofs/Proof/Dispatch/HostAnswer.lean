@@ -60,7 +60,8 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ plan.join.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
     (segments : Segments net y.tcp_sent_segments)
@@ -129,7 +130,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       · rw [is] at k; cases k
       · rw [is] at k; cases k
       · exact absurd is (soon r inside)) starts (by simp [stays]) (.none own) after
-    wires.symm still paths renewed flag form segments shows fit laters queued' records
+    wires.symm still paths noted renewed flag form segments shows fit laters queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

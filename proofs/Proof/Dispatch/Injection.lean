@@ -1,4 +1,4 @@
-import Proof.Dispatch.Steered
+import Proof.Dispatch.Facts
 import Proof.Spray.SpecLaws
 
 /-! # The injection gives a packet its path
@@ -6,7 +6,7 @@ import Proof.Spray.SpecLaws
 `spray_commit_injection` runs when the source of a sprayed flow sends a packet for the
 first time. It draws a choice and stores it for the packet's id. `injected` says what
 follows for the run: the packet has a path that the engine decodes, no other packet's
-choice changes, and the sprayer's table stays as `Steered` says. -/
+choice changes, and the sprayer's state stays well formed (`Choosing`). -/
 
 namespace DispatchProof.Completion
 
@@ -26,24 +26,24 @@ theorem switchPath_some {f : Fabric} {src dst rank : Nat} (less : rank < f.candi
     simp only [Fabric.switchPath]
     split at less
     · rename_i leaves
-      rw [if_pos leaves]
+      rw [ite_eq_left leaves]
       split at less
-      · rename_i eq; rw [if_pos eq, if_pos (by omega)]; exact ⟨_, rfl⟩
+      · rename_i eq; rw [ite_eq_left eq, ite_eq_left (by omega)]; exact ⟨_, rfl⟩
       · rename_i ne
-        rw [if_neg ne]
+        rw [ite_eq_right ne]
         split at less
-        · rename_i pod; rw [if_pos pod, if_pos less]; exact ⟨_, rfl⟩
-        · rename_i pods; rw [if_neg pods, if_pos less]; exact ⟨_, rfl⟩
+        · rename_i pod; rw [ite_eq_left pod, ite_eq_left less]; exact ⟨_, rfl⟩
+        · rename_i pods; rw [ite_eq_right pods, ite_eq_left less]; exact ⟨_, rfl⟩
     · exact absurd less (Nat.not_lt_zero _)
   | rail a p =>
     simp only [Fabric.candidateCount] at less
     simp only [Fabric.switchPath]
     split at less
     · rename_i leaves
-      rw [if_pos leaves]
+      rw [ite_eq_left leaves]
       split at less
-      · rename_i eq; rw [if_pos eq, if_pos (by omega)]; exact ⟨_, rfl⟩
-      · rename_i ne; rw [if_neg ne, if_pos less]; exact ⟨_, rfl⟩
+      · rename_i eq; rw [ite_eq_left eq, ite_eq_left (by omega)]; exact ⟨_, rfl⟩
+      · rename_i ne; rw [ite_eq_right ne, ite_eq_left less]; exact ⟨_, rfl⟩
     · exact absurd less (Nat.not_lt_zero _)
 
 /-- The hash of a switch names a path for every value, if there is one. -/
@@ -55,25 +55,25 @@ theorem ecmpRank_some {f : Fabric} {src dst : Nat} (some' : 1 ≤ f.candidateCou
     simp only [Fabric.ecmpRank]
     split at some'
     · rename_i leaves
-      rw [if_pos leaves]
+      rw [ite_eq_left leaves]
       split at some'
-      · rename_i eq; rw [if_pos eq]; exact ⟨_, rfl⟩
+      · rename_i eq; rw [ite_eq_left eq]; exact ⟨_, rfl⟩
       · rename_i ne
-        rw [if_neg ne]
+        rw [ite_eq_right ne]
         split at some'
-        · rename_i pod; rw [if_pos pod, if_neg (by omega)]; exact ⟨_, rfl⟩
+        · rename_i pod; rw [ite_eq_left pod, ite_eq_right (by omega)]; exact ⟨_, rfl⟩
         · rename_i pods
-          rw [if_neg pods, if_neg (fun zero => by rw [zero] at some'; simp at some')]; exact ⟨_, rfl⟩
+          rw [ite_eq_right pods, ite_eq_right (fun zero => by rw [zero] at some'; simp at some')]; exact ⟨_, rfl⟩
     · omega
   | rail a p =>
     simp only [Fabric.candidateCount] at some'
     simp only [Fabric.ecmpRank]
     split at some'
     · rename_i leaves
-      rw [if_pos leaves]
+      rw [ite_eq_left leaves]
       split at some'
-      · rename_i eq; rw [if_pos eq]; exact ⟨_, rfl⟩
-      · rename_i ne; rw [if_neg ne, if_neg (by omega)]; exact ⟨_, rfl⟩
+      · rename_i eq; rw [ite_eq_left eq]; exact ⟨_, rfl⟩
+      · rename_i ne; rw [ite_eq_right ne, ite_eq_right (by omega)]; exact ⟨_, rfl⟩
     · omega
 
 /-- Two leaves of a wired fabric have a path. -/
@@ -156,8 +156,8 @@ theorem Charted.leads {plan : spray.SprayImage} (drawn : Charted plan) {f : spra
       (modeToSpec plan.config.mode) seed.val f.flow_key.val (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val]).val
       (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val]).val value.val = some k := by
     cases mode : plan.config.mode with
-    | Random => exact ⟨_, if_pos (value' ▸ low (.inl mode))⟩
-    | Permute => exact ⟨_, if_pos (value' ▸ low (.inr mode))⟩
+    | Random => exact ⟨_, ite_eq_left (value' ▸ low (.inl mode))⟩
+    | Permute => exact ⟨_, ite_eq_left (value' ▸ low (.inr mode))⟩
     | Ecmp => exact ecmpRank_some (value' ▸ some') _ _ _
     | Feedback => exact ecmpRank_some (value' ▸ some') _ _ _
   obtain ⟨k, named⟩ := named
@@ -172,9 +172,6 @@ theorem Charted.leads {plan : spray.SprayImage} (drawn : Charted plan) {f : spra
   exact ⟨_, _, rank, dp, one, two, ranked, decoded⟩
 
 /-! ## The injection -/
-
-/-- The choice that a state holds for a packet, if the run sprays. -/
-def drawnFor (x : scalar.TransitionState) (p : U64) : Option U32 := x.spray.bind (choiceAt · p)
 
 /-- A flow of the sprayer's table is a flow of the image. -/
 theorem aimed {plan : spray.SprayImage} {l : List spray.SprayFlowState} (same : l.map aim = plan.flows.val.map aim) (i : Nat) :
@@ -207,7 +204,7 @@ theorem decoded_path {x : scalar.TransitionState} (choosing : Choosing x) {plan 
     rw [StoreProof.vindex _ _ inside, (List.getElem?_eq_some_iff.mp at').2]
   unfold scalar.TransitionState.spray_decoded_data_path
   simp only [data', bind_ok, ite_true, is, has, lift, less, ite_false, read, routed,
-    StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing runtime has)]
+    StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing.table runtime has)]
   unfold choiceAt at chosen
   cases entry : StoreProof.storeMap choiceOf runtime.packets d.id.val with
   | some e =>
@@ -220,27 +217,78 @@ theorem decoded_path {x : scalar.TransitionState} (choosing : Choosing x) {plan 
       rw [departed_read]; simpa [alloc.vec.Vec.deref] using chosen
     simp only [past, one, two, ranked, links, bind_ok]
 
+/-- A packet without a choice has no path. -/
+theorem undrawn {x : scalar.TransitionState} (choosing : Choosing x) {d : image.PacketDescriptor} (none' : drawnFor x d.id = none)
+    {path : spray.DecodedPath} : scalar.TransitionState.spray_decoded_data_path x d ≠ ok (some path) := by
+  intro run
+  unfold scalar.TransitionState.spray_decoded_data_path at run
+  obtain ⟨b, _, run⟩ := bound run
+  split at run
+  swap
+  · simp at run
+  split at run
+  · simp at run
+  split at run
+  · simp at run
+  rename_i runtime has
+  simp only [drawnFor, has, Option.bind_some, choiceAt] at none'
+  obtain ⟨i, _, run⟩ := bound run
+  dsimp only at run
+  split at run
+  · simp at run
+  obtain ⟨flow, _, run⟩ := bound run
+  split at run
+  swap
+  · simp at run
+  rw [StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing.table runtime has), bind_ok] at run
+  cases entry : StoreProof.storeMap choiceOf runtime.packets d.id.val with
+  | some e => rw [entry] at none'; cases none'
+  | none =>
+    rw [entry] at none' run
+    have past : scalar.departed_choice (alloc.vec.Vec.deref runtime.departed) d.id = ok none := by
+      rw [departed_read]; simpa [alloc.vec.Vec.deref] using none'
+    simp [past] at run
+
 /-- What the injection of `payload` leaves. -/
 structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId) : Prop where
   rest : ∃ choices, y = { x with spray := choices }
-  still : y.spray.isSome = x.spray.isSome
-  choosing : Choosing y
-  steered : Steered y
-  /-- No other packet's choice changes. -/
-  others : ∀ p, p ≠ payload → drawnFor y p = drawnFor x p
+  adds : AddsPaths x y
+  /-- No other packet gets a choice. -/
+  noted : ∀ p, drawnFor y p ≠ none → drawnFor x p ≠ none ∨ p = payload
   /-- **The packet has a path**, if its flow is sprayed. -/
   path : x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
     ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
 
 /-- **The shipped injection**, for a packet that has no choice yet. -/
 theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
-    (choosing : Choosing x) (steered : Steered x) (drawn : ∀ plan, x.image.spray = some plan → Charted plan)
-    (fresh : drawnFor x payload = none)
+    (choosing : Choosing x) (drawn : ∀ plan, x.image.spray = some plan → Charted plan) (fresh : drawnFor x payload = none)
     (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (.Ok (), y)) : Injected x y flow payload := by
+  have steered := choosing.steered
+  have made : (∃ choices, y = { x with spray := choices }) → y.spray.isSome = x.spray.isSome → Choosing y →
+      (∀ p, p ≠ payload → drawnFor y p = drawnFor x p) →
+      (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
+        ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) → Injected x y flow payload := by
+    rintro ⟨sp, rfl⟩ still after others path
+    refine ⟨⟨_, rfl⟩, ⟨fun _ => after, fun _ d p _ _ has => ?_, still⟩, fun p drawn => ?_, path⟩
+    · have other : d.id ≠ payload := fun eq => undrawn choosing (eq ▸ fresh) has
+      refine (path_congr (x := x) (y := { x with spray := sp }) rfl choosing after ?_).trans has
+      have same' := others d.id other
+      cases one : x.spray with
+      | none =>
+        cases sp with
+        | none => rfl
+        | some _ => rw [one] at still; cases still
+      | some _ =>
+        cases sp with
+        | none => rw [one] at still; cases still
+        | some _ => simpa [drawnFor, one] using same'
+    · by_cases eq : p = payload
+      · exact .inr eq
+      · exact .inl (others p eq ▸ drawn)
   have idle : (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.flow = flow → sprays x.image d = false) → y = x →
       Injected x y flow payload := by
     rintro off rfl
-    exact ⟨⟨_, rfl⟩, rfl, choosing, steered, fun _ _ => rfl, fun on d _ same is => by rw [off on d same] at is; cases is⟩
+    exact made ⟨_, rfl⟩ rfl choosing (fun _ _ => rfl) fun on d _ same is => by rw [off on d same] at is; cases is
   unfold scalar.TransitionState.spray_commit_injection at run
   cases is : x.image.spray with
   | none =>
@@ -258,8 +306,8 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     cases entry : StoreProof.storeMap choiceOf runtime.packets payload.val with
     | none => rfl
     | some _ => rw [entry] at none'; cases none'
-  simp only [is, has, StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing runtime has), empty, bind_ok,
-    core.option.Option.is_some, Bool.false_eq_true, ite_false] at run
+  simp only [is, has, StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (choosing.table runtime has), empty, bind_ok] at run
+  rw [show core.option.Option.is_some (none : Option scalar.SprayPacketEntry) = false from rfl, ite_eq_right (by simp)] at run
   obtain ⟨⟨o, back⟩, lent, run⟩ := bound run
   obtain ⟨flows, caches, dense, size, aims, cached⟩ := steered plan runtime is has
   rw [dense] at lent
@@ -267,9 +315,9 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   · -- The image has no such flow.
     simp only [uncurry] at run
     cases same run
-    refine ⟨⟨_, rfl⟩, by simp [has], fun _ eq => by cases eq; exact choosing runtime has,
-      Steered.kept (x := x) rfl (by change some (back none) = Option.map _ x.spray; rw [has, back', ← dense]; rfl) steered, fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl,
-      fun _ d _ onFlow sprayed => ?_⟩
+    refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
+      Steered.kept (x := x) rfl (by change some (back none) = Option.map _ x.spray; rw [has, back', ← dense]; rfl) steered⟩
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
     subst onFlow
     have gone := (aimed aims _).1 missing
     simp only [sprays, is, Option.any_some, gone, Option.any_none, Bool.and_false, Bool.false_eq_true] at sprayed
@@ -285,16 +333,15 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
       y = { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } → Injected x y flow payload := by
     intro f' c' value m o' ps routed count aim' valid low insert eq
     obtain ⟨t, step, inv, view, _⟩ := StoreProof.store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets
-      (choosing runtime has) ⟨payload, value⟩
-      (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets (choosing runtime has)
+      (choosing.table runtime has) ⟨payload, value⟩
+      (StoreProof.store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets (choosing.table runtime has)
         ⟨payload, value⟩ insert)
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
     subst eq
     have after : Choosing { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } :=
-      fun _ eq => by cases eq; exact inv
-    refine ⟨⟨_, rfl⟩, by simp [has], after, ?_, fun p other => ?_, fun _ d id onFlow sprayed => ?_⟩
-    · exact steered.wrote is has dense rfl rfl (put f' c') atF atC aim'
-        (fun permute m1 count1 => by rw [← same (count.symm.trans count1)]; exact valid permute)
+      ⟨fun _ eq => by cases eq; exact inv, steered.wrote is has dense rfl rfl (put f' c') atF atC aim'
+        (fun permute m1 count1 => by rw [← same (count.symm.trans count1)]; exact valid permute)⟩
+    refine made ⟨_, rfl⟩ (by simp [has]) after (fun p other => ?_) fun _ d id onFlow sprayed => ?_
     · simp only [drawnFor, has, Option.bind_some, choiceAt]
       have ne : p.val ≠ payload.val := fun eq => other (UScalar.eq_of_val_eq eq)
       rw [view]
@@ -314,9 +361,9 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
   case isFalse off =>
     -- This flow is not sprayed.
     cases same run
-    refine ⟨⟨_, rfl⟩, by simp [has], fun _ eq => by cases eq; exact choosing runtime has,
-      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun permute m count => cached permute _ f c m atF atC count),
-      fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl, fun _ d _ onFlow sprayed => ?_⟩
+    refine made ⟨_, rfl⟩ (by simp [has]) ⟨fun _ eq => by cases eq; exact choosing.table runtime has,
+      steered.wrote is has dense rfl rfl (put f c) atF atC rfl (fun permute m count => cached permute _ f c m atF atC count)⟩
+      (fun p _ => by simp only [drawnFor, has, Option.bind_some]; rfl) fun _ d _ onFlow sprayed => ?_
     subst onFlow
     simp only [sprays, is, Option.any_some, atG, routed', off, Bool.and_false, Bool.false_eq_true] at sprayed
   rename_i routed

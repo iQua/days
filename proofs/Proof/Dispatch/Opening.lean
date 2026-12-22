@@ -28,15 +28,22 @@ theorem Starts.senders (h : Starts im mode x) :
 
 theorem Starts.choosing (h : Starts im mode x)
     (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) : Completion.Choosing x := by
-  intro runtime here
   have sprayed := h.sprayed few
   unfold Sprayed at sprayed
   cases plan : im.spray with
-  | none => rw [plan] at sprayed; rw [here] at sprayed; cases sprayed
+  | none =>
+    rw [plan] at sprayed
+    exact ⟨fun _ here => (Option.some_ne_none _ (here.symm.trans sprayed)).elim,
+      fun _ _ _ here => (Option.some_ne_none _ (here.symm.trans sprayed)).elim⟩
   | some p =>
     rw [plan] at sprayed
-    obtain ⟨r, there, inv, _⟩ := sprayed
-    cases here.symm.trans there; exact inv
+    obtain ⟨r, there, inv, _, _, flows, caches, dense, size, aims, empty⟩ := sprayed
+    refine ⟨fun _ here => by cases here.symm.trans there; exact inv, fun plan' _ is here => ?_⟩
+    cases here.symm.trans there
+    rw [h.image, plan] at is
+    cases is
+    exact ⟨flows, caches, dense, size, aims, fun _ i _ c _ _ at' _ on => by
+      rw [empty c (List.mem_of_getElem? at')] at on; cases on⟩
 
 /-! ## The ledger of sent segments -/
 

@@ -490,9 +490,7 @@ private theorem echo_settled {SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDe
       (y := { x1 with hosts := hs, superseded_timers := ts, mechanism_transitions := rows }) rfl rfl rfl rfl rfl
     exact ⟨host, index, first, generator, reacts, records, rfl, state, kept, switches1, node1, image1, ledger1, flag1,
       store', drop,
-      ⟨fun before => rest.choosing (keeps.choosing before), fun before d stored was =>
-        (rest.path (keeps.choosing before) d stored was).trans (keeps.path before d was was),
-        rest.sprays.trans keeps.sprays⟩,
+      (keeps.trans rest fun _ _ was => was).weaken fun _ who => who.elim id id,
       sent, by rw [← timers1]; exact asked⟩
   · rw [over]
     cases done : outcome.completed_stage with
@@ -749,7 +747,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     (timer := out.timers.superseded_ns.map fun t => ⟨.roce out.token.val, t.val⟩)
     owned ids distinct listed begin' (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' (s := s) (s1 := s')
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
-      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
+      ⟨_, named ▸ F.ends, by simp, rfl⟩, by rw [F.row]; rfl, F.paths.weaken fun _ => False.elim, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ T index1 senders empty (by rw [F.row]; exact batch) wires ?_
     (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])) ?_
     F.released (fun _ => feedback_starts once armed kindN owner call (flow := g.flow.val)

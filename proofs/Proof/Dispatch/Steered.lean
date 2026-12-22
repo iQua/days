@@ -1,4 +1,4 @@
-import Proof.Dispatch.Facts
+import Proof.PacketStore.Basic
 import Proof.Spray.Path
 import Proof.Spray.Permute
 
@@ -13,7 +13,15 @@ the number of a path (`SprayProof.select_random_refines`, `select_permute_refine
 namespace DispatchProof.Completion
 
 open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
-open HostArm
+
+private theorem bound {α β : Type} {m : Result α} {f : α → Result β} {b : β}
+    (h : (do let a ← m; f a) = ok b) : ∃ a, m = ok a ∧ f a = ok b := by
+  cases m with
+  | ret a => exact ⟨a, rfl, by simpa using h⟩
+  | vis e k => cases e; simp at h
+  | div => simp at h
+
+private theorem same {α : Type} {a b : α} (h : ok a = ok b) : a = b := by simpa using h
 
 /-- What the sprayer reads of a flow and never writes. -/
 def aim (f : spray.SprayFlowState) : Bool × U64 × U32 × U32 := (f.routed, f.flow_key, f.src_slot, f.dst_slot)
@@ -62,14 +70,14 @@ theorem flow_borrowed {flows : alloc.vec.Vec spray.SprayFlowState} {caches : all
   by_cases inside : (UScalar.cast .Usize flow).val < flows.val.length
   · have less : UScalar.cast .Usize flow < alloc.vec.Vec.len flows := by simpa [UScalar.lt_equiv] using inside
     have less' : UScalar.cast .Usize flow < alloc.vec.Vec.len caches := by simpa [UScalar.lt_equiv, size] using inside
-    rw [if_pos less, if_pos less'] at run
+    rw [ite_eq_left less, ite_eq_left less'] at run
     have inside' : (UScalar.cast .Usize flow).val < caches.val.length := size ▸ inside
     simp only [StoreProof.vindex_mut _ _ inside, StoreProof.vindex_mut _ _ inside', bind_ok] at run
     cases same run
     exact .inr ⟨_, _, rfl, List.getElem?_eq_getElem inside, List.getElem?_eq_getElem inside', fun f' c' =>
       ⟨_, _, rfl, by simp, by simp⟩⟩
   · have more : ¬UScalar.cast .Usize flow < alloc.vec.Vec.len flows := by simpa [UScalar.lt_equiv] using inside
-    rw [if_neg more] at run
+    rw [ite_eq_right more] at run
     cases same run
     exact .inl ⟨rfl, List.getElem?_eq_none (Nat.not_lt.mp inside), rfl⟩
 

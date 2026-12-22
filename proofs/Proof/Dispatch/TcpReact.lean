@@ -248,7 +248,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit (by simp [plan]) ?queued ?records next
+    F.paths (fun _ now => .inl (noted_same F.paths (run.still there).choosing now)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit (by simp [plan]) ?queued ?records next
   case soon =>
     intro row inside is
     rcases (rings row inside).2.2 with k | k <;> rw [k] at is <;> cases is

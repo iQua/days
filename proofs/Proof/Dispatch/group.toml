@@ -697,6 +697,7 @@ results = [
   "DispatchProof.Start.follows",
   "DispatchProof.Start.Stands.positions",
   "DispatchProof.Start.Starts.waits",
+  "DispatchProof.Start.Starts.noted",
   "DispatchProof.Start.Starts.recorded",
   "DispatchProof.Model.Serves.determinate",
   "DispatchProof.Model.Serves.keys",

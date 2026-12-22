@@ -152,7 +152,8 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     (onward : Onward image course a rows)
     (after : r.nextState = seated (before.localState ⟨id, .host, place⟩) ((hostStorage sentBits).table y) a mark R N j)
     (sent : r.children = rows.map Recorded.wire)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ j.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
     (segments : Segments net y.tcp_sent_segments)
@@ -365,6 +366,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       still := still.set (bits := sentBits) E.net paths E.old E.own renewed flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
+      noted := fun p now => (noted p now).imp_right fun waits => by rw [after]; exact waits
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
       content := fun p => ?_
@@ -386,7 +388,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       change chosenPath SPRAY x p = _ at chose
       simp [chosenPath, gone] at chose
     · obtain ⟨e, was, alike, _⟩ := E.kept p fresh e' now
-      exact (chosen_kept E.net still.choosing paths E.store was now alike).trans chose
+      exact chosen_stays E.net still.choosing paths E.store was now alike chose
   · rw [after] at inside
     rcases joins.mem.mp inside with waiting | new'
     · exact .inl (by rw [here]; exact waiting)
@@ -519,7 +521,8 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers = x.superseded_timers)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : KeepsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ plan.join.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
     (segments : Segments net y.tcp_sent_segments)
@@ -581,7 +584,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event completes stays arrives order grows new counted (by simp [echo]) brought own again phases heads starts home onward after
-    wires.symm still paths renewed flag form segments shows fit laters queued' records
+    wires.symm still paths noted renewed flag form segments shows fit laters queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old
