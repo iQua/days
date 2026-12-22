@@ -451,7 +451,7 @@ mutate host-ready-record executor/src/scalar/host.rs HostReady.took \
   '        // Service has the same completion-before-delivery order at both roles.
         record::departure(self, node.id, packet, parent.key)?;
         let target' ''
-mutate switch-ready-record executor/src/scalar/switch.rs SwitchTook.took \
+mutate switch-ready-record executor/src/scalar/switch.rs SwitchTook.serve_took \
   '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
         let suffix' \
   '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
