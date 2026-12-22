@@ -1,5 +1,6 @@
-//! The small image of `proofs/Proof/Dispatch/SmallImage.lean` is what the compiler makes from
-//! `tests/image_witness.toml`. `IMAGE_WITNESS=write` writes the Lean term again.
+//! The two small images of the proofs are what the compiler makes: `SmallImage.lean` from
+//! `tests/image_witness.toml`, and `SmallSwiftImage.lean` from `tests/swift_image_witness.toml`,
+//! both in `proofs/Proof/Dispatch/`. `IMAGE_WITNESS=write` writes the Lean terms again.
 use std::fmt::Display;
 
 use days::scenario::compile_config;
@@ -8,8 +9,6 @@ use days_executor::{
     PacketKind, SchedulerKind, SimulationImage, SwitchLinkControl, SwitchState,
     TcpCongestionControl, validate,
 };
-
-const TERM: &str = "proofs/Proof/Dispatch/SmallImage.lean";
 
 fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> String {
     format!(
@@ -126,7 +125,46 @@ fn generator(g: &FlowGeneratorState) -> String {
                 ])
             )
         }
-        _ => panic!("only TCP and RoCE"),
+        FlowGeneratorKind::Swift(q) => format!(
+            ".Swift {}",
+            row(&[
+                &w(q.mtu_bytes),
+                &w(q.total_bytes),
+                &w(q.pacing_timer_payload.0),
+                &w(q.next_psn),
+                &w(q.snd_una),
+                &w(q.rto_ns),
+                &w(q.min_rto_ns),
+                &w(q.rto_deadline_ns),
+                &w(q.base_target_ns),
+                &w(q.hop_ns),
+                &w(q.flow_scale_ns),
+                &w(q.smoothed_rtt_ns),
+                &w(q.smoothed_delay_ns),
+                &w(q.fcwnd_q16),
+                &w(q.ncwnd_q16),
+                &w(q.fabric_marker_ns),
+                &w(q.nic_marker_ns),
+                &w(q.inter_packet_gap_ns),
+                &w(q.last_send_ns),
+                &w(q.min_cwnd_q16),
+                &w(q.max_cwnd_packets),
+                &format!("{}#u32", q.ai_q16),
+                &format!("{}#u32", q.beta_q16),
+                &format!("{}#u32", q.max_cut_q16),
+                &format!("{}#u32", q.ema_q16),
+                &format!("{}#u32", q.retransmit_count),
+                &format!("{}#u32", q.forward_hops),
+                &format!("{}#u8", q.rx_target),
+                &format!("{}#u8", q.ncwnd_direction),
+                &q.has_sample,
+                &q.has_sent,
+                &q.in_retransmit,
+                &q.pacer_armed,
+                &q.pause_parked,
+            ])
+        ),
+        _ => panic!("only TCP, RoCE and Swift"),
     };
     row(&[
         &w(g.flow.0),
@@ -158,9 +196,7 @@ fn no_pause(p: &HostPfcState) -> String {
 
 fn host(h: &HostState) -> String {
     assert!(h.queue.is_empty() && h.in_service.is_none() && h.stages.is_empty());
-    assert!(
-        h.dcqcn_receivers.is_none() && h.roce_selective.is_none() && h.swift_receivers.is_none()
-    );
+    assert!(h.dcqcn_receivers.is_none() && h.roce_selective.is_none());
     let tcp = list(h.tcp_receivers.iter(), |r| {
         assert!(r.out_of_order.is_empty());
         row(&[
@@ -189,13 +225,51 @@ fn host(h: &HostState) -> String {
             })
         )
     });
+    let swift = h.swift_receivers.as_ref().map_or("none".into(), |all| {
+        format!(
+            "some ⟨slice {}⟩",
+            list(all.receivers.iter(), |r| {
+                assert!(r.last_nack.is_none());
+                row(&[
+                    &w(r.flow.0),
+                    &w(r.total_bytes),
+                    &w(r.mtu_bytes),
+                    &w(r.expected_psn),
+                    &w(r.ack_every_packets),
+                    &w(r.packets_since_ack),
+                    &w(r.ack_size_bytes),
+                    &w(r.nack_interval_ns),
+                    &"none",
+                    &r.duplicate_ack,
+                    &w(r.drain_timer_payload.0),
+                    &w(r.rx_packets),
+                    &w(r.rx_bytes),
+                    &w(r.rx_service_bps),
+                    &format!("{}#u32", r.ema_q16),
+                    &w(r.used_packets),
+                    &w(r.used_bytes),
+                    &w(r.ema_packets_q16),
+                    &format!("{}#u128", r.ema_bytes_q16),
+                    &w(r.last_finish_ns),
+                    &r.drain_armed,
+                    &format!("{}#u32", r.ring_head),
+                    &format!("{}#u32", r.ring_len),
+                    &format!(
+                        "vec {}",
+                        list(&r.ring, |s| row(&[&w(s.finish_ns), &w(s.bytes)]))
+                    ),
+                ])
+            })
+        )
+    });
     format!(
-        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {}, dcqcn_receivers := none,\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := none, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
+        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {}, dcqcn_receivers := none,\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
         w(h.egress_link.0),
         h.tx_ready_pending,
         list(&h.generators, generator),
         tcp,
         roce,
+        swift,
         h.pfc.as_ref().map_or("none".into(), |p| no_pause(p)),
         w(h.next_origin_seq),
         w(h.next_payload_seq),
@@ -215,38 +289,48 @@ fn switch(s: &SwitchState) -> String {
             && !q.tx_ready_pending
             && q.drop_mark == DropMarkPolicy::TailDrop
     );
-    let SchedulerKind::WeightedFairQueue(f) = &q.scheduler else {
-        panic!("only WFQ")
-    };
     let ratio = |r: &days_executor::ExactRational| format!("⟨{}, {}⟩", r.numer(), r.denom());
-    assert!(f.packet_finish_times.is_empty());
-    let fair = row(&[
-        &format!("vec {}", u64s(&f.weights)),
-        &ratio(&f.virtual_time),
-        &w(f.last_updated_ns),
-        &format!("vec {}", list(&f.finish_times, ratio)),
-        &format!("vec {}", u64s(&f.active_packets)),
-        &"⟨[]⟩",
-    ]);
-    let Some(SwitchLinkControl::Pfc(p)) = &q.pfc else {
-        panic!("only PFC")
+    let scheduler = match &q.scheduler {
+        SchedulerKind::Fifo => ".Fifo".into(),
+        SchedulerKind::WeightedFairQueue(f) => {
+            assert!(f.packet_finish_times.is_empty());
+            format!(
+                ".WeightedFairQueue {}",
+                row(&[
+                    &format!("vec {}", u64s(&f.weights)),
+                    &ratio(&f.virtual_time),
+                    &w(f.last_updated_ns),
+                    &format!("vec {}", list(&f.finish_times, ratio)),
+                    &format!("vec {}", u64s(&f.active_packets)),
+                    &"⟨[]⟩",
+                ])
+            )
+        }
+        _ => panic!("only FIFO and WFQ"),
     };
-    assert!(p.paused_by_controller.iter().all(|s| s.is_empty()));
-    let monitors = list(&p.ingresses, |m| {
-        let words = |a: &[u64; 8]| format!("eight {}", u64s(a));
-        row(&[
-            &w(m.controlled_link.0),
-            &format!("{}#u32", m.control_channel_index),
-            &words(&m.buffer_capacity_bytes),
-            &words(&m.max_frame_bytes),
-            &words(&m.xoff_threshold_bytes),
-            &words(&m.xon_threshold_bytes),
-            &words(&m.occupancy_bytes),
-            &format!("eight {}", list(m.pause_asserted, |b| b.to_string())),
-        ])
-    });
+    let pfc = match &q.pfc {
+        None => "none".into(),
+        Some(SwitchLinkControl::Pfc(p)) => {
+            assert!(p.paused_by_controller.iter().all(|s| s.is_empty()));
+            let monitors = list(&p.ingresses, |m| {
+                let words = |a: &[u64; 8]| format!("eight {}", u64s(a));
+                row(&[
+                    &w(m.controlled_link.0),
+                    &format!("{}#u32", m.control_channel_index),
+                    &words(&m.buffer_capacity_bytes),
+                    &words(&m.max_frame_bytes),
+                    &words(&m.xoff_threshold_bytes),
+                    &words(&m.xon_threshold_bytes),
+                    &words(&m.occupancy_bytes),
+                    &format!("eight {}", list(m.pause_asserted, |b| b.to_string())),
+                ])
+            });
+            format!("some (.Pfc ⟨none', vec {monitors}⟩)")
+        }
+        _ => panic!("only PFC"),
+    };
     format!(
-        "  {{ physical_switch := {}, next_origin_seq := {}, arrived_packets := {}, dropped_packets := {}, departed_packets := {},\n    queues := vec [{{\n      egress_link := {}, queue_capacity_packets := {}, drop_mark := .TailDrop, queue := ⟨[], 0⟩,\n      in_service := none, tx_ready_pending := false,\n      scheduler := .WeightedFairQueue {fair},\n      pfc := some (.Pfc ⟨none', vec {monitors}⟩) }}] }}",
+        "  {{ physical_switch := {}, next_origin_seq := {}, arrived_packets := {}, dropped_packets := {}, departed_packets := {},\n    queues := vec [{{\n      egress_link := {}, queue_capacity_packets := {}, drop_mark := .TailDrop, queue := ⟨[], 0⟩,\n      in_service := none, tx_ready_pending := false,\n      scheduler := {scheduler},\n      pfc := {pfc} }}] }}",
         w(s.physical_switch),
         w(s.next_origin_seq),
         w(s.arrived_packets),
@@ -325,8 +409,10 @@ fn term(image: &SimulationImage) -> String {
                         ".TcpData {}",
                         row(&[&w(h.sequence), &w(h.sent_time_ns), &h.retransmission])
                     ),
-                    PacketKind::RocePacingTimer => ".RocePacingTimer".into(),
-                    _ => panic!("only TCP data and RoCE tokens"),
+                    PacketKind::RocePacingTimer
+                    | PacketKind::SwiftPacingTimer
+                    | PacketKind::SwiftDrainTimer => format!(".{:?}", p.kind),
+                    _ => panic!("only TCP data and tokens"),
                 };
                 format!(
                     "  {}",
@@ -411,11 +497,10 @@ fn term(image: &SimulationImage) -> String {
     )
 }
 
-#[test]
-fn the_small_image_of_the_proofs_is_the_compiled_one() {
-    let image = compile_config("tests/image_witness.toml").unwrap();
+fn compare(config: &str, path: &str) {
+    let image = compile_config(config).unwrap();
     validate(&image, Backend::Scalar).unwrap();
-    let file = std::fs::read_to_string(TERM).unwrap();
+    let file = std::fs::read_to_string(path).unwrap();
     let (start, end) = (
         "-- The compiled image.\n",
         "-- End of the compiled image.\n",
@@ -424,8 +509,24 @@ fn the_small_image_of_the_proofs_is_the_compiled_one() {
     let (old, after) = rest.split_once(end).unwrap();
     let new = format!("\n{}\n", term(&image));
     if std::env::var("IMAGE_WITNESS").is_ok_and(|v| v == "write") {
-        std::fs::write(TERM, format!("{before}{start}{new}{end}{after}")).unwrap();
+        std::fs::write(path, format!("{before}{start}{new}{end}{after}")).unwrap();
     } else {
         assert_eq!(old, new, "run this test with IMAGE_WITNESS=write");
     }
+}
+
+#[test]
+fn the_small_image_of_the_proofs_is_the_compiled_one() {
+    compare(
+        "tests/image_witness.toml",
+        "proofs/Proof/Dispatch/SmallImage.lean",
+    );
+}
+
+#[test]
+fn the_small_swift_image_of_the_proofs_is_the_compiled_one() {
+    compare(
+        "tests/swift_image_witness.toml",
+        "proofs/Proof/Dispatch/SmallSwiftImage.lean",
+    );
 }

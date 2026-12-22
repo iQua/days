@@ -1597,7 +1597,8 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      reviewed, not proved.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
-   together for one image. No theorem says yet that a concrete run meets all premises.
+   together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
+   it for `first_swift_run`. No theorem says yet that a concrete run meets all premises.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
@@ -1683,6 +1684,11 @@ configuration and compares the result with the term in
 [SmallImage.lean](SmallImage.lean), field for field. The image has no
 stage, so `Staging` holds there without a case. The witness does not cover
 `Used`, `Driven`, `Startup`, the calls of the loop and `StorageOK`.
+[SwiftImageWitness.lean](SwiftImageWitness.lean) proves the same for
+`first_swift_run`, with `SwiftApproved`, for an image with one Swift pair
+([SmallSwiftImage.lean](SmallSwiftImage.lean), the same test). Its ports are FIFO without
+PFC, so the facts about PFC and weighted fair queues hold there without a
+case.
 
 [SwitchArmWitness.lean](SwitchArmWitness.lean) replays one completion of
 a Scalar run through the model's body. Packet 0 completes while packet 10

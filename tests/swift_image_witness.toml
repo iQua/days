@@ -1,0 +1,33 @@
+# The image of proofs/Proof/Dispatch/SwiftImageWitness.lean. One Swift pair on two hosts, each at its own switch.
+seed = 28
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "RoCE"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+
+[flow.traffic.swift]
+base_target_ns = 2500
+rx_packets = 2
+rx_bytes = 4000
+rx_service_gbps = 8
