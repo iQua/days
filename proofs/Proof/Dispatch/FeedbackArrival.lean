@@ -513,7 +513,7 @@ theorem plain_feedback
     (given : Fits image net reached)
     (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      Replied image replies h n a (fix.marks a) (s.localState n) seq rows req r →
       FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -565,7 +565,7 @@ theorem cnp_arrival
     (given : Fits image net reached)
     (releases : ∀ {x s h n a seq rows req r}, reached x s → project fix.marks a ∈ s.pending →
       n ∈ image.nodes → n.id = a.target.val →
-      Answers image replies h n a (fix.marks a) (s.localState n) seq rows req r →
+      Replied image replies h n a (fix.marks a) (s.localState n) seq rows req r →
       FeedbackTimerEffect image n (project fix.marks a) (s.localState n) r)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)

@@ -382,7 +382,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
-      Answers image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
+      Replied image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
       FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (minted : ∀ r ∈ reply, r.id.val % image.nodes.length = a.target.val ∧
       s.next_payload_seq.val ≤ r.id.val / image.nodes.length ∧
@@ -680,7 +680,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
-      Answers image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
+      Replied image replies arm (descriptor n) a (fix.marks a) (before.localState (descriptor n)) seq rows req r →
       FeedbackTimerEffect image (descriptor n) (project fix.marks a) (before.localState (descriptor n)) r)
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a

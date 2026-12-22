@@ -680,7 +680,10 @@ handler bodies remains open.
    **The arm `host_remote_arrival`, six kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
    the kinds together. Six are proved, on the shipped arm, for every host
-   and for runs with and without HPCC and spraying:
+   and for runs with and without HPCC and spraying. The body `Answers` also
+   states the effect on the timers of the sender's host
+   (`FeedbackTimerEffect`). A case proves it for each call, because it needs
+   facts about the state. So `Answers.protocol` holds for data and feedback.
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
      a Go-back-N ACK or NACK, with and without PFC.

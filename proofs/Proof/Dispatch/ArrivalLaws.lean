@@ -23,11 +23,11 @@ theorem Model.Answers.lawful {R : NodeKind → Type} {image : SimulationImage (f
     Lawful image choice (Answers image replies) where
   determinate := Answers.determinate (replies := replies) once
   keys := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, _, _, call⟩
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     rw [call.result]
     simp [ObservationRecordsUseEventKey, answered, queued]
   channels := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, plan, _, call⟩ c mem away
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, plan, _, call⟩, _⟩ c mem away
     rw [call.result] at mem
     replace mem : c ∈ emits a seq.val plan.ops := mem
     rw [← call.wires] at mem
@@ -36,7 +36,7 @@ theorem Model.Answers.lawful {R : NodeKind → Type} {image : SimulationImage (f
     change row.event.target.val = n.id
     rw [(call.joins.children row inside).1, call.owner]
   starts := by
-    rintro h n a mark input seq rows req r ⟨_, _, _, _, _, _, _, _, call⟩
+    rintro h n a mark input seq rows req r ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩
     refine ⟨fun h => absurd (call.remote.symm.trans h) (by simp),
       fun h => absurd (call.remote.symm.trans h) (by simp), fun _ _ => ?_⟩
     rw [call.result, call.read]; rfl
