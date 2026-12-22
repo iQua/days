@@ -248,6 +248,6 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
           .inr (.inl ⟨rfl, congrArg _ (plain r mem).2.2.2⟩)⟩)⟩,
         fun r mem r' mem' _ _ _ _ => few r mem r' mem', .same rfl⟩
       mine := nofun, inv := real.store, distinct := .nil, absent := nofun, enters := nofun, kept := fun _ _ _ => rfl
-      grows := Nat.le_refl _, numbered := nofun, paths := .of rfl rfl, chosen := nofun }
+      grows := Nat.le_refl _, numbered := nofun, paths := .of rfl rfl, noted := fun _ now => .inl now, chosen := nofun }
 
 end DispatchProof.HostArm

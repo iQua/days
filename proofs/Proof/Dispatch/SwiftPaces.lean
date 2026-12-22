@@ -124,6 +124,7 @@ theorem swift_turn {image : SimulationImage (family (Role Kept))} {net : RustTim
       ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩)
     (alone : ∀ {p q : Nat} {g g' : RustTime.image.FlowGeneratorState}, h.generators.val[p]? = some g →
       h.generators.val[q]? = some g' → g.flow = g'.flow → p = q)
+    (bare : ∀ {p}, p % x.image.nodes.val.length = a.target.val → h.next_payload_seq.val ≤ p / x.image.nodes.val.length → ¬Noted x p)
     (ran : SwiftRuns x y n a e.descriptor blank out) :
     ∃ h' b, (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧
       Turn false x y n.state_slot.val a h h' none b blank out ∧
@@ -135,11 +136,12 @@ theorem swift_turn {image : SimulationImage (family (Role Kept))} {net : RustTim
     at_slot still.finds stateAt (by rw [index]; rfl) (first_position_of first) at'
   have counted := at_slot still.counted stateAt
   have token : kindOf e.descriptor.kind = .rocePacingTimer := by rcases ran with ⟨kind, _⟩ | ⟨kind, _⟩ <;> rw [kind] <;> rfl
-  have bare : ¬Deferred (image.packetIdentity a.payload.val).kind := by rw [named]; simp [token, Deferred]
+  have undeferred : ¬Deferred (image.packetIdentity a.payload.val).kind := by rw [named]; simp [token, Deferred]
   rcases ran with ⟨kind, ran⟩ | ⟨kind, ran⟩
   · obtain ⟨found, look⟩ := record_search_ends h.roce_selective e.descriptor.flow
-    obtain ⟨h', b, turn, does, now⟩ := any_pair_turn real owner low stateAt older stored look (.inr (.inl rfl)) search ran
-    refine ⟨h', b, fun p inside e now' => ?_, turn, .sender (.pair bare (by rw [named]) does), ?_⟩
+    obtain ⟨h', b, turn, does, now⟩ := pair_turn (HPCC := false) (S := false) (SPRAY := false) real owner low stateAt older stored look (.inr (.inl rfl)) search
+      ⟨still.choosing, nofun, nofun⟩ bare (.inl rfl) ran
+    refine ⟨h', b, fun p inside e now' => ?_, turn, .sender (.pair undeferred (by rw [named]) does), ?_⟩
     · obtain ⟨_, _, at', busy, flow, made⟩ := does.new search counted now p inside e now'
       exact Edges.fits_data still single (l := h.generators.val) (by unfold senders; rw [List.getElem?_map, stateAt]; rfl) at' busy flow made
     · have keep := does
@@ -151,7 +153,7 @@ theorem swift_turn {image : SimulationImage (family (Role Kept))} {net : RustTim
       exact ⟨fun flow => alone there at' (flow.trans own.symm), fun eq => by
         subst eq; rw [Option.some.inj (there.symm.trans at')]; exact own⟩
   · obtain ⟨h', b, turn, new, _, does⟩ := drain_turn (sentBits := sentBits) real owner stateAt ran
-    refine ⟨h', b, by rw [new]; nofun, turn, .drain bare (by rw [named]) (fun {position g} finds at' => ?_) does, does.renewed⟩
+    refine ⟨h', b, by rw [new]; nofun, turn, .drain undeferred (by rw [named]) (fun {position g} finds at' => ?_) does, does.renewed⟩
     obtain ⟨rs, position', r, _, _, has, found, there, _⟩ := does
     obtain ⟨i, index, first⟩ := finds
     have flow := search index first at'

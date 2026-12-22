@@ -1,4 +1,5 @@
 import Proof.Dispatch.Facts
+import Proof.Dispatch.Sizes
 import Proof.Spray.SpecLaws
 
 /-! # The injection gives a packet its path
@@ -12,6 +13,7 @@ namespace DispatchProof.Completion
 
 open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
 open HostArm
+open SwitchArm (Noted noted_same)
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
@@ -252,7 +254,11 @@ theorem undrawn {x : scalar.TransitionState} (choosing : Choosing x) {d : image.
 /-- What the injection of `payload` leaves. -/
 structure Injected (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId) : Prop where
   rest : ∃ choices, y = { x with spray := choices }
-  adds : AddsPaths x y
+  choosing : Choosing y
+  /-- A packet with a path keeps it. -/
+  stays : ∀ (d : image.PacketDescriptor) (path : spray.DecodedPath), scalar.TransitionState.spray_decoded_data_path x d = ok (some path) →
+    scalar.TransitionState.spray_decoded_data_path y d = ok (some path)
+  still : y.spray.isSome = x.spray.isSome
   /-- No other packet gets a choice. -/
   noted : ∀ p, drawnFor y p ≠ none → drawnFor x p ≠ none ∨ p = payload
   /-- **The packet has a path**, if its flow is sprayed. -/
@@ -269,7 +275,7 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
       (x.spray.isSome = true → ∀ d : image.PacketDescriptor, d.id = payload → d.flow = flow → sprays x.image d = true →
         ∃ path, scalar.TransitionState.spray_decoded_data_path y d = ok (some path)) → Injected x y flow payload := by
     rintro ⟨sp, rfl⟩ still after others path
-    refine ⟨⟨_, rfl⟩, ⟨fun _ => after, fun _ d p _ _ has => ?_, still⟩, fun p drawn => ?_, path⟩
+    refine ⟨⟨_, rfl⟩, after, fun d p has => ?_, still, fun p drawn => ?_, path⟩
     · have other : d.id ≠ payload := fun eq => undrawn choosing (eq ▸ fresh) has
       refine (path_congr (x := x) (y := { x with spray := sp }) rfl choosing after ?_).trans has
       have same' := others d.id other
@@ -450,5 +456,80 @@ theorem injected {x y : scalar.TransitionState} {flow : event.FlowId} {payload :
     exact finish (f' := { f with send_ordinal := next', feedback := some fb' }) (c' := c') routed count rfl
       (fun p => by rw [mode] at p; cases p)
       (fun p => by rw [mode] at p; rcases p with p | p <;> cases p) insert (by cases same run; rfl)
+
+/-! ## A call that injects one packet -/
+
+/-- **The call injects the packet `d`**: the shipped injection wrote the sprayer, and nothing
+    else did. A run without spraying leaves the sprayer alone. -/
+def Draws (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescriptor) : Prop :=
+  y.image = x.image ∧ if SPRAY then ∃ w z now, w.image = x.image ∧ w.spray = x.spray ∧
+    scalar.TransitionState.spray_commit_injection w d.flow d.id now = ok (.Ok (), z) ∧ y.spray = z.spray else y.spray = x.spray
+
+/-- The part of the call before the injection leaves the sprayer alone. -/
+theorem Draws.before {SPRAY : Bool} {x w y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY w y d)
+    (net : w.image = x.image) (spray : w.spray = x.spray) : Draws SPRAY x y d := by
+  obtain ⟨net', draws⟩ := draws
+  refine ⟨net'.trans net, ?_⟩
+  cases SPRAY with
+  | false => exact Eq.trans draws spray
+  | true =>
+    obtain ⟨v, z, now, netV, sprayV, rest⟩ := draws
+    exact ⟨v, z, now, netV.trans net, sprayV.trans spray, rest⟩
+
+/-- **What it leaves**: the packet has a path, and no other packet gets one or loses one. -/
+structure Drawn (SPRAY : Bool) (x y : scalar.TransitionState) (d : image.PacketDescriptor) : Prop where
+  adds : AddsPaths x y
+  noted : ∀ p, Noted y p → Noted x p ∨ p = d.id.val
+  path : (SPRAY && sprays x.image d) = true → ∃ path, decodes SPRAY y d = ok (some path)
+
+theorem Draws.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.PacketDescriptor} (draws : Draws SPRAY x y d)
+    (choosing : Choosing x) (on : SPRAY = true → x.spray.isSome = true)
+    (charted : SPRAY = true → ∀ plan, x.image.spray = some plan → Charted plan) (fresh : ¬Noted x d.id.val) :
+    Drawn SPRAY x y d := by
+  obtain ⟨net, draws⟩ := draws
+  cases SPRAY with
+  | false =>
+    have same' : y.spray = x.spray := draws
+    exact ⟨.of net same', fun _ now => .inl (noted_same (.of net same') choosing now), fun is => by cases is⟩
+  | true =>
+  obtain ⟨w, z, now, netW, sprayW, run, sprayY⟩ := draws
+  have before : Choosing w := choosing.of netW sprayW
+  have I := injected before (fun plan is => charted rfl plan (netW ▸ is))
+    (by
+      by_contra drawn
+      exact fresh ⟨d.id, rfl, by simpa only [drawnFor, sprayW] using drawn⟩) run
+  have netZ : z.image = w.image := by obtain ⟨_, rfl⟩ := I.rest; rfl
+  have after : Choosing y := I.choosing.of (net.trans (netW.symm.trans netZ.symm)) sprayY
+  have readW : ∀ d, scalar.TransitionState.spray_decoded_data_path w d = scalar.TransitionState.spray_decoded_data_path x d :=
+    fun d => path_congr netW choosing before (by rw [sprayW])
+  have readY : ∀ d, scalar.TransitionState.spray_decoded_data_path y d = scalar.TransitionState.spray_decoded_data_path z d :=
+    fun d => path_congr (net.trans (netW.symm.trans netZ.symm)) I.choosing after (by rw [sprayY])
+  refine ⟨⟨fun _ => after, fun _ e path _ _ has => (readY e).trans (I.stays e path ((readW e).trans has)),
+    by rw [sprayY, I.still, sprayW]⟩, ?_, fun is => ?_⟩
+  · rintro _ ⟨id, rfl, drawn⟩
+    refine (I.noted id (by simpa only [drawnFor, sprayY] using drawn)).imp (fun old => ⟨id, rfl, ?_⟩) (congrArg UScalar.val)
+    simpa only [drawnFor, sprayW] using old
+  · obtain ⟨path, has⟩ := I.path (by rw [sprayW]; exact on rfl) d rfl rfl (by rw [netW]; simpa using is)
+    exact ⟨path, (readY d).trans has⟩
+
+/-- **What the run says of the sprayer** before a call that may inject. -/
+structure Steers (SPRAY : Bool) (x : scalar.TransitionState) : Prop where
+  choosing : Choosing x
+  on : SPRAY = true → x.spray.isSome = true
+  charted : SPRAY = true → ∀ plan, x.image.spray = some plan → Charted plan
+
+theorem Steers.drawn {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.PacketDescriptor} (steers : Steers SPRAY x)
+    (draws : Draws SPRAY x y d) (fresh : ¬Noted x d.id.val) : Drawn SPRAY x y d :=
+  draws.drawn steers.choosing steers.on steers.charted fresh
+
+/-- The injection writes only the sprayer. -/
+theorem injection_rest {x y : scalar.TransitionState} {flow : event.FlowId} {payload : event.PayloadId} {now : U64}
+    {r : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (r, y)) : ∃ choices, y = { x with spray := choices } := by
+  have all : Sizes.Holds (scalar.TransitionState.spray_commit_injection x flow payload now)
+      fun res => ∃ choices, res.2 = { x with spray := choices } := by
+    unfold scalar.TransitionState.spray_commit_injection
+    repeat' first | exact ⟨_, rfl⟩ | (dsimp only; unwind)
+  exact all _ run
 
 end DispatchProof.Completion

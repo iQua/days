@@ -65,7 +65,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
     {position : Usize} {header : image.TcpDataHeader}
     (found : SourceTick.Finds t node.state_slot.val e.descriptor.flow position) (kind : e.descriptor.kind = .TcpData header)
     (run : scalar.host.TransitionState.host_packet_arrival false x node a before = ok (.Ok (), y, out)) :
-    ∃ h' b, Left x y t node.state_slot.val a e h h' b before out := by
+    ∃ h' b, Left false x y t node.state_slot.val a e h h' b before out := by
   obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := Arrival.arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
@@ -313,7 +313,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
       generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
       tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
-    { other := ⟨rfl, rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
+    { other := ⟨rfl, rfl, rfl, rfl⟩, draws := ⟨rfl, rfl⟩, lone := fun is => Bool.noConfusion is, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs
       rows := ⟨states', rfl, ?_⟩
       old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
       sources := fun sb => source sb ready head.1

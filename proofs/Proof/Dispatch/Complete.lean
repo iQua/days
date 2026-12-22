@@ -105,7 +105,13 @@ theorem Approved.arms (p : Approved HPCC im)
       (Passed.formed (l := first HPCC c d sides im x log) passed start o).1.1
       (Passed.facts (l := first HPCC c d sides im x log) passed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 
-/-- **The run of the shipped driver**, for an accepted image without spraying and Swift. -/
+/-- **The run of the shipped driver**, for an accepted image without spraying and Swift.
+
+It is about the events and the state: hosts, switches, queues, packets and new events. It says
+nothing about the engine's summary counters, retained descriptors and arrival, departure and
+scheduler rows: seven bodies record nothing, and no arm compares its record with the one that Rust
+wrote ([ASSUMPTIONS.md](ASSUMPTIONS.md)). For these fields, "the run's result" in F2, F3 and F5 is
+the result of the model. -/
 theorem first_run (p : Approved HPCC im)
     (start : Starts im mode x) {t : Tables d (first HPCC c d sides im x log).setting.image}
     (o : Driven (first HPCC c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
