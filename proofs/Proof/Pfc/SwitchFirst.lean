@@ -72,7 +72,8 @@ private theorem paused (queue : Deque ops values q)
         _) = _
       have label := labels x hx
       simp [ds.packet x hx, core.result.Result.Insts.CoreOpsTry.branch, label]
-  obtain ⟨waiting, assemble, indexed, view⟩ := queue_view rings order res.rows stored
+  obtain ⟨waiting, assemble, indexed, view⟩ := queue_view rings order res.rows
+    (by have := queue.fits; rw [ds.ids_match] at this; simpa using this) stored
   obtain ⟨bits, build, mask_ok⟩ := mask_refines counts
   obtain ⟨hit, reads, call, choice, cost⟩ := waiting_refines view mask_ok node
   refine ⟨hit, reads, ?_, choice, indexed ▸ cost⟩

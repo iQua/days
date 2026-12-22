@@ -24,19 +24,22 @@ def done : Raw := event 1#u16 1#u64 .TxComplete 0#u64
 def before : RoleState (family (Role H)) .switch :=
   ⟨⟨false, 0, 3, [second], [first], kept⟩, [10], [0], []⟩
 
-theorem admitted (mem : switch ∈ image.nodes) :
-    ∃ rows r, Completes image (uncontrolled host) .SwitchTxComplete switch done false
+theorem admitted (mem : switch ∈ image.nodes)
+    (plain : ∀ waiting seen, wakes kept waiting seen = waiting.head?) :
+    ∃ rows r, Completes image (ports host) .SwitchTxComplete switch done false
       (before kept first second) 3#u64 rows none r := by
-  refine ⟨_, _, _, _, _, some 10#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, rfl, rfl, rfl,
+  refine ⟨_, _, _, _, _, some 10#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_, rfl, rfl,
     rfl, rfl⟩
   · intro _; change 3 < U64.max; scalar_tac
   · exact ⟨List.nodup_singleton 10, by change 0 ∉ [10]; decide,
       List.nodup_nil, fun _ mem => absurd mem List.not_mem_nil⟩
+  · simp [ports, switch, plain]
 
 /-- **Every outcome the body admits is the observed one.** -/
 theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family (Role H)) .switch}
-    (call : Completes image (uncontrolled host) .SwitchTxComplete switch done false
+    (plain : ∀ waiting seen, wakes kept waiting seen = waiting.head?)
+    (call : Completes image (ports host) .SwitchTxComplete switch done false
       (before kept first second) 3#u64 rows req r) :
     rows.map Recorded.event = [event 2#u16 3#u64 .TxReady 10#u64] ∧ req = none ∧
       r.nextState.serviceQueue = [10] ∧ r.nextState.committedService = [] ∧
@@ -45,10 +48,28 @@ theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj shape
   obtain rfl : next = some 10#u64 := by
     cases next with
-    | none => simp [uncontrolled, switch] at named
+    | none => simp [ports, switch, plain] at named
     | some n =>
-      have : n.val = 10 := by simpa [uncontrolled, switch] using named
+      have : n.val = 10 := by simpa [ports, switch, plain] using named
       exact congrArg some (UScalar.eq_of_val_eq this)
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Under PFC the specification passes over a head whose class is paused. -/
+theorem passes_over {net : RustTime.image.SimulationImage} {sets : Paused} {a b : RustTime.image.PacketDescriptor}
+    {f g : RustTime.image.FlowDescriptor} {rest : List Seen}
+    (flow : flowAt net a.flow = some f) (flow' : flowAt net b.flow = some g)
+    (closed : openAt sets (PfcControl.Admission.packetClass f a.kind) = false)
+    (clear : openAt sets (PfcControl.Admission.packetClass g b.kind) = true) :
+    firstOpen net sets (some (none, a) :: some (none, b) :: rest) = some b.id.val := by
+  simp [firstOpen, descriptors, flow, flow', closed, clear]
+
+/-- With credits, a winner that the credits cannot pay for waits. No smaller
+    packet behind it is served in its place. -/
+theorem waits {control : RustTime.image.CreditQueueState} {credit : RustTime.image.CreditEgressState}
+    {a : RustTime.image.PacketDescriptor} {rest : List Seen} (own : control.egress = some credit)
+    (short : credit.available_credits.val * credit.unit_bytes.val < a.size_bytes.val) :
+    afforded control .Fifo (some (none, a) :: rest) = none := by
+  simp [afforded, own, descriptors, winner, roundOf, CreditSpec.eligible, CreditProof.balance,
+    RoundProof.packet, Nat.not_le.mpr short]
 
 end DispatchProof.SwitchArm.Witness

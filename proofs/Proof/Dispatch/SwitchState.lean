@@ -193,7 +193,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     (run : scalar.switch.TransitionState.switch_tx_complete SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ c x', scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
-      (∃ ps choices, x' = { x with packets := ps, spray := choices }) ∧ ∃ s s' q q' e,
+      (∃ choices, x' = { x with packets := y.packets, spray := choices }) ∧ ∃ s s' q q' e,
         Effect x y node parent before out c.state_slot.val s s' q q' c.next e c.rate_bps := by
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
@@ -213,7 +213,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     split at step
     · obtain ⟨_, _, rfl⟩ := step; exact busy
     · subst step; exact busy
-  exact ⟨c, _, decide, ⟨ps, choices, rfl⟩, state,
+  exact ⟨c, _, decide, ⟨choices, rfl⟩, state,
     { state with queues := putQueue (freed queue' c.next), departed_packets := count,
                  next_origin_seq := last }, queue, queue', e,
     { read := atState, lone := lone, busy := serve, step := step
