@@ -52,6 +52,8 @@ imports = [
   "Proof.Dispatch.FeedbackArrival",
   "Proof.Dispatch.ArrivalLaws",
   "Proof.Dispatch.PlainArrival",
+  "Proof.Dispatch.DcqcnData",
+  "Proof.Dispatch.RoceData",
   "Proof.Dispatch.TcpPlan",
 ]
 checks = [
@@ -405,6 +407,8 @@ results = [
   "DispatchProof.HostArm.plain_once",
   "DispatchProof.HostArm.feedback_once",
   "DispatchProof.HostArm.cnp_once",
+  "DispatchProof.HostArm.dcqcn_data",
+  "DispatchProof.HostArm.roce_data",
   "DispatchProof.HostArm.once",
   "DispatchProof.HostArm.Reacts.spec",
   "DispatchProof.Model.Joins.effects",
@@ -543,7 +547,9 @@ results = [
   "DispatchProof.HostArm.token_timeouts",
   "DispatchProof.HostArm.swift_timeouts",
   "DispatchProof.HostArm.anyQp_live",
-  "DispatchProof.HostArm.Acked.rests",
+  "DispatchProof.HostArm.renewed_of",
+  "DispatchProof.HostArm.Still.set",
+  "DispatchProof.HostArm.Still.quiet",
   "DispatchProof.HostArm.timeouts_lawful",
   "DispatchProof.TcpLedger.lends",
   "DispatchProof.TcpLedger.recorded_attempts",

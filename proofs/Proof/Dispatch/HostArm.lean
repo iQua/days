@@ -393,8 +393,8 @@ theorem ready_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {ot
     | serve _ _ _ after => rw [after]; rfl
   have quiet : Quiet x shown := senders_kept oldRow F.own (by
     cases T with
-    | idle _ _ after => rw [after]; exact ⟨rfl, rfl, rfl⟩
-    | serve _ _ _ after => rw [after]; exact ⟨rfl, rfl, rfl⟩) (switches_kept (.inl F.switches)) F.calm
+    | idle _ _ after => rw [after]; exact ⟨rfl, rfl⟩
+    | serve _ _ _ after => rw [after]; exact ⟨rfl, rfl⟩) (switches_kept (.inl F.switches)) F.calm
   have waits : p.waiting = Row.seen x R := rfl
   -- The part of the call that both cases share, once the body is known.
   have finish : ∀ {seq : U64} {rows : List Recorded}
