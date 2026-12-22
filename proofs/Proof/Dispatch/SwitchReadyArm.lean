@@ -672,7 +672,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       obtain ⟨new, entered, ok⟩ := control f d is
       obtain ⟨mod, div⟩ := numbered new
       have identity := made _ _ (show (packets shown f.event.payload.val).map _ = _ by rw [entered]; rfl)
-        (unissued mod div.ge)
+        (unissued mod div.ge) ok.fits
       have known := listed.packet identity
       refine ⟨?_, by change (image.packetIdentity f.event.payload.val).kind.deliveryLane ≠ _; rw [known]; exact ok.lane⟩
       rw [ok.packet] at known ⊢
