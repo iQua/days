@@ -242,13 +242,13 @@ theorem Linking.reaches {t : ChannelTable d net im.links.deref} (linking : Linki
       rw [← listed, List.pairwise_map]; exact t.controls.apart
     rw [eq, channelAt, lane_claimed control (listed ▸ List.mem_map_of_mem (f := Prod.snd) claimed)]
 
-/-- **Each switch port of the image satisfies `Ported`.** -/
+/-- **Each switch port of the image satisfies `Ported`**, in a run without HPCC. -/
 theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.links.deref}
     (linking : Linking im t.controls.owners) (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
     (ends : ∀ l ∈ im.links.deref.val, (∃ n ∈ net.nodes, n.id = l.source.val) ∧ ∃ n ∈ net.nodes, n.id = l.target.val)
     (channels : t.channels = im.channels.deref)
     (one : OneQueue im) (placed : ∀ i < im.switch_states.val.length, ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i) :
-    ∀ r ∈ imageRows bits im (caches x) .switch, Ported net im r.rest := by
+    ∀ r ∈ imageRows bits im (caches x) .switch, Ported false net im r.rest := by
   intro r mem
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨s, found, rfl⟩ := DispatchProof.Start.indexed (f := row bits (caches x).bytes (caches x).orders im) at'
@@ -259,6 +259,11 @@ theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.link
   have reach := fun {m} => linking.reaches facts ends channels own kind found inQ (m := m)
   obtain ⟨egress, l, out, linked, home⟩ := linking.homed n own kind s found q inQ
   have plain := linking.plain s inS q inQ
+  have told : Telemetric false (erase q).pfc := fun _ => by
+    change intOf (SwitchArm.unrecorded q.pfc) = none
+    cases control : q.pfc with
+    | none => rfl
+    | some control' => rw [control] at plain; cases control' <;> first | rfl | cases plain
   have order : (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.order =
       orderAt x.switch_pfc_orders n.state_slot.val := rfl
   have fifo : (orderAt x.switch_pfc_orders n.state_slot.val).isSome = true → q.scheduler = .Fifo ∧ ∃ p, q.pfc = some (.Pfc p) :=
@@ -295,17 +300,17 @@ theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.link
         | true =>
           refine .inl (.inr (.inl ⟨fun q' one' => ?_, watched⟩))
           rw [queues q' one']
-          exact ⟨⟨p, by change SwitchArm.unrecorded q.pfc = _; rw [control]; rfl⟩, head⟩
+          exact ⟨⟨⟨p, (pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl)⟩, told⟩, head⟩
         | false =>
           refine .inl (.inr (.inr ⟨fun q' one' => ?_, ?_, watched⟩))
           · rw [queues q' one']
-            exact ⟨⟨p, by change SwitchArm.unrecorded q.pfc = _; rw [control]; rfl⟩, head⟩
+            exact ⟨⟨⟨p, (pfcOf_unrecorded q.pfc).trans (by rw [control]; rfl)⟩, told⟩, head⟩
           · rw [order]
             cases has : orderAt x.switch_pfc_orders n.state_slot.val with
             | none => rfl
             | some o => exact absurd (fifo (by rw [has]; rfl)).1 (fifo_heads head)
       | Credit credit =>
-        refine .inr fun q' one' => ⟨credit, by rw [queues q' one']; change SwitchArm.unrecorded q.pfc = _; rw [control]; rfl, ?_⟩
+        refine .inr fun q' one' => ⟨credit, by rw [queues q' one']; exact (creditOf_unrecorded q.pfc).trans (by rw [control]; rfl), by rw [queues q' one']; exact told, ?_⟩
         intro egress' l' out' linked' m mem'
         rw [queues q' one'] at out'
         cases out.symm.trans out'
@@ -317,11 +322,7 @@ theorem Starts.ported (start : Starts im mode x) {t : ChannelTable d net im.link
       | _ => rw [control] at plain; cases plain
   · intro q' one'
     rw [queues q' one', order]
-    refine ⟨linking.policy s inS q inQ, ?_, fun _ is => (fifo is).1⟩
-    change intOf (SwitchArm.unrecorded q.pfc) = none
-    cases control : q.pfc with
-    | none => rfl
-    | some control' => rw [control] at plain; cases control' <;> first | rfl | cases plain
+    exact ⟨linking.policy s inS q inQ, told, fun _ is => (fifo is).1⟩
 
 end Start
 

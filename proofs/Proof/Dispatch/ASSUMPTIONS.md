@@ -577,8 +577,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
    model still require bindings to `Handles`. By `Handles.dispatched`
    each arm owes only its own `HandlesAt`. Four of the nine arms are
    bound under the premises below: `switch_tx_complete`,
-   `host_tx_complete`, `host_tx_ready`, and `switch_tx_ready` at ports
-   without credits, in runs without HPCC. The other five call the extracted row functions from
+   `host_tx_complete`, `host_tx_ready` and `switch_tx_ready`. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -1260,10 +1259,12 @@ nine handler bodies for a run without HPCC, spraying and Swift
    No configuration in the repository has a rate source. The tick of a rate source is
    covered by this proof and by unit tests.
 
-   **The arm `switch_tx_ready`.** [SwitchPauseRound.lean](SwitchPauseRound.lean)
-   proves `Arm` at every port without credits, with and without PFC, in runs
-   without HPCC (`paused_arm`), for all five disciplines. Per-packet spraying
-   may be on or off. The policy `controlled` says what the port does:
+   **The arm `switch_tx_ready`.** `ported_arm`
+   ([SwitchSelect.lean](SwitchSelect.lean)) proves `Arm` in every run: the five
+   disciplines, each without link control, with PFC and with credits. HPCC and
+   per-packet spraying may be on or off. The policy `controlled`
+   ([SwitchPauseRound.lean](SwitchPauseRound.lean)) says what a port without
+   credits does:
 
    - Without PFC, FIFO, static priority and WFQ serve the head of the queue
      (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
@@ -1281,32 +1282,32 @@ nine handler bodies for a run without HPCC, spraying and Swift
      evaluated (`settle`, `dequeued`). The PFC row proves what they do.
      `lined_start` proves that the class order still agrees with the queue.
 
-   `bare_arm` ([SwitchBare.lean](SwitchBare.lean)) is the same theorem for runs
-   in which no port has PFC, without the premise `Controls`. The premises are
-   those of `host_tx_ready` (`Routes`, `Wired`, `InRun` and `Listed`) and three more:
+   The premises are those of `host_tx_ready` (`Routes`, `Wired`, `InRun` and
+   `Listed`) and four more:
 
    - `filled`: in every state of the run each table has as many rows as the
      image declares LPs of that kind. With it the id of a new control frame,
      which is the next id of its LP, occurs in no row.
    - `roomy`: one more packet fits into the packet store. It holds while
      fewer than `2^30` packets are stored.
-   - `Controls` (only with PFC): a control frame of 64 bytes is one of the
-     sizes that the image allows, and the LP that sends on the link that a frame
-     controls is on the course of the frame.
+   - `Controls`: a control frame of 64 bytes is one of the sizes that the image
+     allows, and the LP that sends on the link that a frame controls is on the
+     course of the frame.
+   - `moded`: the run has a spray table exactly if the arm runs with spraying. The
+     credited handler asks the run for it, and the other parts of the arm use
+     their constant.
 
-   The invariant's `Good` is `Uncredited`: a port without credits. Each monitor
-   of a PFC port has a declared control channel to the LP that sends on its
-   link (`Claimed`), and a port with DRR or WRR has no class order. Ports with credits have their own theorem, `ported_arm`, below. **Not
-   proved yet:** runs with HPCC.
+   The invariant's `Good` is `Ported`, the same for all arms of a run. It says two
+   things of a port. `Linked`: each monitor of a port with PFC or credits has a
+   declared channel to the LP that sends on its link (`Claimed`). `Firm`: the
+   validator accepted the ECN policy, only a FIFO queue with PFC has a class order,
+   and a run without HPCC has no telemetry. The start of the run owes it; the arms
+   and the completion keep it.
    [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
    does not depend on the discipline (`ready_handles`). Another way to serve
    the queue owes only `Took`, `Starts` and `Frames`.
 
-   **Ports with credits.** `ported_arm`
-   ([SwitchSelect.lean](SwitchSelect.lean)) is the same theorem for every
-   port in a run without HPCC: the five disciplines, each without link control,
-   with PFC and with credits. It contains `paused_arm`. At a port with credits
-   (`credited`):
+   *Ports with credits* (`credited`):
 
    - The discipline picks a packet as at a port without link control. The packet
      leaves if the credits of the link out pay for it (`pays`, `affords`).
@@ -1319,14 +1320,14 @@ nine handler bodies for a run without HPCC, spraying and Swift
      the threshold for a return through the shipped `packet_units` and
      `credit::release`, evaluated. The credit row proves what they do.
 
-   The premises are those of `paused_arm` and one more, `moded`: the run has a
-   spray table exactly if the arm runs with spraying. The credited handler asks the run
-   for it, and the other parts of the arm use their constant. The invariant's
-   `Good` is `Ported`, the same for all arms of a run. It says two things of a port. `Linked`:
-   `Uncredited`, or a port with credits in which each monitor has a declared
-   channel to the LP that sends on its link. `Firm`: the validator accepted the ECN
-   policy, there is no telemetry, and only a FIFO queue with PFC has a class
-   order. The start of the run owes it; the arms and the completion keep it.
+   *Runs with HPCC* (`counting`, [SwitchTelemetry.lean](SwitchTelemetry.lean)). A
+   port with telemetry also counts the bytes that leave. An HPCC data packet gets
+   one more hop in its record: the bytes that still wait, the time, and the counter
+   before the packet left (`stamp`). An ACK or NACK takes its record along
+   unchanged. The record leaves the row of this port and enters the row of the next
+   LP before the packet arrives there, with the hops that the run lists for that
+   arrival (`handsOver`). `int_dequeued` proves that the
+   shipped `switch_int_dequeue` computes `stamp`.
 
    **The arm `switch_remote_arrival`.** `remote_arm`
    ([SwitchRemote.lean](SwitchRemote.lean)) proves `Arm` at every port, in runs
