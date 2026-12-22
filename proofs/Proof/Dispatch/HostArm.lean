@@ -173,7 +173,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
 /-! ## The arm -/
 
 /-- One successful emission stamps its proposal and adds it. -/
-private theorem emitted_one {parent : event.Event} {op : scalar.ChildEmission} {node : event.NodeId}
+theorem emitted_one {parent : event.Event} {op : scalar.ChildEmission} {node : event.NodeId}
     {seq last : U64} {before out : Children} (owner : node = parent.target)
     (run : scalar.switch.ChildEmission.emit op node seq parent before = ok (.Ok (), last, out)) :
     ∃ phase : U16, phase.val = DaysExecutor.eventPhase (kind op.kind) ∧

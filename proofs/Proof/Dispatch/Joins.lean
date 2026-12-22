@@ -450,7 +450,7 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
   have travels := joins.travels around owner (fun p mem => (unissued p mem).2) starts
   have keeps := joins.keeps around on distinct member once (fun p mem => (unissued p mem).2) phases travels
   have issues := joins.issues issued member live around start stop
-  refine ⟨travels, fun p used unused => ?_, keeps.starts, issues.grows, keeps.copies,
+  refine ⟨travels, fun p used unused => ?_, keeps.starts, issues.grows, keeps.copies, on,
     on.step distinct canonical ids member live owner travels, issued.step canonical ids member issues⟩
   obtain ⟨before, after, sent⟩ := around
   rcases used with mem | ⟨c, mem, came, rfl⟩
