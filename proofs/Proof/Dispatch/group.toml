@@ -416,6 +416,8 @@ results = [
   "DispatchProof.HostArm.hpcc_rung",
   "DispatchProof.HostArm.hpccQp_refines",
   "DispatchProof.HostArm.swift_rung",
+  "DispatchProof.HostArm.on_timeout_shared",
+  "DispatchProof.HostArm.swiftQp_refines",
   "DispatchProof.HostArm.anyQp_unique",
   "DispatchProof.HostArm.Ran.does",
   "DispatchProof.HostArm.dispatched",

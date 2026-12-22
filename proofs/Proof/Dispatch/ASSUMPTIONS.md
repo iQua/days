@@ -203,6 +203,25 @@ handler bodies remains open.
   D1d's `Loose` family gives a one-host image that is `Decoded` and
   `OriginsStored`, and a body that `Advances`.
 
+- D1n binds `HostRetransmissionTimeout` for Go-back-N, selective repeat,
+  HPCC and Swift. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
+  shipped `dispatch_host_retransmission_timeout`: `token_timeouts` covers
+  runs without Swift, for both values of `HPCC` and `SPRAY`, and
+  `swift_timeouts` covers runs with Swift. [Alarm.lean](Alarm.lean) is the
+  body of an event that only sends timers. A stale timeout changes nothing.
+  `roceQp_refines`, `selectiveQp_refines`, `hpccQp_refines` and
+  `swiftQp_refines` give a live one its meaning in each protocol's
+  specification. The selective theorem covers the sender's record and its
+  deadline, not the restarted pacer. The Swift row and Time extract
+  `swift::on_timeout` separately, and `on_timeout_shared` proves that both
+  give the same function.
+  The premises about the run are `tokens` (a pending timeout names a stored
+  token), `names` (a stored packet has the image's flow), `flagged` (without
+  `has_selective_roce` no host has a selective record) and `apart` (no run
+  has both HPCC and selective RoCE; admission refuses it). The Swift theorem
+  also assumes how the run loop routes its tokens (`swiftly`, `others`).
+  **Open:** the TCP timeout. No run with a pending TCP timer is covered.
+
 ## Hypotheses and remaining boundaries
 
 1. The [FEL contracts](../Fel/ASSUMPTIONS.md) include heap, map,
