@@ -468,6 +468,7 @@ results = [
   "DispatchProof.HostArm.paced",
   "DispatchProof.HostArm.Staffed.plain_here",
   "DispatchProof.HostArm.Staffed.constant_here",
+  "DispatchProof.HostArm.Ways.here",
   "DispatchProof.HostArm.Paces.once",
   "DispatchProof.HostArm.pacing_arm",
   "DispatchProof.HostArm.pacing_lawful",

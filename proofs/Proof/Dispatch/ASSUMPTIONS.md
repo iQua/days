@@ -951,17 +951,16 @@ handler bodies remains open.
 
    - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
      not give. Four are about the image: the state tables have the lengths of
-     the model image's, the token of a queue pair is not a data packet, for
+     the model image's, the timer of a queue pair carries its token, for
      RoCE and for HPCC, and no two senders of a host have the same flow.
      The last one (`unstaged`) is a limit of these proofs: no flow of the run is
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
    - `Tokens` ([Restart.lean](Restart.lean)), for credit returns, pause
-     frames and stage messages: the token of a RoCE or HPCC pair of the image is not a data
-     packet or a stage message. A fact about
-     the image, which the final theorem's start must supply. `Fits` has it
-     for RoCE pairs only.
+     frames and stage messages: the timer of a queue pair carries its token
+     (`.rocePacingTimer`). A fact about the image, which the final theorem's
+     start must supply. `Fits` has it for RoCE pairs only.
    - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches
      has no selective record. A selective pair gets selective feedback, so
      no run of the engine is outside this, but the handler does not check it.
@@ -1083,19 +1082,20 @@ handler bodies remains open.
    `InRun`, `Listed` and the premises that the arrival has (`tabled`,
    `filled`, `sized`, `nodes`, `small`), the arm takes:
 
-   - `tokens`: a pending pacing timer carries a stored packet that is a RoCE
-     token, data or a stage message.
-   - `steady`: the token of a queue pair is no data packet and no stage
-     message (`Tokens`). `Start.tokens` proves it from the validator's check.
-   - `staffed` (`Staffed`), a fact about the image: no stage has a TCP
-     sender, which is the limit above, and the sender of a compute stage is a
-     constant source. The validator refuses any other. No call changes the
-     kind of a sender or the role of a stage.
-   - `ways`: the target of a stage message is another LP on its course, the
-     image declares a channel to it for stage messages, and the delay of the
-     channel is the lead time that the sender of the message has. The
-     validator checks the channel. `fixedOf` does not keep the lead time of
-     a constant source yet, so the premise is about the states of the run.
+   - `tokens`: if a pending pacing timer carries the token of a queue pair,
+     the token is stored. For data and stage messages the run gives this
+     (`InRun.begins` and `InRun.carries`).
+   - `steady`: the timer of a queue pair carries its token (`Tokens`).
+     `Start.tokens` proves it from the validator's check.
+   - `staffed` (`Staffed`): no stage has a TCP sender, which is the limit
+     above, and the sender of a compute stage is a constant source. The
+     validator refuses any other.
+   - `ways` (`Ways`): the target of a stage message is another LP on its
+     course, the image declares a channel to it for stage messages, and the
+     delay of the channel is the lead time that the sender of the message
+     has. The validator checks this.
+     These three are facts about the image. No call changes the kind of a
+     sender, its token or its lead time (`fixedOf`), or the role of a stage.
    - `alone`: a host has one sender for a flow. The validator checks it.
    - `starts`: the course of a data packet contains the host that has the
      sender of its flow.

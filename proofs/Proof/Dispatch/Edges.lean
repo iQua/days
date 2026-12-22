@@ -701,7 +701,7 @@ A packet that starts at an edge has at least this size. -/
 
 /-- The least data packet of a sender. TCP may send one byte. -/
 def _root_.DispatchProof.HostArm.Transport.least : Transport → Nat
-  | .constant size => size.val
+  | .constant size _ => size.val
   | .rate size total | .dcqcn size total => Sizes.least total.val size.val
   | .tcp .. => 1
   | .roce _ mtu total | .swift _ mtu total => Sizes.least total.val mtu.val
