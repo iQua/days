@@ -398,6 +398,99 @@ pub(super) fn timeout(
     })
 }
 
+/// Restarts one parked pair. Returns its tick, if it may send again.
+#[inline(always)]
+fn resume(
+    node: NodeId,
+    parent: Event,
+    stop_time_ns: u64,
+    full: bool,
+    generator: &mut FlowGeneratorState,
+    sender: &mut SwiftGenerator,
+    records: &mut Vec<crate::MechanismTransitionRecord>,
+) -> Result<Option<u64>, ExecutionError> {
+    let fcwnd_before = sender.fcwnd_q16;
+    let ncwnd_before = sender.ncwnd_q16;
+    let mut next_tick_ns = generator.next_emission.departure_time_ns;
+    let mut status = generator.next_emission.status;
+    let tick = crate::swift::on_resume(
+        sender,
+        &mut next_tick_ns,
+        &mut status,
+        stop_time_ns,
+        parent.key.time_ns,
+    )
+    .map_err(|r| refusal_error(r, node, generator.flow, parent.payload))?;
+    generator.next_emission.departure_time_ns = next_tick_ns;
+    generator.next_emission.status = status;
+    generator.kind = FlowGeneratorKind::Swift(*sender);
+    if full {
+        records.push(crate::MechanismTransitionRecord::Swift(Box::new(
+            SwiftTransitionRecord {
+                key: parent.key,
+                node,
+                flow: generator.flow,
+                kind: SwiftTransitionKind::Resume,
+                fcwnd_before_q16: fcwnd_before,
+                fcwnd_after_q16: sender.fcwnd_q16,
+                ncwnd_before_q16: ncwnd_before,
+                ncwnd_after_q16: sender.ncwnd_q16,
+                rtt_ns: None,
+                fabric_delay_ns: None,
+                smoothed_rtt_ns: sender.smoothed_rtt_ns,
+                smoothed_delay_ns: sender.smoothed_delay_ns,
+                inter_packet_gap_ns: sender.inter_packet_gap_ns,
+                rx_buffer_level: 0,
+                used_packets: 0,
+                used_bytes: 0,
+                payload: Some(sender.pacing_timer_payload),
+            },
+        )));
+    }
+    Ok(tick)
+}
+
+/// Restarts the parked pairs at `positions` that are `released`, in this order.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn resume_all(
+    node: NodeId,
+    parent: Event,
+    stop_time_ns: u64,
+    full: bool,
+    mut generators: ProbedTable<'_, FlowGeneratorState>,
+    positions: &[usize],
+    released: impl Fn(FlowId, &SwiftGenerator) -> Result<bool, ExecutionError>,
+    records: &mut Vec<crate::MechanismTransitionRecord>,
+    timers: &mut Vec<(PayloadId, u64)>,
+) -> Result<(), ExecutionError> {
+    let mut i = 0;
+    while i < positions.len() {
+        let position = positions[i];
+        let mut generator = generators[position];
+        i += 1;
+        if let FlowGeneratorKind::Swift(mut sender) = generator.kind {
+            if sender.pause_parked && released(generator.flow, &sender)? {
+                let token = sender.pacing_timer_payload;
+                let tick = resume(
+                    node,
+                    parent,
+                    stop_time_ns,
+                    full,
+                    &mut generator,
+                    &mut sender,
+                    records,
+                )?;
+                generators.set(position, generator);
+                if let Some(time_ns) = tick {
+                    timers.push((token, time_ns));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct DataOut {
     pub reply: Option<PacketDescriptor>,
     pub schedule_ready: bool,

@@ -4884,6 +4884,45 @@ fn active_timer_attempt_must_be_source_allocated() {
 }
 
 #[test]
+fn a_cubic_window_outside_the_fixed_point_domain_is_refused() {
+    let image = recovery_campaign_image(TcpCongestionControl::cubic(MSS));
+    let refused = |window: Option<usize>| {
+        let mut image = image.clone();
+        let FlowGeneratorKind::Tcp(ref mut tcp) = image.host_states[0].generators[0].kind else {
+            unreachable!()
+        };
+        let TcpCongestionControl::Cubic(state) = &mut tcp.control else {
+            unreachable!()
+        };
+        let windows = [
+            &mut state.cwnd_scaled,
+            &mut state.ssthresh_scaled,
+            &mut state.w_est_scaled,
+            &mut state.w_max_scaled,
+            &mut state.w_last_max_scaled,
+        ];
+        for (index, value) in windows.into_iter().enumerate() {
+            if window == Some(index) {
+                *value = u64::MAX;
+            }
+        }
+        if window == Some(5) {
+            state.cwnd_scaled = 0;
+        }
+        validate(&image, Backend::Scalar)
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert_eq!(refused(None), None);
+    for window in 0..6 {
+        assert_eq!(
+            refused(Some(window)).as_deref(),
+            Some("flow FlowId(0) CUBIC window outside the fixed-point domain")
+        );
+    }
+}
+
+#[test]
 fn fast_recovery_cannot_retransmit_beyond_the_sent_ledger() {
     for control in [
         TcpCongestionControl::reno(MSS),

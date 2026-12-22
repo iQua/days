@@ -436,7 +436,7 @@ theorem selective_counts {g : image.FlowGeneratorState} {r : image.RoceGenerator
   unfold validate.selective.state at run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨_, run⟩ := passed run
-  obtain ⟨_, run⟩ := passed run
+  obtain ⟨positive, run⟩ := passed run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, run⟩ := passed run
   obtain ⟨positive, run⟩ := passed run

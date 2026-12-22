@@ -57,19 +57,19 @@ theorem Launch.listed : HostArm.Listed l.setting.image l.setting.values.identity
 
 /-- What this theorem needs of the driver, of the tables of routes and links, and of the
     paths of sprayed packets. -/
-structure Driven (r : Setting HeapT M A Y) (selected : Into.Selected) (t : Tables r.d r.image) : Prop where
+structure Driven (r : Setting HeapT M A Y) (t : Tables r.d r.image) : Prop where
   nodes : r.d.nodes = r.net.nodes.deref
   stop : r.d.stop = r.net.stop_time_ns
   valid : Nonempty (Validated r.d r.net.initial_events.deref)
-  enters : Into.Enters r.d selected
+  enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)
   takes : Into.Takes r.d
   tabled : Wiring.Tabled r.d r.image r.net t
   decoded : Wiring.Decoded r.image r.net (pathsOf r.values.chosen)
   choices : Decodes r.SPRAY r.net r.x₀
   marks : r.c.marks = r.values.marks
 
-variable {selected : Into.Selected} {t : Tables l.setting.d l.setting.image}
-  (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Driven l.setting selected t)
+variable {t : Tables l.setting.d l.setting.image}
+  (p : Passed l.im (pathsOf l.setting.values.chosen)) (start : Starts l.im mode l.x) (o : Driven l.setting t)
 
 include p start o in
 /-- The image of the run is well formed. -/
@@ -83,7 +83,7 @@ theorem Passed.formed : StaticImageWellFormed l.setting.image ∧ InitialEventsR
 
 include p start o in
 /-- **`Machine` of the run.** -/
-theorem Passed.machine : Machine l.setting selected where
+theorem Passed.machine : Machine l.setting where
   enters := o.enters
   takes := o.takes
   nodes := o.tabled.nodes
@@ -93,9 +93,20 @@ theorem Passed.machine : Machine l.setting selected where
   distinct := (Wiring.wired o.tabled o.decoded).distinct
   marks := o.marks
 
-/-- **`Accepted` of the run**, from the image alone. `one` is the validator's check that no
+/-- **The timer of a queue pair carries its token**, for `Accepted.steady`. -/
+theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
+    (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
+  intro h host g mem token is
+  have own : tokenOf g = some token := by
+    cases kind : g.kind <;> simp only [HostArm.tokenOf, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+      simpa [tokenOf, kind] using is
+  exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
+    p.tokens host mem own).1
+
+/-- **`Accepted` of the run**, from the image. `one` is the validator's check that no
     two senders have one flow. -/
-theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (one : HostArm.OneSender l.im) : Accepted l.setting where
+theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
+    (one : HostArm.OneSender l.im) : Accepted l.setting where
   count := by simp [Launch.setting, runImage, withStores, nodesOnly]
   small := by
     intro m mem
@@ -109,10 +120,11 @@ theorem Passed.accepted {via : Wiring.Choices} (p : Passed l.im via) (one : Host
     rw [List.length_map]
     cases k <;> exact List.length_mapIdx
   one := one
+  steady := p.steady start
 
 /-- **`Mapped` of the run.** `placed` is the validator's check that each sender is at the
     source of its flow. -/
-theorem Driven.mapped (o : Driven l.setting selected t)
+theorem Driven.mapped (o : Driven l.setting t)
     (placed : ∀ n ∈ l.im.nodes.val, n.kind = .Host → ∀ h, l.im.host_states.val[n.state_slot.val]? = some h →
       ∀ g ∈ h.generators.val, ∃ f ∈ l.im.flows.val, f.id = g.flow ∧ f.source = n.id) : Mapped l.setting t where
   tabled := o.tabled
@@ -133,7 +145,7 @@ include p start o in
     channels are those that the validator's lane checks claimed. -/
 theorem Passed.ported (linking : Linking l.im t.channels.controls.owners)
     (channels : t.channels.channels = l.im.channels.deref) :
-    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.setting.image l.im r.rest := by
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported false l.setting.image l.im r.rest := by
   have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have nodes := o.tabled.nodes

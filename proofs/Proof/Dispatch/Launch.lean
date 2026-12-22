@@ -23,7 +23,6 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   packets : (im.initial_packets.val.map (·.id.val)).Nodup
   nodes : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i
   links : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j
-  apart : ∀ f ∈ im.flows.val, f.source ≠ f.target
   targets : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length
   one : OneQueue im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
@@ -76,7 +75,7 @@ theorem Passed.positions (p : Passed im via) (h : Imports bits im c' net)
     (distinct : ∀ q, (Wiring.courseOf net im via q).Nodup) : Positions im (Wiring.courseOf net im via) := by
   obtain ⟨_, _, segment, siblings, s0, s1, places, pairs⟩ := p.places
   exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services places p.nodes p.targets p.one pairs
-    (p.lanes.course h p.flows p.links p.apart) p.made
+    (p.lanes.course h p.flows p.links) p.made
 
 variable {H M A X Y : Type} [Ord M] {c : Containers H M A} {d : Driver A State Y} {clear : State → State}
   {fits : SwitchArm.Facts → Prop} {events : List Raw} {log : List (Visit H M State)}
@@ -101,7 +100,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
   obtain ⟨_, _, segment, siblings, s0, s1, places, _⟩ := p.places
   have single : Placed.Single siblings s1 im.initial_events.val := by simpa only [slice_val] using Placed.positions places
   have named : ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∃ q ∈ im.initial_packets.val, q.id.val = e.payload.val :=
-    fun e me kind => (p.claims e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
+    fun e me kind => (p.claims.packet e me kind).imp fun _ found => ⟨found.1, congrArg UScalar.val found.2.1⟩
   have packet : ∀ {p' t}, (SwitchArm.packets x p').map (fun e => factsOf e.descriptor) = some t →
       ∃ q ∈ im.initial_packets.val, q.id.val = p' ∧ factsOf q = t := fun held => by
     obtain ⟨q, mem, id, facts⟩ := start.identity held
