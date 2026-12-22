@@ -216,7 +216,7 @@ handler bodies remains open.
   `swift::on_timeout` separately, and `on_timeout_shared` proves that both
   give the same function.
   The premises about the run are `tokens` (a pending timeout names a stored
-  token), `names` (a stored packet has the image's flow), `flagged` (without
+  token), `Listed` (a stored packet has its fixed flow), `flagged` (without
   `has_selective_roce` no host has a selective record) and `apart` (no run
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
