@@ -1168,9 +1168,10 @@ of the transports, TCP included. All nine bodies are proved for these runs.
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
-   **The arm `host_packet_arrival`, in runs without spraying and without
-   Swift senders.** [ArrivalArm.lean](ArrivalArm.lean) proves `Arm`
-   (`arrival_arm`) for a packet that arrives at its own source.
+   **The arm `host_packet_arrival`, in runs without Swift senders.**
+   [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
+   packet that arrives at its own source, with and without per-packet
+   spraying. `arrival_arm` is the case without it.
    The packet joins the queue of its host, the source makes its next
    packets, and an idle transmitter wakes up. `Sources`
    ([HostSource.lean](HostSource.lean)) states what the source does, in terms of the shipped
@@ -1187,19 +1188,25 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      [TcpCounts.lean](TcpCounts.lean) proves what this does to the
      sender's counters.
 
-   Two kinds of run are **not covered**. With per-packet spraying the
-   handler also chooses a path for each new packet; the statement is
-   about the handler with `SPRAY = false`. What the choice itself does is
-   proved, for all four modes (`injected` in [Injection.lean](Injection.lean)): the shipped
+   With per-packet spraying the handler also chooses a path for the packet
+   that arrives (`Left.draws`). What the choice does is proved for all four
+   modes (`injected` in [Injection.lean](Injection.lean)): the shipped
    `spray_commit_injection` gives the packet a path that the engine
    decodes, and changes the choice of no other packet. It asks that the
    packet has no choice yet, that the sprayer's table is that of the image
    (`Choosing`), and, about the image, that its link tables join the
-   switches and hold both hosts of each sprayed flow (`Charted`). The run
+   switches and hold both hosts of each sprayed flow (`Charted`).
+   `Woven.charted` ([Fabric.lean](Fabric.lean)) proves `Charted` from two
+   checks of the validator. `validate_flow_spray_state` is the extracted
+   function. `validate_fabric_links` is **not extracted**: `Joined` says
+   what it checks, as a predicate that can be evaluated on an image. The run
    gives the first two in every state (`Still.choosing`, `InRun.unnoted`):
    a packet of a pending arrival or pacing timer, and a packet with a new
    id, have no choice. Each arm shows for this that only a packet that it
-   puts into the queue of its LP gets a choice (`Stores.noted`). A run with a Swift sender keeps its
+   puts into the queue of its LP gets a choice (`Stores.noted`).
+
+   Two kinds of run are **not covered**. In a run with spraying no host
+   may have a TCP sender (`paced`, about the image). A run with a Swift sender keeps its
    hosts in another store, which `tabled` excludes. The premises that all arms
    take are `Routes`, `InRun` and `Listed`. The others are:
 
@@ -1230,9 +1237,10 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      node id is a position in the table. Both are facts about the accepted
      image.
 
-   **The arm `host_pacing_timer`, in runs without Swift and
-   spraying.** [Paces.lean](Paces.lean) proves `Arm` (`pacing_arm`) for the shipped
-   `dispatch_host_pacing_timer`. The handler reads the packet of the timer
+   **The arm `host_pacing_timer`, in runs without Swift.**
+   [Paces.lean](Paces.lean) proves `Arm` (`spray_pacing_arm`) for the shipped
+   `dispatch_host_pacing_timer`, with and without spraying. `pacing_arm` is the
+   case without spraying. The handler reads the packet of the timer
    (`paced`), and the policy `Paces` names the shipped step for each packet:
 
    - *A RoCE or an HPCC token* is the tick of a queue pair. Go-back-N, selective repeat,
@@ -1258,6 +1266,19 @@ of the transports, TCP included. All nine bodies are proved for these runs.
      ([StageTurn.lean](StageTurn.lean)) is the policy of both ticks, and
      `stage_turn` the proof. The stages start by the loop that an arriving
      stage message uses (`Openings`).
+
+   *With spraying* a packet gets its path when its source sends it: the packet of
+   the timer of a rate or DCQCN source, the new packet of a selective pair
+   (`stored_tick` and `pair_stored`, [SprayTick.lean](SprayTick.lean)). A timer
+   that ends drops the choice of its packet. *A Go-back-N pair gives its packets no
+   path*, also in a run with spraying. So the arm takes `Recovers`: a RoCE sender
+   without a selective record has no sprayed flow. The validator checks it
+   (`gbn_roce_flows` and `validate_flow_spray_state`), and `Recovers.here` proves
+   it for each reached state ([Recovers.lean](Recovers.lean)). *Three more premises for
+   a run with spraying:* the image has a sprayer, its choices lead to paths
+   (`Charted`), no TCP sender is a stage (`lane`), and no run has both HPCC and spraying. The compiler and the
+   validator refuse that pair only through the Go-back-N rule, because each HPCC
+   pair recovers by Go-back-N and has a RoCE receiver.
 
    `turn_arm` ([Turn.lean](Turn.lean)) is the part that all ticks share: it takes the
    effect of a tick on one host (`Turn`) to `Arm`. *Limit:* no stage has a TCP

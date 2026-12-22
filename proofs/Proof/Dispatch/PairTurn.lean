@@ -1,3 +1,5 @@
+import Proof.Dispatch.SprayTick
+import Proof.Dispatch.Recovers
 import Proof.Dispatch.Turn
 import Proof.Dispatch.Posted
 import Proof.Dispatch.SelectiveKeeps
@@ -111,6 +113,19 @@ theorem spoken {PAIR : U8} {HPCC selective : Bool} {c : scalar.host.pair.Context
       obtain ⟨r, r', _, _, _, is, _⟩ := selective_repeat_keeps run
       cases kind.symm.trans is
 
+/-- The step of Go-back-N succeeds only for a RoCE sender. -/
+theorem roce_ticked {HPCC : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
+    {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
+    {rows rows' : scalar.host.RoceRows} {step : scalar.host.pair.Tick}
+    (run : scalar.host.pair.tick (protocolOf false) HPCC c g next v link sel rows = ok (.Ok step, g', seq, sourced, pfc, sel', rows')) :
+    ∃ r, g.kind = .Roce r := by
+  unfold scalar.host.pair.tick at run
+  rw [show protocolOf false = scalar.host.pair.GO_BACK_N from rfl, ite_eq_left rfl] at run
+  obtain ⟨⟨r, a, b, d, e, f⟩, one, run⟩ := bound run
+  cases same run
+  obtain ⟨roce, _, _, _, is, _⟩ := go_back_n_ticked one
+  exact ⟨_, is⟩
+
 /-- The step does not read the trace flag, the trace rows or the records. -/
 theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState}
     {next seq v sourced : U64} {link pfc : Option image.HostPfcState} {sel sel' : Option roce_selective.HostSelectiveRoceState}
@@ -144,7 +159,7 @@ theorem tick_quiet {HPCC found : Bool} {c : scalar.host.pair.Context} {g g' : im
     exact selective_repeat_quiet run
 
 /-- **The shipped tick of a queue pair is a turn.** The timer's packet is a token and stays. -/
-theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
+theorem pair_turn {PAIR : U8} {HPCC S SPRAY : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {x y : Rust} {node : image.NodeDescriptor}
     {a : Raw} {packet : image.PacketDescriptor} {before out : Children} {h : image.HostState}
     {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
@@ -154,12 +169,16 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
     (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[node.state_slot.val]? = some i →
       stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index) →
       h.generators.val[position.val]? = some g → g.flow = packet.flow)
-    (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC false x node a packet before =
+    (steers : Steers SPRAY x)
+    (bare : ∀ {p}, p % x.image.nodes.val.length = a.target.val → h.next_payload_seq.val ≤ p / x.image.nodes.val.length → ¬Noted x p)
+    (route : S = SPRAY ∨ S = false ∧ PAIR = protocolOf false ∧ ∀ g ∈ h.generators.val, g.flow = packet.flow →
+      (∃ r, g.kind = .Roce r) → Unrouted x.image packet.flow)
+    (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC S x node a packet before =
       ok (.Ok (), y, out)) :
-    ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧
+    ∃ h' b, Turn SPRAY x y node.state_slot.val a h h' none b before out ∧
       PairTicks HPCC packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b ∧
       ∀ d ∈ b.fresh, ∃ time resident, packets y d.id.val = some ⟨d, time, resident⟩ := by
-  obtain ⟨w, rows, sent, tick, enters⟩ := pair_stored run
+  obtain ⟨w, rows, sent, tick, enters⟩ := SourceTick.pair_stored run
   have reads := TcpSend.reads_of real.store
   obtain ⟨s, i, position, g, back, full, count, step, g', seq, sourced, pfc, sel, port, L, size, ticked', rfl, went, rfl⟩ :=
     pair_ticked real.whole owner reads tick
@@ -167,7 +186,15 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
   obtain ⟨hs, eq, indexed, put⟩ := L.back { generator := g', next_payload_seq := seq, sourced_packets := sourced
                                             pfc := pfc, selective := sel, port := port }
   rw [eq] at enters
-  obtain ⟨⟨ps, summary, observed, departures, mechanism, rfl⟩, inv, table⟩ := enters real.store
+  obtain ⟨⟨ps, sprayer, summary, observed, departures, mechanism, rfl⟩, inv, table⟩ := enters real.store
+  have routes : ∀ d, d.flow = packet.flow → ∀ {w}, Drawn S x w d → Drawn SPRAY x w d := by
+    intro d flow w drawn
+    rcases route with rfl | ⟨_, rfl, unrouted⟩
+    · exact drawn
+    · obtain ⟨r, kind⟩ := roce_ticked ticked'
+      have plain := (flow ▸ unrouted g (List.mem_of_getElem? L.generator) (finds L.index L.first L.generator) ⟨r, kind⟩ :
+        Unrouted x.image d.flow).plain
+      exact ⟨drawn.adds, drawn.noted, fun is => by simp [plain] at is⟩
   rw [spoken names ticked'] at ticked'
   obtain ⟨quiet, records⟩ := tick_quiet ticked'
   have made := ticked ticked'
@@ -179,7 +206,7 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
     rfl
   let y : Rust := { x with
     hosts := hs, packets := ps, summary := summary, observed_packets := observed, departures := departures
-    mechanism_transitions := mechanism }
+    mechanism_transitions := mechanism, spray := sprayer }
   -- The new packet, if there is one.
   have fresh : ∀ d, step.data = some d → packets x d.id.val = none ∧
       packets y = (packets x).put d.id.val ⟨d, some a.key.time_ns.val, ⟨0, false⟩⟩ ∧
@@ -190,7 +217,19 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
     obtain ⟨named, more⟩ := issued
     obtain ⟨l, r⟩ := cursor_refines _ _ _ _ named (by rw [size, owner]; exact low)
     rw [size] at l r
-    exact ⟨table.1, table.2, l.trans (congrArg _ owner), r, more⟩
+    exact ⟨table.2.1, table.2.2, l.trans (congrArg _ owner), r, more⟩
+  have drawn : ∀ d, step.data = some d → Drawn SPRAY x y d := by
+    intro d is
+    obtain ⟨_, _, l, r, _⟩ := fresh d is
+    rw [is] at table
+    refine routes d (made.packet d is).1 (Steers.drawn ⟨steers.choosing, fun on => ?_, fun on => ?_⟩ table.1 (bare l r.ge))
+    · rcases route with rfl | ⟨rfl, _⟩
+      · exact steers.on on
+      · cases on
+    · rcases route with rfl | ⟨rfl, _⟩
+      · exact steers.charted on
+      · cases on
+  have rests : step.data = none → y.spray = x.spray := fun is => by rw [is] at table; exact table.1
   obtain ⟨events, last, batch, wires, cursor, plain⟩ := sent_rows went
   let ops := timerOps a step.tick_ns step.timer_ns ++ readyOps a (SourceTick.idle (SourceTick.view h g x.packets).port) step.data
   have named := rows_named wires
@@ -242,7 +281,7 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
   have kept : ∀ p, p ∉ step.data.toList.map (·.id.val) → packets y p = packets x p := by
     intro p old
     cases data : step.data with
-    | none => rw [data] at table; exact congrFun table p
+    | none => rw [data] at table; exact congrFun table.2 p
     | some d =>
       rw [(fresh d data).2.1, StoreSpec.Map.put, ite_eq_right]
       rintro rfl; exact old (by simp [data])
@@ -252,7 +291,7 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
       sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
       mine := fun d is => by cases is
       inv := inv, distinct := ?distinct, absent := ?absent, enters := ?enters, kept := fun p old _ => kept p (by simpa [Born.ids] using old)
-      grows := ?grows, numbered := ?numbered, paths := .of rfl rfl, chosen := ?chosen }
+      grows := ?grows, numbered := ?numbered, paths := ?paths, noted := ?noted, chosen := ?chosen }
   case flows =>
     change (h.generators.set position g').val.map (·.flow) = _
     rw [alloc.vec.Vec.set_val_eq, List.map_set, made.flow]
@@ -346,9 +385,17 @@ theorem pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.RoceS
     intro p inside
     obtain ⟨d, is, rfl⟩ := List.mem_map.mp inside
     have is : step.data = some d := by simpa [joining] using is
-    unfold chosenPath decodes
-    rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl]
-    simp [Result.match.ok]
+    exact (drawn d is).chosen (e := ⟨d, some a.key.time_ns.val, ⟨0, false⟩⟩) rfl
+      (by rw [(fresh d is).2.1, StoreSpec.Map.put, ite_eq_left rfl])
+  case paths =>
+    cases data : step.data with
+    | some d => exact (drawn d data).adds
+    | none => exact .of rfl (rests data)
+  case noted =>
+    intro p now
+    cases data : step.data with
+    | some d => exact ((drawn d data).noted p now).imp_right fun is => by simp [joining, is]
+    | none => exact .inl (noted_same (y := y) (.of (x := x) rfl (rests data)) steers.choosing now)
 
 /-! ## What the tick keeps of the senders -/
 

@@ -1,0 +1,65 @@
+import Proof.Dispatch.Injection
+import Proof.Spray.Admit
+import Proof.Spray.Premises
+
+/-! # The fabric of a sprayed image
+
+`injected` needs that each choice of a sprayed flow leads to a path (`Charted`). The
+validator checks this before the run: `validate_fabric_links` compares each entry of the
+link tables with the links of the image, and `validate_flow_spray_state` checks the slots
+of each flow. The second function is the extracted one. The first is not extracted;
+`Joined` states what it checks, as a predicate that can be evaluated on an image. -/
+
+namespace DispatchProof.Completion
+
+open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
+
+/-- The place of an LP in the fabric: a host is its slot, a port is its physical switch. -/
+def placeOf (net : image.SimulationImage) (id : event.NodeId) : Option RailSpec.Node := do
+  let n ← net.nodes.val[id.val]?
+  match n.kind with
+  | .Host => some (.host n.state_slot.val)
+  | .Switch => (net.switch_states.val[n.state_slot.val]?).map fun s => .switch s.physical_switch.val
+
+/-- The two ends of a link. An unknown link joins a host with itself, which no table has. -/
+def endsOf (net : image.SimulationImage) (l : event.LinkId) : RailSpec.Node × RailSpec.Node :=
+  (do
+    let k ← net.links.val[l.val]?
+    if k.id = l then return (← placeOf net k.source, ← placeOf net k.target) else none).getD (.host 0, .host 0)
+
+/-- **What `validate_fabric_links` checks**: each entry of a link table joins the two places
+    that its index names, and the tables have the size of the shape. -/
+def Joined (net : image.SimulationImage) (f : spray.SprayFabric) : Prop :=
+  HostsWired f (endsOf net) ∧ match f.kind with
+    | .FatTree => FatTreeWired f (endsOf net)
+    | .Rail => RailWired f (endsOf net)
+
+instance (net : image.SimulationImage) (f : spray.SprayFabric) : Decidable (Joined net f) := by
+  unfold Joined HostsWired FatTreeWired RailWired
+  cases f.kind <;> infer_instance
+
+/-- The link tables of an accepted image have the shape that the paths follow. -/
+theorem Joined.wired {net : image.SimulationImage} {f : spray.SprayFabric} (joined : Joined net f) : FabricWired f (endsOf net) := by
+  obtain ⟨hosts, rest⟩ := joined
+  cases kind : f.kind with
+  | FatTree => rw [kind] at rest; exact fat_tree_wired kind hosts rest
+  | Rail => rw [kind] at rest; exact rail_wired kind hosts rest
+
+/-- **What the validator checks of a sprayed image**, for the paths of new packets. -/
+structure Woven (net : image.SimulationImage) (plan : spray.SprayImage) : Prop where
+  joined : Joined net plan.fabric
+  /-- The shipped check accepted each flow. -/
+  flows : ∀ f ∈ plan.flows.val, ∃ empty gbn first,
+    validate.spray.validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true
+
+/-- **Each choice of a sprayed flow of an accepted image leads to a path.** -/
+theorem Woven.charted {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) : Charted plan where
+  wired := ⟨_, woven.joined.wired⟩
+  slots f mem routed := by
+    obtain ⟨empty, gbn, first, run⟩ := woven.flows f mem
+    have sound := validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run
+    cases empty with
+    | true => rw [sound.1] at routed; cases routed
+    | false => obtain ⟨_, _, src, dst, _⟩ := sound; exact ⟨src, dst⟩
+
+end DispatchProof.Completion
