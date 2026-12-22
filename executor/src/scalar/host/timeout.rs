@@ -10,13 +10,13 @@ impl TransitionState<'_> {
     >(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if self.has_selective_roce {
-            return self.host_retransmission_timeout_selective::<SPRAY>(node, event, children);
+            return self.host_retransmission_timeout_selective::<SPRAY>(node, parent, children);
         }
-        self.host_retransmission_timeout::<HPCC, SPRAY, false>(node, event, children)
+        self.host_retransmission_timeout::<HPCC, SPRAY, false>(node, parent, children)
     }
 
     #[cold]
@@ -24,46 +24,46 @@ impl TransitionState<'_> {
     fn host_retransmission_timeout_selective<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        self.host_retransmission_timeout::<false, SPRAY, true>(node, event, children)
+        self.host_retransmission_timeout::<false, SPRAY, true>(node, parent, children)
     }
 
     #[inline(always)]
     fn host_retransmission_timeout<const HPCC: bool, const SPRAY: bool, const SELECTIVE: bool>(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         // A queue pair's timer token names its protocol, and no TCP attempt has a token's id
         // (`validate_generators`). A TCP timer's payload is a data packet, which may have left this LP.
         let token = self
             .packets
-            .get(&event.payload)
+            .get(&parent.payload)
             .map(|resident| resident.descriptor.kind);
         match token {
             Some(PacketKind::RocePacingTimer) => {
                 return if SELECTIVE {
-                    self.host_roce_timeout_dispatch_selective(node, event, children)
+                    self.host_roce_timeout_dispatch_selective(node, parent, children)
                 } else {
-                    self.host_roce_timeout(node, event, children)
+                    self.host_roce_timeout(node, parent, children)
                 };
             }
             Some(PacketKind::HpccPacingTimer) if HPCC => {
-                return self.host_hpcc_timeout(node, event, children);
+                return self.host_hpcc_timeout(node, parent, children);
             }
             _ => {}
         }
         // The library model of `?` drops the borrow that `host_state_mut` returns.
         #[allow(clippy::question_mark)]
         let timed_out = match self.host_state_mut(node) {
-            Ok(state) => tcp::expire(&mut state.generators, node.id, event),
+            Ok(state) => tcp::expire(&mut state.generators, node.id, parent),
             Err(error) => return Err(error),
         };
         let Some((flow, sequence, transition)) = timed_out else {
-            self.retire_stale_timeout(event);
+            self.retire_stale_timeout(parent);
             return Ok(());
         };
         if self.observation_mode == ObservationMode::Full {
@@ -72,21 +72,21 @@ impl TransitionState<'_> {
         let plan = self.prepare_tcp_attempts(
             node,
             flow,
-            event.key.time_ns,
+            parent.key.time_ns,
             tcp::Request {
                 retry: Some(sequence),
                 fill: false,
                 reserved: false,
             },
         )?;
-        self.install_tcp_attempts::<SPRAY>(node, event, plan, children)
+        self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)
     }
 
     /// A timeout that finds no armed timer does nothing. Disarming a live timer removes its event
     /// in the same transition, so only an imported event can arrive here.
-    fn retire_stale_timeout(&self, event: Event) {
+    fn retire_stale_timeout(&self, parent: Event) {
         debug_assert!(
-            imported(&self.image.initial_events, event),
+            imported(&self.image.initial_events, parent),
             "a superseded retransmission timeout survived its disarm transition"
         );
     }
@@ -99,15 +99,15 @@ impl TransitionState<'_> {
     fn host_roce_timeout(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let mut rows = RoceRows {
             controller: None,
             sender: None,
         };
-        if !self.roce_expire(node, event, &mut rows, children)? {
-            self.retire_stale_timeout(event);
+        if !self.roce_expire(node, parent, &mut rows, children)? {
+            self.retire_stale_timeout(parent);
         }
         pfc::host::publish(
             self.observation_mode == ObservationMode::Full,
@@ -123,12 +123,12 @@ impl TransitionState<'_> {
     fn roce_expire(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         rows: &mut RoceRows,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        let flow = self.packet(event.payload)?.flow;
-        let now = event.key.time_ns;
+        let flow = self.packet(parent.payload)?.flow;
+        let now = parent.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
         let class = image_flow_priority(self.image, flow)?;
@@ -145,25 +145,25 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
             return Err(unknown);
         };
-        if !qp::live_timeout(generator, &roce, event) {
+        if !qp::live_timeout(generator, &roce, parent) {
             return Ok(false);
         }
         let before = pfc::host::snapshot(full, generator, &roce);
         // The controller instants at or before `now` apply before the restart settles the
         // pacer's prediction. An armed timeout implies an incomplete pair.
-        rows.controller = pfc::host::phase_one(event, flow, full, false, &mut roce.controller);
+        rows.controller = pfc::host::phase_one(parent, flow, full, false, &mut roce.controller);
         let (deadline, tick_ns) = qp::timeout(generator, &mut roce, flow, now, stop_time_ns)?;
         let tracked = state.pfc.is_some().then_some(position);
         let (parked, record) =
-            pfc::Response::Timeout.finish(event, class, tracked, generator, &roce, before);
+            pfc::Response::Timeout.finish(parent, class, tracked, generator, &roce, before);
         rows.sender = record;
         if let Some(position) = parked {
             unpark(state.pfc, class, position);
         }
         qp::timers(
             node.id,
-            event,
-            event.payload,
+            parent,
+            parent.payload,
             tick_ns,
             Some(deadline),
             state.port.next_origin_seq,
@@ -179,11 +179,11 @@ impl TransitionState<'_> {
     fn host_hpcc_timeout(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if !self.hpcc_expire(node, event, children)? {
-            self.retire_stale_timeout(event);
+        if !self.hpcc_expire(node, parent, children)? {
+            self.retire_stale_timeout(parent);
         }
         Ok(())
     }
@@ -193,11 +193,11 @@ impl TransitionState<'_> {
     fn hpcc_expire(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        let flow = self.packet(event.payload)?.flow;
-        let now = event.key.time_ns;
+        let flow = self.packet(parent.payload)?.flow;
+        let now = parent.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let class = image_flow_priority(self.image, flow)?;
         let unknown = ExecutionError::UnknownGenerator {
@@ -213,7 +213,7 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Hpcc(mut sender) = generator.kind else {
             return Err(unknown);
         };
-        if !hpcc::live_timeout(generator, &sender, event) {
+        if !hpcc::live_timeout(generator, &sender, parent) {
             return Ok(false);
         }
         let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
@@ -226,8 +226,8 @@ impl TransitionState<'_> {
         }
         qp::timers(
             node.id,
-            event,
-            event.payload,
+            parent,
+            parent.payload,
             tick_ns,
             Some(deadline),
             state.port.next_origin_seq,
@@ -242,15 +242,15 @@ impl TransitionState<'_> {
     fn host_roce_timeout_dispatch_selective(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let flow = self.packet(event.payload)?.flow;
+        let flow = self.packet(parent.payload)?.flow;
         let host = self.host_state(node)?;
         if selective::find_sender(&host.roce_selective, flow).is_some() {
-            return self.host_roce_selective_timeout(node, event, flow, children);
+            return self.host_roce_selective_timeout(node, parent, flow, children);
         }
-        self.host_roce_timeout(node, event, children)
+        self.host_roce_timeout(node, parent, children)
     }
 
     #[cold]
@@ -258,7 +258,7 @@ impl TransitionState<'_> {
     fn host_roce_selective_timeout(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         flow: FlowId,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
@@ -266,8 +266,8 @@ impl TransitionState<'_> {
             controller: None,
             sender: None,
         };
-        if !self.selective_expire(node, event, flow, &mut rows, children)? {
-            self.retire_stale_timeout(event);
+        if !self.selective_expire(node, parent, flow, &mut rows, children)? {
+            self.retire_stale_timeout(parent);
         }
         pfc::host::publish(
             self.observation_mode == ObservationMode::Full,
@@ -283,7 +283,7 @@ impl TransitionState<'_> {
     fn selective_expire(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         flow: FlowId,
         rows: &mut RoceRows,
         children: &mut Vec<Event>,
@@ -312,7 +312,7 @@ impl TransitionState<'_> {
             &mut roce,
             selective,
             node.id,
-            event,
+            parent,
             flow,
             class,
             stop_time_ns,
@@ -328,8 +328,8 @@ impl TransitionState<'_> {
         rows.sender = outcome.record;
         qp::timers(
             node.id,
-            event,
-            event.payload,
+            parent,
+            parent.payload,
             outcome.tick_ns,
             outcome.timer_ns,
             state.port.next_origin_seq,
@@ -342,12 +342,12 @@ impl TransitionState<'_> {
     pub(in crate::scalar) fn host_swift_timeout(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let mut record = None;
-        if !self.swift_expire(node, event, &mut record, children)? {
-            self.retire_stale_timeout(event);
+        if !self.swift_expire(node, parent, &mut record, children)? {
+            self.retire_stale_timeout(parent);
         }
         if let Some(record) = record {
             self.mechanism_transitions.push(record);
@@ -360,11 +360,11 @@ impl TransitionState<'_> {
     fn swift_expire(
         &mut self,
         node: NodeDescriptor,
-        event: Event,
+        parent: Event,
         record: &mut Option<crate::MechanismTransitionRecord>,
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
-        let flow = self.packet(event.payload)?.flow;
+        let flow = self.packet(parent.payload)?.flow;
         let stop_time_ns = self.image.stop_time_ns;
         let full = self.observation_mode == ObservationMode::Full;
         let unknown = ExecutionError::UnknownGenerator {
@@ -380,14 +380,14 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Swift(mut sender) = generator.kind else {
             return Err(unknown);
         };
-        if !crate::swift::live_timeout(&sender, generator.bytes_emitted, event.key.time_ns)
-            || sender.pacing_timer_payload != event.payload
+        if !crate::swift::live_timeout(&sender, generator.bytes_emitted, parent.key.time_ns)
+            || sender.pacing_timer_payload != parent.payload
         {
             return Ok(false);
         }
         let out = swift::timeout(
             node.id,
-            event,
+            parent,
             flow,
             stop_time_ns,
             full,
@@ -397,8 +397,8 @@ impl TransitionState<'_> {
         *record = out.record;
         qp::timers(
             node.id,
-            event,
-            event.payload,
+            parent,
+            parent.payload,
             out.pace_timer_ns,
             Some(out.new_rto_ns),
             state.port.next_origin_seq,
@@ -416,17 +416,17 @@ fn unpark(link: &mut Option<Box<crate::HostPfcState>>, class: u8, position: usiz
     }
 }
 
-/// Whether `event` is an imported timeout. One can become the canonical owner on rearm. In that
+/// Whether `parent` is an imported timeout. One can become the canonical owner on rearm. In that
 /// case the later, newly emitted event inherits the import's residue status.
-fn imported(initial: &[Event], event: Event) -> bool {
+fn imported(initial: &[Event], parent: Event) -> bool {
     let mut i = 0;
     while i < initial.len() {
         let candidate = initial[i];
         if candidate.kind == EventKind::RetransmissionTimeout
-            && candidate.target == event.target
-            && candidate.payload == event.payload
-            && candidate.key.time_ns == event.key.time_ns
-            && candidate.key <= event.key
+            && candidate.target == parent.target
+            && candidate.payload == parent.payload
+            && candidate.key.time_ns == parent.key.time_ns
+            && candidate.key <= parent.key
         {
             return true;
         }
