@@ -551,8 +551,8 @@ theorem walks_of (off : im.spray = none) (one : HostArm.OneSender im) (notes : n
     exact ⟨z, w, sent_of own, (more.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (sent_of here).later notes).trans
       (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => table here)⟩
   have plain (q : image.PacketDescriptor) : sprays im q = false := by simp [sprays, off]
-  refine ⟨fun q mem travels _ f' found => ?_, fun q _ on => by rw [plain q] at on; cases on, fun s inS g inG busy _ f' found => ?_,
-    fun s _ g _ _ on => by simp [fanned, off] at on, fun s inS row inRow cause f' found => ?_⟩
+  refine ⟨fun q mem travels _ f' found => ?_, fun q _ on => (by rw [plain q] at on; cases on), fun s inS g inG busy _ f' found => ?_,
+    fun s _ g _ _ on => (by simp [fanned, off] at on), fun s inS row inRow cause f' found => ?_⟩
   · rw [imagePath_off off]
     obtain ⟨x, y, _, _, _, here, after⟩ := packets.each q mem
     have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
