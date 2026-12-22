@@ -204,9 +204,9 @@ handler bodies remains open.
   `OriginsStored`, and a body that `Advances`.
 
 - D1n binds `HostRetransmissionTimeout` for Go-back-N, selective repeat,
-  HPCC and Swift. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
+  HPCC, Swift and TCP. [TimeoutRoute.lean](TimeoutRoute.lean) starts at the
   shipped `dispatch_host_retransmission_timeout`: `token_timeouts` covers
-  runs without Swift, for both values of `HPCC` and `SPRAY`, and
+  runs without Swift and TCP, for both values of `HPCC` and `SPRAY`, and
   `swift_timeouts` covers runs with Swift. [Alarm.lean](Alarm.lean) is the
   body of an event that only sends timers. A stale timeout changes nothing.
   `roceQp_refines`, `selectiveQp_refines`, `hpccQp_refines` and
@@ -225,10 +225,18 @@ handler bodies remains open.
   every handler keeps it is not proved yet. With it, the timeout of a finished
   sender is stale (`anyQp_live`), so finished senders stay finished
   (`Acked.rests`). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
-  **Open:** the TCP timeout. No run with a pending TCP timer is covered.
-  [TcpTimeout.lean](TcpTimeout.lean) proves its first half on the shipped code:
-  a stale timeout changes nothing, and a due one plans one packet and arms the
-  timer again. The packet joining the queue is not proved.
+  `host_timeouts` ([TcpTimeoutArm.lean](TcpTimeoutArm.lean)) covers RoCE and
+  TCP timers in one run, stale or due, through the same dispatcher. A due TCP
+  timer sends the oldest unacknowledged segment again, puts it into the host's
+  queue at its place, arms the timer and wakes an idle transmitter.
+  `Timeouts.refines` says that this is the timeout of the TCP specification.
+  [Split.lean](Split.lean) makes one arm from two that serve different events.
+  The TCP half has more premises about reached states, collected in `Ready`:
+  the index finds each sender, no other host sends the flow, the ledger is
+  sorted, the store has room for one packet, each queued packet has an issued
+  id, and `Ample`: a sender whose timer is due has data in flight, and its counters and the
+  clock do not overflow. `starts` says that the data of a flow starts at its sender's host.
+  **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries
 

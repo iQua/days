@@ -9,10 +9,7 @@ shrinks its window, and sends its oldest unacknowledged segment again. If no
 timer is due, the call changes nothing. `Proof/Tcp` proves the sender's step
 (`expire`) and the plan (`prepare`). This file composes the two on the shipped
 handler (`split`, `Due.repeats`) and says what the plan writes to the ledger
-(`Repeats.aside`). Runs without spraying.
-
-**Open:** the segment joining the queue (`TcpJoins.installs`), and with it the
-arm. No run with a pending TCP timer is covered yet. -/
+(`Repeats.aside`). Runs without spraying. The arm is in `TcpTimeoutArm.lean`. -/
 
 namespace DispatchProof.TcpTimeout
 
