@@ -2,18 +2,18 @@ import Std
 
 namespace DaysExecutor
 
-/-- Stable LP identifier mirroring `executor/src/event.rs:3-10` (`NodeId`). -/
+/-- Stable LP identifier mirroring `NodeId` in `executor/src/event.rs`. -/
 abbrev NodeId := Nat
 
-/-- Stable directed-link identifier mirroring `executor/src/event.rs:12-17` (`LinkId`). -/
+/-- Stable directed-link identifier mirroring `LinkId` in `executor/src/event.rs`. -/
 abbrev LinkId := Nat
 
-/-- Stable event-payload identifier mirroring `executor/src/event.rs:26-31` (`PayloadId`). -/
+/-- Stable event-payload identifier mirroring `PayloadId` in `executor/src/event.rs`. -/
 abbrev PayloadId := Nat
 
 /--
-Canonical event key in the exact Rust field order, mirroring
-`executor/src/event.rs:51-62` (`EventKey`).
+Canonical event key in the exact Rust field order, mirroring `EventKey` in
+`executor/src/event.rs`.
 -/
 structure EventKey where
   timeNs : Nat
@@ -23,8 +23,8 @@ structure EventKey where
   deriving DecidableEq, Repr, Ord
 
 /--
-Proposition-valued lexicographic non-strict order corresponding to the derived comparator from
-`executor/src/event.rs:51-62`.
+Proposition-valued lexicographic non-strict order corresponding to the derived comparator of
+`EventKey` in `executor/src/event.rs`.
 -/
 def EventKey.lexLE (a b : EventKey) : Prop :=
   a.timeNs < b.timeNs ∨
@@ -45,7 +45,7 @@ instance (a b : EventKey) : Decidable (a ≤ b) := by
 
 /--
 Totality of the canonical key order required to select Rust's least `EventKey`
-(`executor/src/scalar.rs:344-350`).
+(`take_min` in `executor/src/fel.rs`).
 -/
 theorem EventKey.le_total (a b : EventKey) : a ≤ b ∨ b ≤ a := by
   change EventKey.lexLE a b ∨ EventKey.lexLE b a
@@ -53,8 +53,8 @@ theorem EventKey.le_total (a b : EventKey) : a ≤ b ∨ b ≤ a := by
   omega
 
 /--
-Reflexivity of the canonical key order used by the least-key queue at
-`executor/src/scalar.rs:341-350`.
+Reflexivity of the canonical key order used by the least-key queue `ScalarFutureEvents` in
+`executor/src/fel.rs`.
 -/
 theorem EventKey.le_refl (a : EventKey) : a ≤ a := by
   change EventKey.lexLE a a
@@ -62,8 +62,8 @@ theorem EventKey.le_refl (a : EventKey) : a ≤ a := by
   omega
 
 /--
-Transitivity of the canonical key order used by the ordered future-event lists at
-`executor/src/scalar.rs:341-359`.
+Transitivity of the canonical key order used by the ordered future-event lists in
+`executor/src/fel.rs`.
 -/
 theorem EventKey.le_trans {a b c : EventKey} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
   change EventKey.lexLE a b at hab
@@ -73,8 +73,8 @@ theorem EventKey.le_trans {a b c : EventKey} (hab : a ≤ b) (hbc : b ≤ c) : a
   omega
 
 /--
-Antisymmetry of the canonical key order required for unique least-key execution, mirroring the
-duplicate-key rejection at `executor/src/scalar.rs:352-355`.
+Antisymmetry of the canonical key order required for unique least-key execution. Rust refuses a
+second event with the same key when it pops the first (`pop_heads` in `executor/src/fel.rs`).
 -/
 theorem EventKey.le_antisymm {a b : EventKey} (hab : a ≤ b) (hba : b ≤ a) : a = b := by
   cases a with
@@ -102,8 +102,9 @@ theorem EventKey.le_antisymm {a b : EventKey} (hab : a ≤ b) (hba : b ≤ a) : 
       rfl
 
 /--
-Lawful total-order witness for the relation used by the scalar and safe-horizon queues at
-`executor/src/scalar.rs:341-359` and `executor/src/safe_horizon.rs:170`.
+Lawful total-order witness for the relation used by the future-event lists of Scalar
+(`ScalarFutureEvents` in `executor/src/fel.rs`) and of the safe-horizon rounds (`RoundExecutor`
+in `executor/src/safe_horizon.rs`).
 -/
 instance : Std.IsLinearOrder EventKey where
   le_refl := EventKey.le_refl
@@ -112,8 +113,8 @@ instance : Std.IsLinearOrder EventKey where
   le_total := EventKey.le_total
 
 /--
-Proposition-valued strict lexicographic order corresponding to Rust's derived `Ord` at
-`executor/src/event.rs:51-62`.
+Proposition-valued strict lexicographic order corresponding to the derived `Ord` of `EventKey`
+in `executor/src/event.rs`.
 -/
 def EventKey.lexLT (a b : EventKey) : Prop :=
   a.timeNs < b.timeNs ∨
@@ -141,8 +142,8 @@ theorem EventKey.lt_implies_le {left right : EventKey} (hlt : left < right) :
   omega
 
 /--
-Trichotomy of the strict canonical key order used by Rust's ordered maps at
-`executor/src/scalar.rs:341-359`.
+Trichotomy of the strict canonical key order used by Rust's future-event lists
+(`executor/src/fel.rs`).
 -/
 theorem EventKey.lt_trichotomy (a b : EventKey) : a < b ∨ a = b ∨ b < a := by
   change EventKey.lexLT a b ∨ a = b ∨ EventKey.lexLT b a
@@ -155,8 +156,8 @@ theorem EventKey.lt_trichotomy (a b : EventKey) : a < b ∨ a = b ∨ b < a := b
       omega
 
 /--
-Irreflexivity of the strict canonical key order used by unique future-event lists at
-`executor/src/scalar.rs:341-359`.
+Irreflexivity of the strict canonical key order used by Rust's future-event lists
+(`executor/src/fel.rs`).
 -/
 theorem EventKey.lt_irrefl (key : EventKey) : ¬ key < key := by
   change ¬ EventKey.lexLT key key
@@ -164,8 +165,9 @@ theorem EventKey.lt_irrefl (key : EventKey) : ¬ key < key := by
   omega
 
 /--
-Transitivity of the strict canonical key order used by scalar and per-LP future-event lists at
-`executor/src/scalar.rs:341-359` and `executor/src/safe_horizon.rs:381-448`.
+Transitivity of the strict canonical key order used by the future-event list of Scalar
+(`drive` in `executor/src/scalar.rs`) and by those of the LPs (`drain_lp_inner` in
+`executor/src/safe_horizon.rs`).
 -/
 theorem EventKey.lt_trans {a b c : EventKey} (hab : a < b) (hbc : b < c) : a < c := by
   change EventKey.lexLT a b at hab
@@ -178,14 +180,14 @@ namespace EventKey
 
 /--
 The all-zero suffix boundary used for Rust's half-open time horizon
-`executor/src/safe_horizon.rs:147-155`.
+(`OwnerFrontierIndex::pop_before` in `executor/src/safe_horizon.rs`).
 -/
 def timeBoundary (timeNs : Nat) : EventKey :=
   { timeNs, phase := 0, originNode := 0, originSeq := 0 }
 
 /--
-Strict key comparison with `(H, 0, 0, 0)` is exactly Rust's time-only `< H` drain test at
-`executor/src/safe_horizon.rs:392-395`.
+Strict key comparison with `(H, 0, 0, 0)` is exactly Rust's time-only `< H` drain test in
+`drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 theorem lt_timeBoundary_iff (key : EventKey) (timeNs : Nat) :
     key < timeBoundary timeNs ↔ key.timeNs < timeNs := by
@@ -196,7 +198,7 @@ theorem lt_timeBoundary_iff (key : EventKey) (timeNs : Nat) :
 end EventKey
 
 /--
-Closed executor event-kind set mirroring `executor/src/event.rs:64-76` (`EventKind`).
+Closed executor event-kind set mirroring `EventKind` in `executor/src/event.rs`.
 -/
 inductive EventKind where
   | packetArrival
@@ -223,7 +225,7 @@ def eventFelClass : EventKind → EventFelClass
   | .retransmissionTimeout | .pacingTimer => .fallbackHeap
 
 /--
-Canonical equal-time phase dispatch mirroring `executor/src/event.rs:78-88` (`event_phase`).
+Canonical equal-time phase dispatch mirroring `event_phase` in `executor/src/event.rs`.
 -/
 def eventPhase : EventKind → Nat
   | .packetArrival | .remoteArrival => 0
@@ -235,8 +237,8 @@ def eventPhase : EventKind → Nat
 @[simp] theorem pacingTimer_fallbackHeap : eventFelClass .pacingTimer = .fallbackHeap := rfl
 
 /--
-Rust event header (`executor/src/event.rs:90–101`) paired with the CE bit of
-the transported copy (`executor/src/cpu.rs:1199–1202,1236–1239`). This extra
+Rust event header (`Event` in `executor/src/event.rs`) paired with the CE bit of
+the transported copy (`RemoteEnvelope` in `executor/src/cpu.rs`). This extra
 projection is separate from the Rust key and does not affect queue ordering.
 -/
 structure Event where
@@ -248,8 +250,8 @@ structure Event where
   deriving DecidableEq, Repr
 
 /--
-Inclusive scenario endpoint predicate mirroring `executor/src/scalar.rs:344-347`; it is
-intentionally distinct from a round horizon.
+Inclusive scenario endpoint predicate mirroring the loop condition of `drive` in
+`executor/src/scalar.rs`; it is intentionally distinct from a round horizon.
 -/
 def withinInclusiveStop (stopTimeNs : Nat) (event : Event) : Prop :=
   event.key.timeNs ≤ stopTimeNs
@@ -261,21 +263,22 @@ instance (stopTimeNs : Nat) (event : Event) :
   infer_instance
 
 /--
-Exclusive endpoint corresponding to Rust's successful `u128(stop_time_ns) + 1` conversion at
-`executor/src/safe_horizon.rs:231-236`.
+Exclusive endpoint corresponding to Rust's successful `u128(stop_time_ns) + 1` conversion
+(`RoundExecutor::run` in `executor/src/safe_horizon.rs`).
 -/
 def stopExclusive (stopTimeNs : Nat) : Nat :=
   stopTimeNs + 1
 
 /--
-Half-open per-target key-bound predicate mirroring `executor/src/safe_horizon.rs:392-395`.
+Half-open per-target key-bound predicate mirroring the loop condition of `drain_lp_inner` in
+`executor/src/safe_horizon.rs`.
 -/
 def belowBound (bounds : NodeId → Nat) (event : Event) : Prop :=
   event.key < EventKey.timeBoundary (bounds event.target)
 
 /--
-Decidability of Rust's half-open per-LP drain predicate at
-`executor/src/safe_horizon.rs:392-395`.
+Decidability of Rust's half-open per-LP drain predicate (`drain_lp_inner` in
+`executor/src/safe_horizon.rs`).
 -/
 instance (bounds : NodeId → Nat) (event : Event) :
     Decidable (belowBound bounds event) := by
@@ -284,7 +287,7 @@ instance (bounds : NodeId → Nat) (event : Event) :
 
 /--
 The constant time-bound specialization of `belowBound`, matching Rust's global half-open horizon
-at `executor/src/safe_horizon.rs:264-271`.
+(`execute_rounds` in `executor/src/safe_horizon.rs`).
 -/
 theorem belowConstantTimeBound_iff (horizon : Nat) (event : Event) :
     belowBound (fun _ => horizon) event ↔ event.key.timeNs < horizon := by

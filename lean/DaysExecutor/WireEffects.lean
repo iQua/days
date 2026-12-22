@@ -4,13 +4,15 @@ namespace DaysExecutor
 
 /-- A received copy brings its own bit. A ready token names a wakeup, so it
 does not contribute its payload's CE to the packet the scheduler selects
-(executor/src/scalar.rs:2763–2782,5515–5558). -/
+(`host_service` in `executor/src/scalar/host.rs`, `serve` in
+`executor/src/scalar/switch.rs`). -/
 def incomingMark (event : Event) (before : RoleState State kind) (p : PayloadId) : Bool :=
   before.marked.contains p || (event.payload == p && event.ecnMarked)
 
 /-- Only a data packet admitted to the receiving switch may acquire CE.
 This constrains the effect of the AQM decision, independently of which
-policy chooses it (executor/src/scalar.rs:3019–3062,3150–3205,6883–6889). -/
+policy chooses it (`decide` in `executor/src/scalar/queue.rs`, `decided` in
+`executor/src/scalar/record.rs`). -/
 def MarkableAdmission (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) (p : PayloadId) : Prop :=
   node.kind = .switch ∧ event.kind = .remoteArrival ∧ event.payload = p ∧
@@ -33,13 +35,15 @@ def EchoedMark (image : SimulationImage State) (node : NodeDescriptor)
 /-- A completion and a service arrival carry the selected packet's snapshot.
 PFC and StageNotify packets have no mark. A timer never inherits
 one, even when it shares a payload ID with a marked wire attempt
-(executor/src/scalar.rs:2794–2823,5859–5891, cpu.rs:1199–1202,1236–1239). -/
+(`host_tx_ready` in `executor/src/scalar/host.rs`, `launch` in
+`executor/src/scalar/switch.rs`, `RemoteEnvelope` in `executor/src/cpu.rs`). -/
 def emittedMark (before : RoleState State kind) (child : Event) : Bool :=
   (child.kind == .remoteArrival || child.kind == .txComplete) &&
     before.marked.contains child.payload
 
 /-- One local contribution to the Full observation map, before the global
-payload-wise OR (executor/src/scalar.rs:7240–7290,7341–7347, cpu.rs:4428–4441).
+payload-wise OR (`observe` in `executor/src/scalar/record.rs`, `install_local_result` in
+`executor/src/cpu.rs`).
 A simultaneous upstream completion can still have the pre-hop snapshot. -/
 def observedMark (event : Event) (before after : RoleState State kind)
     (p : PayloadId) : Bool :=
@@ -111,7 +115,8 @@ theorem new_mark (h : WireEffectsValid image node event before result)
   (h.2.2.2.2.2.1 p hmem).resolve_left (by simp [hf])
 
 /-- A new transmission attempt cannot copy CE from a sender seed. TCP and RoCE
-allocate new IDs even for retransmissions (scalar.rs:4774–4795,4897–4913,7067–7087).
+allocate new IDs even for retransmissions (`Source::data` in `executor/src/scalar/tcp.rs`,
+`data` in `executor/src/scalar/qp.rs`).
 Only data is meant: a new DCTCP acknowledgment can be marked (`EchoedMark`). -/
 theorem fresh_unmarked (h : WireEffectsValid image node event before result)
     (data : (image.packetIdentity p).kind = .data)

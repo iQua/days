@@ -4,10 +4,10 @@ namespace DaysExecutor
 
 /--
 The remote lower bound. The first conjunct is Rust's concrete `min(stopExclusive, G + L)` policy
-(`executor/src/safe_horizon.rs:231-264`). It needs three facts about the handlers: an event runs
-at its target, no child precedes its parent, and each remote child has a channel that covers it.
-The second conjunct gives the remote arrival bound for any valid family, and the runtime outbox
-assertion at `executor/src/safe_horizon.rs:322-327`.
+(`execute_rounds` in `executor/src/safe_horizon.rs`). It needs three facts about the handlers: an
+event runs at its target, no child precedes its parent, and each remote child has a channel that
+covers it. The second conjunct gives the remote arrival bound for any valid family, and the
+runtime outbox assertion of `execute_rounds`.
 -/
 def RemoteLowerBound
     (image : SimulationImage State)
@@ -80,7 +80,8 @@ def RoundSerializabilityOverCut
 
 /--
 Under `B_j = (H,0,0,0)` the cut is the reachable global time prefix below `H`
-excluding the exact events cancelled during the drain (`executor/src/safe_horizon.rs:437–464`).
+excluding the exact events cancelled during the drain (`drain_lp_inner` in
+`executor/src/safe_horizon.rs`).
 The empty cancellation list recovers the ordinary time prefix.
 -/
 def GlobalTimePrefixCorollary : Prop :=
@@ -92,8 +93,8 @@ def GlobalTimePrefixCorollary : Prop :=
 
 /--
 Round serializability covers per-LP consistent cuts and includes the global-horizon
-time-prefix corollary. The schedules follow `executor/src/scalar.rs:335-359` and
-`executor/src/safe_horizon.rs:241-365`. Both use Scalar's resident-packet projection.
+time-prefix corollary. The schedules follow `drive` in `executor/src/scalar.rs` and
+`execute_rounds` in `executor/src/safe_horizon.rs`. Both use Scalar's resident-packet projection.
 -/
 def RoundSerializability
     (image : SimulationImage State)
@@ -126,7 +127,8 @@ def RunComposition
 
 /--
 Events in one queue conflict class at the same node retain key order because they can
-mutate the same queue in `executor/src/scalar.rs:975-1016,1091-1233`.
+mutate the same queue (`queued_arrival`, `switch_tx_ready_with` and `switch_tx_complete` in
+`executor/src/scalar/switch.rs`).
 -/
 def SameNodeSameQueueTypeBefore
     (left right : Event) : Prop :=
@@ -136,8 +138,8 @@ def SameNodeSameQueueTypeBefore
 
 /--
 A schedule must keep every recorded cause before its effect, and the key order
-within each queue conflict class at a node, as required by
-`executor/src/scalar.rs:975-1233`.
+within each queue conflict class at a node, as required by the switch and host handlers
+(`executor/src/scalar/switch.rs`, `executor/src/scalar/host.rs`).
 -/
 def RequiredIntraRoundBefore
     (emissions : List (Event × Event))
@@ -147,7 +149,7 @@ def RequiredIntraRoundBefore
 
 /--
 One event appears strictly before another in a proposed round order, the list-level analogue of
-Rust's canonical event sequence at `executor/src/scalar.rs:344-356`.
+Rust's canonical event sequence (`drive` in `executor/src/scalar.rs`).
 -/
 def AppearsBefore (left right : Event) (events : List Event) : Prop :=
   ∃ beforePart middle afterPart,
@@ -155,8 +157,8 @@ def AppearsBefore (left right : Event) (events : List Event) : Prop :=
 
 /--
 A candidate schedule may batch events from the drained cut if the permutation preserves
-all dependencies required by the chronological loop in
-`executor/src/safe_horizon.rs:381-448`.
+all dependencies required by the chronological loop of `drain_lp_inner` in
+`executor/src/safe_horizon.rs`.
 -/
 def PreservesRequiredIntraRoundOrder
     (emissions : List (Event × Event))
@@ -168,7 +170,7 @@ def PreservesRequiredIntraRoundOrder
 
 /--
 Two events are independent only when neither required order relates them, matching the
-disjoint-LP scheduling freedom around `executor/src/safe_horizon.rs:281-290`.
+disjoint-LP scheduling freedom of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def IntraRoundIndependent
     (emissions : List (Event × Event))

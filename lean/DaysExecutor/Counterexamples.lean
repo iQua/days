@@ -3,8 +3,8 @@ import DaysExecutor.SafeHorizon
 namespace DaysExecutor
 
 /--
-Concrete three-LP relay fixture for the permanently forbidden direct-predecessor bound from plan
-§4.2, exercising the channel abstraction implemented at `executor/src/image.rs:209-245`.
+Concrete three-LP relay fixture for the unsound direct-predecessor bound, exercising the channel
+abstraction `RemoteChannel` in `executor/src/image.rs`.
 -/
 structure RelayCounterexample where
   m : NodeId
@@ -40,9 +40,9 @@ def RelayCounterexample.rootReady (fixture : RelayCounterexample) : Event :=
 
 /--
 Earliest remote child certified by one declared channel. Using the channel bound here is exact for
-this finite witness because `RelayChannelMatchesLink` equates it with the physical link delay
-derived at `executor/src/validate.rs:698-755` and checked against the channel declaration at lines
-1053-1068.
+this finite witness because `RelayChannelMatchesLink` equates it with the physical link delay that
+`validate_packets_and_derive_delays` in `executor/src/validate.rs` derives and `channel` in
+`executor/src/validate/channel.rs` compares with the declared bound.
 -/
 def RemoteChannel.boundArrival
     (channel : RemoteChannel)
@@ -85,8 +85,8 @@ def RelayCounterexample.relayedArrivalTime (fixture : RelayCounterexample) : Nat
 
 /--
 Static certificate making a channel-bound arrival exact for this witness: the declared lower bound
-equals the concrete serialization-plus-propagation delay used at
-`executor/src/scalar.rs:893-920,1139-1165`.
+equals the concrete serialization-plus-propagation delay used by `host_tx_ready` in
+`executor/src/scalar/host.rs` and `launch` in `executor/src/scalar/switch.rs`.
 -/
 def RelayChannelMatchesLink
     (channel : RemoteChannel)
@@ -147,14 +147,14 @@ instance (fixture : RelayCounterexample) : Decidable (TwoHopRelayPath fixture) :
 
 /--
 The one-hop relay counterexample uses extended-time addition. Here `none` corresponds
-to the empty frontier read at `executor/src/safe_horizon.rs:248-264`.
+to the empty frontier read by `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def extendedAdd (time : ExtendedTime) (delay : Nat) : ExtendedTime :=
   time.map fun finite => finite + delay
 
 /--
 Unsound direct-predecessor candidate `min_i (N_i + L_i→j)` deliberately defined for the relay
-regression; it is not the V1 policy in `executor/src/safe_horizon.rs:259-264`.
+regression; it is not the policy of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def oneHopBound
     (channels : List RemoteChannel)
@@ -170,7 +170,7 @@ def oneHopBound
 
 /--
 The `m → i → j` unit-delay relay with frontiers `5, ∞, 100` rules out a one-hop replacement for
-`executor/src/safe_horizon.rs:259-264`.
+the horizon of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def relayCounterexample : RelayCounterexample :=
   { m := 0
@@ -199,8 +199,8 @@ def relayCounterexample : RelayCounterexample :=
   }
 
 /--
-Executable relay regression check for the forbidden one-hop replacement of
-`executor/src/safe_horizon.rs:259-264`.
+Executable relay regression check for the unsound one-hop replacement of the horizon of
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def relayOneHopBoundUnsoundCheck : Bool :=
   let fixture := relayCounterexample
@@ -212,15 +212,15 @@ def relayOneHopBoundUnsoundCheck : Bool :=
 
 /--
 The direct-predecessor bound for `j` is infinity, yet the two-hop event arrives at `7`, before
-`j`'s pending event at `100`. This rules out a one-hop bound in
-`executor/src/safe_horizon.rs:259-264`.
+`j`'s pending event at `100`. This rules out a one-hop bound in `execute_rounds` in
+`executor/src/safe_horizon.rs`.
 -/
 def RelayOneHopBoundUnsound : Prop :=
   relayOneHopBoundUnsoundCheck = true
 
 /--
-Event exactly at a round horizon, used by the half-open boundary regression corresponding to
-`executor/src/safe_horizon.rs:638-667`.
+Event exactly at a round horizon, used by the half-open boundary regression corresponding to the
+test `event_exactly_at_horizon_is_not_active` in `executor/src/safe_horizon.rs`.
 -/
 def eventAtHorizon (horizon : Nat) : Event :=
   { key :=
@@ -233,8 +233,8 @@ def eventAtHorizon (horizon : Nat) : Event :=
     payload := 0 }
 
 /--
-Executable half-open horizon check corresponding to the boundary test at
-`executor/src/safe_horizon.rs:638-667`.
+Executable half-open horizon check corresponding to the boundary test
+`event_exactly_at_horizon_is_not_active` in `executor/src/safe_horizon.rs`.
 -/
 def halfOpenBoundaryCheck (horizon : Nat) : Bool :=
   decide (¬ belowBound (fun _ => horizon) (eventAtHorizon horizon))
@@ -256,8 +256,8 @@ def u64MaxTimeNs : Nat :=
   18_446_744_073_709_551_615
 
 /--
-Executable maximal-stop translation check for Rust's `u128(stop_time_ns) + 1` boundary at
-`executor/src/safe_horizon.rs:14,231-236`.
+Executable maximal-stop translation check for Rust's `u128(stop_time_ns) + 1` boundary
+(`TIME_AFTER_U64_MAX` and `RoundExecutor::run` in `executor/src/safe_horizon.rs`).
 -/
 def maximumStopTranslationCheck : Bool :=
   decide (
@@ -277,8 +277,8 @@ def HalfOpenBoundaryWitness (horizon : Nat) : Prop :=
     maximumStopTranslationCheck = true
 
 /--
-Tiny finite-capacity FIFO state capturing the queue-sensitive Rust paths at
-`executor/src/scalar.rs:975-1016,1091-1128`.
+Tiny finite-capacity FIFO state capturing the queue-sensitive Rust paths `queued_arrival` and
+`switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 structure TinyQueueState where
   capacity : Nat
@@ -299,8 +299,8 @@ structure TinyQueuePrivateState where
   deriving DecidableEq, Repr
 
 /--
-Tiny queue events needed to execute the unsound-reordering shape from
-`executor/src/scalar.rs:975-1016,1091-1128`.
+Tiny queue events needed to execute the unsound-reordering shape of `queued_arrival` and
+`switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 inductive TinyQueueEvent where
   | remoteArrival (packet : PayloadId)
@@ -308,8 +308,8 @@ inductive TinyQueueEvent where
   deriving DecidableEq, Repr
 
 /--
-Executable finite-capacity FIFO step matching the relevant admission and readiness effects at
-`executor/src/scalar.rs:999-1015,1115-1128`.
+Executable finite-capacity FIFO step matching the relevant admission and readiness effects
+(`arrive` and `start` in `executor/src/scalar/pfc/egress.rs`).
 -/
 def tinyQueueStep (state : TinyQueueState) : TinyQueueEvent → TinyQueueState
   | .remoteArrival packet =>
@@ -326,8 +326,8 @@ def tinyQueueStep (state : TinyQueueState) : TinyQueueEvent → TinyQueueState
       | _, _ => state
 
 /--
-Executable tiny-queue run used only for permanent counterexample data, corresponding to the two
-Rust handler calls at `executor/src/scalar.rs:975-1016,1091-1128`.
+Executable tiny-queue run used only for permanent counterexample data, corresponding to one call
+each of `queued_arrival` and `switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 def runTinyQueue
     (initial : TinyQueueState)
@@ -336,7 +336,7 @@ def runTinyQueue
 
 /--
 Capacity-one initial queue used by both counterexample shapes, mirroring a full TailDrop queue just
-before `executor/src/scalar.rs:999-1015`.
+before `queued_arrival` in `executor/src/scalar/switch.rs`.
 -/
 def queueCounterexampleInitial : TinyQueueState :=
   { capacity := 1
@@ -359,21 +359,22 @@ def queueCounterexamplePrivateState : TinyQueuePrivateState :=
 
 /--
 Canonical Rust order: the earlier arrival observes a full queue before the later service-start
-decision at `executor/src/event.rs:78-88`.
+decision (`event_phase` in `executor/src/event.rs`).
 -/
 def queueCounterexampleCanonicalOrder : List TinyQueueEvent :=
   [.remoteArrival 21, .txReady]
 
 /--
-Unsound order: a reordered service choice frees the slot before the arrival,
-contrary to `executor/src/scalar.rs:975-1016,1091-1128`.
+Unsound order: a reordered service choice frees the slot before the arrival, contrary to the
+order in which Rust calls `queued_arrival` and `switch_tx_ready_with` in
+`executor/src/scalar/switch.rs`.
 -/
 def queueCounterexampleUnsoundOrder : List TinyQueueEvent :=
   [.txReady, .remoteArrival 21]
 
 /--
 Concrete event metadata placing the queue arrival before the actual service-start decision, as
-required by `executor/src/event.rs:78-88` and `executor/src/scalar.rs:1091-1128`.
+required by `event_phase` in `executor/src/event.rs`.
 -/
 def queueCounterexampleArrival : Event :=
   { key :=
@@ -384,7 +385,8 @@ def queueCounterexampleArrival : Event :=
     payload := 21 }
 
 /--
-Concrete later `TxReady` decision point, matching `executor/src/scalar.rs:1091-1128`.
+Concrete later `TxReady` decision point, matching `switch_tx_ready_with` in
+`executor/src/scalar/switch.rs`.
 -/
 def queueCounterexampleReady : Event :=
   { key :=
@@ -396,8 +398,8 @@ def queueCounterexampleReady : Event :=
 
 /--
 Post-exchange start queue of the fixture: the remote arrival is already merged
-before the round, matching the premise enforced around
-`executor/src/safe_horizon.rs:309-336`.
+before the round, matching the exchange at the end of `execute_rounds` in
+`executor/src/safe_horizon.rs`.
 -/
 def queueCounterexampleStartPending : List Event :=
   [queueCounterexampleArrival, queueCounterexampleReady]
@@ -438,11 +440,10 @@ def ownedReferenceFixtureEntry
 Concrete heterogeneous image whose canonical initial queue is exactly the two counterexample
 events. The source host supplies the remote event's origin; the switch owns the finite-capacity
 queue under test, and the terminal host completes the switch's declared route. The incoming
-channel satisfies initial `RemoteArrival` route validation at `executor/src/validate.rs:1203-1215`;
-the outgoing switch link satisfies initial `TxReady` ownership validation at lines 1179-1200.
-Packet IDs 12 and 21 belong to source LP 0 under the three-node allocation rule at lines
-1956-1971, and the unused third link lets terminal host 2 name a source-owned egress as required at
-lines 791-807.
+channel satisfies the route check of an initial `RemoteArrival` (`validate_events` in
+`executor/src/validate.rs`). Packet IDs 12 and 21 belong to source LP 0 under the three-node
+allocation rule (`PayloadId::from_node_sequence` in `executor/src/event.rs`), and the unused third
+link lets terminal host 2 name an egress that it owns.
 -/
 def queueCounterexampleImage : SimulationImage TinyQueueStateFamily :=
   { stopTimeNs := 11
@@ -556,9 +557,10 @@ def DescriptorStoreOrderIndependenceWitness : Prop :=
   descriptorStoreOrderIndependenceCheck = true
 
 /--
-The exact b/p/a/c events from the round-9 obstruction. Queue/in-service ownership follows
-`executor/src/scalar.rs:876-956,1123-1218`; CPU emissions and exchange ownership are at
-`executor/src/cpu.rs:649-667,4485-4500`.
+The exact events `b`, `p`, `a` and `c` of a round that once broke reference counting. Queue and
+in-service ownership follows `serve` and `switch_tx_complete` in `executor/src/scalar/switch.rs`;
+CPU emissions and exchange ownership follow `drain_with_mode` and `merge_envelopes` in
+`executor/src/cpu.rs`.
 -/
 def referenceCountBEvent : Event :=
   { key := { timeNs := 1, phase := 0, originNode := 0, originSeq := 0 }
@@ -640,8 +642,9 @@ to A's exact pending-event owner, yielding the same stores as scalar immediate t
 Canonical `[b,p,a,c]` and round order `[p,a,c,b]` then consume exactly the same references and
 finish with identical empty per-LP stores. Round one retains bounds B↦1/S↦3/A↦3 and LP order S/B/A;
 round two retains bound 5 and order A/S/B.
-The modeled Rust sites are `executor/src/scalar.rs:876-956,1123-1218` and
-`executor/src/cpu.rs:649-667,4485-4500`.
+The modeled Rust functions are `serve` and `switch_tx_complete` in
+`executor/src/scalar/switch.rs`, and `drain_with_mode` and `merge_envelopes` in
+`executor/src/cpu.rs`.
 -/
 def referenceCountBpacCommutativityCheck : Bool :=
   let initialStores : NodeId → List PacketStoreEntry :=
@@ -797,8 +800,8 @@ def tinyQueueDecisions
 
 /--
 The FIFO fixture's successful service start emits completion first and remote arrival second, with
-both children carrying the selected packet as in
-`executor/src/scalar.rs:899-921,1145-1166`. The concrete switch sends remotely to terminal host 2;
+both children carrying the selected packet as in `Suffix::emit` in
+`executor/src/scalar/pfc/egress.rs`. The concrete switch sends remotely to terminal host 2;
 the unused host cases remain local so the total contract sketch stays role-correct.
 -/
 def tinyQueueServiceChildren
@@ -1048,8 +1051,8 @@ def aliasedObservationKeyRejectedCheck : Bool :=
       ¬ ObservationRecordsUseEventKey secondEvent aliasedSecondResult)
 
 /--
-Executable check for the unsound intra-round reversal of the finite-capacity handlers at
-`executor/src/scalar.rs:975-1016,1091-1128`.
+Executable check for the unsound intra-round reversal of the finite-capacity handlers
+`queued_arrival` and `switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 def unsoundReorderingCounterexampleCheck : Bool :=
   decide (
@@ -1059,7 +1062,7 @@ def unsoundReorderingCounterexampleCheck : Bool :=
 /--
 Unsound intra-round reordering shape: reversing a capacity-sensitive arrival and service decision
 changes state and observations. It violates the conservative same-queue conflict order required by
-the accepted handlers at `executor/src/scalar.rs:975-1016,1091-1128`.
+the handlers `queued_arrival` and `switch_tx_ready_with` in `executor/src/scalar/switch.rs`.
 -/
 def UnsoundReorderingCounterexampleShape : Prop :=
   unsoundReorderingCounterexampleCheck = true

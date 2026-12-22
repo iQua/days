@@ -314,8 +314,10 @@ theorem allocatedKeys_below_cursor_after
     · exact ⟨node, hnode, horigin⟩
 
 /-- The first child uses the current origin cursor. Its payload decodes to
-that cursor, and allocation advances past it (executor/src/scalar.rs:6066–6088,
-6865–6894 and executor/src/event.rs:33–48). -/
+that cursor, and allocation advances past it (`deliver` in
+`executor/src/scalar/pfc/threshold.rs`, `ChildEmission::emit` in
+`executor/src/scalar/switch.rs`, `PayloadId::from_node_sequence` in
+`executor/src/event.rs`). -/
 theorem AllocatesChildrenInOrder.pfc_cursor
     {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
     {result : TransitionResult State node.kind} {before after : MachineState State}
@@ -380,7 +382,8 @@ theorem InitialMachine.pfcReservations
     exact ⟨owner, ho, by simp [(hstate owner ho).1, hw]⟩
 
 /-- A live packet or a previously emitted frame cannot be assigned the new ID
-(executor/src/scalar.rs:6897–6904). No remote LP is read during allocation. -/
+(`enter` in `executor/src/scalar/residency.rs` refuses it). No remote LP is read during
+allocation. -/
 theorem AllocatesChildrenInOrder.pfc_fresh
     {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
     {result : TransitionResult State node.kind} {before after : MachineState State}

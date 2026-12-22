@@ -3,20 +3,20 @@ import DaysExecutor.Execution
 namespace DaysExecutor
 
 /--
-Per-LP exclusive time-bound family generalizing Rust's one global horizon argument to
-`drain_lp` at `executor/src/safe_horizon.rs:381-385`.
+Per-LP exclusive time-bound family generalizing Rust's one global horizon argument to `drain_lp`
+in `executor/src/safe_horizon.rs`.
 -/
 abbrev BoundFamily := NodeId → Nat
 
 /--
 Finite time or infinity representation for empty LP frontiers, formalizing the `Option` frontier
-used around `executor/src/safe_horizon.rs:248-264`.
+that `execute_rounds` in `executor/src/safe_horizon.rs` reads.
 -/
 abbrev ExtendedTime := Option Nat
 
 /--
 Minimum of two finite-or-infinite times, where `none` represents infinity, matching empty frontier
-handling at `executor/src/safe_horizon.rs:248-264`.
+handling in `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def extendedMin : ExtendedTime → ExtendedTime → ExtendedTime
   | none, right => right
@@ -25,7 +25,7 @@ def extendedMin : ExtendedTime → ExtendedTime → ExtendedTime
 
 /--
 Minimum time in a finite event list, or infinity for no events, corresponding to the owner frontier
-index at `executor/src/safe_horizon.rs:131-145`.
+index (`OwnerFrontierIndex::peek_min` in `executor/src/safe_horizon.rs`).
 -/
 def minimumEventTime (events : List Event) : ExtendedTime :=
   events.foldl
@@ -34,21 +34,21 @@ def minimumEventTime (events : List Event) : ExtendedTime :=
 
 /--
 Least pending event time for one LP, or infinity if it is idle, corresponding to
-`executor/src/safe_horizon.rs:108-127`.
+`OwnerFrontierIndex::update` in `executor/src/safe_horizon.rs`.
 -/
 def leastPendingTimeFor (pending : List Event) (node : NodeId) : ExtendedTime :=
   minimumEventTime (pending.filter fun event => event.target = node)
 
 /--
 Global least pending event time, or infinity when the run has no work, mirroring the frontier read
-at `executor/src/safe_horizon.rs:248-255`.
+of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def globalLeastPendingTime (machine : MachineState State) : ExtendedTime :=
   minimumEventTime machine.pending
 
 /--
-Explicit `min_i N_i` reduction over per-LP frontiers, corresponding to the global frontier used at
-`executor/src/safe_horizon.rs:248-264`.
+Explicit `min_i N_i` reduction over per-LP frontiers, corresponding to the global frontier used by
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def minimumLPFrontier
     (image : SimulationImage State)
@@ -60,7 +60,7 @@ def minimumLPFrontier
 
 /--
 Minimum declared remote lookahead, or infinity for an image with no channels, mirroring
-`executor/src/safe_horizon.rs:200-204`.
+`RoundExecutor::new` in `executor/src/safe_horizon.rs`.
 -/
 def minimumChannelDelay (image : SimulationImage State) : ExtendedTime :=
   image.channels.foldl
@@ -69,7 +69,7 @@ def minimumChannelDelay (image : SimulationImage State) : ExtendedTime :=
 
 /--
 Finite frontier-plus-lookahead candidate; infinity propagates as in Rust's
-`TIME_AFTER_U64_MAX` fallback at `executor/src/safe_horizon.rs:259-263`.
+`TIME_AFTER_U64_MAX` fallback (`execute_rounds` in `executor/src/safe_horizon.rs`).
 -/
 def frontierPlusLookahead
     (frontier lookahead : ExtendedTime) : ExtendedTime :=
@@ -78,8 +78,8 @@ def frontierPlusLookahead
   | _, _ => none
 
 /--
-V1 global horizon `min(stopExclusive, min_i N_i + L)`, mirroring
-`executor/src/safe_horizon.rs:231-236,248-264`.
+Global horizon `min(stopExclusive, min_i N_i + L)`, mirroring `RoundExecutor::run` and
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 
 The image stores an inclusive stop, so `stopExclusive` is the formal `S`; this intentionally does
 not identify the Rust `stop_time_ns` field itself with the half-open boundary.
@@ -95,8 +95,8 @@ def globalHorizon
   | some candidate => Nat.min endpoint candidate
 
 /--
-Constant per-LP instance of the V1 global horizon, preserving the bound-family theorem shape while
-matching `executor/src/safe_horizon.rs:264-271`.
+Constant per-LP instance of the global horizon, preserving the bound-family theorem shape while
+matching `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def constantGlobalBounds
     (image : SimulationImage State)
@@ -105,14 +105,14 @@ def constantGlobalBounds
 
 /--
 Predicate identifying a constant bound family, used to state Rust's global-horizon specialization
-at `executor/src/safe_horizon.rs:264-271`.
+(`execute_rounds` in `executor/src/safe_horizon.rs`).
 -/
 def IsConstantBoundFamily (bounds : BoundFamily) (horizon : Nat) : Prop :=
   bounds = fun _ => horizon
 
 /--
-The constructed V1 bound family is definitionally the constant global horizon instance from
-`executor/src/safe_horizon.rs:264-271`.
+The constructed bound family is definitionally the constant global horizon instance of
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 theorem constantGlobalBounds_isConstant
     (image : SimulationImage State)
@@ -123,9 +123,9 @@ theorem constantGlobalBounds_isConstant
   rfl
 
 /--
-Validity condition for any future per-LP bound policy: no transitively reachable unseen remote
+Validity condition for any per-LP bound policy: no transitively reachable unseen remote
 event destined for `j` lies below `B_j`. This generalizes the runtime check for immediate outbox
-events at `executor/src/safe_horizon.rs:322-327`.
+events in `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def BoundFamilyValid
     (transition : TransitionRelation State)
@@ -137,8 +137,8 @@ def BoundFamilyValid
 
 /--
 The constant horizon satisfies the general bound-family validity condition under the
-accepted channel assumptions in
-`executor/src/safe_horizon.rs:200-207,259-264`.
+accepted channel assumptions (`RoundExecutor::new` and `execute_rounds` in
+`executor/src/safe_horizon.rs`).
 -/
 def ConstantGlobalBoundsValid
     (image : SimulationImage State)
@@ -148,7 +148,7 @@ def ConstantGlobalBoundsValid
 
 /--
 A bound makes progress whenever work remains through the inclusive stop, corresponding to the
-nonempty active-set advance at `executor/src/safe_horizon.rs:248-274`.
+nonempty active-set advance of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def BoundFamilyMakesProgress
     (image : SimulationImage State)
@@ -159,7 +159,7 @@ def BoundFamilyMakesProgress
 
 /--
 Every per-LP round bound is capped by the exclusive endpoint derived from Rust's inclusive stop,
-mirroring `run_end.min(lookahead_end)` at `executor/src/safe_horizon.rs:231-236,264`.
+mirroring `run_end.min(lookahead_end)` in `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def BoundFamilyWithinStop
     (image : SimulationImage State)
@@ -167,7 +167,7 @@ def BoundFamilyWithinStop
   ∀ node ∈ image.nodes, bounds node.id ≤ stopExclusive image.stopTimeNs
 
 /--
-CPU exchange payload (`executor/src/cpu.rs:1199–1202,1236–1239`). The proof
+CPU exchange payload (`RemoteEnvelope` in `executor/src/cpu.rs`). The proof
 retains the source LP as part of the outbox owner and checks the packet
 against both the immutable identity and the transmitted CE snapshot.
 -/
@@ -192,7 +192,8 @@ def ownedEnvelopeReference
 
 /--
 Descriptor-carrying envelopes built in child-emission order from their exact source-owned holds.
-Rust builds and moves this `{event,packet}` pair at `executor/src/cpu.rs:1199–1202,5674–5681`.
+Rust builds and moves this `{event,packet}` pair in `drain_with_mode` and `merge_envelopes` in
+`executor/src/cpu.rs`.
 -/
 def RemoteEnvelopesFromStore
     (image : SimulationImage State)
@@ -211,7 +212,7 @@ def RemoteEnvelopesFromStore
 
 /--
 Round-local machine plus one descriptor-carrying outbox per source LP, mirroring per-LP buffering
-at `executor/src/cpu.rs:586-698`.
+in `drain_with_mode` in `executor/src/cpu.rs`.
 -/
 structure RoundState (State : StateFamily) where
   machine : MachineState State
@@ -234,22 +235,22 @@ def RoundReferencesHeld
       (state.machine.packetStore node)
 
 /--
-Local children produced by one LP, corresponding to immediate local insertion at
-`executor/src/safe_horizon.rs:426-432`.
+Local children produced by one LP, corresponding to immediate local insertion in `drain_lp_inner`
+in `executor/src/safe_horizon.rs`.
 -/
 def localChildren (node : NodeId) (children : List Event) : List Event :=
   children.filter fun child => child.target = node
 
 /--
-Remote children produced by one LP, corresponding to outbox buffering at
-`executor/src/safe_horizon.rs:433-435`.
+Remote children produced by one LP, corresponding to outbox buffering in `drain_lp_inner` in
+`executor/src/safe_horizon.rs`.
 -/
 def remoteChildren (node : NodeId) (children : List Event) : List Event :=
   children.filter fun child => child.target ≠ node
 
 /--
-All source outboxes are empty, the barrier condition established after complete exchange at
-`executor/src/safe_horizon.rs:309-336`.
+All source outboxes are empty, the barrier condition established after complete exchange in
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def AllOutboxesEmpty
     (image : SimulationImage State)
@@ -258,8 +259,8 @@ def AllOutboxesEmpty
 
 /--
 Post-exchange round-start premise: every earlier remote event has been merged, no outbox remains,
-and the future-event list is canonical, mirroring the barrier boundary between
-`executor/src/safe_horizon.rs:309-336` and the next iteration at line 245.
+and the future-event list is canonical, mirroring the boundary between the exchange that ends one
+iteration of `execute_rounds` in `executor/src/safe_horizon.rs` and the next iteration.
 -/
 def PostExchangeStart
     (image : SimulationImage State)
@@ -271,7 +272,8 @@ def PostExchangeStart
 /--
 One sequential LP step below its half-open bound. The queue owner removes any superseded
 timeout and records that exact event before local insertion or outbox buffering
-(`executor/src/safe_horizon.rs:437–498`, `executor/src/cpu.rs:1158–1164`).
+(`drain_lp_inner` in `executor/src/safe_horizon.rs`, `drain_with_mode` in
+`executor/src/cpu.rs`).
 -/
 def LocalRoundStep
     (image : SimulationImage State)
@@ -321,7 +323,7 @@ def LocalRoundStep
 
 /--
 Sequential least-local-key drain for one LP until no event remains below that LP's bound, mirroring
-the half-open loop at `executor/src/safe_horizon.rs:381-448`.
+the half-open loop of `drain_lp_inner` in `executor/src/safe_horizon.rs`.
 -/
 inductive SequentialDrainLP
     (image : SimulationImage State)
@@ -342,7 +344,7 @@ inductive SequentialDrainLP
 
 /--
 Sequential composition of complete LP drains in a chosen LP schedule, formalizing whole-LP
-ownership in `executor/src/safe_horizon.rs:281-290`.
+ownership in `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 inductive DrainLPsInOrder
     (image : SimulationImage State)
@@ -361,8 +363,8 @@ inductive DrainLPsInOrder
 
 /--
 All LPs drain sequentially below their own bounds; their scheduling order may vary but must cover
-the one-image LP set exactly once, mirroring the active-LP loop at
-`executor/src/safe_horizon.rs:268-290`.
+the one-image LP set exactly once, mirroring the active-LP loop of `execute_rounds` in
+`executor/src/safe_horizon.rs`.
 -/
 def SequentialRoundDrain
     (image : SimulationImage State)
@@ -376,16 +378,17 @@ def SequentialRoundDrain
     DrainLPsInOrder image transition bounds order before drained after
 
 /--
-Strict canonical exchange order `(target_lp, EventKey)`, mirroring
-`executor/src/cpu.rs:3545-3642,4453-4500`.
+Strict canonical exchange order `(target_lp, EventKey)`, mirroring `radix_sort_remote_events` in
+`executor/src/safe_horizon.rs`. The CPU merges its envelopes unsorted (`merge_envelopes` in
+`executor/src/cpu.rs`), because each target LP orders its future-event list by `EventKey`.
 -/
 def exchangeLT (left right : RemoteEnvelope) : Prop :=
   left.event.target < right.event.target ∨
     (left.event.target = right.event.target ∧ left.event.key < right.event.key)
 
 /--
-Flattened per-source outboxes awaiting the common barrier exchange at
-`executor/src/cpu.rs:4453-4463`.
+Flattened per-source outboxes awaiting the common barrier exchange of `execute_rounds` in
+`executor/src/safe_horizon.rs`.
 -/
 def flattenedOutboxes
     (image : SimulationImage State)
@@ -393,8 +396,8 @@ def flattenedOutboxes
   image.nodes.flatMap fun node => state.outboxes node.id
 
 /--
-Transfer target-side ownership to the exact pending event inserted with each envelope at
-`executor/src/cpu.rs:4485-4500`.
+Transfer target-side ownership to the exact pending event inserted with each envelope by
+`merge_envelopes` in `executor/src/cpu.rs`.
 -/
 def installRemoteEnvelopesFor
     (target : NodeId)
@@ -430,7 +433,7 @@ def consumeRemoteEnvelopesFor
 /--
 For one exchanged envelope, the source-owned hold is released and the exact target pending-event
 hold is acquired. This is the owned store operation performed by Rust's move-and-install sequence
-at `executor/src/cpu.rs:4453-4500`.
+in `merge_envelopes` in `executor/src/cpu.rs`.
 -/
 theorem singleRemoteEnvelopeTransfersOwnership
     (envelope : RemoteEnvelope)
@@ -479,8 +482,8 @@ def CompleteCanonicalExchange
 
 /--
 One valid safe-horizon round over a drained consistent cut: post-exchange start, valid progressive
-per-LP bounds, sequential local drains, and one complete barrier exchange, mirroring
-`executor/src/safe_horizon.rs:241-365`.
+per-LP bounds, sequential local drains, and one complete barrier exchange, mirroring one iteration
+of `execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 def SafeHorizonRound
     (image : SimulationImage State)
@@ -507,7 +510,7 @@ def SafeHorizonRound
 /--
 Evidence for an event excluded from the live prefix. The responsible event is earlier
 feedback to the same host. The removed event carries that sender's armed timer
-(`executor/src/scalar.rs:3955–4010,4082–4084,4985–5016,5121–5127`).
+(`commit` in `executor/src/scalar/tcp.rs`, `supersede` in `executor/src/scalar/host.rs`).
 -/
 def SupersededByFeedback (image : SimulationImage State) (parent stale : Event) : Prop :=
   parent.kind = .remoteArrival ∧ (image.packetIdentity parent.payload).kind = .feedback ∧
@@ -595,8 +598,8 @@ theorem SafeHorizonRound.omitted_seed
   exact ⟨⟨.seed hseed, hnone⟩, hbound⟩
 
 /--
-Finite composition of valid safe-horizon rounds, corresponding to the repeated barrier loop at
-`executor/src/safe_horizon.rs:241-365`.
+Finite composition of valid safe-horizon rounds, corresponding to the repeated barrier loop of
+`execute_rounds` in `executor/src/safe_horizon.rs`.
 -/
 inductive SafeHorizonRounds
     (image : SimulationImage State)
@@ -612,8 +615,8 @@ inductive SafeHorizonRounds
       SafeHorizonRounds image transition start (bounds :: boundsTail) finish
 
 /--
-No pending event remains through the inclusive scenario endpoint, matching scalar termination at
-`executor/src/scalar.rs:344-359`.
+No pending event remains through the inclusive scenario endpoint, matching scalar termination
+(`drive` in `executor/src/scalar.rs`).
 -/
 def StoppedThroughInclusiveStop
     (image : SimulationImage State)

@@ -226,7 +226,8 @@ structure Manifest where
   emptyRandomSets : Nat
   flows : List FlowDecl
 
--- Exact SplitMix64 fold mirroring `src/scenario/compile.rs:4113-4119,6779-6932`.
+-- Exact SplitMix64 fold mirroring `mix_seed`, `mix_words`, `mix_traffic_seed` and
+-- `generator_seed` in `src/scenario/compile.rs`.
 def mixWord (state word : Nat) : Nat :=
   SplitMix.mix (state ^^^ word)
 
@@ -305,7 +306,7 @@ def fatTreeFlowHash (seed : Nat) (flow : FlowDecl) (traffic : TrafficInputs) : E
   | .nonRouted =>
     throw s!"line {flow.line}: non-routed flow {flow.flowId} has no FatTreeEcmp hash"
 
--- Exact Murmur3 x86-32 mirroring `src/topos/rail.rs:81-155`.
+-- Exact Murmur3 x86-32 mirroring `simai_ecmp_hash` in `src/topos/rail.rs`.
 def rotl32 (x r : UInt32) : UInt32 :=
   (x <<< r) ||| (x >>> (32 - r))
 
@@ -1032,7 +1033,8 @@ private def shortestPaths (adj : Std.HashMap Nat (List Nat)) (src : Nat) :
         heap := heap.push (d + 1, v)
   return paths
 
-/-- Canonical ordering key mirroring Rust's `TrafficKey::cmp` (`src/scenario/compile.rs:619-625`). -/
+/-- Canonical ordering key mirroring the derived `Ord` of `TrafficKey` in
+`src/scenario/compile.rs`. -/
 def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
   let (termTag, termVal) := match t.termination with
     | .bytes b => (0, b)
@@ -1070,10 +1072,12 @@ private def flowSetOrdKey (fc prio : Nat) (t : TrafficInputs) (p : Pairing) : Li
 LeanGuard replays rand 0.10.2 on 64-bit targets. Workload generation is outside
 the protocol theorems, which range over all admitted inputs.
 https://github.com/rust-random/rand/tree/1540ea327e8beaf0694ea64f6d9eb8eaadd47bd5/src
-* rngs/small.rs:14–17,94–111 and rngs/xoshiro256plusplus.rs:44–95 define the stream.
-* seq/slice.rs:469–510 defines a full shuffle. Below u32::MAX hosts it uses
-  seq/increasing_uniform.rs:21–108 with distr/uniform_int.rs:160–216.
-* seq/index.rs:240–282,435–458 selects Floyd sampling for two indices.
+* `SmallRng` in rngs/small.rs and `Xoshiro256PlusPlus` in rngs/xoshiro256plusplus.rs define
+  the stream.
+* `partial_shuffle` in seq/slice.rs defines a full shuffle. Below u32::MAX hosts it uses
+  `IncreasingUniform` in seq/increasing_uniform.rs with `sample_single` in
+  distr/uniform_int.rs.
+* `sample` in seq/index.rs selects `sample_floyd` for two indices.
 
 Differences from the standard
 * Days orders declarations by count first and shares one seeded stream across random sets.

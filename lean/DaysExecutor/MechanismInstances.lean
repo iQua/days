@@ -126,7 +126,7 @@ theorem sibling_reverse_control :
   decide
 
 /-- Notify flows may share a host pair, but Rust counts every direct channel on that pair,
-even service on a different link (`executor/src/validate.rs:6329–6354`). -/
+even service on a different link (`search` in `executor/src/validate/channel.rs`). -/
 theorem notify_pair_uses_exactly_one_lane :
     let direct : RemoteChannel := ⟨0, 1, 4, .remoteArrival, 1, .service⟩
     let pair := { image with links := ⟨4, 0, 1, 8_000_000_000, 0⟩ :: image.links }
@@ -171,7 +171,8 @@ theorem notify_without_service :
   unfold sender
   decide
 
-/-- RESUME precedes the selected packet's service pair (`scalar.rs:5906–5931`).
+/-- RESUME precedes the selected packet's service pair (`publish` in
+`executor/src/scalar/pfc/egress.rs`).
 The ready token names packet 10 while packet 5 is the selected packet. -/
 theorem resume_with_service :
     let r := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
@@ -185,7 +186,8 @@ private def rekey (e : Event) (seq : Nat) : Event :=
 
 /-- All three orders allocate contiguous keys and the PFC payload matching its
 own sequence. Only RESUME, completion, arrival uses the switch's actual order
-(executor/src/scalar.rs:5906–5931,6066–6103,6865–6894). -/
+(`publish` in `executor/src/scalar/pfc/egress.rs`, `deliver` in
+`executor/src/scalar/pfc/threshold.rs`). -/
 theorem resume_order :
     let ordered := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
     let late := { ordered with children := [rekey completion 24, rekey arrival 25,
@@ -202,8 +204,9 @@ theorem resume_order :
   refine ⟨?_, ?_, ?_, by decide⟩ <;>
     simp [ChildrenUseOriginSequence, result, rekey, resume, completion, arrival]
 
-/-- PAUSE precedes the optional local wakeup (executor/src/scalar.rs:3247–3262).
-StageNotify precedes a released compute timer (2284–2304,2591–2604). -/
+/-- PAUSE precedes the optional local wakeup (`publish` in
+`executor/src/scalar/pfc/egress.rs`). StageNotify precedes a released compute timer
+(`host_notify_timer` in `executor/src/scalar/host.rs`). -/
 theorem control_before_local_successor :
     let wake : Event := ⟨⟨5000, 2, 3, 10⟩, 3, .txReady, 5, false⟩
     let compute : Event := ⟨⟨2401, 1, 0, 19⟩, 0, .pacingTimer, 15, false⟩
@@ -228,7 +231,7 @@ theorem control_before_local_successor :
 /-- The imported key 22 fits below cursor 24. Payload 123 belongs to switch 3
 at sequence 24, so the same cursor fails. Raising it or using the old ID 113
 restores the reservation. A pin at a different LP reserves its ID too
-(executor/src/validate.rs:643–659,8659–8681). -/
+(`owned` and `origin` in `executor/src/validate/pfc/reserve.rs`). -/
 theorem imported_payload_reservation :
     let imported := fun p =>
       let prior : Event := ⟨⟨12127, 0, 3, 22⟩, 2, .remoteArrival, p, false⟩
