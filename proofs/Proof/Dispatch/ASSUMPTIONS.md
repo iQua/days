@@ -507,13 +507,19 @@ handler bodies remains open.
      `Still` ([Facts.lean](Facts.lean)) holds every fact about one state of
      the run that is not in a row. It has three kinds of field. Some parts
      of the state are never changed: the image, the flow, the transport,
-     the timer packet and the total bytes of each sender (`fixedOf`), the
-     flows with a selective record, the table that finds a sender by its
-     flow, and the lengths of the tables. The senders keep `Resting` and
-     `Counted`: a sender that is done has all its data acknowledged. The
-     table of sent TCP segments keeps the order of the flows. A call that
-     writes no sender proves all of it with one argument (`Quiet`), and a
-     call that writes the senders of one host owes `Renewed`. The final
+     the timer packet, the packet size and the total bytes of each sender
+     (`fixedOf`), the flows with a selective record, the flow and the reply
+     size of each receiver, the table that finds a sender by its flow, and
+     the lengths of the tables. The senders keep `Resting` and `Counted`: a
+     sender that is done has all its data acknowledged, and a sender starts
+     each packet at a multiple of its packet size (`Edge`). The RoCE and
+     HPCC receivers keep the same for the byte that they expect
+     (`received`). For a RoCE or HPCC packet, `Facts.edge` is the byte at
+     which it ends or that it acknowledges. The condition `fits` can ask
+     that this is a packet boundary of the flow (`Edged`). The table of sent
+     TCP segments keeps the order of the flows. A call that writes no sender
+     and no receiver proves all of it with one argument (`Quiet`), and a call
+     that writes those of one host owes `Renewed`. The final
      theorem must supply `Still` for the initial state. The timeouts of
      the queue pairs still take their part of `Renewed` as a premise
      (`Spares`).

@@ -174,7 +174,7 @@ theorem effect {HPCC SPRAY : Bool} {node : image.NodeDescriptor} {parent : event
       simp only [next]; cases token <;> cases may <;> rfl
     stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
     net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
-      (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, rfl⟩
+      (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl⟩
     paths := (chosenKept inv).around rfl rfl rfl rfl rfl
     records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl }
 
