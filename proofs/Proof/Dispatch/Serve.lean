@@ -485,6 +485,19 @@ theorem Serves.shape (call : Serves image port h n a mark (s.localState n) seq r
     exact .inr ⟨i, v, d, arr, next, _, one.parent, one.at', rfl, rfl, List.map_append,
       by simp only [framed, same, picks, Option.bind_some], control, one.sent⟩
 
+/-- The control frame of the call is one of its children. -/
+theorem Serves.frames (call : Serves image port h n a mark (s.localState n) seq rows req r) {f : Recorded}
+    (is : framed port s n a seq = some f) : f.wire ∈ r.children := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, same, _, _, _, call⟩ := call
+  simp only [framed, same] at is
+  split at call
+  · rename_i none; rw [none] at is; cases is
+  · rename_i i picks
+    obtain ⟨v, d, arr, next, _, _, _, rfl⟩ := call
+    rw [picks] at is
+    change f.wire ∈ List.map Recorded.wire _
+    exact List.mem_map_of_mem (List.mem_append_left _ (Option.mem_toList.mpr is))
+
 /-- **A service sends nothing before its token.** -/
 theorem Serves.later (call : Serves image port h n a mark (s.localState n) seq rows req r) :
     ∀ c ∈ r.children, a.key.time_ns.val ≤ c.key.timeNs := by
