@@ -136,6 +136,24 @@ pub(in crate::scalar) struct Tick {
     pub(in crate::scalar) record: crate::RateTransitionRecord,
 }
 
+/// Refuse the packet of a pending tick that is not its flow's next packet: the packet size, or the
+/// bytes that are left. The validator admits no other packet, and each tick prepares the next one.
+#[inline(always)]
+pub(in crate::scalar) fn next_packet(
+    packet: PacketDescriptor,
+    rate: &crate::RateGenerator,
+    bytes_emitted: u64,
+) -> Result<(), ExecutionError> {
+    let left = rate.total_bytes.saturating_sub(bytes_emitted);
+    if packet.size_bytes != rate.packet_size_bytes.min(left) {
+        return Err(ExecutionError::InconsistentSourcePacket {
+            flow: packet.flow,
+            payload: packet.id,
+        });
+    }
+    Ok(())
+}
+
 /// The tick's credit and the emission decision: one tick adds `tick_credit` quanta, and a packet
 /// of `size_bytes` leaves when the credit then covers its cost at `scale` quanta per bit.
 #[inline(always)]
@@ -309,6 +327,7 @@ pub(in crate::scalar) fn rate(
     {
         return Ok(None);
     }
+    next_packet(packet, &rate, generator.bytes_emitted)?;
 
     let config = crate::RateReplayConfig {
         pacing_interval_ns: rate.pacing_interval_ns,
@@ -498,3 +517,6 @@ pub(in crate::scalar) fn position(
         position
     }
 }
+
+#[cfg(test)]
+mod tests;

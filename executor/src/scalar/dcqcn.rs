@@ -51,6 +51,7 @@ pub(in crate::scalar) fn tick(
     let FlowGeneratorKind::Dcqcn(sender) = &mut generator.kind else {
         return Ok(None);
     };
+    source::next_packet(packet, &sender.rate, generator.bytes_emitted)?;
     let bound = parent.key.time_ns.saturating_add(1);
     let before = if full { Some(sender.controller) } else { None };
     let mut advance = match dcqcn_materialize(&mut sender.controller, false, bound) {
