@@ -81,6 +81,11 @@ def indices : scalar.HostStore → List stage_index.HostStageSlot
   | .LocalSwift s => [s.entry.index]
   | .TableSwift s => s.tables.indices.val
 
+/-- The parts of the state that only the TCP arms write, or that no arm writes. -/
+structure Calm (x y : Rust) : Prop where
+  flag : y.has_selective_roce = x.has_selective_roce
+  ledger : y.tcp_sent_segments = x.tcp_sent_segments
+
 /-- **The host rows of the run.** -/
 def hosts (sentBits : SentBits) (x : Rust) : List (Row Kept) :=
   (states x.hosts).mapIdx (row sentBits (indices x.hosts) x.tcp_sent_segments x.image)

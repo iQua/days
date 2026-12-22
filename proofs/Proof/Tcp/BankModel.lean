@@ -85,9 +85,9 @@ theorem reads {α : Type} (xs : List α) : Reads (iterator α) xs xs := by
 
 /-- A whole image in packet-table and owner/generator order. No premises
 about conflicts, admission or nonempty flows. -/
-theorem seed (ps : List D) (owners : List (List Generator)) :
-    ∃ r, tcp_ledger.seed ops (iterator D) (iterator Generator) ps owners.flatten = ok r ∧
-      seeded ps owners.flatten = imported MapModel.view read r :=
-  seed_image contract (reads _) (reads _)
+theorem seed (ps : Slice D) (hosts : Slice image.HostState) :
+    ∃ r, tcp_ledger.seed ops ps hosts = ok r ∧
+      seeded ps.val (owned hosts.val) = imported MapModel.view read r :=
+  seed_image contract ps hosts
 
 end TcpProof.Bank.Model
