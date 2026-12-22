@@ -4,12 +4,61 @@
 return of the extracted Scalar driver has a canonical execution through
 the requested cut, under the contracts below. The public statement
 [ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
-and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
-nine handler bodies for a run without Swift
-(`first_run`). HPCC may be on or off, and the stages of a collective may use any
-of the transports, TCP included. A run may spray its packets if its image has no
-HPCC and no Go-back-N pair. [SwiftComplete.lean](SwiftComplete.lean) does the same for a
-run with Swift, without HPCC and spraying (`first_swift_run`).
+and the ordered pending suffix. Two theorems bind all nine handler bodies for a whole run.
+
+## The two theorems about a whole run
+
+A run is one run of the shipped Scalar driver, from the state that `new` returned to the return
+of the loop. Both theorems say that it is an execution of the model with lawful bodies, so F1 to F5
+hold for it.
+
+- *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift: rate sources, RoCE
+  (Go-back-N and selective repeat), DCQCN, HPCC and TCP, collectives over any of them, the five
+  disciplines, PFC and credits, and per-packet spraying without HPCC.
+- *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
+  the others, without HPCC and spraying. The validator refuses both with Swift.
+- *Not covered:* a driver that returns an error, whether it returns, the
+  counters and recorded rows of the result, and the CPU, Metal and CUDA backends.
+
+**Their premises.** *Validator, extracted* means that the premise is about the shipped check in Lean.
+*Validator* means that the shipped code checks it, but only review joins the two. *Compiler* means that the
+validator accepts more, and that the scenario compiler makes no image that breaks the premise, as far as
+we know. *Contract* is an assumption about a library container or the memory.
+
+| Premise | Guaranteed by | Checked on |
+|---|---|---|
+| `Passed`: `owners`, `services`, `slots`, `places` (each packet has one place) | Validator, extracted | - |
+| `Passed`: `packets`, `zero`, `full` (packet ids; no bytes in a timer token, some in a TCP segment) | Validator | A |
+| `Passed`: `one` (each switch has one queue) | Compiler; the validator asks for at most one | A |
+| `Passed`: `few` (at most 2^30 stored path choices) | Nobody: a size limit of the proof | - |
+| `Passed`, the rest: tables, ids, senders, receivers, tokens | Validator | A, not `tables` |
+| `bound`, `separate`: TCP segments and DCTCP; the pairs with selective records | Validator | A |
+| `flowing`: `classed`, `known` (each packet has a flow, each flow two valid classes) | Validator | A |
+| `flowing`: `ranked` (the order of static-priority queues) | Validator, extracted | A |
+| `paced`: WFQ clocks and tags | Validator | A |
+| `apart`: HPCC without selective records | Validator | A |
+| `spraying`: the spray plan, its fabric, hosts and stored choices | Validator | B |
+| `alone`: no HPCC state in a sprayed image | Compiler; the validator refuses only an HPCC sender | A |
+| `Walks`: the validator notes each hop that a packet can still take | Validator; compiler for data that no queue, port or event holds | A, B |
+| `Fanned.room`, in `Walks`: the hops of all paths fit into memory | Contract | - |
+| `Used`: each noted hop has a channel, with the right delay | Validator | - |
+| `Linking`: `homed`, `watched`, `plain` (each switch port, its monitors and its telemetry) | Validator | A, only `homed` |
+| `Linking`: `policy` (drop and mark policy of a switch port) | Validator | A |
+| `Linking`: `away` (no monitor watches a link of its own switch) | Compiler | A |
+| `Staging`: compute stages and stage messages | Validator | A |
+| `Starts`: the state is the one that `new` returned | Proved (`new_starts`), up to 2^30 packets | - |
+| `Driven`, `ops`, `moded`, `channels`: the shipped dispatcher and tables, with the flags of the image | Review of the driver | - |
+| `Startup`: the shipped loader returned the event queue with the initial events | Contract: it fits into memory | - |
+| `Calls`: the calls of the loop | Proved (`recover`) for a driver that returns without an error | - |
+| `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
+| *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
+| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
+| *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
+| *Only `first_swift_run`*: `relays` (only switches relay) | Validator | A, C |
+
+*A* is 122 compiled configurations and 854 checkpoints of their runs. *B* is nine sprayed
+configurations and 460 checkpoints. *C* is three configurations with Swift and, for `relays`, 169 others. The check
+evaluated the premise on each image, and none broke it. "-" means that this check did not cover the premise.
 
 ## What the proof constructs
 
@@ -1258,7 +1307,7 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    - `roce_data_spec` needs a valid receiver before the call
      (`validReceiverState`). The run does not supply this yet.
 
-   **The arm `host_packet_arrival`, in runs without Swift senders.**
+   **The arm `host_packet_arrival`.**
    [ArrivalArm.lean](ArrivalArm.lean) proves `Arm` (`spray_arrival_arm`) for a
    packet that arrives at its own source, with and without per-packet
    spraying. `arrival_arm` is the case without it.
@@ -1296,12 +1345,11 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
    id, have no choice. Each arm shows for this that only a packet that it
    puts into the queue of its LP gets a choice (`Stores.noted`).
 
-   One kind of run is **not covered**: a run with a Swift sender keeps its
-   hosts in another store, which `tabled` excludes. The premises that all arms
-   take are `Routes`, `InRun` and `Listed`. The others are:
+   In a run with Swift the arm holds for its calls to the common dispatcher
+   (`Shares`). The premises that all arms take are `Routes`, `InRun` and `Listed`.
+   The others are:
 
-   - `tabled`: the hosts are in the table store. A new version of the arm
-     will use `attempted`, which holds for every form of the host store.
+   - `tabled`: the hosts are in a table. Every run has one, also with Swift (`has_table`).
    - `lone`: one host has the generators of a flow. The validator checks that
      each sender is on the host that is the source of its flow. The
      final theorem takes it from the accepted image.
@@ -1555,46 +1603,11 @@ run with Swift, without HPCC and spraying (`first_swift_run`).
      an LP is needed. [EagerStart.lean](EagerStart.lean) shows that a port
      which chooses early changes the result.
 
-   **What the two theorems about a whole run cover.**
-   - *`first_run`* ([Complete.lean](Complete.lean)): every accepted image without Swift. So it covers
-     rate sources, RoCE (Go-back-N and selective repeat), DCQCN, HPCC and TCP, the stages of
-     collectives over any of them, the five disciplines, PFC and credits. With
-     per-packet spraying it covers the images without HPCC. *Not covered:* Swift, and HPCC
-     with spraying.
-   - *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)): the same for an image with
-     Swift, also together with the other transports. *Not covered:* HPCC (the validator
-     refuses it with Swift) and spraying.
-   - *Not covered by either:* a driver that returns an error, whether the driver
-     returns, the engine's summary counters and its recorded rows, and the CPU, Metal and
-     CUDA backends. The checks of the validator that are not extracted are premises
-     about the image.
-
-   **The first complete theorem.** `first_run` ([Complete.lean](Complete.lean)) is
-   about one run of the shipped driver for an accepted image, from the state that
-   `new` returned to the return of the loop. It gives the initial state of the
-   model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
-   F1 to F5 hold for this run. Each of the flags `HPCC` and `SPRAY` of the driver may be on or off, but not both on
-   (`alone`): the pacing timer and the HPCC arrivals do not cover such a run. This is a limit of
-   the theorem. The compiler sprays no HPCC flow, and no configuration in the repository has both.
-   The validator has no check of its own for it. So the
-   theorem covers all transports except Swift, the five disciplines, PFC and
-   credits. The stages of a collective may use any of these transports. Its premises are:
-   - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
-     routes (`Walks`) and their use (`Used`). Some parts of the validator
-     are extracted, and the entries above name the parts that are not.
-     Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
-     selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
-     run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-     Three are about spraying. `moded`: the driver sprays exactly the images with a
-     spray plan. `spraying`: `Sprayable`, see above. `alone`: no image
-     has HPCC and a spray plan. That a sprayed image has no Go-back-N pair is no premise of its own
-     (`Selecting`, `Recovers`): `Woven.selective` proves it from the shipped check.
-   - *The limits:* no Swift (`ticks`; see `first_swift_run`), and no HPCC with spraying (`alone`). The theorem says nothing about a driver
-     that returns an error, and it does not say that the driver returns.
-   - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
-     `ops` says that the driver uses the shipped dispatcher, with the flags of
-     the run. That the driver takes the flags from `image_has_hpcc` and `image_has_swift` is
-     reviewed, not proved.
+   **The run theorems.** The first section of this file says what `first_run` and
+   `first_swift_run` cover and lists their premises. Each gives the initial state of the
+   model, the `Execution` with the bodies of the nine arms, and `Lawful` for them. That
+   a sprayed image has no Go-back-N pair is no premise (`Selecting`, `Recovers`):
+   `Woven.selective` proves it from the shipped check.
 
    [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
    together for one image, and [SwiftImageWitness.lean](SwiftImageWitness.lean) does
