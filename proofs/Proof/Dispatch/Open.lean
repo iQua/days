@@ -58,6 +58,8 @@ structure Arriving (r : Setting HeapT M A Y) : Prop where
   calls : ∀ {x y n a old out}, r.d.ops.dispatch_into x n .HostPacketArrival a old = ok (.Ok (), y, out) →
     ∃ blank, blank.val = [] ∧
       scalar.host.TransitionState.host_packet_arrival false x n a blank = ok (.Ok (), y, out)
+  /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
+  full : Edges.Nonempty r.net r.fits
   /-- The packet is data at the first LP of its course. A first TCP segment is within its flow. -/
   begins : ∀ {x s} {a : Raw} {e}, r.During x s → project r.values.marks a ∈ s.pending → a.kind = .PacketArrival →
     packets x a.payload.val = some e → kindOf e.descriptor.kind = .data ∧
@@ -99,7 +101,7 @@ theorem packet_arrival {m : Machine r selected} {choice : Choice Rows} (s : Mach
   have made := fun {x y s n a old out} => run.made (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   have sized := fun {x y s n a old out} => o.sized (x := x) (y := y) (s := s) (n := n) (a := a) (old := old) (out := out)
   rw [facts] at run made sized
-  exact arrival_arm m.owned m.ids m.oracle m.distinct listed given.count given.small (mapped.together listed) o.calls (fun there => o.plain.tabled (still there))
+  exact arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small (mapped.together listed) o.calls (fun there => o.plain.tabled (still there))
     (fun there => given.lone (still there)) (fun there => given.filled (still there)) comes made sized run m.buffer rfl rfl
 
 /-- A stored packet has its facts, and it is one of the image or its maker kept `fits`. -/

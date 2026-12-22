@@ -338,7 +338,8 @@ theorem Starts.still (h : Starts im mode x)
     (counted : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.Counted s.roce_selective g)
     (received : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).roce,
       HostArm.Edged im r.flow r.expected_psn.val)
-    (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val) :
+    (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val)
+    (sent : HostArm.Segments im x.tcp_sent_segments) :
     HostArm.Still im x where
   image := h.image
   sprays := by
@@ -427,7 +428,7 @@ theorem Starts.still (h : Starts im mode x)
     exact h.finds index host found here
   flag := h.flagged
   switches := h.switches.length_eq.symm
-  ledger := h.sorted
+  sent := sent
 
 
 /-- A packet of the first state is a packet of the image, with the same facts. -/

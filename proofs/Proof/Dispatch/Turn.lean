@@ -377,7 +377,7 @@ theorem turn_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d 
     distinct run.quiet told buf held rest' sync wf live mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA])
     (by simp [kindA]) (by simp [kindA]) (fun on => .inr (books_own on)) ?arrives ?order ?grows E.distinct ?counted rfl
     (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward booked (run.carried there) empty batch wires (by rw [here]; exact does) ?wake rest ?waiting
-    timers still E.paths (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.ledger ▸ still.ledger) ?shows ?fit ?joined ?records stays
+    timers still E.paths (rest ▸ renewed) E.calm.flag (congrArg Prod.snd E.index) (E.calm.ledger ▸ still.sent) ?shows ?fit ?joined ?records stays
   case apart =>
     refine ⟨fun p old => ?_, fun p f old at' gone => ?_⟩
     · by_cases eq : p = a.payload.val

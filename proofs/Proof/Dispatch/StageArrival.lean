@@ -509,7 +509,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     (by simpa [plan] using T.stored.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there)
     (run.carried there) empty batch wires ?does trivial
     (fun same' call => pending same' (data_effect silent same')) rfl rfl ?waiting (by simp [noTimer]) still (.of sameNet spray)
-    renewed flag T.row.form (ledger ▸ still.ledger) ?shows ?fit (by simp [plan, Join.own])
+    renewed flag T.row.form (ledger ▸ still.sent) ?shows ?fit (by simp [plan, Join.own])
     (fun m _ p => .inl (held_host T.host T.row.hosts sw1 fun _ _ => rfl)) next
   case soon => intro row inside is; rw [(shape row inside).2.2.1] at is; cases is
   case grows => exact issue.1

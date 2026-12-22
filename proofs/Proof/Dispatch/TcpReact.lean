@@ -32,7 +32,6 @@ structure Advanced (x y : Rust) (slot : Nat) (a : Raw) (flow : event.FlowId) (s 
   whole : y.local_node = none
   net : y.image = x.image
   aside : TcpLedger.Aside flow x.tcp_sent_segments.entries y.tcp_sent_segments.entries
-  sorted : TcpLedger.Ordered y.tcp_sent_segments.entries
   flag : y.has_selective_roce = x.has_selective_roce
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   /-- The packet ended in `m`, and then the segments entered and joined the queue. -/
@@ -95,6 +94,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (lone : ∀ j h, j ≠ n.state_slot.val → (states x.hosts)[j]? = some h → ∀ g ∈ h.generators.val, g.flow ≠ flow)
     (renewed : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) shown.tcp_sent_segments x.image n.state_slot.val s').rest)
+    (segments : Segments net shown.tcp_sent_segments)
     (request : Request req (wire a (fix.marks a)) timer)
     (released : shown.superseded_timers.val = x.superseded_timers.val ++ req.toList)
     (releases : ∀ {seq rows req r}, r.supersededTimer = timer →
@@ -251,7 +251,7 @@ theorem reacting {image : SimulationImage (family (Role Kept))} {arm : model.Tra
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by simpa [plan] using F.distinct) ?counted (by simp [plan]) ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
     wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    F.paths renewed F.flag (congrArg Prod.snd F.slots) F.sorted ?shows ?fit ?queued ?records next
+    F.paths renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?queued ?records next
   case soon =>
     intro row inside is
     rcases (rings row inside).2.2 with k | k <;> rw [k] at is <;> cases is

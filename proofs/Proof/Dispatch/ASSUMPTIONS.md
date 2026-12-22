@@ -413,7 +413,11 @@ handler bodies remains open.
      flow, `selective::packet` if the sender has a selective record.
    - `Sequenced`: `tcp::sequences` for each TCP sender, with an iterator that
      gives all packets of its flow. `validate_generators` refuses a TCP packet
-     without a TCP sender. So a TCP segment of the image ends within its flow.
+     without a TCP sender. So a TCP segment of the image ends within its flow,
+     and so does each recorded segment (`Starts.segments` in
+     [Segments.lean](Segments.lean)). For that the segment must not be empty:
+     `validate_packets_and_derive_delays` refuses `size_bytes == 0`, which is
+     the premise `full`.
    - `unreleased`, a premise of `Starts.still`: a TCP sender whose stage is not
      released is `Blocked` and has sent nothing. The compiler builds it so.
      `tcp::unreleased` checks the counters but not yet the status `Blocked`, so
@@ -599,7 +603,10 @@ handler bodies remains open.
      at which it ends. For a packet of the image, this is a packet boundary
      of the flow, or for TCP at most the last byte (`Edged`), and `fits`
      can ask the same of a new one. The table of sent
-     TCP segments keeps the order of the flows. A call that writes no sender
+     TCP segments is in the order of the flows, and each recorded segment
+     has at least one byte and ends within its flow (`Segments`). The
+     calls that write the table prove this with `Segments.logs`; every
+     other call keeps the table. A call that writes no sender
      and no receiver proves all of it with one argument (`Quiet`), and a call
      that writes those of one host owes `Renewed`. The final
      theorem must supply `Still` for the initial state. The timeouts of
@@ -746,7 +753,7 @@ handler bodies remains open.
      that each data or feedback packet of the image is live, and it is
      for runs without spraying. A sprayed packet owes `Noted` itself
      (`sprayed`). Still
-     owed: a segment that TCP repeats is not empty, a packet of selective
+     owed: a packet of selective
      retransmission starts below the end of the transfer (`inside` in
      `selective_new`), and `Single`: a flow has one sender. The validator
      refuses a second one (`validate_generators`), but this is not proved
@@ -1026,9 +1033,9 @@ handler bodies remains open.
      ended, it is data, its descriptor and CE bit are those that the run fixed,
      and its course starts at this host. The final theorem takes most of it
      from `InRun`.
-   - `Comes.within`, a part of `comes`: a first TCP segment ends within the
-     bytes of its flow. It becomes a part of `Given`, which the validator's
-     check of the image proves.
+   - `full`: no data packet of a TCP flow is empty (`Edges.Nonempty`).
+     `Edges.nonempty` proves it for `Fits`, if no packet of the image is
+     empty. The validator refuses such an image.
    - `made`: a packet with a new id has the identity that the run fixed for
      that id. It is `InRun.made`; the final theorem passes it on.
    - `starts`: the courses of two data packets of one flow start at the same
