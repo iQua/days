@@ -43,7 +43,7 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
       (receiver r' : RustTime.roce_selective.RoceSelectiveReceiverState) (count : U64) (busy : Option event.PayloadId)
       (arrival : scalar.selective.SelectiveArrival) (answer : Option scalar.selective.SelectiveFeedback) (ready : Bool)
       (total next sourced : U64) (wake : Bool) (out : Option (RustTime.image.PacketDescriptor × Bool))
-      (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board),
+      (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board) (first : Plan Kept),
       Brings sent a packet ∧ packet.kind = .RoceData header ∧ st.roce_selective = some sel ∧
       Selects sel packet.flow position receiver ∧ count.val = input.privateState.rest.net.nodes.val.length ∧
       (busy.map (·.val)).toList = input.committedService ∧
@@ -52,13 +52,13 @@ def selectiveDataReplies (sent : Sent) : Replies (Role Kept)
         st.sourced_packets busy.isNone input.privateState.wake false =
           ok (.Ok (answer, ready, none), total, next, sourced, wake) ∧
       Returned packet ready answer out ∧ input.privateState.rest.index = some i ∧
+      first = settles input a { st with
+        roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
+        next_payload_seq := next, sourced_packets := sourced } wake out ∧
       Arrived input.privateState.rest.net a.target a.key.time_ns
         (some { sel with receivers := sel.receivers.set position r' }) packet.flow
-        (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance)
-        (boardOf { st with next_payload_seq := next } i noCauses) ms c ∧
-      plan = withStarts (settles input a { st with
-        roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } wake out) i c ms ∧ timer = none
+        (.Segment header.psn packet.size_bytes arrival.outcome.frontier_advance) (boardAfter input first i) ms c ∧
+      plan = withStarts first i c ms ∧ timer = none
 
 /-- The packet of the event is RoCE data for a selective receiver. -/
 def SelectiveData (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -340,7 +340,7 @@ theorem selective_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (begin' : Starting image net course fix.identity reached)
+    (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, selectiveDataReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
@@ -386,7 +386,7 @@ theorem selective_data
     rw [has]
     simp only [senderSide, recorded, Option.map_some, Slice.set_val_eq]
     rw [set_view chosen.2 (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
-  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_
@@ -414,11 +414,12 @@ theorem selective_data
       simp only [s₁, recorded, Option.map_some, Option.getD_some, Slice.set_val_eq]
       refine List.mem_map.mpr ⟨r', List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp chosen.2).1), ?_⟩
       exact Prod.ext (flow'.trans called) size.symm
-  · intro s' ms c eq arrived input
+  · intro s' ms c eq input first arrived
     refine includes ⟨e.descriptor, header, sel, position, receiver, r', count, t.in_service, arrival, answer, ready,
-      total, next, sourced, wake, out, i, ms, c, (brought run there live.1 call stored).1, data, has, chosen, nodes, rfl, arrive,
-      respond, carries, slot, arrived, ?_, rfl⟩
-    rw [eq]; rfl
+      total, next, sourced, wake, out, i, ms, c, _, (brought run there live.1 call stored).1, data, has, chosen, nodes, rfl, arrive,
+      respond, carries, slot, rfl, ?_, ?_, rfl⟩
+    · simp only [first, input] at arrived; rw [eq] at arrived; exact arrived
+    · simp only [first]; rw [eq]; rfl
 
 end
 

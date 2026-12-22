@@ -124,12 +124,6 @@ structure Fits (image : SimulationImage (family (Role Kept))) (net : RustTime.im
   /-- No two senders of a host have the same flow. -/
   lone : ∀ h ∈ net.host_states.val, (h.generators.val.map (·.flow)).Nodup
 
-/-- **No stage is at a host that a TCP packet reaches.** The TCP cases still need this. -/
-def TcpUnstaged (image : SimulationImage (family (Role Kept))) (reached : Reached Kept) : Prop :=
-  ∀ {x s}, reached x s → ∀ b ∈ s.pending, Arrives b → ∀ {e}, packets x b.payload = some e →
-    ((∃ header, e.descriptor.kind = .TcpData header) ∨ ∃ header, e.descriptor.kind = .TcpAck header) →
-    ∀ m ∈ image.nodes, m.id = b.target → ∀ {h}, (states x.hosts)[m.stateSlot]? = some h → ∀ o ∈ h.stages.val, o = none
-
 theorem Fits.filled {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {reached : Reached Kept} {bits : SentBits} {x : Rust} (given : Fits image net reached) (still : Still net x) :
     Filled bits image x := by
@@ -205,7 +199,7 @@ theorem at_host {P} {x : Rust} (each : Each P x) {slot : Nat} {s : image.HostSta
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
@@ -281,14 +275,14 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (fixed : fixedOf g' = fixedOf g) (idle : Idle g → Idle g')
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
-    (waits : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g')
+    (keeps : ∀ t, g.kind = .Tcp t → TcpKept net.nodes.val.length s.next_payload_seq.val s'.next_payload_seq.val g g')
     (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
     (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds receivers
-    (fun i g0 g1 old now tcp unsent => ?_) stages indexed
+    (fun i g0 g1 old now tcp => ?_) stages indexed
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -317,10 +311,10 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     · subst eq
       obtain rfl := Option.some.inj (at'.symm.trans old)
       obtain rfl := Option.some.inj ((List.getElem?_set_self inside).symm.trans now)
-      exact tcp.elim fun t kind => waits t kind unsent
+      exact tcp.elim fun t kind => keeps t kind
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
-      exact unsent
+      exact .same
 
 /-- What a call keeps that writes no sender, of the selective records: the senders, and the
     flow and the ACK size of each receiver. -/
@@ -402,6 +396,10 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
   indexed := indexed
   received := own.received
   replies := own.replies
+  issued grows := by
+    change _ → ∀ g ∈ s'.generators.val, _
+    rw [own.senders]
+    exact fun old g inside => (old g inside).later grows
 
 /-- The flows of the senders stay, so the host keeps its part of the TCP ledger. -/
 theorem flows_of {s s' : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
@@ -494,7 +492,8 @@ structure Answering (x y : Rust) (slot : Nat) (a : Raw) (s s' : image.HostState)
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   stock : Stocked x y a reply later
   queue : Lined y a reply s.queue.contents s'.queue.contents
-  paths : KeepsPaths x y
+  /-- Only the answer may get a path choice. -/
+  paths : KeepsPaths x y (fun p => ∃ r, reply = some r ∧ p = r.id)
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   busy : s'.in_service = s.in_service
   departed : s'.departed_packets = s.departed_packets
@@ -787,7 +786,9 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
-    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths renewed F.flag (congrArg Prod.snd F.slots)
+    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths
+    (fun p now => (noted_kept F.paths (run.still there).choosing now).imp_right fun ⟨id, eq, r, is, who⟩ =>
+      order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records next
   case soon =>
     intro row inside is
@@ -928,7 +929,7 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     rw [eq]
   refine answering (SPRAY := SPRAY) (reply := none) (echoes := false) (later := []) owned ids distinct run given buf held rest'
     sync wf live mem owner shape role ran
-    ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.flag, F.store, ⟨_, F.ends, by simp, rfl⟩, F.waits, F.paths, F.grows,
+    ⟨F.host, F.hosts, F.slots, F.switches, F.whole, F.net, F.ledger, F.flag, F.store, ⟨_, F.ends, by simp, rfl⟩, F.waits, F.paths.weaken fun _ => False.elim, F.grows,
       F.busy, F.departed, congrArg Row.cursor port⟩ empty batch wires
     (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inr ((rings row inside).2.2.imp_left fun ⟨timer, token⟩ => ⟨timer, .inl token⟩)⟩) renewed request released
     releases (by simp) (by simp) (by simp)

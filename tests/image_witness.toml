@@ -1,0 +1,60 @@
+# The image of proofs/Proof/Dispatch/ImageWitness.lean. Two hosts, each at its own switch. A RoCE pair on
+# class 3 with PFC and a TCP sender on class 0 share each WFQ port of the way.
+seed = 16
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.0001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+weights = [1, 3]
+discipline = "WFQ"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [0, 0, 0, 3000, 0, 0, 0, 0]
+xon = [0, 0, 0, 1000, 0, 0, 0, 0]
+buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[flow]]
+flow_type = "TCP"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 3000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"

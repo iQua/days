@@ -20,7 +20,7 @@ open TcpSend (issues)
     retry and the new data of the specification, and `install` that it arms the
     timer of the specification. `able` is the validator's domain of a TCP sender. -/
 theorem Credits.refines {brings : Raw → image.PacketDescriptor → Prop} {input : RoleState (family (Role Kept)) .host}
-    {a : Raw} {plan : Plan Kept} {timer : Option ArmedTimer} (does : Credits brings input a plan timer)
+    {a : Raw} {packet header i gs note} {plan : Plan Kept} {timer : Option ArmedTimer} (does : Credits brings input a packet header i gs note plan timer)
     (able : ∀ g ∈ input.privateState.rest.state.generators.val, ∀ s, g.kind = .Tcp s → TcpProof.Host.Valid s ∧
       g.bytes_emitted = s.next_sequence ∧ ∀ packet flow, brings a packet →
         scalar.image_flow input.privateState.rest.net packet.flow = ok (.Ok flow) → TcpProof.mode s.control = flow.dctcp) :
@@ -58,12 +58,12 @@ theorem Credits.refines {brings : Raw → image.PacketDescriptor → Prop} {inpu
     obtain ⟨act, t, n, heeded⟩ := TcpCounts.heeded kind valid (mode packet flow H.brought H.route) H.step
     exact ⟨s, t, act, n, heeded, bytes⟩
   cases does with
-  | @rests packet header flow i position g g' note l H silent =>
+  | @rests flow i position g g' note l H silent =>
     obtain ⟨s, t, act, n, heeded, _⟩ := reads H
     refine ⟨packet, header, flow, H.brought, H.kind, H.route, position, g, g', note, s, t, act, n, H.sender, heeded, rfl,
       .inl ⟨silent, rfl, rfl, ?_⟩⟩
     simp [advances]
-  | @sends packet header flow i position g g' note l r choice g2 cursor sourced plan nodes sent ready H asks chooses many
+  | @sends flow i position g g' note l r choice g2 cursor sourced plan nodes sent ready H asks chooses many
       prepares records wakes =>
     obtain ⟨s, t, act, n, heeded, bytes⟩ := reads H
     have kind' : g'.kind = .Tcp t := heeded.sender.1

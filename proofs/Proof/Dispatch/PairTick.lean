@@ -6,7 +6,7 @@ import Proof.Dispatch.HostBorrow
 Go-back-N, selective RoCE, HPCC and Swift share one handler, `host_pair_timer`. A tick
 is the transport's own step on its sender (`pair.tick`). The rest is the host's part: it
 lends the pair, sends the timers, queues the packet that the step sends, and stores it.
-`pair_ticked` and `pair_stored` say so for all four, in every shape of the host store. -/
+`pair_ticked` says so for all four, in every shape of the host store. -/
 
 namespace DispatchProof.PairTick
 
@@ -209,63 +209,5 @@ theorem go_back_n_ticked {HPCC : Bool} {c : scalar.host.pair.Context} {g g' : im
       cases same run
       exact .inr ⟨gate, p, roce', paced, rfl, rfl, made map⟩
   | _ => simp [kind, scalar.host.pair.Context.unexpected] at run
-
-/-- **What a queue pair's pacing timer does after `pair_tick`**, for every transport,
-    without spraying. The tick's trace
-    rows are recorded, and the packet it sends becomes resident with this
-    instant as its source time. Nothing else changes. -/
-theorem pair_stored {PAIR : U8} {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor}
-    {parent : event.Event} {packet : image.PacketDescriptor}
-    {before out : alloc.vec.Vec event.Event}
-    (run : scalar.host.pair.TransitionState.host_pair_timer PAIR HPCC false x node parent packet before =
-      ok (.Ok (), y, out)) :
-    ∃ w rows sent,
-      scalar.host.pair.TransitionState.pair_tick PAIR HPCC x node parent packet
-        { controller := none, sender := none } before = ok (.Ok sent, w, rows, out) ∧
-      (Inv w.packets →
-        (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
-        match sent with
-        | none => entries y = entries w
-        | some d => entries w d.id.val = none ∧
-          entries y = (entries w).put d.id.val ⟨d, some parent.key.time_ns.val, ⟨0, false⟩⟩) := by
-  unfold scalar.host.pair.TransitionState.host_pair_timer at run
-  obtain ⟨⟨r, w, rows, mid⟩, tick, run⟩ := bound run
-  cases r with
-  | Err e =>
-    simp [uncurry, core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-  | Ok sent =>
-  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨full, _, run⟩ := bound run
-  obtain ⟨v, _, run⟩ := bound run
-  cases sent with
-  | none =>
-    cases same run
-    exact ⟨w, rows, none, tick, fun inv => ⟨⟨w.packets, _, _, _, _, rfl⟩, inv, rfl⟩⟩
-  | some d =>
-    dsimp only at run
-    obtain ⟨⟨r1, z⟩, enter, run⟩ := bound run
-    cases r1 with
-    | Err e =>
-      simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok u =>
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    obtain ⟨⟨r2, u'⟩, log, run⟩ := bound run
-    cases r2 with
-    | Err e =>
-      simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    | Ok u =>
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    cases same run
-    refine ⟨w, rows, some d, tick, fun inv => ?_⟩
-    obtain ⟨absent, ⟨ps, rfl⟩, kept, view⟩ :=
-      entered (x := { w with mechanism_transitions := v }) inv enter
-    have noted := recorded log
-    have store := noted.packets
-    refine ⟨⟨ps, .trans ⟨_, _, _, _, rfl⟩ noted⟩, by rw [store]; exact kept, absent, ?_⟩
-    simp only [entries, store]
-    exact view
 
 end DispatchProof.PairTick

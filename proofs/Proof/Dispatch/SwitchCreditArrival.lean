@@ -10,7 +10,7 @@ open HostArm (Calm kindOf linkOf flowOf)
 open scoped HostArm
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-  {good : Kept → Prop}
+  {good : Kept → Prop} {HPCC SPRAY : Bool}
   {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -19,12 +19,13 @@ set_option maxHeartbeats 1600000 in
 /-- **An arrival at a port with credits does what `creditedArrival` says**: at FIFO, strict
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
 theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
-    (F : Facing good fix x a node.state_slot.val R e) (port : Funded image x.image R.rest)
+    (F : Facing SPRAY good fix x a node.state_slot.val R e) (port : Funded HPCC image x.image R.rest)
     (goes : (factsOf e.descriptor).travels)
-    (run : scalar.switch.TransitionState.queued_arrival false false x node a e.descriptor before = ok (.Ok (), y, out)) :
-    ∃ N l seq, Touched image course fits fix.sent (Funded image x.image) x y
+    (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY x node a e.descriptor before = ok (.Ok (), y, out)) :
+    ∃ N l seq, Touched image course fits fix.sent (Funded HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
-      creditedArrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq = some l := by
+      (creditedArrival (HostArm.pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
+        (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) = some l := by
   unfold scalar.switch.TransitionState.queued_arrival at run
   obtain ⟨r, portRun, run⟩ := bound run
   replace run := passed run
@@ -51,14 +52,14 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
       [erase q] := by simp [row, lone]
   obtain ⟨c, which, told, _⟩ := port.1 _ queues
   have adm : QueueRole.Admitted q.drop_mark := show QueueRole.Admitted (erase q).drop_mark from port.2 _ queues
-  replace which : q.pfc = some (.Credit c) := by
-    have which : unrecorded q.pfc = some (.Credit c) := only_credit which told
-    rcases h : q.pfc with _ | (_ | _ | _ | _ | _) <;> simp [h, unrecorded] at which ⊢ <;> exact which
+  have controlQ : creditOf (erase q).pfc = some c := which
+  replace which : creditOf q.pfc = some c := (creditOf_unrecorded _).symm.trans which
+  replace told : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
   have named : Named x (q.queue.contents.map (·.val)) := queueR ▸ named_left F.named
   have order' : InOrder (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest
       (seenIn x (q.queue.contents.map (·.val))) := queueR ▸ F.lines.order
   obtain ⟨_, look, run⟩ := bound run
-  simp only [RustTime.image.SwitchLinkControl.credit_in, which] at look
+  rw [credit_read told, which] at look
   cases same look
   simp only [core.option.Option.is_some, Option.isSome_some, ite_true] at run
   obtain ⟨⟨r, y1, out1⟩, call, run⟩ := bound run
@@ -77,7 +78,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
   rcases run with ⟨⟨action, ad⟩, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  obtain ⟨s', j, c', f, act, place, rate, b, b', count, v, v', pending, T⟩ := lent_at read lone first which adm decide'
+  obtain ⟨s', j, c', f, act, place, rate, b, b', count, v, v', pending, T⟩ := lent_at read lone first which told adm (F.ways goes) decide'
   dsimp only at run
   obtain ⟨_, _, run⟩ := bound run
   have clock := F.clock
@@ -127,7 +128,6 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
   have flowT : flowOf x.image e.descriptor.flow = some f := T.flow
   have table : StoreProof.specOf StoreProof.storeView ps =
       marking (packets x) a.payload.val (decide (act = .mark)) := by rw [← T.mark]; exact table
-  have controlQ : creditOf (erase q).pfc = some c := by simp only [erase, which]; rfl
   cases hold : QueueSpec.kept act with
   | true =>
     have arrived := T.arrived
@@ -151,6 +151,9 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
           simp only [descriptors, List.filterMap_append]; exact List.mem_append_left _ inside))
       T.short T.placed ⟨queue0, q.tx_ready_pending, rfl⟩ contents ranks
     have busyJ : j.in_service = q.in_service := by rw [shapeQ]
+    have recordsJ : recordsOf (withCredit q.pfc c') = recordsOf q.pfc := (withCredit_int which c').2
+    have isSomeJ : (withCredit q.pfc c').isSome = q.pfc.isSome := by
+      rcases k : q.pfc with _ | (_ | _ | _ | _ | _) <;> first | rfl | (rw [k] at which; cases which)
     have policyJ : j.drop_mark = q.drop_mark := by rw [shapeQ]
     have egressJ : j.egress_link = q.egress_link := by rw [shapeQ]
     have contentsN : j.queue.contents.map (·.val) = (q.queue.contents.map (·.val)).insertIdx i a.payload.val := by
@@ -195,7 +198,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         exact ⟨h.1.2, h.2⟩
       · cases wakes
     obtain ⟨last, states2, s2, emit, yEq, wrote, shape2, queues2⟩ :=
-      credit_wakes (by exact read') T.queues first rfl
+      credit_wakes (by exact read') T.queues first (creditOf_with _ _)
         (fun is => by
           obtain ⟨one, two⟩ := idle is
           refine ⟨busyJ.trans one, ?_⟩
@@ -207,9 +210,9 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     let next := rings ad.wake a c' j.scheduler ((seenIn x (q.queue.contents.map (·.val))).insertIdx i mine)
     change scalar.pfc.egress.Suffix.emit (.Wake next) a s'.next_origin_seq before = _ at emit
     replace queues2 : s2.queues.val =
-        [{ j with pfc := some (.Credit c'), tx_ready_pending := q.tx_ready_pending || next.isSome }] := by
+        [{ j with pfc := withCredit q.pfc c', tx_ready_pending := q.tx_ready_pending || next.isSome }] := by
       rw [queues2]
-      change [{ j with pfc := some (.Credit c'), tx_ready_pending := pending || next.isSome }] = _
+      change [{ j with pfc := withCredit q.pfc c', tx_ready_pending := pending || next.isSome }] = _
       rw [pends]
       congr 2
       simp only [next]
@@ -223,26 +226,33 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     have netY : y.image = x.image := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [queues2]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (.of (by rw [yEq]) (by rw [yEq])) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
-      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [queues2, lone, List.head?_cons, Option.bind_some, which, recordsOf]
-    have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
+      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [queues2, lone, List.head?_cons, Option.bind_some, recordsJ]
+    have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
       (orders := x.switch_pfc_orders) (orders' := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := s2)
-      lone queues2 busyJ (by rw [which]; rfl) rfl (by rw [shape2]; exact physical) (by rw [shape2]; exact departed)
+      (q' := { j with pfc := withCredit q.pfc c', tx_ready_pending := q.tx_ready_pending || next.isSome })
+      (control := withCredit q.pfc c') lone queues2 rfl busyJ (by rw [shape2]; exact physical) (by rw [shape2]; exact departed)
+    have recordsN := records_join (i := i) (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (orders := x.switch_pfc_orders)
+      (net := x.image) read lone F.record length recordsJ
+    rw [← contentsN] at recordsN
+    rw [recordsN] at rowN
     have new := M.new
     rw [bytesY, ordersY, netY, rowN] at new
     have vEq : v.set 0#usize b' = v' := alloc.vec.Vec.ext _ _ (by simp [T.byte'])
     have tableY : packets y = marking (packets x) a.payload.val (decide (act = .mark)) := by rw [yEq]; exact table
     let q' : RustTime.image.SwitchQueueState :=
-      { j with pfc := some (.Credit c'), tx_ready_pending := q.tx_ready_pending || next.isSome }
+      { j with pfc := withCredit q.pfc c', tx_ready_pending := q.tx_ready_pending || next.isSome }
     let rest1 : Kept := { (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest with
-      queues := [erase q'], arrived := s'.arrived_packets, bytes := some v' }
+      queues := [erase q'], arrived := s'.arrived_packets, bytes := some v'
+      records := brought (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.records
+        a.payload.val (fix.carried a.payload.val a.target.val) }
     refine ⟨_, {
         rest := rest1, wake := q.tx_ready_pending || next.isSome, place := some i, seen := mine
         mark := decide (act = .mark), rows := next.toList.map fun id => Host.wake { a with payload := id } s.next_origin_seq },
       s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -257,14 +267,15 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         alone := fun c mem d _ came => (by
           obtain ⟨id, _, rfl⟩ := List.mem_map.mp mem
           rcases came with k | k <;> cases k)
-        good := port.after queues rfl which rfl policyJ egressJ (billed_keeps bill)
+        good := port.after (q' := q') queues rfl which rfl policyJ egressJ (billed_keeps bill)
         clock := ?_
         behind := fun wfq is => ?_
         lines := ⟨fun r control eq is => (by
           obtain rfl := List.singleton_inj.mp eq
-          cases is), by
+          have is : pfcOf (unrecorded (withCredit q.pfc c')) = some control := is
+          rw [pfcOf_unrecorded, credit_alone (creditOf_with _ _)] at is; cases is), by
             simp only [Landing.waiting, queueR]; exact after _ _ _ _ rfl rfl rfl rfl⟩
-        wires := by simp [HostArm.wiresOf, rest1, q', queues, erase, egressJ, which] }, ?_⟩
+        wires := by simp [HostArm.wiresOf, rest1, q', queues, erase, egressJ, isSomeJ] }, ?_⟩
     · have last2 : s2.next_origin_seq = last := by rw [shape2]
       have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
       have dropped2 : s2.dropped_packets = s.dropped_packets := by rw [shape2]; exact drops
@@ -288,7 +299,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
       · have k : j.scheduler = .WeightedFairQueue wfq := k
         cases k.symm.trans k'; rw [S.time]
     · rw [owner] at places bill
-      have pfcE : withCredit (erase q).pfc c' = some (.Credit c') := by simp only [erase, which, unrecorded, withCredit]
+      have pfcE : withCredit (erase q).pfc c' = unrecorded (withCredit q.pfc c') := (unrecorded_withCredit _ _).symm
       have sole : decide (j.queue.contents.length = 1) =
           decide ((seenIn x (q.queue.contents.map (·.val))).length = 0) := by
         rw [waits, List.length_insertIdx_of_le_length within, seenIn_length, List.length_map]
@@ -312,35 +323,40 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     obtain ⟨rfl, drops, quiet, pends, rfl, rfl⟩ := arrived
     rename' j => q
     simp only [T.kept, hold, Bool.false_eq_true, ite_false] at ran
+    have queues' : s'.queues.val = [q] := by rw [T.queues, pends, withCredit_same which]
     obtain ⟨⟨r, z4⟩, drop, run⟩ := bound ran
     replace run := passed run
     rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
     swap
     · failed run
     rw [quiet] at run
-    unfold scalar.switch.TransitionState.drop_arrival at drop
-    simp only [Bool.false_eq_true, ite_false] at drop
-    obtain ⟨⟨ps', rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) drop
+    obtain ⟨linked, states3, queues3, ps', sp, rfl, wrote3, one3, same3, others3, inv', step, keeps⟩ :=
+      drop_emptied (by exact inv) (by exact read') queues' first drop
+    replace wrote3 : states3.val = states.val.set slot.val { s' with queues := queues3 } := wrote3
     obtain ⟨_, ends⟩ := Prod.mk.inj (same run)
     obtain ⟨yEq, rfl⟩ := Prod.mk.inj ends
     replace yEq := yEq.symm
     have bit' : decide (act = .mark) = false := by cases act <;> first | rfl | cases hold
-    have queues' : s'.queues.val = [q] := by rw [T.queues, pends, ← which]
-    have statesY : y.switch_states.val = x.switch_states.val.set slot.val s' := by rw [yEq]; exact statesT
+    have statesY : y.switch_states.val = x.switch_states.val.set slot.val { s' with queues := queues3 } := by
+      rw [yEq]; change states3.val = _; rw [wrote3, statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have ordersY : y.switch_pfc_orders = x.switch_pfc_orders := by rw [yEq]
     have netY : y.image = x.image := by rw [yEq]
+    rw [bit'] at table
+    have unmarked : StoreProof.specOf StoreProof.storeView ps = packets x := table.trans (marking_false _ _)
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-      (fun _ _ => by rw [yEq]) (by rw [queues']; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
-    have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
-      HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [queues', lone]
-    have rowN := row_metered (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
-      (orders := x.switch_pfc_orders) (orders' := x.switch_pfc_orders) (net := x.image) (slot := slot.val) (t := s')
-      lone queues' rfl (by rw [which]; rfl) (by rw [which]; rfl) physical departed
+      (fun _ _ => by rw [yEq]) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+      (by rw [yEq]) (drop_paths keeps rfl rfl (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) unmarked) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+    have heldY := held_drop (node := ⟨a.target.val, .switch, slot.val⟩) rfl rfl read lone statesY (by rw [yEq]) one3 others3
+    have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
+      (orders := x.switch_pfc_orders) (orders' := x.switch_pfc_orders) (net := x.image) (slot := slot.val)
+      (t := { s' with queues := queues3 }) (control := linked) lone one3 same3 rfl physical departed
+    have recordsN := records_drop (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (orders := x.switch_pfc_orders)
+      (net := x.image) (slot := slot.val) lone
+      (by rw [F.id, ← queueR]; exact fun mem => F.absent (List.mem_append_left _ mem)) others3
+    rw [recordsN] at rowN
     have new := M.new
     rw [bytesY, ordersY, netY, rowN] at new
-    rw [bit'] at table
     have step' : StoreSpec.drop (packets x) a.payload.val false =
         .ok (StoreProof.specOf StoreProof.storeView ps') := by
       rw [← F.id, ← marking_false (packets x) a.payload.val]
@@ -356,7 +372,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     refine ⟨_, {
         rest := rest1, wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => F.id ▸ heldY n p
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨s.next_origin_seq, .nil ..⟩
@@ -378,14 +394,15 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     · simp only [Row.wire, Landing.waiting, queueR, busyR]
       exact ⟨clock.named, clock.valid, clock.tagged, clock.counted⟩
     · obtain rfl := List.singleton_inj.mp (queues.symm.trans eq)
-      simp only [erase, which, unrecorded, pfcOf] at is
-      cases is
+      have is : pfcOf (unrecorded q.pfc) = some control' := is
+      rw [pfcOf_unrecorded] at is
+      rw [watched_free is] at which; cases which
     · simp only [creditedArrival, queueR, busyR, wakeR, queues, byteR, controlQ, T.byte,
         show (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.arrived =
           s.arrived_packets from rfl, T.counted,
         show (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.net = x.image from rfl,
         flowT, choice, hold, Bool.false_eq_true, ite_false,
         show (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.dropped =
-          s.dropped_packets from rfl, drops, Option.map_some, rest1]
+          s.dropped_packets from rfl, drops, Option.map_some, rest1, Landing.bring]
 
 end DispatchProof.SwitchArrive

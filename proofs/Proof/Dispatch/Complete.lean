@@ -3,16 +3,20 @@ import Proof.Dispatch.StartStages
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.StartPorts
 
-/-! # A run of the shipped Scalar engine without HPCC, spraying and Swift
+/-! # A run of the shipped Scalar engine without spraying and Swift
 
 `first_run` is the first theorem about a whole run. The validator accepted the image, `new`
 returned the state `x`, and the driver returned from its loop. Then the run is an execution of
 the model with the bodies of the nine arms, and these bodies are lawful, so F1 to F5
-([Lawful.lean](Lawful.lean)) hold for it.
+([Lawful.lean](Lawful.lean)) hold for it. `HPCC` is the flag of the driver
+(`image_has_hpcc`), on or off.
 
-The premises are in four groups. `Approved` has the checks of the validator, `Driven` the
-driver and its tables, `Owed` what the arms do not prove yet, and the rest is the contract of the event
-queue and of the memory. -/
+The theorem covers all transports except Swift, collectives whose stages use any of them, TCP
+included, the five disciplines, PFC and credits. It does not cover spraying and Swift, a driver
+that returns an error, and termination.
+
+The premises are in three groups. `Approved` has the checks of the validator, `Driven` the
+driver and its tables, and the rest is the contract of the event queue and of the memory. -/
 
 namespace DispatchProof.Start
 
@@ -22,48 +26,36 @@ open HostArm (kindOf pathsOf)
 
 variable {HeapT M A Y : Type} [Ord M]
 
-/-- **The run of the first theorem**: both flags are off, a new packet meets the channel check of
+/-- **The run of the first theorem**: without spraying, a new packet meets the channel check of
     the validator, and each switch port keeps `Ported`. -/
-noncomputable def first (c : Containers HeapT M A) (d : Driver A State Y) (sides : Sides) (im : Image) (x : State)
+noncomputable def first (HPCC : Bool) (c : Containers HeapT M A) (d : Driver A State Y) (sides : Sides) (im : Image) (x : State)
     (log : List (Visit HeapT M State)) : Launch HeapT M A Y where
   c := c
   d := d
   sides := sides
-  HPCC := false
+  HPCC := HPCC
   SPRAY := false
   fits := Edges.Fits im
-  good := SwitchReady.Ported false (imageAt sides false (Edges.Fits im) im x log) im
+  good := SwitchReady.Ported HPCC (imageAt sides false (Edges.Fits im) im x log) im
   im := im
   x := x
   log := log
 
 /-- **What the validator checked**, beside `Passed`. `separate` is about the pairs with selective
-    records. The last four fields are the limits of the
-    first theorem: no Swift, no spraying, no HPCC token, and no stage with a TCP sender. -/
-structure Approved (im : Image) : Prop extends Passed im fun _ => none where
+    records. A run with HPCC has no selective records (`apart`), and only such a run has timer
+    tokens of HPCC (`ticks`). The last two fields are the limits of the first theorem: no Swift
+    and no spraying. -/
+structure Approved (HPCC : Bool) (im : Image) : Prop extends Passed im fun _ => none where
   bound : Bound im
   paced : Paced im
   flowing : Flowing im
   separate : Edges.Separate im
+  apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false
+  ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind
   swift : HostArm.Swiftless im
   unsprayed : im.spray = none
-  ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.kind = .RocePacingTimer
-  tcpless : ∀ h ∈ im.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-    h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t
 
-section
-
-open HostArm
-
-/-- **What the arms do not prove yet.** Each field is a premise of one arm in
-    [Open.lean](Open.lean), and goes away with the proof that it names. -/
-structure Owed (r : Setting HeapT M A Y) : Prop where
-  /-- `Remote`: no host that a TCP packet reaches has a stage. -/
-  unstaged : TcpUnstaged r.image r.During
-
-end
-
-variable {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
+variable {HPCC : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
 
 /-- The validator's tables of links and channels, read as facts about the image of the run. -/
@@ -81,56 +73,62 @@ theorem Passed.facts {l : Launch HeapT M A Y} {t : Tables l.setting.d l.setting.
   exact links_loop_facts l.d.nodes _ _ 0#usize rfl ends j low (by simp)
 
 /-- The checks of the validator, for the paths of a run without spraying. -/
-theorem Approved.passed (p : Approved im) : Passed im (pathsOf (first c d sides im x log).setting.values.chosen) := by
-  rw [show pathsOf (first c d sides im x log).setting.values.chosen = fun _ => none from
-    funext (Launch.unsprayed (l := first c d sides im x log) rfl)]
+theorem Approved.passed (p : Approved HPCC im) : Passed im (pathsOf (first HPCC c d sides im x log).setting.values.chosen) := by
+  rw [show pathsOf (first HPCC c d sides im x log).setting.values.chosen = fun _ => none from
+    funext (Launch.unsprayed (l := first HPCC c d sides im x log) rfl)]
   exact p.toPassed
 
 /-- **The premises of the nine arms**, for the run of the first theorem. -/
-theorem Approved.arms (p : Approved im)
-    (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
-    (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
+theorem Approved.arms (p : Approved HPCC im)
+    (start : Starts im mode x) {t : Tables d (first HPCC c d sides im x log).setting.image}
+    (o : Driven (first HPCC c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {last : T}
     (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
-    (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting) :
-    Open (Passed.machine (l := first c d sides im x log) p.passed start o) t :=
-  have plain : First (first c d sides im x log).setting := ⟨rfl, rfl, p.swift⟩
+    (linking : Linking HPCC im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (staging : Staging im t.channels.notifies.marked) :
+    Open (Passed.machine (l := first HPCC c d sides im x log) p.passed start o) t :=
+  have plain : Flat (first HPCC c d sides im x log).setting := ⟨rfl, p.swift, p.apart⟩
   have passed := p.passed (c := c) (d := d) (sides := sides) (x := x) (log := log)
   { declared := Launch.declared
-    mapped := Driven.mapped (l := first c d sides im x log) o p.toPassed.placed
-    covered := Launch.covered (l := first c d sides im x log) rfl rfl o.tabled ledger walks
+    mapped := Driven.mapped (l := first HPCC c d sides im x log) o p.toPassed.placed
+    covered := Launch.covered (l := first HPCC c d sides im x log) rfl rfl o.tabled ledger walks
     listed := Launch.listed
-    accepted := Passed.accepted (l := first c d sides im x log) p.toPassed start p.toPassed.single
-    tokens := fun q token => Launch.tokens (l := first c d sides im x log) start rfl p.ticks q token
-    staffed := staging.staffed p.tcpless
+    accepted := Passed.accepted (l := first HPCC c d sides im x log) p.toPassed start p.toPassed.single
+    tokens := Launch.loaded (l := first HPCC c d sides im x log) start rfl p.ticks
+    staffed := staging.staffed
     packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
+    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, p.toPassed.pinned (l := first HPCC c d sides im x log), p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
-    switchArrival := ⟨rfl, rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
+    switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC c d sides im x log) linking⟩
     timeout := ⟨plain, fun _ fits => fits⟩
-    pacing := ⟨plain, Launch.ways (l := first c d sides im x log) passed o.tabled channels
-      (Passed.formed (l := first c d sides im x log) passed start o).1.1
-      (Passed.facts (l := first c d sides im x log) passed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
+    pacing := ⟨plain, Launch.ways (l := first HPCC c d sides im x log) passed o.tabled channels
+      (Passed.formed (l := first HPCC c d sides im x log) passed start o).1.1
+      (Passed.facts (l := first HPCC c d sides im x log) passed start o) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
 
-/-- **The run of the shipped driver**, for an accepted image without HPCC, spraying and Swift. -/
-theorem first_run (p : Approved im)
-    (start : Starts im mode x) {t : Tables d (first c d sides im x log).setting.image}
-    (o : Driven (first c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
+/-- **The run of the shipped driver**, for an accepted image without spraying and Swift.
+
+It is about the events and the state: hosts, switches, queues, packets and new events. It says
+nothing about the engine's summary counters, retained descriptors and arrival, departure and
+scheduler rows: seven bodies record nothing, and no arm compares its record with the one that Rust
+wrote ([ASSUMPTIONS.md](ASSUMPTIONS.md)). For these fields, "the run's result" in F2, F3 and F5 is
+the result of the model. -/
+theorem first_run (p : Approved HPCC im)
+    (start : Starts im mode x) {t : Tables d (first HPCC c d sides im x log).setting.image}
+    (o : Driven (first HPCC c d sides im x log).setting t) {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
-    (linking : Linking im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
-    (staging : Staging im t.channels.notifies.marked) (owed : Owed (first c d sides im x log).setting)
+    (linking : Linking HPCC im t.channels.controls.owners) (channels : t.channels.channels = im.channels.deref)
+    (staging : Staging im t.channels.notifies.marked)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
-    (startup : Startup c (first c d sides im x log).setting.image q)
+    (startup : Startup c (first HPCC c d sides im x log).setting.image q)
     (calls : Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
-    let r := (first c d sides im x log).setting
+    let r := (first HPCC c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Lawful r.image r.port.choice (Dispatched (bodies r)) ∧
       ∃ frames after, Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log
         frames after := by
   intro r
-  obtain ⟨init, whole⟩ := Passed.whole (l := first c d sides im x log) p.passed start o p.paced p.flowing
-    (Passed.ported (l := first c d sides im x log) p.passed start o linking channels) fallback startup calls memory
-  exact ⟨_, init, (p.arms start o ledger walks linking channels staging owed).assembled whole⟩
+  obtain ⟨init, whole⟩ := Passed.whole (l := first HPCC c d sides im x log) p.passed start o p.paced p.flowing
+    (Passed.ported (l := first HPCC c d sides im x log) p.passed start o linking channels) fallback startup calls memory
+  exact ⟨_, init, (p.arms start o ledger walks linking channels staging).assembled whole⟩
 
 end DispatchProof.Start
