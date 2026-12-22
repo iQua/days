@@ -220,6 +220,11 @@ handler bodies remains open.
   `has_selective_roce` no host has a selective record) and `apart` (no run
   has both HPCC and selective RoCE; admission refuses it). The Swift theorem
   also assumes how the run loop routes its tokens (`swiftly`, `others`).
+  `Acked` is one more premise about the run: a sender with status `Finished`
+  has no data in flight. The validator checks it for the initial state. That
+  every handler keeps it is not proved yet. With it, the timeout of a finished
+  sender is stale (`anyQp_live`), so finished senders stay finished
+  (`Acked.rests`). `timeouts_lawful` gives what F1 to F5 ask of the four arms.
   **Open:** the TCP timeout. No run with a pending TCP timer is covered.
   [TcpTimeout.lean](TcpTimeout.lean) proves its first half on the shipped code:
   a stale timeout changes nothing, and a due one plans one packet and arms the
