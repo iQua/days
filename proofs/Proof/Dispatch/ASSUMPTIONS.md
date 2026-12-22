@@ -5,8 +5,8 @@ return of the extracted Scalar driver has a canonical execution through
 the requested cut, under the contracts below. The public statement
 [ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
 and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
-nine handler bodies for a run without HPCC, spraying and Swift
-(`first_run`). `Owed` lists what this theorem still takes as a premise.
+nine handler bodies for a run without spraying and Swift
+(`first_run`). HPCC may be on or off, except in one premise (`Owed.switchPlain`). `Owed` lists what this theorem still takes as a premise.
 
 ## What the proof constructs
 
@@ -425,7 +425,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    the theorem `assembled` needs no other fact about the start. Beside `Passed`
    the premises are:
 
-   - `Driven`: the driver runs this image, its queue has the marks of the run,
+   - `Driven`: the driver runs this image with the shipped dispatcher (`ops`), its
+     queue has the marks of the run,
      and the tables of routes, links and sprayed paths are those that the
      validator accepted.
    - `Paced` ([Ticked.lean](Ticked.lean)): the calls of `validate.wfq` for each
@@ -1406,16 +1407,24 @@ nine handler bodies for a run without HPCC, spraying and Swift
    about one run of the shipped driver for an accepted image, from the state that
    `new` returned to the return of the loop. It gives the initial state of the
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
-   F1 to F5 hold for this run. It covers all transports except HPCC and
+   F1 to F5 hold for this run. The flag `HPCC` of the driver may be on or off in
+   all premises but one: `Owed.switchPlain` still asks that it is off. So the
+   theorem covers all transports except HPCC and
    Swift, the five disciplines, PFC and credits. Its premises are:
    - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
      routes (`Walks`) and their use (`Used`). Some parts of the validator
      are extracted, and the entries above name the parts that are not.
-   - *The limits:* no Swift, HPCC or spraying, and no stage with a TCP sender
+     Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
+     selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
+     run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
+   - *The limits:* no Swift and no spraying, and no stage with a TCP sender
      (`tcpless`), and no TCP packet at a host with a stage (`unstaged` in `Owed`).
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
+     `Driven.ops` says that the driver uses the shipped dispatcher, with the flags of
+     the run. That the driver takes the flag from `image_has_hpcc` is reviewed, not proved.
    - *What the arms still owe* (`Owed`): no host that a TCP packet reaches has a
-     stage (`unstaged`).
+     stage (`unstaged`), and `switch_remote_arrival` is not proved for runs with
+     HPCC (`switchPlain`).
 
    No theorem says yet that a concrete image meets all premises together.
 
@@ -1431,7 +1440,8 @@ nine handler bodies for a run without HPCC, spraying and Swift
    premises that the arms still have. `Remote`
    ([RemoteOpen.lean](RemoteOpen.lean)) has those of the remote arrival at a
    host. What remains besides them:
-   - *The driver:* `Enters` and `Takes`. The shipped function that each
+   - *The driver:* `Enters` and `Takes`. `Into.enters` and `Into.takes` prove them
+     for the shipped dispatcher (`Driven.ops`). The shipped function that each
      arm calls (`Routes`) follows from `Enters` (`Routed.lean`).
    - *The image:* `StaticImageWellFormed`, `DescriptorOracleWellFormed`,
      that no packet visits an LP twice, and `Accepted`: the lengths of the
