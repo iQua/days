@@ -233,12 +233,14 @@ handler bodies remains open.
   queue at its place, arms the timer and wakes an idle transmitter.
   `Timeouts.refines` says that this is the timeout of the TCP specification.
   [Split.lean](Split.lean) makes one arm from two that serve different events.
-  The TCP half has more premises about reached states, collected in `Ready`:
-  each controller is valid, the index finds each sender, no other host sends the
-  flow, and no HPCC runs. The run says the
-  rest (`Still`): the ledger is sorted, and a sender whose timer is due has data
-  in flight (`flying_of`). The counters and the clock need no premise, because the
-  handler returns an error if one overflows (`roomy`). `starts` says that the data of a flow starts at its sender's host.
+  The TCP half asks of the image that each flow has one sender (`OneSender`). The
+  run says the rest (`ready_of`): each controller is valid, the ledger is
+  sorted, a sender whose timer is due has data in flight (`flying_of`), and a new
+  packet has no HPCC record. The counters and the clock need no premise, because
+  the handler returns an error if one overflows (`roomy`). `starts` says that the
+  data of a flow starts at its sender's host.
+  `Assembly.retransmission` ([TimeoutOpen.lean](TimeoutOpen.lean)) is this arm in the
+  form of `Open.timeout`. `Timing` lists what it still needs.
   **Open:** TCP timers in runs with spraying, HPCC or Swift.
 
 ## Hypotheses and remaining boundaries

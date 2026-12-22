@@ -74,34 +74,6 @@ theorem freed_effect {image : SimulationImage (family (Role Kept))} (armed : ima
     refine ⟨silent, ?_⟩
     cases sup <;> simp [timerScheduleMatches, shown', TimerToken.canRearm, ArmedTimer.carries, owner, TimerToken.payload]
 
-/-! ## One sender for each flow -/
-
-/-- **A flow has one sender in the image**: at one host, and there at one place. -/
-def OneSender (net : image.SimulationImage) : Prop :=
-  ∀ {i j : Nat} {h k : image.HostState} {p q : Nat} {g g' : image.FlowGeneratorState},
-    net.host_states.val[i]? = some h → net.host_states.val[j]? = some k → h.generators.val[p]? = some g →
-    k.generators.val[q]? = some g' → g.flow = g'.flow → i = j ∧ p = q
-
-/-- No call changes the flows of the senders, so a state of the run has one sender too. -/
-theorem OneSender.still {net : image.SimulationImage} {x : Rust} (one : OneSender net) (still : Still net x)
-    {i j : Nat} {h k : image.HostState} {p q : Nat} {g g' : image.FlowGeneratorState}
-    (hostI : (states x.hosts)[i]? = some h) (hostJ : (states x.hosts)[j]? = some k)
-    (atP : h.generators.val[p]? = some g) (atQ : k.generators.val[q]? = some g') (flow : g.flow = g'.flow) :
-    i = j ∧ p = q := by
-  have first : ∀ {i p : Nat} {h : image.HostState} {g : image.FlowGeneratorState}, (states x.hosts)[i]? = some h → h.generators.val[p]? = some g →
-      ∃ h0 g0, net.host_states.val[i]? = some h0 ∧ h0.generators.val[p]? = some g0 ∧ g0.flow = g.flow := by
-    intro i p h g host sender
-    have at' := congrArg (·[i]?) still.fixed
-    simp only [senders, List.map_map, List.getElem?_map, host, Option.map_some, Function.comp] at at'
-    obtain ⟨h0, there, eq⟩ := Option.map_eq_some_iff.mp at'.symm
-    have at' := congrArg (·[p]?) eq
-    simp only [List.getElem?_map, sender, Option.map_some] at at'
-    obtain ⟨g0, there', eq⟩ := Option.map_eq_some_iff.mp at'
-    exact ⟨h0, g0, there, there', congrArg Prod.fst eq⟩
-  obtain ⟨_, _, a, b, c⟩ := first hostI atP
-  obtain ⟨_, _, a', b', c'⟩ := first hostJ atQ
-  exact one a a' b b' (c.trans (flow.trans c'.symm))
-
 /-! ## The effect of the call on the timers -/
 
 /-- **What the released timer owes the run.** The body is a function of the row, so the result
