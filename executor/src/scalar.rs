@@ -3828,10 +3828,7 @@ fn restore_queue(
         matches!(queue.scheduler, SchedulerKind::Fifo),
         sets,
         queue.queue.as_slices(),
-        |id| match packets.get(&id) {
-            Some(packet) => Some(packet.descriptor.size_bytes),
-            None => None,
-        },
+        |id| packets.get(&id).map(|packet| packet.descriptor.size_bytes),
     )
 }
 
