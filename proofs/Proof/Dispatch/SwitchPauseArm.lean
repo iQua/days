@@ -456,33 +456,43 @@ theorem Policy.by_no {test : Kept → Bool} {yes no : Policy} {kept : Kept} (is 
     (Policy.by test yes no).pick kept = no.pick kept ∧ (Policy.by test yes no).start kept = no.start kept ∧
       (Policy.by test yes no).sends kept = no.sends kept := by simp [Policy.by, is]
 
-theorem Starts.by {test : Kept → Bool} {yes no : Policy} {good : Kept → Prop}
-    (left : Starts yes fun kept => good kept ∧ test kept = true)
-    (right : Starts no fun kept => good kept ∧ test kept = false) : Starts (.by test yes no) good where
+theorem Starts.by {test : Kept → Bool} {yes no : Policy} {good goodY goodN : Kept → Prop}
+    (left : Starts yes goodY) (right : Starts no goodN)
+    (toY : ∀ {k}, good k → test k = true → goodY k) (toN : ∀ {k}, good k → test k = false → goodN k)
+    (ofY : ∀ {k}, goodY k → good k) (ofN : ∀ {k}, goodN k → good k) : Starts (.by test yes no) good where
   keeps {kept _ _ _} fine := by
     cases is : test kept with
-    | true => rw [(Policy.by_yes is).2.1]; exact (left.keeps ⟨fine, is⟩).1
-    | false => rw [(Policy.by_no is).2.1]; exact (right.keeps ⟨fine, is⟩).1
+    | true => rw [(Policy.by_yes is).2.1]; exact ofY (left.keeps (toY fine is))
+    | false => rw [(Policy.by_no is).2.1]; exact ofN (right.keeps (toN fine is))
   clock {kept _ _ _} fine := by
     cases is : test kept with
-    | true => rw [(Policy.by_yes is).2.1]; exact left.clock ⟨fine, is⟩
-    | false => rw [(Policy.by_no is).2.1]; exact right.clock ⟨fine, is⟩
+    | true => rw [(Policy.by_yes is).2.1]; exact left.clock (toY fine is)
+    | false => rw [(Policy.by_no is).2.1]; exact right.clock (toN fine is)
   lines {kept _ _ _ _ _ _} fine := by
     cases is : test kept with
-    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.lines ⟨fine, is⟩
-    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.lines ⟨fine, is⟩
+    | true => rw [(Policy.by_yes is).2.1, (Policy.by_yes is).1]; exact left.lines (toY fine is)
+    | false => rw [(Policy.by_no is).2.1, (Policy.by_no is).1]; exact right.lines (toN fine is)
+
+theorem Frames.by {course : Course} {fits : SwitchArm.Facts → Prop} {test : Kept → Bool} {yes no : Policy}
+    {good goodY goodN : Kept → Prop} (left : Frames image net course fits yes goodY)
+    (right : Frames image net course fits no goodN)
+    (toY : ∀ {k}, good k → test k = true → goodY k) (toN : ∀ {k}, good k → test k = false → goodN k) :
+    Frames image net course fits (.by test yes no) good := by
+  intro n kept seen i a first f d packet way link target mem owner fine onNet path source sent
+  cases is : test kept with
+  | true => rw [(Policy.by_yes is).2.2] at sent; exact left mem owner (toY fine is) onNet path source sent
+  | false => rw [(Policy.by_no is).2.2] at sent; exact right mem owner (toN fine is) onNet path source sent
 
 /-! ## Ports that serve the head of an open class -/
 
 /-- A PFC port without credits that serves its head. -/
 def Opens (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧
-    Monitored image net kept ∧ kept.net = net
+  (∀ q, kept.queues = [q] → (∃ p, q.pfc = some (.Pfc p)) ∧ servesHead q = true) ∧ Monitored image net kept
 
 theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net) where
   keeps {kept seen i parent} good := by
-    obtain ⟨port, watched, onNet⟩ := good
-    refine ⟨fun q one => ?_, watched.draining seen i parent, ?_⟩
+    obtain ⟨port, watched⟩ := good
+    refine ⟨fun q one => ?_, watched.draining seen i parent⟩
     · rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
         ⟨q0, p, d, s, egress, lane, incoming, u, p', one', which, _, link, _, settled, _, eq⟩
       · rw [show (openHeads via).start kept seen i parent = _ from eq] at one
@@ -491,8 +501,6 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
         obtain rfl := List.singleton_inj.mp one
         obtain ⟨⟨p0, is⟩, head⟩ := port q0 one'
         exact ⟨⟨p', by rw [is]; rfl⟩, head⟩
-    · rcases draining_eq via kept seen i parent with ⟨_, eq⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, eq⟩ <;>
-        rw [show (openHeads via).start kept seen i parent = _ from eq] <;> exact onNet
   clock {kept seen i parent} _ := by
     rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
       ⟨q, p, d, s, egress, lane, incoming, u, p', one, _, _, _, _, _, _, eq⟩ <;>
@@ -518,7 +526,7 @@ theorem openHeads_starts (via : Paths) : Starts (openHeads via) (Opens image net
 theorem openHeads_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts → Prop}
     (controls : Controls image net course fits) : Frames image net course fits (openHeads via) (Opens image net) :=
   fun mem owner good onNet path source sent =>
-    resumes_allowed controls good.2.1 onNet mem owner path source sent
+    resumes_allowed controls good.2 onNet mem owner path source sent
 
 variable {sentBits : SentBits} {hosts : Rust → List (Row H)}
 

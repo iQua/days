@@ -281,7 +281,8 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     (took : ∀ {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
       {before out : alloc.vec.Vec event.Event}, Real (storage fix.sent hosts) x → Good fix.sent hosts good x →
       (∃ s, reached x s) → (∀ r, ((storage fix.sent hosts).rows x .switch)[node.state_slot.val]? = some r →
-        r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue) →
+        (r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue) ∧
+          Lines r.rest r.cursor (seenIn x r.queue)) →
       call' x node parent before = ok (.Ok (), y, out) →
       ∃ R N, Took fix.sent SPRAY hosts policy x y node parent before out node.state_slot.val R N)
     (starts : Starts policy good)
@@ -356,8 +357,12 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
     rw [chosen_decodes stored now decoded, named]
     simp only [pathsOf, fixed, Option.join_some]
   have paths : ∀ r, ((storage fix.sent hosts).rows x .switch)[n.state_slot.val]? = some r →
-      r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue := by
+      (r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY (pathsOf fix.chosen) x r.queue) ∧
+        Lines r.rest r.cursor (seenIn x r.queue) := by
     intro r at3
+    have lines := lining _ mem
+    rw [SwitchArm.input read at3] at lines
+    refine ⟨?_, lines⟩
     obtain ⟨unique, names⟩ := single r at3
     refine ⟨unique, names, fun p inside e stored way decoded => ?_⟩
     obtain ⟨i, at4⟩ := List.mem_iff_getElem?.mp inside

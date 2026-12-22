@@ -318,7 +318,7 @@ handler bodies remains open.
    each arm owes only its own `HandlesAt`. Four of the nine arms are
    bound under the premises below: `switch_tx_complete`,
    `host_tx_complete`, `host_tx_ready`, and `switch_tx_ready` at ports
-   without PFC or credits. The other five call the extracted row functions from
+   without credits, in runs without HPCC. The other five call the extracted row functions from
    unextracted `TransitionState` methods. One arm
    serves several rows; the pacing-timer arm, for example, selects RoCE,
    stage notification, compute, DCQCN or rate sources by packet and
@@ -542,23 +542,47 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `switch_tx_ready`.** [SwitchBare.lean](SwitchBare.lean) proves
-   `Arm` at every port without PFC or credits, in runs without HPCC
-   (`bare_arm`), for all five disciplines. Per-packet spraying may be on or
-   off. FIFO, static priority and WFQ serve the head of the queue
-   (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
-   selects, at any position, and the scheduler goes on from the
-   specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
-   A start takes the packet's own bytes off the port's counter (`charged`)
-   and changes no class order. The premises are those of `host_tx_ready`:
-   `Routes`, `Wired`, `InRun` and `Listed`. The invariant's `Good` is `Bare`: no PFC, no
-   credits and no class order. **Not proved yet:** ports with PFC or
-   credits, and runs with HPCC. [SwitchReadyArm.lean](SwitchReadyArm.lean)
-   has the part of the proof that does not depend on the discipline
-   (`ready_handles`). It takes the effect of the call (`Took`) for any policy.
-   Another way to serve the queue owes only `Took` and `Starts`. That
-   does not cover a start that also returns a credit or sends a resume frame,
-   because the body `Serves` has no child for them.
+   **The arm `switch_tx_ready`.** [SwitchPauseRound.lean](SwitchPauseRound.lean)
+   proves `Arm` at every port without credits, with and without PFC, in runs
+   without HPCC (`paused_arm`), for all five disciplines. Per-packet spraying
+   may be on or off. The policy `controlled` says what the port does:
+
+   - Without PFC, FIFO, static priority and WFQ serve the head of the queue
+     (`head_took`). DRR and WRR serve the packet that `RoundSpec.choose`
+     selects, at any position, and the scheduler goes on from the
+     specification's next state (`round_took`, [SwitchRound.lean](SwitchRound.lean)).
+   - With PFC, FIFO, static priority and WFQ serve the first packet whose
+     class is not paused (`open_took`). DRR and WRR select among the packets
+     whose class is not paused. The queue that DRR checks for a drained class
+     still includes the paused packets (`turn_took`).
+   - A start takes the packet's own bytes off the port's counter (`charged`).
+     With PFC it also takes them off the occupancy of the incoming link and
+     class, removes the oldest entry of its class from the class order, and may
+     send one resume frame first (`draining`, `resumes`). The body gives these
+     through the shipped functions `threshold::drain` and `PfcClassOrder::pop`,
+     evaluated (`settle`, `dequeued`). The PFC row proves what they do.
+     `lined_start` proves that the class order still agrees with the queue.
+
+   `bare_arm` ([SwitchBare.lean](SwitchBare.lean)) is the same theorem for runs
+   in which no port has PFC, without the premise `Controls`. The premises are
+   those of `host_tx_ready` (`Routes`, `Wired`, `InRun` and `Listed`) and three more:
+
+   - `filled`: in every state of the run each table has as many rows as the
+     image declares LPs of that kind. With it the id of a new control frame,
+     which is the next id of its LP, occurs in no row.
+   - `roomy`: one more packet fits into the packet store. It holds while
+     fewer than `2^30` packets are stored.
+   - `Controls` (only with PFC): a control frame of 64 bytes is one of the
+     sizes that the image allows, and the LP that sends on the link that a frame
+     controls is on the course of the frame.
+
+   The invariant's `Good` is `Uncredited`: a port without credits. Each monitor
+   of a PFC port has a declared control channel to the LP that sends on its
+   link (`Claimed`), and a port with DRR or WRR has no class order. **Not
+   proved yet:** ports with credits, and runs with HPCC.
+   [SwitchReadyArm.lean](SwitchReadyArm.lean) has the part of the proof that
+   does not depend on the discipline (`ready_handles`). Another way to serve
+   the queue owes only `Took`, `Starts` and `Frames`.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and
