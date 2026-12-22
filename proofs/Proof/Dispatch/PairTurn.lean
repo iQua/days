@@ -90,7 +90,8 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
     (run : scalar.host.pair.TransitionState.host_pair_timer (protocolOf found.isSome) false false x node a packet before =
       ok (.Ok (), y, out)) :
     ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧
-      PairTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b := by
+      PairTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest (idle (hostOf sentBits x node.state_slot.val h)) a b ∧
+      ∀ d ∈ b.fresh, ∃ time resident, packets y d.id.val = some ⟨d, time, resident⟩ := by
   obtain ⟨w, rows, sent, tick, enters⟩ := pair_stored run
   have reads := TcpSend.reads_of real.store
   obtain ⟨s, i, position, g, back, full, count, step, g', seq, sourced, pfc, sel, port, L, size, ticked', rfl, went, rfl⟩ :=
@@ -149,11 +150,13 @@ theorem pair_turn {found : Option roce_selective.RoceSelectiveSenderState} {x y 
     (idle_host sentBits x _ h).symm
   let hN := written h position
     { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := pfc, selective := sel, port := port }
-  refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, step.data.toList, [], ops⟩, ?_, ?_⟩
+  refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, step.data.toList, [], ops⟩, ?_, ?_, fun d is => ?_⟩
   rotate_left
   · refine ⟨found, position, g, count, step, g', seq, sourced, unrecorded pfc, sel, ⟨i, L.index, L.first⟩, L.generator, look, size, ?_, ?_⟩
     · rw [← owner]; exact quiet
     · simp only [ops, wake]; rfl
+  · refine ⟨some a.key.time_ns.val, ⟨0, false⟩, ?_⟩
+    rw [(fresh d (by simpa using is)).2.1, StoreSpec.Map.put, ite_eq_left rfl]
   have port' : port.queue.contents = (match step.data with
       | none => h.queue.contents
       | some d => placed (fun p => StoreProof.storeView x.packets p.val) d a.key.time_ns h.queue.contents) ∧
