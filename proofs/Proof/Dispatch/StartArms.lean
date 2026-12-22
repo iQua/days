@@ -112,16 +112,14 @@ theorem Launch.tokens {mode : scalar.ObservationMode} (start : Starts l.im mode 
     ∃ u, l.setting.values.loaded p = some u ∧ u.2.kind = .RocePacingTimer :=
   start.tokens (fun t made is => by have := (show Edges.Fits l.im t from fits ▸ made).2; simp only [is] at this) plain p token
 
-/-- **The token of a queue pair is no packet for later**, for `Accepted.steady`. -/
+/-- **The timer of a queue pair carries its token**, for `Accepted.steady`. -/
 theorem Passed.steady [Ord M] {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
     (start : Starts l.im mode l.x) : HostArm.Tokens l.setting.image l.im := by
   intro h host g mem token is
   have own : tokenOf g = some token := by
     cases kind : g.kind <;> simp only [HostArm.tokenOf, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
       simpa [tokenOf, kind] using is
-  have kind := (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
+  exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log))
     p.tokens host mem own).1
-  change ((imageAt l.sides l.SPRAY l.fits l.im l.x l.log).packetIdentity token.val).kind = _ at kind
-  rintro (is | is) <;> exact nomatch kind.symm.trans is
 
 end DispatchProof.Start

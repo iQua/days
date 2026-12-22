@@ -127,7 +127,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       (decode (R := Role Kept) ((hostStorage sentBits).table x)) = some (before.localState m))
     (sound : Sound image before) (on : OnCourse image course before)
     (issued : Issued image (counters payloads) before) (booked : Booked image (counters payloads) before)
-    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ u.2.ecn_marked = false)
+    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ ForLater u)
     (mem : (⟨id, .host, place⟩ : NodeDescriptor) ∈ image.nodes) (owner : id = a.target.val)
     (live : wire a mark ∈ before.pending) (event : EventMarkValid image (wire a mark))
     (kind' : a.kind ≠ .TxComplete) (stays : j.stays = true → a.kind = .PacketArrival ∨ Books image (wire a false))
@@ -161,6 +161,8 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       (j.stays = true ∨ Books image (wire a false) ∧
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ j.fresh ++ j.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
+    (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ j.later →
+      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued : ∀ p ∈ j.own a ++ j.fresh, (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧
       chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
@@ -356,7 +358,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   refine ⟨start' ▸ stop ▸ joins, wrote, written, real', keeps, moves, ?_, fun row there leaves => ?plain⟩
   case plain =>
     obtain ⟨u, now, bare⟩ := carried _ live leaves.books
-    exact ⟨u, by rw [leaves.carries, unchanged leaves.books leaves.gone row there (.inl leaves.kind) leaves.carries]; exact now, bare⟩
+    exact ⟨u, by rw [leaves.carries, unchanged leaves.books leaves.gone row there (.inl leaves.kind) leaves.carries]; exact now, bare.1⟩
   refine
     { grows := by rw [low, high]; exact grows
       kept := fun p t now => ?_
@@ -418,29 +420,30 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   · -- A timer of the call carries a new packet, or the packet of the event once more.
     rw [sent] at inside
     obtain ⟨row, there, rfl⟩ := List.mem_map.mp inside
-    have unmarked : ∀ p ∈ j.later, ∃ u, content y p = some u ∧ u.2.ecn_marked = false := by
-      intro p later
-      obtain ⟨e, stored, bit, alive⟩ := E.enter p (List.mem_append_right _ later)
-      have silent : j.echo.contains p = false := by
+    have unmarked : row.event.kind = .PacingTimer → row.event.payload.val ∈ j.later →
+        ∃ u, content y row.event.payload.val = some u ∧ ForLater u := by
+      intro tick later
+      obtain ⟨e, stored, bit, alive⟩ := E.enter _ (List.mem_append_right _ later)
+      have silent : j.echo.contains row.event.payload.val = false := by
         rw [Bool.eq_false_iff]
         intro is
-        exact (List.nodup_append.mp new).2.2 p (echo p (List.contains_iff_mem.mp is)).1 p later rfl
-      exact ⟨(e.sourceTime, e.descriptor), by simp [content, stored, alive], by simp only [bit, silent, Bool.and_false]⟩
+        exact (List.nodup_append.mp new).2.2 _ (echo _ (List.contains_iff_mem.mp is)).1 _ later rfl
+      exact ⟨(e.sourceTime, e.descriptor), by simp [content, stored, alive], by simp only [bit, silent, Bool.and_false],
+        laters row there tick later e stored⟩
     -- A new packet is not the one of the event.
     have away : ∀ p ∈ j.later, Books image (wire a mark) → p = a.payload.val → content x a.payload.val = content y p :=
       fun p later tick eq => absurd (eq ▸ booked.issued _ live tick) (unissued p (List.mem_append_right _ later)).1
-    rcases children row there with ⟨_, _, k | ⟨k, how⟩ | k | ⟨_, later⟩⟩ | leaves
+    rcases children row there with ⟨_, _, k | ⟨k, how⟩ | k | ⟨k, _⟩⟩ | leaves
     · have := books.1; simp [Recorded.wire, wire, kind, k] at this
-    · rcases how books with later | ⟨off, tick, eq⟩
-      · obtain ⟨u, now, bare⟩ := unmarked _ later
+    · rcases (how.resolve_left fun token => not_deferred token books.2).2 with later | ⟨off, tick, eq⟩
+      · obtain ⟨u, now, bare⟩ := unmarked k later
         exact ⟨u, now, bare, fun tick eq => (away _ later tick eq).trans now⟩
       · change ∃ u, content y row.event.payload.val = some u ∧ _
         obtain ⟨u, before', bare⟩ := carried _ live tick
         rw [eq]
         exact ⟨u, (unchanged tick off row there (.inr books) eq).trans before', bare, fun _ _ => before'⟩
     · have := books.1; simp [Recorded.wire, wire, kind, k] at this
-    · obtain ⟨u, now, bare⟩ := unmarked _ later
-      exact ⟨u, now, bare, fun tick eq => (away _ later tick eq).trans now⟩
+    · have := books.1; simp [Recorded.wire, wire, kind, k] at this
     · have := books.1; simp [Recorded.wire, wire, kind, leaves.kind] at this
   · refine how.imp_left fun inside => ?_
     rw [after]; exact inside
@@ -496,7 +499,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (home : plan.join.stays = true → Books image (wire a (marks a)) → id ∈ course a.payload.val)
     (onward : Onward image course a rows)
     (booked : Booked image (counters payloads) before)
-    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ u.2.ecn_marked = false)
+    (carried : ∀ b ∈ before.pending, Books image b → ∃ u, content x b.payload = some u ∧ ForLater u)
     (empty : blank.val = []) (batch : Batch a seq blank rows last children)
     (wires : rows.map Recorded.wire = emits a seq.val plan.ops)
     (does : plans .host (before.localState ⟨id, .host, place⟩) a plan)
@@ -512,6 +515,8 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       (plan.join.stays = true ∨ Books image (wire a false) ∧
         ∀ r ∈ rows, r.event.kind = .RemoteArrival ∨ Books image r.wire → r.event.payload.val ≠ p) ∧ a.payload.val = p)
     (fit : ∀ p ∈ plan.join.fresh ++ plan.join.later, ∀ e, packets y p = some e → fits (factsOf e.descriptor))
+    (laters : ∀ r ∈ rows, r.event.kind = .PacingTimer → r.event.payload.val ∈ plan.join.later →
+      ∀ e, packets y r.event.payload.val = some e → e.descriptor.kind = .Data ∨ e.descriptor.kind = .StageNotify)
     (queued' : ∀ p ∈ plan.join.own a ++ plan.join.fresh,
       (∃ e, packets y p = some e ∧ (factsOf e.descriptor).travels) ∧ chosenPath SPRAY y p ≠ none)
     (records : ∀ m ∈ image.nodes, ∀ p, HostArm.held y m p = HostArm.held x m p ∨
@@ -563,7 +568,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
   have settled := E.settles (SPRAY := SPRAY) (net := net) (fits := fits) (r := result) (course := course)
     (rows := rows) (image := image) apart real filled owned ids distinct wf.1 read sound on issued booked carried mem owner
     live.1 event completes stays arrives order grows new counted (by simp [echo]) brought own again phases heads starts home onward after
-    wires.symm still paths renewed flag form segments shows fit queued' records
+    wires.symm still paths renewed flag form segments shows fit laters queued' records
   have start : seq.val = cursorAt (hostStorage sentBits) image x id := by
     refine Eq.trans ?_ (cursorAt_declared (S := hostStorage sentBits) ids range mem).symm
     have at3 := E.old

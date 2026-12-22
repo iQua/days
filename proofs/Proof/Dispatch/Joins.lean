@@ -48,13 +48,14 @@ def Join.brings (j : Join) (r : Recorded) : Option Nat :=
   | .PacingTimer => if r.event.payload.val ∈ j.later then some r.event.payload.val else none
   | _ => none
 
-/-- A child that stays at this LP: a wake, a timer, or a later packet of `j`. A timer
-    that carries data carries a later packet, or the packet of the event once more. -/
+/-- A child that stays at this LP: a wake, a timer, or a later packet of `j`. A pacing timer
+    carries the token of a queue pair, a later packet, or the packet of the event once more. -/
 def Join.Here (j : Join) (image : SimulationImage (family R)) (a : Raw) (r : Recorded) : Prop :=
   r.event.target = a.target ∧ r.marked = false ∧
     (r.event.kind = .TxReady ∨
-      r.event.kind = .PacingTimer ∧ (Books image r.wire → r.event.payload.val ∈ j.later ∨
-        j.stays = false ∧ Books image (wire a false) ∧ r.event.payload.val = a.payload.val) ∨
+      r.event.kind = .PacingTimer ∧ ((image.packetIdentity r.event.payload.val).kind = .rocePacingTimer ∨
+        Deferred (image.packetIdentity r.event.payload.val).kind ∧ (r.event.payload.val ∈ j.later ∨
+          j.stays = false ∧ Books image (wire a false) ∧ r.event.payload.val = a.payload.val)) ∨
       r.event.kind = .RetransmissionTimeout ∨
       r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ j.later)
 
@@ -600,9 +601,18 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
   have keeps := joins.keeps around on distinct member once (fun p mem => (unissued p mem).2) timer phases travels
   have issues := joins.issues issued booked member live around start stop
   have begins : ∀ c ∈ r.children, Begins image course c := by
-    intro c mem came
+    intro c mem
     rw [around.sent] at mem
     obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+    refine ⟨fun came => ?_, fun came => ?_⟩
+    rotate_left
+    · change kind row.event.kind = _ at came
+      rcases joins.children row inside with ⟨_, _, k | ⟨_, how⟩ | k | ⟨k, _⟩⟩ | leaves
+      · rw [k] at came; cases came
+      · exact how.imp_right (·.1)
+      · rw [k] at came; cases came
+      · rw [k] at came; cases came
+      · rw [leaves.kind] at came; cases came
     have begin' : row.event.kind = .PacketArrival := by
       change kind row.event.kind = _ at came
       cases k : row.event.kind <;> simp [k, kind] at came ⊢
@@ -637,7 +647,7 @@ theorem Joins.moves {course : Course} {next : Counter (family R)} (issued : Issu
       cases k' : row.event.kind <;> simp [k', kind] at k ⊢
     rcases joins.children row inside with ⟨_, _, k | ⟨_, how⟩ | k | ⟨k, _⟩⟩ | leaves
     · rw [tick] at k; cases k
-    · rcases how is with new | ⟨off, books, same⟩
+    · rcases (how.resolve_left fun token => not_deferred token is.2).2 with new | ⟨off, books, same⟩
       · have fresh := (unissued _ (List.mem_append_right j.fresh new)).1
         have here : j.brings row = some row.event.payload.val := by simp [Join.brings, tick, new]
         refine ⟨.inl ⟨fresh, ?_⟩, by rw [after]; exact joins.away new, fun b there came same => ?_,

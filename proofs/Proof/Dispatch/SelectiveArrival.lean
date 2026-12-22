@@ -690,7 +690,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
   have P : SelectiveReacted s.roce_selective g a out :=
     ⟨P.flow, P.fixed, P.records, P.idle, P.counted, P.others, P.kept, P.token, P.swap⟩
   obtain ⟨q, kindq, token⟩ := P.token
-  have other : ¬Deferred (image.packetIdentity out.token.val).kind := by
+  have other : (image.packetIdentity out.token.val).kind = .rocePacingTimer := by
     rw [token]; exact given.token still inside sender kindq
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   -- A packet that waits here keeps its INT record.
@@ -731,7 +731,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_
   · intro row inside
     obtain ⟨target, plain, timer, token⟩ := rings row inside
-    exact ⟨target, plain, .inr ⟨timer, fun ⟨_, data⟩ => other (token ▸ data)⟩⟩
+    exact ⟨target, plain, .inr (timer.imp_left fun is => ⟨is, token ▸ other⟩)⟩
   · cases out.timers.superseded_ns with
     | none => trivial
     | some t => exact ⟨congrArg UScalar.val own.symm, rfl, rfl⟩

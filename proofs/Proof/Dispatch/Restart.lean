@@ -736,17 +736,17 @@ theorem Restarts.flows {sel : Option roce_selective.HostSelectiveRoceState} {l l
       (l.map fixedOf).any fun f => decide (f.1 = id) := fun l => by rw [List.any_map]; rfl
   rw [reads, reads, R.fixed]
 
-/-- **The token of a queue pair is no packet for later.** `Fits.tokens` says this for
+/-- **The timer of a queue pair carries its token.** `Fits.tokens` says this for
     RoCE. A resume and a credit return also restart HPCC pairs. It is a fact about the image. -/
 def Tokens (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop :=
   ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenOf g = some token →
-    ¬Deferred (image.packetIdentity token.val).kind
+    (image.packetIdentity token.val).kind = .rocePacingTimer
 
 /-- A pair keeps its token, so this holds in every state that the run reaches. -/
 theorem Tokens.here {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
     (tokens : Tokens image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts)
     {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {token : event.PayloadId}
-    (is : tokenOf g = some token) : ¬Deferred (image.packetIdentity token.val).kind := by
+    (is : tokenOf g = some token) : (image.packetIdentity token.val).kind = .rocePacingTimer := by
   have here : h.generators.val.map fixedOf ∈ (senders x).map (·.map fixedOf) :=
     List.mem_map_of_mem (List.mem_map_of_mem (f := fun h : RustTime.image.HostState => h.generators.val) host)
   rw [still.fixed] at here

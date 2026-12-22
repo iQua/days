@@ -113,7 +113,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (h.booked owned p.one positions outside single named) (fun p' t held => ?_)
     (start.waits h owned p.one p.stands outside positions.served choices) ids marks
     (fun e me comes => start.live positions me (comes.elim .inl .inr)) (start.carries h p.claims)
-    (p.lanes.begins h tabled decoded) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
+    (fun b mem => ⟨p.lanes.begins h tabled decoded b mem, h.paces p.claims b mem⟩) (fun m declared p' some' => ?_) (fun e me => (residual.marks.1 e me).1)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held
