@@ -389,7 +389,7 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   case books =>
     intro on
     refine Logged.books run listed there live.1 kindA E rfl rfl rfl (fun p isNew old => ?_)
-      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) (logged on)
+      (fun q is => identity q (List.mem_append_left _ is)) (fun q is => ⟨_, _, entry q (List.mem_append_left _ is)⟩) sync.valid.2.2.1.store (logged on)
     obtain ⟨q, is, rfl⟩ := List.mem_map.mp isNew
     exact unissued q (List.mem_append_left _ is) (issued.held mid mem _ ((sync.valid.2.2.2.2.1.marks _ mem).2 _ old).1)
   case soon =>

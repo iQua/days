@@ -692,7 +692,7 @@ theorem receiving {G : Prop}
         .inr ⟨.inl (by rw [shape] at role; exact (Prod.mk.inj role).2.symm), came⟩⟩
     · exact .inr ⟨private_slot owned declared mem (kindM.trans kindN.symm) slot,
         .inl (List.mem_append_left _ ((queue p).mpr (.inr (answers.mp joins))))⟩
-  · change ({ rest := (row sentBits _ _ _ _ s').rest, .. } : Plan Kept) = _
+  · change ({ rest := (row sentBits _ _ _ _ s').rest, ends := ends, .. } : Plan Kept) = _
     rw [show (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest = _ from rest]
     rfl
 
@@ -736,7 +736,7 @@ theorem replying
     (logged : recording (.host, .remoteArrival) = true → Logged x shown a ends (out.map (·.1)).toList := by nofun) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
-  refine receiving (SPRAY := SPRAY) listed returns run owned sync wf live mem owner shape role ran F (fun _ _ => rfl) sends
+  refine receiving (SPRAY := SPRAY) (ends := ends) listed returns run owned sync wf live mem owner shape role ran F (fun _ _ => rfl) sends
     target here hears pfc made sized echo finds views fun rows batch wires rings renewed minted sound echo' records plan => ?_
   exact answering (SPRAY := SPRAY) (later := []) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner shape role ran F empty

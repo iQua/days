@@ -421,7 +421,7 @@ theorem roce_data
       have none' := (selecting on).unheard (run.still there) T.host
       simp only [receiversOf, has, Option.map_some, Option.getD_some] at none'
       rw [none'] at at'; cases at'
-  refine received (SPRAY := false) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := false) (ends := none) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named ?_ ?_
     ⟨rfl, rfl, rfl, rfl⟩ hears rfl ?_

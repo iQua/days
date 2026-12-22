@@ -259,7 +259,7 @@ theorem received {S : Bool}
         { boardAfter input (settles input a (erase s') s'.tx_ready_pending out echoes hops none ends) i with stages := keptStages stages, index := index, causes := causes } := by
       unfold boardAfter; rw [← plans]; rfl
     rwa [same'] at this
-  refine receiving (SPRAY := SPRAY) (mark := some i') listed returns run owned sync wf live mem owner shape role ran F stays sends
+  refine receiving (SPRAY := SPRAY) (mark := some i') (ends := ends) listed returns run owned sync wf live mem owner shape role ran F stays sends
     target (own ▸ here) (by rw [row']; exact ⟨hears'.1, hears'.2, hears'.3, hears'.4, hears'.5⟩) (by rw [row']; exact pfc)
     (fun r is => by rw [row']; exact ⟨(made' r is).1, (made' r is).2, (made' r is).3, (made' r is).4, (made' r is).5⟩) fitting echo finds
     ⟨fun _ joins old v is => by

@@ -462,3 +462,59 @@ mutate spray-tcp-stage executor/src/scalar/host.rs StageBurst.burst_took \
 mutate record-pair executor/src/scalar/host/pair.rs SprayTick.pair_stored \
   '        record::sourced(self, node.id, data)' \
   '        record::sourced(self, node.id, packet)' ''
+# A packet that arrives at its source is recorded once. A first segment is recorded too.
+mutate record-source executor/src/scalar/host.rs Arrival.constant_stored \
+  '        record::sourced(self, node.id, packet)?;
+        match next {' \
+  '        match next {' ''
+mutate record-segment executor/src/scalar/host.rs TcpSend.segment \
+  '        self.enqueue_source_packet(node, &packet, now_ns)?;
+        record::sourced(self, node.id, packet)' \
+  '        self.enqueue_source_packet(node, &packet, now_ns)' ''
+# A pause frame, a credit return and a stage message are not recorded.
+mutate record-pause executor/src/scalar/host.rs PauseArrival.pause_heard \
+  '        self.receive_pause(node, parent, header, children)?' \
+  '        let frame = self.packet(parent.payload)?;
+        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
+        self.receive_pause(node, parent, header, children)?' ''
+mutate record-credit executor/src/scalar/host.rs CreditArrival.repaid \
+  '        self.mark_terminal(parent.payload)?;
+        let mut records = Vec::new();' \
+  '        let frame = self.packet(parent.payload)?;
+        record::arrival(self, node.id, frame, parent.key, ArrivalDisposition::Feedback)?;
+        self.mark_terminal(parent.payload)?;
+        let mut records = Vec::new();' ''
+mutate record-notice executor/src/scalar/host.rs StageArrival.told \
+  '            )?;
+        }
+        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)' \
+  '            )?;
+        }
+        record::arrival(self, node.id, *packet, parent.key, ArrivalDisposition::Delivered)?;
+        self.mark_terminal(parent.payload)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)' ''
+# Data is recorded as delivered, and what answers it as feedback.
+mutate record-tcp-data executor/src/scalar/host.rs TcpData.tcp_received \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' ''
+mutate record-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
+        let unknown = ExecutionError::UnknownGenerator {' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
+        let unknown = ExecutionError::UnknownGenerator {' ''
+mutate record-cnp executor/src/scalar/host.rs FeedbackArrival.cnp_does \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)
+' \
+  '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)
+' ''
+mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
+  '            return Ok(ArrivalDisposition::Feedback);' \
+  '            return Ok(ArrivalDisposition::Delivered);' ''
+# An answer is recorded when it is sent.
+mutate record-answer executor/src/scalar/host.rs HostRecords.replied_wrote \
+  '        record::sourced(self, node.id, *reply)?;
+        let port' \
+  '        let port' ''
