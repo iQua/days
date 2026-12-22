@@ -562,7 +562,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
         other := fun p ne _ => by rw [tableY]; simp [marking, ne]
         sends := fun c mem => .inl (by
           split at mem
-          · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl, rfl⟩
+          · obtain rfl := List.mem_singleton.mp mem; exact ⟨rfl, rfl, rfl, rfl⟩
           · cases mem)
         alone := fun c mem d _ came => by
           split at mem

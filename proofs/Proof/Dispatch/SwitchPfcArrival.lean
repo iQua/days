@@ -296,7 +296,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
           simp [ControlFrame.joined, StoreSpec.Map.put, eq]
       · left
         split at behind'
-        · obtain rfl := List.mem_singleton.mp behind'; exact ⟨rfl, rfl, rfl⟩
+        · obtain rfl := List.mem_singleton.mp behind'; exact ⟨rfl, rfl, rfl, rfl⟩
         · cases behind'
     · have joins' : ∀ c ∈ (frame.map (·.1)).toList ++ (if w then [Host.wake a cursor1] else []), Arrives c.wire →
           c ∈ (frame.map (·.1)).toList := by

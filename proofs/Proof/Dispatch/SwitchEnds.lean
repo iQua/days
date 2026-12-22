@@ -109,7 +109,7 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
       Option.getD_some, Option.any_some, List.length_map, counts]
   · intro c inside
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
-    exact .inl ⟨rfl, rfl, rfl⟩
+    exact .inl ⟨rfl, rfl, rfl, rfl⟩
   · intro c inside d _ arrives
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
     rcases arrives with k | k <;> cases k

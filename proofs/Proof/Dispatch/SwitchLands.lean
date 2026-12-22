@@ -92,6 +92,7 @@ structure Woken (a : Raw) (c : Recorded) : Prop where
   kind : c.event.kind = .TxReady
   target : c.event.target = a.target
   plain : c.marked = false
+  now : c.event.key.time_ns = a.key.time_ns
 
 /-- **The body of a remote arrival at a switch.** `landing` is the protocol. -/
 structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R) (h : model.TransitionHandler)

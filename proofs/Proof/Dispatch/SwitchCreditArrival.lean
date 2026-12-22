@@ -263,7 +263,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         ends := fun no => (by cases no)
         other := fun p ne _ => by rw [tableY]; simp [marking, ne]
         sends := fun c mem => .inl (by
-          obtain ⟨id, _, rfl⟩ := List.mem_map.mp mem; exact ⟨rfl, rfl, rfl⟩)
+          obtain ⟨id, _, rfl⟩ := List.mem_map.mp mem; exact ⟨rfl, rfl, rfl, rfl⟩)
         alone := fun c mem d _ came => (by
           obtain ⟨id, _, rfl⟩ := List.mem_map.mp mem
           rcases came with k | k <;> cases k)
