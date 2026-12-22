@@ -513,7 +513,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       sends := fun c inside came => ?_
       carries := fun c inside books => ?_
       flies := fun c inside is => ?_
-      resides := fun _ => E.resides apart joins (by rw [here]; exact ⟨rfl, rfl⟩) (by rw [after]; exact ⟨rfl, rfl⟩) sent kind'
+      resides := E.resides apart joins (by rw [here]; exact ⟨rfl, rfl⟩) (by rw [after]; exact ⟨rfl, rfl⟩) sent kind'
         (fun p waits => tableAt .host place R E.old p (List.mem_append_left _ waits))
         (fun on => (arrives on).1) (fun r there tick later => (laters r there tick later).1) now holds logs }
   · obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now

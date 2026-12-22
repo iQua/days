@@ -323,7 +323,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
           obtain ⟨i, _, rfl⟩ := List.mem_mapIdx.mp inside
           exact absurd books.2 (not_deferred token)
         flies := fun c inside kind => absurd (.inl kind) (packetless c inside).1
-        resides := fun _ =>
+        resides :=
           { waits := fun all p waits => by
               change SwitchArm.content y p ≠ none
               rw [shown p]; exact all p (body.still.1 ▸ waits)

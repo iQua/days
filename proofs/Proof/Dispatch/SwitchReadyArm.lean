@@ -692,7 +692,7 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
           sends := alive
           carries := fun c inside timer => absurd timer.1 (body.untimed c inside)
           flies := body.flies
-          resides := fun _ => body.resides (fun p other => T.content fun new => by
+          resides := body.resides (fun p other => T.content fun new => by
               obtain ⟨f, is, eq, _⟩ := joins' p new
               exact other f.wire (body.frames is) eq.symm) alive
             (logs_kept (r := r) (SPRAY := SPRAY) (net := net) (fits := fits) mem quiet.calm.ledger kept) }

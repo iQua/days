@@ -176,9 +176,6 @@ structure Reads (S : StateFamily) (X T V W : Type) where
   once : X → Prop
   listed : X → Nat → Prop
 
-/-- Not every arm proves `Resides` yet. -/
-def Resided : Prop := False
-
 /-- **What each arm owes about the packets that stay.** A pending arrival or timer holds a packet as
     a queue does. At the end of a run the store has the packets that are held, and no others. -/
 structure Resides (image : SimulationImage S) (reads : Reads S X T V W) (x y : X) (s : MachineState S)
@@ -241,7 +238,7 @@ structure Stores (image : SimulationImage S) (reads : Reads S X T V W) (x y : X)
   /-- A packet of the service lane that the call sends over a link waited in the queue. -/
   flies : ∀ c ∈ r.children, c.kind = .remoteArrival → c.payload ∈ (s.localState n).serviceQueue ∨
     (image.packetIdentity c.payload).kind.deliveryLane ≠ some .service
-  resides : Resided → Resides image reads x y s n e r
+  resides : Resides image reads x y s n e r
 
 /-- The CE bit of an event: the bit that `y` stores for its packet, if the event
     carries one. -/
@@ -537,7 +534,7 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   /-- A packet with a path choice was issued, and it has joined a queue. -/
   noted : ∀ p, reads.noted x p → Below image reads.counter s p ∧ ∀ b ∈ s.pending, Early image b → b.payload ≠ p
   /-- The packets that the store has now are those that are held. -/
-  rests : Resided → Residing image reads d.cut (Spare image reads x₀) x₀ x s
+  rests : Residing image reads d.cut (Spare image reads x₀) x₀ x s
 
 variable {c : Containers H M A} {d : Driver A X Y} {image : SimulationImage S} {clear : X → X}
   {reads : Reads S X T V W} {course : Course} {x₀ : X}
@@ -1053,8 +1050,8 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
       · exact (booked.unused b mem is).1 _ call.node (by rw [here, eq]; exact copy)
       · exact (moves.course.queued _ call.node p (by rw [here]; exact joined)).2 b mem (.inr kind) eq
   · -- `rests`
-    exact fun all => (stage.rests all).step protocol.laws.ids call.wf.1 call.node call.owner call.least stage.booked stage.stored
-      stores (stores.resides all) moves effects.wire.2.2.2.2.2.2.1
+    exact stage.rests.step protocol.laws.ids call.wf.1 call.node call.owner call.least stage.booked stage.stored
+      stores stores.resides moves effects.wire.2.2.2.2.2.2.1
 
 /-- **A completion that a call plans has the CE bit that its packet has after the call.** -/
 theorem Stage.begun {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)
@@ -1114,10 +1111,10 @@ theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
   · rw [twice, same, path] at here
     exact ⟨here, still.mp fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
-      fun p on => early p ((noted p).mpr on), fun all => (swap _).mp (rests all)⟩
+      fun p on => early p ((noted p).mpr on), (swap _).mp rests⟩
   · refine ⟨?_, still.mpr fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
-      fun p on => early p ((noted p).mp on), fun all => (swap _).mpr (rests all)⟩
+      fun p on => early p ((noted p).mp on), (swap _).mpr rests⟩
     rw [twice, same, path]; exact here
 
 /-- **The initial state occurs in the run.** -/
@@ -1142,7 +1139,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     (arrived : ∀ b ∈ image.initialEvents, b.kind = .remoteArrival → reads.chosen x b.payload ≠ none)
     (noted : ∀ p, reads.noted x p → Below image reads.counter s p ∧
       ∀ b ∈ image.initialEvents, Early image b → b.payload ≠ p)
-    (rests : Resided → Residing image reads d.cut (Spare image reads x) x x s) :
+    (rests : Residing image reads d.cut (Spare image reads x) x x s) :
     Stage c d image clear reads course x events log x s := by
   have known : ∀ p t, reads.identity x p = some t → first reads.identity x log p = some t :=
     fun p t held => by simp [first, held]
