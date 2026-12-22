@@ -1,10 +1,25 @@
 crate = "days"
-imports = ["Proof.Rail.Witness"]
+imports = [
+  "Proof.Rail.Witness",
+  "Proof.Rail.GuardWitness",
+]
 checks = [
   { test = "rail_witness", expect = ["PASS 14 SimAI flows"] },
 ]
 
 results = [
+  "RailGuardWitness.rail_multi_trace_witness",
+  "RailGuardWitness.rail_multi_bridge_instantiated",
+  "RailGuardWitness.rail_multi_perturbed_psw_rejected",
+  "RailGuardWitness.rail_bad_endpoint_both_reject",
+  "RailGuard.computeFlowRoutes_spectrumX_iff",
+  "RailGuard.rail_single_flow_agrees",
+  "RailGuard.verifyFabric_spectrumX_sound",
+  "RailGuard.verifyFabric_spectrumX_complete",
+  "RailGuard.simaiDataHash_val",
+  "RailGuard.simaiFeedbackHash_val",
+  "RailGuard.murmur3SimAi_val",
+  "RailGuard.railEdge_iff_spec",
   "RailWitness.applies",
   "RailProof.admission_refines",
   "RailProof.tail_agrees",
