@@ -15,7 +15,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelP
 open Model Completion SwitchArm
 
 /-- The time stamp changes nothing that a run fixes for a packet. -/
-theorem stamped_writes : Writes stamped :=
+theorem stamped_writes : HeaderWrites stamped :=
   ⟨stamped_alike, fun _ _ => rfl, fun _ _ _ => rfl⟩
 
 /-- **The dispatcher of a Swift run** on a wake of a host's transmitter. -/

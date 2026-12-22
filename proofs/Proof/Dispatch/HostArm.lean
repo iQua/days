@@ -186,7 +186,7 @@ After the common handler, the dispatcher of a Swift run writes the time into the
 leaves. `write` is this step. The other runs have none. -/
 
 /-- The write changes the header of the packet, and nothing that the run fixes. -/
-structure Writes (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) : Prop where
+structure HeaderWrites (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) : Prop where
   alike : ∀ t d, Alike (write t d) d
   bit : ∀ t d, (write t d).ecn_marked = d.ecn_marked
   plain : ∀ t d b, write t { d with ecn_marked := b } = { write t d with ecn_marked := b }
@@ -228,7 +228,7 @@ theorem Written.elsewhere (W : Written write x z left now) {p : Nat} (other : le
     packets z p = packets x p := by
   rw [W.table]; simp [other]
 
-theorem Written.same (W : Written write x z left now) (writes : Writes write) (p : Nat)
+theorem Written.same (W : Written write x z left now) (writes : HeaderWrites write) (p : Nat)
     (e' : StoreSpec.Entry RustTime.image.PacketDescriptor) (stored : packets z p = some e') :
     ∃ e, packets x p = some e ∧ e'.resident = e.resident ∧ Alike e'.descriptor e.descriptor := by
   rw [W.table] at stored
@@ -238,7 +238,7 @@ theorem Written.same (W : Written write x z left now) (writes : Writes write) (p
   · exact ⟨rfl, writes.alike _ _⟩
   · exact ⟨rfl, .refl _⟩
 
-theorem Written.real (W : Written write x z left now) (writes : Writes write)
+theorem Written.real (W : Written write x z left now) (writes : HeaderWrites write)
     (real : Real (hostStorage sentBits) x) : Real (hostStorage sentBits) z := by
   have same := W.same writes
   have store := W.store
@@ -358,7 +358,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
     {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : Writes write)
+    (writes : HeaderWrites write)
     (lone : (∃ t d, write t d ≠ d) → Lone image course fix.sent reached)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
@@ -636,7 +636,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       simp only [decode, idleFrame, spent, p, bits, busyR, Option.toList_none]
     · rw [after, first]; rfl
     · intro i v _ _ _ _ none''
-      simp [idleFrame, servicePair] at none''
+      simp [idleFrame] at none''
   | @serve i payload e link target arrival departure last via' _ pick at'' after stored named store table
       source choice path arrives departs send handed records =>
     let v : Service := ⟨a, link, payload, target, e.descriptor.size_bytes, seq0, 0, bits.contains payload.val⟩
