@@ -552,7 +552,7 @@ def TransitionObservationsUseEventKey
 All completions and exactly the service arrivals carry the decided payloads in order
 (`host_tx_ready` in `executor/src/scalar/host.rs`, `Suffix::emit` in
 `executor/src/scalar/pfc/egress.rs`). A RESUME may precede the service pair.
-`OutOfBandEmissionsMatch` states the obligations of PFC frames and stage notifies.
+`OutOfBandChildrenValid` states the obligations of PFC frames and stage notifies.
 -/
 def ServiceDecisionChildrenMatch
     (image : SimulationImage State)
