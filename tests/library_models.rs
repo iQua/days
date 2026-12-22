@@ -34,8 +34,8 @@ impl Random {
 
 fn deque(random: &mut Random) -> Value {
     let mut queue = VecDeque::new();
-    let steps = (0..STEPS).map(|_| match random.below(8) {
-        0..=3 => {
+    let steps = (0..STEPS).map(|_| match random.below(9) {
+        0..=2 => {
             let x = random.next();
             queue.push_back(x);
             json!(["push_back", x, null])
@@ -45,10 +45,15 @@ fn deque(random: &mut Random) -> Value {
             let i = random.below(queue.len() as u64 + 2);
             json!(["remove", i, queue.remove(i as usize)])
         }
+        7 => {
+            let (i, x) = (random.below(queue.len() as u64 + 1), random.next());
+            queue.insert(i as usize, x);
+            json!(["insert", i, x])
+        }
         _ => {
             let (left, right) = queue.as_slices();
             let contents = [left, right].concat();
-            json!(["contents", 0, [queue.front()], contents])
+            json!(["contents", queue.len(), [queue.front()], contents])
         }
     });
     steps.collect()
