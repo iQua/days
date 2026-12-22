@@ -3232,13 +3232,13 @@ impl<'image> TransitionState<'image> {
     }
 
     /// The source that ticks for `flow` at this host and the position of the flow's first owner,
-    /// which every handler uses.
+    /// which every handler uses. An error if the host has no sender for `flow`.
     #[inline(always)]
     fn tick_owner(
         &mut self,
         node: NodeDescriptor,
         flow: FlowId,
-    ) -> Result<Option<(TickSource, usize)>, ExecutionError> {
+    ) -> Result<(TickSource, usize), ExecutionError> {
         let state_slot = self.local_state_slot(node)?;
         let Some((state, slot)) = self.hosts.entry_mut(state_slot) else {
             return Err(ExecutionError::InvalidStateSlot {
@@ -3249,10 +3249,13 @@ impl<'image> TransitionState<'image> {
         };
         let owners = slot.parts_mut().0.generators_of(flow);
         if owners.is_empty() {
-            return Ok(None);
+            return Err(ExecutionError::UnknownGenerator {
+                node: node.id,
+                flow,
+            });
         }
         let source = tick_source(owners, &state.generators, &state.stages);
-        Ok(Some((source, owners[0].1)))
+        Ok((source, owners[0].1))
     }
 
     /// The stage view of a host, and the host's stage index, borrowed disjointly.
