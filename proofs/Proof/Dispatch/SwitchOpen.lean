@@ -106,10 +106,11 @@ theorem Switching.remains (o : Switching r) {kept : Kept} {seen : List Seen} {pa
   · obtain rfl := List.singleton_inj.mp one'
     exact ⟨q, queues, rfl, id, id, fun some => ⟨some, fun no => by rw [is] at no; cases no⟩⟩
 
-/-- **What `switch_remote_arrival` still needs**, besides `Switching`. `spray`
-    says for which runs the arm is proved. -/
+/-- **What `switch_remote_arrival` still needs**, besides `Switching`. -/
 structure Receiving (r : Setting HeapT M A Y) : Prop where
-  spray : r.SPRAY = false
+  /-- In a run with spraying, a packet of the service lane has its path before it arrives. -/
+  arrived : r.SPRAY = true → ∀ {x s}, r.During x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
+    (r.image.packetIdentity b.payload).kind.deliveryLane = some .service → chosenPath r.SPRAY x b.payload ≠ none
   /-- The validator checks both classes of a flow. -/
   classes : SwitchArrive.Classed r.net
   /-- The validator refuses a port with link control whose link starts at another LP. -/
@@ -138,32 +139,30 @@ theorem switch_ready {m : Machine r} (s : MachineState Rows) (given : Accepted r
   exact ported_arm (HostArm.portOf HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
     controls run filled moded m.buffer rfl rfl
 
-/-- **`switch_remote_arrival` is an arm of every run without spraying**:
-    the five disciplines, each without link control, with PFC and with credits. -/
+/-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,
+    each without link control, with PFC and with credits. HPCC and per-packet spraying may
+    be on or off. -/
 theorem switch_arrival {m : Machine r} {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
     (p : Receiving r) :
-    Proves m choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings r.values.content r.values.carried)) := by
+    Proves m choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)) := by
   refine .of_arm (Lands.protocol m.ids m.oracle) (Lands.lawful s) fun run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
-  have calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC false) := by
-    have calls : Routes r.d .SwitchRemoteArrival
-        (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) := Into.switch_arrival m.enters
-    rwa [p.spray] at calls
+  have calls : Routes r.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) :=
+    Into.switch_arrival m.enters
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
   have roads : ∀ m ∈ r.image.nodes, m.kind = .switch → ∀ p, m.id ∈ r.course p →
       (r.image.packetIdentity p).kind ≠ .stageNotify ∧ (r.image.packetIdentity p).kind ≠ .rocePacingTimer :=
     fun _ mem switch p visits => Wiring.roads mapped.tabled m.ids mem switch (mapped.course ▸ visits)
   have ported := o.ported
-  have spray := p.spray
+  have arrived := fun on => @(p.arrived on)
   have rooted := p.rooted
   have classes := p.classes
   obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
   change good = Ported HPCC image net at ported
-  change SPRAY = false at spray
-  subst ported spray
+  subst ported
   exact SwitchArrive.remote_arm m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    rooted run filled m.buffer rfl rfl
+    rooted arrived run filled m.buffer rfl rfl
 
 end DispatchProof.Assembly

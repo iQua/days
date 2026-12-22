@@ -7,8 +7,7 @@ import Proof.Sp.Rank
 
 `queued_arrival` (`executor/src/scalar/switch.rs`) finds the port, takes the queue's
 decision, records it, and either publishes the ready event or ends the packet. `Admitted`
-states what one successful call does at a port without PFC and credits, in a run without
-spraying. -/
+states what one successful call does at a port without PFC and credits. -/
 
 namespace DispatchProof.SwitchArrive
 

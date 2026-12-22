@@ -1323,7 +1323,7 @@ nine handler bodies for a run without HPCC, spraying and Swift
 
    **The arm `switch_remote_arrival`.** `remote_arm`
    ([SwitchRemote.lean](SwitchRemote.lean)) proves `Arm` at every port, in runs
-   without per-packet spraying, with and without HPCC, for every packet kind that
+   with and without HPCC and per-packet spraying, for every packet kind that
    visits a switch. The body is `landings`:
 
    - Data or feedback joins the queue or is dropped, as `QueueSpec` decides with
@@ -1346,15 +1346,19 @@ nine handler bodies for a run without HPCC, spraying and Swift
      packet arrives. A packet that joins brings it into the row
      (`Landing.bring`), as the run lists it for this arrival. A packet that is
      dropped takes its record along (`drop_emptied`, [SwitchDrop.lean](SwitchDrop.lean)).
+   - With spraying the monitor finds the incoming link on the path that the run chose for
+     the packet (`entered`, [SwitchMeter.lean](SwitchMeter.lean)). A packet that is dropped
+     and leaves the table loses its choice, and no other packet does (`retired_paths`).
 
    The body uses the shipped functions, evaluated, for the thresholds of PFC and
-   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has three
+   credits and for the stamp of WFQ. Their own rows prove what they do. The arm has four
    premises of its own. `classes`: both classes of a flow are below 8, which the
    validator checks. `rooted`: in the image, the link out of a port with link
    control starts at the LP of the port, which the validator checks too. No call
    changes a link (`Still.switches`, [Facts.lean](Facts.lean)), so this holds in each
    state (`Rooted.homed`). `roads`: a stage notice and a pacing token do not visit a switch
-   (`Wiring.roads` proves it). **Not proved yet:** spraying.
+   (`Wiring.roads` proves it). `arrived`, only for runs with
+   spraying: a packet of the service lane has its path before it arrives. **Not proved yet.**
 4. **F1 to F5 hold for one successful run**, in [Lawful.lean](Lawful.lean). Each has
    the same two premises: the `Execution` of the run, which
    [Production.lean](Production.lean) builds from a call of the driver

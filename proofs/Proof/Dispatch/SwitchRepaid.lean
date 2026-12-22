@@ -111,14 +111,14 @@ theorem credit_borrowed {q : image.SwitchQueueState} {o back} (run : image.Switc
 
 /-- **A credit return at a switch**, on the shipped handler. `stays` says that the facts
     about a port do not read its number of credits. -/
-theorem repaid_took {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
+theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
     {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     (stays : ∀ (rest : Kept) q (c c' : RustTime.image.CreditQueueState), good rest → rest.queues = [q] →
       creditOf q.pfc = some c → c'.ingresses = c.ingresses → good { rest with queues := [{ q with pfc := withCredit q.pfc c' }] })
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.CreditReturnHeader}
     {blank out : Children} (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
-    (faces : Facing good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .CreditReturn header)
+    (faces : Facing SPRAY good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .CreditReturn header)
     (run : scalar.switch.TransitionState.switch_credit_return_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
       blank out ∧ repays fix.content .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq

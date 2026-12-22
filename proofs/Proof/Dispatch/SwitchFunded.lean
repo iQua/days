@@ -6,7 +6,7 @@ import Proof.Dispatch.SwitchMetered
 `creditedArrival` is the protocol: the policy of the queue decides, the monitor of the
 incoming link counts the units of a packet that stays, and an idle port wakes if its credits
 pay for the packet that goes next. `credited_touched` proves that the shipped call does this
-at all five disciplines, in a run without spraying. -/
+at all five disciplines. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -27,7 +27,7 @@ def rings (wake : scalar.credit.Wake) (a : Raw) (c : image.CreditQueueState)
 
 /-- **What an arrival does at a port with credits.** The arriving packet spends no credits of
     the port, and no credit frame leaves. -/
-def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
+def creditedArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
     (seq : U64) : Option (Landing Kept) :=
   match kept.queues, kept.bytes, content with
   | [q], some v, some (time, packet) =>
@@ -38,7 +38,7 @@ def creditedArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (cont
       | some act =>
         if QueueSpec.kept act = true then
           match joined kept.net q waiting packet a.key.time_ns a.target, U64.checked_add bytes packet.size_bytes,
-              billed c.ingresses (enteredOver kept.net a.target q.egress_link f packet.kind) packet.size_bytes with
+              billed c.ingresses (enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind) packet.size_bytes with
           | some (place, q'), some charged, some ingresses =>
             let seen : Seen := some (time, { packet with ecn_marked := false })
             let c' := { c with ingresses := ingresses }

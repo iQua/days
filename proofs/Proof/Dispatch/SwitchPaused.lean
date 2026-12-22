@@ -386,7 +386,7 @@ theorem ordered_lined {x : Rust} {ids : List event.PayloadId} {old : Option Orde
 /-- **A pause or resume frame at a switch**, on the shipped handler. `stays` says that the
     facts about a port do not read its controller sets, and that only a FIFO port gets a
     class order. -/
-theorem paused_took {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
+theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
     {good : Kept → Prop} {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
     (stays : ∀ (rest : Kept) q (control : RustTime.image.PfcQueueState) sets order, good rest → rest.queues = [q] →
       pfcOf q.pfc = some control → order = rest.order ∨ q.scheduler = .Fifo →
@@ -394,7 +394,7 @@ theorem paused_took {image : SimulationImage (family (Role H))} {course : Course
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.PfcHeader}
     {blank out : Children} (real : Real (hostStorage fix.sent) x)
-    (faces : Facing good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .Pfc header)
+    (faces : Facing SPRAY good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .Pfc header)
     (run : scalar.switch.TransitionState.switch_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
       blank out ∧ pauses fix.content .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq

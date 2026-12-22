@@ -6,7 +6,7 @@ import Proof.Dispatch.SwitchArrive
 `meteredArrival` is the protocol: the monitor of the incoming link counts the packet, the
 policy of the queue decides, and the port sends a pause frame when the class of the packet
 reaches its threshold. `metered_touched` proves that the shipped call does this at all five
-disciplines, in a run without spraying. -/
+disciplines. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -25,7 +25,7 @@ def beyond {T : Type} (frame : Option T) (seq : U64) : Option U64 := match frame
 
 /-- **What an arrival does at a PFC port.** An idle port wakes only if the class of the packet
     is not paused. A packet that is dropped changes no threshold. -/
-def meteredArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
+def meteredArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
     (seq : U64) : Option (Landing Kept) :=
   match kept.queues, kept.bytes, content with
   | [q], some v, some (time, packet) =>
@@ -34,7 +34,7 @@ def meteredArrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (conte
       match laneIn f packet.kind with
       | none => none
       | some lane =>
-      match gauge p a packet lane (enteredOver kept.net a.target q.egress_link f packet.kind)
+      match gauge p a packet lane (enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind)
           (decides kept q bytes waiting.length packet a) with
       | none => none
       | some (choice, signals, p') =>

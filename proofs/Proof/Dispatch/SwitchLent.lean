@@ -5,8 +5,7 @@ import Proof.Dispatch.SwitchRepaid
 
 The policy of the queue decides first. A packet that stays joins the queue, and the monitor of
 the incoming link counts its units. `Lent` says what one successful call of `admit_credit`
-does to the state, and `claimed` what the wake-up by the discipline's choice does. Spraying
-is off. -/
+does to the state, and `claimed` what the wake-up by the discipline's choice does. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -305,7 +304,7 @@ theorem join_ranks {x : Rust} {node : image.NodeDescriptor} {q q' : image.Switch
 
 /-- **What `admit_credit` does.** Queue `q` with the credits `c` becomes `j` with `c'`. The
     packet has the flow `f`. -/
-structure Lent (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
+structure Lent (via : Option spray.DecodedPath) (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
     (slot : Nat) (s s' : image.SwitchState) (q j : image.SwitchQueueState) (c c' : image.CreditQueueState)
     (f : image.FlowDescriptor) (act : QueueSpec.Action) (ad : scalar.credit.Admission) (place : scalar.queue.Place)
     (rate b b' count : U64) (v v' : alloc.vec.Vec U64) (pending : Bool) : Prop where
@@ -329,7 +328,7 @@ structure Lent (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
   mark : ad.mark = decide (act = .mark)
   arrived : if QueueSpec.kept act = true then
       U64.checked_add b packet.size_bytes = some b' ∧ s'.dropped_packets = s.dropped_packets ∧
-        billed c.ingresses (enteredOver x.image node.id q.egress_link f packet.kind) packet.size_bytes = some c'.ingresses ∧
+        billed c.ingresses (enteredOver x.image via node.id q.egress_link f packet.kind) packet.size_bytes = some c'.ingresses ∧
         ad.wake = (if (q.egress_link.isSome && q.in_service.isNone && !q.tx_ready_pending) = true
           then called c.egress packet.size_bytes (decide (j.queue.contents.length = 1)) else .None) ∧
         pending = (q.tx_ready_pending || direct ad.wake) ∧
@@ -338,15 +337,16 @@ structure Lent (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
     else b' = b ∧ U64.checked_add s.dropped_packets 1#u64 = some s'.dropped_packets ∧ ad.wake = .None ∧
       pending = q.tx_ready_pending ∧ j = q ∧ c' = c
 
-theorem lent_at {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem lent_at {HPCC SPRAY : Bool} {via : Option spray.DecodedPath} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
     {c : image.CreditQueueState} {action : scalar.QueueAdmissionAction} {ad : scalar.credit.Admission}
     (read : x.switch_states.val[slot.val]? = some s)
     (lone : s.queues.val = [q]) (first : zero.val = 0) (which : creditOf q.pfc = some c) (known : Telemetric HPCC q.pfc)
     (adm : QueueRole.Admitted q.drop_mark)
-    (run : scalar.switch.TransitionState.admit_credit HPCC false x node parent packet slot zero = ok (.Ok (action, ad), y)) :
+    (ways : ∀ v, HostArm.decodes SPRAY x packet = ok v → v = via)
+    (run : scalar.switch.TransitionState.admit_credit HPCC SPRAY x node parent packet slot zero = ok (.Ok (action, ad), y)) :
     ∃ s' j c' f act place rate b b' count v v' pending,
-      Lent x y node parent packet slot.val s s' q j c c' f act ad place rate b b' count v v' pending := by
+      Lent via x y node parent packet slot.val s s' q j c c' f act ad place rate b b' count v v' pending := by
   unfold scalar.switch.TransitionState.admit_credit at run
   obtain ⟨s0, readState, run⟩ := bound run
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readState))
@@ -374,7 +374,8 @@ theorem lent_at {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent
   rcases run with ⟨incoming, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  have came := entered enter
+  obtain ⟨_, taken', came⟩ := entered enter
+  obtain rfl := ways _ taken'
   obtain ⟨⟨s1, putState⟩, readState, run⟩ := bound run
   obtain ⟨atState, writeState⟩ := taken readState
   obtain rfl : s = s1 := Option.some.inj (read.symm.trans atState)

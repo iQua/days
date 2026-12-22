@@ -9,7 +9,7 @@ import Proof.Dispatch.SourceStore
 
 `arrival` is the protocol of the arrival: the decision of `QueueSpec` (tail drop or the ECN
 ramp), the place of the discipline, and the ready event of an idle port. `bare_touched` proves
-that the shipped call does this at all five disciplines, in a run without spraying. -/
+that the shipped call does this at all five disciplines. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -364,7 +364,7 @@ theorem maybe_ramped {full : Bool} {x y : Rust} {parent : event.Event} {a b : Us
 /-! ## The effect -/
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : Facts → Prop}
-  {good : Kept → Prop} {HPCC : Bool}
+  {good : Kept → Prop} {HPCC SPRAY : Bool}
   {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -372,9 +372,9 @@ variable {image : SimulationImage (family (Role H))} {course : Course} {fits : F
 /-- **An arrival at a port without link control does what `arrival` says**: at FIFO, strict
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
 theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
-    (F : Facing good fix x a node.state_slot.val R e) (bare : Bare R.rest) (steady : Steady HPCC R.rest)
+    (F : Facing SPRAY good fix x a node.state_slot.val R e) (bare : Bare R.rest) (steady : Steady HPCC R.rest)
     (goes : (factsOf e.descriptor).travels)
-    (run : scalar.switch.TransitionState.queued_arrival HPCC false x node a e.descriptor before = ok (.Ok (), y, out)) :
+    (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY x node a e.descriptor before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent (fun kept => Bare kept ∧ Steady HPCC kept) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
       (arrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
@@ -513,7 +513,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (.of (by rw [yEq]) (by rw [yEq])) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
       HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, pfcQ]
     have contentsN : q'.queue.contents.map (·.val) = (q.queue.contents.map (·.val)).insertIdx i a.payload.val := by
@@ -550,7 +550,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
         mark := decide (act = .mark),
         rows := if w then [Host.wake a s.next_origin_seq] else [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -626,7 +626,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
     rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
     swap
     · failed run
-    obtain ⟨control, states3, queues3, ps', rfl, wrote3, one3, same3, others3, inv', step⟩ :=
+    obtain ⟨control, states3, queues3, ps', sp, rfl, wrote3, one3, same3, others3, inv', step, keeps⟩ :=
       drop_emptied (by exact inv) (by exact read') T.queues first drop
     replace wrote3 : states3.val = states.val.set slot.val { s' with queues := queues3 } := wrote3
     have read3 : states3.val[slot.val]? = some { s' with queues := queues3 } := by
@@ -643,9 +643,10 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
       rw [yEq]; change states2.val = _; rw [wrote]; change states3.val.set _ _ = _
       rw [wrote3, List.set_set, statesT, List.set_set]
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
+    have unmarked : StoreProof.specOf StoreProof.storeView ps = packets x := table.trans (marking_false _ _)
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (fun _ _ => by rw [yEq]) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (drop_paths keeps rfl rfl (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) unmarked) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     rw [pfcQ] at others3
     have heldY := held_drop (node := ⟨a.target.val, .switch, slot.val⟩) rfl rfl read lone statesY (by rw [yEq]) one3 others3
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
@@ -679,7 +680,7 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
           queues := [erase q'], arrived := s'.arrived_packets, dropped := s'.dropped_packets },
         wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => F.id ▸ heldY n p
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => F.id ▸ heldY n p
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨last, batch⟩

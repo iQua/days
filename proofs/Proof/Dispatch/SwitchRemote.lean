@@ -15,27 +15,27 @@ namespace DispatchProof.SwitchArrive
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm ServiceProof SwitchReady
-open HostArm (decodes kindOf Listed)
+open HostArm (decodes kindOf Listed pathsOf)
 open scoped HostArm
 
-variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {HPCC : Bool}
+variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {HPCC SPRAY : Bool}
 
 /-! ## The protocol -/
 
 /-- An arriving packet at a port, by the link control of the port. -/
-def queueing (kept : Kept) : Bool → Bool → List Seen → Option Content → Raw → U64 → Option (Landing Kept) :=
-  if onCredit kept = true then creditedArrival kept else if SwitchReady.paused kept = true then meteredArrival kept else arrival kept
+def queueing (via : HostArm.Paths) (kept : Kept) : Bool → Bool → List Seen → Option Content → Raw → U64 → Option (Landing Kept) :=
+  if onCredit kept = true then creditedArrival via kept else if SwitchReady.paused kept = true then meteredArrival via kept else arrival kept
 
-/-- **What a switch does with an arriving packet.** `content` is each packet as it was sent,
+/-- **What a switch does with an arriving packet.** `via` is the path of a sprayed packet, `content` is each packet as it was sent,
     and `carried` its telemetry record, if there is one. A packet that joins the queue brings its
     record (`Landing.bring`); the record of a packet that is dropped goes with it. -/
-noncomputable def landings (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) : Landings (Role H)
+noncomputable def landings (via : HostArm.Paths) (content : Nat → Nat → Option Content) (carried : Nat → Nat → Option Hops) : Landings (Role H)
   | .host, _, _, _ => none
   | .switch, input, a, seq =>
     match (content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses content .switch input a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays content .switch input a seq
-    | _ => (queueing input.privateState.rest input.privateState.wake input.committedService.isEmpty
+    | _ => (queueing via input.privateState.rest input.privateState.wake input.committedService.isEmpty
         input.privateState.waiting (content a.payload.val a.target.val) a seq).map
           (·.bring a.payload.val (carried a.payload.val a.target.val))
 
@@ -143,17 +143,17 @@ theorem queueing_travels {kind : RustTime.image.PacketKind} (pfc : ∀ h, kind �
     (kindOf kind).deliveryLane = some .service := by
   cases kind <;> first | rfl | exact absurd rfl (pfc _) | exact absurd rfl (credit _) | exact absurd rfl notice | exact absurd rfl token
 
-/-- **The effect of the shipped function** at each switch port of a run without spraying. -/
+/-- **The effect of the shipped function** at each switch port. -/
 theorem remote_took (controls : Controls image x.image course fits) (classes : Classed x.image)
     (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
-    (F : Facing (Ported HPCC image x.image) fix x a node.state_slot.val R e)
+    (F : Facing SPRAY (Ported HPCC image x.image) fix x a node.state_slot.val R e)
     (home : Homed x.image a.target R.rest)
     (notice : kindOf e.descriptor.kind ≠ .stageNotify) (token : kindOf e.descriptor.kind ≠ .rocePacingTimer)
-    (run : scalar.switch.TransitionState.switch_remote_arrival HPCC false x node a before = ok (.Ok (), y, out)) :
+    (run : scalar.switch.TransitionState.switch_remote_arrival HPCC SPRAY x node a before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent (Ported HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
-      landings fix.content fix.carried .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
+      landings (pathsOf fix.chosen) fix.content fix.carried .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
         = some l := by
   unfold scalar.switch.TransitionState.switch_remote_arrival at run
   obtain ⟨r, read, run⟩ := bound run
@@ -167,15 +167,15 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
   have idle : R.busy.toList.isEmpty = R.busy.isNone := by cases R.busy <;> rfl
   -- A packet that joins the queue.
   have joins (pfc : ∀ h, e'.descriptor.kind ≠ .Pfc h) (credit : ∀ h, e'.descriptor.kind ≠ .CreditReturn h)
-      (run : scalar.switch.TransitionState.queued_arrival HPCC false x node a e'.descriptor before = ok (.Ok (), y, out)) :
+      (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY x node a e'.descriptor before = ok (.Ok (), y, out)) :
       ∃ N l seq, Touched image course fits fix.sent (Ported HPCC image x.image) x y
           ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e' l seq before out ∧
-        landings fix.content fix.carried .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
+        landings (pathsOf fix.chosen) fix.content fix.carried .switch (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq
           = some l := by
     have goes : (factsOf e'.descriptor).travels := queueing_travels pfc credit notice token
-    have shows : ∀ seq, landings fix.content fix.carried .switch
+    have shows : ∀ seq, landings (pathsOf fix.chosen) fix.content fix.carried .switch
         (decode (R := Role H) (k := .switch) ((hostStorage fix.sent).table x) R) a seq =
-          (queueing R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e'.sourceTime, e'.descriptor)) a seq).map
+          (queueing (pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e'.sourceTime, e'.descriptor)) a seq).map
             (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) := by
       intro seq
       simp only [landings, F.sent, Option.map_some]
@@ -213,28 +213,31 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
 
 /-! ## The arm -/
 
-/-- **The arm `switch_remote_arrival` in every run without spraying**: FIFO,
+/-- **The arm `switch_remote_arrival` in every run**: FIFO,
     static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
     and every packet kind that visits a switch. `rooted` says of the image that the
-    link out of a port with link control starts at its LP. -/
+    link out of a port with link control starts at its LP, and `arrived` that in a
+    run with spraying a packet of the service lane has its path before it arrives. -/
 theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
     {reached : Reached H}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival HPCC false))
+    (routes : Routes d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (controls : Controls image net course fits) (classes : Classed net)
     (roads : ∀ m ∈ image.nodes, m.kind = .switch → ∀ p, m.id ∈ course p →
       (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer)
     (rooted : Rooted image net)
-    (run : InRun d image (reads false net fits payloads) course fix .SwitchRemoteArrival
-      (Lands image (landings fix.content fix.carried)) reached)
+    (arrived : SPRAY = true → ∀ {x s}, reached x s → ∀ b ∈ s.pending, b.kind = .remoteArrival →
+      (image.packetIdentity b.payload).kind.deliveryLane = some .service → chosenPath SPRAY x b.payload ≠ none)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchRemoteArrival
+      (Lands image (landings (pathsOf fix.chosen) fix.content fix.carried)) reached)
     (filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage fix.sent).rows x k).length = (image.stateArena k).length)
     (buf : TimerBuffer d (view (hostStorage fix.sent) image
       (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC image net) course payloads reached)))
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC image net) course payloads reached)) :
-    Arm buf image (Lands image (landings fix.content fix.carried)) fix.marks .SwitchRemoteArrival := by
+    Arm buf image (Lands image (landings (pathsOf fix.chosen) fix.content fix.carried)) fix.marks .SwitchRemoteArrival := by
   refine ⟨Lands.protocol ids oracle, lands_handles owned ids distinct routes ?_ filled listed ?_ run buf held rest'⟩
   · rintro x y node a before out R e empty real ⟨s, there⟩ same owner member visits F ran
     have road := roads _ member rfl _ visits
@@ -242,10 +245,13 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
     have home := rooted.homed (run.still there) member F.old
     subst same
     exact remote_took controls classes real empty owner member F home road.1 road.2 ran
-  · intro x s _ b _ _ e stored _ none'
-    unfold chosenPath at none'
-    rw [stored] at none'
-    have none' : some none = none := none'
-    cases none'
+  · intro x s there b pending kind e stored goes
+    by_cases on : SPRAY = true
+    swap
+    · obtain rfl := Bool.eq_false_iff.mpr on
+      simp [chosenPath, decodes, stored]
+    refine arrived on there b pending kind ?_
+    have known := run.known there b.payload _ (by change (packets x b.payload).map _ = _; rw [stored]; rfl)
+    rw [listed.packet known]; exact goes
 
 end DispatchProof.SwitchArrive

@@ -41,30 +41,62 @@ theorem int_dropped {int int' : hpcc.SwitchIntState} {packet : image.PacketDescr
     | (cases same run; exact ⟨_, rfl, fun _ _ => rfl⟩)
     | exact int_removed run
 
+/-- With spraying, a packet that left the table loses its path choice, and no other does. -/
+theorem retired_paths {SPRAY : Bool} {x y : Rust} {payload : event.PayloadId}
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : scalar.TransitionState.mark_terminal_mode SPRAY x payload = ok (.Ok (), y)) :
+    ∃ ps sp, y = { x with packets := ps, spray := sp } ∧ StoreProof.StoreInv StoreProof.payloadOf ps ∧
+      StoreSpec.drop (packets x) payload.val false = .ok (packets y) ∧ KeepsPaths x y := by
+  have split : ∃ w, scalar.TransitionState.mark_terminal_mode false x payload = ok (.Ok (), w) ∧
+      (StoreProof.StoreInv StoreProof.payloadOf w.packets → KeepsPaths w y) ∧ ∃ choices, y = { w with spray := choices } := by
+    unfold scalar.TransitionState.mark_terminal_mode at run ⊢
+    obtain ⟨⟨r, w⟩, mark, run⟩ := bound run
+    cases r with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok u =>
+    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    refine ⟨w, by simp [mark, uncurry, core.result.Result.Insts.CoreOpsTry.branch], ?_⟩
+    cases SPRAY with
+    | false => cases same run; exact ⟨fun _ => .of rfl rfl, _, rfl⟩
+    | true =>
+    simp only [ite_true] at run
+    obtain ⟨o, look, run⟩ := bound (m := packet_store.PacketStore.get _ _ _ _) run
+    cases gone : core.option.Option.is_none o with
+    | false => simp only [gone] at run; cases same run; exact ⟨fun _ => .of rfl rfl, _, rfl⟩
+    | true =>
+    simp only [gone, ite_true] at run
+    obtain ⟨v, drop, run⟩ := bound run
+    cases same run
+    exact dropped look gone drop
+  obtain ⟨w, mark, keeps, choices, rfl⟩ := split
+  obtain ⟨⟨ps, rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) mark
+  exact ⟨ps, choices, rfl, inv', step, (keeps inv').around rfl rfl rfl rfl rfl⟩
+
 /-- **What `drop_arrival` does**: the packet ends, and its record leaves the port. -/
-theorem drop_emptied {HPCC : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q]) (first : zero.val = 0)
-    (run : scalar.switch.TransitionState.drop_arrival HPCC false x slot zero packet = ok (.Ok (), y)) :
-    ∃ control states queues ps, y = { x with switch_states := states, packets := ps } ∧
+    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
+    ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
       states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
       queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧
       (∀ p, p ≠ packet.id.val → recordIn (recordsOf control) p = recordIn (recordsOf q.pfc) p) ∧
       StoreProof.StoreInv StoreProof.payloadOf ps ∧
-      StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) := by
+      StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y := by
   -- Nothing to remove.
-  have plain (run : scalar.TransitionState.mark_terminal_mode false x packet.id = ok (.Ok (), y)) :
-      ∃ control states queues ps, y = { x with switch_states := states, packets := ps } ∧
+  have plain (run : scalar.TransitionState.mark_terminal_mode SPRAY x packet.id = ok (.Ok (), y)) :
+      ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
         states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
         queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧
         (∀ p, p ≠ packet.id.val → recordIn (recordsOf control) p = recordIn (recordsOf q.pfc) p) ∧
         StoreProof.StoreInv StoreProof.payloadOf ps ∧
-        StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) := by
-    obtain ⟨⟨ps, rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) run
+        StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y := by
+    obtain ⟨ps, sp, rfl, inv', step, keeps⟩ := retired_paths inv run
     obtain ⟨fits, here⟩ := List.getElem?_eq_some_iff.mp read
-    exact ⟨q.pfc, x.switch_states, s.queues, ps, rfl, by rw [← here]; exact (List.set_getElem_self fits).symm, lone, rfl,
-      fun _ _ => rfl, inv', step⟩
+    exact ⟨q.pfc, x.switch_states, s.queues, ps, sp, rfl, by rw [← here]; exact (List.set_getElem_self fits).symm, lone, rfl,
+      fun _ _ => rfl, inv', step, keeps⟩
   unfold scalar.switch.TransitionState.drop_arrival at run
   cases HPCC with
   | false => exact plain (by simpa only [Bool.false_eq_true, ite_false] using run)
@@ -129,8 +161,20 @@ theorem drop_emptied {HPCC : Bool} {x y : Rust} {slot zero : Usize} {packet : im
       · intro p ne
         rw [recordsOf_int is, recordsOf_withInt is]
         exact others p ne
-  obtain ⟨⟨ps, rfl⟩, inv', step⟩ := _root_.DispatchProof.SourceTick.retired (by exact inv) run
-  exact ⟨control, states, queues, ps, rfl, wrote, one, same', others, inv', step⟩
+  obtain ⟨ps, sp, rfl, inv', step, keeps⟩ := retired_paths (by exact inv) run
+  exact ⟨control, states, queues, ps, sp, rfl, wrote, one, same', others, inv', step, keeps.around rfl rfl rfl rfl rfl⟩
+
+/-- The paths after a drop, seen from the state before the call. `z` is the state when the
+    packet is dropped. -/
+theorem drop_paths {x z w y : Rust} (keeps : KeepsPaths z w) (net : z.image = x.image) (spray : z.spray = x.spray)
+    (net' : y.image = w.image) (spray' : y.spray = w.spray) (table' : y.packets = w.packets)
+    (table : packets z = packets x) : KeepsPaths x y := by
+  refine keeps.around net spray net' spray' table' fun p _ was none => was ?_
+  rw [← StoreProof.storeView_eq] at none ⊢
+  have same := congrFun table p
+  change (StoreProof.storeView z.packets p).map _ = (StoreProof.storeView x.packets p).map _ at same
+  rw [none] at same
+  exact Option.map_eq_none_iff.mp same.symm
 
 /-! ## The records of a row -/
 

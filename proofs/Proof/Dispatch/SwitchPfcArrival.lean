@@ -11,7 +11,7 @@ open scoped HostArm
 open ControlFrame (frameOf)
 
 variable {image : SimulationImage (family (Role H))} {course : Course} {fits : SwitchArm.Facts → Prop}
-  {good : Kept → Prop} {HPCC : Bool}
+  {good : Kept → Prop} {HPCC SPRAY : Bool}
   {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {x y : Rust}
   {node : RustTime.image.NodeDescriptor} {a : event.Event} {before out : alloc.vec.Vec event.Event} {R : Row Kept}
   {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
@@ -22,13 +22,13 @@ set_option maxHeartbeats 1600000 in
 theorem metered_touched (controls : Controls image x.image course fits) (classes : Classed x.image)
     (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
-    (F : Facing good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
+    (F : Facing SPRAY good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
     (home : Homed x.image a.target R.rest)
     (goes : (factsOf e.descriptor).travels)
-    (run : scalar.switch.TransitionState.queued_arrival HPCC false x node a e.descriptor before = ok (.Ok (), y, out)) :
+    (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY x node a e.descriptor before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent (Metered HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
-      (meteredArrival R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
+      (meteredArrival (HostArm.pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
         (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) = some l := by
   unfold scalar.switch.TransitionState.queued_arrival at run
   obtain ⟨r, portRun, run⟩ := bound run
@@ -73,7 +73,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   rcases run with ⟨o, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  obtain ⟨s', mid, q', p', f, lane, place, rate, b, b', count, v, v', T⟩ := weighed_at read lone first which known adm decide'
+  obtain ⟨s', mid, q', p', f, lane, place, rate, b, b', count, v, v', T⟩ := weighed_at read lone first which known adm (F.ways goes) decide'
   obtain ⟨_, _, run⟩ := bound run
   have clock := F.clock
   rw [Row.wire, seenIn_append, queueR, busyR] at clock
@@ -201,7 +201,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     have netY : y.image = x.image := by rw [yEq]
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (by rw [ordersY]; exact orders1) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (.of (by rw [yEq]) (by rw [yEq])) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
       HostArm.held_switch read statesY (by rw [yEq]) fun _ _ => by simp only [T.queues, lone, List.head?_cons, Option.bind_some, recordsQ]
     have contentsN : q'.queue.contents.map (·.val) = (q.queue.contents.map (·.val)).insertIdx i a.payload.val := by
@@ -254,7 +254,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         mark := marks o.choice
         rows := (frame.map (·.1)).toList ++ if w then [Host.wake a cursor1] else [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => .inl (heldY n p)
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => .inl (heldY n p)
         store := by rw [yEq]; exact inv2
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -344,7 +344,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
       have queueE : { erase { q' with pfc := q.pfc } with pfc := withPfc (erase q).pfc p' } = erase q' := by
         simp only [erase, pfcQ, unrecorded_withPfc]
       have staysE : stays o.choice = true := T.kept.symm.trans hold
-      have gauged' : gauge p a e.descriptor lane (enteredOver x.image a.target (erase q).egress_link f e.descriptor.kind)
+      have gauged' : gauge p a e.descriptor lane (enteredOver x.image (HostArm.pathsOf fix.chosen e.descriptor.id) a.target (erase q).egress_link f e.descriptor.kind)
           (decides (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest (erase q) b
             (seenIn x (q.queue.contents.map (·.val))).length e.descriptor a) = some (o.choice, (plan, crossing), p') := gauged
       simp only [meteredArrival, queueR, busyR, wakeR, queues, byteR, control, T.byte,
@@ -372,7 +372,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     rcases run with ⟨_, rfl, run⟩ | ⟨_, rfl, run⟩
     swap
     · failed run
-    obtain ⟨linked, states3, queues3, ps', rfl, wrote3, one3, same3, others3, inv', step⟩ :=
+    obtain ⟨linked, states3, queues3, ps', sp, rfl, wrote3, one3, same3, others3, inv', step, keeps⟩ :=
       drop_emptied (by exact inv) (by exact read') T.queues first drop
     replace wrote3 : states3.val = states.val.set slot.val { s' with queues := queues3 } := wrote3
     have read3 : states3.val[slot.val]? = some { s' with queues := queues3 } := by
@@ -394,9 +394,17 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     have bytesY : y.switch_queue_bytes = bytes := by rw [yEq]
     have ordersY : y.switch_pfc_orders = orders := by rw [yEq]
     have netY : y.image = x.image := by rw [yEq]
+    have bit : o.mark = false := by
+      have staysE : stays o.choice = false := T.kept.symm.trans hold
+      rw [T.mark]
+      cases h : o.choice with
+      | none => rfl
+      | some c => cases c <;> rw [h] at staysE <;> first | rfl | cases staysE
+    rw [bit] at table
+    have unmarked : StoreProof.specOf StoreProof.storeView ps = packets x := table.trans (marking_false _ _)
     have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
       (by rw [ordersY]; exact orders1) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
-      (by rw [yEq]) (by rw [yEq]) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
+      (by rw [yEq]) (drop_paths keeps rfl rfl (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) unmarked) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
     rw [recordsQ] at others3
     have heldY := held_drop (node := ⟨a.target.val, .switch, slot.val⟩) rfl rfl read lone statesY (by rw [yEq]) one3 others3
     have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
@@ -410,13 +418,6 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     have new := M.new
     rw [bytesY, ordersY, netY, rowN] at new
     have order1 : orderAt orders slot.val = orderAt x.switch_pfc_orders slot.val := order1
-    have bit : o.mark = false := by
-      have staysE : stays o.choice = false := T.kept.symm.trans hold
-      rw [T.mark]
-      cases h : o.choice with
-      | none => rfl
-      | some c => cases c <;> rw [h] at staysE <;> first | rfl | cases staysE
-    rw [bit] at table
     have table' : packets y = StoreProof.specOf StoreProof.storeView ps' := by rw [yEq]
     have step' : StoreSpec.drop (packets x) a.payload.val false = .ok (packets y) := by
       rw [table', ← F.id, ← marking_false (packets x) a.payload.val]
@@ -434,7 +435,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     refine ⟨_, {
         rest := rest1, wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
-        whole := M.whole, net := M.net, spray := M.spray, calm := M.calm, records := fun n p => F.id ▸ heldY n p
+        whole := M.whole, net := M.net, paths := M.paths, calm := M.calm, records := fun n p => F.id ▸ heldY n p
         store := by rw [yEq]; exact inv'
         start := rfl
         row := ?_, batch := ⟨last, batch⟩
@@ -469,7 +470,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     · have queueE : { erase q with pfc := withPfc (erase q).pfc p' } = erase q' := by
         rw [shapeM]; simp only [erase, unrecorded_withPfc]
       have staysE : stays o.choice = false := T.kept.symm.trans hold
-      have gauged' : gauge p a e.descriptor lane (enteredOver x.image a.target (erase q).egress_link f e.descriptor.kind)
+      have gauged' : gauge p a e.descriptor lane (enteredOver x.image (HostArm.pathsOf fix.chosen e.descriptor.id) a.target (erase q).egress_link f e.descriptor.kind)
           (decides (SwitchArm.row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest (erase q) b'
             (seenIn x (q.queue.contents.map (·.val))).length e.descriptor a) = some (o.choice, (none, crossing), p') := gauged
       simp only [meteredArrival, queueR, busyR, wakeR, queues, byteR, control, T.byte,
