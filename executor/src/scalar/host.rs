@@ -117,7 +117,7 @@ fn enqueue(
 /// reads the packet's own store entry, which the caller writes afterwards.
 #[inline(always)]
 fn depart(
-    port: Port<'_>,
+    port: HostPort<'_>,
     node: NodeId,
     parent: Event,
     packet: &PacketDescriptor,

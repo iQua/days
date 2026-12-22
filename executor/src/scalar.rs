@@ -546,11 +546,11 @@ struct SourceView<'a> {
     sourced_packets: &'a mut u64,
     /// Egress pause state under host-link PFC, or `None`.
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
-    port: Port<'a>,
+    port: HostPort<'a>,
 }
 
 /// A host's transmit port: where a sourced packet waits, and the cursor of the events it causes.
-struct Port<'a> {
+struct HostPort<'a> {
     queue: &'a mut std::collections::VecDeque<PayloadId>,
     packets: &'a PacketStore<ResidentPacket>,
     in_service: Option<PayloadId>,
@@ -4336,7 +4336,7 @@ fn source_view<'a>(
         next_payload_seq: &mut state.next_payload_seq,
         sourced_packets: &mut state.sourced_packets,
         pfc: &mut state.pfc,
-        port: Port {
+        port: HostPort {
             queue: &mut state.queue,
             packets,
             in_service: state.in_service,
