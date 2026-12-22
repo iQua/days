@@ -441,6 +441,7 @@ results = [
   "DispatchProof.HostArm.selective_data_once",
   "DispatchProof.HostArm.selective_data_spec",
   "DispatchProof.HostArm.selective_feedback",
+  "DispatchProof.HostArm.tallied_feedback",
   "DispatchProof.HostArm.selective_feedback_once",
   "DispatchProof.HostArm.selective_ack_spec",
   "DispatchProof.HostArm.selective_nack_spec",
