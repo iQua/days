@@ -64,7 +64,7 @@ fn forwards(nodes: &[NodeDescriptor], id: NodeId) -> bool {
 
 /// Where step `step` of the route leads: the logical process that starts the next link, or the
 /// terminal.
-fn direct_target(
+pub(super) fn direct_target(
     links: &[LinkDescriptor],
     path: &[LinkId],
     step: usize,
