@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostArm
 import Proof.Dispatch.HpccTimeout
 import Proof.Dispatch.SelectiveTimeout
 import Proof.Dispatch.SwiftTimeout
@@ -30,8 +31,8 @@ abbrev Does (sentBits : SentBits) (flowOf : Raw → Nat) (qp : Qp) (x y : Rust) 
 /-- **The timeout arm**, from the handler's row theorem. -/
 theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {flowOf : Raw → Nat} {qp : Qp}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
-    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
@@ -41,7 +42,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
       ∃ blank, blank.val = [] ∧ Does sentBits flowOf qp x y node a blank out)
-    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews flowOf qp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -73,7 +74,7 @@ theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
   subst kindN place
   rw [slotted] at read
   exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner rfl kindA
-    (input read E.old) empty step stays
+    (input read E.old) empty step (run.still there) stays
 
 /-! ## The four transports together -/
 
@@ -139,14 +140,14 @@ inductive Ran (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (blank out : 
 
 /-- The same run, up to the shape of its host store. A borrow of a pair that is
     only read gives this. -/
-structure Alike (sentBits : SentBits) (x z : Rust) : Prop where
+structure SameRun (sentBits : SentBits) (x z : Rust) : Prop where
   rows : hosts sentBits z = hosts sentBits x
   stored : states z.hosts = states x.hosts
   rest : ∃ store, z = { x with hosts := store }
 
-theorem Alike.refl (x : Rust) : Alike sentBits x x := ⟨rfl, rfl, x.hosts, rfl⟩
+theorem SameRun.refl (x : Rust) : SameRun sentBits x x := ⟨rfl, rfl, x.hosts, rfl⟩
 
-theorem Alike.real {x z : Rust} (same : Alike sentBits x z) (real : Real (hostStorage sentBits) x) :
+theorem SameRun.real {x z : Rust} (same : SameRun sentBits x z) (real : Real (hostStorage sentBits) x) :
     Real (hostStorage sentBits) z := by
   obtain ⟨rows, _, store, rfl⟩ := same
   have all : ∀ k, (hostStorage sentBits).rows { x with hosts := store } k = (hostStorage sentBits).rows x k := by
@@ -160,14 +161,15 @@ theorem Alike.real {x z : Rust} (same : Alike sentBits x z) (real : Real (hostSt
   · exact real.idle p e stored gone k r (all k ▸ mem)
 
 /-- A call after such a borrow is a call of the first run. -/
-theorem Alike.does {flowOf : Raw → Nat} {qp : Qp} {x z y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (same : Alike sentBits x z) (run : Does sentBits flowOf qp z y node a blank out) :
+theorem SameRun.does {flowOf : Raw → Nat} {qp : Qp} {x z y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {blank out : Children} (same : SameRun sentBits x z) (run : Does sentBits flowOf qp z y node a blank out) :
     Does sentBits flowOf qp x y node a blank out := by
-  obtain ⟨rows, _, store, rfl⟩ := same
+  obtain ⟨rows, stored, store, rfl⟩ := same
   obtain ⟨R, N, ops, seq, E, step⟩ := run
   have rows' : (hostStorage sentBits).rows { x with hosts := store } .host = (hostStorage sentBits).rows x .host := rows
   exact ⟨R, N, ops, seq, ⟨rows' ▸ E.old, rows' ▸ E.own, E.switches, E.same, E.ids, E.start, E.sent,
-    E.stored, E.whole, E.single, E.timers⟩, step⟩
+    E.stored, E.whole, E.single, E.timers, E.net, E.choices,
+    fun n p => (E.records n p).trans (by simp only [HostArm.held, stored])⟩, step⟩
 
 /-- A step of one protocol is a step of the four. -/
 private theorem widen {flowOf : Raw → Nat} {qp : Qp} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
@@ -222,8 +224,9 @@ def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
 
 /-- **The timeouts of the four transports.** `routed` is the only premise about
     the code in front of the handlers. `TimeoutRoute.lean` proves it for the
-    shipped dispatcher. `names` says
-    that the stored tokens are the image's. -/
+    shipped dispatcher. `listed` says
+    that the image's packet table holds what the run fixed, so a stored token has
+    the image's flow. -/
 theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Type}
     {d : Driver A Rust Y} {marks : Mark}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -234,10 +237,9 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
       IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
       a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank z, blank.val = [] ∧ Alike sentBits x z ∧ Ran z y node a blank out)
-    (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
-      (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
+      ∃ blank z, blank.val = [] ∧ SameRun sentBits x z ∧ Ran z y node a blank out)
+    (listed : Listed image fix.identity)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -247,6 +249,6 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
   obtain ⟨blank, z, empty, same, ran⟩ := routed there live due real ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl⟩ := same; rfl
   exact ⟨blank, empty, same.does (ran.does (same.real real) owner fun e stored =>
-    (names there _ e (store ▸ stored)).symm)⟩
+    (listed.flow (run.known there _ _ (congrArg (Option.map _) (store ▸ stored)))).symm)⟩
 
 end DispatchProof.HostArm

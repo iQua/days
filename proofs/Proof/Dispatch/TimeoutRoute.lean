@@ -41,7 +41,7 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
     (flagged : x.has_selective_roce = false → ∀ s ∈ states x.hosts, s.roce_selective = none)
     (apart : HPCC = true → x.has_selective_roce = false)
     (run : scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY x node a
-      blank = ok (.Ok (), y, out)) : ∃ z, Alike sentBits x z ∧ Ran z y node a blank out := by
+      blank = ok (.Ok (), y, out)) : ∃ z, SameRun sentBits x z ∧ Ran z y node a blank out := by
   -- The branch that the token selects.
   have branch : ∀ {HPCC SELECTIVE : Bool}, Token HPCC e.descriptor.kind →
       scalar.host.timeout.TransitionState.host_retransmission_timeout HPCC SPRAY SELECTIVE x node a blank =
@@ -127,7 +127,7 @@ theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
 /-- **The arm of `HostRetransmissionTimeout` in runs without TCP and Swift.**
     It covers Go-back-N, selective repeat and HPCC, with and without spraying,
     PFC and credits. `tokens` says that no TCP timer is pending. -/
-theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
+theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A Y : Type}
     {d : Driver A Rust Y} {marks : Mark}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
@@ -141,15 +141,14 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
       ∀ h ∈ states x.hosts, h.roce_selective = none)
     (apart : HPCC = true → ∀ {x s}, reached x s → x.has_selective_roce = false)
-    (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
-      (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
+    (listed : Listed image fix.identity)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) names run
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed run
     buf held rest'
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, stored, token⟩ := tokens there live.1 due
@@ -183,15 +182,14 @@ theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Typ
         (e.descriptor.kind = .SwiftPacingTimer ∨ Token false e.descriptor.kind))
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
       ∀ h ∈ states x.hosts, h.roce_selective = none)
-    (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
-      (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
+    (listed : Listed image fix.identity)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) names run
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) listed run
     buf held rest'
   obtain ⟨e, stored, swift | token⟩ := tokens there live.1 due
   · obtain ⟨blank, empty, ran⟩ := swiftly stored swift ran
