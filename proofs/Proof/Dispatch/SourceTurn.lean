@@ -426,7 +426,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
     intro p inside; simpa using inside
   refine
     { old := by rw [table]; exact stateAt
-      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := ⟨rfl, rfl, by rw [table]; rfl⟩
+      states := by rw [table]; exact set', index := by rw [table]; rfl, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, by rw [table]; rfl⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := by rw [eqN], departed := by rw [eqN], records := by rw [eqN]
       sends := ⟨rows1 ++ rows2, _, batch_append batch1 batch2, wires, ?cursor, ?brings, ?own, ?one, ?fate⟩
       mine := ?mine
@@ -465,7 +465,8 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
   case wake =>
     rw [eqN]
     refine went.pending.trans ?_
-    cases emitted <;> simp [joining, own, SourceTick.view, SourceTick.idle]
+    rw [show ops = _ from rfl, List.any_append, waking_next, waking_ready]
+    cases emitted <;> simp [own, SourceTick.view, SourceTick.idle]
   case cursor =>
     rw [eqN]
     change port.next_origin_seq.val = _
@@ -577,7 +578,7 @@ theorem source_turn {source : scalar.TickSource} {x y : Rust} {node : image.Node
 
 /-- The tick keeps what the run says of the host's senders. -/
 theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw}
-    {own : Option image.PacketDescriptor} {b : Born} (does : SourceTicks d k free a own b) : Renewed k { k with state := b.state } := by
+    {own : Option image.PacketDescriptor} {b : Born} (does : SourceTicks d k free a own b) : Renewed k { k with state := b.state, segments := b.segments } := by
   obtain ⟨source, position, g, o, g', seq, total, _, at', steps, _, rfl⟩ := does
   obtain ⟨_, _, stepped⟩ := steps.stepped
   have fixed := stepped.fixed
@@ -590,7 +591,7 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
     cases stepped with
     | stale same => rw [same]; exact c
     | step _ _ _ keeps => exact keeps sel c
-  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ rfl rfl rfl (fun j g0 g1 there now tcp => ?_)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
@@ -613,10 +614,10 @@ theorem SourceTicks.renewed {d : image.PacketDescriptor} {k : Kept} {free : Bool
       obtain rfl := Option.some.inj ((List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1).symm.trans now)
       obtain ⟨t, is⟩ := tcp
       cases stepped with
-      | stale same => rw [same]; exact unsent
+      | stale same => rw [same]; exact .same
       | step _ _ _ _ untcp => exact absurd is (untcp t)
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
-      exact Option.some.inj (there.symm.trans now) ▸ unsent
+      exact Option.some.inj (there.symm.trans now) ▸ .same
 
 /-- **A timer whose flow has no sender here** leaves everything as it was. -/
 theorem quiet_turn {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : image.HostState}
@@ -629,7 +630,7 @@ theorem quiet_turn {x : Rust} {slot : Nat} {a : Raw} {before : Children} {h : im
   index := rfl
   other := ⟨rfl, rfl, rfl, rfl⟩
   tables := ⟨rfl, rfl⟩
-  calm := ⟨rfl, rfl, rfl⟩
+  calm := Calm.wrote ⟨rfl, rfl, rfl⟩ rfl
   erased := rfl
   flows := rfl
   line := rfl

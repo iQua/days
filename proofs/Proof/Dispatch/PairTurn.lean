@@ -279,7 +279,7 @@ theorem any_pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.R
       rw [(fresh d data).2.1, StoreSpec.Map.put, ite_eq_right]
       rintro rfl; exact old (by simp [data])
   refine
-    { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := ⟨rfl, rfl, congrArg Prod.snd indexed⟩
+    { old := stateAt, states := put, index := indexed, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩, calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd indexed⟩ rfl
       erased := rfl, flows := ?flows, line := ?line, wake := ?wake, busy := rfl, departed := rfl, records := records
       sends := ⟨events, last, batch, wires, cursor, ?brings, ?own, ?one, .same (kept _ ?token)⟩
       mine := fun d is => by cases is
@@ -320,7 +320,8 @@ theorem any_pair_turn {PAIR : U8} {HPCC : Bool} {found : Option roce_selective.R
       rfl
   case wake =>
     refine port'.2.trans ?_
-    cases step.data <;> simp [joining]
+    rw [show ops = _ from rfl, List.any_append, waking_timers, waking_ready]
+    cases step.data <;> simp [SourceTick.view, SourceTick.idle]
   case brings =>
     intro j later
     rw [List.filterMap_eq_nil_iff]
@@ -481,7 +482,7 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
     (alone : ∀ {i : stage_index.HostStageSlot} {position : Usize}, k.index = some i →
       stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
       ∀ {j g}, k.state.generators.val[j]? = some g → (g.flow = flow ↔ j = position.val))
-    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state } := by
+    (counted : ∀ g ∈ k.state.generators.val, Counted k.state.roce_selective g) : Renewed k { k with state := b.state, segments := b.segments } := by
   obtain ⟨found, position, g, count, step, g', seq, sourced, pfc, sel, ⟨i, index, first⟩, at', look, _, run, rfl⟩ := does
   have own : g.flow = flow := (alone index first at').mpr rfl
   obtain ⟨fixed, records, mine, others, plain⟩ := tick_keeps own look (counted g (List.mem_of_getElem? at')) run
@@ -489,7 +490,7 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
   have flow' := (ticked run).flow
   have away : ∀ {j other}, j ≠ position.val → k.state.generators.val[j]? = some other → other.flow ≠ g.flow :=
     fun ne there same => ne ((alone index first there).mp (same.trans own))
-  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp unsent => ?_)
+  refine .sends (fun j g0 there rests => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp => ?_)
   · by_cases here : j = position.val
     · subst here
       obtain rfl := Option.some.inj (at'.symm.trans there)
@@ -516,6 +517,6 @@ theorem PairTicks.renewed {HPCC : Bool} {flow : event.FlowId} {k : Kept} {free :
       obtain rfl := Option.some.inj (at'.symm.trans there)
       exact absurd tcp plain
     · rw [List.getElem?_set_ne (Ne.symm here)] at now
-      exact Option.some.inj (there.symm.trans now) ▸ unsent
+      exact Option.some.inj (there.symm.trans now) ▸ .same
 
 end DispatchProof.HostArm

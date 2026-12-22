@@ -49,10 +49,10 @@ theorem roce_data_once {sent : Sent}
   cases k with
   | switch => exact one.elim
   | host =>
-  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, j, ms, c, came, kind, _,
-    has, found, at', nodes, port, arrive, respond, carries, slot, starts, rfl, rfl⟩ := one
+  obtain ⟨p, h, rs, i, r, q, count, busy, arrival, answer, ready, record, total, next, sourced, wake, out, j, ms, c, _, came, kind, _,
+    has, found, at', nodes, port, arrive, respond, carries, slot, rfl, starts, rfl, rfl⟩ := one
   obtain ⟨p', h', rs', i', r', q', count', busy', arrival', answer', ready', record', total', next', sourced', wake', out',
-    j', ms', c', came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', slot', starts', rfl, rfl⟩ := two
+    j', ms', c', _, came', kind', _, has', found', at'', nodes', port', arrive', respond', carries', slot', rfl, starts', rfl, rfl⟩ := two
   obtain rfl := came.once came'
   obtain rfl : h = h' := by simpa using kind.symm.trans kind'
   obtain rfl := Option.some.inj (has.symm.trans has')
@@ -67,16 +67,17 @@ theorem roce_data_once {sent : Sent}
   simp only [ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at same
   obtain ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩ := same
   obtain rfl := Option.some.inj (slot.symm.trans slot')
-  obtain ⟨rfl, rfl⟩ := starts.once starts'
   cases answer with
   | none =>
     obtain rfl : out = none := carries
     obtain rfl : out' = none := carries'
+    obtain ⟨rfl, rfl⟩ := starts.once starts'
     exact ⟨rfl, rfl⟩
   | some answer =>
     obtain ⟨m, made, rfl⟩ := carries
     obtain ⟨m', made', rfl⟩ := carries'
     obtain rfl : m = m' := by simpa using made.symm.trans made'
+    obtain ⟨rfl, rfl⟩ := starts.once starts'
     exact ⟨rfl, rfl⟩
 
 /-- **The step at a DCQCN receiver is the one of the notification point** in the DCQCN

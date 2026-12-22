@@ -193,12 +193,12 @@ theorem armed_lookup {sel : Option roce_selective.HostSelectiveRoceState} {g : i
 /-- **Feedback that writes one sender releases no other timer.** -/
 theorem none_released {image : SimulationImage (family (Role Kept))} (armed : image.armedTimers = armedTimers)
     {node : NodeDescriptor} {st st' : RoleState (family (Role Kept)) node.kind} {flow : Nat}
-    (same : besides flow (armedAt st') = besides flow (armedAt st)) :
+    (same : (besides flow (armedAt st')).Perm (besides flow (armedAt st))) :
     releasedTcpTimersMatch image node st st' flow [] = true := by
   unfold releasedTcpTimersMatch
   rw [armed]
-  have : (armedTimers node st').filter (fun entry => entry.1 != flow) =
-    (armedTimers node st).filter fun entry => entry.1 != flow := same
+  have : ((armedTimers node st').filter fun entry => entry.1 != flow).Perm
+    ((armedTimers node st).filter fun entry => entry.1 != flow) := same
   simp [this]
 
 end DispatchProof.HostArm

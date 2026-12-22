@@ -48,7 +48,7 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
     ∃ (packet : RustTime.image.PacketDescriptor) (header : hpcc.HpccDataHeader)
       (rs : Slice RustTime.image.RoceReceiverState) (position : Usize) (receiver r' : RustTime.image.RoceReceiverState)
       (count : U64) (busy : Option event.PayloadId) (step : scalar.hpcc.ReceiverStep) (total next sourced : U64)
-      (wake : Bool) (hops : Hops) (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board),
+      (wake : Bool) (hops : Hops) (i : stage_index.HostStageSlot) (ms : List Begun) (c : Board) (first : Plan Kept),
       Brings sent a packet ∧ packet.kind = .HpccData header ∧ st.roce_receivers = some rs ∧
       scalar.flow_position image.RoceReceiverState.Insts.Days_executorScalarOfFlow rs packet.flow = ok (some position) ∧
       rs.val[position.val]? = some receiver ∧ count.val = input.privateState.rest.net.nodes.val.length ∧
@@ -56,12 +56,12 @@ def hpccDataReplies (sent : Sent) (carried : Carried) : Replies (Role Kept)
       scalar.hpcc.receive_data a.target count receiver packet header a.key.time_ns st.received_packets st.next_payload_seq
         st.sourced_packets busy.isNone input.privateState.wake = ok (.Ok step, r', total, next, sourced, wake) ∧
       carried a.payload.val a.target.val = some hops ∧ input.privateState.rest.index = some i ∧
-      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
-        (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance)
-        (boardOf { st with next_payload_seq := next } i noCauses) ms c ∧
-      plan = withStarts (settles input a { st with
+      first = settles input a { st with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
-        sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops)) i c ms ∧ timer = none
+        sourced_packets := sourced } wake (step.feedback.map (·, step.ready)) false (some hops) ∧
+      Arrived input.privateState.rest.net a.target a.key.time_ns st.roce_selective packet.flow
+        (.Segment header.psn (core.convert.num.FromU64U32.from header.payload_bytes) step.advance) (boardAfter input first i) ms c ∧
+      plan = withStarts first i c ms ∧ timer = none
 
 /-- The packet of the event is HPCC data. -/
 def HpccData (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
@@ -307,7 +307,7 @@ theorem hpcc_data
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY))
     (separate : Edges.Separate net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (begin' : Starting image net course fix.identity reached)
+    (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, hpccDataReplies fix.content fix.carried .host input a plan timer →
       replies .host input a plan timer)
@@ -361,7 +361,7 @@ theorem hpcc_data
       rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size])]
   have pfc' : Moves t.pfc pfc a.payload.val ((step.feedback.map (·, step.ready)).map (·.1.id.val)) (some hops) := by
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
-  refine received (SPRAY := SPRAY) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
+  refine received (SPRAY := SPRAY) (by simp) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T sent act empty other target here named
     ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' ?_
   · cases answer : step.feedback with
@@ -387,15 +387,16 @@ theorem hpcc_data
         (flow.trans (called.symm.trans flow'.symm)) ((Sizes.hpcc_answer receive answer).trans size'.symm)]
       exact roce_row mem
     · exact Option.some.inj ((Edges.hpcc_reply data receive answer).symm.trans is)
-  · intro s' ms c eq arrived input
-    refine includes ⟨e.descriptor, header, rs, position, receiver, r', count, t.in_service, step, total, next, sourced, wake,
-      hops, i, ms, c, (brought run there live.1 call stored).1, data, has, found, at', nodes, rfl, receive, carried, slot, arrived, ?_,
-      rfl⟩
+  · intro s' ms c eq input first arrived
     have state : erase s' = { erase t with
         roce_receivers := some (rs.set position r'), received_packets := total, next_payload_seq := next
         sourced_packets := sourced, stages := keptStages stages } := by
       rw [eq]; simp only [erase, s₁, plain]
-    rw [state, eq]; rfl
+    refine includes ⟨e.descriptor, header, rs, position, receiver, r', count, t.in_service, step, total, next, sourced, wake,
+      hops, i, ms, c, _, (brought run there live.1 call stored).1, data, has, found, at', nodes, rfl, receive, carried, slot, rfl, ?_, ?_,
+      rfl⟩
+    · simp only [first, input] at arrived; rw [state, eq] at arrived; exact arrived
+    · simp only [first]; rw [state, eq]; rfl
 
 end
 

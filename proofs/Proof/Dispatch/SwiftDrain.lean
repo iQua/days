@@ -72,7 +72,7 @@ theorem on_drain_fixed {r : image.SwiftReceiverState} {stop now : U64} :
 
 /-- **The tick keeps what the run says of the host.** -/
 theorem DrainTicks.renewed {flow : event.FlowId} {k : Kept} {a : Raw} {b : Born} (does : DrainTicks flow k a b) :
-    Renewed k { k with state := b.state } := by
+    Renewed k { k with state := b.state, segments := b.segments } := by
   obtain ⟨rs, position, r, r', due, has, _, at', _, step, rfl⟩ := does
   have fixed : swiftFixed r' = swiftFixed r := on_drain_fixed _ step
   have flow : r'.flow = r.flow := congrArg (·.1) fixed
@@ -236,7 +236,7 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
     rs, position, r, r', due, has, found, at', token, step, rfl⟩
   exact
     { old := stateAt, states := put, index := kept, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
-      calm := ⟨rfl, rfl, congrArg Prod.snd kept⟩, erased := rfl, flows := rfl, line := rfl, wake := by simp [joining, hN]
+      calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd kept⟩ rfl, erased := rfl, flows := rfl, line := rfl, wake := by cases due <;> simp [drainOps, waking, hN]
       busy := rfl, departed := rfl, records := rfl
       sends := ⟨rows, last, batch, wires, cursor, fun j later => by
           rw [List.filterMap_eq_nil_iff]

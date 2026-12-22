@@ -102,7 +102,7 @@ private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustT
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 

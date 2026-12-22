@@ -40,11 +40,11 @@ inductive Paced (HPCC : Bool) (image : SimulationImage (family (Role Kept))) (ti
   | compute {u b mark position} (carries : Deferred (image.packetIdentity a.payload.val).kind)
       (known : timed a.payload.val = some u) (data : u.2.kind = .Data)
       (mine : st.privateState.rest.owned u.2.flow (some (.Compute, position)))
-      (does : StageTicks false u.2.flow st.privateState.rest a b mark) : Paced HPCC image timed st a none b mark
+      (does : StageTicks false u.2.flow st.privateState.rest (portIn st) a b mark) : Paced HPCC image timed st a none b mark
   /-- The end of the lead of a stage message. -/
   | message {u b mark} (carries : Deferred (image.packetIdentity a.payload.val).kind)
       (known : timed a.payload.val = some u) (notice : u.2.kind = .StageNotify)
-      (does : StageTicks true u.2.flow st.privateState.rest a b mark) : Paced HPCC image timed st a none b mark
+      (does : StageTicks true u.2.flow st.privateState.rest (portIn st) a b mark) : Paced HPCC image timed st a none b mark
 
 /-- A source's tick is no compute interval. -/
 theorem SourceTicks.steady {d : RustTime.image.PacketDescriptor} {k : Kept} {free : Bool} {a : Raw}
@@ -276,15 +276,12 @@ private theorem at_slot {P} {x : Rust} (each : Each P x) {slot : Nat} {s : RustT
     (host : (states x.hosts)[slot]? = some s) : P s.generators.val
       ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s, s.stages.val,
         (indices x.hosts)[slot]?.map fun i => i.index.stage_views,
-        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow⟩ :=
+        (indices x.hosts)[slot]?.map fun i => i.index.receivers_by_flow, s.next_payload_seq.val⟩ :=
   each.at' (slot := slot) (by unfold senders; rw [List.getElem?_map, host]; rfl)
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl)
 
-/-- **Who runs a stage**, as the validator checks it in the image: no TCP sender, and a constant
-    source for a compute stage. -/
+/-- **Who runs a compute stage**, as the validator checks it in the image: a constant source. -/
 structure Staffed (net : RustTime.image.SimulationImage) : Prop where
-  plain : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r t}, h.generators.val[p]? = some g →
-    h.stages.val[p]? = some (some r) → g.kind ≠ .Tcp t
   constant : ∀ h ∈ net.host_states.val, ∀ {p : Nat} {g : RustTime.image.FlowGeneratorState} {r w}, h.generators.val[p]? = some g →
     h.stages.val[p]? = some (some r) → r.role = .Compute w → ∃ c, g.kind = .Constant c
 
@@ -319,16 +316,6 @@ theorem Still.staged {net : RustTime.image.SimulationImage} {x : Rust} (still : 
   exact ⟨h0, List.mem_of_getElem? first, g0, r0, there, there', one, Option.some.inj two⟩
 
 /-- No call changes the kind of a sender or the role of a stage. -/
-theorem Staffed.plain_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
-    {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
-    {r : RustTime.image.CollectiveStage} {t} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r)) :
-    g.kind ≠ .Tcp t := by
-  intro kind
-  obtain ⟨h0, first, g0, r0, at', stage', fixed, _⟩ := still.staged host sender stage
-  have fixed := congrArg Prod.snd fixed
-  simp only [fixedOf, kind] at fixed
-  split at fixed <;> first | cases fixed | rename_i kind'; exact staffed.plain h0 first at' stage' kind'
-
 theorem Staffed.constant_here {net : RustTime.image.SimulationImage} {x : Rust} (staffed : Staffed net) (still : Still net x)
     {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {p : Nat} {g : RustTime.image.FlowGeneratorState}
     {r : RustTime.image.CollectiveStage} {w} (sender : h.generators.val[p]? = some g) (stage : h.stages.val[p]? = some (some r))
@@ -404,14 +391,14 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
-    (single : Edges.Single net) (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
+    (lone : OneSender net) (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
     (run : InRun d image (reads false net fits payloads) course fix .HostPacingTimer
       (Queues image (Paces HPCC image fix.timed)) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Queues image (Paces HPCC image fix.timed)) fix.marks .HostPacingTimer := by
-  refine turn_arm (SPRAY := false) owned ids oracle distinct listed nodes starts ?_ filled sized run buf held rest'
+  refine turn_arm (SPRAY := false) owned ids oracle distinct listed nodes lone starts ?_ filled sized run buf held rest'
   intro x y s n a old out h there called kindA real owner stateAt older apart news
   obtain ⟨blank, empty, ran⟩ := routes called.ran
   obtain ⟨t, table⟩ := tabled there
@@ -451,12 +438,13 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     obtain rfl := Option.some.inj (stored'.symm.trans stored)
     split at is <;> cases is
     rfl
+  have single := OneSender.single lone
   -- The two ticks of a stage.
   have staged : ∀ message, (message = true → e.descriptor.kind = .StageNotify) → Deferred (kindOf e.descriptor.kind) →
       StageHandler false message x n a e.descriptor.flow blank y out →
       ∃ h' b mark, (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧ Turn false x y n.state_slot.val a h h' none b blank out mark
           (fun p => (image.packetIdentity p).kind = .rocePacingTimer) (TickLeaves image course a) ∧
-        StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest a b mark ∧
+        StageTicks message e.descriptor.flow (rowOf sentBits x n.state_slot.val h).rest (portIn (hostOf sentBits x n.state_slot.val h)) a b mark ∧
         Renewed (rowOf sentBits x n.state_slot.val h).rest (takes (hostOf sentBits x n.state_slot.val h) a none b mark).rest := by
     intro message leads' deferred handled
     have inside := List.mem_of_getElem? stateAt
@@ -466,28 +454,33 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
       cases message with
       | false => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, E, _⟩ := compute_ticked real.whole real.store handled; exact ⟨_, E.slot⟩
       | true => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, E, _⟩ := notify_ticked real.whole handled; exact ⟨_, E.slot⟩
-    have sound : Sound (boardOf h i noCauses) :=
-      { keyed := keyed_none
+    have supplied : Supplied x n.id h i noCauses :=
+      { whole := real.whole, store := real.store, low := owner ▸ low, sorted := still.sent.order, older := owner ▸ older
+        counted := counted, unreleased := at_slot still.unreleased stateAt, sound := {
+        keyed := keyed_none
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
-        sole := fun one two flow => alone there stateAt one two flow
-        plain := fun one two => staffed.plain_here still inside one two }
-    obtain ⟨z, op, c, ms, last, T⟩ := stage_ticked real.whole real.store owner stateAt index sound
+        sole := fun one two flow => alone there stateAt one two flow } }
+    obtain ⟨apart', booked⟩ := apart books
+    obtain ⟨z, op, c, ms, q, last, T⟩ := stage_ticked supplied owner apart' stateAt index (.inl rfl)
       (fun one two role => staffed.constant_here still inside one two role) handled
     have numbered := T.numbered owner low
-    obtain ⟨apart', booked⟩ := apart books
+    have entered := T.stored.entered.perm (made_perm ms)
     have meets : ∀ q ∈ ms.filterMap Begun.packet, Edges.Fits net (factsOf q) := fun q new =>
       start_fits timers still stateAt (T.begets q new)
-    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ ?_,
-      T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
-    · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.filterMap Begun.packet).map (·.id.val) by simpa [Born.ids] using inside)
-      obtain rfl := Option.some.inj ((T.stored.fresh q new).2.symm.trans now)
-      exact meets q new
+    refine ⟨_, _, _, fun p inside f now => ?_, stage_turn (SPRAY := false) (sentBits := sentBits) T owner low older apart' booked stored deferred ?_ (.inl rfl) ?_,
+      by rw [show portIn (hostOf sentBits x n.state_slot.val h) = _ from port_in]; exact T.does index rfl rfl rfl rfl rfl, T.renewed rfl⟩
+    · obtain ⟨q, new, rfl⟩ := List.mem_map.mp (show p ∈ (ms.flatMap Begun.burst ++ ms.filterMap Begun.packet).map (·.id.val) by
+        rw [List.map_append]; exact inside)
+      obtain rfl := Option.some.inj ((entered.fresh q new).2.symm.trans now)
+      rcases List.mem_append.mp new with new | new
+      · exact T.begins.windows_fit still single stateAt (fun _ g at' idle => ⟨g, at', rfl, idle⟩) rfl q new
+      · exact meets q new
     · rintro t ⟨g, sender, is⟩
       have bare := steady.here still inside sender is
       refine ⟨bare, fun eq => not_deferred bare (by rw [eq, named]; exact deferred), fun isNew => ?_⟩
       obtain ⟨p, new, eq⟩ := List.mem_map.mp isNew
       obtain ⟨home, above, _, which, _⟩ := numbered p new
-      have fixed := listed.packet (news home above (T.stored.fresh p new).2 (meets p new))
+      have fixed := listed.packet (news home above (entered.fresh p (List.mem_append_right _ new)).2 (meets p new))
       rw [eq] at fixed
       refine not_deferred bare (fixed ▸ ?_)
       change Deferred (kindOf p.kind)
@@ -551,7 +544,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC : Bool} 
     · obtain ⟨rfl, rfl⟩ := run'
       refine ⟨h, none, _, none, empty, (by simp [Born.ids]), (quiet_turn real stateAt).stays, ⟨none, _, none, .alone deferred known (by rw [desc]; exact kind) (by rw [desc]; exact own), rfl⟩, ?_⟩
       exact .sends (fun _ g at' rests => ⟨g, at', rfl, rests⟩) id rfl rfl rfl rfl
-        fun _ _ _ there now _ unsent => Option.some.inj (there.symm.trans now) ▸ unsent
+        .same
     · by_cases computes : source = .Compute
       · subst computes
         obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'

@@ -180,6 +180,11 @@ theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.
 theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
   look [HostArm.Unreleased]
 
+/-- One host has a TCP sender with a scheduled packet. -/
+theorem issued : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val,
+    HostArm.IdsIssued compiled.nodes.val.length s.next_payload_seq.val g := by
+  unfold HostArm.IdsIssued; look []
+
 theorem marking : Marking compiled := by constructor <;> look [kindOf]
 
 theorem full : ∀ q ∈ compiled.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by look []
@@ -203,9 +208,6 @@ theorem apart : compiled.host_states.val.any (·.roce_selective.isSome) = false 
 theorem ticks (HPCC : Bool) : ∀ d ∈ compiled.initial_packets.val, kindOf d.kind = .rocePacingTimer →
     HostArm.Token HPCC d.kind := by
   look [kindOf, HostArm.Token]
-
-theorem tcpless : ∀ h ∈ compiled.host_states.val, ∀ {k : Nat} {g : image.FlowGeneratorState} {r t}, h.generators.val[k]? = some g →
-    h.stages.val[k]? = some (some r) → g.kind ≠ .Tcp t := by look []
 
 /-! ## Paths -/
 
@@ -473,6 +475,7 @@ theorem approved (HPCC : Bool) : Approved HPCC compiled where
   asked := asked
   heard := heard
   unreleased := unreleased
+  issued := issued
   marks := marking
   full := full
   few := few
@@ -489,7 +492,6 @@ theorem approved (HPCC : Bool) : Approved HPCC compiled where
   unsprayed := rfl
   ticks := ticks _
   apart := fun _ => apart
-  tcpless := tcpless
 
 /-- **The premises of `first_run` about the image hold together** for an image of the compiler. `marked`
     is the choice of the notified flows; this image has none. HPCC is off, because the image has no HPCC state. -/

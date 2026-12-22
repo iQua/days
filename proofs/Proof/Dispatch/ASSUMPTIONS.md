@@ -6,7 +6,8 @@ the requested cut, under the contracts below. The public statement
 [ExecutionSpec.lean](ExecutionSpec.lean) covers the callback batches
 and the ordered pending suffix. [Complete.lean](Complete.lean) binds all
 nine handler bodies for a run without spraying and Swift
-(`first_run`). HPCC may be on or off. `Owed` lists what this theorem still takes as a premise.
+(`first_run`). HPCC may be on or off, and the stages of a collective may use any
+of the transports, TCP included. All nine bodies are proved for these runs.
 
 ## What the proof constructs
 
@@ -417,6 +418,13 @@ nine handler bodies for a run without spraying and Swift
      that is plain data or a stage notice (`validate_events`,
      `validate_generators`). For these packets the field is the return of
      `validate.senders.compute_token` or `validate.senders.stage_notice`.
+   - `issued`: the host issued the ids that its TCP senders hold
+     (`HostArm.IdsIssued`). A scheduled TCP sender has a packet id below the
+     counter of its host (`validate_scheduled_payload_sequence`). An active timer
+     has the id of an attempt below the counter, and so has the last attempt of a
+     sender with data in flight (`validate_blocked_tcp_timer`). A sender with an
+     active timer is not scheduled (`validate.tcp.status`). The arms keep these
+     facts in the run (`Still.issued`).
 
    **One run, ready for its arms.** `Launch.setting` ([Setup.lean](Setup.lean))
    is the `Setting` of a real run, and `Passed.whole` proves `Whole` for it:
@@ -497,8 +505,7 @@ nine handler bodies for a run without spraying and Swift
    `FlowIndex::notify_lane` is not extracted. `validate.channel.notify_lanes`
    is, and with it `Launch.ways` proves the way of each notice. `made`, an
    argument, says that a notice made in the run belongs to a stage of a
-   collective. `Staging.staffed` has the premise `tcpless`: no stage has a TCP
-   sender. The validator accepts such stages, so this limits the runs.
+   collective.
 
    **Three conditions on the image that the validator does not check.** Each
    needs an image that was edited by hand. The counts are for the 164
@@ -1120,16 +1127,17 @@ nine handler bodies for a run without spraying and Swift
        ([StageAnswer.lean](StageAnswer.lean)) puts them after any arrival
        that queues at most one answer (`withStarts`).
      - *Premise* `Starting`: the facts `nodes`, `small`, `Tokens`,
-       `OneSender` and `starts` as for stage messages, and `plain`: no TCP
-       sender of the image is a stage.
+       `OneSender` and `starts` as for stage messages. With spraying also `lane`:
+       no TCP sender is a stage. `pinned`: the image names the token of each queue
+       pair (`Passed.pinned`). `opening` comes from the run (`InRun.opening`): the
+       LPs issued the ids that the image names. So the id of a new segment is not
+       the token of a timer.
 
    Runs with Swift are outside `Routes` for pause frames and credit
    returns: their dispatcher calls `host_swift_resume_pfc` or
    `host_swift_resume_credit` after this handler.
 
-   **Not proved yet:** a stage message at a host with a TCP stage, and TCP data or
-   acknowledgments at a host with stages (`TcpUnstaged`). So `HandlesAt` does not hold yet
-   for the arm. The premises are
+   With spraying, TCP stages are not proved yet (`Starting.lane`). The premises are
    `Routes`, `InRun`, `Listed`, and:
 
    - `Fits` ([HostCase.lean](HostCase.lean)): facts that `InRun` does
@@ -1448,22 +1456,21 @@ nine handler bodies for a run without spraying and Swift
    model, the `Execution` with the bodies of the nine arms, and `Lawful` for them, so
    F1 to F5 hold for this run. The flag `HPCC` of the driver may be on or off. So the
    theorem covers all transports except Swift, the five disciplines, PFC and
-   credits. Its premises are:
+   credits. The stages of a collective may use any of these transports. Its premises are:
    - *The validator:* `Approved` (with `Passed`), `Linking`, `Staging`, the walks of the
      routes (`Walks`) and their use (`Used`). Some parts of the validator
      are extracted, and the entries above name the parts that are not.
      Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
      selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
      run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-   - *The limits:* no Swift and no spraying, and no stage with a TCP sender
-     (`tcpless`), and no TCP packet at a host with a stage (`unstaged` in `Owed`).
+   - *The limits:* no Swift and no spraying. The theorem says nothing about a driver
+     that returns an error, and it does not say that the driver returns.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.
      `Driven.ops` says that the driver uses the shipped dispatcher, with the flags of
      the run. That the driver takes the flag from `image_has_hpcc` is reviewed, not proved.
-   - *What the arms still owe* (`Owed`): no host that a TCP packet reaches has a
-     stage (`unstaged`).
 
-   No theorem says yet that a concrete image meets all premises together.
+   [ImageWitness.lean](ImageWitness.lean) proves the premises about the image
+   together for one image. No theorem says yet that a concrete run meets all premises.
 
    **The nine arms of one run**, in [Assembly.lean](Assembly.lean). `assembled`
    takes what each arm proves (`Proves`) and gives the `Execution` of the
@@ -1501,9 +1508,7 @@ nine handler bodies for a run without spraying and Swift
      that a stage message has a channel of its own (`ways`) and that the timer of a
      compute stage has 0 bytes (`timers`; `Staging.timers` gives it from the
      validator's check).
-   - *Stages:* `Open.staffed` says that no stage has a TCP sender, a limit of
-     the present arms, and that a compute stage has a constant source. TCP packets
-     may arrive only at a host without stages (`Remote.unstaged`).
+   - *Stages:* `Open.staffed` says that a compute stage has a constant source.
    - *The model image and the run:* `Listed`, and that the marks of the
      events are those of the log. The marks can be read from the log,
      because the log is the same for any marks (`logged`). The packets of the

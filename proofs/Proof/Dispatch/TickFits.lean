@@ -1,4 +1,5 @@
 import Proof.Dispatch.PairTurn
+import Proof.Dispatch.SelectiveFeedback
 import Proof.Dispatch.SourceTurn
 import Proof.Selective.Ring
 
@@ -114,19 +115,6 @@ theorem ordinal_inside {r : image.RoceGenerator} {s : roce_selective.RoceSelecti
     split at run
     · rename_i below; cases same run; exact UScalar.lt_equiv .. |>.mp below
     · cases same run
-
-/-- A packet of the flow starts before its end. -/
-theorem ordinal_starts {mtu total n : U64} (run : roce_selective.total_packets mtu total = ok n) {ord : Nat}
-    (inside : ord < n.val) : ord * mtu.val < total.val := by
-  unfold roce_selective.total_packets core.num.U64.div_ceil UScalar.div_ceil at run
-  split at run
-  · simp at run
-  · rename_i some'
-    rw [← same run] at inside
-    simp only [UScalar.ofNatCore_val_eq] at inside
-    by_contra past
-    refine absurd ((ceilDiv_le_iff_le_mul (Nat.pos_of_ne_zero some')).mpr ?_) (Nat.not_le.mpr inside)
-    rw [Nat.mul_comm]; exact Nat.not_lt.mp past
 
 /-! ## The tick of a queue pair -/
 

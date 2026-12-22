@@ -297,6 +297,8 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
       reads.chosen z p ≠ none
   still : reads.still x
   stored : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p
+  /-- The LPs issued the ids that the image names. -/
+  opening : ∀ p ∈ initialPayloadIds image, Below image reads.counter s p
   /-- A stored packet is one of the image, or it fits. -/
   fits : ∀ p t, reads.identity x p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t
   known : ∀ p t, reads.identity x p = some t → first reads.identity x₀ log p = some t
@@ -640,7 +642,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · exact absurd (moves.known.flying b old came) new'
     · exact absurd same.symm ((stage.booked.unused _ call.least.1 tick).2 b old came)
   refine ⟨⟨done ++ [⟨q, mid, y, a, out⟩], rest, after', y', out, requests, last, final, by simp [split], tail,
-    model, memory, ?_, ?_, ?_, ?_, ?_⟩, stores.still, stored, fits, known, ?_,
+    model, memory, ?_, ?_, ?_, ?_, ?_⟩, stores.still, stored, fun p mem => issued p (stage.opening p mem), fits, known, ?_,
     fun e mem => keeps _ (stage.initial e mem), booked,
     ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro visit mem e inside
@@ -846,12 +848,12 @@ theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
   have path : reads.chosen (clear x) = reads.chosen x := funext path
   have record : reads.record (clear x) = reads.record x := funext fun m => funext (record m)
   have content : reads.content (clear x) = reads.content x := funext content
-  constructor <;> rintro ⟨here, fixed, stored, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid, arrived, early⟩
+  constructor <;> rintro ⟨here, fixed, stored, opening, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid, arrived, early⟩
   · rw [twice, same, path] at here
-    exact ⟨here, still.mp fixed, same ▸ stored, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
+    exact ⟨here, still.mp fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
       fun p on => early p ((noted p).mpr on)⟩
-  · refine ⟨?_, still.mpr fixed, same ▸ stored, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
+  · refine ⟨?_, still.mpr fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
       fun p on => early p ((noted p).mp on)⟩
     rw [twice, same, path]; exact here
@@ -863,6 +865,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     (init : InitialMachine image s) (rep : Represents c image q s)
     (same : events.map (project c.marks) = image.initialEvents)
     (below : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p)
+    (opening : ∀ p ∈ initialPayloadIds image, Below image reads.counter s p)
     (gone : ∀ e ∈ events, Gone image reads.counter course s (wire e false)) (still : reads.still x)
     (booked : Booked image reads.counter s) (given : ∀ p t, reads.identity x p = some t → reads.given t)
     (waits : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue,
@@ -884,7 +887,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     rw [init.1, canonicalizeEvents] at mem; simpa using (mem_insertEvents_iff ..).mp mem
   refine ⟨⟨[], log, q, y₀, old₀, ts, last, final, rfl, ?_, rep, memory, by simp, by simpa using below,
     by simpa using gone, by simp +contextual,
-      fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, still, below,
+      fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, still, below, opening,
     fun p t held => .inl ⟨held, given p t held⟩,
     known, fun p w held => by simp [first, held], ?_, booked, fun m mem p queued => ?_, ?_,
     ?_, ?_, fun b mem => begins b (initial b mem), fun _ _ loaded _ _ => loaded, fun m declared p some' =>
@@ -952,6 +955,8 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
     FeedbackTimerEffect image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r →
     TimerUpdateValid image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r s.pending
   still : ∀ {x s}, reached x s → reads.still x
+  /-- The LPs issued the ids that the image names. -/
+  opening : ∀ {x s}, reached x s → ∀ p ∈ initialPayloadIds image, Below image reads.counter s p
   /-- The data packet of a pending pacing timer is unused. -/
   booked : ∀ {x s}, reached x s → Booked image reads.counter s
   fits : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → reads.given t ∨ reads.fits t
@@ -1051,6 +1056,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     rw [← marks] at call request update ⊢
     exact stage.released reuse nodes stop protocol.laws.ids call pushed request update
   still stage := stage.still
+  opening stage := stage.opening
   booked stage := stage.booked
   fits stage p t held := (stage.fits p t held).imp_left (·.2)
   waits stage m declared p waits := by

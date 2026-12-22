@@ -715,7 +715,7 @@ theorem swift_data_arrival
     | some t =>
       rw [due] at drain
       obtain ⟨_, _, _, eq, _⟩ := emit_took F.whole own drain
-      exact eq.symm
+      exact eq.1.symm
   refine receiving (SPRAY := false) (mark := none) listed returns run owned sync wf live mem owner rfl role ran F
     (fun _ _ => by simp only [packets, packets1]) sends target (own ▸ here)
     (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩) (hops := none)

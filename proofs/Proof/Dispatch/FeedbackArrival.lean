@@ -404,8 +404,8 @@ private theorem rated_sizes {b : Bool} {r rg : image.RateGenerator} {emitted v :
 /-- A TCP sender takes no congestion notification. -/
 theorem feedback_waits {a : Raw} {node : event.NodeId} {flow : event.FlowId} {g g' : image.FlowGeneratorState}
     {trace : Option dcqcn.DcqcnTransitionRecord}
-    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g' := by
-  intro t kind _
+    (run : scalar.dcqcn.feedback a node flow g = ok (.Ok trace, g')) : ∀ {nodes next next'} t, g.kind = .Tcp t → TcpKept nodes next next' g g' := by
+  intro _ _ _ t kind
   unfold scalar.dcqcn.feedback at run
   obtain ⟨o, _, run⟩ := bound run
   obtain ⟨r, _, run⟩ := bound run
@@ -613,7 +613,7 @@ theorem plain_feedback
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ unsent => unsent)) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
     · rw [armed_row]
