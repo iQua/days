@@ -14,6 +14,8 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Alarm
 
+variable {sentBits : SentBits}
+
 /-- The timer of the pair is armed for this event. -/
 def SwiftDue (q : image.SwiftGenerator) (g : image.FlowGeneratorState) (a : Raw) : Prop :=
   swift.live_timeout q g.bytes_emitted a.key.time_ns = ok true ∧ q.pacing_timer_payload = a.payload
@@ -82,10 +84,10 @@ private theorem stepped {node : event.NodeId} {a : Raw} {flow : event.FlowId} {s
 
 /-- **`host_swift_timeout` on the shipped code.** -/
 theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (real : Real (storage hosts) x) (owner : node.id = a.target)
+    {blank out : Children} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (known : ∀ e, packets x a.payload.val = some e → e.descriptor.flow.val = flowOf a)
     (run : scalar.host.timeout.TransitionState.host_swift_timeout x node a blank = ok (.Ok (), y, out)) :
-    ∃ R N ops seq, Rung x y node.state_slot.val a R N ops seq blank out ∧
+    ∃ R N ops seq, Rung sentBits x y node.state_slot.val a R N ops seq blank out ∧
       Renews flowOf swiftQp .host R.rest a N.rest ops := by
   unfold scalar.host.timeout.TransitionState.host_swift_timeout at run
   obtain ⟨⟨r, x1, record, out1⟩, expire, run⟩ := bound run
@@ -132,12 +134,12 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
   simp only at expire
   have step : ∀ {out rest ops}, swiftQp x.image e.descriptor.flow (unrecorded s.pfc) s.roce_selective position g a out →
       (match out with
-        | none => rest = (lender x node.state_slot.val s).rest ∧ ops = []
+        | none => rest = (lender sentBits x node.state_slot.val s).rest ∧ ops = []
         | some new => ops = Alarm.timers new.tick new.deadline ∧
-          rest = { (lender x node.state_slot.val s).rest with state := { erase s with
+          rest = { (lender sentBits x node.state_slot.val s).rest with state := { erase s with
             generators := s.generators.set position new.generator, pfc := new.pfc
             roce_selective := new.selective } }) →
-      Renews flowOf swiftQp .host (lender x node.state_slot.val s).rest a rest ops := by
+      Renews flowOf swiftQp .host (lender sentBits x node.state_slot.val s).rest a rest ops := by
     intro out rest ops step result
     refine ⟨e.descriptor.flow, position, i, g, out, known e stored, L.index, L.first, L.generator, step, ?_⟩
     cases out with
@@ -150,7 +152,7 @@ theorem swift_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescrip
     obtain ⟨live, due, expire⟩ := bound expire
     have quiet : ¬SwiftDue q g a → x1 = back (.Ok (some (position, SourceTick.view s g x.packets))) →
         out = blank → ∃ R N ops seq,
-          Rung x { x1 with mechanism_transitions := transitions } node.state_slot.val a R N ops seq blank out ∧
+          Rung sentBits x { x1 with mechanism_transitions := transitions } node.state_slot.val a R N ops seq blank out ∧
           Renews flowOf swiftQp .host R.rest a N.rest ops := by
       rintro stale rfl rfl
       exact ⟨_, _, _, _, (L.stale real).logged, step (out := none) ⟨q, kind, stale⟩ ⟨rfl, rfl⟩⟩

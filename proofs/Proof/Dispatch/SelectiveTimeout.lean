@@ -14,6 +14,8 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Alarm
 
+variable {sentBits : SentBits}
+
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.option.Option.ok_or lift
@@ -302,11 +304,11 @@ private theorem quieted {res : scalar.selective.SelectiveTimeoutResult}
 /-- **`host_roce_selective_timeout` on the shipped code.** The dispatcher has
     read the token's flow already. -/
 theorem selective_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {flow : event.FlowId} {blank out : Children} (real : Real (storage hosts) x) (owner : node.id = a.target)
+    {flow : event.FlowId} {blank out : Children} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (token : flow.val = flowOf a)
     (run : scalar.host.timeout.TransitionState.host_roce_selective_timeout x node a flow blank =
       ok (.Ok (), y, out)) :
-    ∃ R N ops seq, Rung x y node.state_slot.val a R N ops seq blank out ∧
+    ∃ R N ops seq, Rung sentBits x y node.state_slot.val a R N ops seq blank out ∧
       Renews flowOf selectiveQp .host R.rest a N.rest ops := by
   unfold scalar.host.timeout.TransitionState.host_roce_selective_timeout at run
   obtain ⟨⟨r, x1, rows, out1⟩, expire, run⟩ := bound run

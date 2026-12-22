@@ -12,6 +12,8 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Alarm
 
+variable {sentBits : SentBits}
+
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
   core.option.Option.ok_or lift
@@ -103,10 +105,10 @@ private theorem late_flow {g g' : image.FlowGeneratorState} {q q' : hpcc.HpccGen
 
 /-- **`host_hpcc_timeout` on the shipped code.** -/
 theorem hpcc_rung {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (real : Real (storage hosts) x) (owner : node.id = a.target)
+    {blank out : Children} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (known : ∀ e, packets x a.payload.val = some e → e.descriptor.flow.val = flowOf a)
     (run : scalar.host.timeout.TransitionState.host_hpcc_timeout x node a blank = ok (.Ok (), y, out)) :
-    ∃ R N ops seq, Rung x y node.state_slot.val a R N ops seq blank out ∧
+    ∃ R N ops seq, Rung sentBits x y node.state_slot.val a R N ops seq blank out ∧
       Renews flowOf hpccQp .host R.rest a N.rest ops := by
   unfold scalar.host.timeout.TransitionState.host_hpcc_timeout at run
   obtain ⟨⟨r, x1, out1⟩, expire, run⟩ := bound run

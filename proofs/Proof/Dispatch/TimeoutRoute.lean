@@ -11,6 +11,8 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Alarm
 
+variable {sentBits : SentBits}
+
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
@@ -34,12 +36,12 @@ def Token (HPCC : Bool) (kind : image.PacketKind) : Prop :=
     pair's timer. `flagged` says what the flag `has_selective_roce` means. Admission
     refuses an image with both HPCC and selective RoCE (`apart`). -/
 theorem dispatched {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (storage hosts) x)
+    {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} (real : Real (hostStorage sentBits) x)
     (stored : packets x a.payload.val = some e) (token : Token HPCC e.descriptor.kind)
     (flagged : x.has_selective_roce = false → ∀ s ∈ states x.hosts, s.roce_selective = none)
     (apart : HPCC = true → x.has_selective_roce = false)
     (run : scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY x node a
-      blank = ok (.Ok (), y, out)) : ∃ z, Alike x z ∧ Ran z y node a blank out := by
+      blank = ok (.Ok (), y, out)) : ∃ z, Alike sentBits x z ∧ Ran z y node a blank out := by
   -- The branch that the token selects.
   have branch : ∀ {HPCC SELECTIVE : Bool}, Token HPCC e.descriptor.kind →
       scalar.host.timeout.TransitionState.host_retransmission_timeout HPCC SPRAY SELECTIVE x node a blank =
@@ -133,7 +135,7 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRetransmissionTimeout
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout HPCC SPRAY))
-    (tokens : ∀ {x s} {a : Raw}, reached x s → project marks a ∈ s.pending →
+    (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending →
       a.kind = .RetransmissionTimeout →
       ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (flagged : ∀ {x s}, reached x s → x.has_selective_roce = false →
@@ -141,16 +143,15 @@ theorem token_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     (apart : HPCC = true → ∀ {x s}, reached x s → x.has_selective_roce = false)
     (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
       (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → marks e = false)
-    (continues : Continues d image marks .HostRetransmissionTimeout
+    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
-    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real run => ?_) names quiet
-    continues buf held rest'
-  obtain ⟨blank, empty, ran⟩ := routes run
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) names run
+    buf held rest'
+  obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, stored, token⟩ := tokens there live.1 due
   obtain ⟨z, same, ran⟩ := dispatched real stored token (flagged there)
     (fun on => apart on there) ran
@@ -176,7 +177,7 @@ theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Typ
       ∃ blank, blank.val = [] ∧
         scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false x n a blank =
           ok (.Ok (), y, out))
-    (tokens : ∀ {x s} {a : Raw}, reached x s → project marks a ∈ s.pending →
+    (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending →
       a.kind = .RetransmissionTimeout →
       ∃ e, packets x a.payload.val = some e ∧
         (e.descriptor.kind = .SwiftPacingTimer ∨ Token false e.descriptor.kind))
@@ -184,20 +185,19 @@ theorem swift_timeouts {image : SimulationImage (family (Role Kept))} {A Y : Typ
       ∀ h ∈ states x.hosts, h.roce_selective = none)
     (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
       (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → marks e = false)
-    (continues : Continues d image marks .HostRetransmissionTimeout
+    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
-    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) marks .HostRetransmissionTimeout := by
-  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real run => ?_) names quiet
-    continues buf held rest'
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
+  refine queue_pair_timeouts owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real ran => ?_) names run
+    buf held rest'
   obtain ⟨e, stored, swift | token⟩ := tokens there live.1 due
-  · obtain ⟨blank, empty, ran⟩ := swiftly stored swift run
+  · obtain ⟨blank, empty, ran⟩ := swiftly stored swift ran
     exact ⟨blank, x, empty, .refl x, .swift ran⟩
   · obtain ⟨blank, empty, ran⟩ := others stored
-      (by rcases token with kind | ⟨_, kind⟩ <;> simp [kind]) run
+      (by rcases token with kind | ⟨_, kind⟩ <;> simp [kind]) ran
     obtain ⟨z, same, ran⟩ := dispatched real stored token (flagged there) (by simp) ran
     exact ⟨blank, z, empty, same, ran⟩
 

@@ -14,42 +14,47 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Alarm
 
+variable {sentBits : SentBits}
+
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
 /-! ## One arm from one handler theorem -/
 
 /-- What a handler theorem gives: the call in rows, with its step. -/
-abbrev Does (flowOf : Raw → Nat) (qp : Qp) (x y : Rust) (node : image.NodeDescriptor) (a : Raw)
+abbrev Does (sentBits : SentBits) (flowOf : Raw → Nat) (qp : Qp) (x y : Rust) (node : image.NodeDescriptor) (a : Raw)
     (blank out : Children) : Prop :=
-  ∃ R N ops seq, Rung x y node.state_slot.val a R N ops seq blank out ∧
+  ∃ R N ops seq, Rung sentBits x y node.state_slot.val a R N ops seq blank out ∧
     Renews flowOf qp .host R.rest a N.rest ops
 
 /-- **The timeout arm**, from the handler's row theorem. -/
 theorem timeout_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
-    {marks : Mark} {flowOf : Raw → Nat} {qp : Qp}
+    {flowOf : Raw → Nat} {qp : Qp}
+    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
+    {record : Rust → NodeDescriptor → Nat → V} {fix : Fixed T V}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (does : ∀ {x y s node a old out}, reached x s →
-      IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
-      a.kind = .RetransmissionTimeout → Real (storage hosts) x → node.id = a.target →
+      IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
+      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x → node.id = a.target →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank, blank.val = [] ∧ Does flowOf qp x y node a blank out)
-    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → marks e = false)
-    (continues : Continues d image marks .HostRetransmissionTimeout (Alarms image (Renews flowOf qp)) reached)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
-    Arm buf image (Alarms image (Renews flowOf qp)) marks .HostRetransmissionTimeout := by
+      ∃ blank, blank.val = [] ∧ Does sentBits flowOf qp x y node a blank out)
+    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
+      (Alarms image (Renews flowOf qp)) reached)
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    Arm buf image (Alarms image (Renews flowOf qp)) fix.marks .HostRetransmissionTimeout := by
   refine ⟨Alarms.protocol ids oracle, ?_⟩
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   have there := sync.valid.2.2.2.2.2.2.2.2.2
-  have stays := @continues x shown before n a old children
-  replace stays := fun {seq rows req r} => stays (seq := seq) (rows := rows) (req := req) (r := r)
-    there live ran
+  have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
+    ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → fix.marks e = false := by
+    rintro e (kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have shape : handler .HostRetransmissionTimeout = (.host, .retransmissionTimeout) := rfl
   rw [shape] at role
@@ -134,17 +139,17 @@ inductive Ran (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (blank out : 
 
 /-- The same run, up to the shape of its host store. A borrow of a pair that is
     only read gives this. -/
-structure Alike (x z : Rust) : Prop where
-  rows : hosts z = hosts x
+structure Alike (sentBits : SentBits) (x z : Rust) : Prop where
+  rows : hosts sentBits z = hosts sentBits x
   stored : states z.hosts = states x.hosts
   rest : ∃ store, z = { x with hosts := store }
 
-theorem Alike.refl (x : Rust) : Alike x x := ⟨rfl, rfl, x.hosts, rfl⟩
+theorem Alike.refl (x : Rust) : Alike sentBits x x := ⟨rfl, rfl, x.hosts, rfl⟩
 
-theorem Alike.real {x z : Rust} (same : Alike x z) (real : Real (storage hosts) x) :
-    Real (storage hosts) z := by
+theorem Alike.real {x z : Rust} (same : Alike sentBits x z) (real : Real (hostStorage sentBits) x) :
+    Real (hostStorage sentBits) z := by
   obtain ⟨rows, _, store, rfl⟩ := same
-  have all : ∀ k, (storage hosts).rows { x with hosts := store } k = (storage hosts).rows x k := by
+  have all : ∀ k, (hostStorage sentBits).rows { x with hosts := store } k = (hostStorage sentBits).rows x k := by
     intro k; cases k with
     | host => exact rows
     | switch => rfl
@@ -156,26 +161,26 @@ theorem Alike.real {x z : Rust} (same : Alike x z) (real : Real (storage hosts) 
 
 /-- A call after such a borrow is a call of the first run. -/
 theorem Alike.does {flowOf : Raw → Nat} {qp : Qp} {x z y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (same : Alike x z) (run : Does flowOf qp z y node a blank out) :
-    Does flowOf qp x y node a blank out := by
+    {blank out : Children} (same : Alike sentBits x z) (run : Does sentBits flowOf qp z y node a blank out) :
+    Does sentBits flowOf qp x y node a blank out := by
   obtain ⟨rows, _, store, rfl⟩ := same
   obtain ⟨R, N, ops, seq, E, step⟩ := run
-  have rows' : (storage hosts).rows { x with hosts := store } .host = (storage hosts).rows x .host := rows
+  have rows' : (hostStorage sentBits).rows { x with hosts := store } .host = (hostStorage sentBits).rows x .host := rows
   exact ⟨R, N, ops, seq, ⟨rows' ▸ E.old, rows' ▸ E.own, E.switches, E.same, E.ids, E.start, E.sent,
     E.stored, E.whole, E.single, E.timers⟩, step⟩
 
 /-- A step of one protocol is a step of the four. -/
 private theorem widen {flowOf : Raw → Nat} {qp : Qp} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (run : Does flowOf qp x y node a blank out)
+    {blank out : Children} (run : Does sentBits flowOf qp x y node a blank out)
     (into : ∀ {flow position g res} {s : image.HostState}, flow.val = flowOf a →
       (states x.hosts)[node.state_slot.val]? = some s →
       qp x.image flow (unrecorded s.pfc) s.roce_selective position g a res →
       anyQp x.image flow (unrecorded s.pfc) s.roce_selective position g a res) :
-    Does flowOf anyQp x y node a blank out := by
+    Does sentBits flowOf anyQp x y node a blank out := by
   obtain ⟨R, N, ops, seq, E, flow, position, i, g, res, token, index, first, at', step, result⟩ := run
   refine ⟨R, N, ops, seq, E, flow, position, i, g, res, token, index, first, at', ?_, result⟩
   have old := E.old
-  change (hosts x)[node.state_slot.val]? = some R at old
+  change (hosts sentBits x)[node.state_slot.val]? = some R at old
   rw [hosts, List.getElem?_mapIdx] at old
   cases here : (states x.hosts)[node.state_slot.val]? with
   | none => rw [here] at old; cases old
@@ -186,10 +191,10 @@ private theorem widen {flowOf : Raw → Nat} {qp : Qp} {x y : Rust} {node : imag
 
 /-- **Every handler of the four takes the common step.** -/
 theorem Ran.does {flowOf : Raw → Nat} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
-    {blank out : Children} (ran : Ran x y node a blank out) (real : Real (storage hosts) x)
+    {blank out : Children} (ran : Ran x y node a blank out) (real : Real (hostStorage sentBits) x)
     (owner : node.id = a.target)
     (known : ∀ e, packets x a.payload.val = some e → e.descriptor.flow.val = flowOf a) :
-    Does flowOf anyQp x y node a blank out := by
+    Does sentBits flowOf anyQp x y node a blank out := by
   cases ran with
   | goBackN alone run =>
     obtain ⟨e, stored⟩ : ∃ e, packets x a.payload.val = some e := by
@@ -226,21 +231,20 @@ theorem queue_pair_timeouts {image : SimulationImage (family (Role Kept))} {A Y 
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (routed : ∀ {x y s node a old out}, reached x s →
-      IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project marks a) s.pending →
-      a.kind = .RetransmissionTimeout → Real (storage hosts) x →
+      IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
+      a.kind = .RetransmissionTimeout → Real (hostStorage sentBits) x →
       d.ops.dispatch_into x node .HostRetransmissionTimeout a old = ok (.Ok (), y, out) →
-      ∃ blank z, blank.val = [] ∧ Alike x z ∧ Ran z y node a blank out)
+      ∃ blank z, blank.val = [] ∧ Alike sentBits x z ∧ Ran z y node a blank out)
     (names : ∀ {x s}, reached x s → ∀ p e, packets x p = some e →
       (image.packetIdentity p).flow = e.descriptor.flow.val)
-    (quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout → marks e = false)
-    (continues : Continues d image marks .HostRetransmissionTimeout
+    (run : InRun d image (reads describe record payloads) course fix .HostRetransmissionTimeout
       (Alarms image (Renews (tokenFlow image) anyQp)) reached)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads reached)))
-    (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads reached)) :
-    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) marks .HostRetransmissionTimeout := by
-  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real owner run => ?_) quiet continues buf held rest'
-  obtain ⟨blank, z, empty, same, ran⟩ := routed there live due real run
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    Arm buf image (Alarms image (Renews (tokenFlow image) anyQp)) fix.marks .HostRetransmissionTimeout := by
+  refine timeout_arm owned ids oracle distinct (fun {x _ _ _ _ _ _} there live due real owner ran => ?_) run buf held rest'
+  obtain ⟨blank, z, empty, same, ran⟩ := routed there live due real ran
   have store : packets z = packets x := by obtain ⟨_, _, _, rfl⟩ := same; rfl
   exact ⟨blank, empty, same.does (ran.does (same.real real) owner fun e stored =>
     (names there _ e (store ▸ stored)).symm)⟩
