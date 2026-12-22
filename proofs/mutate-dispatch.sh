@@ -12,3 +12,11 @@ mutate local-slot executor/src/scalar.rs Local.local_slot_self \
 mutate header-order executor/src/validate/structure.rs Admitted.header_facts \
   '    if index > 0 && current.key <= events[index - 1].key {' \
   '    if index > 0 && current.key < events[index - 1].key {' ''
+# A switch wakes for the packet it may serve next, not for the one that completed.
+mutate wake-payload executor/src/scalar/switch.rs Completion.arm_split \
+  '        egress::Suffix::Wake(next).emit(' \
+  '        egress::Suffix::Wake(Some(parent.payload)).emit(' ''
+# The WFQ clock runs at the rate of the port's link.
+mutate wfq-rate executor/src/scalar/switch.rs Completion.decided \
+  '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.rate_bps,' \
+  '(SchedulerKind::WeightedFairQueue(_), Some(link)) => self.link(link)?.propagation_ns,' ''

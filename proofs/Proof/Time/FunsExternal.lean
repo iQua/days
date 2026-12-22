@@ -82,10 +82,6 @@ def Pair.Insts.CoreCmpPartialEqPair.ne (left : core.cmp.PartialEq U U)
   let same ← Pair.Insts.CoreCmpPartialEqPair.eq left right a b
   ok (!same)
 
-/-- `?` on `None` returns `None` from the function. -/
-def core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual (T : Type v)
-    (_ : Option Never) : Result (Option T) := ok none
-
 def core.option.OptionOption.flatten (o : Option (Option T)) : Result (Option T) := ok o.join
 
 /-- Insert before the first strictly greater element. -/

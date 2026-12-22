@@ -5,4 +5,3 @@ scalar::TransitionState::switch_tx_complete
 --include=core::cmp::Ordering::_
 --include=core::option::_::as_ref
 --include=core::option::_::copied
---include=core::option::_::branch
