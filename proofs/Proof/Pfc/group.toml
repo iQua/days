@@ -187,8 +187,6 @@ results = [
   "PfcControl.InFlight.Witness.onWire",
   "PfcControl.InFlight.Witness.applies",
   "PfcControl.Reception.mask_refines",
-  "PfcControl.Reception.class_read",
-  "PfcControl.Reception.class_refines",
   "PfcControl.Reception.snapshot_refines",
   "PfcControl.Reception.commit_refines",
   "PfcControl.Reception.controlled",

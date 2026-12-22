@@ -76,7 +76,7 @@ theorem restart_one_refines (stop : U64) (records : Records)
     (priority : ∃ p, read.call ctx g.flow = ok (.Ok p) ∧ p.val = q.parked.priority)
     (room : records.val.length + 2 ≤ Usize.max) :
     let e := q.resume parent.key.time_ns.val stop.val
-    ∃ result t out, scalar.pfc.resume.restart_one read parent stop g ctx records =
+    ∃ result t out, scalar.pfc.resume.restart_one read parent stop g none ctx records =
         ok (result, t, out) ∧
       if e.restart.tick ≤ maxWord then
         ∃ token rows, result = .Ok token ∧ token.map timerRequest = scheduled e.restart ∧
@@ -90,7 +90,8 @@ theorem restart_one_refines (stop : U64) (records : Records)
   obtain ⟨d, mid, changes, advance, fixed, rate, midval, small, trace⟩ :=
     advance_refines parent g.flow r.controller records (by omega) view.valid
   have inp := advanced view.parked fixed
-  simp only [scalar.pfc.resume.restart_one, view.kind, initial, live, advance, bind_ok]
+  simp only [scalar.pfc.resume.restart_one, scalar.selective.find_sender, view.kind, initial, live,
+    advance, bind_ok]
   by_cases fits : e.restart.tick ≤ maxWord
   · obtain ⟨tick, g', s, t, restart, settle, result⟩ := Grid.resume_refines now stop inp fits
     let installed := {t with kind := FlowGeneratorKind.Roce s}
