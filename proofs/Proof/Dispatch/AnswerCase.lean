@@ -572,7 +572,9 @@ theorem replying
       replies .host input a (settles input a (erase s') s'.tx_ready_pending out echoes hops mark) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
-    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl) :
+    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl)
+    (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+      (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest := by exact .still rfl rfl) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -643,7 +645,7 @@ theorem replying
   refine answering (SPRAY := SPRAY) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct run given buf held rest' sync wf live mem owner shape role ran F empty
     batch wires (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
-    (Reception.renewed (still.image.symm ▸ hears) finds) trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted ?_ ?_
+    (Reception.renewed (still.image.symm ▸ hears) finds views) trivial (by rw [timers]; simp) (fun silent _ => data_effect other silent) minted ?_ ?_
     (fun m declared p => ?_) ?_
   · intro r is
     obtain ⟨q, isOut, rfl⟩ := Option.map_eq_some_iff.mp is
@@ -727,7 +729,9 @@ theorem answered {S : Bool}
       replies .host input a (settles input a (erase s') s'.tx_ready_pending (some (reply, ready)) echoes hops mark) none)
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity a.payload.val).flow = packet.flow.val := by simp)
-    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl) :
+    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val := by rfl)
+    (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+      (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s₁).rest := by exact .still rfl rfl) :
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
@@ -756,6 +760,7 @@ theorem answered {S : Bool}
     held rest' sync wf live mem owner shape role ran F empty ?_ other target (own ▸ here) (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5⟩)
     (by rw [row]; exact pfc) (R.aside.2.2.2.2.2.2.1.trans T.timers)
     (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (does s' row) echo finds
+    (by rw [row]; exact views)
   cases ready with
   | false => exact sends.2
   | true => exact sends

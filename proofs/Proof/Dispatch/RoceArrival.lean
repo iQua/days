@@ -195,7 +195,8 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
       by rw [F.row], by rw [F.row], by rw [F.row],
       fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val s').rest, ?_⟩⟩ empty batch wires ?_
       (renewed_one F.generator (by rw [F.row]) (by rw [F.row]) fixed over (fun _ => counted) (by rw [F.row]; rfl)
-        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row])) ?_
+        (fun _ kind => nomatch P.before.symm.trans kind) (by rw [F.row]) rfl
+        (.still (congrArg (·.stages.val) F.row) rfl)) ?_
       F.released (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val)
         (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
         (host_state mem (Prod.mk.inj role).1.symm sync F.host) does others fun seq => ?_) ?_

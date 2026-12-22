@@ -503,8 +503,10 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
         simp only [othersOf, N, R, row, slot', T.slot, Option.map_some]
         exact congrArg some T.keeps.table
       indexed := fun _ joins old v is => by
-        obtain rfl := Option.some.inj is
-        exact T.keeps.indexed joins (old _ (by simp only [othersOf, R, row, T.slot, Option.map_some]))
+        have now : (othersOf N.rest).views = some c.index.stage_views := by
+          simp only [othersOf, N, row, slot', Option.map_some]
+        obtain rfl := Option.some.inj (now.symm.trans is)
+        exact T.keeps.indexed joins (old _ (by simp only [othersOf, R, row, T.slot, Option.map_some]; rfl))
       received := fun all => all
       replies := rfl }
   refine E.answers (SPRAY := SPRAY) (net := net) (fits := fits) (rows := rows) (blank := blank) (req := none) (timer := none)

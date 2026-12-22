@@ -717,7 +717,7 @@ theorem Restarts.renewed {sentBits : SentBits} {indices : List stage_index.HostS
     (stages : s'.stages = s.stages) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   refine .sends (fun i g at' done => ?_) (fun _ g mem => ?_) R.fixed (congrArg recorded sel) rfl receivers
-    (fun i g g' at' there tcp blocked => ?_) (.of stages)
+    (fun i g g' at' there tcp blocked => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
   · obtain ⟨g', there, one⟩ := R.each i g at'
     exact ⟨g', there, congrArg Prod.fst one.fixed, one.idle done⟩
   · change Counted s'.roce_selective g

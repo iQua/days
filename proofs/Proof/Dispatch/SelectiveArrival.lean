@@ -581,12 +581,13 @@ theorem renewed_pair {indices : List stage_index.HostStageSlot} {ledger ledger' 
     {g : RustTime.image.FlowGeneratorState} {a : Raw} {out : SelectiveReaction} (at' : s.generators.val[position.val]? = some g)
     (write : s'.generators = s.generators.set position out.generator) (sel : s'.roce_selective = out.selective)
     (P : SelectiveReacted s.roce_selective g a out) (counted : Counted s.roce_selective g)
-    (receivers : receiversOf s' = receiversOf s) (stages : Progress s.stages.val s'.stages.val) :
+    (receivers : receiversOf s' = receiversOf s) (stages : Progress s.stages.val s'.stages.val)
+    (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val out.generator := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ ((congrArg recorded sel).trans P.records) rfl receivers
-    (fun i g0 g1 old now tcp unsent => ?_) stages
+    (fun i g0 g1 old now tcp unsent => ?_) stages indexed
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -714,7 +715,8 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     ⟨F.host, F.hosts, F.indices, F.switches, F.whole.trans real.whole, F.net, F.ledger, F.flag, F.store,
       ⟨_, named ▸ F.ends, rfl⟩, by rw [F.row]; rfl, F.paths, by rw [F.row], by rw [F.row], by rw [F.row],
       by rw [F.row]; exact count⟩ empty batch wires ?_
-    (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])) ?_
+    (renewed_pair F.generator (by rw [F.row]) (by rw [F.row]) P (at_host still.counted F.host g sender) (by rw [F.row]; rfl) (by rw [F.row])
+      (.still (congrArg (·.stages.val) F.row) rfl)) ?_
     F.released (fun _ => feedback_effect once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
       (host_state mem kindN sync F.host) does others fun seq => ?_) (by simp) (by simp) (by simp) (fun m declared p => ?_) ?_

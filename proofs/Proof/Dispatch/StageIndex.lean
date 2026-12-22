@@ -275,7 +275,7 @@ def parents (joins : Slice event.FlowId) (p : image.StagePredecessors) : List ev
 
 /-- **The stages below `count` that wait for `flow`**, in the order of the table, once for each time that the
     stage names the flow. `side` is the local or the inbound part of the dependencies. -/
-def named (joins : Slice event.FlowId) (side : image.StageDependencies → image.StagePredecessors) (stages : List (Option image.CollectiveStage))
+def awaiting (joins : Slice event.FlowId) (side : image.StageDependencies → image.StagePredecessors) (stages : List (Option image.CollectiveStage))
     (count : Nat) (flow : event.FlowId) : List Nat :=
   (List.range count).flatMap fun p =>
     List.replicate (((stages[p]?.join).elim [] fun s => parents joins (side s.dependencies)).count flow) p
@@ -288,8 +288,8 @@ def FreshSet (stages : List (Option image.CollectiveStage)) (count : Nat) (set :
 def Viewed (joins : Slice event.FlowId) (count : Nat) (stages : List (Option image.CollectiveStage)) (views : Option stage_index.StageViews) : Prop :=
   match views with
   | none => ∀ p < count, stages[p]?.join = none
-  | some views => (∀ flow, listed views.local_successors flow = named joins (·.local) stages count flow) ∧
-      (∀ flow, listed views.inbound_successors flow = named joins (·.inbound) stages count flow) ∧
+  | some views => (∀ flow, listed views.local_successors flow = awaiting joins (·.local) stages count flow) ∧
+      (∀ flow, listed views.inbound_successors flow = awaiting joins (·.inbound) stages count flow) ∧
       FreshSet stages count views.releasable
 
 /-- **The index of a host agrees with its stage records.** -/
@@ -297,9 +297,9 @@ abbrev StageIndexed (joins : Slice event.FlowId) (count : Nat) (stages : List (O
   Viewed joins count stages index.stage_views
 
 theorem named_succ {joins side} {stages : List (Option image.CollectiveStage)} {count : Nat} {flow : event.FlowId} :
-    named joins side stages (count + 1) flow = named joins side stages count flow ++
+    awaiting joins side stages (count + 1) flow = awaiting joins side stages count flow ++
       List.replicate (((stages[count]?.join).elim [] fun s => parents joins (side s.dependencies)).count flow) count := by
-  simp [named, List.range_succ, List.flatMap_append]
+  simp [awaiting, List.range_succ, List.flatMap_append]
 
 /-! ## The index that a run starts with -/
 
@@ -389,12 +389,12 @@ theorem dependencies_of {s : image.HostState} {position : Usize} {o : Option ima
 private theorem views_built {s : image.HostState} {joins : Slice event.FlowId} : ∀ (n : Nat) {views out : stage_index.StageViews}
     {staged flag : Bool} {position : Usize}, s.generators.val.length - position.val = n → position.val ≤ s.generators.val.length →
     stage_index.StageViews.build_loop s joins views staged position = ok (out, flag) →
-    (∀ flow, listed views.local_successors flow = named joins (·.local) s.stages.val position.val flow) →
-    (∀ flow, listed views.inbound_successors flow = named joins (·.inbound) s.stages.val position.val flow) →
+    (∀ flow, listed views.local_successors flow = awaiting joins (·.local) s.stages.val position.val flow) →
+    (∀ flow, listed views.inbound_successors flow = awaiting joins (·.inbound) s.stages.val position.val flow) →
     FreshSet s.stages.val position.val views.releasable →
     (staged = false → ∀ p < position.val, s.stages.val[p]?.join = none) →
-    (∀ flow, listed out.local_successors flow = named joins (·.local) s.stages.val s.generators.val.length flow) ∧
-    (∀ flow, listed out.inbound_successors flow = named joins (·.inbound) s.stages.val s.generators.val.length flow) ∧
+    (∀ flow, listed out.local_successors flow = awaiting joins (·.local) s.stages.val s.generators.val.length flow) ∧
+    (∀ flow, listed out.inbound_successors flow = awaiting joins (·.inbound) s.stages.val s.generators.val.length flow) ∧
     FreshSet s.stages.val s.generators.val.length out.releasable ∧
     (flag = false → ∀ p < s.generators.val.length, s.stages.val[p]?.join = none) := by
   intro n
@@ -494,8 +494,8 @@ theorem built_indexed {s : image.HostState} {joins : Slice event.FlowId} {i : st
     simp only [bind_ok] at views
     obtain ⟨⟨v, flag⟩, loop, views1⟩ := bound views
     simp only [uncurry] at views1
-    obtain ⟨one, two, three, four⟩ := views_built _ rfl (by simp) loop (fun _ => by simp [listed, named])
-      (fun _ => by simp [listed, named]) ⟨by simp [members], by simp [members]⟩ (by simp)
+    obtain ⟨one, two, three, four⟩ := views_built _ rfl (by simp) loop (fun _ => by simp [listed, awaiting])
+      (fun _ => by simp [listed, awaiting]) ⟨by simp [members], by simp [members]⟩ (by simp)
     split at views1
     · cases same views1; exact ⟨one, two, three⟩
     · rename_i no

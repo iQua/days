@@ -410,7 +410,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       (still.counted.row (bits := sentBits) oldR)
     rw [← E.erased] at selective receivers stages fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
-      (fun i g g' at' now _ unsent => ?_) (.of stages)
+      (fun i g g' at' now _ unsent => ?_) (.of stages) (.still (congrArg (·.val) stages) rfl)
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made

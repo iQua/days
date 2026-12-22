@@ -265,12 +265,13 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
     (waits : ∀ t, g.kind = .Tcp t → Unsent g → Unsent g')
-    (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl) :
+    (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
+    (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds receivers
-    (fun i g0 g1 old now tcp unsent => ?_) stages
+    (fun i g0 g1 old now tcp unsent => ?_) stages indexed
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -365,7 +366,8 @@ theorem Reception.same {net : image.SimulationImage} {s s' : image.HostState} (s
 
 theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
     {net net' : image.SimulationImage} {slot : Nat} {s s' : image.HostState} (own : Reception net s s')
-    (finds : tableAt indices' slot = tableAt indices slot := by rfl) :
+    (finds : tableAt indices' slot = tableAt indices slot := by rfl)
+    (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest where
   rests _ g there idle := ⟨g, (congrArg (·.val[_]?) own.senders).trans there, rfl, idle⟩
   counted all := by
@@ -380,6 +382,7 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
     rw [own.senders]
     exact fun old => old.progress own.stages
   table := finds
+  indexed := indexed
   received := own.received
   replies := own.replies
 
