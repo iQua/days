@@ -18,7 +18,7 @@ open Model Completion SwitchArm
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-private theorem ids_once {a b : Option event.PayloadId} (same' : a.map UScalar.val = b.map UScalar.val) : a = b := by
+theorem ids_once {a b : Option event.PayloadId} (same' : a.map UScalar.val = b.map UScalar.val) : a = b := by
   cases a <;> cases b <;> simp_all [UScalar.eq_equiv]
 
 /-- **The state and the event fix the step of a credit return.** -/
@@ -228,15 +228,15 @@ theorem Unparks.spec {node : event.NodeId} {credit : image.CreditEgressState}
     rw [all]; simp [alloc.vec.Vec.deref, alloc.vec.Vec.with_capacity]; rfl
   rw [same']; exact order
 
-private theorem listed_from {positions : alloc.vec.Vec Usize} : ∀ (qs : List PfcControl.Host.Pair) (i : Usize),
-    qs.map (·.position) = (positions.val.drop i.val).map UScalar.val →
-      PfcControl.Host.Enumerates
-        scalar.host.TransitionState.restart_parked.closure.Insts.CoreOpsFunctionFnMutTupleOptionUsize (positions, i) qs := by
+/-- A closure that walks a list of positions hands out the pairs at them. -/
+theorem listed_from {turn : PfcControl.Host.Positions (alloc.vec.Vec Usize × Usize)} {positions : alloc.vec.Vec Usize}
+    (next : ∀ i, turn.call_mut (positions, i) () = (do
+      let (o, at1) ← scalar.pfc.resume.next (alloc.vec.Vec.deref positions) i
+      ok (o, (positions, at1)))) :
+    ∀ (qs : List PfcControl.Host.Pair) (i : Usize),
+      qs.map (·.position) = (positions.val.drop i.val).map UScalar.val →
+        PfcControl.Host.Enumerates turn (positions, i) qs := by
   intro qs
-  have next : ∀ i, scalar.host.TransitionState.restart_parked.closure.Insts.CoreOpsFunctionFnMutTupleOptionUsize.call_mut
-      (positions, i) () = (do
-        let (o, at1) ← scalar.pfc.resume.next (alloc.vec.Vec.deref positions) i
-        ok (o, (positions, at1))) := fun _ => rfl
   have list : (alloc.vec.Vec.deref positions).val = positions.val := by simp [alloc.vec.Vec.deref]
   induction qs with
   | nil =>
@@ -245,7 +245,7 @@ private theorem listed_from {positions : alloc.vec.Vec Usize} : ∀ (qs : List P
       have := List.drop_eq_nil_iff.mp (List.map_eq_nil_iff.mp none'.symm)
       simp only [UScalar.lt_equiv, Slice.len_val]; simp only [Slice.length, list]; omega
     refine ⟨(positions, i), ?_⟩
-    change scalar.host.TransitionState.restart_parked.closure.Insts.CoreOpsFunctionFnMutTupleOptionUsize.call_mut (positions, i) () = _
+    change turn.call_mut (positions, i) () = _
     rw [next, scalar.pfc.resume.next]; simp only [done, ite_false, bind_ok, uncurry]
   | cons q qs ih =>
     intro i some'
@@ -265,7 +265,7 @@ private theorem listed_from {positions : alloc.vec.Vec Usize} : ∀ (qs : List P
     have read : Slice.index_usize (alloc.vec.Vec.deref positions) i = ok p := by
       simp only [Slice.index_usize, Slice.getElem?_Usize_eq, list, at']
     refine ⟨p, (positions, j), ?_, some'.1.symm, ih j ?_⟩
-    · change scalar.host.TransitionState.restart_parked.closure.Insts.CoreOpsFunctionFnMutTupleOptionUsize.call_mut (positions, i) () = _
+    · change turn.call_mut (positions, i) () = _
       rw [next, scalar.pfc.resume.next]; simp only [more, ite_true, step, read, bind_ok, uncurry]
     · rw [jv, ← List.drop_drop, left]; exact some'.2
 
@@ -283,7 +283,8 @@ theorem restart_spec {a : Raw} {net : image.SimulationImage} {gens after : stage
     PfcControl.Host.Batch a gens.items (alloc.vec.Vec.new _) (alloc.vec.Vec.new _)
       (qs.map fun q => q.resume a.key.time_ns.val net.stop_time_ns.val) (.Ok ()) after.items records timers := by
   obtain ⟨status, final, out, timers', ran, batch⟩ := PfcControl.Host.restart_all_refines (parent := a) gens net.stop_time_ns
-    (listed_from qs 0#usize (by simpa using which)) view room
+    (listed_from (turn := scalar.host.TransitionState.restart_parked.closure.Insts.CoreOpsFunctionFnMutTupleOptionUsize)
+      (fun _ => rfl) qs 0#usize (by simpa using which)) view room
   obtain ⟨rfl, rfl, rfl, rfl⟩ : core.result.Result.Ok () = status ∧ after = final ∧ records = out ∧ timers = timers' := by
     simpa using run.symm.trans ran
   exact batch

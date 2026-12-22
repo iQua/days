@@ -663,9 +663,9 @@ handler bodies remains open.
      run's log, so the final theorem must build it that way. It is not
      built yet.
 
-   **The arm `host_remote_arrival`, seven kinds of packet.** `HandlesCase`
+   **The arm `host_remote_arrival`, eight kinds of packet.** `HandlesCase`
    is `HandlesAt` for one kind of packet, and `HandlesAt.of_cases` puts
-   the kinds together. Seven are proved, on the shipped arm, for every host
+   the kinds together. Eight are proved, on the shipped arm, for every host
    and for runs with and without HPCC and spraying:
 
    - *RoCE feedback* (`roce_feedback`, [RoceArrival.lean](RoceArrival.lean)):
@@ -710,14 +710,30 @@ handler bodies remains open.
      specification's view (`Senders`, `PairTable`). The run does not
      supply it yet.
 
+   - *Pause and resume frames* (`pause_frame`,
+     [PauseArrival.lean](PauseArrival.lean)): the frame enters or leaves
+     the controller set of its class. When it releases the class, the host
+     wakes its transmitter for the first packet whose class is open, and
+     all pairs parked for the class start again. It holds for Go-back-N,
+     selective and HPCC pairs. In [PauseLaws.lean](PauseLaws.lean),
+     `pause_once` shows that the state and the event fix the step, and
+     `command_spec` and `ring_spec` show that the controller sets, the
+     release and the wake-up are those of the PFC specification.
+     `command_spec` takes two facts about the set of the frame's class
+     before the call, which the run does not supply yet: its members are in
+     ascending order (the extracted model of `BTreeSet` is a plain list),
+     and there is room for one more. `resume_spec` reads the restarts as
+     those of the specification, from the same premise about the parked
+     pairs as `restart_spec`.
+
    Runs with Swift are outside `Routes` for pause frames and credit
    returns: their dispatcher calls `host_swift_resume_pfc` or
    `host_swift_resume_credit` after this handler.
 
    **Not proved yet:** all other packets: data of TCP and HPCC, feedback
-   of TCP and HPCC, selective RoCE, pause frames and stage
-   messages. So `HandlesAt` does not hold yet for the arm. The premises are
-   `Routes`, `InRun`, `Listed`, and:
+   of TCP and HPCC, selective RoCE and stage messages. So `HandlesAt` does
+   not hold yet for the arm. The premises are `Routes`, `InRun`, `Listed`,
+   and:
 
    - `Fits` ([HostCase.lean](HostCase.lean)): three facts that `InRun` does
      not give. Two are about the image: the state tables have the lengths of
@@ -726,8 +742,9 @@ handler bodies remains open.
      a stage of a collective. What an arriving packet holds, that a finished
      pair has everything acknowledged, and that a pending event is marked
      only if it may be, all come from the run.
-   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns: the token
-     of a RoCE or HPCC pair of the image is not a data packet. A fact about
+   - `Tokens` ([Restart.lean](Restart.lean)), for credit returns and pause
+     frames: the token of a RoCE or HPCC pair of the image is not a data
+     packet. A fact about
      the image, which the final theorem's start must supply. `Fits` has it
      for RoCE pairs only.
    - `bare`, for RoCE feedback: the pair that a Go-back-N ACK or NACK reaches
