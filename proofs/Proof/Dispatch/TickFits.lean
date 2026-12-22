@@ -150,14 +150,21 @@ theorem selective_picked {T : Type} {cls : core.ops.function.FnOnce T Unit (core
          exact congrArg (fun x => ok (x, _)) (Sizes.carried ‹_› has)⟩)
 
 /-- **The new packet of a queue pair's tick** is of a sender that is not done, and has the size of its place. -/
-theorem pair_new {found : Option roce_selective.RoceSelectiveSenderState} {c : scalar.host.pair.Context}
+theorem pair_new {HPCC : Bool} {found : Option roce_selective.RoceSelectiveSenderState} {c : scalar.host.pair.Context}
     {g g' : image.FlowGeneratorState} {next seq v sourced : U64} {link pfc : Option image.HostPfcState}
     {sel sel' : Option roce_selective.HostSelectiveRoceState} {rows rows' : scalar.host.RoceRows}
     {step : scalar.host.pair.Tick} (full : c.full = false) (own : g.flow = c.flow)
     (look : scalar.selective.find_sender sel c.flow = ok found) (counted : Counted sel g)
-    (run : scalar.host.pair.tick (protocolOf found.isSome) false c g next v link sel rows =
+    (run : scalar.host.pair.tick (transportOf g.kind found.isSome) HPCC c g next v link sel rows =
       ok (.Ok step, g', seq, sourced, pfc, sel', rows')) {d : image.PacketDescriptor} (data : step.data = some d) :
     ¬Idle g ∧ Edges.Made (fixedOf g).2 d := by
+  by_cases hpcc : ∃ q, g.kind = .Hpcc q
+  · obtain ⟨q, kind⟩ := hpcc
+    rw [transport_hpcc kind, tick_hpcc] at run
+    obtain ⟨⟨r, a, b, d', e⟩, one, run⟩ := bound run
+    cases same run
+    exact hpcc_tick_new counted one data
+  rw [transport_other hpcc] at run
   obtain ⟨back, find⟩ := mut_found look
   unfold scalar.host.pair.tick at run
   cases found with
@@ -258,8 +265,8 @@ theorem pair_new {found : Option roce_selective.RoceSelectiveSenderState} {c : s
     all_goals (obtain ⟨_, _, run⟩ := bound run; cases same run)
 
 /-- **The new packets of a pair's tick.** -/
-theorem PairTicks.new {sentBits : SentBits} {x y : Rust} {slot : Nat} {h : image.HostState} {flow : event.FlowId} {free : Bool}
-    {a : Raw} {b : Born} (does : PairTicks flow (rowOf sentBits x slot h).rest free a b)
+theorem PairTicks.new {sentBits : SentBits} {HPCC : Bool} {x y : Rust} {slot : Nat} {h : image.HostState} {flow : event.FlowId} {free : Bool}
+    {a : Raw} {b : Born} (does : PairTicks HPCC flow (rowOf sentBits x slot h).rest free a b)
     (finds : ∀ {i : stage_index.HostStageSlot} {position : Usize} {g}, (indices x.hosts)[slot]? = some i →
       stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) →
       h.generators.val[position.val]? = some g → g.flow = flow)

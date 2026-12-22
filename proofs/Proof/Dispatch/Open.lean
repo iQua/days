@@ -32,7 +32,7 @@ noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler →
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
   | .HostRetransmissionTimeout => Timeout r.image
   | .HostRemoteArrival => Answers r.image r.replies
-  | .HostPacingTimer => Queues r.image (Paces r.image r.values.timed)
+  | .HostPacingTimer => Queues r.image (Paces r.HPCC r.image r.values.timed)
   | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings r.values.content)
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
