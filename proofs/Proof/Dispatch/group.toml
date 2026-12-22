@@ -28,6 +28,7 @@ imports = [
   "Proof.Dispatch.Arrival",
   "Proof.Dispatch.TcpSend",
   "Proof.Dispatch.HostReply",
+  "Proof.Dispatch.TcpJoins",
   "Proof.Dispatch.Course",
   "Proof.Dispatch.Fresh",
   "Proof.Dispatch.Route",
