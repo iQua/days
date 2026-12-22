@@ -77,6 +77,7 @@ imports = [
   "Proof.Dispatch.SwitchLands",
   "Proof.Dispatch.SwitchLanding",
   "Proof.Dispatch.SwitchRepaid",
+  "Proof.Dispatch.SwitchPaused",
 ]
 checks = [
   { test = "dispatch_witness", expect = ["PASS 2 Scalar cuts with 16 TCP departures and 1 FIFO service pair"] },
@@ -634,4 +635,10 @@ results = [
   "DispatchProof.SwitchReady.ended",
   "DispatchProof.SwitchReady.repaid_spec",
   "DispatchProof.SwitchReady.repaid_took",
+  "DispatchProof.SwitchReady.built",
+  "DispatchProof.SwitchReady.indexed_lined",
+  "DispatchProof.SwitchReady.first_clear",
+  "DispatchProof.SwitchReady.ordered_lined",
+  "DispatchProof.SwitchReady.port_ensured",
+  "DispatchProof.SwitchReady.paused_took",
 ]
