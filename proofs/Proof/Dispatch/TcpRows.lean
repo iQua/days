@@ -28,7 +28,7 @@ open TcpProof.Host (fires expired)
     place in the queue. -/
 theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
-    {p : image.PacketDescriptor} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {p : image.PacketDescriptor} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
     (inv : Inv x.packets) (one : plan.packets.val = [p])
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
@@ -57,7 +57,7 @@ theorem installs_one {x y : Rust} {node : image.NodeDescriptor} {parent : event.
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send', states', rfl, set'⟩ :=
     issued (x := { x with
-        packets := packets, hosts := .Table { t with states := states }, summary := summary
+        packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
       (t := { t with states := states }) whole rfl last
   have hostAt' : states.val[node.state_slot.val]? = some { h0 with queue := q } := by
@@ -248,7 +248,7 @@ theorem shows_seen (x : Rust) (p : event.PayloadId) :
 theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h : image.HostState} {position : Usize} {g g' : image.FlowGeneratorState}
     {hit : TcpProof.Host.Hit} {plan : scalar.TcpSendPlan} {blank out : Children}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target)
     (R : Ready x node a t h) (D : Due x w node a t h position g g' hit plan)
     (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
@@ -266,14 +266,14 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
   let mid : Rust := { x with
-    hosts := .Table { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
+    hosts := retable x.hosts { t with states := states }, tcp_transitions := transitions, tcp_sent_segments := sent }
   obtain ⟨q, ready, pending, seq, rows, ⟨packets, states', ⟨summary, observed, departures, mechanism, eqY⟩, set'⟩,
       inv', after, absent, order, wake, batch, wires, all⟩ :=
     installs_one (x := mid) (t := { t with states := states }) (h := h') whole rfl
       (by change states.val[_]? = _; rw [set, List.getElem?_set_self fits]) owner inv one run
   have after : entries y = (entries x).put p.id.val ⟨p, some a.key.time_ns.val, ⟨0, false⟩⟩ := after
   have absent : entries x p.id.val = none := absent
-  have hostsY : y.hosts = .Table { t with states := states' } := by rw [eqY]
+  have hostsY : y.hosts = retable x.hosts { t with states := states' } := by rw [eqY]
   have tablesY : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders := by
     rw [eqY]; exact ⟨rfl, rfl⟩
   have sameY : y.local_node = x.local_node ∧ y.image = x.image ∧ y.switch_states = x.switch_states ∧
@@ -470,7 +470,7 @@ theorem Due.moved {sentBits : Model.SentBits} {x w y : Rust} {node : image.NodeD
 /-- **`host_tcp_timeout` in rows.** -/
 theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event}
     {t : scalar.HostTables} {h : image.HostState} {blank out : Children}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (inv : Inv x.packets)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (inv : Inv x.packets)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = a.target) (R : Ready x node a t h)
     (counted : ∀ g ∈ h.generators.val, HostArm.Counted h.roce_selective g)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)

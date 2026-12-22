@@ -253,12 +253,12 @@ structure Stored (h h' : image.HostState) (position : Usize) (v : scalar.SourceV
 
 /-- `y` is `x` with one host replaced. -/
 def Rehosted (x y : Rust) (t : scalar.HostTables) (slot : Nat) (h' : image.HostState) : Prop :=
-  ∃ states, y = { x with hosts := .Table { t with states := states } } ∧
+  ∃ states, y = { x with hosts := retable x.hosts { t with states := states } } ∧
     states.val = t.states.val.set slot h'
 
 theorem viewed {x : Rust} {node : image.NodeDescriptor} {position : Usize} {v : scalar.SourceView}
     {t : scalar.HostTables} {back : core.result.Result scalar.SourceView scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.source_mut x node position = ok (.Ok v, back)) :
     ∃ h g, t.states.val[node.state_slot.val]? = some h ∧
       h.generators.val[position.val]? = some g ∧ v = view h g x.packets ∧
@@ -357,7 +357,7 @@ def Finds (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (position :
 theorem flow_viewed {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {position : Usize} {v : scalar.SourceView} {t : scalar.HostTables}
     {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.TransitionState.flow_source_mut x node flow = ok (.Ok (some (position, v)), back)) :
     ∃ h g, t.states.val[node.state_slot.val]? = some h ∧ Finds t node.state_slot.val flow position ∧
       h.generators.val[position.val]? = some g ∧ v = view h g x.packets ∧

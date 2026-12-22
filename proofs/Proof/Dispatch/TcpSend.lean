@@ -24,7 +24,7 @@ abbrev segments := scalar.TransitionState.Insts.Days_executorScalarTcpSegmentSin
 /-- A sourced packet waits in its host's queue at its place in the source order. -/
 theorem enqueued {x y : Rust} {node : image.NodeDescriptor} {packet : image.PacketDescriptor}
     {time : U64} {t : scalar.HostTables} {look : Look} (whole : x.local_node = none)
-    (table : x.hosts = .Table t) (reads : SourceProof.Reads x.packets look)
+    (table : tableOf x.hosts = some t) (reads : SourceProof.Reads x.packets look)
     (run : scalar.host.TransitionState.enqueue_source_packet x node packet time = ok (.Ok (), y)) :
     ∃ h q, t.states.val[node.state_slot.val]? = some h ∧
       q.contents = placed look packet time h.queue.contents ∧
@@ -44,7 +44,7 @@ theorem enqueued {x y : Rust} {node : image.NodeDescriptor} {packet : image.Pack
     idle transmitter, and `tcp::issue` sends the timer before the `TxReady`. -/
 theorem issued {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {timer : Option image.TcpTimerState} {before out : Children} {t : scalar.HostTables}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.issue_tcp x node parent timer before =
       ok (.Ok (), y, out)) :
     ∃ h ready pending seq, t.states.val[node.state_slot.val]? = some h ∧
@@ -70,7 +70,7 @@ theorem issued {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     Nothing else changes. -/
 theorem planned {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64}
     {request : scalar.tcp.Request} {retry : Option (U64 × U64)} {plan : scalar.TcpSendPlan}
-    {t : scalar.HostTables} (whole : x.local_node = none) (table : x.hosts = .Table t)
+    {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.plan_tcp_attempts x node flow now request retry =
       ok (.Ok plan, y)) :
     ∃ h h' g g' position nodes cursor sourced,
@@ -283,12 +283,12 @@ theorem started {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
 /-- `y` is `x` after host `slot` got the state `h`: only the packet store, that
     host and the observation fields differ. -/
 def Sent (x y : Rust) (t : scalar.HostTables) (slot : Nat) (h : image.HostState) : Prop :=
-  ∃ packets states, Recorded { x with packets := packets, hosts := .Table { t with states := states } } y ∧
+  ∃ packets states, Recorded { x with packets := packets, hosts := retable x.hosts { t with states := states } } y ∧
     states.val = t.states.val.set slot h
 
 theorem Sent.whole {x y : Rust} {t : scalar.HostTables} {slot : Nat} {h : image.HostState}
     (sent : Sent x y t slot h) : y.local_node = x.local_node ∧ ∃ states,
-      y.hosts = .Table { t with states := states } ∧ states.val = t.states.val.set slot h := by
+      y.hosts = retable x.hosts { t with states := states } ∧ states.val = t.states.val.set slot h := by
   obtain ⟨_, states, ⟨_, _, _, _, rfl⟩, eq⟩ := sent
   exact ⟨rfl, states, rfl, eq⟩
 
@@ -333,7 +333,7 @@ theorem reads_of {packets : packet_store.PacketStore scalar.ResidentPacket} (inv
     of residence. Nothing else of the host changes. -/
 theorem left {node : image.NodeDescriptor} {now : U64} :
     ∀ (ps : List image.PacketDescriptor) {x y : Rust} {t : scalar.HostTables} {h : image.HostState},
-      x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
+      x.local_node = none → tableOf x.hosts = some t → t.states.val[node.state_slot.val]? = some h →
       Inv x.packets → Leave node now x ps y →
       ∃ q, Sent x y t node.state_slot.val { h with queue := q } ∧ Inv y.packets ∧
         q.contents.Perm (h.queue.contents ++ ps.map (·.id)) ∧
@@ -363,7 +363,7 @@ theorem left {node : image.NodeDescriptor} {now : U64} :
       rw [set, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at0).1]
     obtain ⟨q', ⟨packets', states', ⟨_, _, _, _, rfl⟩, set'⟩, inv2, order', distinct, absent', after'⟩ :=
       more (x := { x with
-          packets := packets, hosts := .Table { t with states := states }, summary := summary
+          packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
         whole rfl hostAt' inv' rest
     have mid : ∀ k, StoreSpec.Map.put (entries x) p.id.val ⟨p, some now.val, ⟨0, false⟩⟩ k =

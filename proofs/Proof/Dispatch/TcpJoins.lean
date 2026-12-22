@@ -161,7 +161,7 @@ theorem issued_rows {parent : event.Event} {node : event.NodeId} {timer : Option
 /-- **What one successful `install_tcp_attempts` does.** -/
 theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h) (owner : node.id = parent.target)
     (inv : Inv x.packets)
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
@@ -184,7 +184,7 @@ theorem installs {x y : Rust} {node : image.NodeDescriptor} {parent : event.Even
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := kept
   obtain ⟨h', ready, pending, seq, at', wake, send, states', rfl, set'⟩ :=
     issued (x := { x with
-        packets := packets, hosts := .Table { t with states := states }, summary := summary
+        packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
       (t := { t with states := states }) whole rfl last
   have hostAt' : states.val[node.state_slot.val]? = some { h with queue := q } := by

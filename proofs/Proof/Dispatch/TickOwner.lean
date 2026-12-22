@@ -128,7 +128,7 @@ theorem owner_first {i : stage_index.HostStageIndex} {flow f : event.FlowId} {ow
 /-- **The shipped search** of the owner leaves the state as it was. -/
 theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {found : Option (scalar.TickSource × Usize)} {t : scalar.HostTables} {h : image.HostState}
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (stateAt : t.states.val[node.state_slot.val]? = some h)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (stateAt : t.states.val[node.state_slot.val]? = some h)
     (run : scalar.TransitionState.tick_owner x node flow = ok (.Ok found, y)) :
     y = x ∧ (rowOf sentBits x node.state_slot.val h).rest.owned flow found := by
   unfold scalar.TransitionState.tick_owner at run
@@ -152,7 +152,7 @@ theorem tick_owned {sentBits : SentBits} {x y : Rust} {node : image.NodeDescript
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   rw [at'] at hostAt hostPut indexAt indexPut
   obtain rfl := Option.some.inj (hostAt.symm.trans stateAt)
-  have back : ({ x with hosts := .Table { states := putHost s, indices := putIndex i } } : Rust) = x := by
+  have back : ({ x with hosts := retable x.hosts { states := putHost s, indices := putIndex i } } : Rust) = x := by
     have one : putHost s = t.states := by
       apply alloc.vec.Vec.ext
       rw [hostPut]

@@ -70,7 +70,7 @@ structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) 
       ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
     (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
     TcpLedger.Logs h x.tcp_sent_segments y.tcp_sent_segments b.fresh
-  rows : ∃ states, y.hosts = .Table { t with states := states } ∧ states.val = t.states.val.set slot h'
+  rows : ∃ states, y.hosts = retable x.hosts { t with states := states } ∧ states.val = t.states.val.set slot h'
   old : t.states.val[slot]? = some h
   erased : erase h' = b.state
   flows : h'.generators.val.map (·.flow) = h.generators.val.map (·.flow)
@@ -135,7 +135,7 @@ theorem idle_host (sentBits : SentBits) (x : Rust) (slot : Nat) (h : image.HostS
   change ((h.in_service.map (·.val)).toList.isEmpty && !h.tx_ready_pending) = _
   cases h.in_service <;> rfl
 
-theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (table : x.hosts = .Table t)
+theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (table : tableOf x.hosts = some t)
     {slot : Nat} (h : image.HostState) :
     (hostOf sentBits x slot h).privateState.rest.index = t.indices.val[slot]? := by
   change (indices x.hosts)[slot]? = _
@@ -144,7 +144,7 @@ theorem index_host (sentBits : SentBits) {x : Rust} {t : scalar.HostTables} (tab
 /-- **Without a TCP sender.** One new packet at most, and it arrives here later. -/
 theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
     {t : scalar.HostTables} (inv : Inv x.packets)
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length)
     (away : ∀ h, t.states.val[node.state_slot.val]? = some h → a.payload ∉ h.queue.contents ∧ Older x a h)
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x a.payload.val = some e)
@@ -291,7 +291,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         simp [fits, at']
       · rfl
     let z : Rust := { x with
-      hosts := .Table { t with states := states }, packets := ps', spray := sprayer, summary := summary
+      hosts := retable x.hosts { t with states := states }, packets := ps', spray := sprayer, summary := summary
       observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
     have made : ∀ d time, next = some (d, time) → packets z d.id.val = some ⟨d, some time.val, ⟨0, false⟩⟩ ∧
         packets x d.id.val = none ∧ d.id.val ≠ a.payload.val ∧

@@ -71,10 +71,10 @@ theorem entered_line {look : Look} {packet : image.PacketDescriptor} {time : U64
 /-- **The segments of a plan join the queue in their order.** -/
 theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.PacketDescriptor) {x y : Rust}
     {t : scalar.HostTables} {h : image.HostState},
-    x.local_node = none → x.hosts = .Table t → t.states.val[node.state_slot.val]? = some h →
+    x.local_node = none → tableOf x.hosts = some t → t.states.val[node.state_slot.val]? = some h →
     Inv x.packets → Leave node now x ps y →
     (∀ q ∈ h.queue.contents, ∀ p ∈ ps, q.val ≠ p.id.val) →
-    ∃ s h', y.hosts = .Table s ∧ s.states.val[node.state_slot.val]? = some h' ∧
+    ∃ s h', tableOf y.hosts = some s ∧ s.states.val[node.state_slot.val]? = some h' ∧
       (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (entries y))) =
         line now (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (entries x))) ps := by
   intro ps
@@ -115,7 +115,7 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
     simp only [List.map_cons, List.nodup_cons] at distinct
     obtain ⟨s, h', table', at', eq⟩ :=
       more (x := { x with
-          packets := packets, hosts := .Table { t with states := states }, summary := summary
+          packets := packets, hosts := retable x.hosts { t with states := states }, summary := summary
           observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
         whole rfl hostAt' inv' rest
         (fun r mem s inside eq => by
@@ -130,13 +130,13 @@ theorem lined {node : image.NodeDescriptor} {now : U64} : ∀ (ps : List image.P
 /-- **The queue after `install_tcp_attempts`.** -/
 theorem installs_line {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {plan : scalar.TcpSendPlan} {before out : Children} {t : scalar.HostTables} {h : image.HostState}
-    (whole : x.local_node = none) (table : x.hosts = .Table t)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t)
     (hostAt : t.states.val[node.state_slot.val]? = some h)
     (inv : Inv x.packets)
     (apart : ∀ q ∈ h.queue.contents, ∀ p ∈ plan.packets.val, q.val ≠ p.id.val)
     (run : scalar.host.TransitionState.install_tcp_attempts false x node parent plan before =
       ok (.Ok (), y, out)) :
-    ∃ s h', y.hosts = .Table s ∧ s.states.val[node.state_slot.val]? = some h' ∧
+    ∃ s h', tableOf y.hosts = some s ∧ s.states.val[node.state_slot.val]? = some h' ∧
       (h'.queue.contents.map (·.val), (h'.queue.contents.map (·.val)).map (seesIn (entries y))) =
         line parent.key.time_ns
           (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (entries x))) plan.packets.val := by

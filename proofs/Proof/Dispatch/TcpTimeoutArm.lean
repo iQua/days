@@ -25,7 +25,7 @@ variable {sentBits : SentBits}
 theorem _root_.DispatchProof.TcpTimeout.Moved.seats {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {t : scalar.HostTables}
     {h h2 : RustTime.image.HostState} {ps : List RustTime.image.PacketDescriptor} {plan : Plan Kept} {blank out : Children}
     (M : Moved sentBits x y node a t h h2 ps plan blank out) (real : Real (hostStorage sentBits) x)
-    (table : x.hosts = .Table t) (hostAt : t.states.val[node.state_slot.val]? = some h) (mark : Bool) :
+    (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h) (mark : Bool) :
     Seats sentBits x y node.state_slot.val (row sentBits t.indices.val x.tcp_sent_segments x.image node.state_slot.val h)
       (row sentBits t.indices.val y.tcp_sent_segments y.image node.state_slot.val h2)
       plan.join mark h.next_origin_seq plan.ops.length := by
@@ -100,7 +100,7 @@ theorem OneSender.still {net : RustTime.image.SimulationImage} {x : Rust} (one :
 /-- **What the timeout needs of the state**, from what the run says of it. -/
 theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw}
     {t : scalar.HostTables} {h : RustTime.image.HostState} (one : OneSender net) (still : Still net x)
-    (table : x.hosts = .Table t) (hostAt : t.states.val[node.state_slot.val]? = some h)
+    (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h)
     (declared : node.id.val < x.image.nodes.val.length)
     (unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
       recordIn (HostArm.recordsOf h.pfc) id = none) : Ready x node a t h := by
@@ -135,7 +135,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
       ∃ blank, blank.val = [] ∧
         scalar.host.timeout.TransitionState.host_tcp_timeout SPRAY x n a blank = ok (.Ok (), y, out))
     (plain : SPRAY = false ∨ ∀ s ∈ net.host_states.val, NoTcp s)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
@@ -412,7 +412,7 @@ theorem host_timeouts {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     (spares : ∀ {net flow pfc sel position g a new}, anyQp net flow pfc sel position g a (some new) →
       g.flow = flow → Counted sel g → Spares sel g new)
     (plain : SPRAY = false ∨ ∀ s ∈ net.host_states.val, NoTcp s)
-    (tabled : ∀ {x s}, reached x s → ∃ t, x.hosts = .Table t)
+    (tabled : ∀ {x s}, reached x s → ∃ t, tableOf x.hosts = some t)
     (one : OneSender net) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →

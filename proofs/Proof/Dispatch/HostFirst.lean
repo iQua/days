@@ -17,7 +17,7 @@ open TcpTimeout (sends)
 /-- `tcp::initial` on the host's own sender. -/
 theorem charged {x y : Rust} {node : image.NodeDescriptor} {now : U64} {packet : image.PacketDescriptor}
     {header : image.TcpDataHeader} {position : Usize} {t : scalar.HostTables} (whole : x.local_node = none)
-    (table : x.hosts = .Table t)
+    (table : tableOf x.hosts = some t)
     (run : scalar.host.TransitionState.tcp_initial x node now packet header position = ok (.Ok (), y)) :
     ∃ h h' g g' v, t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
       scalar.tcp.initial node.id now packet header g h.sourced_packets = ok (.Ok (), g', v) ∧
@@ -55,7 +55,7 @@ private theorem first_waiting (q : alloc.collections.vec_deque.VecDeque event.Pa
 /-- **A TCP sender's first segment.** -/
 theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
     {t : scalar.HostTables} (inv : Inv x.packets)
-    (whole : x.local_node = none) (table : x.hosts = .Table t) (owner : node.id = a.target)
+    (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
     (low : a.target.val < x.image.nodes.val.length) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     {h : image.HostState} (hostAt : t.states.val[node.state_slot.val]? = some h)
     (away : a.payload ∉ h.queue.contents) (older : Older x a h)
@@ -102,7 +102,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   have at1 := wrote put1 fits
   -- The segment waits in the queue.
   obtain ⟨h1', q1, at1', order1, states2, rfl, put2⟩ := TcpSend.enqueued
-    (x := { x with packets := ps, hosts := .Table { t with states := states1 }, tcp_sent_segments := seeded })
+    (x := { x with packets := ps, hosts := retable x.hosts { t with states := states1 }, tcp_sent_segments := seeded })
     (t := { t with states := states1 }) whole rfl (TcpSend.reads_of inv') wait
   obtain rfl := Option.some.inj (at1'.symm.trans at1)
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := log
@@ -114,7 +114,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨h2, h3, g1', g2, q', nodes, cursor, v2, size, at2, found2, generatorAt2, step, ⟨⟨gens3, rfl⟩, set3⟩,
     states3, rfl, put3⟩ := TcpTimeout.planned_by
       (x := { x with
-        packets := ps, hosts := .Table { t with states := states2 }, tcp_sent_segments := seeded, summary := summary
+        packets := ps, hosts := retable x.hosts { t with states := states2 }, tcp_sent_segments := seeded, summary := summary
         observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
       (t := { t with states := states2 }) whole rfl planned
   have at2' := wrote put2 (List.getElem?_eq_some_iff.mp at1).1
@@ -212,7 +212,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   obtain ⟨ready0, head0⟩ := some'
   -- The segments join, and the timer and the wake go out.
   let z : Rust := { x with
-    packets := ps, hosts := .Table { t with states := states3 }, tcp_sent_segments := sent, summary := summary
+    packets := ps, hosts := retable x.hosts { t with states := states3 }, tcp_sent_segments := sent, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
   obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, wake, batch, wires, all⟩ :=
     TcpSend.installs (x := z) (t := { t with states := states3 }) whole rfl at3 owner inv' install
@@ -236,7 +236,7 @@ theorem first_left {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before 
   have at4 := wrote put4 (List.getElem?_eq_some_iff.mp at3).1
   obtain rfl := Option.some.inj (at4.symm.trans atY)
   let y : Rust := { z with
-    packets := packets', hosts := .Table { t with states := states' }, summary := summary'
+    packets := packets', hosts := retable z.hosts { t with states := states' }, summary := summary'
     observed_packets := observed', departures := departures', mechanism_transitions := mechanism' }
   have entry : (q1.contents.map (·.val), (q1.contents.map (·.val)).map (seesIn (packets { x with packets := ps }))) =
       enter a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
