@@ -146,8 +146,8 @@ structure Reuses (d : Driver A X Y) (held : X → List scalar.SupersededTimer) (
 
 /-- **What the run facts read from a Rust state.** `still` is a fact that no call
     changes, such as the image. `identity` is what the run fixes of a stored packet,
-    `queued` says that such a packet may wait in a queue, and `fits` what the maker
-    of a packet owes about its size. `chosen` is the path
+    `queued` says that such a packet may wait in a queue, `given` what the image says
+    of its own packets, and `fits` what the maker of a new packet owes. `chosen` is the path
     of a stored packet, once the run has chosen it. `record` is what an LP holds
     for a packet. `counter` counts the packet ids of an LP. -/
 structure Reads (S : StateFamily) (X T V W : Type) where
@@ -156,6 +156,7 @@ structure Reads (S : StateFamily) (X T V W : Type) where
   mark : X → Nat → Bool
   identity : X → Nat → Option T
   queued : T → Prop
+  given : T → Prop
   fits : T → Prop
   chosen : X → Nat → Option W
   stored : ∀ {x p}, chosen x p ≠ none → identity x p ≠ none
@@ -257,7 +258,8 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
       reads.chosen z p ≠ none
   still : reads.still x
   stored : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p
-  fits : ∀ p t, reads.identity x p = some t → reads.fits t
+  /-- A stored packet is one of the image, or it fits. -/
+  fits : ∀ p t, reads.identity x p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t
   known : ∀ p t, reads.identity x p = some t → first reads.identity x₀ log p = some t
   chosen : ∀ p w, reads.chosen x p = some w → first reads.chosen x₀ log p = some w
   initial : ∀ e ∈ events, key e.key ∈ s.allocatedKeys
@@ -544,8 +546,8 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · rw [split]
       exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => fresh z inside p owner new) held
   have booked := stage.booked.step call.wf.1 call.node call.least.1 moves
-  have fits : ∀ p t, reads.identity y p = some t → reads.fits t := fun p t held =>
-    (stores.kept p t held).elim (stage.fits p t) (·.2.2.2)
+  have fits : ∀ p t, reads.identity y p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t :=
+    fun p t held => (stores.kept p t held).elim (stage.fits p t) (.inr ·.2.2.2)
   have chose' : ∀ z ∈ x₀ :: done.map Visit.shown, ∀ p w, reads.chosen z p = some w → reads.identity y p ≠ none →
       reads.chosen y p = some w := by
     intro z inside p w was still'
@@ -695,7 +697,7 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     (same : events.map (project c.marks) = image.initialEvents)
     (below : ∀ p, reads.identity x p ≠ none → Below image reads.counter s p)
     (gone : ∀ e ∈ events, Gone image reads.counter course s (wire e false)) (still : reads.still x)
-    (booked : Booked image reads.counter s) (fits : ∀ p t, reads.identity x p = some t → reads.fits t)
+    (booked : Booked image reads.counter s) (given : ∀ p t, reads.identity x p = some t → reads.given t)
     (waits : ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue,
       (∃ t, reads.identity x p = some t ∧ reads.queued t) ∧ reads.chosen x p ≠ none) (ids : UniqueNodeIds image)
     (marks : c.marks = (valuesOf reads image x events log).marks)
@@ -709,7 +711,8 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     rw [init.1, canonicalizeEvents] at mem; simpa using (mem_insertEvents_iff ..).mp mem
   refine ⟨⟨[], log, q, y₀, old₀, ts, last, final, rfl, ?_, rep, memory, by simp, by simpa using below,
     by simpa using gone, by simp +contextual,
-      fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, still, below, fits,
+      fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, still, below,
+    fun p t held => .inl ⟨held, given p t held⟩,
     known, fun p w held => by simp [first, held], ?_, booked, fun m mem p queued => ?_, ?_,
     ?_, blank, fun b mem => valid b (initial b mem)⟩
   · rwa [reuse.idle empty]
@@ -767,7 +770,7 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   still : ∀ {x s}, reached x s → reads.still x
   /-- The data packet of a pending pacing timer is unused. -/
   booked : ∀ {x s}, reached x s → Booked image reads.counter s
-  fits : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → reads.fits t
+  fits : ∀ {x s}, reached x s → ∀ p t, reads.identity x p = some t → reads.given t ∨ reads.fits t
   /-- A waiting packet may wait, and the run chose its path before it joined the queue. -/
   waits : ∀ {x s}, reached x s → ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue,
     (∃ t, fix.identity p = some t ∧ reads.queued t) ∧
@@ -834,7 +837,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     exact stage.released reuse nodes stop protocol.laws.ids call pushed request update
   still stage := stage.still
   booked stage := stage.booked
-  fits stage := stage.fits
+  fits stage p t held := (stage.fits p t held).imp_left (·.2)
   waits stage m declared p waits := by
     refine ⟨stage.waits m declared p waits, fun stored => ?_⟩
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose, waited⟩ := stage.here
