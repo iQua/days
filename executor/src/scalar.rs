@@ -549,6 +549,8 @@ struct SourceView<'a> {
     sourced_packets: &'a mut u64,
     /// Egress pause state under host-link PFC, or `None`.
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
+    /// The host's selective-recovery state, or `None`.
+    selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
     port: HostPort<'a>,
 }
 
@@ -4717,6 +4719,7 @@ fn source_view<'a>(
         next_payload_seq: &mut state.next_payload_seq,
         sourced_packets: &mut state.sourced_packets,
         pfc: &mut state.pfc,
+        selective: &mut state.roce_selective,
         port: HostPort {
             queue: &mut state.queue,
             packets,

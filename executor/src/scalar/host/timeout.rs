@@ -212,9 +212,7 @@ impl TransitionState<'_> {
             && sender.next_psn < sender.pacer.total_bytes
             && sender.snd_una < sender.pacer.total_bytes;
         if !keep_parked {
-            if let Some(pfc) = state.pfc {
-                pfc.pause_parked[usize::from(class)].remove(&position);
-            }
+            unpark(state.pfc, class, position);
         }
         qp::timers(
             node.id,
@@ -228,6 +226,7 @@ impl TransitionState<'_> {
         Ok(true)
     }
 
+    /// A flow without a selective sender uses Go-back-N, also on a host that has some.
     #[cold]
     #[inline(never)]
     fn host_roce_timeout_dispatch_selective(
@@ -237,7 +236,8 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         let flow = self.packet(event.payload)?.flow;
-        if self.host_state(node)?.selective_sender(flow).is_some() {
+        let host = self.host_state(node)?;
+        if selective::find_sender(&host.roce_selective, flow).is_some() {
             return self.host_roce_selective_timeout(node, event, flow, children);
         }
         self.host_roce_timeout(node, event, children)
@@ -252,62 +252,80 @@ impl TransitionState<'_> {
         flow: FlowId,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let stop_time_ns = self.image.stop_time_ns;
-        let full = self.observation_mode == ObservationMode::Full;
-        let data_class = image_flow(self.image, flow)?.priority;
-        let outcome = {
-            let (mut state, index) = self.host_parts_mut(node)?;
-            let unknown = ExecutionError::UnknownGenerator {
-                node: node.id,
-                flow,
-            };
-            let position = index.first_generator(flow).ok_or(unknown)?;
-            let generator = &mut state.generators[position];
-            let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
-                return Err(unknown);
-            };
-            let sel = selective::find_sender_mut(state.roce_selective, flow).ok_or(unknown)?;
-            let Some(outcome) = selective::timeout(
-                generator,
-                &mut roce,
-                sel,
-                node.id,
-                event,
-                flow,
-                data_class,
-                stop_time_ns,
-                full,
-            )?
-            else {
-                #[cfg(debug_assertions)]
-                debug_assert!(
-                    imported(&self.image.initial_events, event),
-                    "superseded selective RoCE retransmission timeout {:?} survived its disarm transition",
-                    event.key
-                );
-                return Ok(());
-            };
-            if outcome.remove_pause_park {
-                if let Some(pfc) = state.pfc.as_deref_mut() {
-                    pfc.pause_parked[usize::from(data_class)].remove(&position);
-                }
-            }
-            outcome
+        let mut rows = RoceRows {
+            controller: None,
+            sender: None,
         };
+        if !self.selective_expire(node, event, flow, &mut rows, children)? {
+            self.retire_stale_timeout(event);
+        }
         pfc::host::publish(
-            full,
-            outcome.dcqcn,
-            outcome.record,
+            self.observation_mode == ObservationMode::Full,
+            rows.controller,
+            rows.sender,
             &mut self.mechanism_transitions,
         );
-        self.emit_roce_timers(
-            node,
+        Ok(())
+    }
+
+    /// The timeout in its host's own state. Returns whether the timer was armed.
+    #[inline(always)]
+    fn selective_expire(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        flow: FlowId,
+        rows: &mut RoceRows,
+        children: &mut Vec<Event>,
+    ) -> Result<bool, ExecutionError> {
+        let stop_time_ns = self.image.stop_time_ns;
+        let full = self.observation_mode == ObservationMode::Full;
+        let class = image_flow_priority(self.image, flow)?;
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow,
+        };
+        let (position, state) = match self.flow_source_mut(node, flow) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let generator = state.generator;
+        let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+            return Err(unknown);
+        };
+        let Some(selective) = selective::find_sender_mut(state.selective, flow) else {
+            return Err(unknown);
+        };
+        let Some(outcome) = selective::timeout(
+            generator,
+            &mut roce,
+            selective,
+            node.id,
+            event,
+            flow,
+            class,
+            stop_time_ns,
+            full,
+        )?
+        else {
+            return Ok(false);
+        };
+        if outcome.remove_pause_park {
+            unpark(state.pfc, class, position);
+        }
+        rows.controller = outcome.dcqcn;
+        rows.sender = outcome.record;
+        qp::timers(
+            node.id,
             event,
             event.payload,
             outcome.tick_ns,
             outcome.timer_ns,
+            state.port.next_origin_seq,
             children,
-        )
+        )?;
+        Ok(true)
     }
 
     #[inline(never)]
@@ -377,6 +395,14 @@ impl TransitionState<'_> {
             children,
         )?;
         Ok(true)
+    }
+}
+
+/// Drops the queue pair at `position` from the pairs that wait for its class or for credit.
+#[inline(always)]
+fn unpark(link: &mut Option<Box<crate::HostPfcState>>, class: u8, position: usize) {
+    if let Some(link) = link {
+        link.pause_parked[usize::from(class)].remove(&position);
     }
 }
 
