@@ -152,19 +152,7 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
     have waits : q'.queue.contents = q.queue.contents.insertIdx i e.descriptor.id := waits
     have fields : q'.in_service = mid.in_service ∧ q'.drop_mark = mid.drop_mark ∧ q'.pfc = mid.pfc ∧
         q'.tx_ready_pending = mid.tx_ready_pending ∧ q'.egress_link = mid.egress_link := by
-      obtain ⟨scheduler, queue, shape⟩ : ∃ scheduler queue, q' = { mid with scheduler := scheduler, queue := queue } := by
-        unfold scalar.switch.rank at ranks
-        cases kind : mid.scheduler with
-        | WeightedFairQueue wfq =>
-          simp only [kind] at ranks
-          obtain ⟨⟨r, out, left⟩, stamps, ranks⟩ := bound ranks
-          replace ranks := passed ranks
-          rcases ranks with ⟨_, rfl, ranks⟩ | ⟨_, rfl, ranks⟩
-          · cases same ranks; exact ⟨_, _, rfl⟩
-          · failed ranks
-        | Fifo | StaticPriority _ | DeficitRoundRobin _ | WeightedRoundRobin _ =>
-          simp only [kind] at ranks
-          cases same ranks; exact ⟨_, _, rfl⟩
+      obtain ⟨scheduler, queue, shape⟩ := rank_rest ranks
       rw [shape]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     obtain ⟨busyQ, policyQ, pfcQ, wakeQ, egressQ⟩ := fields
     replace busyQ : q'.in_service = q.in_service := by rw [busyQ, shapeM]

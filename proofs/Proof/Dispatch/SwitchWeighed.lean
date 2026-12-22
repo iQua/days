@@ -167,6 +167,23 @@ theorem weighed_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Ev
         arrived := by rw [hold, ite_eq_right (by simp)]; exact ⟨charge, dropped, token, pends, contents⟩
         ranks := by rw [hold]; simp only [Bool.false_eq_true, ite_false] }⟩
 
+/-- The rank changes the scheduler and the queue only. -/
+theorem rank_rest {mid q' : image.SwitchQueueState} {packet : image.PacketDescriptor} {now rate : U64}
+    {node : event.NodeId} (ranks : scalar.switch.rank mid packet now rate node = ok (.Ok (), q')) :
+    ∃ scheduler queue, q' = { mid with scheduler := scheduler, queue := queue } := by
+  unfold scalar.switch.rank at ranks
+  cases kind : mid.scheduler with
+  | WeightedFairQueue wfq =>
+    simp only [kind] at ranks
+    obtain ⟨⟨r, out, left⟩, stamps, ranks⟩ := bound ranks
+    replace ranks := passed ranks
+    rcases ranks with ⟨_, rfl, ranks⟩ | ⟨_, rfl, ranks⟩
+    · cases same ranks; exact ⟨_, _, rfl⟩
+    · failed ranks
+  | Fifo | StaticPriority _ | DeficitRoundRobin _ | WeightedRoundRobin _ =>
+    simp only [kind] at ranks
+    cases same ranks; exact ⟨_, _, rfl⟩
+
 /-- The rank of a packet does not look at the link control. -/
 theorem rank_control {mid q' : image.SwitchQueueState} {packet : image.PacketDescriptor} {now rate : U64}
     {node : event.NodeId} (c : Option image.SwitchLinkControl)
