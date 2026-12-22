@@ -234,6 +234,79 @@ pub(super) fn consistent(
         && feedback.unacknowledged_bytes == tcp.bytes_in_flight
 }
 
+/// Both the timeout of the sender and that of its timer are positive.
+pub(super) fn positive_timeouts(tcp: &crate::TcpGenerator) -> bool {
+    if tcp.rto_ns == 0 {
+        return false;
+    }
+    match tcp.active_timer {
+        Some(timer) => timer.rto_ns != 0,
+        None => true,
+    }
+}
+
+pub(super) enum EmittedRefusal {
+    BeyondTotal,
+    Sequence,
+}
+
+/// Check how much the sender has sent, and return the packets that it has left to send.
+pub(super) fn emitted(bytes: u64, tcp: &crate::TcpGenerator) -> Result<u64, EmittedRefusal> {
+    if bytes > tcp.total_bytes || tcp.next_sequence > tcp.total_bytes {
+        return Err(EmittedRefusal::BeyondTotal);
+    }
+    if bytes != tcp.next_sequence {
+        return Err(EmittedRefusal::Sequence);
+    }
+    Ok(remaining(tcp.total_bytes, tcp.next_sequence, tcp.mss_bytes))
+}
+
+/// Check the status of a sender against its counters. A blocked sender needs `armed` too,
+/// unless its stage is unreleased.
+pub(super) fn status(
+    status: GeneratorStatus,
+    tcp: &crate::TcpGenerator,
+    remaining: u64,
+) -> Result<(), &'static str> {
+    match status {
+        GeneratorStatus::Scheduled => {
+            if remaining == 0 {
+                return Err("has a scheduled emission after its TCP generator finished");
+            }
+            if tcp.active_timer.is_some() {
+                return Err("TCP generator is Scheduled with an active retransmission timer");
+            }
+        }
+        GeneratorStatus::Finished => {
+            if remaining != 0 || tcp.highest_ack != tcp.total_bytes || tcp.bytes_in_flight != 0 {
+                return Err("TCP generator is Finished before all bytes are acknowledged");
+            }
+            if tcp.active_timer.is_some() {
+                return Err("TCP generator is Finished with an active retransmission timer");
+            }
+        }
+        GeneratorStatus::Stopped => {
+            return Err("TCP generator cannot use the open-loop Stopped state");
+        }
+        GeneratorStatus::Blocked => {}
+    }
+    Ok(())
+}
+
+/// The timer of a blocked sender, which waits for data in flight.
+pub(super) fn armed(tcp: &crate::TcpGenerator) -> Result<crate::TcpTimerState, &'static str> {
+    let Some(timer) = tcp.active_timer else {
+        return Err("TCP generator is Blocked without an active retransmission timer");
+    };
+    if tcp.bytes_in_flight == 0 {
+        return Err("TCP generator is Blocked without unacknowledged data");
+    }
+    if timer.sequence != tcp.highest_ack || timer.generation != tcp.timer_generation {
+        return Err("TCP active retransmission timer is inconsistent with sender state");
+    }
+    Ok(timer)
+}
+
 pub(super) enum SequenceRefusal {
     BeyondTotal(crate::PayloadId),
     Unsent(u64),

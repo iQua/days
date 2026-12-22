@@ -291,8 +291,9 @@ handler bodies remains open.
    (`src/scenario/compile.rs` around 1576), and runs Scalar on that
    same image, whose
    `image.nodes` `run_scalar_event_loop` passes to `drive` and whose
-   `image.initial_events` the loader reads. `ExactStateOwnership` stays
-   in `Binding.slots`. The other five conjuncts are named in
+   `image.initial_events` the loader reads. `ExactStateOwnership` is
+   the premise `Binding.slots`; `Projects.owned` ([Slots.lean](Slots.lean))
+   proves it for the state that `new` returns. The other five conjuncts are named in
    `Residual` and remain premises: committed-service uniqueness, the
    descriptor oracle, packet stores, origin reservations and initial
    marks. Their validators take the whole
@@ -375,10 +376,61 @@ handler bodies remains open.
    `stores` and `marks`.
 
    The byte counters, class orders, stage indices, spraying state and TCP
-   ledger that `new` derives belong to the private state. The theorem carries
-   the first three as they are and says nothing about their contents. For
-   `new_local`, the packets that `build_owned_lps` (`cpu.rs`) hands each LP
-   are an input.
+   ledger that `new` derives belong to the private state. `Starts` says that
+   the ledger is the return of `seed_image`, that each host's index is the
+   return of `HostStageSlot::build` for that host, and, for at most `2^30`
+   path choices, that the spraying state holds the image's choices. The
+   theorem says nothing about the contents of the byte counters and the class
+   orders. For `new_local`, the packets that `build_owned_lps` (`cpu.rs`)
+   hands each LP are an input.
+
+   **The facts of a run at its start.** [Opening.lean](Opening.lean) proves
+   `HostArm.Still` for the state that `new` returns (`Starts.still`): the
+   index finds the senders, the ledger is in order, no path was chosen for a
+   packet that needs none, and the counters of the senders and receivers
+   agree. The counters come from the validator
+   ([Counters.lean](Counters.lean)). [Slots.lean](Slots.lean) proves
+   `ExactStateOwnership`, and [Senders.lean](Senders.lean) proves that no two
+   senders have one flow and that a timer token is no data packet.
+
+   The checks are extracted, and their callers in `validate.rs` are not. So
+   these premises say that a caller ran the check and that it did not refuse:
+
+   - `Asked`: the counter checks of each sender. `validate_generators` skips
+     them for the timers of compute and notify stages. These are `Constant`
+     senders, for which `Asked` claims nothing. For a TCP sender `Asked` has
+     two more facts, `0 < mss_bytes` and `Control.Valid`. The text of
+     `validate_for` checks them (positive sizes, the packet size of the
+     controller, the recovery points and the CUBIC windows), and that text is
+     not extracted.
+   - `Heard`: the check of each RoCE receiver against the sender of its flow.
+     The validator refuses such a receiver if the sender is not RoCE without
+     selective repeat, or HPCC.
+   - `Sends` and `Tokened`: `sender_flow` for each sender, and the token check
+     with a packet of the image that has the token's id.
+   - `Moded`: `tcp::dctcp` for each TCP sender, with the flow of that sender.
+   - `Fit`: the check of each RoCE and HPCC packet against the sender of its
+     flow, `selective::packet` if the sender has a selective record.
+   - `Sequenced`: `tcp::sequences` for each TCP sender, with an iterator that
+     gives all packets of its flow. `validate_generators` refuses a TCP packet
+     without a TCP sender. So a TCP segment of the image ends within its flow.
+   - `unreleased`, a premise of `Starts.still`: a TCP sender whose stage is not
+     released is `Blocked` and has sent nothing. The compiler builds it so.
+     `tcp::unreleased` checks the counters but not yet the status `Blocked`, so
+     this one is a premise about the image and not about a check.
+   - `Stands`: `validate_payload_egress` for each held packet and
+     `validate_events` for each arrival. A PFC or credit frame of the image has
+     one arrival event, and `validate_events` refuses a completion of one.
+   - `Siblings`: `same_transmission_siblings` calls `one_transmission` with the
+     packet's route or its decoded path (`Way`).
+   - `Decodes`: `validate_live_packet_choices` decoded the choice of each
+     waiting packet of a sprayed flow.
+   - `Tabled`: `live_int_is_sorted`, `live_int_matches` and the length check of
+     each table of HPCC telemetry records.
+   - `Asked` finds the selective record of a flow with the engine's
+     `find_sender_mut`, a scan. The validator uses `HostState::selective_sender`,
+     a binary search. Both find the same record because the validator requires
+     strictly ascending flows.
 3. `Implements` is a local contract for an eligible minimum, its
    actual role, selected node and readable slot. `implements_of_handles`
    reduces it to `Handles` and the reviewed `TimerBuffer` contract for

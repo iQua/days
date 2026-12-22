@@ -89,6 +89,16 @@ theorem leaving_on {source : event.NodeId} {found : Usize} {course : Course} {p 
     (here : course p = (Route.lps links path.val terminal).map (·.val)) : source.val ∈ course p := by
   rw [here, leaving run]; simp
 
+/-- The path of an accepted transmission leaves the completing LP. -/
+theorem transmission_leaves
+    (run : validate.placement.one_transmission links path terminal completion arrival = ok true) :
+    ∃ step, validate.placement.leaving links path completion.target = ok (some step) := by
+  unfold validate.placement.one_transmission at run
+  obtain ⟨o, first, run⟩ := bound run
+  cases o with
+  | none => simp at run
+  | some step => exact ⟨step, first⟩
+
 theorem one_transmission
     (run : validate.placement.one_transmission links path terminal completion arrival = ok true) :
     Transmission links path.val terminal completion arrival := by

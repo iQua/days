@@ -374,17 +374,15 @@ fn validate_fabric_links(
 /// Whether a live injected packet of a routed sprayed flow carries a spray choice
 /// (either a forward sprayed data packet or an echoed feedback packet).
 pub(crate) const fn packet_needs_spray_choice(kind: PacketKind) -> bool {
-    matches!(
-        kind,
-        PacketKind::Data
-            | PacketKind::TcpData(_)
-            | PacketKind::RoceData(_)
-            | PacketKind::Feedback
-            | PacketKind::TcpAck(_)
-            | PacketKind::DcqcnCnp(_)
-            | PacketKind::RoceSelectiveAck(_)
-            | PacketKind::RoceSelectiveNack(_)
-    )
+    kind.is_data()
+        || matches!(
+            kind,
+            PacketKind::Feedback
+                | PacketKind::TcpAck(_)
+                | PacketKind::DcqcnCnp(_)
+                | PacketKind::RoceSelectiveAck(_)
+                | PacketKind::RoceSelectiveNack(_)
+        )
 }
 
 fn validate_live_packet_choices(
@@ -593,5 +591,32 @@ pub(super) fn for_each_forward_link(
     }
     for &link_id in &flow.route {
         f(link_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine chooses a path for each data packet of a sprayed flow, so an image that has one
+    /// in flight must have its choice. The compiler sprays no HPCC or Swift flow today.
+    #[test]
+    fn every_data_packet_needs_a_choice() {
+        let swift = PacketKind::SwiftData(crate::SwiftDataHeader {
+            psn: 0,
+            t1_ns: 0,
+            retransmission: false,
+            departed: false,
+        });
+        let hpcc = PacketKind::HpccData(crate::HpccDataHeader {
+            psn: 0,
+            sent_time_ns: 0,
+            payload_bytes: 1,
+            retransmission: false,
+        });
+        for kind in [PacketKind::Data, swift, hpcc] {
+            assert!(packet_needs_spray_choice(kind), "{kind:?}");
+        }
+        assert!(!packet_needs_spray_choice(PacketKind::StageNotify));
     }
 }
