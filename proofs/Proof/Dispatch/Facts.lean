@@ -128,39 +128,91 @@ theorem senders_rows (bits : SentBits) (x : Rust) :
 
 /-! ### What a call keeps of the senders -/
 
-/-- The transport of a sender, with the packet of its timers and its bytes in all. -/
+/-- The transport of a sender, with the packet of its timers, the size of its packets
+    and its bytes in all. `wire` is what HPCC adds to a packet for its telemetry. -/
 inductive Transport where
-  | constant | rate | dcqcn
-  | tcp (total : U64)
+  | constant (size : U64)
+  | rate (size total : U64)
+  | dcqcn (size total : U64)
+  | tcp (mss total : U64)
   | roce (token : event.PayloadId) (mtu total : U64)
-  | hpcc (token : event.PayloadId) (total : U64)
-  | swift (token : event.PayloadId) (total : U64)
+  | hpcc (token : event.PayloadId) (mtu wire total : U64)
+  | swift (token : event.PayloadId) (mtu total : U64)
 
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
   (g.flow, match g.kind with
-    | .Constant _ => .constant
-    | .Rate _ => .rate
-    | .Dcqcn _ => .dcqcn
-    | .Tcp t => .tcp t.total_bytes
+    | .Constant c => .constant c.packet_size_bytes
+    | .Rate r => .rate r.packet_size_bytes r.total_bytes
+    | .Dcqcn d => .dcqcn d.rate.packet_size_bytes d.rate.total_bytes
+    | .Tcp t => .tcp t.mss_bytes t.total_bytes
     | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
-    | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.total_bytes
-    | .Swift q => .swift q.pacing_timer_payload q.total_bytes)
+    | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes
+    | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes)
 
-/-- The flows that have a selective record, `none` for a host without the table. -/
-def recorded (selective : Option roce_selective.HostSelectiveRoceState) : Option (List event.FlowId) :=
-  selective.map fun s => s.senders.val.map (·.flow)
+/-- What no call changes of the selective records: the flows of the senders, and the
+    flow and the ACK size of each receiver. `none` for a host without the table. -/
+def recorded (selective : Option roce_selective.HostSelectiveRoceState) :
+    Option (List event.FlowId × List (event.FlowId × U64)) :=
+  selective.map fun s =>
+    (s.senders.val.map (·.flow), s.receivers.val.map fun r => (r.flow, r.ack_size_bytes))
 
-/-- What belongs to the senders of a host besides them: the selective records, and
-    the table that finds a sender by its flow. -/
-def others (x : Rust) : List (Option roce_selective.HostSelectiveRoceState × Option stage_index.KeyedList) :=
+/-- The receivers of a host. HPCC has those of RoCE. -/
+structure Receivers where
+  tcp : List image.TcpReceiverState
+  dcqcn : List image.DcqcnReceiverState
+  roce : List image.RoceReceiverState
+  swift : List image.SwiftReceiverState
+
+def receiversOf (s : image.HostState) : Receivers where
+  tcp := s.tcp_receivers.val
+  dcqcn := (s.dcqcn_receivers.map (·.val)).getD []
+  roce := (s.roce_receivers.map (·.val)).getD []
+  swift := (s.swift_receivers.map (·.receivers.val)).getD []
+
+/-- **What no call changes of the receivers**: their flows, and the sizes of their replies. -/
+def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) :=
+  [r.tcp.map fun r => (r.flow, r.ack_size_bytes), r.dcqcn.map fun r => (r.flow, r.cnp_size_bytes),
+    r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)]
+
+/-- What a host has besides its senders: the selective records, the table that finds
+    a sender by its flow, and the receivers. -/
+structure Others where
+  selective : Option roce_selective.HostSelectiveRoceState
+  table : Option stage_index.KeyedList
+  receivers : Receivers
+
+def othersOf (k : Kept) : Others :=
+  ⟨k.state.roce_selective, k.index.map fun i => i.index.generators_by_flow, receiversOf k.state⟩
+
+def others (x : Rust) : List Others :=
   (states x.hosts).mapIdx fun slot s =>
-    (s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow)
+    ⟨s.roce_selective, (indices x.hosts)[slot]?.map fun i => i.index.generators_by_flow, receiversOf s⟩
 
 /-- `P` holds for the senders of each host. -/
-structure Each (P : List image.FlowGeneratorState →
-    Option roce_selective.HostSelectiveRoceState × Option stage_index.KeyedList → Prop) (x : Rust) : Prop where
+structure Each (P : List image.FlowGeneratorState → Others → Prop) (x : Rust) : Prop where
   at' : ∀ {slot : Nat} {l o}, (senders x)[slot]? = some l → (others x)[slot]? = some o → P l o
+
+/-! ### Packet boundaries
+
+The validator bounds the size of the packets that a sender still makes. The bound is
+right only for packets that start at a multiple of the packet size. -/
+
+/-- `n` bytes are a number of whole packets, or all bytes. -/
+def Edge (size total n : Nat) : Prop := n = total ∨ n % size = 0
+
+/-- The MTU and the bytes in all of a sender whose receiver counts bytes. -/
+def grid (g : image.FlowGeneratorState) : Option (Nat × Nat) :=
+  match g.kind with
+  | .Roce r => some (r.pacer.mtu_bytes.val, r.pacer.total_bytes.val)
+  | .Hpcc q => some (q.pacer.mtu_bytes.val, q.pacer.total_bytes.val)
+  | .Swift q => some (q.mtu_bytes.val, q.total_bytes.val)
+  | _ => none
+
+/-- `n` is a packet boundary of the flow, by the image. -/
+def Edged (net : image.SimulationImage) (flow : event.FlowId) (n : Nat) : Prop :=
+  ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, g.flow = flow →
+    ∀ size total, grid g = some (size, total) → Edge size total n
 
 /-- `sent` of `total` were sent at least once. A sender that is done has them all
     acknowledged. -/
@@ -168,22 +220,29 @@ structure Counts (done : Prop) (sent acked total : Nat) : Prop where
   within : sent ≤ total
   all : done → total ≤ acked
 
-/-- **The counters of one sender**, for each transport that counts its acknowledged
-    data. A RoCE sender with a selective record counts packets there. -/
+/-- **The counters of one sender.** A RoCE sender with a selective record counts
+    packets there. The others start each packet at a packet boundary. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
+  | .Constant _ => True
+  | .Rate r => Edge r.packet_size_bytes.val r.total_bytes.val g.bytes_emitted.val
+  | .Dcqcn d => Edge d.rate.packet_size_bytes.val d.rate.total_bytes.val g.bytes_emitted.val
   | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
       g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
       0 < t.rto_ns.val ∧
       ∀ timer, t.active_timer = some timer → t.highest_ack.val < t.next_sequence.val ∧ 0 < timer.rto_ns.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
-        Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val) ∧
+        Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val ∧
+          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.snd_una.val ∧
+          Edge r.pacer.mtu_bytes.val r.pacer.total_bytes.val r.next_psn.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
         ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
           Counts (Idle g) s.high_ord.val s.una_ord.val total.val
-  | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val
-  | .Swift q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val
-  | _ => True
+  | .Hpcc q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.pacer.total_bytes.val ∧
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.snd_una.val ∧
+      Edge q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val
+  | .Swift q => Counts (Idle g) g.bytes_emitted.val q.snd_una.val q.total_bytes.val ∧
+      Edge q.mtu_bytes.val q.total_bytes.val q.snd_una.val ∧ Edge q.mtu_bytes.val q.total_bytes.val q.next_psn.val
 
 /-- The table finds a sender of the flow that it is asked for. -/
 def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.KeyedList) : Prop :=
@@ -192,22 +251,25 @@ def Finds (senders : List image.FlowGeneratorState) (table : Option stage_index.
 
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
-    sender owes `Renewed`. -/
+    sender or a receiver owes `Renewed`. -/
 structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   image : x.image = net
   choosing : Choosing x
   resting : Resting (net.host_states.val.map fun s => s.generators.val) (senders x)
   /-- A sender that is done has all its data acknowledged. -/
-  counted : Each (fun l o => ∀ g ∈ l, Counted o.1 g) x
+  counted : Each (fun l o => ∀ g ∈ l, Counted o.selective g) x
+  /-- A RoCE or HPCC receiver expects a packet boundary. -/
+  received : Each (fun _ o => ∀ r ∈ o.receivers.roce, Edged net r.flow r.expected_psn.val) x
   fixed : (senders x).map (·.map fixedOf) = net.host_states.val.map fun s => s.generators.val.map fixedOf
-  records : (others x).map (recorded ·.1) = net.host_states.val.map fun s => recorded s.roce_selective
-  finds : Each (fun l o => Finds l o.2) x
+  records : (others x).map (recorded ·.selective) = net.host_states.val.map fun s => recorded s.roce_selective
+  replies : (others x).map (·.receivers.fixed) = net.host_states.val.map fun s => (receiversOf s).fixed
+  finds : Each (fun l o => Finds l o.table) x
   flag : x.has_selective_roce = net.host_states.val.any (·.roce_selective.isSome)
   switches : x.switch_states.val.length = net.switch_states.val.length
   /-- The table of sent TCP segments is in the order of the flows. -/
   ledger : x.tcp_sent_segments.entries.Pairwise (·.1.val < ·.1.val)
 
-/-- **The call changes no sender**, and nothing else that `Still` reads. -/
+/-- **The call changes no sender and no receiver**, and nothing else that `Still` reads. -/
 structure Quiet (x y : Rust) : Prop where
   senders : senders y = senders x
   others : others y = others x
@@ -229,8 +291,7 @@ theorem switches_kept {bits : SentBits} {hosts : Rust → List (Row H)} {x y : R
   rcases rows with same | ⟨slot, N, same⟩ <;> rw [same]
   exact List.length_set
 
-theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map fun R =>
-    (R.rest.state.roce_selective, R.rest.index.map fun i => i.index.generators_by_flow) := by
+theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map fun R => othersOf R.rest := by
   unfold others hosts
   refine List.ext_getElem? fun j => ?_
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
@@ -239,15 +300,13 @@ theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map
 /-- The fact for one host row. -/
 theorem Each.row {P} {bits : SentBits} {x : Rust} (each : Each P x) {slot : Nat} {R : Row Kept}
     (at' : (hosts bits x)[slot]? = some R) :
-    P R.rest.state.generators.val
-      (R.rest.state.roce_selective, R.rest.index.map fun i => i.index.generators_by_flow) :=
+    P R.rest.state.generators.val (othersOf R.rest) :=
   each.at' (by rw [senders_rows bits, List.getElem?_map, at']; rfl) (by rw [others_rows bits, List.getElem?_map, at']; rfl)
 
 /-- A call that writes one host row owes the fact for that row. -/
 theorem Each.set {P} {bits : SentBits} {x y : Rust} (each : Each P x) {slot : Nat} {N : Row Kept}
     (own : hosts bits y = (hosts bits x).set slot N)
-    (one : P N.rest.state.generators.val
-      (N.rest.state.roce_selective, N.rest.index.map fun i => i.index.generators_by_flow)) : Each P y := by
+    (one : P N.rest.state.generators.val (othersOf N.rest)) : Each P y := by
   refine ⟨fun {slot' l o} at' other => ?_⟩
   rw [senders_rows bits, own, List.getElem?_map] at at'
   rw [others_rows bits, own, List.getElem?_map] at other
@@ -280,7 +339,7 @@ def Rests (before after : Kept) : Prop :=
   ∀ (i : Nat) (g : image.FlowGeneratorState), before.state.generators.val[i]? = some g → Idle g →
     ∃ g' : image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
 
-/-- **What a call owes that writes the senders of a host.** -/
+/-- **What a call owes that writes the senders or the receivers of a host.** -/
 structure Renewed (before after : Kept) : Prop where
   rests : Rests before after
   counted : (∀ g ∈ before.state.generators.val, Counted before.state.roce_selective g) →
@@ -288,6 +347,33 @@ structure Renewed (before after : Kept) : Prop where
   fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf
   records : recorded after.state.roce_selective = recorded before.state.roce_selective
   index : after.index = before.index
+  received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
+    ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val
+  replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed
+
+/-- A call that writes no receiver owes the first five parts. -/
+theorem Renewed.sends {before after : Kept} (rests : Rests before after)
+    (counted : (∀ g ∈ before.state.generators.val, Counted before.state.roce_selective g) →
+      ∀ g ∈ after.state.generators.val, Counted after.state.roce_selective g)
+    (fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf)
+    (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
+    (index : after.index = before.index) (same : receiversOf after.state = receiversOf before.state) :
+    Renewed before after :=
+  ⟨rests, counted, fixed, records, index, by rw [same]; exact id, by rw [same]⟩
+
+/-- A call that writes no sender owes the last two. -/
+theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
+    (selective : after.state.roce_selective = before.state.roce_selective) (index : after.index = before.index)
+    (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
+      ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
+    (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed) : Renewed before after where
+  rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
+  counted all := by rw [senders, selective]; exact all
+  fixed := by rw [senders]
+  records := by rw [selective]
+  index := index
+  received := received
+  replies := replies
 
 /-- The table still finds the flows, because no flow changes its place. -/
 theorem Finds.kept {l m : List image.FlowGeneratorState} {table : Option stage_index.KeyedList} (finds : Finds l table)
@@ -311,13 +397,24 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
     rw [senders_rows bits, own, List.map_set, ← senders_rows bits]
     exact Resting.set still.resting (by rw [senders_rows bits, List.getElem?_map, old]; rfl) renewed.rests
   counted := still.counted.set own (renewed.counted (still.counted.row old))
+  received := still.received.set own (by
+    have onNet : R.rest.net = net := by
+      rw [hosts, List.getElem?_mapIdx] at old
+      obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp old
+      exact still.image
+    have := renewed.received
+    rw [onNet] at this
+    exact this (still.received.row old))
   fixed := by
     rw [← still.fixed, senders_rows bits, senders_rows bits, own, List.map_map, List.map_map]
     exact set_view old _ renewed.fixed
   records := by
     rw [← still.records, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
     exact set_view old _ renewed.records
-  finds := still.finds.set own (by rw [renewed.index]; exact Finds.kept (still.finds.row old) renewed.fixed)
+  replies := by
+    rw [← still.replies, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.replies
+  finds := still.finds.set own (by rw [show (othersOf N.rest).table = (othersOf R.rest).table by unfold othersOf; rw [renewed.index]]; exact Finds.kept (still.finds.row old) renewed.fixed)
   flag := flag.trans still.flag
   switches := switches.trans still.switches
   ledger := ledger
@@ -331,6 +428,8 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   counted := ⟨fun at' other => still.counted.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   fixed := quiet.senders ▸ still.fixed
   records := quiet.others ▸ still.records
+  received := ⟨fun at' other => still.received.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
+  replies := quiet.others ▸ still.replies
   finds := ⟨fun at' other => still.finds.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   flag := quiet.calm.flag.trans still.flag
   switches := quiet.switches.trans still.switches
@@ -341,7 +440,7 @@ theorem Still.plain {net : image.SimulationImage} {x : Rust} (still : Still net 
     (off : x.has_selective_roce = false) : ∀ s ∈ states x.hosts, s.roce_selective = none := by
   intro s mem
   obtain ⟨slot, inside, rfl⟩ := List.getElem_of_mem mem
-  have here : recorded (states x.hosts)[slot].roce_selective ∈ (others x).map (recorded ·.1) :=
+  have here : recorded (states x.hosts)[slot].roce_selective ∈ (others x).map (recorded ·.selective) :=
     List.mem_map_of_mem (List.mem_mapIdx.mpr ⟨slot, inside, rfl⟩)
   rw [still.records] at here
   obtain ⟨t, there, eq⟩ := List.mem_map.mp here
@@ -369,14 +468,13 @@ theorem first_position_of {i next : stage_index.HostStageIndex} {flow : event.Fl
   cases ok_injective found
   exact read
 
-/-- A call that writes one host row and keeps its senders changes no sender. -/
+/-- A call that writes one host row and keeps its senders and receivers. -/
 theorem senders_kept {bits : SentBits} {x y : Rust} {slot : Nat} {R N : Row Kept}
     (old : (hosts bits x)[slot]? = some R) (own : hosts bits y = (hosts bits x).set slot N)
-    (same : N.rest.state.generators = R.rest.state.generators ∧
-      N.rest.state.roce_selective = R.rest.state.roce_selective ∧ N.rest.index = R.rest.index)
+    (same : N.rest.state.generators = R.rest.state.generators ∧ othersOf N.rest = othersOf R.rest)
     (switches : y.switch_states.val.length = x.switch_states.val.length) (calm : Calm x y) : Quiet x y where
   senders := by rw [senders_rows bits, senders_rows bits, own]; exact set_view old _ (by rw [same.1])
-  others := by rw [others_rows bits, others_rows bits, own]; exact set_view old _ (by rw [same.2.1, same.2.2])
+  others := by rw [others_rows bits, others_rows bits, own]; exact set_view old _ same.2
   switches := switches
   calm := calm
 
@@ -449,13 +547,24 @@ structure Facts where
   size : U64
   flow : event.FlowId
   kind : PacketKind
+  /-- The number of bytes to which this packet moves its receiver or its sender. -/
+  edge : Option Nat
+
+/-- The end of the bytes that a RoCE or HPCC packet carries, or that it acknowledges.
+    Swift checks its acknowledgments itself, and TCP has no packet boundaries. -/
+def edgeOf (packet : RustTime.image.PacketDescriptor) : Option Nat :=
+  match packet.kind with
+  | .RoceData h => some (h.psn.val + packet.size_bytes.val)
+  | .HpccData h => some (h.psn.val + h.payload_bytes.val)
+  | .RoceAck h | .RoceNack h | .HpccAck h | .HpccNack h => some h.acknowledgment.val
+  | _ => none
 
 /-- Whether the packet goes over links. PFC frames, credit returns and stage
     notifications have lanes of their own, and a timer token stays at its LP. -/
 def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, kindOf packet.kind⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet⟩
 
 /-- The path of a stored packet, `some none` if it needs none. A packet of a
     sprayed flow has no choice until it is injected. -/
@@ -533,8 +642,9 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   size : d.size_bytes = d'.size_bytes
   flow : d.flow = d'.flow
   kind : kindOf d.kind = kindOf d'.kind
+  edge : edgeOf d = edgeOf d'
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
@@ -545,7 +655,7 @@ theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d 
   unfold HostArm.forward; rw [alike.data]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.kind]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_data_path z d = scalar.TransitionState.spray_decoded_data_path z d' := by
