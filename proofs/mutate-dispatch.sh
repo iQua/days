@@ -440,7 +440,7 @@ mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
 mutate foreign-port executor/src/validate/ports.rs TableChecks.ports_homed \
   '    if link.source != owner.id {' '    if link.source != link.source {' ''
 # The lane check runs for each PFC monitor of a port, also for the first one.
-mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.paused_queue_lanes \
+mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.pause_lanes \
   '    let mut next = 0;
     while next < state.ingresses.len() {
         let ingress = &state.ingresses[next];
