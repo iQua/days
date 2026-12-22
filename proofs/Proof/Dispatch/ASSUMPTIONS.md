@@ -268,7 +268,7 @@ handler bodies remains open.
    extracted arm (`handles`), and `Arm` where no queue has PFC or credit,
    for all five disciplines (`uncontrolled_arm`). Both hold for either
    value of the arm's `SPRAY` parameter. `Inv` is the invariant that all
-   nine arms share. It has five parts, and this arm keeps each of them:
+   nine arms share. It has six parts, and this arm keeps each of them:
 
    - `Real`: the Rust state (`Effect.real`).
    - `Good`: the configuration of the switch queues. In
@@ -294,6 +294,12 @@ handler bodies remains open.
      it once in its class, and is not ahead of an event that has yet to
      run ([Clock.lean](Clock.lean)). `Ticking.step` proves this once for
      all arms from the per-arm obligation `Ticks`.
+   - `Issued`: every packet id that an LP holds or that is in flight is
+     below the counter of the node that made it ([Fresh.lean](Fresh.lean)).
+     So a new id is unused (`Issued.unused`). `Issued.step` proves this
+     once for all arms from the per-arm obligation `Issues`. Node ids must
+     be below the number of nodes, which `validate::structure::node_ids`
+     checks.
 
    The premises are:
 

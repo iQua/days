@@ -1,5 +1,5 @@
 import Proof.Dispatch.ArmSpec
-import Proof.Dispatch.Course
+import Proof.Dispatch.Fresh
 import Proof.Dispatch.Clock
 
 /-! # The arm `switch_tx_complete` at D1g's interface -/
@@ -103,6 +103,12 @@ theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
 
 end Completion
 
+/-- The counters of packet ids: `next_origin_seq` at a switch. `payloads` reads
+    a host's `next_payload_seq`. -/
+def counters (payloads : RoleState (family (Role H)) .host → Nat) : Counter (family (Role H))
+  | .host, st => payloads st
+  | .switch, st => st.privateState.cursor
+
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
   ∀ r ∈ (storage hosts).rows x .switch, good r.rest
@@ -110,13 +116,14 @@ def Good (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Pro
 /-- **The one invariant of all nine arms**: the Rust state, its configuration
     and the machine. -/
 def Inv (image : SimulationImage (family (Role H))) (hosts : Rust → List (Row H))
-    (good : Kept → Prop) (course : Course) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
+    (good : Kept → Prop) (course : Course) (payloads : RoleState (family (Role H)) .host → Nat)
+    (x : Rust) (s : MachineState (family (Role H))) : Prop :=
   Real (storage hosts) x ∧ Good hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
-    Ticking image s
+    Ticking image s ∧ Issued image (counters payloads) s
 
 theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     {disc : Discipline (Role H)} {good : Kept → Prop} {marks : Mark}
-    {course : Course}
+    {course : Course} {payloads : RoleState (family (Role H)) .host → Nat}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
@@ -125,14 +132,14 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
     (supplied : Supplied hosts disc good)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts good course payloads)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course)) :
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts good course payloads)) :
     HandlesAt buf image (Completes image disc) marks .SwitchTxComplete := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
   obtain ⟨blank, empty, ran⟩ := routes ran
-  obtain ⟨_, range, real, fine, sound, on, ticking⟩ := sync.valid
+  obtain ⟨_, range, real, fine, sound, on, ticking, issued⟩ := sync.valid
   obtain ⟨c, x', decide, ⟨ps, choices, rfl⟩, s, s', q, q', e, E⟩ := effect (hosts := hosts) real ran
   have shape : handler .SwitchTxComplete = (.switch, .txComplete) := rfl
   rw [shape] at role
@@ -297,7 +304,7 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
   · rw [size]
     exact stateN.cursor owned ids range mem next
   · rw [rest']
-    refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_⟩
+    refine ⟨stateN.range range, real', ?_, ?_, ?_, ?_, ?_⟩
     · intro r inside
       rw [rows'] at inside
       rcases List.mem_or_eq_of_mem_set inside with old | rfl
@@ -319,6 +326,17 @@ theorem handles {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust 
         rw [sending, List.append_nil, List.append_nil]; exact clock'
       · change ∀ wfq, wfqOf (disc.finish .switch p.rest p.serving a) = some wfq → _
         rw [sending]; exact behind'
+    · refine issued.step wf.1 ids mem ⟨?_, ?_⟩
+      · rw [input]
+        change s.next_origin_seq.val ≤ seq.val + (if reserve then 1 else 0)
+        exact Nat.le_add_right _ _
+      · rintro i (kept | ⟨c, inside, came, _⟩)
+        · refine .inl (issued.held _ mem i ?_)
+          have kept : i ∈ R.queue ++ [] := kept
+          rw [List.append_nil] at kept
+          rw [input]; exact List.mem_append_left _ kept
+        · have idle := (body.shape.2.2.2.2.2 c inside).1
+          rcases came with came | came <;> rw [idle] at came <;> cases came
 
 /-! ## Queues without PFC or credit -/
 
@@ -380,6 +398,7 @@ theorem uncontrolled_supplied (hosts : Rust → List (Row H)) (host : Discipline
 /-- **The arm `switch_tx_complete`** on queues of every discipline, without PFC or credit. -/
 theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {hosts : Rust → List (Row H)}
     (host : Discipline (Role H)) {marks : Mark} {course : Course}
+    {payloads : RoleState (family (Role H)) .host → Nat}
     (agree : ∀ x y : Rust, x.hosts = y.hosts → x.tcp_sent_segments = y.tcp_sent_segments →
       hosts x = hosts y)
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
@@ -387,9 +406,9 @@ theorem uncontrolled_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {host
     (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .SwitchTxComplete (scalar.switch.TransitionState.switch_tx_complete SPRAY))
     (quiet : ∀ e : Raw, e.kind = .TxReady → marks e = false)
-    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open course)))
+    (buf : TimerBuffer d (view (storage hosts) image (Inv image hosts Open course payloads)))
     (held : buf.held = (storage hosts).timers)
-    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Open course)) :
+    (rest' : buf.rest = Rest (storage hosts) image (Inv image hosts Open course payloads)) :
     Arm buf image (Completes image (uncontrolled host)) marks .SwitchTxComplete :=
   ⟨Completes.protocol ids oracle,
     handles agree owned ids oracle distinct routes quiet (uncontrolled_supplied hosts host) buf held rest'⟩
