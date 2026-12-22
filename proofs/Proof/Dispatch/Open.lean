@@ -53,7 +53,7 @@ theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationIma
 /-- **What `host_packet_arrival` still needs.** `plain` says for which runs the arm is
     proved. -/
 structure Arriving (r : Setting HeapT M A Y) : Prop where
-  plain : First r
+  plain : Flat r
   /-- No data packet of a TCP flow is empty (`Edges.nonempty`). -/
   full : Edges.Nonempty r.net r.fits
   /-- A new packet has a size that the validator's channel check covers. -/

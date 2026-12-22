@@ -1,4 +1,4 @@
-import Proof.Dispatch.Mapped
+import Proof.Dispatch.Flat
 import Proof.Dispatch.HostReplies
 import Proof.Dispatch.Paces
 import Proof.Dispatch.StageCourse
@@ -21,7 +21,7 @@ noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role Host
 
 /-- **What `host_remote_arrival` still needs.** `plain` says for which runs the arm is proved. -/
 structure Remote (r : Setting HeapT M A Y) : Prop where
-  plain : First r
+  plain : Flat r
   armed : r.image.armedTimers = armedTimers
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net

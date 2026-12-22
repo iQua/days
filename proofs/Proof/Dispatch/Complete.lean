@@ -103,8 +103,8 @@ theorem Approved.arms (p : Approved im)
     accepted := Passed.accepted (l := first c d sides im x log) p.toPassed start p.toPassed.single
     tokens := fun q token => Launch.tokens (l := first c d sides im x log) start rfl p.ticks q token
     staffed := staging.staffed p.tcpless
-    packetArrival := ⟨plain, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
-    remoteArrival := ⟨plain, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
+    packetArrival := ⟨plain.flat, p.toPassed.nonempty p.toPassed.single p.bound, fun _ fits => fits⟩
+    remoteArrival := ⟨plain.flat, runImage_armed, p.bound.controlled, owed.unstaged, p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨rfl, by change im.spray.isSome = false; rw [p.unsprayed]; rfl, rfl, frame_fits im⟩
     switchArrival := ⟨rfl, p.flowing.classed, Launch.rooted (l := first c d sides im x log) linking⟩
