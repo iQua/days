@@ -174,7 +174,8 @@ def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : imag
   match g.kind with
   | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
       g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
-      (t.active_timer.isSome → t.highest_ack.val < t.next_sequence.val)
+      0 < t.rto_ns.val ∧
+      ∀ timer, t.active_timer = some timer → t.highest_ack.val < t.next_sequence.val ∧ 0 < timer.rto_ns.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         Counts (Idle g) g.bytes_emitted.val r.snd_una.val r.pacer.total_bytes.val) ∧
       ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
