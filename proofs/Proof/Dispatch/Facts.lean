@@ -203,6 +203,35 @@ def plannedOf (s : image.CollectiveStage) : image.CollectiveStage :=
 def planned (stages : List (Option image.CollectiveStage)) : List (Option image.CollectiveStage) :=
   stages.map (·.map plannedOf)
 
+/-- A stage record without its two counters of progress. -/
+def uncounted (s : image.CollectiveStage) : image.CollectiveStage :=
+  { s with dependencies := { s.dependencies with inbound_bytes_received := 0#u64, local_completed := 0#u32 } }
+
+/-- **A call may count progress in the stage records**, and nothing else of them changes. -/
+abbrev Progress (stages stages' : List (Option image.CollectiveStage)) : Prop :=
+  stages'.map (·.map uncounted) = stages.map (·.map uncounted)
+
+/-- Equal records. -/
+theorem Progress.of {a b : alloc.vec.Vec (Option image.CollectiveStage)} (same : b = a) : Progress a.val b.val := by rw [same]
+
+theorem Progress.planned {l l' : List (Option image.CollectiveStage)} (same : Progress l l') : planned l' = planned l := by
+  have both : ∀ l : List (Option image.CollectiveStage),
+      HostArm.planned l = (l.map (·.map uncounted)).map (·.map plannedOf) := by
+    intro l; simp only [HostArm.planned, List.map_map, Function.comp_def, Option.map_map]; rfl
+  rw [both, both, same]
+
+theorem Progress.released {l l' : List (Option image.CollectiveStage)} (same : Progress l l') {i : Nat}
+    {s' : image.CollectiveStage} (at' : l'[i]? = some (some s')) :
+    ∃ s, l[i]? = some (some s) ∧ s.activated = s'.activated := by
+  have here := congrArg (·[i]?) same
+  simp only [List.getElem?_map, at', Option.map_some] at here
+  obtain ⟨o, was, eq⟩ := Option.map_eq_some_iff.mp here.symm
+  cases o with
+  | none => cases eq
+  | some s =>
+    have same : uncounted s = uncounted s' := Option.some.inj eq
+    exact ⟨s, was, (congrArg (·.activated) same : (uncounted s).activated = (uncounted s').activated)⟩
+
 /-- **A TCP sender whose stage is not released waits and has sent nothing.** `l` and `stages`
     are the two tables of one host. With `Counted` such a sender has no timer either
     (`Unreleased.unarmed`). -/
@@ -369,6 +398,13 @@ def Rests (before after : Kept) : Prop :=
   ∀ (i : Nat) (g : image.FlowGeneratorState), before.state.generators.val[i]? = some g → Idle g →
     ∃ g' : image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
 
+/-- Progress releases no stage. -/
+theorem Unreleased.progress {l : List image.FlowGeneratorState} {stages stages' : List (Option image.CollectiveStage)}
+    (old : Unreleased l stages) (same : Progress stages stages') : Unreleased l stages' := by
+  intro i g s t at' stage off is
+  obtain ⟨s0, was, eq⟩ := same.released stage
+  exact old i g s0 t at' was (eq.trans off) is
+
 /-- The sender waits for its stage and, if it is TCP, has sent nothing. -/
 def Unsent (g : image.FlowGeneratorState) : Prop :=
   g.next_emission.status = .Blocked ∧ ∀ t, g.kind = .Tcp t → t.next_sequence.val = 0
@@ -410,33 +446,33 @@ structure Renewed (before after : Kept) : Prop where
     ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val
   replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed
 
-/-- A call that writes no receiver and no stage record owes the first four parts, and that
-    a TCP sender which waits and has sent nothing still does. -/
+/-- A call that writes no receiver owes the first four parts, and that a TCP sender which
+    waits and has sent nothing still does. It may count progress in the stage records. -/
 theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (counted : (∀ g ∈ before.state.generators.val, Counted before.state.roce_selective g) →
       ∀ g ∈ after.state.generators.val, Counted after.state.roce_selective g)
     (fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
-    (index : after.index = before.index) (same : receiversOf after.state = receiversOf before.state)
+    (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
     (waits : Waits before.state.generators.val after.state.generators.val)
-    (stages : after.state.stages = before.state.stages := by rfl) : Renewed before after :=
-  ⟨rests, counted, fixed, records, by rw [stages], by rw [stages]; exact fun old => old.waits fixed waits,
-    by unfold othersOf; rw [index], by rw [same]; exact id, by rw [same]⟩
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed waits).progress stages, index, by rw [same]; exact id, by rw [same]⟩
 
 /-- A call that writes no sender owes the last two. -/
 theorem Renewed.receives {before after : Kept} (senders : after.state.generators = before.state.generators)
-    (selective : after.state.roce_selective = before.state.roce_selective) (index : after.index = before.index)
+    (selective : after.state.roce_selective = before.state.roce_selective)
+    (index : (othersOf after).table = (othersOf before).table)
     (received : (∀ r ∈ (receiversOf before.state).roce, Edged before.net r.flow r.expected_psn.val) →
       ∀ r ∈ (receiversOf after.state).roce, Edged before.net r.flow r.expected_psn.val)
     (replies : (receiversOf after.state).fixed = (receiversOf before.state).fixed)
-    (stages : after.state.stages = before.state.stages := by rfl) : Renewed before after where
+    (stages : Progress before.state.stages.val after.state.stages.val := by rfl) : Renewed before after where
   rests _ g there idle := ⟨g, senders ▸ there, rfl, idle⟩
   counted all := by rw [senders, selective]; exact all
   fixed := by rw [senders]
   records := by rw [selective]
-  planned := by rw [stages]
-  unreleased := by rw [stages, senders]; exact id
-  table := by unfold othersOf; rw [index]
+  planned := stages.planned
+  unreleased := by rw [senders]; exact fun old => old.progress stages
+  table := index
   received := received
   replies := replies
 

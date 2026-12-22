@@ -39,13 +39,15 @@ theorem Comes.whole {x : Rust} {brings : Raw → Seen} {marks : Mark} {course : 
 /-- **A host arm writes its own row, and one flow's segments.** No other host sends
     this flow, so the other rows stay. -/
 theorem hosts_ledger {x y : Rust} {slot : Nat} {h' : image.HostState} {flow : event.FlowId}
-    (own : states y.hosts = (states x.hosts).set slot h') (index : layout y.hosts = layout x.hosts)
+    {mark : Option stage_index.HostStageSlot}
+    (own : states y.hosts = (states x.hosts).set slot h') (index : layout y.hosts = relaid x.hosts slot mark)
     (net : y.image = x.image)
     (aside : TcpLedger.Aside flow x.tcp_sent_segments.entries y.tcp_sent_segments.entries)
     (lone : ∀ i s, i ≠ slot → (states x.hosts)[i]? = some s → ∀ g ∈ s.generators.val, g.flow ≠ flow) :
     hosts sentBits y = (hosts sentBits x).set slot
-      (row sentBits (indices x.hosts) y.tcp_sent_segments x.image slot h') := by
-  simp only [hosts, own, layout_indices index, net]
+      (row sentBits (reindexed x.hosts slot mark) y.tcp_sent_segments x.image slot h') := by
+  have index : indices y.hosts = reindexed x.hosts slot mark := congrArg Prod.fst index
+  simp only [hosts, own, index, net]
   apply List.ext_getElem?
   intro i
   simp only [List.getElem?_mapIdx, List.getElem?_set, List.length_mapIdx]
@@ -55,7 +57,9 @@ theorem hosts_ledger {x y : Rust} {slot : Nat} {h' : image.HostState} {flow : ev
   · simp only [here, ite_false]
     cases at' : (states x.hosts)[i]? with
     | none => rfl
-    | some s => exact congrArg some (TcpLedger.row_kept aside (lone i s (Ne.symm here) at') _ _ _)
+    | some s =>
+      exact congrArg some ((row_index (reindexed_other x.hosts here mark) s).trans
+        (TcpLedger.row_kept aside (lone i s (Ne.symm here) at') _ _ _))
 
 /-- A constant-rate source stays one. -/
 private theorem constant_kind {node : event.NodeId} {count stop seq seq' : U64} {parent : event.Event}
@@ -154,7 +158,7 @@ theorem Left.frame (E : Left x y t slot.val a e h h' b before out) (table : x.ho
   rcases E.aside with same | ⟨on, aside⟩
   · refine (hosts_set own index same net).trans ?_
     rw [← same]
-  · exact hosts_ledger own index net aside fun i s ne at' => lone i s ne (by rw [table] at at'; exact at') on
+  · exact hosts_ledger (mark := none) own index net aside fun i s ne at' => lone i s ne (by rw [table] at at'; exact at') on
 
 /-- The private rest of the new row is what the plan says. -/
 theorem Left.rest (E : Left x y t slot.val a e h h' b before out)
@@ -412,7 +416,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
       (still.counted.row (bits := sentBits) oldR)
     rw [← E.erased] at selective receivers stages fixed' counted
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
-      (fun i g g' at' now _ unsent => ?_) stages
+      (fun i g g' at' now _ unsent => ?_) (.of stages)
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made
