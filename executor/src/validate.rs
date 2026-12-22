@@ -954,15 +954,6 @@ fn validate_backend_capabilities(
     Ok(())
 }
 
-const fn congestion_control_mss_bytes(control: crate::TcpCongestionControl) -> u64 {
-    match control {
-        crate::TcpCongestionControl::Reno(state) | crate::TcpCongestionControl::Dctcp(state, _) => {
-            state.mss_bytes
-        }
-        crate::TcpCongestionControl::Cubic(state) => state.mss_bytes,
-    }
-}
-
 /// Every host's stage table has one of its two canonical shapes: empty, or one entry per generator
 /// with at least one stage.
 ///
@@ -3025,7 +3016,7 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                let control_mss_bytes = congestion_control_mss_bytes(tcp.control);
+                let control_mss_bytes = tcp::control_mss(tcp.control);
                 if tcp.mss_bytes != control_mss_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP generator MSS {} does not match {} controller MSS {}",
@@ -3042,34 +3033,16 @@ fn validate_generators(
                         flow.id
                     )));
                 }
-                // Partial-ACK recovery may request a retransmission at the new cumulative ACK.
-                // Keeping both recovery bounds inside the sent prefix guarantees that the
-                // normalized ledger below contains that sequence whenever it is referenced.
-                if tcp.control.phase() == crate::TcpPhase::FastRecovery
-                    && (tcp.recovery_high_sequence > tcp.next_sequence
-                        || tcp.control.recovery_high_sequence() > tcp.next_sequence)
-                {
-                    return Err(ValidationError::new(format!(
+                tcp::controller(&tcp).map_err(|refusal| match refusal {
+                    tcp::ControllerRefusal::Recovery => ValidationError::new(format!(
                         "flow {:?} TCP recovery can retransmit beyond next sequence {}",
                         flow.id, tcp.next_sequence
-                    )));
-                }
-                // The fixed-point profile bounds both device intermediates and
-                // the W_est + 1 controller tag in the existing generator row.
-                if let crate::TcpCongestionControl::Cubic(c) = tcp.control {
-                    use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as S};
-                    if !(S..=MAX).contains(&c.cwnd_scaled)
-                        || c.ssthresh_scaled > MAX
-                        || c.w_est_scaled > MAX
-                        || c.w_max_scaled > MAX
-                        || c.w_last_max_scaled > MAX
-                    {
-                        return Err(ValidationError::new(format!(
-                            "flow {:?} CUBIC window outside the fixed-point domain",
-                            flow.id
-                        )));
-                    }
-                }
+                    )),
+                    tcp::ControllerRefusal::Window => ValidationError::new(format!(
+                        "flow {:?} CUBIC window outside the fixed-point domain",
+                        flow.id
+                    )),
+                })?;
                 tcp::status(generator.next_emission.status, &tcp, remaining)
                     .map_err(|what| ValidationError::new(format!("flow {:?} {what}", flow.id)))?;
                 match generator.next_emission.status {
@@ -4616,12 +4589,7 @@ fn validate_notify_timer(
         )));
     }
     let notify = |payload: PayloadId| {
-        packet(image, payload).filter(|resident| {
-            resident.flow == flow.id
-                && resident.size_bytes == chunk
-                && resident.kind == PacketKind::StageNotify
-                && !resident.ecn_marked
-        })
+        packet(image, payload).filter(|resident| senders::stage_notice(resident, flow.id, chunk))
     };
     let events = |kind: crate::EventKind, target: NodeId, payload: PayloadId, time: Option<u64>| {
         flow_index.notify_event_count(payload, kind, target, time)
@@ -4722,20 +4690,7 @@ fn validate_compute_stage(
     positions: &mut BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     let dependencies = stage.dependencies;
-    let FlowGeneratorKind::Constant(constant) = generator.kind else {
-        return Err(ValidationError::new(format!(
-            "flow {:?} compute stage requires a zero-byte constant timer generator",
-            flow.id
-        )));
-    };
-    if constant.packet_size_bytes != 0
-        || constant.termination != GeneratorTermination::Bytes(0)
-        || constant.first_departure_ns != 0
-        || constant.interval_ns != compute.duration_ns
-        || compute.duration_ns == 0
-        || generator.packets_emitted != 0
-        || generator.bytes_emitted != 0
-    {
+    if !senders::compute_timer(&generator, compute.duration_ns) {
         return Err(ValidationError::new(format!(
             "flow {:?} compute stage requires a zero-byte constant timer generator",
             flow.id
@@ -4774,12 +4729,8 @@ fn validate_compute_stage(
             }
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
-                && packet(image, emission.payload).is_some_and(|token| {
-                    token.flow == flow.id
-                        && token.size_bytes == 0
-                        && token.kind == PacketKind::Data
-                        && !token.ecn_marked
-                })
+                && packet(image, emission.payload)
+                    .is_some_and(|token| senders::compute_token(token, flow.id))
                 && pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns))
                     == Some(&1)
         }
@@ -6203,24 +6154,20 @@ fn validate_scheduler_state(
             })
         }
         SchedulerKind::WeightedFairQueue(state) => {
-            if state.weights.is_empty() {
-                return Err(ValidationError::new(format!(
-                    "switch node {owner:?} queue {queue_index} WFQ weights must contain at least one class"
-                )));
-            }
-            if let Some(class) = state.weights.iter().position(|weight| *weight == 0) {
-                return Err(ValidationError::new(format!(
-                    "switch node {owner:?} queue {queue_index} WFQ weight for class {class} must be positive"
-                )));
-            }
-            if state.finish_times.len() != state.weights.len()
-                || state.active_packets.len() != state.weights.len()
-            {
-                return Err(ValidationError::new(format!(
-                    "switch node {owner:?} queue {queue_index} WFQ class-state lengths must equal its {} weights",
-                    state.weights.len()
-                )));
-            }
+            wfq::classes(state).map_err(|refusal| {
+                ValidationError::new(match refusal {
+                    wfq::ClassRefusal::Empty => format!(
+                        "switch node {owner:?} queue {queue_index} WFQ weights must contain at least one class"
+                    ),
+                    wfq::ClassRefusal::Weight(class) => format!(
+                        "switch node {owner:?} queue {queue_index} WFQ weight for class {class} must be positive"
+                    ),
+                    wfq::ClassRefusal::Lengths => format!(
+                        "switch node {owner:?} queue {queue_index} WFQ class-state lengths must equal its {} weights",
+                        state.weights.len()
+                    ),
+                })
+            })?;
             if state.virtual_time.denom() == &BigUint::from(0_u8) {
                 return Err(ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} WFQ virtual time has a zero denominator"
@@ -6267,10 +6214,10 @@ fn validate_scheduler_state(
             }
 
             let mut expected_active = vec![0_u64; state.weights.len()];
-            for payload in queue.queue.iter().copied().chain(queue.in_service) {
-                let class = scheduler_class(image, payload, state.weights.len())
-                    .expect("packet and flow validation precede scheduler-state validation");
-                expected_active[class] = expected_active[class].checked_add(1).ok_or_else(|| {
+            let flow_of = |id| packet(image, id).expect("validated queue payload").flow;
+            let (left, right) = queue.queue.as_slices();
+            for block in [left, right, queue.in_service.as_slice()] {
+                wfq::count(&mut expected_active, block, &flow_of).map_err(|class| {
                     ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ active count overflows for class {class}"
                     ))
@@ -6322,7 +6269,7 @@ fn validate_scheduler_state(
                         "switch node {owner:?} queue {queue_index} WFQ packet {payload:?} finish tag exceeds class {class} finish state"
                     )));
                 }
-                if previous.is_some_and(|previous: &crate::ExactRational| previous > finish) {
+                if !wfq::follows::<crate::scalar::wfq::Exact>(previous, finish) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ waiting queue is not ordered by nondecreasing exact finish tag at packet {payload:?}"
                     )));
@@ -6723,7 +6670,7 @@ fn validate_events(
 
             match event.kind {
                 EventKind::PacketArrival => {
-                    if !packet.kind.is_data() || event.target != flow.source {
+                    if !senders::input(packet, flow.source, event.target) {
                         return Err(ValidationError::new(format!(
                             "PacketArrival event {index} for payload {:?} targets node {:?}, but flow {:?} is sourced by node {:?}",
                             event.payload, event.target, flow.id, flow.source
@@ -6773,7 +6720,7 @@ fn validate_events(
                             let channel = &image.channels[*channel_index];
                             channel.source == origin.id && channel.target == event.target
                         });
-                        if !on_lane || origin.id != flow.source || event.target != flow.target {
+                        if !on_lane || !senders::notice(flow, origin.id, event.target) {
                             return Err(ValidationError::new(format!(
                                 "stage notify RemoteArrival event {index} from {:?} to {:?} is not on its flow's lane",
                                 origin.id, event.target

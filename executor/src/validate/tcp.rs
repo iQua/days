@@ -2,8 +2,9 @@
 //! a sender's segment ledger and the finite-run timer and attempt bounds. The callers in
 //! `validate.rs` look the inputs up in the image and format the refusals.
 
+use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as SCALE};
 use crate::tcp_ledger::Segments;
-use crate::{GeneratorStatus, TcpReceiveRange};
+use crate::{GeneratorStatus, TcpCongestionControl, TcpPhase, TcpReceiveRange};
 
 /// A receiver state outside the canonical form the receive merge keeps.
 pub(super) enum ReceiveRefusal {
@@ -289,6 +290,51 @@ pub(super) fn status(
             return Err("TCP generator cannot use the open-loop Stopped state");
         }
         GeneratorStatus::Blocked => {}
+    }
+    Ok(())
+}
+
+/// The segment size that a congestion controller counts in.
+pub(super) const fn control_mss(control: TcpCongestionControl) -> u64 {
+    match control {
+        TcpCongestionControl::Reno(state) | TcpCongestionControl::Dctcp(state, _) => {
+            state.mss_bytes
+        }
+        TcpCongestionControl::Cubic(state) => state.mss_bytes,
+    }
+}
+
+/// A congestion controller outside its domain.
+pub(super) enum ControllerRefusal {
+    /// A recovery point lies beyond the sent bytes.
+    Recovery,
+    /// A CUBIC window lies outside the fixed-point profile.
+    Window,
+}
+
+/// The state of a sender's congestion controller, without its segment size.
+pub(super) fn controller(tcp: &crate::TcpGenerator) -> Result<(), ControllerRefusal> {
+    // Partial-ACK recovery may request a retransmission at the new cumulative ACK.
+    // Keeping both recovery bounds inside the sent prefix guarantees that the
+    // normalized ledger contains that sequence whenever it is referenced.
+    if matches!(tcp.control.phase(), TcpPhase::FastRecovery)
+        && (tcp.recovery_high_sequence > tcp.next_sequence
+            || tcp.control.recovery_high_sequence() > tcp.next_sequence)
+    {
+        return Err(ControllerRefusal::Recovery);
+    }
+    // The fixed-point profile bounds both device intermediates and
+    // the W_est + 1 controller tag in the existing generator row.
+    if let TcpCongestionControl::Cubic(c) = tcp.control {
+        if c.cwnd_scaled < SCALE
+            || c.cwnd_scaled > MAX
+            || c.ssthresh_scaled > MAX
+            || c.w_est_scaled > MAX
+            || c.w_max_scaled > MAX
+            || c.w_last_max_scaled > MAX
+        {
+            return Err(ControllerRefusal::Window);
+        }
     }
     Ok(())
 }

@@ -3,8 +3,8 @@
 //! and a timer token is no data packet.
 
 use crate::{
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, NodeId, PacketDescriptor,
-    PacketKind,
+    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorTermination, NodeId,
+    PacketDescriptor, PacketKind,
 };
 
 /// Why a sender is not the one of its flow.
@@ -56,4 +56,44 @@ pub(super) fn timer_token(generator: &FlowGeneratorState, packet: &PacketDescrip
         _ => false,
     };
     kind && packet.flow == generator.flow && packet.size_bytes == 0 && !packet.ecn_marked
+}
+
+/// The timer of a compute stage: a constant sender of no bytes whose interval is the duration.
+pub(super) fn compute_timer(generator: &FlowGeneratorState, duration_ns: u64) -> bool {
+    let FlowGeneratorKind::Constant(constant) = generator.kind else {
+        return false;
+    };
+    constant.packet_size_bytes == 0
+        && matches!(constant.termination, GeneratorTermination::Bytes(0))
+        && constant.first_departure_ns == 0
+        && constant.interval_ns == duration_ns
+        && duration_ns != 0
+        && generator.packets_emitted == 0
+        && generator.bytes_emitted == 0
+}
+
+/// A pending input is data at the source of its flow.
+pub(super) fn input(packet: &PacketDescriptor, source: NodeId, target: NodeId) -> bool {
+    packet.kind.is_data() && target == source
+}
+
+/// A stage notice in flight goes from the source of its flow to the target.
+pub(super) fn notice(flow: &FlowDescriptor, origin: NodeId, target: NodeId) -> bool {
+    origin == flow.source && target == flow.target
+}
+
+/// The token of a compute stage: unmarked data of no bytes.
+pub(super) fn compute_token(packet: &PacketDescriptor, flow: FlowId) -> bool {
+    packet.flow == flow
+        && packet.size_bytes == 0
+        && matches!(packet.kind, PacketKind::Data)
+        && !packet.ecn_marked
+}
+
+/// The notice of a stage, unmarked and of the size of its chunk.
+pub(super) fn stage_notice(packet: &PacketDescriptor, flow: FlowId, chunk: u64) -> bool {
+    packet.flow == flow
+        && packet.size_bytes == chunk
+        && matches!(packet.kind, PacketKind::StageNotify)
+        && !packet.ecn_marked
 }
