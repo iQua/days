@@ -73,10 +73,12 @@ theorem Model.Serves.starts {image : SimulationImage (family R)} {port : Port R}
     obtain ⟨_, rfl⟩ := call
     simp [Model.Port.choice, none, idleFrame, carried]
   · rename_i i some
-    obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
+    obtain ⟨s, d, arr, next, one, control, _, rfl⟩ := call
     have lane := one.routed.lane
-    simp [Model.Port.choice, some, one.at', carried, serveFrame, servicePair, Service.done, Service.arrival,
-      Recorded.wire, wire, kind, lane]
+    unfold serveFrame carried
+    dsimp only
+    rw [ahead_filter control (fun x => by simp [x.lane]), ahead_filter control (fun x => by simp [x.lane])]
+    simp [Model.Port.choice, some, one.at', servicePair, Service.done, Service.arrival, Recorded.wire, wire, kind, lane]
 
 theorem Model.Serves.lawful {image : SimulationImage (family R)} {port : Port R} (machine : MachineState (family R)) :
     Lawful image port.choice (Serves image port) :=

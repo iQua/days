@@ -552,7 +552,7 @@ private theorem LocalRoundStep.cancellationHistory
   simp only [FeedbackTimerEffect, hrequest] at heffect
   split at heffect
   next hfeedback =>
-    obtain ⟨_, _, _, _, hretire⟩ := heffect
+    obtain ⟨_, _, hretire⟩ := heffect
     split at hretire
     · contradiction
     · exact ⟨event, by simp, hfeedback.2.1, hfeedback.2.2, hvalid.2.2 stale hmem,

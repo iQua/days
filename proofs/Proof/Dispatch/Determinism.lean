@@ -1,14 +1,12 @@
 import Proof.Dispatch.Pin
 
-/-! # Determinism of the dispatch graph and the cursor pin (F2, F3, F4)
+/-! # Determinism of the dispatch graph and the cursor pin (F2, F3)
 
 `graph_deterministic` reduces the determinism premise of F2 and F3 to
 `Functional`. `pins_cursor` proves the cursor pin necessary and
 `Loose.nondeterministic` gives an emitting body without it whose graph
-is not deterministic. `public_cursor` proves that determinism and F4's
-private irrelevance force the cursor of an emitting `TxReady` call to
-depend only on public role fields. The pinned body therefore carries
-F2 and F3 and the cursor-free body F4, as specified in `Pin.lean`. -/
+is not deterministic. The run therefore uses the pinned body, as specified
+in `Pin.lean`. -/
 
 namespace DispatchProof
 
@@ -84,29 +82,6 @@ theorem pins_cursor {body : Body S} (det : TransitionDeterministic (graph body))
     (congrArg TransitionResult.children
       (det n _ input r r' ⟨a, mark, b, rfl, left⟩ ⟨a, mark, b', rfl, right⟩)) emits
 
-/-- F4 against F2 and F3. With determinism and F4's private irrelevance,
-    the cursor of an emitting `TxReady` call is a function of the public
-    fields of the role input. Both premises quantify over all role
-    states, so a body that reads its cursor from `privateState` and
-    emits on `TxReady` cannot meet them on a single relation. -/
-theorem public_cursor {body : Body S} (det : TransitionDeterministic (graph body))
-    (irrelevant : TxReadySelectionPrivateIrrelevant (graph body))
-    {n : NodeDescriptor} {a : Raw} {mark : Bool} {input other : RoleState S n.kind}
-    {r r' : TransitionResult S n.kind} {b b' : Reply} (ready : a.kind = .TxReady)
-    (queue : other.serviceQueue = input.serviceQueue)
-    (committed : other.committedService = input.committedService)
-    (marked : other.marked = input.marked)
-    (left : Returned body n a mark input r b) (right : Returned body n a mark other r' b')
-    (emits : b.records ≠ []) : b.start = b'.start := by
-  obtain ⟨alternate, moved, same⟩ := irrelevant n (wire a mark) input r ⟨a, mark, b, rfl, left⟩
-    (by simp [wire, ready, EventProof.kind]) other.privateState
-  have state : (⟨other.privateState, input.serviceQueue, input.committedService, input.marked⟩ :
-      RoleState S n.kind) = other := by
-    rw [← queue, ← committed, ← marked]
-  rw [state] at moved
-  have result := det n _ other alternate r' moved ⟨a, mark, b', rfl, right⟩
-  exact same_start left right (same.2.2.1.trans (congrArg TransitionResult.children result)) emits
-
 /-- F2 and F3 consume observation keys per call. -/
 theorem graph_observations {body : Body S}
     (keys : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
@@ -115,56 +90,12 @@ theorem graph_observations {body : Body S}
   rintro n e input r ⟨a, m, b, rfl, ret⟩
   exact keys ret.called
 
-/-- F4's three premises, per call. -/
-theorem graph_decided {image : SimulationImage S} {body : Body S}
-    (decided : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
-      Decided image n (wire a mark) input r) :
-    ActualServiceStartDiscipline (graph body) ∧ ServiceDecisionTraceComplete (graph body) ∧
-      ServiceDecisionEmissionsMatch image (graph body) := by
-  refine ⟨?_, ?_, ?_⟩ <;> rintro n e input r ⟨a, m, b, rfl, ret⟩
-  · exact (decided ret.called).once
-  · exact (decided ret.called).complete
-  · exact (decided ret.called).carried
-
-/-- F1's premise on channels, per call. The channels of a call do not
-    depend on the machine, so its effects in any one machine suffice. -/
-theorem graph_certified {image : SimulationImage S} {body : Body S} (machine : MachineState S)
-    (effects : ∀ {h n a mark input seq rows req r}, body h n a mark input seq rows req r →
-      Effects image machine ⟨n, wire a mark, input, r⟩) :
-    CertifiedBoundSoundness image (graph body) := by
-  rintro n e input r ⟨a, m, b, rfl, ret⟩
-  exact (effects ret.called).channels
-
 variable {H M A X Y : Type} {c : Containers H M A} {d : Driver A X Y} {v : View S X}
     {image : SimulationImage S} {body : Body S} {before after : MachineState S}
     {q last : Queue H M} {x final : X} {y : Y}
     {log : List (Visit H M X)} {frames : List (Frame S)}
     {finish : RoundState S} {drained : List Event} {bounds : BoundFamily}
     {cursor : ∀ {k : NodeKind}, RoleState S k → Nat}
-
-/-- F2 on the returned driver with the determinism premise replaced by
-    the local contract. -/
-theorem Execution.round_functional
-    (ex : Execution c d image body v q before x y last final log frames after)
-    (fn : Functional body cursor)
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (steps : SafeHorizonRound image (graph body) bounds (FelSpec.Eligible image.stopTimeNs d.cut)
-      (barrier before) drained finish) :
-    (∀ e, e ∈ (log.map (Visit.view c)).map Prod.fst ↔ e ∈ drained) ∧
-      SameMachineResult image after finish.machine :=
-  ex.round (graph_deterministic fn) obs steps
-
-/-- F3 on the returned driver with the same replacement. -/
-theorem Execution.rounds_functional
-    (ex : Execution c d image body v q before x y last final log frames after)
-    (fn : Functional body cursor)
-    (obs : TransitionObservationsUseEventKey (graph body))
-    (init : InitialMachine image before) (full : d.cut = none) {schedule : List BoundFamily}
-    (steps : SafeHorizonRounds image (graph body) (barrier before) schedule finish)
-    (stop : StoppedThroughInclusiveStop image finish) :
-    CanonicalSerialThroughStop image (graph body) before
-      ((log.map (Visit.view c)).map Prod.fst) after ∧ SameMachineResult image after finish.machine :=
-  ex.rounds (graph_deterministic fn) obs init full steps stop
 
 /-! ## The cursor pin is necessary: a concrete emitting body without it -/
 
