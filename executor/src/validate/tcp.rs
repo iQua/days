@@ -313,19 +313,19 @@ pub(super) enum ControllerRefusal {
 }
 
 /// The state of a sender's congestion controller, without its segment size.
-pub(super) fn controller(tcp: &crate::TcpGenerator) -> Result<(), ControllerRefusal> {
+pub(super) fn controller(sender: &crate::TcpGenerator) -> Result<(), ControllerRefusal> {
     // Partial-ACK recovery may request a retransmission at the new cumulative ACK.
     // Keeping both recovery bounds inside the sent prefix guarantees that the
     // normalized ledger contains that sequence whenever it is referenced.
-    if matches!(tcp.control.phase(), TcpPhase::FastRecovery)
-        && (tcp.recovery_high_sequence > tcp.next_sequence
-            || tcp.control.recovery_high_sequence() > tcp.next_sequence)
+    if matches!(sender.control.phase(), TcpPhase::FastRecovery)
+        && (sender.recovery_high_sequence > sender.next_sequence
+            || sender.control.recovery_high_sequence() > sender.next_sequence)
     {
         return Err(ControllerRefusal::Recovery);
     }
     // The fixed-point profile bounds both device intermediates and
     // the W_est + 1 controller tag in the existing generator row.
-    if let TcpCongestionControl::Cubic(c) = tcp.control {
+    if let TcpCongestionControl::Cubic(c) = sender.control {
         if c.cwnd_scaled < SCALE
             || c.cwnd_scaled > MAX
             || c.ssthresh_scaled > MAX
