@@ -93,7 +93,8 @@ def roce (r : image.RoceGenerator) : Marks :=
 def hpcc (q : hpcc.HpccGenerator) : Marks :=
   ⟨.hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes, q.pacer.mtu_bytes, q.pacer.total_bytes, q.snd_una, q.next_psn⟩
 def swift (q : image.SwiftGenerator) : Marks :=
-  ⟨.swift q.pacing_timer_payload q.mtu_bytes q.total_bytes, q.mtu_bytes, q.total_bytes, q.snd_una, q.next_psn⟩
+  ⟨.swift q.pacing_timer_payload q.mtu_bytes q.total_bytes q.min_cwnd_q16 q.max_cwnd_packets q.flow_scale_ns,
+    q.mtu_bytes, q.total_bytes, q.snd_una, q.next_psn⟩
 
 /-- A place in the transfer. -/
 abbrev Marks.edge (m : Marks) (n : Nat) : Prop := Edge m.mtu.val m.total.val n
@@ -714,12 +715,12 @@ def _root_.DispatchProof.HostArm.Transport.least : Transport → Nat
   | .constant size _ => size.val
   | .rate size total | .dcqcn size total => Sizes.least total.val size.val
   | .tcp .. => 1
-  | .roce _ mtu total | .swift _ mtu total => Sizes.least total.val mtu.val
+  | .roce _ mtu total | .swift _ mtu total .. => Sizes.least total.val mtu.val
   | .hpcc _ mtu wire total => Sizes.least total.val mtu.val + wire.val
 
 /-- `grid` read from the fixed part. -/
 def _root_.DispatchProof.HostArm.Transport.grid : Transport → Option (Nat × Nat)
-  | .roce _ mtu total | .hpcc _ mtu _ total | .swift _ mtu total => some (mtu.val, total.val)
+  | .roce _ mtu total | .hpcc _ mtu _ total | .swift _ mtu total .. => some (mtu.val, total.val)
   | _ => none
 
 theorem grid_fixed (g : image.FlowGeneratorState) : HostArm.grid g = (fixedOf g).2.grid := by
@@ -879,7 +880,7 @@ def Single (net : image.SimulationImage) : Prop :=
 /-- The flows of a host's receivers with the sizes of their replies. -/
 def replies (receivers : Receivers) (selective : Option roce_selective.HostSelectiveRoceState) :
     List (event.FlowId × U64) :=
-  receivers.fixed.flatten ++ ((recorded selective).map (·.2)).getD []
+  receivers.fixed.1.flatten ++ ((recorded selective).map (·.2)).getD []
 
 /-- The host has no selective record for a sender of the flow. -/
 def Unrecorded (selective : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) : Prop :=
@@ -1072,8 +1073,8 @@ theorem Separate.receiver {net : image.SimulationImage} (separate : Separate net
   simp only [List.getElem?_map, host, Option.map_some] at same
   obtain ⟨s, at', eq⟩ := Option.map_eq_some_iff.mp same.symm
   unfold Receivers.fixed at eq
-  simp only [List.cons.injEq, and_true] at eq
-  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.2.2.1 ▸ List.mem_map_of_mem mem)
+  simp only [Prod.mk.injEq, List.cons.injEq, and_true] at eq
+  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.1.2.2.1 ▸ List.mem_map_of_mem mem)
 
 /-- **Feedback with an edge is of a flow without selective records**, for a packet of the image and
     for a new one. -/
