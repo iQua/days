@@ -1,13 +1,16 @@
 import Proof.Dispatch.Attempts
 import Proof.Dispatch.FeedbackArrival
 import Proof.Dispatch.RoceFeedback
+import Proof.Dispatch.StageComplete
 
 /-! # A TCP acknowledgment at its sender, on the shipped code
 
 `host_tcp_ack_arrival` ends the acknowledgment, gives it to the first pair of its flow, writes
 the ledger and the superseded timer, and sends what the pair asks for. `credited` reads one
 successful call, for every form of the host store, with or without DCTCP and per-packet
-spraying, for a host without stage records. -/
+spraying, at a host with or without stage records. The last byte of a stage ends it; the
+release of the stages that waited for it stays the last call of the result. `credited_bare` is
+the same for a host without stage records, where nothing is released. -/
 
 namespace DispatchProof.HostArm
 
@@ -73,25 +76,30 @@ def heard (dctcp : Bool) (packet : image.PacketDescriptor) (header : image.TcpAc
     ece := dctcp && packet.ecn_marked }
 
 /-- **The sender has read the acknowledgment.** The packet has ended in `w`. In `z` the pair is
-    `g'`, the ledger is cleared, and the superseded timer is recorded. -/
+    `g'`, the ledger is cleared, and the superseded timer is recorded. If the pair was a stage and
+    has now finished, the stages that wait for it have counted this: `stages` and `index`. -/
 structure Credited (dctcp : Bool) (x w z : Rust) (node : image.NodeDescriptor) (a : Raw)
     (packet : image.PacketDescriptor) (header : image.TcpAckHeader) (s : image.HostState)
-    (i : stage_index.HostStageSlot) (position : Usize) (g g' : image.FlowGeneratorState)
+    (i : stage_index.HostStageSlot) (stages : alloc.vec.Vec (Option image.CollectiveStage))
+    (index : stage_index.HostStageIndex) (position : Usize) (g g' : image.FlowGeneratorState)
     (note : scalar.tcp.Feedback) : Prop where
   taken : Taken x w node.state_slot.val packet s s
-  index : (indices x.hosts)[node.state_slot.val]? = some i
+  slot : (indices x.hosts)[node.state_slot.val]? = some i
   first : stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index)
   generator : s.generators.val[position.val]? = some g
   step : scalar.tcp.feedback dctcp node.id a.key packet.flow (heard dctcp packet header) true g = ok (.Ok note, g')
   state : ∃ hs rs cs l, z = { w with
       hosts := hs, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs } ∧
-    states hs = (states x.hosts).set node.state_slot.val { s with generators := s.generators.set position g' } ∧
-    indices hs = indices x.hosts
+    states hs = (states x.hosts).set node.state_slot.val
+      { s with generators := s.generators.set position g', stages := stages } ∧
+    indices hs = (indices x.hosts).set node.state_slot.val { i with index := index }
+  counts : Finishes s.stages.val stages.val
+  table : index.generators_by_flow = i.index.generators_by_flow
   cleared : Cleared x.tcp_sent_segments z.tcp_sent_segments packet.flow note.through
   cancels : z.superseded_timers.val = x.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList
 
-/-- What the sender's answer to the acknowledgment sends. -/
-def Follows (SPRAY : Bool) (z y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
+/-- What the sender's answer to the acknowledgment sends, up to the state `y`. -/
+def Refills (SPRAY : Bool) (z y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
     (note : scalar.tcp.Feedback) (blank out : Children) : Prop :=
   match note.request with
   | none => y = z ∧ out = blank
@@ -99,10 +107,16 @@ def Follows (SPRAY : Bool) (z y : Rust) (node : image.NodeDescriptor) (a : Raw) 
       scalar.host.TransitionState.prepare_tcp_attempts z node flow a.key.time_ns r = ok (.Ok plan, v) ∧
       scalar.host.TransitionState.install_tcp_attempts SPRAY v node a plan blank = ok (.Ok (), y, out)
 
+/-- What follows: the sender's answer, and then the release of the stages that `causes` made
+    ready. -/
+def Follows (SPRAY : Bool) (z y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId)
+    (note : scalar.tcp.Feedback) (causes : scalar.PendingCauses) (blank out : Children) : Prop :=
+  ∃ y1 out1, Refills SPRAY z y1 node a flow note blank out1 ∧
+    scalar.host.TransitionState.activate_causes SPRAY y1 node a causes out1 = ok (.Ok (), y, out)
+
 /-- What is left after the sender is written back, in the state `z0`. -/
 theorem ends {SPRAY : Bool} {z0 y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
     {blank out : Children} {note : scalar.tcp.Feedback} {causes : scalar.PendingCauses}
-    (fresh : scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes)
     (run : (do
       let b ← scalar.ObservationMode.Insts.CoreCmpPartialEqObservationMode.eq z0.observation_mode
         scalar.ObservationMode.Full
@@ -142,7 +156,7 @@ theorem ends {SPRAY : Bool} {z0 y : Rust} {node : image.NodeDescriptor} {a : Raw
     ∃ l cs rs, Cleared z0.tcp_sent_segments l flow note.through ∧
       cs.val = z0.superseded_timers.val ++ (note.superseded.map (cancelled node.id)).toList ∧
       Follows SPRAY { z0 with tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs } y node a flow
-        note blank out := by
+        note causes blank out := by
   obtain ⟨b, _, run⟩ := bound run
   obtain ⟨⟨r4, l, cs, rs⟩, commit, run⟩ := bound run
   cases r4 with
@@ -150,9 +164,9 @@ theorem ends {SPRAY : Bool} {z0 y : Rust} {node : image.NodeDescriptor} {a : Raw
   | Ok _ =>
   obtain ⟨cleared, cancels⟩ := committed commit
   refine ⟨l, cs, rs, cleared, cancels, ?_⟩
-  unfold Follows
+  unfold Follows Refills
   cases asks : note.request with
-  | none => rw [asks] at run; exact no_cause fresh run
+  | none => rw [asks] at run; exact ⟨_, _, ⟨rfl, rfl⟩, run⟩
   | some r =>
     rw [asks] at run
     dsimp only at run ⊢
@@ -166,8 +180,7 @@ theorem ends {SPRAY : Bool} {z0 y : Rust} {node : image.NodeDescriptor} {a : Raw
     | Err e => simp at run
     | Ok _ =>
     simp only [bind_ok, uncurry] at run
-    obtain ⟨rfl, rfl⟩ := no_cause fresh run
-    exact ⟨plan, v, prepare, install⟩
+    exact ⟨v', out', ⟨plan, v, prepare, install⟩, run⟩
 
 /-- The delivery of the acknowledgment, after its path was noted. -/
 theorem ended {SPRAY : Bool} {x x0 w : Rust} {node : event.NodeId} {a : Raw} {packet : image.PacketDescriptor}
@@ -185,7 +198,7 @@ theorem ended {SPRAY : Bool} {x x0 w : Rust} {node : event.NodeId} {a : Raw} {pa
   exact (eq ▸ List.set_getElem_self fits).symm
 
 /-- The common steps of the body: the delivery, the sender's step and the end of its stage. -/
-macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident unstaged:ident node:ident packet:ident : tactic => `(tactic| (
+macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident packet:ident : tactic => `(tactic| (
   obtain ⟨⟨r1, w⟩, ends', $run⟩ := bound $run
   cases r1 with
   | Err e => simp at $run:ident
@@ -215,49 +228,87 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident unstaged:id
   obtain ⟨hs, eq, slots, state⟩ := L.back { SourceTick.view s g w.packets with generator := g' }
   rw [hosts0] at slots state
   have T := taken host
-  have done : ∀ {hs1 l cs rs}, states hs1 = states hs → indices hs1 = indices hs →
+  have rowed := hosts0 ▸ L.index
+  have done : ∀ stages index {hs1 l cs rs},
+      states hs1 = (states ($x).hosts).set ($node).state_slot.val
+        { s with generators := s.generators.set position g', stages := stages } →
+      indices hs1 = (indices ($x).hosts).set ($node).state_slot.val { i with index := index } →
+      Finishes s.stages.val stages.val → index.generators_by_flow = i.index.generators_by_flow →
       Cleared w.tcp_sent_segments l ($packet).flow note.through →
       cs.val = w.superseded_timers.val ++ (note.superseded.map (cancelled ($node).id)).toList →
       Credited _ $x w { w with hosts := hs1, tcp_transitions := rs, tcp_sent_segments := l, superseded_timers := cs }
-        $node _ $packet _ s i position g g' note := fun same1 same2 cleared cancels =>
+        $node _ $packet _ s i stages index position g g' note := fun stages index _ _ _ _ state slots counts table cleared cancels =>
     { taken := T
-      index := by rw [← hosts0]; exact L.index
+      slot := rowed
       first := L.first
       generator := L.generator
       step := step
-      state := ⟨_, _, _, _, rfl, same1.trans state, same2.trans slots⟩
+      state := ⟨_, _, _, _, rfl, state, slots⟩
+      counts := counts
+      table := table
       cleared := T.ledger ▸ cleared
       cancels := T.timers ▸ cancels }
+  have slots : indices hs = (indices ($x).hosts).set ($node).state_slot.val { i with index := i.index } := by
+    rw [slots]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp rowed
+    exact (List.set_getElem_self fits).symm.trans (congrArg _ eq)
   rw [eq] at $run:ident
   split at $run:ident
   · split at $run:ident
-    · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends fresh $run
-      exact ⟨w, _, s, i, position, g, g', note, done rfl rfl cleared cancels, after⟩
+    · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
+      exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
+        done s.stages i.index state slots (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩
     · obtain ⟨⟨r4, z1, causes'⟩, complete, $run⟩ := bound $run
       cases r4 with
       | Err e => simp at $run:ident
       | Ok _ =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at $run:ident
-      obtain ⟨causes0, hs1, stay, same1, same2⟩ := complete_unstaged (x := { w with hosts := hs }) (node0.trans $whole) (fun s1 at1 => by
-        have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
-        rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
-        cases at1; exact $unstaged s host) complete
-      subst causes0 stay
-      obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends fresh $run
-      exact ⟨w, _, s, i, position, g, g', note, done same1 same2 cleared cancels, after⟩
-  · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends fresh $run
-    exact ⟨w, _, s, i, position, g, g', note, done rfl rfl cleared cancels, after⟩))
+      obtain ⟨s1, i1, stages, index, hs1, at1, slot1, stay1, counts, table, state1, slots1⟩ :=
+        complete_counted Finishes.counting (x := { w with hosts := hs }) (node0.trans $whole) complete
+      subst stay1
+      have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
+      have slot1 : (indices hs)[($node).state_slot.val]? = some i1 := slot1
+      rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
+      rw [slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1] at slot1
+      cases at1
+      cases slot1
+      have state1 : states hs1 = (states hs).set ($node).state_slot.val _ := state1
+      have slots1 : indices hs1 = (indices hs).set ($node).state_slot.val _ := slots1
+      rw [state, List.set_set] at state1
+      rw [slots, List.set_set] at slots1
+      obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
+      refine ⟨w, _, s, i, stages, index, causes', position, g, g', note,
+        done stages index state1 slots1 counts table cleared cancels, after, fun bare => ?_⟩
+      obtain ⟨same0, hs2, stay, same1, same2⟩ := complete_unstaged (x := { w with hosts := hs }) (node0.trans $whole)
+        (fun s1 at1 => by
+          have at1 : (states hs)[($node).state_slot.val]? = some s1 := at1
+          rw [state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at at1
+          cases at1; exact bare) complete
+      have one := congrArg (fun z : Rust => (states z.hosts)[($node).state_slot.val]?) stay
+      have two := congrArg (fun z : Rust => (indices z.hosts)[($node).state_slot.val]?) stay
+      dsimp only at one two same1 same2
+      rw [state1, same1, state, List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1,
+        List.getElem?_set_self (List.getElem?_eq_some_iff.mp host).1] at one
+      rw [slots1, same2, slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1,
+        List.getElem?_set_self (List.getElem?_eq_some_iff.mp rowed).1] at two
+      exact ⟨congrArg image.HostState.stages (Option.some.inj one),
+        congrArg stage_index.HostStageSlot.index (Option.some.inj two), by rw [same0]; exact fresh⟩
+  · obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
+    exact ⟨w, _, s, i, _, _, causes, position, g, g', note,
+        done s.stages i.index state slots (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩))
 
 
 /-- **`host_tcp_ack_arrival` on the shipped code.** -/
 theorem credited {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {blank out : Children}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
     (run : scalar.host.TransitionState.host_tcp_ack_arrival SPRAY DCTCP x node a packet header blank =
       ok (.Ok (), y, out)) :
-    ∃ w z s i position g g' note, Credited DCTCP x w z node a packet header s i position g g' note ∧
-      Follows SPRAY z y node a packet.flow note blank out := by
+    ∃ w z s i stages index causes position g g' note,
+      Credited DCTCP x w z node a packet header s i stages index position g g' note ∧
+      Follows SPRAY z y node a packet.flow note causes blank out ∧
+      (Unstaged s → stages = s.stages ∧ index = i.index ∧
+        scalar.PendingCauses.Insts.CoreDefaultDefault.default = ok causes) := by
   unfold scalar.host.TransitionState.host_tcp_ack_arrival at run
   -- The three forms of the body differ only in the marked choice.
   split at run
@@ -268,10 +319,25 @@ theorem credited {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor}
       | Ok _ =>
       have mid := path_noted mark
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
-      ack_tail run mid x store whole unstaged node packet
+      ack_tail run mid x store whole node packet
     · have mid : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
-      ack_tail run mid x store whole unstaged node packet
+      ack_tail run mid x store whole node packet
   · have mid : (∃ sp, x = { x with spray := sp }) ∧ KeepsPaths x x := ⟨⟨x.spray, rfl⟩, .of rfl rfl⟩
-    ack_tail run mid x store whole unstaged node packet
+    ack_tail run mid x store whole node packet
+
+/-- **The same for a host without stage records**: nothing is released. -/
+theorem credited_bare {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
+    {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {blank out : Children}
+    (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (unstaged : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → Unstaged s)
+    (run : scalar.host.TransitionState.host_tcp_ack_arrival SPRAY DCTCP x node a packet header blank =
+      ok (.Ok (), y, out)) :
+    ∃ w z s i position g g' note, Credited DCTCP x w z node a packet header s i s.stages i.index position g g' note ∧
+      Refills SPRAY z y node a packet.flow note blank out := by
+  obtain ⟨w, z, s, i, stages, index, causes, position, g, g', note, C, ⟨y1, out1, sent, freed⟩, bare⟩ :=
+    credited whole store run
+  obtain ⟨rfl, rfl, fresh⟩ := bare (unstaged s C.taken.host)
+  obtain ⟨rfl, rfl⟩ := no_cause fresh freed
+  exact ⟨w, z, s, i, position, g, g', note, C, sent⟩
 
 end DispatchProof.HostArm

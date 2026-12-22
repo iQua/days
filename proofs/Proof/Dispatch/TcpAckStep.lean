@@ -177,8 +177,8 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {header : image.TcpAckHeader}
     {flow : image.FlowDescriptor} {s : image.HostState} {i : stage_index.HostStageSlot} {position : Usize}
     {g g' : image.FlowGeneratorState} {note : scalar.tcp.Feedback} {blank out : Children}
-    (C : Credited flow.dctcp x w z node a packet header s i position g g' note)
-    (after : Follows false z y node a packet.flow note blank out) (whole : x.local_node = none)
+    (C : Credited flow.dctcp x w z node a packet header s i s.stages i.index position g g' note)
+    (after : Refills false z y node a packet.flow note blank out) (whole : x.local_node = none)
     (own : node.id = a.target) (named : packet.id = a.payload) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (mine : g.flow = packet.flow) (kept : g'.flow = g.flow) (low : a.target.val < x.image.nodes.val.length)
     (differs : ∀ p, p % x.image.nodes.val.length = a.target.val →
@@ -190,7 +190,12 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
     (brought : brings a packet) (kind : packet.kind = .TcpAck header)
     (route : scalar.image_flow x.image packet.flow = ok (.Ok flow)) :
     ∃ s' g2 ps timer ready, Outcome brings sentBits x y node a packet s s' position g' g2 note ps timer ready blank out := by
-  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, slots⟩, cleared, cancels⟩ := C
+  obtain ⟨T, index, first, generator, step, ⟨hs, rs, cs, l, rfl, state, written⟩, _, _, cleared, cancels⟩ := C
+  have slots : indices hs = indices x.hosts := by
+    rw [written]
+    obtain ⟨fits, eq⟩ := List.getElem?_eq_some_iff.mp index
+    exact (congrArg _ eq.symm).trans (List.set_getElem_self fits)
+  clear written
   have on : sends s packet.flow = true :=
     List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generator, by simp [mine]⟩
   obtain ⟨aside, sorted', sliced⟩ := cleared.kept sorted
@@ -199,7 +204,7 @@ theorem advanced {brings : Raw → image.PacketDescriptor → Prop} {x w z y : R
       header flow i position g g' note (TcpLedger.slice (sends s) l) :=
     { brought := brought, kind := kind, route := route, index := index, first := first, sender := generator
       step := own ▸ step, cleared := sliced _ on }
-  unfold Follows at after
+  unfold Refills at after
   cases asks : note.request with
   | none =>
     rw [asks] at after

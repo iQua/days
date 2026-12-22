@@ -77,6 +77,26 @@ structure Counting (R : List (Option image.CollectiveStage) → List (Option ima
   step : ∀ {l : List (Option image.CollectiveStage)} {i : Nat} {s : image.CollectiveStage} (count : U32),
     l[i]? = some (some s) → R l (l.set i (some (finished s count)))
 
+/-- The least such relation: some stages count some finished predecessors. -/
+inductive Finishes : List (Option image.CollectiveStage) → List (Option image.CollectiveStage) → Prop where
+  | refl l : Finishes l l
+  | step {l m : List (Option image.CollectiveStage)} {i : Nat} {s : image.CollectiveStage} (count : U32) :
+      l[i]? = some (some s) → Finishes (l.set i (some (finished s count))) m → Finishes l m
+
+theorem Finishes.counting : Counting Finishes where
+  refl := .refl
+  trans one two := by
+    induction one with
+    | refl => exact two
+    | step count at' _ ih => exact .step count at' (ih two)
+  step count at' := .step count at' (.refl _)
+
+/-- **Each relation of this kind holds** where some stages counted. -/
+theorem Finishes.gives {R} (C : Counting R) {l m : List (Option image.CollectiveStage)} (h : Finishes l m) : R l m := by
+  induction h with
+  | refl l => exact C.refl l
+  | step count at' _ ih => exact C.trans (C.step count at') ih
+
 /-- **The stages that wait for a finished stage count it.** The senders stay, and so does the
     table that finds them; of the stage records only the count changes. -/
 theorem completes {R} (C : Counting R) {gens gens' : stage_index.ProbedTable image.FlowGeneratorState}

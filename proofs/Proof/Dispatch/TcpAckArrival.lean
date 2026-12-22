@@ -246,7 +246,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   obtain ⟨e, header, stored, kind'⟩ := case
   obtain ⟨flow, route, here, ran⟩ := tcp_ack_routed real.store stored kind' ran
   obtain ⟨w, z, s, i, position, g, g', note, C, after⟩ :=
-    credited real.whole real.store (fun s host => given.unstaged there s (List.mem_of_getElem? host)) ran
+    credited_bare real.whole real.store (fun s host => given.unstaged there s (List.mem_of_getElem? host)) ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have brought' := (brought run there live.1 call stored).1
@@ -257,7 +257,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC : Bool} {A 
   have hostX := C.taken.host
   have inside := List.mem_of_getElem? hostX
   have sender := List.mem_of_getElem? C.generator
-  have mine : g.flow = e.descriptor.flow := found_flow still hostX C.index C.first C.generator
+  have mine : g.flow = e.descriptor.flow := found_flow still hostX C.slot C.first C.generator
   obtain ⟨t0, kind0⟩ := tcp_sender C.step
   have valid : TcpProof.Host.Valid t0 := ((TcpCounts.counted_tcp kind0).mp (at_host still.counted hostX g sender)).1.valid
   have mode := controlled.still still inside sender kind0 (by rw [mine, ← still.image]; exact route)

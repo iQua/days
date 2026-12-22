@@ -592,6 +592,7 @@ results = [
   "DispatchProof.Assembly.retransmission",
   "DispatchProof.HostArm.selective_spares",
   "DispatchProof.HostArm.complete_counted",
+  "DispatchProof.HostArm.credited",
   "DispatchProof.HostArm.armed_others",
   "DispatchProof.HostArm.armed_lookup",
   "DispatchProof.HostArm.none_released",
