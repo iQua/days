@@ -45,12 +45,27 @@ theorem Joined.wired {net : image.SimulationImage} {f : spray.SprayFabric} (join
   | FatTree => rw [kind] at rest; exact fat_tree_wired kind hosts rest
   | Rail => rw [kind] at rest; exact rail_wired kind hosts rest
 
+/-- The flows for which `validate_spray_image` sets the flag "Go-back-N": the flow of each cumulative receiver, and of
+    each RoCE sender for which the search finds no selective record. -/
+def GoBackN (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∃ h ∈ net.host_states.val, (∃ r ∈ (HostArm.receiversOf h).roce, r.flow = flow) ∨
+    ∃ g ∈ h.generators.val, g.flow = flow ∧ (∃ r, g.kind = .Roce r) ∧ scalar.selective.find_sender h.roce_selective flow = ok none
+
 /-- **What the validator checks of a sprayed image**, for the paths of new packets. -/
 structure Woven (net : image.SimulationImage) (plan : spray.SprayImage) : Prop where
   joined : Joined net plan.fabric
   /-- The shipped check accepted each flow. -/
   flows : ∀ f ∈ plan.flows.val, ∃ empty gbn first,
     validate.spray.validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true
+  /-- It got the flag of each Go-back-N pair. -/
+  pairs : ∀ flow, GoBackN net flow → ∃ f empty first,
+    validate.spray.validate_flow_spray_state plan.config plan.fabric f empty true first = ok true
+
+/-- **A sprayed image has no Go-back-N pair**, because the check refuses each one. -/
+theorem Woven.selective {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) {flow : event.FlowId} :
+    ¬GoBackN net flow := fun pair => by
+  obtain ⟨f, empty, first, run⟩ := woven.pairs flow pair
+  exact nomatch (validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run).1
 
 /-- **Each choice of a sprayed flow of an accepted image leads to a path.** -/
 theorem Woven.charted {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) : Charted plan where

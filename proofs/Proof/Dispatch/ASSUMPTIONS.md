@@ -510,7 +510,9 @@ HPCC and no Go-back-N pair.
    premises about the image:
    - `woven`: each entry of a link table of the fabric joins the two places that
      its index names (`Joined`, the text of `validate_fabric_links`), and the
-     extracted `validate_flow_spray_state` accepted each flow.
+     extracted `validate_flow_spray_state` accepted each flow. It got the flag "Go-back-N"
+     for the pairs of `GoBackN`, and it refuses each of them (`Woven.selective`). `GoBackN` is the
+     text of `validate_spray_image` that sets the flag.
    - `seated`: the slots in the entry of a sprayed flow are those of its two hosts,
      and the fixed route is the first path of the fabric. The text of
      `validate_spray_image` checks this. It is not extracted.
@@ -528,7 +530,7 @@ HPCC and no Go-back-N pair.
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
-   images. The same holds for `recovers` and `selecting`.
+   images. The same holds for `Recovers` and `Selecting`, which follow from `woven`.
 
    **The start of a run with Swift.** [StartSwift.lean](StartSwift.lean) proves
    what the Swift arms of a host ask of the first state.
@@ -1189,7 +1191,7 @@ HPCC and no Go-back-N pair.
    (`activate_causes::<false>`). A TCP sender among these stages would send its first
    window without paths. So `roce_data` and `roce_feedback` take `Selecting`
    ([Selecting.lean](Selecting.lean)): a sprayed image has no Go-back-N pair. The compiler
-   refuses each such flow. The validator is weaker: it accepts such a pair if its flow has no route.
+   and the validator refuse each such flow (`Woven.selective`).
    `hpcc_data` and `hpcc_feedback` are for runs without spraying.
 
    The premises are
@@ -1553,10 +1555,10 @@ HPCC and no Go-back-N pair.
      Two fields of `Approved` are about HPCC. `apart`: an image with HPCC has no
      selective records. `ticks`: each timer token is one of RoCE, or of HPCC in a
      run with HPCC. `validate_hpcc_state` checks both, and is not extracted.
-     Five are about spraying. `moded`: the driver sprays exactly the images with a
-     spray plan. `spraying`: `Sprayable`, see above. Three more are premises
-     of the arms: `alone` (no image has HPCC and a spray plan), `recovers`, and
-     `selecting` (a sprayed image has no Go-back-N pair, [Selecting.lean](Selecting.lean)).
+     Three are about spraying. `moded`: the driver sprays exactly the images with a
+     spray plan. `spraying`: `Sprayable`, see above. `alone`: no image
+     has HPCC and a spray plan. That a sprayed image has no Go-back-N pair is no premise of its own
+     (`Selecting`, `Recovers`): `Woven.selective` proves it from the shipped check.
    - *The limits:* no Swift (`ticks`), and no HPCC with spraying (`alone`). The theorem says nothing about a driver
      that returns an error, and it does not say that the driver returns.
    - *The driver and the contracts:* `Driven`, `Startup`, the calls of the loop, and `StorageOK`.

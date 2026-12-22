@@ -1,3 +1,6 @@
+import Proof.Dispatch.Recovers
+import Proof.Dispatch.RoceArrival
+import Proof.Dispatch.Selecting
 import Proof.Dispatch.Setup
 import Proof.Dispatch.SprayPaths
 import Proof.Dispatch.Walks
@@ -56,6 +59,33 @@ theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pa
     change (SwitchArm.packets z id.val).map _ = _
     rw [stored]; rfl
   · rw [forward_kind] at data; exact of_decide_eq_true data
+
+/-- Without a record the search finds none. -/
+theorem unfound {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : Edges.Unrecorded sel flow) :
+    scalar.selective.find_sender sel flow = ok none := by
+  cases sel with
+  | none => rfl
+  | some state =>
+    unfold scalar.selective.find_sender
+    dsimp only
+    obtain ⟨o, search⟩ := HostArm.search_ends state flow
+    rw [search, bind_ok]
+    cases o with
+    | none => rfl
+    | some position =>
+      obtain ⟨t, at', named⟩ := HostArm.position_flow search
+      exact absurd (same named ▸ List.mem_map_of_mem (List.mem_of_getElem? at')) (none' _ rfl)
+
+/-- **The host arms may read a sprayed image as one without Go-back-N pairs.** -/
+theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) {plan : spray.SprayImage} (is : im.spray = some plan) :
+    HostArm.Selecting im := fun h mem => by
+  have no := fun flow => (spraying.woven plan is).selective (flow := flow)
+  refine ⟨List.eq_nil_iff_forall_not_mem.mpr fun r inside => no r.flow ⟨h, mem, .inl ⟨r, inside, rfl⟩⟩, fun g sender r kind none' => ?_⟩
+  exact no g.flow ⟨h, mem, .inr ⟨g, sender, rfl, ⟨r, kind⟩, unfound none'⟩⟩
+
+theorem Sprayable.recovers {im : Image} (spraying : Sprayable im) {plan : spray.SprayImage} (is : im.spray = some plan) :
+    HostArm.Recovers im := fun h mem g sender r kind none' =>
+  ((spraying.woven plan is).selective ⟨h, mem, .inr ⟨g, sender, rfl, ⟨r, kind⟩, none'⟩⟩).elim
 
 variable {t : Tables l.setting.d l.setting.image}
 

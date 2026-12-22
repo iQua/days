@@ -493,8 +493,6 @@ theorem approved (HPCC : Bool) : Approved HPCC false compiled where
   moded := rfl
   spraying := .off rfl
   alone _ := rfl
-  recovers on := by cases on
-  selecting on := by cases on
   ticks := ticks _
   apart := fun _ => apart
 
