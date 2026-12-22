@@ -343,15 +343,20 @@ handler bodies remains open.
      choice with a scan. The proof does not use that comparison.
    - `reached`: a fact of the run that a state alone does not determine.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
-     It names four values that the run fixes (`Fixed`): the CE bit of an
+     It names five values that the run fixes (`Fixed`): the CE bit of an
      event, the CE bit with which a packet left a queue, the identity of a
-     packet id, and the HPCC record with which a packet arrives. The
-     fields of `InRun` say that the Rust state after a call has these
-     values, and that this state occurs in the run too. For the last fact
-     the arm owes `Stores` and `Moves`. `Stores`: the call changes no
-     stored identity, and it makes new ids with its own counter. `Moves`:
-     the arm's `Travels`, a part of its `Keeps`, and the invariant after
-     the call.
+     packet id, the path that a sprayed run chose for it, and the HPCC
+     record with which it arrives. The fields of `InRun` say that the Rust
+     states have these values, and that the state after the call occurs in
+     the run too. For the last fact the arm owes `Stores` and `Moves`.
+     `Moves`: the arm's `Travels`, a part of its `Keeps`, and the invariant
+     after the call. `Stores`: the call changes no stored identity, makes
+     new ids with its own counter and with a size that `fits`, and keeps
+     the image. It keeps the chosen path of a stored packet. A packet that
+     joins a queue may use links and has its path. Records change only at
+     this LP or where the call sends. [Facts.lean](Facts.lean) says what
+     is read from a Rust state (`reads`) and proves `Stores` for a call
+     that creates no packet and queues none (`stores`).
 
      `Stage.inRun` proves `InRun` for every successful run of the driver,
      for any protocol. The values are read from the run's log
@@ -363,6 +368,13 @@ handler bodies remains open.
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer. Not yet
      connected: `Reuses` for the shipped driver, and the initial `Stage`.
+     The condition `fits` on the size of a new packet is a parameter. No
+     proof here uses it yet. It is for the channel check of the validator.
+
+     `chosen` is a value of its own because a sprayed packet is stored
+     before its path is chosen: the injection chooses it. A finished packet
+     gives up its path, but only after it has left the packet table
+     (`dropped_choice`).
 
    **The CE bit of a packet in service.** Scalar has one packet table for
    all LPs. On a link without propagation delay, a packet arrives at the
@@ -383,10 +395,9 @@ handler bodies remains open.
    The CPU engine sends it as a message. The view treats a record as
    carried by its packet: a row shows the records of the packets in its
    own queue only (`Kept.records`), so no call changes another LP's row.
-   [Telemetry.lean](Telemetry.lean) states the rest: `Flying` says that
-   every arriving packet finds its record at its target. `InRun.hands`
-   says that a call leaves there the record that the run carries on. Two
-   limits follow from this view:
+   `InRun.flying` states the rest: every arriving packet finds its record
+   at its target. `InRun.hands` says that a call leaves there the record
+   that the run carries on. Two limits follow from this view:
 
    - The record of a packet in flight is in no row. At the end of a run
      the theorem therefore does not state the record of a packet that is
@@ -401,10 +412,6 @@ handler bodies remains open.
      (`switch_int_drop_refines`). No theorem here says that every arm calls
      them. The engine comparison finds such an error only where the
      engines differ.
-
-   Whoever constructs `reached` for a real run must also prove
-   `Described` and `Flying`. They are open obligations, not permanent
-   assumptions.
 
    The premises are:
 
@@ -454,10 +461,10 @@ handler bodies remains open.
      does not yet connect those checks to this premise.
    - `InRun`: the facts about the run that all arms take. `Stage.inRun`
      proves them.
-   - `Described`: the run keeps its image, and the stored packets agree
-     with the image's packet table. In a sprayed run it also says that a
-     packet that waits at a host keeps the path chosen at its injection
-     (`Described.sprayed`).
+   - `Listed`: the packet tables of the model image hold the identities
+     that the run fixed. The model image of a run takes them from the
+     run's log, so the final theorem must build it that way. It is not
+     built yet.
 4. F1 derives empty-outbox readiness and constant global bounds from
    the stopped machine given acceptance and a successful drain.
    F2 requires a matching round. F3 requires successful rounds and

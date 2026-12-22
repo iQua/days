@@ -1,6 +1,6 @@
 import Proof.Dispatch.ArmSpec
 import Proof.Dispatch.Fresh
-import Proof.Dispatch.InRun
+import Proof.Dispatch.Facts
 import Proof.Dispatch.PfcChoice
 
 /-! # The invariant of all arms, and what the two completion arms share
@@ -83,12 +83,6 @@ theorem _root_.DispatchProof.Model.Completes.travels (course : Course)
 
 end Completion
 
-/-- The counters of packet ids: `next_origin_seq` at a switch. `payloads` reads
-    a host's `next_payload_seq`. -/
-def counters (payloads : RoleState (family (Role H)) .host → Nat) : Counter (family (Role H))
-  | .host, st => payloads st
-  | .switch, st => st.privateState.cursor
-
 /-- The switch LPs satisfy the configuration premise of the queue rows. -/
 def Good (sentBits : SentBits) (hosts : Rust → List (Row H)) (good : Kept → Prop) (x : Rust) : Prop :=
   ∀ r ∈ (storage sentBits hosts).rows x .switch, good r.rest
@@ -104,19 +98,6 @@ def Inv (sentBits : SentBits) (image : SimulationImage (family (Role H))) (hosts
     (reached : Reached H) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
   Real (storage sentBits hosts) x ∧ Good sentBits hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
     Ticking image s ∧ Issued image (counters payloads) s ∧ Lining image s ∧ reached x s
-
-/-- What the run facts read from a Rust state. `describe` reads the descriptor of a
-    stored packet. The run fixes it for each id, so `describe` must not read the CE
-    bit or a header field that a later transmission stamps. `record` is what an
-    LP holds for a packet in flight. -/
-def reads {T V : Type} (describe : RustTime.image.PacketDescriptor → T)
-    (record : Rust → NodeDescriptor → Nat → V) (payloads : RoleState (family (Role H)) .host → Nat) :
-    Reads (family (Role H)) Rust T V where
-  timers x := x.superseded_timers.val
-  mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
-  identity y p := (packets y p).map fun e => describe e.descriptor
-  record := record
-  counter := counters payloads
 
 /-! ## One completion, in rows -/
 
@@ -148,6 +129,9 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
         transmitters := e.resident.transmitters - 1 } }) else packets x p
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   whole : y.local_node = x.local_node
+  net : y.image = x.image
+  paths : KeepsPaths x y
+  records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   timers : S.timers y = S.timers x
 
@@ -159,17 +143,16 @@ variable {k : NodeKind} {slot : Nat} {a : Raw} {R N : Row (Role H k)}
 include E
 
 /-- A completion stores no new packet and changes no descriptor. -/
-theorem Released.keeps {T : Type} (describe : RustTime.image.PacketDescriptor → T) (p : Nat) (t : T)
-    (held : ((packets y p).map fun e => describe e.descriptor) = some t) :
-    ((packets x p).map fun e => describe e.descriptor) = some t := by
-  rw [E.table] at held
+theorem Released.same (p : Nat) (e' : StoreSpec.Entry RustTime.image.PacketDescriptor)
+    (now : packets y p = some e') : ∃ e, packets x p = some e ∧ Alike e'.descriptor e.descriptor := by
+  rw [E.table] at now
   by_cases here : p = a.payload.val
   · subst here
-    simp only [ite_true] at held
-    split at held
-    · cases held
-    · rw [E.stored]; exact held
-  · simpa only [here, ite_false] using held
+    simp only [ite_true] at now
+    split at now
+    · cases now
+    · obtain rfl := Option.some.inj now; exact ⟨e, E.stored, .refl _⟩
+  · simp only [here, ite_false] at now; exact ⟨e', now, .refl _⟩
 
 /-- **The shared packet table.** No other LP decodes a packet this one drops. -/
 theorem Released.others (real : Real (storage sentBits hosts) x) (j : NodeKind) (i : Nat)
@@ -266,8 +249,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     {h : model.TransitionHandler} {m : NodeDescriptor} {a : Raw} {children : Children}
     {R N : Row (Role H m.kind)} {next : Option U64} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}
     {seq : U64}
-    {T V : Type} {describe : RustTime.image.PacketDescriptor → T}
-    {record : Rust → NodeDescriptor → Nat → V}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
     (buf : TimerBuffer d (view (storage sentBits hosts) image (Inv sentBits image hosts good course payloads reached)))
@@ -290,13 +272,14 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (clock : ClockAt (decode (R := Role H) ((storage sentBits hosts).table y) N))
     (behind : BehindAt a.key.time_ns.val (decode (R := Role H) ((storage sentBits hosts).table y) N))
     (lined : LinedAt (decode (R := Role H) ((storage sentBits hosts).table y) N))
+    (still : (reads (H := H) SPRAY net fits payloads).still x)
     (told : (∀ e ∈ children.val, e.key.origin_node.val = m.id ∧
       before.nextOriginSeq m.id ≤ e.key.origin_seq.val) → ∀ e ∈ children.val,
-        marks e = (reads describe record payloads).bit y e)
+        marks e = (reads (H := H) SPRAY net fits payloads).bit y e)
     (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
       seq.val = before.nextOriginSeq m.id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (storage sentBits hosts).timers y = req.toList →
-      Stores image (counters payloads) (reads describe record payloads).identity x y before m r.nextState →
+      Stores image (reads SPRAY net fits payloads) x y before m (project marks a) r →
       Moves image (counters payloads) course before m (project marks a) r →
       reached y (materializeScalarResult image m (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Completes image disc) marks before x y m h a children
@@ -414,7 +397,8 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
         · have idle := (body.shape.2.2.2.2.2 c inside).1
           rcases came with came | came <;> rw [idle] at came <;> cases came
     have moves : Moves image (counters payloads) course before mid (project marks a) result := by
-      refine ⟨body.travels course, ?_, ?_, by rw [read, ← written]; exact counts, body.keeps.copies, on', issued'⟩
+      refine ⟨body.travels course, ?_, ?_, by rw [read, ← written]; exact counts, body.keeps.copies, on, on',
+        issued'⟩
       · rintro p (waits | ⟨c, inside, came, _⟩) unused
         · exact absurd (List.mem_append_left _ (body.shape.2.1 ▸ waits)) (unused.1 _ mem)
         · have idle := (body.shape.2.2.2.2.2 c inside).1
@@ -424,7 +408,8 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     rw [rest']
     refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued', lining.step (written ▸ lined),
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
-        ⟨by rw [read, ← written]; exact counts, fun p t now => .inl (E.keeps describe p t now)⟩ moves⟩
+        (stores still E.net E.paths E.store E.same (by rw [read, ← written]; exact counts)
+          (fun p waits => body.shape.2.1 ▸ waits) fun _ _ _ => .inl (by rw [E.records])) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)
