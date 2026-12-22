@@ -17,6 +17,22 @@ def Due (g : FlowGeneratorState) (r : RateGenerator) (parent : Event) : Prop :=
   g.kind = .Rate r ∧ (g.next_emission.status = .Scheduled ∨ g.next_emission.status = .Blocked) ∧
     g.next_emission.payload = parent.payload ∧ g.next_emission.departure_time_ns = parent.key.time_ns
 
+/-- The packet of a pending tick is its flow's next packet: the packet size, or what is left. -/
+def Next (packet : PacketDescriptor) (r : RateGenerator) (g : FlowGeneratorState) : Prop :=
+  packet.size_bytes.val = min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)
+
+/-- **The step checks that packet itself.** So a tick that ends has the next packet. -/
+theorem next_packet_spec (packet : PacketDescriptor) (r : RateGenerator) (g : FlowGeneratorState) :
+    (Next packet r g → source.next_packet packet r g.bytes_emitted = ok (.Ok ())) ∧
+      (¬ Next packet r g → source.next_packet packet r g.bytes_emitted =
+        ok (.Err (.InconsistentSourcePacket packet.flow packet.id))) := by
+  have left := saturating r.total_bytes g.bytes_emitted
+  have least := core.cmp.impls.OrdU64.min_val r.packet_size_bytes (core.num.U64.saturating_sub r.total_bytes g.bytes_emitted)
+  rw [left] at least
+  unfold source.next_packet
+  constructor <;> intro next <;>
+    simp_all [Next, lift, UScalar.eq_equiv]
+
 /-- The typed observation of a tick. -/
 def record (node : NodeId) (stop : U64) (parent : Event) (packet : PacketDescriptor)
     (g g' : FlowGeneratorState) (r : RateGenerator) (credit : U128) :
@@ -54,28 +70,36 @@ def Composed (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDe
     t.record = record node stop parent packet g g2 r c'
 
 theorem rate_composes (node : NodeId) (nc stop : U64) (parent : Event) (packet : PacketDescriptor)
-    (g : FlowGeneratorState) (r : RateGenerator) (seq sourced : U64) (due : Due g r parent)
-    (token : packet.size_bytes.val =
-      min r.packet_size_bytes.val (r.total_bytes.val - g.bytes_emitted.val)) :
+    (g : FlowGeneratorState) (r : RateGenerator) (seq sourced : U64) (due : Due g r parent) :
     ∃ res g' seq' sourced',
       source.rate node nc stop parent packet g seq sourced = ok (res, g', seq', sourced') ∧
       match res with
-      | .Ok (some t) => Composed node nc stop parent packet g r seq sourced t g' seq' sourced'
+      | .Ok (some t) => Next packet r g ∧
+          Composed node nc stop parent packet g r seq sourced t g' seq' sourced'
       | .Ok none => False
       | .Err e => e = .GeneratorTimeOverflow packet.flow ∨ e = .PayloadSequenceOverflow node ∨
-          e = .CounterOverflow node := by
+          e = .CounterOverflow node ∨
+          ¬ Next packet r g ∧ e = .InconsistentSourcePacket packet.flow packet.id := by
   obtain ⟨kind, hst, hp, ht⟩ := due
   obtain ⟨scale, hscale, hsv⟩ := scale_spec r.rate_denominator
   obtain ⟨tick, htick, htv⟩ := tick_spec r.rate_numerator_bits_per_second r.pacing_interval_ns
   have hpend : ∀ t, core.cmp.PartialEq.ne.trait_default
       GeneratorStatus.Insts.CoreCmpPartialEqGeneratorStatus g.next_emission.status t =
         ok (decide (status g.next_emission.status ≠ status t)) := fun t => ne_status _ t
+  obtain ⟨passes, refuses⟩ := next_packet_spec packet r g
+  by_cases token : Next packet r g
+  case neg =>
+    refine ⟨.Err (.InconsistentSourcePacket packet.flow packet.id), g, seq, sourced, ?_, by simp [token]⟩
+    unfold source.rate
+    simp only [kind, bind_ok, hpend]
+    rcases hst with hs | hs <;>
+    simp [hs, status, ne_payload, hp, ht, refuses token]
   unfold source.rate
   simp only [kind, bind_ok, hpend]
   rcases hst with hs | hs <;>
   simp only [hs, status, ne_eq, not_true_eq_false, decide_false, decide_true, reduceCtorEq,
     not_false_eq_true, Bool.false_eq_true, ↓reduceIte, ne_payload, hp, ht, bne_self_eq_false,
-    bind_ok, hscale, htick, Bool.and_false, Bool.false_and, Bool.or_false, Bool.false_or]
+    bind_ok, passes token, core.result.Result.Insts.CoreOpsTry.branch, hscale, htick, Bool.and_false, Bool.false_and, Bool.or_false, Bool.false_or]
   all_goals
     obtain ⟨rs, c', hspend, hsv'⟩ := spend_spec node r.credit_quanta tick scale packet.size_bytes
     simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
@@ -98,11 +122,11 @@ theorem rate_composes (node : NodeId) (nc stop : U64) (parent : Event) (packet :
             {r with credit_quanta := c'} scale tick true seq htok
           simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, hsucc, uncurry]
           cases rq with
-          | Err e => simp at hsv2 ⊢; simp [hsv2]
+          | Err e => simp at hsv2 ⊢; rcases hsv2 with h | h | h <;> simp [h]
           | Ok sc =>
             simp only [bind_ok]
             refine ⟨_, _, _, _, rfl, ?_⟩
-            refine ⟨scale, tick, hsv, htv, c', hroom, hb, by simp [hc'], g1, g2, ?_, ?_, rfl, ?_⟩
+            refine ⟨token, scale, tick, hsv, htv, c', hroom, hb, by simp [hc'], g1, g2, ?_, ?_, rfl, ?_⟩
             · simp only [← hb, ↓reduceIte]; exact ⟨hf, hn, hr, hfb, hk, hpk, hby, hso⟩
             · simpa [← hb] using hsv2
             · simp [record, hs, ht]
@@ -114,11 +138,11 @@ theorem rate_composes (node : NodeId) (nc stop : U64) (parent : Event) (packet :
         simp only [Bool.false_eq_true, ↓reduceIte, hsucc, bind_ok, uncurry,
           core.result.Result.Insts.CoreOpsTry.branch]
         cases rq with
-        | Err e => simp at hsv2 ⊢; simp [hsv2]
+        | Err e => simp at hsv2 ⊢; rcases hsv2 with h | h | h <;> simp [h]
         | Ok sc =>
           simp only [bind_ok]
           refine ⟨_, _, _, _, rfl, ?_⟩
-          refine ⟨scale, tick, hsv, htv, c', hroom, hb, by simp [hc'], g, g2, ?_, ?_, rfl, ?_⟩
+          refine ⟨token, scale, tick, hsv, htv, c', hroom, hb, by simp [hc'], g, g2, ?_, ?_, rfl, ?_⟩
           · simp
           · simpa [← hb] using hsv2
           · simp [record, hs, ht]
