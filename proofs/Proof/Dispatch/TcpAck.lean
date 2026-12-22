@@ -298,6 +298,8 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
         done s.stages i.index state slots (.refl _) rfl cleared cancels, after, fun _ => ⟨rfl, rfl, fresh⟩⟩))
 
 
+-- A wrong argument of the sender's step is then a mismatch, and not a long search.
+attribute [local irreducible] scalar.tcp.feedback in
 /-- **`host_tcp_ack_arrival` on the shipped code.** -/
 theorem credited {SPRAY DCTCP : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {blank out : Children}
