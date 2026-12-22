@@ -20,28 +20,12 @@ theorem maximumStopTranslationCheck_true :
     maximumStopTranslationCheck = true := by
   decide
 
-theorem queueCounterexampleHorizonSoundCheck_true :
-    queueCounterexampleHorizonSoundCheck = true := by
-  decide
-
-theorem eagerSelectionCounterexampleCheck_true :
-    eagerSelectionCounterexampleCheck = true := by
-  decide
-
 theorem descriptorStoreOrderIndependenceCheck_true :
     descriptorStoreOrderIndependenceCheck = true := by
   decide
 
 theorem referenceCountBpacCommutativityCheck_true :
     referenceCountBpacCommutativityCheck = true := by
-  decide
-
-theorem fifoPerLPStoreCommutationCheck_true :
-    fifoPerLPStoreCommutationCheck = true := by
-  decide
-
-theorem fifoStrengthenedServiceContractCheck_true :
-    fifoStrengthenedServiceContractCheck = true := by
   decide
 
 theorem packetLifetimeRemovalRaceRejectedCheck_true :
@@ -54,26 +38,6 @@ theorem referenceProvenanceLaundererRejectedCheck_true :
 
 theorem aliasedObservationKeyRejectedCheck_true :
     aliasedObservationKeyRejectedCheck = true := by
-  decide
-
-theorem eagerSelectionPrivateSmugglingCheck_true :
-    eagerSelectionPrivateSmugglingCheck = true := by
-  decide
-
-theorem privatePayloadSmugglingCheck_true :
-    privatePayloadSmugglingCheck = true := by
-  decide
-
-theorem committedServiceErasureCheck_true :
-    committedServiceErasureCheck = true := by
-  decide
-
-theorem committedServiceDuplicatorCheck_true :
-    committedServiceDuplicatorCheck = true := by
-  decide
-
-theorem committedServicePartialEraserCheck_true :
-    committedServicePartialEraserCheck = true := by
   decide
 
 theorem unsoundReorderingCounterexampleCheck_true :

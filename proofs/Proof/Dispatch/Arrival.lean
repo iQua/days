@@ -1,4 +1,5 @@
 import Proof.Dispatch.SourceStore
+import Proof.PacketStore.Sequence
 
 /-! # A packet leaves its source, on the shipped code
 
@@ -38,6 +39,134 @@ theorem counted {s v : U64} {e : scalar.ExecutionError}
     subst run
     exact spec.2.1
 
+/-- The LPs of the image, as the engine counts them for its packet ids. -/
+theorem node_count {nodes : alloc.vec.Vec image.NodeDescriptor}
+    {r : core.result.Result U64 RustTime.core.num.error.TryFromIntError} {count : U64}
+    (convert : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len nodes) = ok r)
+    (read : lift (core.result.Result.unwrap_or r core.num.U64.MAX) = ok count) :
+    count.val = nodes.val.length := by
+  simp only [U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from, lift, bind_ok] at convert
+  cases same convert
+  simp only [lift, core.result.Result.unwrap_or, ok.injEq] at read
+  rw [← read]
+  simp
+
+/-- The next packet of a constant-rate source. -/
+def Next (node : event.NodeId) (count : U64) (packet : image.PacketDescriptor) (before after : U64) :
+    Option (image.PacketDescriptor × U64) → Prop
+  | none => after = before
+  | some (d, _) => after.val = before.val + 1 ∧
+      event.PayloadId.from_node_sequence node count before = ok (some d.id) ∧
+      d.flow = packet.flow ∧ d.kind = .Data ∧ d.ecn_marked = false
+
+/-- The end of `source::constant`: the next packet gets the next id of its host. -/
+private theorem issued {node : event.NodeId} {count seq seq' : U64} {packet : image.PacketDescriptor}
+    {time : U64} {failed g' : image.FlowGeneratorState} {some' : event.PayloadId → image.FlowGeneratorState}
+    {next : Option (image.PacketDescriptor × U64)} {size : U64} {g : image.FlowGeneratorState}
+    (due : g.next_emission.status = .Scheduled)
+    (run : (do
+      let o3 ← scalar.allocate_payload_id node count seq
+      let r3 ← core.option.Option.ok_or o3 (scalar.ExecutionError.PayloadSequenceOverflow node)
+      let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+      match cf3 with
+      | core.ops.control_flow.ControlFlow.Continue val3 =>
+        let o4 ← lift (U64.checked_add seq 1#u64)
+        let r4 ← core.option.Option.ok_or o4 (scalar.ExecutionError.PayloadSequenceOverflow node)
+        let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+        match cf4 with
+        | core.ops.control_flow.ControlFlow.Continue val4 =>
+          ok (core.result.Result.Ok (some ({ packet with
+            id := val3, size_bytes := size, ecn_marked := false, kind := image.PacketKind.Data }, time)),
+            some' val3, val4)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r5 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Option (image.PacketDescriptor × Std.U64)) (core.convert.FromSame scalar.ExecutionError) residual
+          ok (r5, failed, seq)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r4 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Option (image.PacketDescriptor × Std.U64)) (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r4, failed, seq)) = ok (.Ok next, g', seq'))
+    (flow : ∀ id, (some' id).flow = g.flow) :
+    Next node count packet seq seq' next ∧ g'.flow = g.flow ∧ g.next_emission.status = .Scheduled := by
+  obtain ⟨o, issue, run⟩ := bound run
+  cases o with
+  | none => simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | some id =>
+  simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨o, more, run⟩ := bound run
+  have spec := U64.checked_add_bv_spec seq 1#u64
+  simp only [lift, ok.injEq] at more
+  rw [more] at spec
+  cases o with
+  | none => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | some seq2 =>
+  simp only [bind_ok] at run
+  cases same run
+  exact ⟨⟨spec.2.1, issue, rfl, rfl, rfl⟩, flow _, due⟩
+
+/-- **What one successful `source::constant` does**, whatever the generator's state
+    was: it names the parent's packet, and it makes at most one packet, with the next
+    id of its host. -/
+theorem minted {node : event.NodeId} {count stop seq seq' : U64} {parent : event.Event}
+    {packet : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
+    {next : Option (image.PacketDescriptor × U64)}
+    (run : scalar.source.constant node count stop parent packet g seq = ok (.Ok next, g', seq')) :
+    Next node count packet seq seq' next ∧ g'.flow = g.flow ∧ g.next_emission.status = .Scheduled := by
+  unfold scalar.source.constant at run
+  rw [SourceProof.ne_status, bind_ok] at run
+  split at run
+  · cases same run
+  rename_i due
+  have due : g.next_emission.status = .Scheduled := by
+    revert due; cases g.next_emission.status <;> simp [SourceProof.status]
+  split at run
+  · cases same run
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  · cases same run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok packets =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨r, _, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok bytes =>
+  simp only [bind_ok] at run
+  split at run <;> try (exfalso; revert run; simp; done)
+  split at run
+  · split at run
+    · obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨r, _, run⟩ := bound run
+      cases r with
+      | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+      | Ok time =>
+      simp only [bind_ok] at run
+      split at run
+      · exact issued due run fun _ => rfl
+      · cases same run; exact ⟨rfl, rfl, due⟩
+    · cases same run; exact ⟨rfl, rfl, due⟩
+  · obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨r, _, run⟩ := bound run
+    cases r with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok time =>
+    simp only [bind_ok] at run
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨candidate, _, run⟩ := bound run
+    cases candidate with
+    | none => cases same run; exact ⟨rfl, rfl, due⟩
+    | some next' =>
+    dsimp only at run
+    split at run
+    · exact issued due run fun _ => rfl
+    · cases same run; exact ⟨rfl, rfl, due⟩
+
 /-- **A constant-rate source's packet leaves its host.** One host changes: its
     generator as `source::constant` says, its port as `Departs` says, and its
     count of sourced packets by one. The next packet's arrival is sent before
@@ -51,6 +180,7 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
       ok (.Ok next, y, out)) :
     ∃ h h' g g' count seq sourced port,
       t.states.val[node.state_slot.val]? = some h ∧ h.generators.val[position.val]? = some g ∧
+      count.val = x.image.nodes.val.length ∧
       scalar.source.constant node.id count x.image.stop_time_ns parent packet g
         h.next_payload_seq = ok (.Ok next, g', seq) ∧
       sourced.val = h.sourced_packets.val + 1 ∧
@@ -60,8 +190,8 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
                              pfc := h.pfc, selective := h.roce_selective, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   unfold scalar.host.TransitionState.constant_departure at run
-  obtain ⟨r0, _, run⟩ := bound run
-  obtain ⟨count, _, run⟩ := bound run
+  obtain ⟨r0, convert, run⟩ := bound run
+  obtain ⟨count, read, run⟩ := bound run
   obtain ⟨⟨r1, back⟩, source, run⟩ := bound run
   dsimp only at run
   cases r1 with
@@ -96,7 +226,7 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
   obtain ⟨h', stored, moved⟩ := put
     { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc
       selective := h.roce_selective, port := port }
-  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, ticked, counted count', went,
+  exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, node_count convert read, ticked, counted count', went,
     stored, moved⟩
 
 /-- A host's transmit port. -/
@@ -191,6 +321,7 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
     (inv : Inv x.packets)
     (run : scalar.TransitionState.source_packet x payload time = ok (.Ok packet, y)) :
     ∃ e, entries x payload.val = some e ∧ e.descriptor = packet ∧ Restored x y ∧ Inv y.packets ∧
+      StoreProof.storeSize y.packets = StoreProof.storeSize x.packets ∧
       entries y = (entries x).put payload.val { e with sourceTime := some time.val } := by
   unfold scalar.TransitionState.source_packet at run
   obtain ⟨⟨o, back⟩, read, run⟩ := bound run
@@ -201,7 +332,18 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
     | none => cases same run
     | some r => cases same run; rfl
   obtain ⟨e, at', moved, inv', after⟩ := dated inv set
-  refine ⟨e, at', ?_, moved, inv', after⟩
+  refine ⟨e, at', ?_, moved, inv', ?_, after⟩
+  rotate_left
+  · cases o with
+    | none => cases same run
+    | some r =>
+      cases same run
+      have here := (Prod.mk.inj (same (read.symm.trans (StoreProof.packet_store_ops.get_mut x.packets payload inv).choose_spec.1))).1
+      have here : StoreProof.storeView x.packets payload.val = some r := here.symm
+      have named : r.descriptor.id = payload :=
+        UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ inv _ _ here)
+      exact StoreProof.shipped_sized.get_mut _ _ inv _ _ read _
+        named (by rw [here]; simp)
   obtain ⟨back', read', _, _⟩ := StoreProof.packet_store_ops.get_mut x.packets payload inv
   change packet_store.PacketStore.get_mut _ _ x.packets payload = _ at read'
   rw [read] at read'
@@ -217,12 +359,17 @@ theorem stamped {x y : Rust} {payload : event.PayloadId} {time : U64} {packet : 
     rw [view] at at'
     cases at'; rfl
 
+/-- The host's index says which generator of the flow is the first here, if any. -/
+def Looks (t : scalar.HostTables) (slot : Nat) (flow : event.FlowId) (found : Option Usize) : Prop :=
+  ∃ i, t.indices.val[slot]? = some i ∧
+    stage_index.HostStageIndex.first_generator i.index flow = ok (found, i.index)
+
 /-- `source_position` finds the flow's first generator on this host and changes nothing. -/
 theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.FlowId}
     {found : Option Usize} {t : scalar.HostTables}
     (whole : x.local_node = none) (table : x.hosts = .Table t)
     (run : scalar.TransitionState.source_position x node flow = ok (.Ok found, y)) :
-    y = x ∧ ∀ position, found = some position → Finds t node.state_slot.val flow position := by
+    y = x ∧ Looks t node.state_slot.val flow found := by
   unfold scalar.TransitionState.source_position at run
   obtain ⟨r, slot, run⟩ := bound run
   simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at slot
@@ -253,7 +400,7 @@ theorem positioned {x y : Rust} {node : image.NodeDescriptor} {flow : event.Flow
   obtain ⟨indexAt, indexPut⟩ := SwitchArm.taken index
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   rw [at'] at hostAt hostPut indexAt indexPut
-  refine ⟨?_, fun position is => ⟨i, indexAt, by rw [← is]; exact first⟩⟩
+  refine ⟨?_, i, indexAt, first⟩
   have indices : putIndex i = t.indices := by
     apply alloc.vec.Vec.ext
     rw [indexPut]
@@ -298,8 +445,6 @@ theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : eve
     ∃ w next, scalar.host.TransitionState.constant_departure x node parent packet position before =
         ok (.Ok next, w, out) ∧
       (Inv w.packets →
-        (∀ p, next = some p → StoreProof.storeView w.packets p.1.id.val = none →
-          StoreProof.storeRoom w.packets) →
         (∃ ps, Recorded { w with packets := ps } y) ∧ Inv y.packets ∧
         match next with
         | none => entries y = entries w
@@ -325,16 +470,16 @@ theorem constant_stored {x y : Rust} {node : image.NodeDescriptor} {parent : eve
   cases next with
   | none =>
     cases same run
-    refine ⟨w, none, leave, fun inv _ => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
+    refine ⟨w, none, leave, fun inv => ⟨⟨w.packets, kept⟩, still ▸ inv, ?_⟩⟩
     simp only [entries, still]
   | some p =>
     obtain ⟨d, time⟩ := p
     dsimp only at run
     obtain ⟨⟨r2, z'⟩, enter, run⟩ := bound run
     cases same run
-    refine ⟨w, some (d, time), leave, fun inv room => ?_⟩
+    refine ⟨w, some (d, time), leave, fun inv => ?_⟩
     obtain ⟨absent, ⟨ps, rfl⟩, inv', after⟩ :=
-      entered (still ▸ inv) (still ▸ room _ rfl) enter
+      entered (still ▸ inv) enter
     have same' : entries z = entries w := by simp only [entries, still]
     rw [same'] at absent after
     refine ⟨⟨ps, ?_⟩, inv', absent, after⟩
@@ -372,7 +517,7 @@ inductive Case (SPRAY : Bool) (x : Rust) (t : scalar.HostTables) (node : image.N
     (parent : event.Event) (packet : image.PacketDescriptor) (before : Children) (y : Rust)
     (out : Children) : Prop
   /-- No source on this host generates the packet's flow. -/
-  | preloaded (run : scalar.host.TransitionState.host_preloaded_packet_arrival SPRAY x node parent
+  | preloaded (none' : Looks t node.state_slot.val packet.flow none) (run : scalar.host.TransitionState.host_preloaded_packet_arrival SPRAY x node parent
       packet before = ok (.Ok (), y, out))
   /-- The flow's source is not a TCP sender. -/
   | constant (position : Usize) (found : Finds t node.state_slot.val packet.flow position)
@@ -394,6 +539,7 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
     (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node parent before =
       ok (.Ok (), y, out)) :
     ∃ e w, entries x parent.payload.val = some e ∧ Restored x w ∧ Inv w.packets ∧
+      StoreProof.storeSize w.packets = StoreProof.storeSize x.packets ∧
       entries w = (entries x).put parent.payload.val
         { e with sourceTime := some parent.key.time_ns.val } ∧
       Case SPRAY w t node parent e.descriptor before y out := by
@@ -405,7 +551,7 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
   | Ok packet =>
   simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨e, at', rfl, moved, inv', after⟩ := stamped inv stamp
+  obtain ⟨e, at', rfl, moved, inv', count, after⟩ := stamped inv stamp
   obtain ⟨⟨r1, w'⟩, lookup, run⟩ := bound run
   cases r1 with
   | Err e =>
@@ -414,11 +560,11 @@ theorem arrived {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
   simp only [uncurry, bind_ok] at run
   obtain ⟨ps, rfl⟩ := moved
   obtain ⟨rfl, finds⟩ := positioned (t := t) (by exact whole) (by exact table) lookup
-  refine ⟨e, _, at', ⟨ps, rfl⟩, inv', after, ?_⟩
+  refine ⟨e, _, at', ⟨ps, rfl⟩, inv', count, after, ?_⟩
   cases found with
-  | none => exact .preloaded run
+  | none => exact .preloaded finds run
   | some position =>
-    have here := finds position rfl
+    have here : Finds t node.state_slot.val e.descriptor.flow position := finds
     cases kind : e.descriptor.kind with
     | TcpData header => rw [kind] at run; exact .tcp position here header kind run
     | _ => rw [kind] at run; exact .constant position here (by simp [kind]) run

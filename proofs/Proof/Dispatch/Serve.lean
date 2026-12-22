@@ -69,6 +69,12 @@ def serveFrame (p new : Private (R n.kind)) (q marks : List Nat) (i : Nat) (s : 
 
 end Frame
 
+/-- **A declared channel covers a packet of `bytes` bytes on the link `l` to `t`**: its
+    delay is at most the packet's. -/
+def Declares (image : SimulationImage (family R)) (l : RustTime.image.LinkDescriptor) (t bytes : Nat) : Prop :=
+  ∃ c ∈ image.channels, c.eventKind = .remoteArrival ∧ c.lane = .service ∧ c.link = l.id.val ∧
+    c.source = l.source.val ∧ c.target = t ∧ c.minDelayNs ≤ linkDelayNs (link l) bytes
+
 /-- What the image must say about a packet that goes on a link: the link is
     declared and leaves this LP, the packet has its declared size and uses the
     service lane, and a channel to the next LP covers it. -/
@@ -78,9 +84,31 @@ structure Routed (image : SimulationImage (family R)) (s : Service) : Prop where
   peer : ∃ peer ∈ image.nodes, s.target.val = peer.id
   bytes : image.payloadBytes s.payload.val = s.bytes.val
   lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service
-  path : ∃ minimum channel,
-    RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum = Result.ok (.Ok channel) ∧
-    TimeProof.serviceChannel channel ∈ image.channels ∧ minimum.val ≤ s.bytes.val
+  path : Declares image s.link s.target.val s.bytes.val
+
+/-- The declared channel certifies the arrival at the next LP. The completion is local. -/
+theorem Routed.certified {image : SimulationImage (family R)} {s : Service} (routed : Routed image s)
+    {before out : Children} {d a next last : U64} (sent : Sent s before d a next last out) (mark : Bool)
+    {node : NodeDescriptor} (owner : node.id = s.parent.target.val)
+    (result : TransitionResult (family R) node.kind)
+    (children : result.children = (servicePair s d a next).map Recorded.wire) :
+    RemoteChildrenCertified image node (wire s.parent mark) result := by
+  intro child mem remote
+  rw [children] at mem
+  simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at mem
+  rcases mem with rfl | rfl
+  · exact (remote owner.symm).elim
+  · obtain ⟨c, declared, event, lane, link', source, target, delay⟩ := routed.path
+    refine ⟨c, declared, ⟨?_, target, event, by rw [lane]; exact routed.lane.symm⟩, ?_⟩
+    · rw [source, owner, routed.source]
+    · unfold ChannelAdvance
+      rw [lane]
+      refine ⟨link s.link, routed.declared, link', source.symm, ?_, ?_⟩
+      · change _ ≤ linkDelayNs _ (image.payloadBytes s.payload.val)
+        rw [routed.bytes]; exact delay
+      · have arrival := ((arrival_iff _ _ _ _).mp sent.1).2
+        change s.parent.key.time_ns.val + c.minDelayNs ≤ a.val
+        exact arrival ▸ Nat.add_le_add_left delay _
 
 /-- The service `s` is the one that the port starts for position `i`. -/
 structure Leaves {k : NodeKind} (image : SimulationImage (family R)) (port : Port R)
@@ -179,7 +207,6 @@ theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : 
     rcases List.mem_cons.mp (perm.mem_iff.mp mem) with rfl | rest
     · exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
     · exact List.mem_append_left _ rest
-  obtain ⟨minimum, channel, made, present, size⟩ := routed.path
   refine ⟨?_, ?_, ?_, no_timer f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
   · rw [eventPacketReferences, parent]
     simpa [f, serveFrame, stateReferenceConsumptions, ownedRoleStateReferences] using
@@ -201,8 +228,7 @@ theorem served {p new : Private (R n.kind)} {q marks : List Nat} {i : Nat} {s : 
     · intro m hm
       have hm : m ∈ marks := mem_remark.mp hm
       exact .inl (by simp [serveFrame, incomingMark, wire, hm])
-  · exact (service_batch sent none (.nil ..) made image false routed.declared routed.source
-      routed.bytes routed.lane present size n owner f.result rfl (by simp)).2.2.2.2
+  · exact routed.certified sent false owner f.result rfl
 
 theorem idled {p : Private (R n.kind)} {q marks : List Nat} {a : Raw}
     (ready : a.kind = .TxReady) (unique : q.Nodup)
@@ -293,22 +319,6 @@ theorem Serves.keys (call : Serves image port h n a mark input seq rows req r) :
   split at call
   · obtain ⟨_, rfl⟩ := call; simp [ObservationRecordsUseEventKey, idleFrame]
   · obtain ⟨s, d, arr, next, _, _, rfl⟩ := call; simp [ObservationRecordsUseEventKey, serveFrame]
-
-/-- **A ready token chooses the packet that goes into service**, and says so. -/
-theorem Serves.decided (call : Serves image port h n a mark input seq rows req r) :
-    Decided image n (wire a mark) input r := by
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, call⟩ := call
-  split at call
-  · obtain ⟨_, rfl⟩ := call
-    exact ⟨by simp [idleFrame], fun packet => by simp [SelectionIntroduced, idleFrame],
-      by simp [ServiceDecisionChildrenMatch, idleFrame]⟩
-  · obtain ⟨s, d, arr, next, one, _, rfl⟩ := call
-    obtain rfl := one.parent
-    refine ⟨by simp [serveFrame, wire, ready, kind], fun packet => ?_, ?_⟩
-    · simp [SelectionIntroduced, serveFrame]
-    · have lane := one.routed.lane
-      simp [ServiceDecisionChildrenMatch, serveFrame, servicePair, Service.done, Service.arrival, Recorded.wire,
-        wire, kind, lane]
 
 theorem Serves.returned (call : Serves image port h n a mark input seq rows req r) :
     ∃ blank last out, Returned (Serves image port) n a mark input r

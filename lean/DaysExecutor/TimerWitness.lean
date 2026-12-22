@@ -369,20 +369,18 @@ theorem invalid_cancellation_rejected :
       { stages none false with privateState := arms }
     mapped [(2, ⟨.tcp 4, old.deadlineNs⟩), (2, ⟨.tcp 5, newArm.deadlineNs⟩)] = false ∧
     mapped [(2, ⟨.tcp 4, old.deadlineNs⟩), (3, ⟨.tcp 4, newArm.deadlineNs⟩)] = false ∧
-    ¬ TimerUpdateValid { image with
+    senderTimersValid { image with
       packetIdentity := stageImage.packetIdentity, pinnedPayloads := fun _ => [0, 4] }
-      host ack (state (some ⟨.tcp 4, old.deadlineNs⟩))
-      (feedback (some ⟨.tcp 4, old.deadlineNs⟩) none []) [ack, timeout old.deadlineNs 1 4] ∧
+      host (state (some ⟨.tcp 4, old.deadlineNs⟩)) = false ∧
     ¬ TimerUpdateValid image host ack (state none)
       (feedback none (some newArm) [replacement]) [ack] ∧
-    ¬ TimerUpdateValid image host ack (state (some ⟨.tcp 0, old.deadlineNs⟩))
-      (feedback (some ⟨.tcp 0, old.deadlineNs⟩) none []) [ack, stale] ∧
+    senderTimersValid image host (state (some ⟨.tcp 0, old.deadlineNs⟩)) = false ∧
     ¬ TimerUpdateValid image host ack (state (some old))
       (feedback (some old) (some ⟨.roce 0, ack.key.timeNs⟩)
         [timeout ack.key.timeNs 2]) [ack, stale] ∧
     ¬ TimerUpdateValid image host ack (state none) response [ack, stale] ∧
-    ¬ TimerUpdateValid { image with pinnedPayloads := fun _ => [] } host ack
-      (state (some old)) response [ack, stale] ∧
+    senderTimersValid { image with pinnedPayloads := fun _ => [] } host
+      (state (some old)) = false ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack] ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack, { stale with target := 9 }] ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack, { stale with payload := 4 }] ∧
